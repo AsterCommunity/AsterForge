@@ -465,7 +465,7 @@ async fn ready_at(db: &DatabaseConnection, clock: &ManualClock) -> ForgeReady {
 async fn dispatcher(db: &DatabaseConnection, at: DateTime<Utc>) -> (MailOutboxStore, ManualClock) {
     let clock = ManualClock::new(at);
     let store =
-        MailOutboxStore::connect_with(&ready_at(db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(db, &clock).await, instance()).expect("store");
     (store, clock)
 }
 

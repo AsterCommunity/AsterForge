@@ -24,7 +24,7 @@ pub(super) async fn the_mfa_set_makes_the_store_ready(backend: Backend) {
             RECOVERY_TABLE
         ]
     );
-    let store = MfaStore::connect_with(&ready, keys()).expect("store");
+    let store = MfaStore::connect(&ready, keys()).expect("store");
     assert_eq!(
         store.status(ALICE).await.expect("status"),
         MfaStatus {
@@ -51,7 +51,7 @@ pub(super) async fn without_the_mfa_domain_the_store_names_both_tables(backend: 
     )
     .await
     .expect("no domain");
-    let error = MfaStore::connect_with(&ready, keys()).expect_err("mfa not extended");
+    let error = MfaStore::connect(&ready, keys()).expect_err("mfa not extended");
     assert_eq!(error.domain(), &MFA_DOMAIN);
     assert_eq!(
         error.unverified(),
@@ -147,7 +147,7 @@ pub(super) async fn the_auth_and_mfa_domains_extend_together(backend: Backend) {
     )
     .await
     .expect("both domains");
-    MfaStore::connect_with(&ready, keys()).expect("mfa store");
+    MfaStore::connect(&ready, keys()).expect("mfa store");
     let rows = db
         .query_all_raw(Statement::from_string(
             db.get_database_backend(),

@@ -78,7 +78,7 @@ pub async fn prepare_database_handles(
     let audit = <aster_forge_audit::AuditLogStore as aster_forge_db::ForgeStore>::connect(&ready)
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;
     let mail_outbox =
-        <aster_forge_mail::MailOutboxStore as aster_forge_db::ForgeStore>::connect_with(
+        <aster_forge_mail::MailOutboxStore as aster_forge_db::ForgeStore>::connect(
             &ready, instance,
         )
         .map_err(|error| crate::errors::AppError::Database(error.to_string()))?;

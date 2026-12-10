@@ -178,7 +178,7 @@ async fn store(db: &DatabaseConnection) -> AccountStore {
     )
     .await
     .expect("migrate");
-    AccountStore::connect_with(
+    AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

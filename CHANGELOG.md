@@ -120,7 +120,7 @@ cutover: stop old instances before the new one migrates. (#139)
   address holds the name it tried, so registering the name again answers "username taken" as it
   would after a registration with a free address. `AccountStore` is built with the instance's
   `RegistrationWindow` (`accounts::RegistrationWindow`, 10 minutes to 30 days):
-  `AccountStore::connect_with(&ready, window)` replaces `connect`, and `FlowStores::connect` takes
+  `AccountStore::connect(&ready, window)` replaces `connect`, and `FlowStores::connect` takes
   the window too. `AccountStore::create` first claims the username in the new
   `aster_forge_auth_username_holds` (a new entry in `accounts::migrations()`: a product that
   extends the set already gets it on its next migration run), one upsert whose row lock makes a concurrent `create` of the
@@ -873,7 +873,7 @@ cutover: stop old instances before the new one migrates. (#139)
     (its default type parameter) and products build it in test fixtures.
     `entry.present(on_invalid)` replaces `present_system_config` and
     `PresentedSystemConfig::from_model`.
-  - **Store.** Built once with `SystemConfigStore::connect_with(&ready,
+  - **Store.** Built once with `SystemConfigStore::connect(&ready,
     SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED_KEYS))`. It replaces
     `SystemConfigDbBinding`, `SystemConfigDbStore` and the free functions. Reads use the store's
     connection: `list_all`, `find`, `list_page` (cursor only, #172 D4, returning
@@ -1359,7 +1359,7 @@ cutover: stop old instances before the new one migrates. (#139)
   the entities with `TableSpec::of::<E>()`; specs of one table merged and read once) on `db`,
   reports every gap in one `SchemaOutdated` in check order, and is the only constructor of
   `ForgeReady`, which is always for the pool that was checked. `ForgeStore { const DOMAIN: ReverseDns; type Config; fn tables();
-  fn assemble(Verified<Self>, Config) }` provides a synchronous `connect_with(&ready, config)`
+  fn assemble(Verified<Self>, Config) }` provides a synchronous `connect(&ready, config)`
   (and `connect(&ready)` for `Config = ()`; required inputs are construction arguments, so a store
   never exists half-configured) that checks in memory that
   the store's tables are in the verified set, without a query, and fails with `StoreNotReady`
@@ -4938,7 +4938,7 @@ cutover: stop old instances before the new one migrates. (#139)
   error cap).
   The outbox records `claimed_by`, the `RuntimeId` of the last claimant, for operators
   (`MailOutboxEntry::claimed_by`); it is never part of a fence. `MailOutboxStore` is built with
-  `connect_with(&ready, instance)` (`ForgeStore::Config = RuntimeId`). Migration: replace
+  `connect(&ready, instance)` (`ForgeStore::Config = RuntimeId`). Migration: replace
   `MailOutboxDispatchConfig::new(batch, stale_secs, rounds, policy)` with
   `MailOutboxDispatchConfig::new(batch, rounds, policy)` and read
   `config.processing_stale(sender.send_timeout())` instead of the field; build the SMTP sender
@@ -4955,7 +4955,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `try_claim(row, window)`, stores the claim's deadline from a clock reading taken after the row
   lock, and returns `window_left` (the deadline minus a clock reading after the claim took
   effect); add an arm for `MailDeliveryError::ClaimEnded`; set `idempotency_key` in
-  `MailMessage` literals; build the store with `MailOutboxStore::connect_with(&ready, instance)`
+  `MailMessage` literals; build the store with `MailOutboxStore::connect(&ready, instance)`
   where `instance` is the process's `RuntimeId::generate()`, the same value the runtime lease
   uses. Tests: the send-timeout bounds, the window boundaries and saturation, a delivery
   abandoned exactly at the sender's timeout on paused time, a delivery that sent and then failed

@@ -63,7 +63,7 @@ pub(super) async fn a_row_the_product_cannot_render_is_retried_unsent(backend: B
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     let mut queued = Vec::new();
     for (template_code, payload) in [
@@ -154,7 +154,7 @@ pub(super) async fn a_test_refusal_decides_like_a_servers(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     // One second apart: a retried row is due again only 5 seconds after its attempt, so each
     // pass claims only its own row.
     for (second, (code, status, text)) in (0..).zip([

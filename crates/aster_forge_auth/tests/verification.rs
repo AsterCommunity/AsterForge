@@ -159,7 +159,7 @@ async fn ready_store(
 ) -> VerificationTokenStore {
     let ready = migrate(db, clock).await.expect("migrate");
     seed_accounts(db, &[ALICE, BOB, AccountId::new(70)]).await;
-    VerificationTokenStore::connect_with(&ready, key()).expect("store")
+    VerificationTokenStore::connect(&ready, key()).expect("store")
 }
 
 /// The account store a transaction locks its account with, on the system clock (the token store's
@@ -168,7 +168,7 @@ async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    AccountStore::connect_with(
+    AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )

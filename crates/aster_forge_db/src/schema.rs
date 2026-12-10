@@ -94,7 +94,7 @@ impl TableSpec {
 /// let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 /// let clock = Clock::new(time_source.clone());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-/// let tokens = VerificationTokenStore::connect_with(&ready, token_keys)?;
+/// let tokens = VerificationTokenStore::connect(&ready, token_keys)?;
 /// ```
 ///
 /// Nothing outside this module can build it (its fields are private):
@@ -226,15 +226,15 @@ impl<S> Verified<S> {
     }
 }
 
-/// A store over Forge-owned tables. It is built only by [`Self::connect_with`] (or
-/// [`Self::connect`] when it has no configuration), which needs a [`ForgeReady`] whose verified
+/// A store over Forge-owned tables. It is built only by [`Self::connect`], which needs a
+/// [`ForgeReady`] whose verified
 /// set contains every column of [`Self::tables`], and hands [`Self::assemble`] a [`Verified`]
 /// proof. Holding a store therefore proves its tables were checked: store methods never check
 /// the schema again, and no store keeps a "verified" flag.
 ///
 /// Inputs a store cannot work without (a hashing key, a registry) are its [`Self::Config`],
 /// passed at construction, so a store never exists half-configured; stores without such inputs
-/// use `Config = ()` and the short [`Self::connect`].
+/// use `Config = ()` and pass `()` (one entry point, #611).
 ///
 /// ```ignore
 /// impl ForgeStore for AuditLogStore {
@@ -249,8 +249,8 @@ impl<S> Verified<S> {
 ///     }
 /// }
 ///
-/// let audit = AuditLogStore::connect(&ready)?;
-/// let tokens = VerificationTokenStore::connect_with(&ready, token_keys)?;
+/// let audit = AuditLogStore::connect(&ready, ())?;
+/// let tokens = VerificationTokenStore::connect(&ready, token_keys)?;
 /// ```
 ///
 /// A store cannot be connected without a [`ForgeReady`]:
@@ -311,7 +311,7 @@ pub trait ForgeStore: Sized {
     type Config;
 
     /// The smallest `MySQL` `max_allowed_packet`, in bytes, that fits the store's largest
-    /// statement that cannot be split. [`Self::connect_with`] refuses a smaller one, so the
+    /// statement that cannot be split. [`Self::connect`] refuses a smaller one, so the
     /// statement does not fail at run time. No minimum by default.
     const MIN_ALLOWED_PACKET: u64 = 0;
 
@@ -330,7 +330,7 @@ pub trait ForgeStore: Sized {
     ///
     /// [`StoreNotReady`] naming the store, its domain and every table or column the verified
     /// set lacks, or a `max_allowed_packet` below [`Self::MIN_ALLOWED_PACKET`].
-    fn connect_with(ready: &ForgeReady, config: Self::Config) -> Result<Self, StoreNotReady> {
+    fn connect(ready: &ForgeReady, config: Self::Config) -> Result<Self, StoreNotReady> {
         let unverified = ready.unverified(&Self::tables());
         let packet_too_small = ready
             .max_allowed_packet
@@ -349,18 +349,6 @@ pub trait ForgeStore: Sized {
                 packet_too_small,
             })
         }
-    }
-
-    /// [`Self::connect_with`] for a store without configuration (`Config = ()`).
-    ///
-    /// # Errors
-    ///
-    /// As [`Self::connect_with`].
-    fn connect(ready: &ForgeReady) -> Result<Self, StoreNotReady>
-    where
-        Self: ForgeStore<Config = ()>,
-    {
-        Self::connect_with(ready, ())
     }
 }
 
@@ -678,8 +666,8 @@ async fn check(
 ///     .require::<AuditLogStore>()
 ///     .run()
 ///     .await?;
-/// let mail = MailOutboxStore::connect(&ready)?;
-/// let audit = AuditLogStore::connect(&ready)?;
+/// let mail = MailOutboxStore::connect(&ready, ())?;
+/// let audit = AuditLogStore::connect(&ready, ())?;
 /// ```
 #[must_use = "the check runs in `run`"]
 pub struct SchemaPreflight<'db> {

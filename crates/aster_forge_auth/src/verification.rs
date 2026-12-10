@@ -87,8 +87,8 @@
 //! // Startup: `ready` is what `run_product_migrations` returned with `verification::migrations()`
 //! // extended and the process's `Clock` passed (the stores read that clock); `reset_allowance`
 //! // is an `Allowance` built from the configuration (one a minute and four an hour, say).
-//! let tokens = VerificationTokenStore::connect_with(&ready, TokenKeys::derive(&master_key))?;
-//! let cooldowns = CooldownStore::connect_with(&ready, CooldownKey::derive(&master_key))?;
+//! let tokens = VerificationTokenStore::connect(&ready, TokenKeys::derive(&master_key))?;
+//! let cooldowns = CooldownStore::connect(&ready, CooldownKey::derive(&master_key))?;
 //!
 //! // Request: lock the account, plan the link (the live one again, or a new one), take the
 //! // address's allowance, then mail. While the allowance is used up nothing is issued or sent.

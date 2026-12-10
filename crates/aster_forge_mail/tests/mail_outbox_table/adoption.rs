@@ -94,7 +94,7 @@ pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
     let (database, db) = backend.open().await;
     let ready = adopt(&db).await.expect("fresh install");
     assert!(!has_table(&db, "mail_outbox").await);
-    let store = MailOutboxStore::connect_with(&ready, instance()).expect("store");
+    let store = MailOutboxStore::connect(&ready, instance()).expect("store");
     assert_eq!(
         enqueue(&store, &db, request("first@example.com"))
             .await
@@ -185,7 +185,7 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
             ]);
         db.execute(&insert).await.expect("seed legacy row");
     }
-    let store = MailOutboxStore::connect_with(&adopt(&db).await.expect("adopt"), instance())
+    let store = MailOutboxStore::connect(&adopt(&db).await.expect("adopt"), instance())
         .expect("store");
     assert!(!has_table(&db, "mail_outbox").await);
     assert_eq!(count_rows(&db, TABLE).await, 3);
@@ -244,7 +244,7 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
 pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     let (database, db) = backend.open().await;
     // The legacy schema and the Forge table, before the adoption migration runs.
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &run_product_migrations::<PreAdoption>(
             &db,
             ForgeMigrations::new().extend(migrations()),

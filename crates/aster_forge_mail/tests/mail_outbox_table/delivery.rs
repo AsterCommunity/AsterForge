@@ -6,7 +6,7 @@ use super::*;
 /// goes to retry with the delivery error; neither stays due.
 pub(super) async fn dispatch_marks_sent_and_retry(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -71,7 +71,7 @@ pub(super) async fn every_delivery_of_a_row_carries_its_message_id(backend: Back
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     let row = enqueue(&store, &db, request("message-id@example.com"))
         .await
@@ -132,7 +132,7 @@ pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Bac
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     let row = enqueue(&store, &db, request("unsent@example.com"))
         .await
@@ -167,7 +167,7 @@ pub(super) async fn a_delivery_that_did_not_send_is_not_marked_sent(backend: Bac
 pub(super) async fn a_product_template_code_round_trips(backend: Backend) {
     const QUOTA_WARNING: MailTemplateCode = MailTemplateCode::new("quota_warning_90");
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -222,7 +222,7 @@ pub(super) async fn a_product_template_code_round_trips(backend: Backend) {
 /// a database error instead of reaching delivery as an unchecked code.
 pub(super) async fn a_stored_code_breaking_the_rules_fails_the_listing(backend: Backend) {
     let (database, db) = backend.open().await;
-    let store = MailOutboxStore::connect_with(
+    let store = MailOutboxStore::connect(
         &migrate_mail(
             &db,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(

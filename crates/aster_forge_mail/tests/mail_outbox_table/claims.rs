@@ -8,7 +8,7 @@ pub(super) async fn a_row_is_due_exactly_at_its_next_attempt(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let due = instant();
     enqueue(
         at_time(&store, &clock, due),
@@ -216,7 +216,7 @@ pub(super) async fn a_delay_before_the_claim_shortens_its_window(backend: Backen
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let sender = memory_sender();
     let budget = send_budget();
     let read_at = instant();
@@ -291,7 +291,7 @@ pub(super) async fn a_claim_without_a_send_and_its_marks_left_is_released_unsent
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     let first = instant();
     let row = enqueue(
         at_time(&store, &clock, first - Duration::seconds(1)),

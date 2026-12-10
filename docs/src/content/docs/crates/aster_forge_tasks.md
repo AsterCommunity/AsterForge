@@ -702,8 +702,8 @@ let ready = run_product_migrations::<Migrator>(
     clock.clone(),
 )
 .await?;
-let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready)?;
-let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready)?;
+let lease_store = aster_forge_runtime::RuntimeLeaseDbStore::connect(&ready, ())?;
+let schedule_store = aster_forge_tasks::ScheduledTaskDbStore::connect(&ready, ())?;
 ```
 
 不跑 migration 的运行时用 `SchemaPreflight::new(&db, clock.clone()).require::<RuntimeLeaseDbStore>().require::<ScheduledTaskDbStore>().run().await?`，再从同一个 `ForgeReady` 分别建两个 store。store 在启动时建一次，clone 进 `LeasedScheduledRuntimeConfig`；没有别的构造函数，entity 不公开。

@@ -80,7 +80,7 @@ pub(super) async fn test_support_reads_return_the_stored_rows(backend: Backend) 
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
     let store =
-        MailOutboxStore::connect_with(&ready_at(&db, &clock).await, instance()).expect("store");
+        MailOutboxStore::connect(&ready_at(&db, &clock).await, instance()).expect("store");
     assert_eq!(store.find(1).await.expect("find"), None);
     assert_eq!(
         store.find_latest(&[ACTIVATION]).await.expect("latest"),

@@ -59,7 +59,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         aster_forge_db::clock::Clock::new(source.clone()),
     )
     .await?;
-    let accounts = AccountStore::connect_with(&ready, RegistrationWindow::secs::<86400>())?;
+    let accounts = AccountStore::connect(&ready, RegistrationWindow::secs::<86400>())?;
     let key = JwtKey::hmac([42; 32])?; // A product loads a dedicated random signing key.
     let domain = JwtDomain::new("product", "local-web")?;
     let sessions = Sessions::connect(

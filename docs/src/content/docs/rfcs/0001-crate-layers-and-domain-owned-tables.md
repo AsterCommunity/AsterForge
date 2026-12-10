@@ -219,8 +219,8 @@ let forge = ForgeMigrations::new()
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 
 // store 只能拿 ready 构造；只在内存里核对，不查数据库
-let audit = AuditLogStore::connect(&ready)?;
-let mail = MailOutboxStore::connect(&ready)?;
+let audit = AuditLogStore::connect(&ready, ())?;
+let mail = MailOutboxStore::connect(&ready, ())?;
 ```
 
 `run_product_migrations` 按顺序执行：
@@ -240,7 +240,7 @@ let mail = MailOutboxStore::connect(&ready)?;
 - **跨领域依赖必须声明**：条目只能用外键引用另一个领域的表，而且它的集合要先声明依赖那个领域（2026-12-08 修订）。不同领域 extend 的先后顺序不影响结果。同一个领域被 extend 两次时报错。
 - **fail-fast**：历史表中有本次构建不认识的条目时（例如去掉了某个领域），启动失败，沿用 #170 的 `UnknownHistory`。
 - **`ForgeReady` 只有一个构造入口**：`aster_forge_db::schema` 中的校验函数，查完数据库、没有缺失项才返回它。它包含**校验时使用的连接**和**已校验的表清单**。store 从它取得默认连接，因此 store 使用的一定是被校验过的那个连接，不会出现"校验 A 库、使用 B 库"。
-- **`S::connect(&ready)` 是同步的，不查数据库**：只核对 `S::tables()` 的每一张表、每一列是否都在 `ready` 的清单里。缺失时在启动时报错，写明 store、领域、表和列，并提示 extend 哪个领域的迁移，例如 `store AuditLogStore (domain \`com.astercosm.forge.audit\`) requires table aster_forge_audit_logs, which was not verified — extend \`com.astercosm.forge.audit\`'s migrations`。领域 crate 只需提供 `const DOMAIN: ReverseDns`、`type Config`、`tables()` 和 `assemble()`，`connect` 和 `connect_with` 由 `ForgeStore` trait 统一实现：没有配置的 store（`Config = ()`）用 `S::connect(&ready)`，有必需输入的 store 用 `S::connect_with(&ready, config)`（例如验证令牌 store 的 `CodeHashKey`、system config 的 registry）。必需输入属于构造本身，store 才不会以“配置了一半”的状态存在。领域 crate 只定义一次领域常量（`ReverseDns::new` 在编译期检查格式），store 和迁移集合都引用它，因此两边不会对不上。
+- **`S::connect(&ready, ())` 是同步的，不查数据库**：只核对 `S::tables()` 的每一张表、每一列是否都在 `ready` 的清单里。缺失时在启动时报错，写明 store、领域、表和列，并提示 extend 哪个领域的迁移，例如 `store AuditLogStore (domain \`com.astercosm.forge.audit\`) requires table aster_forge_audit_logs, which was not verified — extend \`com.astercosm.forge.audit\`'s migrations`。领域 crate 只需提供 `const DOMAIN: ReverseDns`、`type Config`、`tables()` 和 `assemble()`，`connect` 和 `connect` 由 `ForgeStore` trait 统一实现：没有配置的 store（`Config = ()`）用 `S::connect(&ready, ())`，有必需输入的 store 用 `S::connect(&ready, config)`（例如验证令牌 store 的 `CodeHashKey`、system config 的 registry）。必需输入属于构造本身，store 才不会以“配置了一半”的状态存在。领域 crate 只定义一次领域常量（`ReverseDns::new` 在编译期检查格式），store 和迁移集合都引用它，因此两边不会对不上。
 - **连接归属（原 #172 D2）**：store 持有 `ForgeReady` 中的连接，作为默认连接。需要和产品数据在同一事务中提交的写入，提供接收 `txn: &impl aster_forge_db::transaction::InTransaction` 的 `_in` 变体（sealed：只有事务本身和只借出语句能力的 `TransactionRef`，连接池编译不过）。读写分离时（例如读副本），读连接用**单独的 store 实例**：产品为读连接拿到一个 `ForgeReady`（例如对 `DbHandles::reader()` 做 `SchemaPreflight`），再从它 connect 第二个 store，这个 store 的读都走读连接。store 不提供按方法显式传入连接的变体，每种需要只有一个 API：默认连接，或者事务用的 `_in`。
 - **只跑运行时的消费方**（不开 `migrations` feature）用 `SchemaPreflight::new(&db, clock.clone()).require::<S>()…run().await?` 得到 `ForgeReady`，调用的是同一个校验函数。同一个 store 被 require 两次时报错。
 - **不使用按元组长度生成 impl 的宏**：所有"收集多个"的 API 都用链式调用，builder 内部只保存普通数据（同 `aster_forge_runtime` 的 `register_bundle`）。
