@@ -23,8 +23,6 @@
 use std::borrow::Cow;
 
 mod backend;
-#[cfg(feature = "bloom")]
-pub mod bloom;
 mod group;
 #[cfg(feature = "runtime-component")]
 mod health;

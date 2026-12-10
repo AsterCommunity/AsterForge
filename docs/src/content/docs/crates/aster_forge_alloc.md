@@ -44,8 +44,19 @@ static GLOBAL: aster_forge_alloc::TrackingAlloc = aster_forge_alloc::TrackingAll
 然后通过统一入口读取：
 
 ```rust
-let (allocated_mib, peak_mib) = aster_forge_alloc::stats();
+let stats = aster_forge_alloc::stats();
+// system allocator: allocated_bytes 和 peak_bytes 有值，resident_bytes 是 None
+let allocated = stats.allocated_bytes;
+let peak = stats.peak_bytes;
 ```
+
+`stats()` 返回 `AllocStats { allocated_bytes, peak_bytes, resident_bytes }`，单位都是字节，类型都是 `Option<u64>`。哪个字段有值只取决于构建选的 allocator，见下表；调用方按字段名读，不会把 resident 当成 peak。
+
+| 构建 | `allocated_bytes` | `peak_bytes` | `resident_bytes` |
+| --- | --- | --- | --- |
+| system allocator + `TrackingAlloc` | 有 | 有 | `None` |
+| `jemalloc-stats` | jemalloc `stats.allocated` | `None` | jemalloc `stats.resident` |
+| 只开 `jemalloc` | `None` | `None` | `None` |
 
 这组值适合展示为近似运行时诊断，不适合作为精确计费或资源限制依据。
 
@@ -57,14 +68,11 @@ let (allocated_mib, peak_mib) = aster_forge_alloc::stats();
 aster_forge_alloc = { git = "https://github.com/AsterCommunity/AsterForge", features = ["jemalloc-stats"] }
 ```
 
-`stats()` 返回：
-
-- allocated MiB
-- resident MiB
+`stats()` 的 `allocated_bytes` 和 `resident_bytes` 有值，`peak_bytes` 是 `None`（jemalloc 不记录峰值）。某项读取失败时该字段是 `None`。
 
 `stats()` 每次调用先刷新 jemalloc 的 stats epoch。刷新失败时继续读取（数值可能过期），并按边沿记录：第一次失败记 `WARN`，之后重复失败记 `DEBUG`，恢复后的第一次成功记 `INFO`；指标抓取频繁调用 `stats()`，所以持续故障只产生一条警告。
 
-如果只启用 `jemalloc` 而不启用 `jemalloc-stats`，`stats()` 返回 `(0.0, 0.0)`。这是刻意设计，避免在不需要 stats 的构建里强行依赖 jemalloc ctl。
+如果只启用 `jemalloc` 而不启用 `jemalloc-stats`，`stats()` 的三个字段都是 `None`。这是刻意设计，避免在不需要 stats 的构建里强行依赖 jemalloc ctl；`None` 而不是 0，调用方不会把"没读"展示成"零占用"。
 
 ## 接入边界
 

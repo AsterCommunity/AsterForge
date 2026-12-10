@@ -48,11 +48,10 @@ checks = ["test", "clippy"]
 
 [package.metadata.docs.rs]
 # The Redis backend, with `redis-rustls` (default) as its TLS backend.
-features = ["bloom", "redis", "runtime-component"]
+features = ["redis", "runtime-component"]
 
 [features]
 default = ["memory", "redis-rustls"]
-bloom = ["dep:bloomfilter", "dep:parking_lot"]
 memory = []
 # The Redis backend. Its TLS backend is `redis-rustls` (default) or the product's choice on
 # aster_forge_redis.
@@ -72,10 +71,8 @@ aster_forge_utils.workspace = true
 aster_forge_runtime = { workspace = true, optional = true }
 aster_forge_redis = { workspace = true, optional = true }
 async-trait.workspace = true
-bloomfilter = { workspace = true, optional = true }
 chrono.workspace = true
 moka.workspace = true
-parking_lot = { workspace = true, optional = true }
 # Generations and entry versions that never repeat (cache groups).
 rand.workspace = true
 redis = { workspace = true, optional = true }
@@ -97,7 +94,7 @@ testcontainers.workspace = true
 name = "cache"
 path = "benches/cache.rs"
 harness = false
-required-features = ["bloom", "memory"]
+required-features = ["memory"]
 
 [[test]]
 name = "cache"

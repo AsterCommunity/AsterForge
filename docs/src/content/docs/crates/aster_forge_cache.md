@@ -15,7 +15,6 @@ title: "aster_forge_cache"
 - 本地开发或 Redis 不可用时回退到内存缓存。
 - 多个服务复用同样的 Redis 健康检查和 fallback 逻辑。
 - 需要原子 `take`、`set if absent` 或 prefix invalidation。
-- 需要 Bloom filter 为 cache-aside 查询提供低成本的存在性预筛选。
 
 不适合放在这里的内容：
 
@@ -31,7 +30,6 @@ title: "aster_forge_cache"
 
 可选 feature：
 
-- `bloom`：启用并发 Bloom filter 和原子流式重建 session。
 - `redis`：启用 Redis backend，连接经 `aster_forge_redis` 构造（URL 或 base URL 加凭据、`ConnectionManager` 的超时和重连上限）。Redis backend 内部使用 memory fallback，所以会自动启用 `memory`。TLS 后端见上文：默认 `redis-rustls`，否则在 `aster_forge_redis` 上选。
 - `redis-rustls`（默认）：`redis` 开启时给 `aster_forge_redis` 选 `rustls-aws-lc-rs`。
 - `runtime-component`：启用 `cache_health_component(...)` 等 runtime health 组件。
@@ -46,12 +44,6 @@ aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", defa
 
 ```toml
 aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["redis", "runtime-component"] }
-```
-
-同时使用 Bloom 和内存/Redis backend 时：
-
-```toml
-aster_forge_cache = { git = "https://github.com/AsterCommunity/AsterForge", default-features = false, features = ["bloom", "redis"] }
 ```
 
 ## 配置结构
@@ -327,36 +319,6 @@ Redis backend 有健康检查和 fallback circuit。fallback circuit 只对可�
 
 Forge 只负责后端机制，不负责产品可用性策略。
 
-## Bloom filter
-
-`bloom` feature 提供：
-
-- `aster_forge_cache::bloom::BloomConfig`
-- `aster_forge_cache::bloom::BloomFilter`
-- `aster_forge_cache::bloom::BloomRebuild`
-- `aster_forge_cache::bloom::BloomError`
-
-产品直接组合这些 primitive，并保留自己的查询顺序、key 规范、TTL、持久化来源和 false-positive 处理：
-
-```rust
-use std::sync::Arc;
-
-use aster_forge_cache::bloom::{BloomConfig, BloomFilter};
-
-let filter = Arc::new(BloomFilter::new(BloomConfig::new(10_000, 0.001))?);
-filter.insert("short-code");
-
-if filter.contains("short-code") {
-    // Continue with the product-owned negative/object/storage lookup chain.
-}
-```
-
-大数据集重建使用 `start_rebuild()` 创建 session，逐批调用 `insert_many()`，数据源完整结束后再 `commit()`。commit 前读取端继续使用旧 filter；重建期间的并发 `insert()` 会被记录并合并到新 filter。数据源报错时直接丢弃 session，旧 filter 保持可用。
-
-同一 filter 只允许一个 active rebuild。重建期间再次调用 `start_rebuild()` 或 `clear()` 会返回 `BloomError::RebuildInProgress`，避免清空并发写入 buffer。
-
-`new()`、`clear()` 和 `start_rebuild()` 在 `false_positive_rate` 不在 (0, 1) 开区间内（含 NaN）时返回 `BloomError::InvalidFalsePositiveRate`，读不到随机种子时返回 `BloomError::SeedUnavailable`。
-
 ## 健康检查
 
 需要 Cargo feature：`runtime-component`。
@@ -436,10 +398,10 @@ cargo test -p aster_forge_cache --features redis
 
 共享容器在多次运行之间保留数据，测试 key 必须带进程唯一前缀，crate 内的 `unique_key(...)` helper 已处理。
 
-primitive benchmark 位于 `crates/aster_forge_cache/benches/cache.rs`，覆盖 Bloom check/insert/bulk insert 和 memory backend get/set/delete。只编译 benchmark：
+primitive benchmark 位于 `crates/aster_forge_cache/benches/cache.rs`，覆盖 memory backend get/set/delete 和 group invalidation。只编译 benchmark：
 
 ```bash
-cargo bench -p aster_forge_cache --features bloom,memory --no-run
+cargo bench -p aster_forge_cache --features memory --no-run
 ```
 
 ## 参考项目

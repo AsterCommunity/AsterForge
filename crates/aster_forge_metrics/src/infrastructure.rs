@@ -39,7 +39,7 @@ crate::product_metrics! {
         uptime_seconds: gauge("", "process.uptime", "process.uptime under astercosm-metrics/v1.", &[]).with_unit("s"),
         observation_failures: observable_counter("", "aster.observability.failures", "aster.observability.failures under astercosm-metrics/v1.", &["component", "operation"]).with_unit("{failure}"),
         #[cfg(feature = "allocator-metrics")]
-        process_heap_memory_mib: gauge("", "aster.process.heap", "aster.process.heap under astercosm-metrics/v1.", &["kind"]).with_unit("By"),
+        process_heap_bytes: gauge("", "aster.process.heap", "aster.process.heap under astercosm-metrics/v1.", &["kind"]).with_unit("By"),
         #[cfg(feature = "otlp")]
         exporter_successes: observable_counter("", "aster.telemetry.exports", "aster.telemetry.exports under astercosm-metrics/v1.", &["exporter"]).with_unit("{export}"),
         #[cfg(feature = "otlp")]
@@ -591,15 +591,19 @@ fn sample_system_metrics(
     }
     #[cfg(feature = "allocator-metrics")]
     {
-        let (allocated, resident) = aster_forge_alloc::stats();
-        recorder
-            .metrics
-            .process_heap_memory_mib
-            .set(&["allocated"], allocated * 1024.0 * 1024.0);
-        recorder
-            .metrics
-            .process_heap_memory_mib
-            .set(&["peak_or_resident"], resident * 1024.0 * 1024.0);
+        let stats = aster_forge_alloc::stats();
+        for (kind, value) in [
+            ("allocated", stats.allocated_bytes),
+            ("peak", stats.peak_bytes),
+            ("resident", stats.resident_bytes),
+        ] {
+            if let Some(bytes) = value {
+                recorder
+                    .metrics
+                    .process_heap_bytes
+                    .set(&[kind], metric_u64(bytes));
+            }
+        }
     }
 }
 
