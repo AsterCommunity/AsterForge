@@ -117,6 +117,18 @@ fn validates_complete_single_root_and_declarations() {
         validate_xml_input(b"<!DOCTYPE a [<!ENTITY x 'boom'>]><a>&x;</a>", policy),
         Err(XmlSafetyError::ExternalEntity)
     );
+    // Every document type declaration is refused, also one without entities: there is no switch
+    // to open (RFC 4918 §20.6 for WebDAV).
+    assert_eq!(
+        validate_xml_input(b"<!DOCTYPE a><a/>", policy),
+        Err(XmlSafetyError::ExternalEntity)
+    );
+    assert!(matches!(
+        aster_forge_xml::BorrowedDocument::parse(b"<!DOCTYPE a><a/>"),
+        Err(aster_forge_xml::XmlError::Safety(
+            XmlSafetyError::ExternalEntity
+        ))
+    ));
     assert_eq!(
         validate_xml_input(b"<!ENTITY x 'boom'><a/>", policy),
         Err(XmlSafetyError::ExternalEntity)

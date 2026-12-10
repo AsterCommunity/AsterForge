@@ -295,6 +295,72 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Changing your own password (#230, #153)** — `AccountFlows::change_password(&Sessions,
+  PasswordChangeRequest { proof, current, new, source }, lifetimes, ctx)`, the one entry, from a
+  full session or one restricted to a password change. The new password must differ, the current
+  one is checked by the product's verifier (its backoff, one hash), and the new one hashed by
+  `hash_new_password`, all before any lock. One transaction under the account's lock with a recent
+  sign-in (`Recency::Recent`) sets it and clears a due change, moves the session version (every
+  other session and pending sign-in ends; the changing session is carried over to the new version
+  with a new pair, returned in `PasswordChange::Changed`), ends the outstanding reset links by
+  purpose, mails the "password changed" notice and audits `AccountEvent::PasswordChanged`. Second
+  factors and passkeys stay.
+- **Deleting an account, step 1 of the two-step deletion (#230, #153)** —
+  `AccountFlows::delete_account_in(held, NameAfterDeletion::{Reserve, Release}, ctx)`, its own
+  entry under `lock_for_admin`'s `AdminHeld`, decided by the new required hook
+  `AccountHooks::may_delete_in` (a refusal only audited). In one transaction, in the lock order,
+  it deletes everything that reaches the account (its sessions and pending sign-ins, second
+  factors, allowance slots, links and codes) and runs the product's `remove_credentials_in`; the
+  new required hook `account_deleted_in(txn, account)` closes the product's public access and
+  inserts its purge task, so the task commits with the deletion or neither does. The row is
+  marked deleted (address, standing, hash and pending address cleared, status disabled) and kept
+  for the keys that point at it; the name is kept, or released to `~<id>`. The answer is
+  `AccountDeletion::Deleted(DeletedAccount)`: no live account's lock is handed back.
+  `AccountFlows::release_deleted_name_in` releases a kept name later, under the new
+  `AccountStore::lock_deleted_for_admin` (`DeletedAdminHeld`), decided by the new required hook
+  `may_release_name_in` and audited (`AdminAction::ReleaseName`). `FlowAudit::account()` returns
+  `AuditedAccount::{Live, Deleted}`. The product's purge task works in batches under
+  `lock_deleted` and deletes its profile row last. A test classifies every table of every crate's
+  schema snapshots by what a deletion does with it.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `may_delete_in`,
+  `may_release_name_in` and `account_deleted_in`; `FlowAudit::account` returns `AuditedAccount`.
+- **`ExternalIdentityStore::delete_account_in` also deletes the account's pending link offers
+  (#230)** — the pending sign-ins that offer to link to the deleted account (its id and the
+  address they show), key by key, skipping a row another sign-in holds.
+- **Administration of an account (#230, #153)** — `AccountFlows::administer_in(held, &changes,
+  ctx)`, under the `AdminHeld` that `AccountStore::lock_for_admin` gives, in the product's
+  transaction: the one way an administrator changes an account, a batch all or nothing (a
+  product's multi-field update is one call; 47, 2026-12-10). A batch naming one kind of change
+  twice, or disabling together with a temporary password, is refused up front
+  (`FlowError::ConflictingChanges`). The new required hook
+  `AccountHooks::may_administer_in(txn, actor, target, &change)` decides each change under the
+  locks; one `false` refuses the batch (each refused change audited,
+  `AccountEvent::AdministrationRefused`, nothing else written). Every check runs before any write,
+  in a fixed order, and the writes follow in that order with one session-version bump. Changes
+  (`AdminChange`):
+  - `RequirePasswordChange` signs the account out everywhere; new sessions are restricted to the
+    change and bearer sessions refused;
+  - `TemporaryPassword(&NewPasswordHash, OtherWaysIn::{Keep, Remove})` sets it with a change due,
+    ends the sessions and the outstanding reset links, mails the "password changed" notice, turns
+    an account awaiting a claim assumed, and with `Remove` runs `remove_credentials_in`; a
+    disabled account is refused. The hash comes from the new public
+    `CredentialVerifier::hash_new_password`, within the sign-in's password limit: the one way to
+    set an account's password (the reset uses it too);
+  - `Status` ends the sessions, disabling also the reset links;
+  - `EndSessions`;
+  - `Activate` (awaiting activation → assumed, out of its window: an administrator can waive
+    the proof of the address, not supply it);
+  - `RemoveSecondFactor` (through the new `SecondFactors` slot: `Mfa(MfaStore)` or
+    `None(NoSecondFactors)`), which ends the sessions and mails a notice
+    (`FlowMail::SecondFactorRemoved`);
+  - `Rename`, which claims the name as a registration does and reads other accounts' names with
+    a locking read (a held, live or deleted account's name is taken; an account awaiting
+    activation is not renamed unless activated in the same batch).
+  Returns `Administered` (the lock at the last stage, the batch's `AdminOutcome`, the changes
+  written, whether a notice was mailed). Each change is audited as
+  `AccountEvent::Administered(AdminAction)` with `FlowAudit::actor`.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `may_administer_in`;
+  `FlowStores::connect` takes `SecondFactors`.
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
@@ -1856,6 +1922,40 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **`aster_forge_webdav`, `aster_forge_xml`: both WebDAV transports take the origin the same way,
+  and XML refuses every DTD with no switch (breaking, #619)** — the Actix transport took the
+  request's origin from `connection_info()`, which trusts `Forwarded` and `X-Forwarded-*`, while the
+  Axum transport read `X-Forwarded-Proto`; the two dropped or refused a response header they could
+  not carry differently; the XML DTD switch was never enabled or tested; and three WebDAV-only
+  error variants lived in the generic XML crate.
+  - `transport::{actix, axum}::{request_head, request_target}` take `origin:
+    Option<&DavRequestOrigin>`: the product's configured origin, else the request's own target
+    authority or its one `Host` ([RFC 9110 §7.2](https://www.rfc-editor.org/rfc/rfc9110#section-7.2);
+    none, two or an invalid one is 400 per [RFC 9112 §3.2](https://www.rfc-editor.org/rfc/rfc9112#section-3.2)).
+    `Forwarded` and `X-Forwarded-*` are never read
+    ([RFC 7239 §8](https://www.rfc-editor.org/rfc/rfc7239#section-8)). `DavRequestOrigin` is
+    parsed once from `"https://dav.example"` (`FromStr`, `DavRequestOriginError`); its fields are
+    private, and the absolute URIs of `Destination` (RFC 4918 §10.3) and `If` (§10.4) are compared
+    with it (scheme and host without case, default ports). `wire::headers::destination_relative_path`
+    takes `&DavRequestOrigin` instead of a scheme and host.
+  - Both adapters carry every response header line, repeated ones included, and answer 500 for a
+    header the framework cannot carry (Actix dropped it). One suite, `tests/transport.rs`, runs
+    each case through both.
+  - `aster_forge_xml`: `ParseOptions::allow_dtd`, `XmlSafetyPolicy::reject_doctype` and
+    `XmlStreamEvent::DocType` are gone; a document type declaration is always
+    `XmlSafetyError::ExternalEntity`, which WebDAV answers with `DAV:no-external-entities`
+    ([RFC 4918 §20.6](https://www.rfc-editor.org/rfc/rfc4918#section-20.6)).
+    `XmlDataProblem::{ConflictingNamespaceBinding, ConflictingDefaultNamespace, InvalidStatusCode}`
+    move into `aster_forge_webdav`, which alone produced them.
+
+  | Before | After |
+  | --- | --- |
+  | `transport::actix::request_target(&req, prefix)` (origin from `connection_info()`) | `transport::actix::request_target(&req, prefix, Some(&origin))` or `None` for the request's `Host` |
+  | `transport::axum::request_head(&req, prefix)` (scheme from `X-Forwarded-Proto`) | `transport::axum::request_head(&req, prefix, Some(&origin))` |
+  | `DavRequestOrigin { scheme, host }` | `"https://dav.example".parse::<DavRequestOrigin>()?` |
+  | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
+  | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
 - **One `ForgeStore::connect` (breaking, #611, 47's D5)** — `connect(&ready, config)` is the one
   way to build a store; `connect_with` is gone, and a store without configuration

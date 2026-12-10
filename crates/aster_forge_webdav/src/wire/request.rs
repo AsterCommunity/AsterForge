@@ -10,6 +10,12 @@ use crate::wire::headers::{
 };
 use crate::{path::DavPath, wire::headers::DavOverwrite};
 
+mod origin;
+
+#[cfg(any(feature = "actix", feature = "axum"))]
+pub(crate) use origin::request_origin;
+pub use origin::{DavRequestOrigin, DavRequestOriginError};
+
 /// `WebDAV` method recognized by the protocol layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DavMethod {
@@ -412,22 +418,13 @@ impl Iterator for DavMethodSetIter {
     }
 }
 
-/// Request origin needed for same-origin tagged URI and destination validation.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DavRequestOrigin {
-    /// Request scheme, resolved from the URI or forwarded headers.
-    pub scheme: String,
-    /// Request authority used for absolute URI and `Destination` comparison.
-    pub host: String,
-}
-
 /// Parsed request target shared by known and unknown method handling.
 ///
 /// Only [`DavRequestHead::parse_target`] builds one, so its path is the request's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavRequestTarget<'a> {
     target: DavPath,
-    /// Origin used for same-origin validation of absolute targets and destinations.
+    /// The server's configured origin, for absolute `Destination` and `If` URIs.
     pub origin: DavRequestOrigin,
     /// Mount prefix the target was stripped of, for rebuilding external hrefs.
     pub mount_path: &'a str,
@@ -549,8 +546,7 @@ impl DavRequestHead {
                 Some(destination_relative_path(
                     headers,
                     request_target.mount_path,
-                    &request_target.origin.scheme,
-                    &request_target.origin.host,
+                    &request_target.origin,
                 )?),
             ),
             _ => (DavOverwrite::Allowed, None),

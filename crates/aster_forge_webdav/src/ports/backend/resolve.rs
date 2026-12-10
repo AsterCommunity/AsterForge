@@ -105,7 +105,7 @@ pub trait DavResolve: Send + Sync {
 ///
 /// ```
 /// use aster_forge_webdav::wire::request::{DavMethod, DavRequestHead, DavRequestOrigin};
-/// let origin = DavRequestOrigin { scheme: "https".to_owned(), host: "dav.example".to_owned() };
+/// let origin: DavRequestOrigin = "https://dav.example".parse().unwrap();
 /// let uri = "/webdav/a.txt".parse().unwrap();
 /// let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).unwrap();
 /// let mut head =
@@ -116,7 +116,7 @@ pub trait DavResolve: Send + Sync {
 ///
 /// ```compile_fail
 /// use aster_forge_webdav::{path::DavPath, wire::request::{DavMethod, DavRequestHead, DavRequestOrigin}};
-/// let origin = DavRequestOrigin { scheme: "https".to_owned(), host: "dav.example".to_owned() };
+/// let origin: DavRequestOrigin = "https://dav.example".parse().unwrap();
 /// let uri = "/webdav/a.txt".parse().unwrap();
 /// let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).unwrap();
 /// let mut head =
@@ -126,7 +126,7 @@ pub trait DavResolve: Send + Sync {
 ///
 /// ```compile_fail
 /// use aster_forge_webdav::{path::DavPath, wire::request::{DavRequestOrigin, DavRequestTarget}};
-/// let origin = DavRequestOrigin { scheme: "https".to_owned(), host: "dav.example".to_owned() };
+/// let origin: DavRequestOrigin = "https://dav.example".parse().unwrap();
 /// let forged = DavRequestTarget {
 ///     target: DavPath::new("/destination.txt").unwrap(),
 ///     origin,
