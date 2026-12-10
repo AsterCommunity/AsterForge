@@ -301,8 +301,8 @@ async fn the_outbound_http_argument_configures_the_otlp_exporter() {
     config.otlp_metrics.enabled = true;
     config.otlp_metrics.endpoint = "http://collector.invalid/v1/metrics".into();
     config.otlp_metrics.timeout_seconds = 5;
-    let outbound = aster_forge_http::HttpClient::builder()
-        .proxy(reqwest::Proxy::all(&proxy_url).unwrap());
+    let outbound =
+        aster_forge_http::HttpClient::builder().proxy(reqwest::Proxy::all(&proxy_url).unwrap());
     let provider = config.create_provider(identity(), Some(outbound)).unwrap();
     let recorder =
         aster_forge_metrics::InfrastructureMetricsRecorder::new(provider.clone()).unwrap();

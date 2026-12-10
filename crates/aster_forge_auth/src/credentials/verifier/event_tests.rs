@@ -6,8 +6,7 @@ use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, CacheMetrics, MemoryCache};
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password,
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;

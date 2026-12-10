@@ -294,7 +294,9 @@ impl ObservabilityConfig {
         };
         #[cfg(feature = "otlp")]
         let builder = if self.otlp_metrics.enabled {
-            builder.with_otlp(self.otlp_transport(otlp_outbound_http))?.0
+            builder
+                .with_otlp(self.otlp_transport(otlp_outbound_http))?
+                .0
         } else {
             builder
         };

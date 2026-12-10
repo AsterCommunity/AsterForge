@@ -5,8 +5,7 @@ use std::time::Duration;
 
 use aster_forge_cache::{CacheBackend, MemoryCache};
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password,
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
 
 use super::*;

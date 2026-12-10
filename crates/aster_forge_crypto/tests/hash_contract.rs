@@ -4,8 +4,7 @@
 
 use aster_forge_crypto::{
     CryptoError, HmacAlgorithm, PasswordHashPolicy, PasswordHashVerificationLimits,
-    PasswordHashWorkFactor, bytes_to_hex, hash_password, hmac_sign,
-    verify_password,
+    PasswordHashWorkFactor, bytes_to_hex, hash_password, hmac_sign, verify_password,
 };
 
 fn lightweight_policy() -> PasswordHashPolicy {
@@ -95,8 +94,7 @@ fn public_detailed_verification_marks_old_default_for_rehash() {
     let hash = hash_password("legacy password", &legacy_policy).unwrap();
 
     let verification =
-        verify_password("legacy password", &hash, &PasswordHashPolicy::default())
-            .unwrap();
+        verify_password("legacy password", &hash, &PasswordHashPolicy::default()).unwrap();
     assert!(verification.is_valid);
     assert!(verification.needs_rehash);
 }
@@ -104,7 +102,11 @@ fn public_detailed_verification_marks_old_default_for_rehash() {
 #[test]
 fn public_error_and_hmac_contracts_remain_stable() {
     assert!(matches!(
-        verify_password("password", "not-a-phc-string", &PasswordHashPolicy::default()),
+        verify_password(
+            "password",
+            "not-a-phc-string",
+            &PasswordHashPolicy::default()
+        ),
         Err(CryptoError::MalformedPasswordHash(_))
     ));
     assert_eq!(

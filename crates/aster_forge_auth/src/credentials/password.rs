@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerification, hash_password,
-    verify_password,
+    PasswordHashPolicy, PasswordHashVerification, hash_password, verify_password,
 };
 use tokio::sync::Semaphore;
 
@@ -219,10 +218,8 @@ impl PasswordHashRuntime {
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let dummy =
-                |check| verify_password(&password, &dummy_hash, &policy).map(|_| check);
-            match stored_hash.map(|stored| verify_password(&password, &stored, &policy))
-            {
+            let dummy = |check| verify_password(&password, &dummy_hash, &policy).map(|_| check);
+            match stored_hash.map(|stored| verify_password(&password, &stored, &policy)) {
                 Some(Ok(verification)) => Ok(StoredHashCheck::Stored(verification)),
                 Some(Err(_)) => dummy(StoredHashCheck::UnusableStored),
                 None => dummy(StoredHashCheck::Dummy),

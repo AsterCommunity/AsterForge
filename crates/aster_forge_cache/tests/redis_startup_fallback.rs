@@ -7,9 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use aster_forge_cache::{
-    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheError,
-    CacheMetrics, GcraFallback, GcraLimiter, GcraSource, GcraStartupError, RedisEvictionPolicy,
-    create_cache,
+    CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheEndpoint, CacheError, CacheMetrics,
+    GcraFallback, GcraLimiter, GcraSource, GcraStartupError, RedisEvictionPolicy, create_cache,
 };
 use aster_forge_test::redis::AuthenticatedRedisTestContainer;
 use aster_forge_utils::time::SystemClock;
@@ -115,14 +114,20 @@ async fn a_redis_that_comes_up_after_startup_is_used_without_a_restart() {
     let container = AuthenticatedRedisTestContainer::start(PASSWORD).await;
     let port = free_port();
     let (cache, limiter) = started_without_redis(port).await;
-    assert_eq!(acquire(&limiter, "startup-fallback:before").await, GcraSource::LocalFallback);
+    assert_eq!(
+        acquire(&limiter, "startup-fallback:before").await,
+        GcraSource::LocalFallback
+    );
 
     forward(port, authority(container.base_url())).await;
     until_redis_answers(cache.as_ref())
         .await
         .expect("Redis answers through the forwarder");
 
-    assert_eq!(acquire(&limiter, "startup-fallback:after").await, GcraSource::Backend);
+    assert_eq!(
+        acquire(&limiter, "startup-fallback:after").await,
+        GcraSource::Backend
+    );
     cache
         .set_bytes("startup-fallback:key", b"in-redis".to_vec(), Some(60))
         .await;
@@ -183,7 +188,10 @@ async fn a_redis_that_comes_up_unfit_keeps_gcra_on_its_fallback() {
         panic!("the checks fail on an evicting Redis: {health:?}");
     };
     assert_eq!(policy, "allkeys-lru");
-    assert_eq!(acquire(&limiter, "startup-fallback:unfit").await, GcraSource::LocalFallback);
+    assert_eq!(
+        acquire(&limiter, "startup-fallback:unfit").await,
+        GcraSource::LocalFallback
+    );
     // The cache itself uses Redis.
     cache
         .set_bytes("startup-fallback:unfit-key", b"in-redis".to_vec(), Some(60))

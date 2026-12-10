@@ -215,10 +215,7 @@ async fn a_refused_first_connection_fails_the_first_command_as_unavailable() {
     };
     // The manager connects on its first command; that command fails as the connection did.
     let mut manager = super::connection_manager(client, policy).expect("a lazy manager");
-    let Err(failure) = redis::cmd("PING")
-        .query_async::<String>(&mut manager)
-        .await
-    else {
+    let Err(failure) = redis::cmd("PING").query_async::<String>(&mut manager).await else {
         panic!("nothing listens on port {port}");
     };
     let driver = RedisDriverError::from(failure);

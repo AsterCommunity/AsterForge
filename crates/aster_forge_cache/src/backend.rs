@@ -18,9 +18,7 @@ use std::sync::Arc;
 #[cfg(feature = "redis")]
 use crate::redis_endpoint_host;
 #[cfg(feature = "memory")]
-use crate::{
-    CacheBackendFailurePolicy, CacheConfig, CacheConfigProblem, CacheError, CacheMetrics,
-};
+use crate::{CacheBackendFailurePolicy, CacheConfig, CacheConfigProblem, CacheError, CacheMetrics};
 use crate::{
     CacheGroup, GcraError, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraStartupError,
     GroupFill, GroupLookup, RedisEvictionPolicy, Result,

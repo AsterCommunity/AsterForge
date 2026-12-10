@@ -9,10 +9,9 @@
 
 use crate::{
     CacheBackend, CacheBackendFailurePolicy, CacheEndpoint, CacheError, CacheEvent, CacheGroup,
-    CacheMetrics, GcraError,
-    GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource, GcraStartupError,
-    GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason, RedisEvictionPolicy, Result,
-    backend::memory::MemoryCache,
+    CacheMetrics, GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady,
+    GcraSource, GcraStartupError, GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason,
+    RedisEvictionPolicy, Result, backend::memory::MemoryCache,
 };
 use aster_forge_redis::RedisDriverError;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
@@ -632,7 +631,11 @@ where
             return GcraReadiness::Redis;
         };
         let now = Instant::now();
-        if deferred.failed.as_ref().is_some_and(|(_, retry_at)| now < *retry_at) {
+        if deferred
+            .failed
+            .as_ref()
+            .is_some_and(|(_, retry_at)| now < *retry_at)
+        {
             return GcraReadiness::Fallback;
         }
         let Ok(epoch) = self.availability.admit(now) else {
@@ -673,7 +676,8 @@ where
                 self.metrics.record_gcra(GcraEvent::LateChecksFailed);
                 deferred.failed = Some((
                     error,
-                    now.checked_add(REDIS_CACHE_FALLBACK_COOLDOWN).unwrap_or(now),
+                    now.checked_add(REDIS_CACHE_FALLBACK_COOLDOWN)
+                        .unwrap_or(now),
                 ));
                 GcraReadiness::Fallback
             }

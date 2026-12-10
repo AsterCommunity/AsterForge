@@ -49,7 +49,10 @@ pub fn cache_health_component(
 }
 
 /// Registers cache diagnostics health checks.
-fn register_cache_health_check(registry: &mut RuntimeComponentRegistry, cache: Arc<dyn CacheBackend>) {
+fn register_cache_health_check(
+    registry: &mut RuntimeComponentRegistry,
+    cache: Arc<dyn CacheBackend>,
+) {
     registry.component_health_with_options(
         CACHE_COMPONENT,
         RuntimeComponentKind::Cache,

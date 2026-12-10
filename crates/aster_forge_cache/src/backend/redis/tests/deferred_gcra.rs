@@ -119,7 +119,10 @@ async fn a_redis_that_comes_back_fit_takes_over_gcra_without_a_restart() {
     // The circuit's cooldown has passed, but Redis is still down: the probe fails and reopens it.
     expire_cooldown(&cache);
     assert_eq!(acquire(&cache).await, GcraSource::LocalFallback);
-    assert!(cache.redis_unavailable_for().is_some(), "the probe reopened the circuit");
+    assert!(
+        cache.redis_unavailable_for().is_some(),
+        "the probe reopened the circuit"
+    );
     assert_eq!(redis.gcra_call_count(), 0);
     assert_eq!(
         events(&recorder),
@@ -174,8 +177,7 @@ async fn a_redis_that_comes_back_unfit_keeps_gcra_on_the_fallback_until_fixed() 
     let second = logs.capture_future(acquire(&cache)).await;
     assert_eq!(second, GcraSource::LocalFallback);
     let Err(CacheError::GcraChecksFailed(GcraStartupError::RedisVersionUnsupported {
-        found,
-        ..
+        found, ..
     })) = logs.capture_future(cache.health_check()).await
     else {
         panic!("health reports the failed checks");

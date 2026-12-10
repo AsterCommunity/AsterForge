@@ -3,8 +3,7 @@
 use actix_web::http::{StatusCode, header};
 use actix_web::{App, test, web};
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password,
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
 use aster_forge_metrics::{
     MetricDescriptor, MetricsBasicAuthConfig, MetricsProvider, ObservabilityConfig, ProductCounter,

@@ -100,7 +100,9 @@ impl CacheBackend for FakeCache {
 }
 
 fn text<'a>(report: &'a aster_forge_runtime::HealthComponentReport, key: &str) -> Option<&'a str> {
-    report.detail(key).and_then(HealthComponentDetailValue::as_text)
+    report
+        .detail(key)
+        .and_then(HealthComponentDetailValue::as_text)
 }
 
 /// The probe decides: healthy when it passes, unhealthy when it fails for a reason that is not
@@ -136,7 +138,11 @@ async fn cache_component_reports_the_backend_probe_result() {
 #[tokio::test]
 async fn a_cache_on_its_local_fallback_is_degraded() {
     for health in [
-        (|| Err(CacheError::RedisFallbackMode { remaining_ms: 4_000 })) as fn() -> _,
+        (|| {
+            Err(CacheError::RedisFallbackMode {
+                remaining_ms: 4_000,
+            })
+        }) as fn() -> _,
         || Err(CacheError::RedisHealthCheckTimeout { timeout_ms: 250 }),
     ] {
         let report = check_cache_component(&FakeCache::failing("redis", health)).await;

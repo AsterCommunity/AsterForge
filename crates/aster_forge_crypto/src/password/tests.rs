@@ -93,7 +93,11 @@ fn password_hash_uses_fresh_salt() {
 #[test]
 fn malformed_and_unsupported_password_hashes_return_errors() {
     assert!(matches!(
-        verify_password("password", "not-a-password-hash", &PasswordHashPolicy::default()),
+        verify_password(
+            "password",
+            "not-a-password-hash",
+            &PasswordHashPolicy::default()
+        ),
         Err(CryptoError::MalformedPasswordHash(_))
     ));
 
@@ -211,15 +215,12 @@ fn verification_rejects_over_budget_work_factors_before_argon2_runs() {
 fn legacy_work_factor_verifies_and_requests_rehash() {
     let legacy = PasswordHashWorkFactor::new(19 * 1024, 2, 1, 32).unwrap();
     let hash = hash_with_work_factor("password", legacy);
-    let verification =
-        verify_password("password", &hash, &PasswordHashPolicy::default()).unwrap();
+    let verification = verify_password("password", &hash, &PasswordHashPolicy::default()).unwrap();
 
     assert!(verification.is_valid);
     assert!(verification.needs_rehash);
 
-    let wrong =
-        verify_password("wrong password", &hash, &PasswordHashPolicy::default())
-            .unwrap();
+    let wrong = verify_password("wrong password", &hash, &PasswordHashPolicy::default()).unwrap();
     assert!(!wrong.is_valid);
     assert!(!wrong.needs_rehash);
 }

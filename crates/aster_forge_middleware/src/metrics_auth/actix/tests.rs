@@ -4,8 +4,7 @@ use std::rc::Rc;
 use actix_web::http::StatusCode;
 use actix_web::{App, HttpResponse, test as actix_test, web};
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    hash_password,
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
 use futures::FutureExt;
 

@@ -673,7 +673,9 @@ async fn test_the_scope_is_the_constructed_backends() {
 #[cfg(feature = "redis")]
 #[tokio::test]
 async fn test_a_startup_fallback_keeps_the_redis_scope_and_decides_locally() {
-    use aster_forge_cache::{CacheScope, GcraFallback, GcraLimiter, GcraSource, RedisEvictionPolicy};
+    use aster_forge_cache::{
+        CacheScope, GcraFallback, GcraLimiter, GcraSource, RedisEvictionPolicy,
+    };
     let cache = aster_forge_cache::create_cache(
         &CacheConfig {
             backend: "redis".to_string(),
