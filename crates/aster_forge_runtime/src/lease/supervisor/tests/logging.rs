@@ -14,7 +14,6 @@ use tokio_util::sync::CancellationToken;
 use super::node;
 use crate::lease::supervisor::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
-    RuntimeLeaseStore, run_runtime_lease_supervisor,
 };
 
 const FAILED: &str = "runtime lease acquisition failed; retrying after the standby interval";
@@ -35,7 +34,7 @@ struct FlakyStore {
 }
 
 #[async_trait::async_trait]
-impl RuntimeLeaseStore for Arc<FlakyStore> {
+impl crate::lease::supervisor::RuntimeLeaseStore for Arc<FlakyStore> {
     type Error = Unavailable;
 
     async fn try_acquire(
@@ -77,7 +76,7 @@ async fn acquisition_failures_warn_once_and_lease_events_run_in_the_lease_span()
     logs.capture_future(async {
         let workload_started = started.clone();
         tokio::join!(
-            run_runtime_lease_supervisor(
+            crate::lease::supervisor::supervise(
                 store.clone(),
                 config,
                 shutdown.clone(),

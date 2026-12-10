@@ -10,6 +10,7 @@ use super::{RuntimeLeaseConfig, runtime_lease_expires_at};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::LATEST_STORABLE;
 
+mod health;
 mod logging;
 mod supervisor;
 

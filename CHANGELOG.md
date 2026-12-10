@@ -1993,6 +1993,25 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
+  #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`
+  and the chained setters; `safety_margin` unset is one fifth of the TTL (no zero sentinel).
+  `LeasedScheduledRuntimeConfig::new(namespace, lease, lease_store, schedule_store, state,
+  panic_outcome, record_outcome)` takes that `RuntimeLeaseConfig` in place of the lease id and
+  owner id, and its `lease_ttl`, `lease_renew_interval`, `lease_standby_retry_interval` and
+  `lease_safety_margin` setters are removed. `RuntimeLeaseStore` and `ScheduledTaskStore` are
+  crate-private (Forge's own test doubles only): `run_runtime_lease_supervisor` (feature `store`)
+  takes a `RuntimeLeaseDbStore` and a `&RuntimeLeaseHealth`, the leased scheduled group (now
+  feature `store` of `aster_forge_tasks`) takes `RuntimeLeaseDbStore` and `ScheduledTaskDbStore`,
+  and `ScheduledRuntimeTaskGroup` lost its store parameter. Both database stores have the methods
+  as their own (`try_acquire`, `renew`, `release`; `ensure_scheduled_task`, `claim_scheduled_task`,
+  `renew_scheduled_task_claim`, `release_scheduled_task_claim`, `complete_scheduled_task`): drop
+  the `use ..Store as _` imports. New `RuntimeLeaseHealth`: whether the lease store answers, as the
+  supervisor last saw it; a leased group's `TaskRuntimeStatus` reads it.
+- **Task temp cleanup is best effort (breaking, #640)** — `cleanup_task_temp_dir_for_lease` and
+  `cleanup_task_temp_dir_for_task` (were `.._in_root`) return nothing: they never failed (a
+  failure is logged at WARN). `prepare_task_temp_dir` (was `prepare_task_temp_dir_in_root`) fails
+  only when creating the directory fails.
 - **No awaiting-claim standing until prepared accounts exist (#230)** — `EmailStanding` and
   `StandingKind` lose `AwaitingClaim`: nothing produced it (accounts prepared in advance are set
   aside for beta.2, where it returns with its producer). A stored `'awaiting_claim'` is now a

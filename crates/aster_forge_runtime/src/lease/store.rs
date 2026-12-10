@@ -13,9 +13,10 @@ use sea_orm::{
     ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
 };
 
+use super::supervisor::RuntimeLeaseStore;
 use crate::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner,
-    RuntimeLeaseStore, runtime_lease_expires_at,
+    runtime_lease_expires_at,
 };
 
 pub(crate) mod entity;
@@ -48,7 +49,7 @@ pub enum RuntimeLeaseStoreError {
     Database(#[from] DbError),
 }
 
-/// SeaORM-backed implementation of [`RuntimeLeaseStore`] over `aster_forge_runtime_leases`.
+/// The runtime lease store over `aster_forge_runtime_leases`.
 ///
 /// Built once at startup with [`ForgeStore::connect`] from the `ForgeReady` that
 /// `aster_forge_db_migration::run_product_migrations` (with `aster_forge_runtime::migrations()`
@@ -94,10 +95,9 @@ pub enum RuntimeLeaseStoreError {
 /// deliberately small and records the current owner of a lease key and the timestamp at which
 /// another process may take over. Its entity is crate-private, its migration entries are
 /// `crate::migrations()` (feature `migrations`), and products reach it only through
-/// [`RuntimeLeaseDbStore`]. The store keeps the `Db` suffix because [`RuntimeLeaseStore`] is the
-/// backend-neutral contract; this is its database implementation, and the methods that only a
-/// database can offer ([`RuntimeLeaseDbStore::check_fence_in`], which takes the product's
-/// transaction, and [`RuntimeLeaseDbStore::current_holder`]) are its own. Product crates still
+/// [`RuntimeLeaseDbStore`]: acquisition, renewal and release, and the methods only a database
+/// can offer ([`RuntimeLeaseDbStore::check_fence_in`], which takes the product's transaction, and
+/// [`RuntimeLeaseDbStore::current_holder`]). Product crates still
 /// decide which worker groups are singleton.
 ///
 /// Every acquisition increments the row's `generation`; renewal never does and release keeps it.
@@ -209,7 +209,7 @@ impl RuntimeLeaseDbStore {
     ///   compared at the stored microsecond precision), including a released
     ///   lease (its expiry is the Unix epoch): it is the same boundary at which another owner's acquisition
     ///   takes the lease over, so this returns `Some` exactly when
-    ///   [`try_acquire`](RuntimeLeaseStore::try_acquire) by another owner at
+    ///   [`try_acquire`](Self::try_acquire) by another owner at
     ///   `now` would stay standby. An expired lease that nobody has taken over
     ///   is not held, even though its owner's fence still passes
     ///   [`check_fence_in`](Self::check_fence_in) until a takeover.
@@ -255,6 +255,60 @@ impl RuntimeLeaseDbStore {
     }
 }
 
+/// Acquisition, renewal and release: what the supervisor
+/// ([`run_runtime_lease_supervisor`](crate::run_runtime_lease_supervisor)) drives, and what a
+/// product that holds a lease of its own (a remote tunnel's owner) calls directly.
+impl RuntimeLeaseDbStore {
+    /// Attempts to acquire the lease for the caller.
+    ///
+    /// Another owner's lease is taken over only once it has expired at the store's reading `now`
+    /// (`expires_at <= now`); an acquisition stores [`runtime_lease_expires_at`]`(now,
+    /// claim.ttl)`. Every successful acquisition stores and returns a generation strictly greater
+    /// than the previous one for this lease, including when the same owner reacquires, and
+    /// generations survive release.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeLeaseStoreError`] when the clock reading or the database fails.
+    pub async fn try_acquire(
+        &self,
+        claim: RuntimeLeaseClaim<'_>,
+    ) -> std::result::Result<RuntimeLeaseAcquire, RuntimeLeaseStoreError> {
+        acquire_lease(&self.db, claim, self.write_reading()?).await
+    }
+
+    /// Renews an owned lease to expire at [`runtime_lease_expires_at`]`(now, ttl)` for the
+    /// store's reading `now`, and returns whether ownership was still held. Matches lease id,
+    /// owner id and generation, and never changes the generation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeLeaseStoreError`] when the clock reading or the database fails.
+    pub async fn renew(
+        &self,
+        fence: &RuntimeLeaseFence,
+        ttl: std::time::Duration,
+    ) -> std::result::Result<bool, RuntimeLeaseStoreError> {
+        let now = self.write_reading()?;
+        Ok(renew_lease(&self.db, fence, now, runtime_lease_expires_at(now, ttl)).await?)
+    }
+
+    /// Releases an owned lease during cooperative shutdown: the lease is acquirable at once and
+    /// keeps its generation. Once a release for a fence has succeeded, every later
+    /// [`Self::renew`] with that fence returns `Ok(false)`, including a renewal sent before the
+    /// release that reaches the store after it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RuntimeLeaseStoreError`] when the clock reading or the database fails.
+    pub async fn release(
+        &self,
+        fence: &RuntimeLeaseFence,
+    ) -> std::result::Result<(), RuntimeLeaseStoreError> {
+        Ok(release_lease(&self.db, fence, self.write_reading()?).await?)
+    }
+}
+
 #[async_trait::async_trait]
 impl RuntimeLeaseStore for RuntimeLeaseDbStore {
     type Error = RuntimeLeaseStoreError;
@@ -263,7 +317,7 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         &self,
         claim: RuntimeLeaseClaim<'_>,
     ) -> std::result::Result<RuntimeLeaseAcquire, Self::Error> {
-        acquire_lease(&self.db, claim, self.write_reading()?).await
+        Self::try_acquire(self, claim).await
     }
 
     async fn renew(
@@ -271,12 +325,11 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         fence: &RuntimeLeaseFence,
         ttl: std::time::Duration,
     ) -> std::result::Result<bool, Self::Error> {
-        let now = self.write_reading()?;
-        Ok(renew_lease(&self.db, fence, now, runtime_lease_expires_at(now, ttl)).await?)
+        Self::renew(self, fence, ttl).await
     }
 
     async fn release(&self, fence: &RuntimeLeaseFence) -> std::result::Result<(), Self::Error> {
-        Ok(release_lease(&self.db, fence, self.write_reading()?).await?)
+        Self::release(self, fence).await
     }
 }
 

@@ -34,8 +34,8 @@ use aster_forge_tasks::{
     DOMAIN, SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledTaskCatalogEntry,
     ScheduledTaskClaim, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
     ScheduledTaskCompletion, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
-    ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError, ScheduledTaskStore,
-    ScheduledTaskStoreError, legacy, migrations,
+    ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError, ScheduledTaskStoreError, legacy,
+    migrations,
 };
 use aster_forge_utils::reverse_dns::{REVERSE_DNS_MAX_LEN, ReverseDns};
 use aster_forge_utils::time::ManualClock;
@@ -188,6 +188,10 @@ async fn contract(backend: Backend) {
     adoption_refuses_unplaceable_rows(backend).await;
     adoption_refuses_bad_renames(backend).await;
     adoption_resumes_after_the_rename(backend).await;
+    leased::the_leader_runs_its_workers_and_releases_the_lease(backend).await;
+    leased::a_healthy_standby_is_ready_and_a_failing_store_is_not(backend).await;
+    leased::a_leader_whose_store_fails_stops_and_is_not_ready(backend).await;
+    leased::a_leader_taken_over_stops_and_stands_by(backend).await;
 }
 
 #[tokio::test]
@@ -273,6 +277,8 @@ mod claim_races;
 mod claims;
 #[path = "scheduled_task_table/ensure.rs"]
 mod ensure;
+#[path = "scheduled_task_table/leased.rs"]
+mod leased;
 #[path = "scheduled_task_table/snapshot.rs"]
 mod snapshot;
 #[path = "scheduled_task_table/startup.rs"]

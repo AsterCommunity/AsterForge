@@ -8,12 +8,12 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -27,7 +27,7 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
     assert!(
         !store
             .at(now + ChronoDuration::seconds(10))
-            .renew_claim(ScheduledTaskClaimRenewal {
+            .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                 claim: &wrong_owner,
                 claim_ttl: std::time::Duration::from_secs(30),
             })
@@ -40,7 +40,7 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
     assert!(
         !store
             .at(now + ChronoDuration::seconds(10))
-            .renew_claim(ScheduledTaskClaimRenewal {
+            .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                 claim: &wrong_claim_time,
                 claim_ttl: std::time::Duration::from_secs(30),
             })
@@ -55,12 +55,12 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -75,7 +75,7 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
     assert!(
         store
             .at(now + ChronoDuration::seconds(40))
-            .renew_claim(ScheduledTaskClaimRenewal {
+            .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                 claim: &claim,
                 claim_ttl: std::time::Duration::from_secs(30),
             })
@@ -90,12 +90,12 @@ async fn renew_claim_rejects_zero_ttl() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let claim = store
         .at(now)
-        .claim_due(ScheduledTaskClaimRequest {
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
             key: &KEY,
             owner_id: &owner("runtime-a"),
             claim_ttl: std::time::Duration::from_secs(30),
@@ -106,7 +106,7 @@ async fn renew_claim_rejects_zero_ttl() {
 
     let error = store
         .at(now + ChronoDuration::seconds(10))
-        .renew_claim(ScheduledTaskClaimRenewal {
+        .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
             claim: &claim,
             claim_ttl: std::time::Duration::ZERO,
         })
@@ -131,7 +131,7 @@ async fn calls_read_the_store_clock_and_refuse_an_unstorable_time() {
     let before_epoch = DateTime::UNIX_EPOCH - ChronoDuration::microseconds(1);
     let refused = store
         .at(before_epoch)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect_err("a pre-epoch reading");
     assert!(matches!(
@@ -150,7 +150,7 @@ async fn calls_read_the_store_clock_and_refuse_an_unstorable_time() {
     let now = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
     store
         .at(now)
-        .ensure_task(entry())
+        .ensure_scheduled_task(entry())
         .await
         .expect("scheduled task should insert");
     let runtime_a = owner("runtime-a");
@@ -162,7 +162,7 @@ async fn calls_read_the_store_clock_and_refuse_an_unstorable_time() {
     assert!(matches!(
         store
             .at(before_epoch)
-            .claim_due(request(std::time::Duration::from_secs(30)))
+            .claim_scheduled_task(request(std::time::Duration::from_secs(30)))
             .await,
         Err(ScheduledTaskStoreError::Clock(
             TimestampProblem::BeforeUnixEpoch
@@ -173,13 +173,13 @@ async fn calls_read_the_store_clock_and_refuse_an_unstorable_time() {
     assert!(matches!(
         store
             .at(now)
-            .claim_due(request(latest + std::time::Duration::from_micros(1)))
+            .claim_scheduled_task(request(latest + std::time::Duration::from_micros(1)))
             .await,
         Err(ScheduledTaskStoreError::ClaimExpiryOverflow)
     ));
     let claim = store
         .at(now)
-        .claim_due(request(latest))
+        .claim_scheduled_task(request(latest))
         .await
         .expect("a claim expiring at the latest storable time")
         .expect("due");
@@ -204,7 +204,7 @@ async fn a_sub_microsecond_claim_ttl_rounds_up_and_still_excludes() {
         let store = sqlite_store().await;
         store
             .at(now)
-            .ensure_task(entry())
+            .ensure_scheduled_task(entry())
             .await
             .expect("scheduled task should insert");
         let (runtime_a, runtime_b) = (owner("runtime-a"), owner("runtime-b"));
@@ -215,7 +215,7 @@ async fn a_sub_microsecond_claim_ttl_rounds_up_and_still_excludes() {
         };
         let claim = store
             .at(now)
-            .claim_due(request(&runtime_a))
+            .claim_scheduled_task(request(&runtime_a))
             .await
             .expect("claim")
             .expect("due");
@@ -227,7 +227,7 @@ async fn a_sub_microsecond_claim_ttl_rounds_up_and_still_excludes() {
         assert!(
             store
                 .at(now)
-                .claim_due(request(&runtime_b))
+                .claim_scheduled_task(request(&runtime_b))
                 .await
                 .expect("claim")
                 .is_none(),
@@ -236,7 +236,7 @@ async fn a_sub_microsecond_claim_ttl_rounds_up_and_still_excludes() {
         assert!(
             store
                 .at(now + ChronoDuration::microseconds(1))
-                .claim_due(request(&runtime_b))
+                .claim_scheduled_task(request(&runtime_b))
                 .await
                 .expect("claim")
                 .is_some(),
