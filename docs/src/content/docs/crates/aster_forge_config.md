@@ -130,7 +130,10 @@ aster_forge_crypto = { git = "https://github.com/AsterCommunity/AsterForge", fea
 use aster_forge_config::file::environment::EnvironmentKeys;
 use aster_forge_config::file::generated_secrets::{GeneratedSecret, ensure_generated_secrets};
 
-let generate_key = || aster_forge_crypto::MasterKey::generate().expose_secret().to_string();
+// 函数指针（#613）：生成器不捕获任何东西。
+fn generate_key() -> String {
+    aster_forge_crypto::MasterKey::generate().expose_secret().to_string()
+}
 // 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
 let environment = EnvironmentKeys::from_process("ASTER");
 // 日志初始化之前的启动工作共用一个收集器，最后交给 `Logging::init`。
@@ -140,7 +143,7 @@ let report = ensure_generated_secrets(
     &[GeneratedSecret {
         table: &["auth"],
         key: "mfa_secret_key",
-        generate: &generate_key,
+        generate: generate_key,
     }],
     // 产品默认配置的文本（含注释，不含上面的密钥），只在文件不存在时使用。
     &default_config_template,

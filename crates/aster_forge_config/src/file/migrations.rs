@@ -94,8 +94,9 @@ impl std::fmt::Debug for ConfigMigration {
     }
 }
 
-/// The function a [`ConfigMigration::Transform`] runs on its table.
-pub type TransformFn = dyn Fn(&mut dyn TableLike) -> Result<(), TransformRefusal>;
+/// The function a [`ConfigMigration::Transform`] runs on its table: a function pointer, as a
+/// declaration is a constant that captures nothing (#613).
+pub type TransformFn = fn(&mut dyn TableLike) -> Result<(), TransformRefusal>;
 
 /// A table rewrite: it applies when `table` holds any of `keys`, and must leave none of them.
 pub struct SectionTransform {
@@ -108,7 +109,7 @@ pub struct SectionTransform {
     pub replacement: &'static str,
     /// Rewrites the table, standard or inline. It removes every key of `keys` it finds, or
     /// refuses with the key it cannot carry over; a refusal leaves the file unchanged.
-    pub transform: &'static TransformFn,
+    pub transform: TransformFn,
 }
 
 impl std::fmt::Debug for SectionTransform {

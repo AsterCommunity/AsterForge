@@ -18,11 +18,11 @@ fn a_start_failing_before_the_meeting_does_not_hang_the_others() {
             let meeting = Arc::clone(&meeting);
             std::thread::spawn(move || {
                 let mut arrival = meeting.arrival();
-                let generate = fixed("generated");
+                let generate = fixed!("generated");
                 // Like the concurrent test: the failing start panics here.
                 ensure_with_pauses(
                     &path,
-                    &[mfa(&generate)],
+                    &[mfa(generate)],
                     "",
                     no_env,
                     &mut StartupNotes::new(),
@@ -63,10 +63,10 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
         let writer = scope.spawn({
             let synced = Arc::clone(&synced);
             move || {
-                let generate = fixed("written-value");
+                let generate = fixed!("written-value");
                 ensure_with_pauses(
                     path,
-                    &[mfa(&generate)],
+                    &[mfa(generate)],
                     "",
                     no_env,
                     &mut StartupNotes::new(),
@@ -99,10 +99,10 @@ fn reader_waits_for_the_writer(path: &Path, reader_path: &Path) {
         let reader = scope.spawn({
             let synced = Arc::clone(&synced);
             move || {
-                let generate = fixed("must-not-generate");
+                let generate = fixed!("must-not-generate");
                 let report = ensure_with_pauses(
                     reader_path,
-                    &[mfa(&generate)],
+                    &[mfa(generate)],
                     "",
                     no_env,
                     &mut StartupNotes::new(),
@@ -189,10 +189,10 @@ fn a_complete_file_without_a_lock_file_is_read_without_locking() {
     let dir = TestTempDir::new("generated-secrets-no-lock");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\nmfa_secret_key = \"present\"\n").unwrap();
-    let generate = fixed("generated");
+    let generate = fixed!("generated");
     let report = ensure_generated_secrets(
         &path,
-        &[mfa(&generate)],
+        &[mfa(generate)],
         "",
         no_env,
         &mut StartupNotes::new(),
@@ -211,10 +211,10 @@ fn a_file_completed_and_made_read_only_while_waiting_for_the_lock_is_used() {
     let dir = TestTempDir::new("generated-secrets-completed-while-waiting");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
-    let generate = fixed("must-not-generate");
+    let generate = fixed!("must-not-generate");
     let report = ensure_with_pauses(
         &path,
-        &[mfa(&generate)],
+        &[mfa(generate)],
         "",
         no_env,
         &mut StartupNotes::new(),

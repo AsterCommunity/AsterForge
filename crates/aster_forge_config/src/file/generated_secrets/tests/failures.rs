@@ -10,10 +10,10 @@ fn the_report_holds_the_file_value_not_the_override() {
     let dir = TestTempDir::new("generated-secrets-env-content");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\nmfa_secret_key = \"file-value\"\n").unwrap();
-    let generate = fixed("generated");
+    let generate = fixed!("generated");
     let report = ensure_generated_secrets(
         &path,
-        &[mfa(&generate)],
+        &[mfa(generate)],
         "",
         |key| key == ENV,
         &mut StartupNotes::new(),
@@ -35,10 +35,10 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     let dir = TestTempDir::new("generated-secrets-dir-sync-writer");
     let path = dir.join("config.toml");
     std::fs::write(&path, "[auth]\n").unwrap();
-    let generate = fixed("generated-value");
+    let generate = fixed!("generated-value");
     let error = ensure_with_pauses(
         &path,
-        &[mfa(&generate)],
+        &[mfa(generate)],
         "",
         no_env,
         &mut StartupNotes::new(),
@@ -68,7 +68,7 @@ fn a_failed_directory_sync_after_writing_is_an_error() {
     );
     let restart = ensure_generated_secrets(
         &path,
-        &[mfa(&fixed("other"))],
+        &[mfa(fixed!("other"))],
         "",
         no_env,
         &mut StartupNotes::new(),
@@ -88,7 +88,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
     std::fs::write(&path, "[auth]\n").unwrap();
     ensure_generated_secrets(
         &path,
-        &[mfa(&fixed("written"))],
+        &[mfa(fixed!("written"))],
         "",
         no_env,
         &mut StartupNotes::new(),
@@ -100,7 +100,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
         .capture(|| {
             ensure_with_pauses(
                 &path,
-                &[mfa(&fixed("must-not-generate"))],
+                &[mfa(fixed!("must-not-generate"))],
                 "",
                 no_env,
                 &mut notes,
@@ -130,7 +130,7 @@ fn a_failed_directory_sync_before_reading_is_reported() {
     let mut quiet = StartupNotes::new();
     ensure_generated_secrets(
         &path,
-        &[mfa(&fixed("must-not-generate"))],
+        &[mfa(fixed!("must-not-generate"))],
         "",
         no_env,
         &mut quiet,
@@ -156,7 +156,7 @@ fn a_read_only_file_is_not_masked_by_an_unwritable_directory() {
     let privileged = std::fs::write(config_dir.join("probe"), "").is_ok();
     let result = ensure_generated_secrets(
         &path,
-        &[mfa(&fixed("generated"))],
+        &[mfa(fixed!("generated"))],
         "",
         no_env,
         &mut StartupNotes::new(),
@@ -219,7 +219,7 @@ fn umask_child() {
     let path = Path::new(&dir).join("config.toml");
     ensure_generated_secrets(
         &path,
-        &[mfa(&fixed("generated"))],
+        &[mfa(fixed!("generated"))],
         "",
         no_env,
         &mut StartupNotes::new(),

@@ -1843,6 +1843,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `trim().is_empty()`, so `" "` compiled and refused startup. The runtime check is gone with
     `ConfigRegistry::validate_unique_keys`, and `ConfigDefinitionProblem::{EmptyKey,
     DuplicateKey}` with it.
+  - `GeneratedSecret::generate` is a `fn() -> String` and `SectionTransform::transform` (the
+    `TransformFn` type) a `fn(&mut dyn TableLike) -> Result<(), TransformRefusal>`: a declaration
+    is a constant whose function captures nothing. Pass the function or a non-capturing closure
+    without `&` (AsterYggdrasil `src/config/loader.rs`).
   - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
     `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products

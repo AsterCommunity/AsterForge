@@ -427,7 +427,7 @@ fn wrong_declarations_are_refused() {
                 table: &["section"],
                 keys: &["old"],
                 replacement: "new",
-                transform: &leaves_its_key,
+                transform: leaves_its_key,
             }),
         ],
     )
@@ -470,7 +470,7 @@ fn wrong_declarations_are_refused() {
                 table: &["section"],
                 keys: &[],
                 replacement: "new",
-                transform: &leaves_its_key,
+                transform: leaves_its_key,
             }),
             DeclarationProblem::NoKeys,
         ),
@@ -517,7 +517,7 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
         &[GeneratedSecret {
             table: &["auth"],
             key: "master_key",
-            generate: &|| "generated".to_owned(),
+            generate: || "generated".to_owned(),
         }],
         "",
         no_env,

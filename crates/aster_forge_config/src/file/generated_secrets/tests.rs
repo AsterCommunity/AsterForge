@@ -9,8 +9,11 @@ use super::*;
 
 const ENV: &[&str] = &["auth", "mfa_secret_key"];
 
-fn fixed(value: &'static str) -> impl Fn() -> String {
-    move || value.to_string()
+/// A generator of the fixed `value`: a closure that captures nothing, so a function pointer.
+macro_rules! fixed {
+    ($value:literal) => {
+        || $value.to_string()
+    };
 }
 
 fn no_env(_: &[&str]) -> bool {
@@ -19,7 +22,7 @@ fn no_env(_: &[&str]) -> bool {
 
 const NO_NOTES: [(Level, String); 0] = [];
 
-fn mfa(generate: &dyn Fn() -> String) -> GeneratedSecret<'_> {
+fn mfa(generate: fn() -> String) -> GeneratedSecret<'static> {
     GeneratedSecret {
         table: &["auth"],
         key: "mfa_secret_key",

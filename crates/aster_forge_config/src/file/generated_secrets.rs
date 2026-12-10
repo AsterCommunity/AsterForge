@@ -97,8 +97,9 @@ pub struct GeneratedSecret<'a> {
     /// [`ensure_generated_secrets`]), nothing is generated or written back.
     pub key: &'a str,
     /// Produces a new value; for an encryption key,
-    /// `&|| aster_forge_crypto::MasterKey::generate().expose_secret().to_owned()`.
-    pub generate: &'a dyn Fn() -> String,
+    /// `|| aster_forge_crypto::MasterKey::generate().expose_secret().to_owned()`. A function
+    /// pointer: a generator captures nothing (#613).
+    pub generate: fn() -> String,
 }
 
 impl std::fmt::Debug for GeneratedSecret<'_> {

@@ -21,7 +21,7 @@ fn ensure(path: &Path) -> Vec<(Level, String)> {
     let mut notes = StartupNotes::new();
     ensure_generated_secrets(
         path,
-        &[mfa(&fixed("must-not-generate"))],
+        &[mfa(fixed!("must-not-generate"))],
         "",
         no_env,
         &mut notes,
@@ -89,7 +89,7 @@ fn a_private_file_is_untouched() {
 fn only_a_file_that_holds_a_secret_is_tightened() {
     let dir = TestTempDir::new("generated-secrets-access-holds");
     let path = dir.join("config.toml");
-    let generate = fixed("must-not-generate");
+    let generate = fixed!("must-not-generate");
     for (content, expected) in [
         (WITH_SECRET, 0o600),
         ("auth.mfa_secret_key = \"dotted\"\n", 0o600),
@@ -100,7 +100,7 @@ fn only_a_file_that_holds_a_secret_is_tightened() {
     ] {
         write(&path, content, 0o644);
         let mut notes = StartupNotes::new();
-        ensure_generated_secrets(&path, &[mfa(&generate)], "", |key| key == ENV, &mut notes)
+        ensure_generated_secrets(&path, &[mfa(generate)], "", |key| key == ENV, &mut notes)
             .unwrap();
         assert_eq!(notes.take().len(), usize::from(expected == 0o600));
         assert_eq!(mode(&path), expected, "{content}");
@@ -181,11 +181,11 @@ fn the_file_that_was_read_is_changed_not_the_path() {
 fn a_refused_change_is_one_warning_and_the_start_goes_on() {
     let path = Path::new("/proc/self/comm");
     std::fs::write(path, "a.k='secret'").unwrap();
-    let generate = fixed("must-not-generate");
+    let generate = fixed!("must-not-generate");
     let secret = GeneratedSecret {
         table: &["a"],
         key: "k",
-        generate: &generate,
+        generate,
     };
     let mut notes = StartupNotes::new();
     let report = ensure_generated_secrets(path, &[secret], "", no_env, &mut notes).unwrap();
