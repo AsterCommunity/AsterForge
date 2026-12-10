@@ -6,7 +6,7 @@
 
 use sea_orm::{ColumnTrait, QueryOrder};
 
-pub use aster_forge_api::SortOrder;
+use aster_forge_api::SortOrder;
 
 /// Orders a query by one column.
 pub fn order_by_column<Q, C>(query: Q, column: C, order: SortOrder) -> Q

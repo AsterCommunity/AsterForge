@@ -1,18 +1,15 @@
 use super::*;
-use crate::DatabaseErrorKind;
 #[cfg(feature = "sqlite")]
 use crate::ExecuteSql as _;
+use crate::{DatabaseErrorKind, DbError};
 use sea_orm::{ConnAcquireErr, DbErr, RuntimeErr};
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 fn zero_delay_config(max_retries: u32) -> RetryConfig {
     RetryConfig {
         max_retries,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     }
 }
@@ -24,7 +21,7 @@ fn inferred(kind: DatabaseErrorKind) -> DbError {
     }
 }
 
-/// Runs `with_retry` over attempts that fail with `error()` until `failures` attempts ran, and
+/// Runs `with_connect_retry` over attempts that fail with `error()` until `failures` attempts ran, and
 /// returns the result and the number of attempts.
 async fn run(
     max_retries: u32,
@@ -32,7 +29,7 @@ async fn run(
     error: impl Fn() -> DbError,
 ) -> (Result<&'static str>, usize) {
     let attempts = AtomicUsize::new(0);
-    let result = with_retry("test", &zero_delay_config(max_retries), None, || {
+    let result = with_connect_retry("test", &zero_delay_config(max_retries), || {
         let attempt = attempts.fetch_add(1, Ordering::SeqCst);
         let result = if attempt < failures {
             Err(error())
@@ -97,7 +94,7 @@ async fn errors_without_retry_evidence_stop_immediately() {
 #[tokio::test]
 async fn a_connection_lost_during_a_statement_is_not_retried() {
     let lost = || {
-        DbError::from(DbErr::Query(RuntimeErr::SqlxError(Arc::new(
+        DbError::from(DbErr::Query(RuntimeErr::SqlxError(std::sync::Arc::new(
             sea_orm::sqlx::Error::Io(std::io::ErrorKind::UnexpectedEof.into()),
         ))))
     };
@@ -124,73 +121,6 @@ async fn the_last_error_is_returned_when_the_budget_is_spent() {
     let (result, attempts) = run(0, 10, connect).await;
     assert!(matches!(result.unwrap_err(), DbError::Driver(_)));
     assert_eq!(attempts, 1, "a zero budget runs exactly one attempt");
-}
-
-/// A timed-out attempt is retried; when the last one times out the error is the typed timeout.
-#[tokio::test]
-async fn timed_out_attempts_are_retried_and_end_in_a_typed_timeout() {
-    let attempt_timeout = Duration::from_millis(5);
-    let attempts = Arc::new(AtomicUsize::new(0));
-    let error = with_retry(
-        "stalled read",
-        &zero_delay_config(2),
-        Some(attempt_timeout),
-        || {
-            attempts.fetch_add(1, Ordering::SeqCst);
-            std::future::pending::<Result<()>>()
-        },
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(attempts.load(Ordering::SeqCst), 3);
-    assert!(
-        matches!(
-            error,
-            DbError::Timeout {
-                operation: "stalled read",
-                attempt_timeout: timeout,
-            } if timeout == attempt_timeout
-        ),
-        "{error:?}"
-    );
-    assert!(!error.is_retryable(), "the attempts may have taken effect");
-    assert_eq!(
-        error.to_string(),
-        "database operation stalled read timed out after 5 ms"
-    );
-
-    // A timed-out first attempt, then a fast one.
-    let attempts = AtomicUsize::new(0);
-    let value = with_retry(
-        "stalled once",
-        &zero_delay_config(2),
-        Some(attempt_timeout),
-        || {
-            let first = attempts.fetch_add(1, Ordering::SeqCst) == 0;
-            async move {
-                if first {
-                    std::future::pending::<()>().await;
-                }
-                Ok("ok")
-            }
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(value, "ok");
-    assert_eq!(attempts.load(Ordering::SeqCst), 2);
-}
-
-/// Only the attempt timeout of this call is retried, never a timeout an attempt returns.
-#[tokio::test]
-async fn a_timeout_returned_by_the_attempt_is_not_retried() {
-    let (result, attempts) = run(3, 5, || DbError::Timeout {
-        operation: "inner",
-        attempt_timeout: Duration::from_millis(1),
-    })
-    .await;
-    assert!(matches!(result.unwrap_err(), DbError::Timeout { .. }));
-    assert_eq!(attempts, 1);
 }
 
 #[cfg(feature = "sqlite")]
@@ -256,8 +186,8 @@ async fn real_sqlite_busy_is_retryable_and_a_unique_violation_is_not() {
 fn calculate_delay_applies_jitter_and_hard_caps_max_delay() {
     let config = RetryConfig {
         max_retries: 3,
-        base_delay_ms: 100,
-        max_delay_ms: 250,
+        base_delay: std::time::Duration::from_millis(100),
+        max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };
 
@@ -278,20 +208,20 @@ fn calculate_delay_applies_jitter_and_hard_caps_max_delay() {
 fn calculate_delay_handles_zero_and_initial_above_max_boundaries() {
     let zero_base = RetryConfig {
         max_retries: 1,
-        base_delay_ms: 0,
-        max_delay_ms: 100,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(100),
         deadline: None,
     };
     let zero_max = RetryConfig {
         max_retries: 1,
-        base_delay_ms: 100,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(100),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     let initial_above_max = RetryConfig {
         max_retries: 1,
-        base_delay_ms: 1_000,
-        max_delay_ms: 250,
+        base_delay: std::time::Duration::from_secs(1),
+        max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };
 
@@ -305,8 +235,8 @@ fn calculate_delay_handles_zero_and_initial_above_max_boundaries() {
     }
 }
 
-/// Each failed attempt logs one decision with its inputs: a retry with its delay, then the refusal
-/// with its reason. Foreground retries are DEBUG; the error itself is returned, not logged again.
+/// Each failed attempt logs one decision with its inputs: a WARN retry with its delay, then a
+/// DEBUG refusal with its reason; the error itself is returned, not logged again.
 #[tokio::test]
 async fn retry_decisions_carry_the_attempt_and_the_reason() {
     use aster_forge_logging::Level;
@@ -322,14 +252,13 @@ async fn retry_decisions_carry_the_attempt_and_the_reason() {
     let text = logs.text();
     assert_eq!(events.len(), 2, "{text}");
     let retried = &events[0];
-    assert_eq!(retried.level, Level::Debug, "{text}");
+    assert_eq!(retried.level, Level::Warn, "{text}");
     assert_eq!(retried.message, "retrying database operation");
     for (field, value) in [
         ("operation", "test"),
         ("attempt", "1"),
         ("max_attempts", "2"),
         ("delay_ms", "0"),
-        ("outcome", "failed"),
         ("error_kind", "deadlock"),
     ] {
         assert_eq!(retried.field(field), Some(value), "{field}: {text}");

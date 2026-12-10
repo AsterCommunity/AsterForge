@@ -1596,7 +1596,7 @@ cutover: stop old instances before the new one migrates. (#139)
   - Runtime lease ids and scheduled task ids, namespaces and names compare byte for byte on MySQL
     (`utf8mb4_0900_bin`).
   - `RuntimeLeaseStoreError::SchemaOutdated` now carries an
-    `aster_forge_db::SchemaGap` naming the missing table or columns. It checks
+    `aster_forge_db::schema::SchemaGap` naming the missing table or columns. It checks
     every column the store uses and names no migration.
   - A runtime-only consumer depends on `aster_forge_db` alone; CI checks that
     no table feature pulls in the migration crate or `sea-orm-migration`.
@@ -1733,12 +1733,12 @@ cutover: stop old instances before the new one migrates. (#139)
   the test-only escape hatch `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`
   (exactly `1`; changing it reruns the check). Dev-derived profiles are not
   guarded; aster-automation's dependency-graph guard covers them.
-- **Read snapshots** — `transaction::with_read_snapshot` /
-  `begin_read_snapshot` run several reads against one committed snapshot
+- **Read snapshots** — `transaction::with_read_snapshot` runs several reads against one committed
+  snapshot
   (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on
-  SQLite) and always release it with a rollback.
+  SQLite) and always releases it with a rollback.
 - **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
-  `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
+  `all_for_update`) applies `FOR UPDATE` on PostgreSQL/MySQL
   and relies on the single-connection SQLite writer otherwise.
 - **Prometheus scrape Basic auth** — `aster_forge_middleware` gains a
   `metrics-auth` feature with `actix::metrics_auth::MetricsBasicAuth` and
@@ -1857,6 +1857,30 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
+  - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
+    `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return
+    the `Locked` witness. The rest of the sea-orm / sea-query lock family (`lock`,
+    `lock_with_behavior`, `lock_shared`, `lock_with_tables*`, `SelectStatement::lock_exclusive`)
+    still bypasses the witness; #622 tracks closing it.
+  - One path per item: `aster_forge_db::schema` is a public module (no longer `doc(hidden)`) and
+    the crate root no longer re-exports its types; use `aster_forge_db::schema::{ForgeReady,
+    ForgeStore, TableSpec, Verified, SchemaPreflight, StoreNotReady, …}`.
+  - No cross-crate re-exports: `aster_forge_db::schema::ReverseDns` (use
+    `aster_forge_utils::reverse_dns::ReverseDns`), `aster_forge_db::sort::SortOrder` (use
+    `aster_forge_api::SortOrder`), `aster_forge_db_migration::ForgeReady` (use
+    `aster_forge_db::schema::ForgeReady`), `aster_forge_redis::redis` and
+    `aster_forge_redis::ConnectionManager` (use the `redis` crate) are removed.
+  - `retry::with_retry`, its `attempt_timeout` and `DbError::Timeout` are removed: Forge retries
+    whole transactions only. `RetryConfig` is the transaction runners' budget, with
+    `base_delay` / `max_delay` as `Duration` (were `base_delay_ms` / `max_delay_ms`);
+    `RetryConfig::connection()` and its `Default` are crate-private. The startup connect retry's
+    WARN and DEBUG no longer carry an `outcome` field: without the attempt timeout it was always
+    `failed`.
+  - Removed for having no caller: `transaction::begin_read_snapshot` (use `with_read_snapshot`),
+    `aster_forge_db_migration::verify_forge_migrations_applied` with the
+    `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
+    `sqlite_fts_up_statements_with_rowid`.
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores
   its expiry only, and a directory enumerator that pages resolved targets (breaking, #619)** —
   four port shapes had two ways to say one thing, and one of them bypassed a check.
