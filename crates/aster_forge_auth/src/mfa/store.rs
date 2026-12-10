@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Asterisk, Expr, Func, Query};
 use sea_orm::{
