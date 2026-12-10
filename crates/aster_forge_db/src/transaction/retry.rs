@@ -1,4 +1,4 @@
-//! The runners that repeat a transaction: [`with_transaction_retry`] and [`with_effects_retry`].
+//! The runners that repeat a transaction: [`with_transaction_retrying`] and [`with_transaction_effects_retrying`].
 
 use super::deadline::{self, CANCEL_GRACE, Cut};
 use super::sealed::Sealed as _;
@@ -18,7 +18,7 @@ use std::pin::Pin;
 ///
 /// ```ignore
 /// let (store, request) = (&store, &request);
-/// with_effects_retry(
+/// with_transaction_effects_retrying(
 ///     &db,
 ///     &RetryConfig::deadlock(),
 ///     || CommitEffects::new(state),
@@ -57,7 +57,7 @@ pub type AttemptFuture<'t, T> = Pin<Box<dyn Future<Output = T> + Send + 't>>;
 /// Runs `operation` in a write transaction, and again in a new one while each attempt is known to
 /// have rolled back (a deadlock, a serialization failure), the budget of `config` lasts, and
 /// `should_retry` selects the error. Use it for database-only work that is correct to run again;
-/// with work outside the database use [`with_effects_retry`]. A commit that may have succeeded is
+/// with work outside the database use [`with_transaction_effects_retrying`]. A commit that may have succeeded is
 /// never run again.
 ///
 /// The callback is rerun only after rollback or a commit failure known to have rolled back the
@@ -75,7 +75,7 @@ pub type AttemptFuture<'t, T> = Pin<Box<dyn Future<Output = T> + Send + 't>>;
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 #[track_caller]
-pub fn with_transaction_retry<'env, S, F, T, E, P>(
+pub fn with_transaction_retrying<'env, S, F, T, E, P>(
     db: &'env S,
     config: &RetryConfig,
     operation: F,
@@ -100,7 +100,7 @@ where
     .instrument(span)
 }
 
-/// [`super::with_effects`] with the bounded retries of [`with_transaction_retry`]: each attempt
+/// [`super::with_transaction_effects`] with the bounded retries of [`with_transaction_retrying`]: each attempt
 /// runs in its own transaction with its own effects.
 ///
 /// Every attempt gets a fresh collector from `make_effects` and its own
@@ -114,7 +114,7 @@ where
 ///
 /// Returns the last attempt's error when it is not retried.
 #[track_caller]
-pub fn with_effects_retry<'env, S, X, M, F, T, E, P>(
+pub fn with_transaction_effects_retrying<'env, S, X, M, F, T, E, P>(
     db: &'env S,
     config: &RetryConfig,
     make_effects: M,
@@ -142,7 +142,7 @@ where
     .instrument(span)
 }
 
-/// No effects, for [`with_transaction_retry`].
+/// No effects, for [`with_transaction_retrying`].
 impl TransactionEffects for () {
     async fn finish(self, _outcome: TransactionOutcome) {}
 }

@@ -225,8 +225,10 @@ async fn a_stamp_never_rewrites_the_same_key_elsewhere() {
         .exec(&other)
         .await
         .expect("their row");
-    let first = crate::transaction::begin(&db).await.expect("begin");
-    let elsewhere = crate::transaction::begin(&other).await.expect("begin");
+    let first = crate::transaction::begin_write(&db).await.expect("begin");
+    let elsewhere = crate::transaction::begin_write(&other)
+        .await
+        .expect("begin");
     let inserted = insert_locked(&first, keyed_row("k", "k"))
         .await
         .expect("insert")

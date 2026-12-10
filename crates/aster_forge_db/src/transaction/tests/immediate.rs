@@ -7,7 +7,7 @@
 //! or races.
 
 use super::super::{begin, begin_read_snapshot, commit, rollback, with_read_snapshot};
-use super::super::{with_effects, with_transaction};
+use super::super::{with_transaction, with_transaction_effects};
 use crate::ExecuteSql as _;
 use crate::connection::DatabaseConfig;
 use crate::{DatabaseErrorKind, DbError};
@@ -100,8 +100,8 @@ async fn a_second_writer_contends_at_begin_before_its_callback_runs() {
         "BEGIN failed, not a statement"
     );
 
-    // `with_effects` begins the same way.
-    let error = with_effects(&impatient, NoEffects, async |txn, _effects| {
+    // `with_transaction_effects` begins the same way.
+    let error = with_transaction_effects(&impatient, NoEffects, async |txn, _effects| {
         value(txn).await
     })
     .await

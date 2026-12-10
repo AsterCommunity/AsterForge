@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use aster_forge_db::transaction::{Attempt, with_transaction_retry};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::deliver::fresh_key;
@@ -176,7 +176,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         };
         let own = account.email() == address.as_str();
         let retry = inner.policy().delivery_retry();
-        let answer = with_transaction_retry(
+        let answer = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
             |Attempt { txn, .. }| {
@@ -204,7 +204,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let inner = &self.inner;
         let retry = inner.policy().delivery_retry();
-        let answer = with_transaction_retry(
+        let answer = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
             |Attempt { txn, .. }| Box::pin(inner.request_in(txn, proof, None, context)),
@@ -228,7 +228,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     ) -> Result<EmailChangeCancel, FlowError<H::Error>> {
         let inner = &self.inner;
         let retry = inner.policy().delivery_retry();
-        with_transaction_retry(
+        with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
             |Attempt { txn, .. }| Box::pin(inner.cancel_in(txn, proof, context)),
@@ -277,7 +277,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(EmailChangeConfirmation::LinkNotValid);
         }
         let retry = inner.policy().delivery_retry();
-        let confirmed = with_transaction_retry(
+        let confirmed = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
             |Attempt { txn, .. }| Box::pin(inner.confirm_in(txn, proof, &found, context)),

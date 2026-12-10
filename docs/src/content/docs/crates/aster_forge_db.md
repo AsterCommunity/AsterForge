@@ -16,7 +16,7 @@ title: "aster_forge_db"
 - `DbHandles` 管理读写连接并在 shutdown 时关闭。
 - transient 数据库错误重试。
 - SeaORM 查询分页、排序、全文搜索条件复用。
-- 事务 helper：提交副作用（`with_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
+- 事务 helper：提交副作用（`with_transaction_effects`）、读快照（`with_read_snapshot`）、与后端无关的加锁读取（`lock::LockingSelect`）。
 - Forge 自有表的 store 构造机制（`ForgeStore`、`ForgeReady`、`SchemaPreflight`）。
 
 不适合放在这里的内容：
@@ -261,7 +261,7 @@ db_handles.close().await?;
 
 模块：`retry`
 
-Forge 只重试整个事务：`transaction::with_transaction_retry` / `with_effects_retry`（见「事务」一节）重放完整的
+Forge 只重试整个事务：`transaction::with_transaction_retrying` / `with_transaction_effects_retrying`（见「事务」一节）重放完整的
 `begin -> callback -> commit`，并分类 commit 结果，结果未知时从不重放。不再有单语句重试的公开 API（#611 删掉了
 `with_retry`、它的 `attempt_timeout` 和 `DbError::Timeout`）：事务里逐语句重跑会落在 autocommit 上，产生部分写入；
 幂等的单语句由产品自己决定是否重试。启动时的连接在 crate 内部重试（`operation = "connect"`、`"connect_reader"`），
@@ -373,7 +373,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 
 - 连接获取失败（`ConnectionAcquire`/`Conn`）始终可重试——语句还没执行，重放不会重复。`DriverError::new`
   把 `DbErr::Conn` 和 `DbErr::ConnectionAcquire` 一律记为 `DriverStage::Connect`（`is_retryable()` 为真），
-  不论发生在连接、`transaction::begin` 还是 `rollback`。
+  不论发生在连接、`transaction::begin_write` 还是 `rollback`。
 - `ConnectionLost` 不可重试（不在 `is_transient_locking()` 里，`DbError::is_retryable()` 也不算）：连接断在
   语句中途时，语句可能已经执行，重放 autocommit 的非幂等写入会写两次。写入幂等的调用方自己决定
   重试，例如 `aster_forge_audit` 的 `AuditWriter`（每条记录带幂等键）在批次中途断线时保留整批、退避重写。`COMMIT` 已经发出
@@ -464,7 +464,7 @@ for chunk in models.chunks(rows.get()) {
 手动事务边界直接返回 `DbError`：
 
 ```rust
-let txn = aster_forge_db::transaction::begin(db).await?;
+let txn = aster_forge_db::transaction::begin_write(db).await?;
 repository::write(&txn, input).await?;
 aster_forge_db::transaction::commit(txn).await?;
 ```
@@ -478,9 +478,9 @@ use aster_forge_db::transaction;
 
 怎么选（#611 D6，`transaction` 模块文档里有六个入口的完整对照表）：
 
-- **写事务默认用 `with_transaction_retry(db, &RetryConfig::deadlock(), ..)`**（事务外还有工作时用
-  `with_effects_retry`）：PostgreSQL 和 MySQL 上任何写事务都可能被选为死锁牺牲者，它们在确知回滚后重跑整个事务。
-- `with_transaction` / `with_effects` 只用于不能跑两次的工作（提交前就向数据库外发了东西，或第一次就消耗了输入）
+- **写事务默认用 `with_transaction_retrying(db, &RetryConfig::deadlock(), ..)`**（事务外还有工作时用
+  `with_transaction_effects_retrying`）：PostgreSQL 和 MySQL 上任何写事务都可能被选为死锁牺牲者，它们在确知回滚后重跑整个事务。
+- `with_transaction` / `with_transaction_effects` 只用于不能跑两次的工作（提交前就向数据库外发了东西，或第一次就消耗了输入）
   和只读工作；死锁直接作为错误返回。
 - 多条查询必须一致的只读响应用 `with_read_snapshot`；事务要跨越一个回调时才用 `begin` + `commit` / `rollback`。
 
@@ -507,7 +507,7 @@ let user = transaction::with_transaction(
 .await?;
 ```
 
-SQLite 上 `begin`、`with_transaction`、`with_transaction_retry`、`with_effects` 都以 `BEGIN IMMEDIATE` 开启
+SQLite 上 `begin`、`with_transaction`、`with_transaction_retrying`、`with_transaction_effects` 都以 `BEGIN IMMEDIATE` 开启
 事务：写事务在 BEGIN 时就拿到数据库写锁，一直持有到事务结束。
 
 - 不会出现「先读、后写」时写锁升级失败。deferred 事务先读再写，若期间另一个连接（同一文件上的另一个写池或另一个
@@ -532,11 +532,11 @@ savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调
 - `with_transaction` 的回调错误是产品或子系统错误，会原样返回，不会包装成 `DbError`。
 - `with_transaction` 的错误类型需要满足 `E: From<DbError>`，这样 commit/begin 失败可以进入产品错误边界；诊断只记录阶段与分类，回调原始错误不进入日志。
 - 回调失败后 rollback 如果也失败，函数仍然返回原始回调错误，同时记录 rollback 失败日志；不要用 rollback 失败覆盖业务失败。
-- `with_transaction` 不会自动重跑回调。需要重试时用 `with_transaction_retry` / `with_effects_retry`（写事务的默认），
+- `with_transaction` 不会自动重跑回调。需要重试时用 `with_transaction_retrying` / `with_transaction_effects_retrying`（写事务的默认），
   它们只对 `should_retry` 选中、且确知已回滚的错误重跑；已经执行外部对象存储、邮件、
-  HTTP 或消息副作用的步骤必须放在事务重试边界之外（或交给 `with_effects_retry` 的 effects）。
+  HTTP 或消息副作用的步骤必须放在事务重试边界之外（或交给 `with_transaction_effects_retrying` 的 effects）。
 
-需要把完整事务边界纳入有限重试时，使用 `with_transaction_retry`。它重新执行的是完整的
+需要把完整事务边界纳入有限重试时，使用 `with_transaction_retrying`。它重新执行的是完整的
 `begin -> callback -> commit`，回调失败后会先 rollback；产品通过 `should_retry` 明确选择
 可重试的错误分类：
 
@@ -544,7 +544,7 @@ savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调
 use aster_forge_db::retry::RetryConfig;
 let config = RetryConfig::deadlock();
 use aster_forge_db::{DatabaseErrorKind, DbError};
-let file = transaction::with_transaction_retry(
+let file = transaction::with_transaction_retrying(
     db,
     &config,
     |Attempt { txn, .. }| Box::pin(async move { file_repo::create(txn, input).await }),
@@ -562,8 +562,8 @@ let file = transaction::with_transaction_retry(
 被误标为结果不确定。Forge 只提供事务机械层和错误分类，具体后端、重试种类、清理策略仍
 由产品决定。
 
-**事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retry`
-和 `with_effects_retry` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
+**事务期限**：`RetryConfig::deadlock().within(deadline)` 给整个事务（含重试）一个期限，`with_transaction_retrying`
+和 `with_transaction_effects_retrying` 都认。期限一到，运行器用池外新开的一个连接（同样的连接参数，池里的连接全在等锁时也能取消）取消服务器上正在执行的语句（PostgreSQL
 `pg_cancel_backend`、MySQL `KILL QUERY`；取消自己用户的会话不需要额外权限），事务失败并回滚，锁立刻释放，
 返回 `DbError::PastDeadline` 且不再重试；期限之后这次尝试一律不提交，即使回调吞掉了被取消语句的错误或在库外等待后返回 `Ok`，也回滚；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
 自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
@@ -573,7 +573,7 @@ let file = transaction::with_transaction_retry(
 
 每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。
 
-所有提交入口（`commit`、`with_transaction`、`with_transaction_retry`、`with_effects`）对提交
+所有提交入口（`commit`、`with_transaction`、`with_transaction_retrying`、`with_transaction_effects`）对提交
 失败使用同一分类：只有错误能证明事务没有提交时返回带分类的普通数据库错误，其余一律返回
 `DbError::CommitOutcomeUnknown`。能证明的情况按后端（#575）：
 
@@ -615,14 +615,14 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
   原样返回内部事务的 future，不再装箱一层。
 - 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
   （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
-- 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
+- 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_transaction_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
   直接传 `txn`；`AuthConnection` 的事务里先 `let txn = auth.transaction();` 再传 `&txn`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
   旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
 - 新增 `_in` 方法用 `txn: &impl InTransaction`，不要用 `&DatabaseTransaction` 或泛型 `C: ConnectionTrait`。
 
 ### 提交副作用
 
-模块：`transaction`（`with_effects`、`TransactionEffects`、`TransactionOutcome`）
+模块：`transaction`（`with_transaction_effects`、`TransactionEffects`、`TransactionOutcome`）
 
 缓存失效、reload 广播、外部对象删除这类数据库之外的副作用，不要写在 `with_transaction(..).await?`
 之后：提交结果未知时 `?` 会直接返回，失效被跳过，而事务可能已经提交。改为在事务里登记，由
@@ -644,7 +644,7 @@ impl transaction::TransactionEffects for Effects {
     }
 }
 
-let deleted = transaction::with_effects(db, Effects::new(state), async |txn, effects| {
+let deleted = transaction::with_transaction_effects(db, Effects::new(state), async |txn, effects| {
     asset_repo::delete_on(txn, effects, id).await
 })
 .await?;
@@ -652,27 +652,27 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
 
 规则：
 
-- `finish` 对每次跑完的 `with_effects` 恰好执行一次，参数是 `Committed`、`CommitOutcomeUnknown`
+- `finish` 对每次跑完的 `with_transaction_effects` 恰好执行一次，参数是 `Committed`、`CommitOutcomeUnknown`
   或 `RolledBack`。begin 失败、回调失败、已确认回滚的提交失败都是 `RolledBack`。
 - 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
 - 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 和两个 retry 形式同样如此。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + BeginTransaction`。
-- `with_effects`、`with_transaction_retry`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
+- `with_transaction_effects`、`with_transaction_retrying`、`with_transaction_effects_retrying` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
 - 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
 - 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
   WARN，之后不会自动恢复。必须最终完成的副作用要有不依赖这个 future 的持久化重试或对账路径（例如清扫任务）。
 - 回调里的数据库错误要向上传播，不要吞掉：PostgreSQL 的事务在语句失败后已中止，Forge 会在 COMMIT 前探测到并
   按已回滚报告；MySQL 死锁回滚整个事务后再 COMMIT 无法被探测，会被误认成提交成功。
-- `with_effects` 从不重试事务。错误语义与 `with_transaction` 相同，结果未知时先执行
+- `with_transaction_effects` 从不重试事务。错误语义与 `with_transaction` 相同，结果未知时先执行
   `finish(CommitOutcomeUnknown)` 再返回 `DbError::CommitOutcomeUnknown`。
 
-需要有限重试时用 `with_effects_retry(db, &config, make_effects, operation, should_retry)`。每次尝试都由
+需要有限重试时用 `with_transaction_effects_retrying(db, &config, make_effects, operation, should_retry)`。每次尝试都由
 `make_effects` 新建收集器，并按**该次尝试**的结局 `finish` 一次：被回滚的尝试拿到 `RolledBack`，登记的
-副作用不会混进最终提交的那一次。重试规则与 `with_transaction_retry` 相同：只在已确认回滚、预算未用完且
+副作用不会混进最终提交的那一次。重试规则与 `with_transaction_retrying` 相同：只在已确认回滚、预算未用完且
 `should_retry` 接受时重跑；结果未知从不重放。
 
-回调有两种形状（#483）。只跑一次的 `with_transaction`、`with_effects` 收 async 闭包，最好读。重试的回调会跑多次，
+回调有两种形状（#483）。只跑一次的 `with_transaction`、`with_transaction_effects` 收 async 闭包，最好读。重试的回调会跑多次，
 要把用到的状态借给每次尝试，而这样的 async 闭包不是 `Send`，放进 `tokio::spawn` 或 axum handler 编不过。所以两个
 retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`：future 可以直接借用调用方的状态，不用为
 每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
@@ -691,7 +691,7 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 ```
 
 ```rust
-let error = transaction::with_effects(db, effects, async |txn, effects| {
+let error = transaction::with_transaction_effects(db, effects, async |txn, effects| {
     asset_repo::delete_on(txn, effects, id).await?;
     testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
 })
@@ -839,7 +839,7 @@ A 对账时必须按自己的 token 判断，而不是看到行存在就认为�
 （`crates/aster_forge_db/tests/commit_outcome.rs`，PostgreSQL）：
 
 ```rust
-let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
+let claimed = transaction::with_transaction_effects(&db, effects, async |txn, _effects| {
     insert_claim(txn, token).await?;
     testing::commit_failure::fail_commit(txn).await
 })
@@ -1032,7 +1032,7 @@ SeaORM 危险入口的禁用清单包括：直接开事务（`TransactionTrait::
 
 ### 事务诊断
 
-`with_transaction` / `with_transaction_retry` 保持原调用方式与错误返回语义，
+`with_transaction` / `with_transaction_retrying` 保持原调用方式与错误返回语义，
 同步 `#[track_caller]` 入口在构造 future 时捕获真实 caller，再执行 async body；不再把 helper
 自身的 `transaction.rs` 行号作为业务调用点。每次边界有独立 `transaction_id`，retry 另有 attempt。
 调用者需要稳定业务 operation 时，把**包含 helper 调用的外层 async block**放进静态 operation span：

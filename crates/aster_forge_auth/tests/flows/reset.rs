@@ -469,7 +469,7 @@ pub(super) async fn a_reset_past_the_window_is_refused(backend: Backend) {
     let holding = if matches!(backend, Backend::Sqlite) {
         None
     } else {
-        let holding = aster_forge_db::transaction::begin(&world.db)
+        let holding = aster_forge_db::transaction::begin_write(&world.db)
             .await
             .expect("begin");
         holding
@@ -525,7 +525,7 @@ async fn confirm_while_held(
     );
     let switch = confirming.clone();
     let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding
@@ -629,7 +629,7 @@ pub(super) async fn two_confirmations_of_one_link_reset_once(backend: Backend) {
         sessions.push(Session::of(&confirm_db).await.unwrap().expect("not SQLite"));
         tasks.push((confirming, confirm_db));
     }
-    let holding = aster_forge_db::transaction::begin(&holder)
+    let holding = aster_forge_db::transaction::begin_write(&holder)
         .await
         .expect("begin");
     holding

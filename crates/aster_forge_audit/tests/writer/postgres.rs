@@ -84,7 +84,7 @@ async fn postgres_constraint_failure(db: &DatabaseConnection) {
 }
 
 async fn postgres_blocked_drain(db: &DatabaseConnection) {
-    let lock = aster_forge_db::transaction::begin(db).await.unwrap();
+    let lock = aster_forge_db::transaction::begin_write(db).await.unwrap();
     lock.execute_sql("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
@@ -119,7 +119,7 @@ async fn postgres_safe_retry(url: &str, db: &DatabaseConnection) {
     aster_forge_db::testing::lock_wait::short_lock_waits(&writer_db)
         .await
         .unwrap();
-    let lock = aster_forge_db::transaction::begin(db).await.unwrap();
+    let lock = aster_forge_db::transaction::begin_write(db).await.unwrap();
     lock.execute_sql("LOCK TABLE aster_forge_audit_logs IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();

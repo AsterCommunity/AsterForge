@@ -65,7 +65,7 @@ use std::{future::Future, pin::Pin};
 /// use aster_forge_db::transaction::{self, InTransaction, TransactionRef};
 /// async fn create_in(_txn: &impl InTransaction) {}
 /// async fn owned(db: &sea_orm::DatabaseConnection) -> aster_forge_db::Result<()> {
-///     let txn = transaction::begin(db).await?;
+///     let txn = transaction::begin_write(db).await?;
 ///     create_in(&txn).await;
 ///     transaction::commit(txn).await
 /// }

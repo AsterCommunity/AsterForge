@@ -6,7 +6,7 @@
 //! and the write. `PostgreSQL` and `MySQL` take a row lock with
 //! `SELECT ... FOR UPDATE`. `SQLite` has no row locks (`FOR UPDATE` is a syntax
 //! error); instead every Forge write transaction
-//! ([`crate::transaction::begin`], `with_transaction` and the helpers built on
+//! ([`crate::transaction::begin_write`], `with_transaction` and the helpers built on
 //! them) starts with `BEGIN IMMEDIATE` and holds the database's writer lock from
 //! BEGIN to its end, so it excludes every other writer, in this pool or in
 //! another pool or process on the same file. A second writer waits at its own
@@ -63,7 +63,7 @@
 //! ```compile_fail,E0505
 //! use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 //! async fn escape<E: sea_orm::EntityTrait>(db: &sea_orm::DatabaseConnection) {
-//!     let txn = aster_forge_db::transaction::begin(db).await.unwrap();
+//!     let txn = aster_forge_db::transaction::begin_write(db).await.unwrap();
 //!     let locked = E::find().one_for_update(&txn).await.unwrap();
 //!     aster_forge_db::transaction::commit(txn).await.unwrap();
 //!     drop(locked);

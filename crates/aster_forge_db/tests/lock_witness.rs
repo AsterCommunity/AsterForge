@@ -235,7 +235,7 @@ mod containers {
             );
         };
 
-        let holder = transaction::begin(db).await.expect("begin");
+        let holder = transaction::begin_write(db).await.expect("begin");
         let inserted = insert_locked(&holder, super::keyed_row("held", "held"))
             .await
             .expect("insert")
@@ -250,7 +250,7 @@ mod containers {
         })
         .await
         .expect("row x");
-        let holder = transaction::begin(db).await.expect("begin");
+        let holder = transaction::begin_write(db).await.expect("begin");
         let ensured = ensure_locked(&holder, super::keyed_model("x", "other"))
             .await
             .expect("ensure an existing row");
@@ -259,7 +259,7 @@ mod containers {
         drop(ensured);
         transaction::rollback(holder).await.expect("rollback");
 
-        let holder = transaction::begin(db).await.expect("begin");
+        let holder = transaction::begin_write(db).await.expect("begin");
         let LockedOne::Found(found) = super::keyed::Entity::find()
             .filter(super::keyed::Column::Key.eq("x"))
             .one_for_update(&holder)

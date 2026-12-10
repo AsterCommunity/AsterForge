@@ -54,7 +54,7 @@ where
 
 /// Runs `operation` in a read-only snapshot of one committed state and always rolls it back. Use
 /// it when a response is assembled from several queries that must agree with each other, such as
-/// a selection and its projection; writes belong in [`super::with_transaction_retry`]. On `SQLite`
+/// a selection and its projection; writes belong in [`super::with_transaction_retrying`]. On `SQLite`
 /// it takes no writer lock, unlike a write transaction.
 ///
 /// The result is consistent with one committed state; it does not promise that the state is
