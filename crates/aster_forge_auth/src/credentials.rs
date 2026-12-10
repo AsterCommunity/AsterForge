@@ -23,12 +23,13 @@ pub use login_backoff::{
 pub use password::{
     DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
 };
+#[cfg(feature = "flows")]
+pub use verifier::NewPasswordHash;
 #[cfg(feature = "credentials")]
 pub use verifier::{
     CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
     CredentialRejection, CredentialRejectionReason, CredentialVerifier,
-    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, NewPasswordHash,
-    VerifiedCredential,
+    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };
 
 #[cfg(feature = "credentials")]
