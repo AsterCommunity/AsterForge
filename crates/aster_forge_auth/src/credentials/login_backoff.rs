@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use aster_forge_cache::CacheBackend;
 
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
 
 use crate::credentials::{BackoffSeconds, BackoffThreshold, CredentialIdentifier};
@@ -280,27 +281,28 @@ pub struct LoginBackoff {
 #[derive(Clone)]
 struct Store {
     cache: Arc<dyn CacheBackend>,
-    namespace: Arc<str>,
+    namespace: ReverseDns,
     /// The process's time source, the one its `aster_forge_db::clock::Clock` wraps (#443).
     clock: Arc<dyn TimeSource>,
 }
 
 impl LoginBackoff {
-    /// An enabled backoff on `cache` under the `namespace` key prefix, reading `clock`: the
+    /// An enabled backoff on `cache` under the `namespace` key prefix (`com.example.drive.login`,
+    /// say; surfaces that share it share buckets), reading `clock`: the
     /// process's one time source, the same `Arc<dyn TimeSource>` its
     /// `aster_forge_db::clock::Clock` wraps (`SystemClock` in production, a test's `ManualClock`),
     /// so a test moves the backoff's time with everything else (#443).
     #[must_use]
     pub fn new(
         cache: Arc<dyn CacheBackend>,
-        namespace: impl Into<Arc<str>>,
+        namespace: ReverseDns,
         policy: LoginBackoffPolicy,
         clock: Arc<dyn TimeSource>,
     ) -> Self {
         Self {
             store: Some(Store {
                 cache,
-                namespace: namespace.into(),
+                namespace,
                 clock,
             }),
             policy,

@@ -135,8 +135,8 @@ impl fmt::Debug for JwtKey {
     }
 }
 
-/// The namespace, algorithm and size budget every token of a product shares, for both its
-/// `JwtSigner` (feature `accounts`) and its [`JwtVerifier`]. Namespace and session checks cannot
+/// The namespace, algorithm and size budget every token of a product shares, for its
+/// [`JwtVerifier`] and the session store's signing (feature `accounts`). Namespace and session checks cannot
 /// be disabled; old JWT formats require reauthentication rather than an implicit fallback parser.
 /// Lifetimes are not part of it: the signer takes them per issuance ([`TokenLifetimes`]), and
 /// verification reads only the token's own `exp`.
@@ -262,13 +262,12 @@ pub(crate) struct PairClaims {
     pub(crate) refresh_expires_at: i64,
 }
 
-/// The signer of session tokens (feature `accounts`): only the session store
-/// (`accounts::Sessions`) signs, from a session row it wrote, so a token always has a session
-/// behind it. Products construct it with their key, domain and ID source
-/// ([`RandomIdSource`](crate::tokens::RandomIdSource) in production) and hand it to the session store.
+/// The signer of session tokens (feature `accounts`), crate-private: only the session store
+/// (`sessions::Sessions`) signs, from a session row it wrote, so a token always has a session
+/// behind it. `SessionTokens::new` builds it from the verifier's key and domain, with random ids.
 #[cfg(feature = "accounts")]
 #[derive(Clone)]
-pub struct JwtSigner {
+pub(crate) struct JwtSigner {
     key: JwtKey,
     domain: JwtDomain,
     ids: Arc<dyn IdSource>,
@@ -283,15 +282,27 @@ impl fmt::Debug for JwtSigner {
 }
 #[cfg(feature = "accounts")]
 impl JwtSigner {
-    /// A signer with its key, domain and ID source.
-    #[must_use]
-    pub fn new(key: JwtKey, domain: JwtDomain, ids: Arc<dyn IdSource>) -> Self {
+    /// The signer of `verifier`'s key and domain, drawing unpredictable ids
+    /// ([`RandomIdSource`](crate::tokens::RandomIdSource)), so the two can't disagree.
+    pub(crate) fn of(verifier: &JwtVerifier) -> Self {
+        Self::with_ids(
+            verifier.key.clone(),
+            verifier.domain.clone(),
+            Arc::new(crate::tokens::RandomIdSource),
+        )
+    }
+
+    /// A signer with its key, domain and id source; the crate's tests pass a fixed source.
+    pub(crate) fn with_ids(key: JwtKey, domain: JwtDomain, ids: Arc<dyn IdSource>) -> Self {
         Self { key, domain, ids }
     }
 
-    /// The domain it signs for.
-    pub(crate) const fn domain(&self) -> &JwtDomain {
-        &self.domain
+    /// Whether its key is long enough for its domain's algorithm.
+    ///
+    /// # Errors
+    /// `KeyTooShort` otherwise.
+    pub(crate) fn check(&self) -> Result<()> {
+        self.key.check(self.domain.algorithm)
     }
 
     /// A new refresh token id.
@@ -369,12 +380,6 @@ impl JwtVerifier {
             clock,
         }
     }
-    /// The domain it verifies for.
-    #[cfg(feature = "accounts")]
-    pub(crate) const fn domain(&self) -> &JwtDomain {
-        &self.domain
-    }
-
     /// Verifies signature, namespace, purpose, identifiers, and time boundaries.
     ///
     /// # Errors

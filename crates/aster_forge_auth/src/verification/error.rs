@@ -18,10 +18,6 @@ pub enum VerificationField {
     Binding,
     /// The latest expiry the caller allows.
     NotAfter,
-    /// A code hash key.
-    CodeHashKey,
-    /// A link key.
-    LinkKey,
 }
 
 impl std::fmt::Display for VerificationField {
@@ -33,8 +29,6 @@ impl std::fmt::Display for VerificationField {
             Self::Target => "verification target",
             Self::Binding => "verification target binding",
             Self::NotAfter => "verification not-after time",
-            Self::CodeHashKey => "verification code hash key",
-            Self::LinkKey => "verification link key",
         })
     }
 }

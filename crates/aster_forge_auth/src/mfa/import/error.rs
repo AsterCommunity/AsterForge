@@ -1,16 +1,13 @@
 //! Why a [`super::TotpImport`] refused or failed.
 
-use std::fmt::Write as _;
-
 use aster_forge_db::DbError;
+use aster_forge_db_migration::RefusalReport;
 use aster_forge_utils::time::TimestampProblem;
 use sea_orm_migration::prelude::DbErr;
 
 use super::report::TotpImportReport;
 use crate::mfa::MfaStoreError;
-
-/// The most refusals a migration error lists; the rest are counted.
-const REPORT_LINES: usize = 100;
+use crate::shared::report::error_summary;
 
 /// Why [`super::TotpImport::run`] or [`super::TotpImport::check`] refused or failed. Nothing
 /// changed, except after [`Self::Store`] in the write, which rolls back.
@@ -62,28 +59,21 @@ impl From<TotpImportError> for DbErr {
 
 impl TotpImportError {
     /// `Display` and its causes, and for [`Self::Refused`] the refusals, one per line (the
-    /// account and the problem), at most [`REPORT_LINES`] of them and then how many more.
+    /// account and the problem), through `aster_forge_db_migration`'s [`RefusalReport`]: at most
+    /// [`REFUSAL_REPORT_LINES`](aster_forge_db_migration::REFUSAL_REPORT_LINES) of them, then how
+    /// many more.
     fn report(&self) -> String {
-        let mut report = self.to_string();
-        let mut cause = std::error::Error::source(self);
-        while let Some(error) = cause {
-            let _ = write!(report, ": {error}");
-            cause = error.source();
+        let report = RefusalReport::new(error_summary(self));
+        match self {
+            Self::Refused(found) => report.list(
+                "  ",
+                found
+                    .refused
+                    .iter()
+                    .map(|refusal| format!("account {}: {}", refusal.account, refusal.problem)),
+            ),
+            _ => report,
         }
-        if let Self::Refused(found) = self {
-            for refusal in found.refused.iter().take(REPORT_LINES) {
-                let _ = write!(
-                    report,
-                    "\n  account {}: {}",
-                    refusal.account, refusal.problem
-                );
-            }
-            if let Some(more) = found.refused.len().checked_sub(REPORT_LINES)
-                && more > 0
-            {
-                let _ = write!(report, "\n  and {more} more");
-            }
-        }
-        report
+        .into_string()
     }
 }

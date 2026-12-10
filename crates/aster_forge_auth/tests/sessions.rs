@@ -38,8 +38,7 @@ use aster_forge_auth::sign_in::{
 };
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
-    JwtDomain, JwtKey, JwtLeeway, JwtSigner, JwtVerifier, RandomIdSource, Restriction,
-    TokenLifetime,
+    JwtAlgorithm, JwtKey, JwtLeeway, JwtVerifier, Restriction, TokenLifetime,
 };
 use aster_forge_auth::{AccountId, AuthConnection, SessionId};
 use aster_forge_db::schema::ForgeStore as _;
