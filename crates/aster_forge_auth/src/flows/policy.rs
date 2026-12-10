@@ -88,10 +88,11 @@ pub struct FlowPolicy {
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
 
 impl FlowPolicy {
-    /// A policy of these parts. `email_change`'s new links allowance counts for the account and
-    /// for the new address each. `address_taken_notices` is how often the owner of an address is
-    /// told someone tried to register with it, or to change an account's address to it (one
-    /// allowance per address for both; the design's "one an hour, three a day").
+    /// A policy of these parts. `email_change`'s allowances count for the account and for the
+    /// new address each; the address's slot is taken whether it gets the link (free) or its owner
+    /// the notice (another account's), so both write alike. `address_taken_notices` is how often
+    /// the owner of an address is told someone tried to register with it (the design's "one an
+    /// hour, three a day").
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,

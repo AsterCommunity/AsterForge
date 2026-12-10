@@ -29,6 +29,17 @@ impl AccountStore {
         rows::address_taken(&held.transaction(), held.held().id(), address.as_str()).await
     }
 
+    /// Whether another live account has `address`, by a plain read that takes no lock and waits
+    /// on none: for a request, whose answer and writes don't depend on it (the confirmation checks
+    /// again with [`Self::address_taken_in`]).
+    pub(crate) async fn address_in_use_in<H: HoldsAccount>(
+        &self,
+        held: &H,
+        address: &NormalizedEmail,
+    ) -> Result<bool> {
+        rows::address_in_use(&held.transaction(), held.held().id(), address.as_str()).await
+    }
+
     /// Sets (or clears) the address an email change of the held account awaits confirmation for.
     pub(crate) async fn set_pending_email_in<H: HoldsAccount>(
         &self,
@@ -40,8 +51,8 @@ impl AccountStore {
         rows::write(&held.transaction(), id, &write, held.read_at()).await
     }
 
-    /// The address an email change of the held account awaits confirmation for, read under its
-    /// lock; `None` when none does (or the stored one no longer parses). Shown only: it holds
+    /// The address an email change of the held account awaits confirmation for, by a current
+    /// (locking) read of its row, whatever the transaction read before; `None` when none does (or the stored one no longer parses). Shown only: it holds
     /// nothing, as another account may take it until the change is confirmed.
     pub(crate) async fn pending_email_in<H: HoldsAccount>(
         &self,

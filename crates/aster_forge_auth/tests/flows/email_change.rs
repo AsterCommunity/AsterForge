@@ -179,12 +179,26 @@ pub(super) async fn a_taken_address_answers_alike(backend: Backend) {
     let world = world(db).await;
     seed(&world.db, 42, "proven", "active").await;
     seed(&world.db, 43, "proven", "active").await;
+    seed(&world.db, 58, "proven", "active").await;
     let sessions = sessions(&world).await;
-    let proof = signed_in(&world, &sessions, 42).await;
+    let taking = signed_in(&world, &sessions, 42).await;
+    let freeing = signed_in(&world, &sessions, 58).await;
     let (flows, _worker) = world.flows();
+    let before = written(&world).await;
     assert_eq!(
-        request(&flows, &proof, "user43@example.com").await,
+        request(&flows, &freeing, "free58@example.com").await,
         EmailChangeRequest::Sent
+    );
+    let after_free = written(&world).await;
+    assert_eq!(
+        request(&flows, &taking, "user43@example.com").await,
+        EmailChangeRequest::Sent
+    );
+    let after_taken = written(&world).await;
+    assert_eq!(
+        after_free - before,
+        after_taken - after_free,
+        "the same rows of the same kinds, free or taken"
     );
     assert_eq!(
         pending_of(&world, 42).await.as_deref(),
@@ -202,19 +216,113 @@ pub(super) async fn a_taken_address_answers_alike(backend: Backend) {
         sent_to(&world, "address_in_use").await,
         ["user43@example.com"]
     );
-    let links = world
-        .db
-        .query_one_raw(Statement::from_string(
-            world.db.get_database_backend(),
-            "SELECT COUNT(*) FROM aster_forge_auth_verification_tokens \
-             WHERE subject = 'account:42'",
-        ))
+    assert_eq!(
+        change_links(&world, 42).await,
+        1,
+        "a link, as for a free address"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// What a request writes, by kind: allowance slots and tokens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Written {
+    slots: i64,
+    tokens: i64,
+}
+
+impl std::ops::Sub for Written {
+    type Output = Self;
+
+    fn sub(self, earlier: Self) -> Self {
+        Self {
+            slots: self.slots - earlier.slots,
+            tokens: self.tokens - earlier.tokens,
+        }
+    }
+}
+
+async fn written(world: &World) -> Written {
+    let count = async |table: &str| {
+        world
+            .db
+            .query_one_raw(Statement::from_string(
+                world.db.get_database_backend(),
+                format!("SELECT COUNT(*) FROM {table}"),
+            ))
+            .await
+            .expect("count")
+            .expect("a row")
+            .try_get_by_index::<i64>(0)
+            .expect("count")
+    };
+    Written {
+        slots: count("aster_forge_auth_verification_cooldowns").await,
+        tokens: count("aster_forge_auth_verification_tokens").await,
+    }
+}
+
+/// The owner's row locked by another transaction (`PostgreSQL` and `MySQL`): a request for its
+/// address answers at once, as for a free address. Whether the address is taken is read without a
+/// lock, so the time taken says nothing about it.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_held_owner_row_does_not_delay_a_request(backend: Backend) {
+    use aster_forge_db::DbError;
+    use aster_forge_db::transaction::with_transaction;
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 59, "proven", "active").await;
+    seed(&world.db, 60, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let proof = signed_in(&world, &sessions, 59).await;
+    let (flows, _worker) = world.flows();
+    let holder = independent_connections(&database, 1)
         .await
-        .expect("count")
-        .expect("a row")
-        .try_get_by_index::<i64>(0)
-        .expect("count");
-    assert_eq!(links, 1, "a link is written, as for a free address");
+        .pop()
+        .expect("holder");
+    let (held, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let holding = tokio::spawn({
+        let (held, release) = (held.clone(), release.clone());
+        async move {
+            with_transaction(&holder, async |txn| {
+                txn.execute_sql(&format!(
+                    "SELECT id FROM {ACCOUNTS_TABLE} WHERE id = 60 FOR UPDATE"
+                ))
+                .await
+                .map_err(DbError::from)?;
+                held.notify_one();
+                release.notified().await;
+                Ok::<_, DbError>(())
+            })
+            .await
+            .expect("held");
+            holder.close().await.expect("close");
+        }
+    });
+    held.notified().await;
+    let answered = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        flows.request_email_change(&proof, "user60@example.com", &"change"),
+    )
+    .await;
+    release.notify_one();
+    holding.await.expect("holding");
+    assert_eq!(
+        answered
+            .expect("no wait on the owner's row")
+            .expect("request"),
+        EmailChangeRequest::Sent
+    );
+    assert_eq!(
+        sent_to(&world, "address_in_use").await,
+        ["user60@example.com"]
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

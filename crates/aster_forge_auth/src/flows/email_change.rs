@@ -14,7 +14,7 @@ use super::hooks::{
     AccountEvent, AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, LinkMail,
     MailFlow,
 };
-use super::policy::{ADDRESS_TAKEN_NOTICE, purpose};
+use super::policy::purpose;
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AddressWrite};
 use crate::sessions::{HeldSession, Recency, SessionLock, SessionProof};
@@ -84,10 +84,7 @@ pub enum EmailChangeConfirmation {
 struct Opens<'a> {
     /// The address is the account's own: no allowance of its own.
     own: bool,
-    /// Another live account has it: its owner gets the notice, never the link.
-    taken: bool,
     allowance: &'a crate::verification::Allowance,
-    notices: &'a crate::verification::Allowance,
 }
 
 /// Why a confirmation's transaction rolls back.
@@ -187,9 +184,9 @@ impl<H: AccountHooks> AccountFlows<H> {
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
         )
-        .await?;
-        inner.wake_if_sent(answer);
-        Ok(answer)
+        .await;
+        inner.wake_if_sent(&answer);
+        answer
     }
 
     /// Mails the pending email change's link again (or its notice), as
@@ -213,9 +210,9 @@ impl<H: AccountHooks> AccountFlows<H> {
             |Attempt { txn, .. }| Box::pin(inner.request_in(txn, proof, None, context)),
             |error: &FlowError<H::Error>| error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
         )
-        .await?;
-        inner.wake_if_sent(answer);
-        Ok(answer)
+        .await;
+        inner.wake_if_sent(&answer);
+        answer
     }
 
     /// Cancels the pending email change: the pending address and its link go. Audited
@@ -251,7 +248,10 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// matches. An address taken meanwhile spends the link and clears the pending change
     /// ([`EmailChangeConfirmation::ChooseAnother`]); one the unique index refuses, as another
     /// transaction took it after the locking read, is confirmed again in a fresh transaction,
-    /// which finds it taken and does the same.
+    /// which finds it taken and does the same. Should every retry within the delivery deadline
+    /// meet a refused write, the answer is still `ChooseAnother` with nothing written: the link
+    /// stays live and the change pending until the link is opened again, which then finds the
+    /// address taken and spends it.
     ///
     /// # Errors
     ///
@@ -291,26 +291,29 @@ impl<H: AccountHooks> AccountFlows<H> {
             },
         )
         .await;
+        // The notice committed, or may have: wake the outbox consumer.
+        if matches!(&confirmed, Ok(EmailChangeConfirmation::Changed))
+            || matches!(&confirmed, Err(Abort::Failed(FlowError::Database(error))) if error.commit_outcome_is_unknown())
+        {
+            inner.mail_wakeup.notify();
+        }
         let answer = match confirmed {
             Ok(answer) => answer,
             Err(Abort::Taken) => EmailChangeConfirmation::ChooseAnother,
             Err(Abort::LinkGone) => EmailChangeConfirmation::LinkNotValid,
             Err(Abort::Failed(error)) => return Err(error),
         };
-        if matches!(
-            answer,
-            EmailChangeConfirmation::Changed | EmailChangeConfirmation::ChooseAnother
-        ) {
-            inner.mail_wakeup.notify();
-        }
         Ok(answer)
     }
 }
 
 impl<H: AccountHooks> Inner<H> {
-    /// After the commit, the outbox consumer is woken for a mail the request may have queued.
-    fn wake_if_sent(&self, answer: EmailChangeRequest) {
-        if answer == EmailChangeRequest::Sent {
+    /// After the transaction, the outbox consumer is woken for a mail the request queued, or may
+    /// have (a commit whose outcome is unknown), as every flow does.
+    fn wake_if_sent(&self, answer: &Result<EmailChangeRequest, FlowError<H::Error>>) {
+        if matches!(answer, Ok(EmailChangeRequest::Sent))
+            || matches!(answer, Err(FlowError::Database(error)) if error.commit_outcome_is_unknown())
+        {
             self.mail_wakeup.notify();
         }
     }
@@ -386,17 +389,20 @@ impl<H: AccountHooks> Inner<H> {
             .tokens
             .plan_link_in(held.held().auth(), flow_purpose, &subject, Some(&target))
             .await?;
-        // Read before any write: whether another live account has the address only chooses
-        // the mail, never the answer or the writes.
-        let taken = !own && self.accounts.address_taken_in(held.held(), address).await?;
+        // Read before any write, without a lock (the confirmation checks again with one), so a
+        // request never waits on the owner's row: whether another account has the address only
+        // chooses the mail's content, never the answer, the writes or the time taken.
+        let taken = !own
+            && self
+                .accounts
+                .address_in_use_in(held.held(), address)
+                .await?;
         let cooling = held.into_held().advance::<Cooldown>();
         let opens = Opens {
             own,
-            taken,
             allowance: mail.allowance(plan.is_repeat()),
-            notices: policy.address_taken_notices(),
         };
-        let (address_open, notice_open) = match self
+        let address_open = match self
             .take_allowances_in(cooling.auth(), &subject, address, &opens)
             .await?
         {
@@ -413,15 +419,15 @@ impl<H: AccountHooks> Inner<H> {
             .mail_link_in(linking.auth(), plan, mail.lifetime())
             .await?;
         let key = fresh_key(MailFlow::EmailChange.as_str())?;
-        if taken {
-            if notice_open {
-                let notice = FlowMail::AddressInUse(AddressNotice {
-                    account: &account,
-                    to: address.as_str(),
-                    key: &key,
-                });
-                self.queue_mail_in(linking.auth(), &notice, context).await?;
-            }
+        // One allowance slot of the address, whichever mail it gets: a free address the link,
+        // another account's the notice.
+        if address_open && taken {
+            let notice = FlowMail::AddressInUse(AddressNotice {
+                account: &account,
+                to: address.as_str(),
+                key: &key,
+            });
+            self.queue_mail_in(linking.auth(), &notice, context).await?;
         } else if address_open {
             let mail = FlowMail::Link(LinkMail {
                 flow: MailFlow::EmailChange,
@@ -450,15 +456,15 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// The request's allowances, in the `Cooldown` stage: the account's (`Err` with its wait when
-    /// used up), then the address's, and for another account's address the owner's notices.
-    /// Whether the address may get a mail, and whether its owner may get a notice.
+    /// used up), then the address's, one slot kind whether the address is free or another
+    /// account's. Whether the address may get a mail.
     async fn take_allowances_in(
         &self,
         cooling: &AuthTxn<'_, Cooldown>,
         subject: &VerificationSubject,
         address: &NormalizedEmail,
         opens: &Opens<'_>,
-    ) -> Result<Result<(bool, bool), Duration>, FlowError<H::Error>> {
+    ) -> Result<Result<bool, Duration>, FlowError<H::Error>> {
         let flow_purpose = purpose(MailFlow::EmailChange);
         if let AllowanceDecision::UsedUp { retry_after } = self
             .cooldowns
@@ -485,20 +491,7 @@ impl<H: AccountHooks> Inner<H> {
                     .await?,
                 AllowanceDecision::Taken
             );
-        let notice_open = opens.taken
-            && address_open
-            && matches!(
-                self.cooldowns
-                    .try_take_in(
-                        cooling,
-                        &ADDRESS_TAKEN_NOTICE,
-                        &[CooldownSubject::Address(address)],
-                        opens.notices,
-                    )
-                    .await?,
-                AllowanceDecision::Taken
-            );
-        Ok(Ok((address_open, notice_open)))
+        Ok(Ok(address_open))
     }
 
     /// The cancellation's transaction.

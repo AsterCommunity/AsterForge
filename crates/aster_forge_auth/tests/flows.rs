@@ -698,6 +698,10 @@ async fn postgres_flows() {
         email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::Postgres),
     )
     .await;
+    Box::pin(email_change::a_held_owner_row_does_not_delay_a_request(
+        Backend::Postgres,
+    ))
+    .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
@@ -737,6 +741,10 @@ async fn mysql_flows() {
     Box::pin(
         email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::MySql),
     )
+    .await;
+    Box::pin(email_change::a_held_owner_row_does_not_delay_a_request(
+        Backend::MySql,
+    ))
     .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;

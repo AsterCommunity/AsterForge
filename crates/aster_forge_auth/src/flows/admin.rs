@@ -12,10 +12,11 @@ use super::hooks::{
 };
 use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
 use super::{AccountFlows, Inner, SecondFactors};
-use crate::accounts::{AccountStatus, AddressWrite, AdminHeld, EmailStanding, Renamed};
+use crate::accounts::{Account, AccountStatus, AddressWrite, AdminHeld, EmailStanding, Renamed};
 use crate::credentials::NewPasswordHash;
 use crate::stage::{Identity, Mfa, Token};
 use crate::verification::VerificationSubject;
+use aster_forge_utils::idempotency_key::IdempotencyKey;
 
 /// An administrative change of an account, for [`AccountFlows::administer_in`]. Exhaustive: the
 /// product's `may_administer_in` matches every change, so a new one is a compile error there, not
@@ -296,10 +297,22 @@ enum Notice {
 }
 
 impl Notice {
-    const fn mail(self, notice: NoticeMail<'_>) -> FlowMail<'_> {
+    /// The notice's mail: to `account`'s address, or for [`Self::EmailChanged`] to `former`, the
+    /// address the account had before the batch.
+    const fn mail<'a>(
+        self,
+        account: &'a Account,
+        former: &'a str,
+        key: &'a IdempotencyKey,
+    ) -> FlowMail<'a> {
         match self {
-            Self::PasswordChanged => FlowMail::PasswordChanged(notice),
-            Self::SecondFactorRemoved | Self::EmailChanged => FlowMail::SecondFactorRemoved(notice),
+            Self::PasswordChanged => FlowMail::PasswordChanged(NoticeMail { account, key }),
+            Self::SecondFactorRemoved => FlowMail::SecondFactorRemoved(NoticeMail { account, key }),
+            Self::EmailChanged => FlowMail::EmailChanged(AddressNotice {
+                account,
+                to: former,
+                key,
+            }),
         }
     }
 
@@ -570,17 +583,7 @@ impl<H: AccountHooks> Inner<H> {
             let action = change.action();
             let key = fresh_key(action.as_str())?;
             if let Some(notice) = Notice::of(change) {
-                let mail = match notice {
-                    Notice::EmailChanged => FlowMail::EmailChanged(AddressNotice {
-                        account: identity.target(),
-                        to: former,
-                        key: &key,
-                    }),
-                    _ => notice.mail(NoticeMail {
-                        account: identity.target(),
-                        key: &key,
-                    }),
-                };
+                let mail = notice.mail(identity.target(), former, &key);
                 self.queue_mail_in(identity.auth(), &mail, context).await?;
                 mailed = true;
             }

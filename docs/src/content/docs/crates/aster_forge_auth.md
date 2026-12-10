@@ -695,9 +695,9 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 
 - **申请**：`request_email_change(&SessionProof, new, ctx) -> EmailChangeRequest`。新地址要求近期登录（10 分钟内，否则 `SignInAgain`，产品让用户 reverify）；自己当前的地址不限登录时间：已证明的回答 `SameAddress`，未证明的给自己寄一条确认链接。产品的 `admits_new_address_in(txn, account, address)`（异步，`Account` 阶段）先判断（拒绝的域名等），拒绝时只记 `EmailChangeRefused` 审计。然后在账号锁下：账号的额度（用完回答 `Limited`，什么都不写）、新地址的额度、写待确认地址、写一条链接（目标是新地址）。新地址空闲时把链接寄给新地址；被别的账号占用时只给地址主人寄 `FlowMail::AddressInUse` 通知（不提任何账号，链接的秘密永远不寄出）；新地址的额度用完时什么都不寄。三种情况回答一样（`Sent`），写入也一样，记 `EmailChangeRequested` 审计。待确认的地址不占用任何东西：确认之前别的账号仍可以拿走它。
 - **重发、取消**：`resend_email_change(&SessionProof, ctx)` 在锁下读出待确认的地址，按申请的规则再寄一次（半个生命周期内是同一条链接），不限登录时间，没有待确认的回答 `NothingPending`；`cancel_email_change` 清掉待确认地址和它的链接，记 `EmailChangeCancelled`。
-- **确认**：`confirm_email_change(link, &SessionProof, ctx) -> EmailChangeConfirmation`，必须在同一个账号的会话里打开（D1：别处打开什么都不改，回答 `LinkNotValid`）。锁下要求链接的目标就是待确认地址、产品仍然接受它、别的存活账号没在用（加锁的读）。然后写新地址，状态变成已证明，清掉待确认地址和改邮箱额度，消费链接，给旧地址寄 `FlowMail::EmailChanged` 通知，记 `EmailChanged` 审计。会话版本不变（密码没变，旧地址收到通知，确认需要账号自己的会话）；寄到旧地址的重置链接因为地址不再相符而失效。确认时地址已被占用：消费链接、清掉待确认地址，回答 `ChooseAnother`；检查和写入之间被抢先写入时整个事务回滚，同样回答 `ChooseAnother`。
+- **确认**：`confirm_email_change(link, &SessionProof, ctx) -> EmailChangeConfirmation`，必须在同一个账号的会话里打开（D1：别处打开什么都不改，回答 `LinkNotValid`）。锁下要求链接的目标就是待确认地址、产品仍然接受它、别的存活账号没在用（加锁的读）。然后写新地址，状态变成已证明，清掉待确认地址和改邮箱额度，消费链接，给旧地址寄 `FlowMail::EmailChanged` 通知，记 `EmailChanged` 审计。会话版本不变（密码没变，旧地址收到通知，确认需要账号自己的会话）；寄到旧地址的重置链接因为地址不再相符而失效。确认时地址已被占用：消费链接、清掉待确认地址，回答 `ChooseAnother`；检查和写入之间被抢先写入时（唯一索引拒绝）整个事务回滚并重试，重试的加锁读看到已提交的行，走上面的路径。如果在投递期限内每次重试都被唯一索引拒绝，仍然回答 `ChooseAnother`，但什么都没写：链接仍然有效、待确认地址还在，下次打开链接时会发现地址已被占用并把这些补完。
 - **重置**：每次重置在 `remove_credentials_in` 之后调用产品的 `account_recovered_in(txn, account, credentials_removed)`（异步，`Identity` 阶段），产品清掉自己在重置之前开始的待办变更；Forge 自己的待确认地址和所有链接重置时已经清掉，所以入侵者开始的改邮箱活不过主人的重置。
-- **通知的额度**：注册撞上已占用地址的通知和改邮箱撞上已占用地址的通知共用同一个按地址计的额度（`ADDRESS_TAKEN_NOTICE`）。
+- **地址的额度**：改邮箱时新地址的额度不论地址空闲（寄链接）还是被别的账号占用（给主人寄通知）都占同一种槽，所以两种情况写入的行数和种类相同，只有邮件内容不同。注册撞上已占用地址的通知有自己的额度（`ADDRESS_TAKEN_NOTICE`）。申请时判断地址是否被占用用的是不加锁的普通读，不会等主人账号行上的锁；确认时再用加锁的读检查。
 
 ## 威胁模型
 
@@ -771,11 +771,11 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O32 | 被盗的会话改密码，把主人锁在外面 | 防 | 要求近期登录（不近期回答 `SignInAgain`，产品让用户 reverify），而且在校验当前密码之前就判断，不消耗主人的退避额度；当前密码经验证器校验（带退避）；过不了什么都不写 | `a_refused_change_writes_nothing`、`a_stale_session_spends_no_backoff` |
 | O33 | 改密码之后，之前发出的重置链接还能用 | 防 | 同一个事务里按用途结束重置链接；其他用途的链接保留 | `a_change_keeps_this_session_and_ends_the_rest` |
 | O34 | 改密码之后，其他设备仍然登录着 | 防 | 会话版本加一，其他浏览器会话、启动器的 bearer 会话、等第二因子的登录和产品绑定版本的凭据都结束，只有改密码的会话接续到新版本；旧的 refresh token 回答"已结束"，不会被当作重放把接续的会话撤掉；在改之前会话已被结束的证明不能再改 | `a_change_keeps_this_session_and_ends_the_rest`、`a_change_ends_every_other_way_in`、`a_change_after_sessions_ended_is_refused` |
-| O35 | 被盗的会话把地址改成攻击者的，再去重置密码 | 防 | 新地址要求近期登录；确认要新地址邮箱里的链接，并且在同一个账号的会话里打开；确认后给旧地址寄通知。剩余：登录 10 分钟内被盗、而且攻击者控制新地址邮箱的会话仍能改，主人从通知里得知 | `a_new_address_needs_a_recent_sign_in`、`only_the_accounts_session_confirms`、`a_change_is_confirmed_in_the_accounts_session` |
-| O36 | 用改邮箱探测某个地址是否已注册 | 防 | 空闲和被占用的地址回答一样、写入一样，只有地址主人收到通知，通知不提任何账号 | `a_taken_address_answers_alike` |
+| O35 | 被盗的会话把地址改成攻击者的，再去重置密码 | 防 | 新地址要求近期登录；确认要新地址邮箱里的链接，并且在同一个账号的会话里打开；确认后给旧地址寄通知。剩余：登录 10 分钟内被盗、而且攻击者控制新地址邮箱的会话仍能改，主人从通知里得知。自助改邮箱时让会话版本加一挡不住这个剩余风险（攻击者就在当前会话里），真正起作用的是寄给旧地址的通知 | `a_new_address_needs_a_recent_sign_in`、`only_the_accounts_session_confirms`、`a_change_is_confirmed_in_the_accounts_session` |
+| O36 | 用改邮箱探测某个地址是否已注册 | 防 | 空闲和被占用的地址回答一样；写入一样（同一种按地址计的额度槽、待确认地址、一条链接），只有邮件内容不同，地址主人收到的通知不提任何账号；申请时判断是否被占用用不加锁的读，主人账号行被锁着时申请也不会等，耗时与是否被占用无关 | `a_taken_address_answers_alike`、`a_held_owner_row_does_not_delay_a_request` |
 | O37 | 待确认的改邮箱占住别人的地址 | 防 | 待确认地址不占用任何东西（没有索引），确认时才用加锁的读检查是否空闲 | `an_address_taken_meanwhile_spends_the_link` |
 | O38 | 入侵者开始的改邮箱活过主人的重置 | 防 | 重置清掉待确认地址和所有链接，并调用产品的 `account_recovered_in` 清掉产品自己的待办 | `a_reset_ends_a_pending_change` |
-| O39 | 别人确认了改邮箱的链接（邮件扫描器、别的浏览器、别的账号） | 防 | 确认需要链接所属账号自己的会话 | `only_the_accounts_session_confirms` |
+| O39 | 别人确认了改邮箱的链接（邮件扫描器、没有这个账号会话的浏览器、别的账号） | 防 | 确认需要链接所属账号自己的会话 | `only_the_accounts_session_confirms` |
 | O40 | 管理员改地址之后，旧会话和旧链接还能用 | 防 | 会话版本加一，重置链接和改邮箱链接结束，状态变成已假定，给旧地址寄通知 | `an_administrator_changes_the_address` |
 | O44 | 不寄信时注册暴露已被占用的地址 | 接受 | 关闭激活时注册照旧回答"已被使用"（47，2026-12-09） | 文档 |
 

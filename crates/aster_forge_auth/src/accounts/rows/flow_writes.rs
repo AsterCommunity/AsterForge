@@ -5,8 +5,12 @@
 use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
+use sea_orm::QuerySelect as _;
 use sea_orm::sea_query::Expr;
 use sea_orm::sea_query::ExprTrait as _;
+use sea_orm::sea_query::LockType;
+
+use aster_forge_db::lock::supports_row_locks;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::entity::{Column, Entity};
@@ -231,8 +235,24 @@ pub(in crate::accounts) async fn pending_email(
     txn: &impl InTransaction,
     id: AccountId,
 ) -> Result<Option<String>> {
-    Ok(Entity::find_by_id(id.get())
+    let mut select = Entity::find_by_id(id.get());
+    if supports_row_locks(txn.get_database_backend()) {
+        // A current read: `MySQL` answers from the row, not the transaction's snapshot.
+        select = select.lock(LockType::Share);
+    }
+    Ok(select.one(txn).await?.and_then(|row| row.pending_email))
+}
+
+/// Whether a live account other than `id` has `address`, by a plain read: no lock taken, none
+/// waited on.
+pub(in crate::accounts) async fn address_in_use(
+    txn: &impl InTransaction,
+    id: AccountId,
+    address: &str,
+) -> Result<bool> {
+    Ok(Entity::find()
+        .filter(Column::Email.eq(address).and(Column::Id.ne(id.get())))
         .one(txn)
         .await?
-        .and_then(|row| row.pending_email))
+        .is_some())
 }
