@@ -1863,7 +1863,10 @@ cutover: stop old instances before the new one migrates. (#139)
   function are gone: the expansion is the same in every build. `CapturedLogs::new` registers the
   peers, and every `capture` / `capture_future` call rebuilds the interest cache first, so a
   callsite first hit before the capture, on any thread, macro or direct `tracing`, is still
-  captured (#375 stays fixed). The test-only `Level::from_tracing` and `RotatedName::stem` /
+  captured (#375 stays fixed, with one documented residual window: narrower than before for
+  direct `tracing` callsites, slightly wider for the macros'; the rebuild per capture call did
+  not change the middleware test binary's run time, 0.51–0.53 s on both). The test-only
+  `Level::from_tracing` and `RotatedName::stem` /
   `extension` accessors are gone too. No API change.
 
 - **`aster_forge_webdav`: one checked capability entry, one metadata model, a lock that stores

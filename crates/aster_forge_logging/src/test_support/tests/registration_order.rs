@@ -9,6 +9,7 @@
 //! when it is built and re-asks every callsite before each capture call. Each test runs in a
 //! fresh child process, where no dispatcher exists yet.
 
+use std::future::Future as _;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -119,6 +120,38 @@ fn a_registration_open_while_the_first_capture_is_built_does_not_hide_the_callsi
             registering.join().expect("the registering thread");
 
             logs.capture(paused_probe);
+            assert_eq!(logs.events().len(), 1, "{}", logs.text());
+        },
+    );
+}
+
+/// As [`a_registration_open_while_the_first_capture_is_built_does_not_hide_the_callsite`], with
+/// the probe captured through [`CapturedLogs::capture_future`]: the future path re-asks the
+/// callsites too.
+#[test]
+fn a_registration_open_while_the_first_capture_is_built_does_not_hide_the_callsite_from_a_future() {
+    in_child(
+        "a_registration_open_while_the_first_capture_is_built_does_not_hide_the_callsite_from_a_future",
+        || {
+            let (entered_sender, entered) = mpsc::channel();
+            let (built, built_receiver) = mpsc::channel();
+            let registering = std::thread::spawn(move || {
+                let paused = tracing::Dispatch::new(PausedRegistration {
+                    pause: Mutex::new(Some((entered_sender, built_receiver))),
+                });
+                tracing::dispatcher::with_default(&paused, paused_probe);
+            });
+            entered.recv().expect("the registration starts");
+            let logs = CapturedLogs::new();
+            // The registration may be gone already.
+            let _ = built.send(());
+            registering.join().expect("the registering thread");
+
+            let mut future = std::pin::pin!(logs.capture_future(async { paused_probe() }));
+            let ready = future
+                .as_mut()
+                .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()));
+            assert!(ready.is_ready(), "the captured future never waits");
             assert_eq!(logs.events().len(), 1, "{}", logs.text());
         },
     );

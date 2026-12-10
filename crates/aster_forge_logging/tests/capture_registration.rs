@@ -1,4 +1,6 @@
-//! A capture sees every callsite of these macros, whenever the callsite first registered:
+//! Smoke test: a capture sees every callsite of these macros, whenever the callsite first
+//! registered. The races themselves are proved by `test_support::tests::registration_order`;
+//! this checks the ordinary orders:
 //! before the process's first capture (with no capture alive, its interest was cached as
 //! "never"), on another thread, or after the capture. The macros carry no test hook (#490): the
 //! capture itself registers its peer dispatchers and rebuilds the interest cache. This is its own

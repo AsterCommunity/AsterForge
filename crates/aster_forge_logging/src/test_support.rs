@@ -104,8 +104,12 @@ impl Default for CapturedLogs {
 /// registration that began earlier, without the lock, can still store its "never" after the
 /// capture was built; so every [`CapturedLogs::capture`] and [`CapturedLogs::capture_future`]
 /// rebuilds the cache before it runs, and re-asks every callsite with the capture registered.
-/// What is left is a registration that began before the process's first capture and is still
-/// open when a capture call starts: it may hide its callsite from that one call.
+/// What is left is a registration that began before the process's first capture and whose write
+/// lands after a capture call's rebuild: it may hide its callsite from that one call. That needs
+/// a thread preempted inside a microseconds-long critical section across the capture's creation
+/// and rebuild. Compared with the old callsite hook, the window is narrower for direct `tracing`
+/// callsites (it was the capture's whole life) and slightly wider for the macros' callsites (it
+/// was closed); closing it without a callsite hook would need code running before `main`.
 fn register_peer_dispatchers() {
     static PEERS: OnceLock<[tracing::Dispatch; 2]> = OnceLock::new();
     PEERS.get_or_init(|| [peer_dispatcher(), peer_dispatcher()]);

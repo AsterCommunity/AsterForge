@@ -193,7 +193,7 @@ assert!(!logs.text().contains("secret-value"));
 ```
 
 - 捕获只作用于 `capture` 的闭包或 `capture_future` 的 future，不装全局 subscriber，测试可以并行。
-- 捕获不受 callsite 由哪个线程先注册影响（#375）：`tracing-core` 缓存每个 callsite 的 interest，只登记了一个 dispatcher 时，callsite 首次注册只问注册线程自己的 default，且不持锁，不捕获的线程答出的 "never" 可能在捕获的 dispatcher 重建缓存之后才写入，把 callsite 对捕获藏起来。宏展开在所有构建里都一样，callsite 上没有任何测试钩子（#490）。`CapturedLogs::new` 第一次被调用时登记两个常驻、什么都不捕获的 dispatcher，此后每次注册都在读锁下询问所有 dispatcher；每次 `capture` / `capture_future` 开始前都会重建 interest 缓存，用当前的捕获重新询问每个 callsite，所以捕获之前缓存下来的 "never"（不管来自哪个线程、是宏还是直接的 `tracing` callsite）不会把 callsite 藏起来。剩下的唯一窗口：一次在进程第一次捕获之前就开始、到某次 capture 调用开始时还没结束的注册，可能只对那一次调用藏起它的 callsite。
+- 捕获不受 callsite 由哪个线程先注册影响（#375）：`tracing-core` 缓存每个 callsite 的 interest，只登记了一个 dispatcher 时，callsite 首次注册只问注册线程自己的 default，且不持锁，不捕获的线程答出的 "never" 可能在捕获的 dispatcher 重建缓存之后才写入，把 callsite 对捕获藏起来。宏展开在所有构建里都一样，callsite 上没有任何测试钩子（#490）。`CapturedLogs::new` 第一次被调用时登记两个常驻、什么都不捕获的 dispatcher，此后每次注册都在读锁下询问所有 dispatcher；每次 `capture` / `capture_future` 开始前都会重建 interest 缓存，用当前的捕获重新询问每个 callsite，所以捕获之前缓存下来的 "never"（不管来自哪个线程、是宏还是直接的 `tracing` callsite）不会把 callsite 藏起来。剩下的唯一窗口：一次在进程第一次捕获之前就开始、写入又落在某次 capture 调用的重建之后的注册，可能只对那一次调用藏起它的 callsite（需要某个线程在几微秒的临界区里被抢占，跨过捕获的创建和重建）。和原来 callsite 上的钩子相比，直接用 `tracing` 的 callsite 窗口更窄（原来是整个捕获的生命周期），本 crate 宏的 callsite 略宽（原来是关死的）；不加 callsite 钩子要彻底关死，只能靠在 `main` 之前运行的代码。
 - 捕获所有级别，所以能证明某个值在 TRACE 也不出现。
 - `events()` 给结构化的级别、target、消息、字段和外层 span；`text()` 每个事件一行。
 - 测试不需要依赖 `tracing` 或 `tracing-subscriber`。原来的 `aster_forge_test::logs::CapturedLogs`（feature `logs`）已删除（#295 L2），换成这里的 `CapturedLogs::new()`。
