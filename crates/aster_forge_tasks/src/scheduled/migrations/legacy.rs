@@ -448,6 +448,10 @@ impl ScheduledTaskImport {
                 let namespace = task_id
                     .split_once(':')
                     .map_or(task_id.as_str(), |(namespace, _)| namespace);
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "migration time, one writer: one legacy row by its task id per statement"
+                )]
                 txn.execute(
                     Query::update()
                         .table(source.clone())

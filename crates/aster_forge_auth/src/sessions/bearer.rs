@@ -244,6 +244,10 @@ impl Sessions {
                 column: "id",
             })?;
         let next = BearerToken::generate();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         session::Entity::update_many()
             .col_expr(Column::TokenHash, Expr::value(Some(hash_of(next.as_str()))))
             .col_expr(
@@ -274,6 +278,10 @@ impl Sessions {
         let Some(row) = own_live_row(held, &presented).await? else {
             return Ok(false);
         };
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let revoked = session::Entity::update_many()
             .col_expr(Column::RevokedAt, Expr::value(Some(held.locked_at())))
             .filter(Column::Id.eq(row.id.as_str()))
@@ -366,6 +374,10 @@ async fn revoke_beyond(
         },
     );
     let beyond: Vec<String> = live.into_iter().skip(keep).map(|(id, ..)| id).collect();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     let revoked = session::Entity::update_many()
         .col_expr(Column::RevokedAt, Expr::value(Some(now)))
         .filter(Column::Id.is_in(beyond))

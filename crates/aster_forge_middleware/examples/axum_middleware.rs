@@ -1,4 +1,5 @@
 //! Run with --no-default-features --features axum (optionally add metrics).
+use aster_forge_cache::GcraLimitConfig;
 use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
     RedisEvictionPolicy, create_cache,
@@ -10,7 +11,7 @@ use aster_forge_middleware::cors::{
 use aster_forge_middleware::csrf::axum::{CsrfConfig, RequestSourcePolicy, csrf};
 use aster_forge_middleware::csrf::{CsrfTokenNames, RequestSourceMode};
 use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit};
-use aster_forge_middleware::rate_limit::{GcraLimitConfig, RateLimitMetrics, RateLimitTier};
+use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_middleware::request_id::axum::request_id;
 use aster_forge_middleware::security_headers::axum::security_headers;
 use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};

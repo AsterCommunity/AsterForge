@@ -17,8 +17,8 @@
 //!   `migrations()` and the legacy-table import (`legacy`), for the component
 //!   that runs the migrations.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): reads of the outbox for
-//!   product tests (`MailOutboxStore::find`, `find_latest`) and `SmtpFailure::refused`, the
-//!   refusal a test sender returns.
+//!   product tests (`MailOutboxStore::find`, `find_latest`), `SmtpFailure::refused`, the
+//!   refusal a test sender returns, and `testing::MemoryMailSender`, an in-memory sender.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
 //! `aster_forge_db`.
@@ -56,6 +56,8 @@ mod sender;
 mod template;
 #[cfg(test)]
 mod test_smtp;
+#[cfg(any(test, feature = "test-support"))]
+pub mod testing;
 
 /// Stable component name used for mail outbox lifecycle handling.
 pub const MAIL_OUTBOX_COMPONENT: &str = "mail_outbox";
@@ -89,12 +91,11 @@ pub use outbox::{
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,
     MailSendResult, MailSendTimeout, MailSendTimeoutError, MailSender, MailSettingsProblem,
-    MemoryMailSender, SmtpFailure, SmtpFailureKind, SmtpMailSender, memory_sender,
-    memory_sender_ref, send_rendered_with, smtp_sender,
+    SmtpFailure, SmtpFailureKind, SmtpMailSender, send_rendered_with, smtp_sender,
 };
 pub use template::{
-    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,
-    MailTemplateRegistry, MailTemplateRegistryError, RenderedMail, TemplatePlaceholderSet,
+    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCatalogError,
+    MailTemplateDefinition, MailTemplateRegistrar, RenderedMail, TemplatePlaceholderSet,
     TemplateVariableGroup, TemplateVariableItem, TemplateVariableSpec, html_to_text,
     render_placeholders, render_template,
 };
