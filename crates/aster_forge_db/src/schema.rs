@@ -227,9 +227,8 @@ impl<S> Verified<S> {
 }
 
 /// A store over Forge-owned tables. It is built only by [`Self::connect`], which needs a
-/// [`ForgeReady`] whose verified
-/// set contains every column of [`Self::tables`], and hands [`Self::assemble`] a [`Verified`]
-/// proof. Holding a store therefore proves its tables were checked: store methods never check
+/// [`ForgeReady`] whose verified set contains every column of [`Self::tables`], and hands
+/// [`Self::assemble`] a [`Verified`] proof. Holding a store therefore proves its tables were checked: store methods never check
 /// the schema again, and no store keeps a "verified" flag.
 ///
 /// Inputs a store cannot work without (a hashing key, a registry) are its [`Self::Config`],
@@ -642,7 +641,7 @@ async fn check(
 ///     .require::<AuditLogStore>()
 ///     .run()
 ///     .await?;
-/// let mail = MailOutboxStore::connect(&ready, ())?;
+/// let mail = MailOutboxStore::connect(&ready, RuntimeId::generate())?;
 /// let audit = AuditLogStore::connect(&ready, ())?;
 /// ```
 #[must_use = "the check runs in `run`"]

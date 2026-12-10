@@ -1972,10 +1972,11 @@ cutover: stop old instances before the new one migrates. (#139)
   | `destination_relative_path(&headers, prefix, "https", "dav.example")` | `destination_relative_path(&headers, prefix, &origin)` |
   | `XmlSafetyPolicy { .., reject_doctype: true }` / `ParseOptions::allow_dtd(..)` | the field and setter are gone |
 
-- **One `ForgeStore::connect` (breaking, #611, 47's D5)** — `connect(&ready, config)` is the one
-  way to build a store; `connect_with` is gone, and a store without configuration
-  (`Config = ()`) passes `()`: `AuditLogStore::connect(&ready, ())`. Migration: rename
-  `connect_with(` to `connect(`, and add `, ()` to the former one-argument `connect(&ready)`.
+- **One `ForgeStore::connect` (breaking, #611)** — `connect(&ready, config)` is the one way to
+  build a store; `connect_with` is gone, and a store without configuration (`Config = ()`) passes
+  `()`: `AuditLogStore::connect(&ready, ())`. Migration, for `ForgeStore` calls only (not sqlx's
+  `connect_with` or `NoSecondFactors::connect`): `Store::connect_with(&ready, config)` becomes
+  `Store::connect(&ready, config)`, and `Store::connect(&ready)` becomes `Store::connect(&ready, ())`.
 - **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
   - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
     `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return
