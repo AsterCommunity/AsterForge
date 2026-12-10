@@ -66,6 +66,7 @@ use aster_forge_mail::{MailOutboxCreate, MailSupersede, MailTemplateCode};
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource};
+use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, lock};
@@ -140,6 +141,10 @@ struct Record {
     /// The account each administrative audit named while live, with its status, for the
     /// deletion's audit.
     audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
+    /// `admits_new_address_in` refuses every address.
+    refuse_address: std::sync::atomic::AtomicBool,
+    /// What `account_recovered_in` was told: the account, and whether its credentials went.
+    recovered: Mutex<Vec<(AccountId, bool)>>,
     /// `may_administer_in` refuses every change.
     refuse_admin: std::sync::atomic::AtomicBool,
     /// `may_administer_in` refuses renames.
@@ -244,13 +249,17 @@ impl AccountHooks for Hooks {
             }),
             FlowMail::AddressTaken(_)
             | FlowMail::PasswordChanged(_)
-            | FlowMail::SecondFactorRemoved(_) => serde_json::json!({}),
+            | FlowMail::SecondFactorRemoved(_)
+            | FlowMail::AddressInUse(_)
+            | FlowMail::EmailChanged(_) => serde_json::json!({}),
         };
         let template_code = match mail {
             FlowMail::Link(link) => template(link.flow()),
             FlowMail::AddressTaken(_) => template(MailFlow::AddressTaken),
             FlowMail::PasswordChanged(_) => PASSWORD_CHANGED,
             FlowMail::SecondFactorRemoved(_) => SECOND_FACTOR_REMOVED,
+            FlowMail::AddressInUse(_) => MailTemplateCode::new("address_in_use"),
+            FlowMail::EmailChanged(_) => MailTemplateCode::new("email_changed"),
         };
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {
@@ -357,6 +366,31 @@ impl AccountHooks for Hooks {
         std::future::ready(Ok(!refused))
     }
 
+    /// Refuses every new address while `refuse_address` is set.
+    fn admits_new_address_in(
+        &self,
+        _txn: &AuthTxn<'_, AccountStage>,
+        _account: &Account,
+        _address: &NormalizedEmail,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        std::future::ready(Ok(!self.0.refuse_address.load(Ordering::SeqCst)))
+    }
+
+    /// Records the recovered account.
+    fn account_recovered_in(
+        &self,
+        _txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        account: &Account,
+        credentials_removed: bool,
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
+        self.0
+            .recovered
+            .lock()
+            .expect("recovered")
+            .push((account.id(), credentials_removed));
+        std::future::ready(Ok(()))
+    }
+
     /// Records the account: the test product has no credentials of its own.
     fn remove_credentials_in(
         &self,
@@ -439,16 +473,18 @@ const fn template(flow: MailFlow) -> MailTemplateCode {
         MailFlow::PasswordReset => MailTemplateCode::new("password_reset"),
         MailFlow::Activation => MailTemplateCode::new("activation"),
         MailFlow::AddressTaken => MailTemplateCode::new("address_taken"),
+        MailFlow::EmailChange => MailTemplateCode::new("email_change"),
     }
 }
 
-const FLOWS: [MailFlow; 3] = [
+const FLOWS: [MailFlow; 4] = [
     MailFlow::PasswordReset,
     MailFlow::Activation,
     MailFlow::AddressTaken,
+    MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 10] = [
+const EVENTS: [AccountEvent; 14] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -459,6 +495,10 @@ const EVENTS: [AccountEvent; 10] = [
     AccountEvent::CredentialsRemoved,
     AccountEvent::ResetRefused,
     AccountEvent::PasswordChanged,
+    AccountEvent::EmailChangeRequested,
+    AccountEvent::EmailChangeCancelled,
+    AccountEvent::EmailChanged,
+    AccountEvent::EmailChangeRefused,
 ];
 
 /// Every event, the administrative ones of each action included.
@@ -538,6 +578,7 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
     FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         password_sign_in,
+        mail(),
         mail(),
         mail(),
         allowance(&[(1, 3600), (3, 86_400)]),
@@ -646,7 +687,8 @@ impl World {
                 self.db.get_database_backend(),
                 "SELECT template_code, to_address, payload_json, status \
                  FROM aster_forge_mail_outbox \
-                 WHERE template_code NOT IN ('password_changed', 'second_factor_removed') \
+                 WHERE template_code NOT IN ('password_changed', 'second_factor_removed', \
+                 'address_in_use', 'email_changed') \
                  ORDER BY id",
             ))
             .await
@@ -794,6 +836,7 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
             MailFlow::PasswordReset => flows.request_password_reset(identifier, "request"),
             MailFlow::Activation => flows.request_activation(identifier, "request"),
             MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
+            MailFlow::EmailChange => panic!("an email change is asked for in a session"),
         };
         queued.expect("queued");
     }
@@ -866,6 +909,26 @@ async fn contract(backend: Backend) {
     Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
     Box::pin(password_others::a_change_ends_every_other_way_in(backend)).await;
     Box::pin(password_others::a_stale_session_spends_no_backoff(backend)).await;
+    Box::pin(email_change::a_change_is_confirmed_in_the_accounts_session(
+        backend,
+    ))
+    .await;
+    Box::pin(email_change::a_taken_address_answers_alike(backend)).await;
+    Box::pin(email_change::a_new_address_needs_a_recent_sign_in(backend)).await;
+    Box::pin(email_change::only_the_accounts_session_confirms(backend)).await;
+    Box::pin(email_change::an_address_taken_meanwhile_spends_the_link(
+        backend,
+    ))
+    .await;
+    Box::pin(email_change_more::the_policy_and_the_allowance_decide(
+        backend,
+    ))
+    .await;
+    Box::pin(email_change_more::a_reset_ends_a_pending_change(backend)).await;
+    Box::pin(email_change_more::an_administrator_changes_the_address(
+        backend,
+    ))
+    .await;
     reset::a_reset_past_the_window_is_refused(backend).await;
     Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
     Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
@@ -923,6 +986,10 @@ async fn postgres_flows() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(
+        email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::Postgres),
+    )
+    .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
@@ -959,6 +1026,10 @@ async fn mysql_flows() {
         Backend::MySql,
     ))
     .await;
+    Box::pin(
+        email_change::an_address_taken_during_the_confirmation_spends_the_link(Backend::MySql),
+    )
+    .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
     Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
@@ -977,6 +1048,10 @@ mod admin_batch;
 mod deletion;
 #[path = "flows/deletion_tables.rs"]
 mod deletion_tables;
+#[path = "flows/email_change.rs"]
+mod email_change;
+#[path = "flows/email_change_more.rs"]
+mod email_change_more;
 #[path = "flows/holds.rs"]
 mod holds;
 #[path = "flows/losses.rs"]

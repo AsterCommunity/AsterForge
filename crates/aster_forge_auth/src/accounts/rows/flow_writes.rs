@@ -6,6 +6,7 @@ use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::ExprTrait as _;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::entity::{Column, Entity};
@@ -33,6 +34,15 @@ pub(in crate::accounts) enum RowWrite<'a> {
     Rename(&'a str),
     /// The account changed its own password: its hash, no change due.
     OwnPassword(&'a PasswordHash),
+    /// The address an email change awaits confirmation for, or none.
+    PendingEmail(Option<&'a str>),
+    /// Another address, nothing pending: proven by its mailbox (`proven_at`), or assumed (an
+    /// administrator's change; an account awaiting activation or a claim keeps that standing).
+    Email {
+        address: &'a str,
+        proven_at: Option<DateTime<Utc>>,
+        keep_awaiting: bool,
+    },
 }
 
 /// Writes `write` to the row of the account `id`, which the transaction holds, at `now`.
@@ -76,6 +86,31 @@ pub(in crate::accounts) async fn write(
                     ),
                 RowWrite::Rename(username) => {
                     update.col_expr(Column::Username, Expr::value(*username))
+                }
+                RowWrite::PendingEmail(address) => update.col_expr(
+                    Column::PendingEmail,
+                    Expr::value(address.map(str::to_owned)),
+                ),
+                RowWrite::Email {
+                    address,
+                    proven_at,
+                    keep_awaiting,
+                } => {
+                    let update = update
+                        .col_expr(Column::Email, Expr::value(*address))
+                        .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None));
+                    if *keep_awaiting {
+                        update
+                    } else {
+                        let standing = if proven_at.is_some() {
+                            StandingKind::Proven
+                        } else {
+                            StandingKind::Assumed
+                        };
+                        update
+                            .col_expr(Column::EmailStanding, Expr::value(standing.as_str()))
+                            .col_expr(Column::EmailProvenAt, Expr::value(*proven_at))
+                    }
                 }
                 RowWrite::OwnPassword(hash) => update
                     .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
@@ -179,4 +214,25 @@ pub(in crate::accounts) async fn delete_sessions(
     .delete(txn)
     .await?;
     Ok(sessions + pending)
+}
+
+/// Whether a live account other than `id` has `address`, by a locking read (shared).
+pub(in crate::accounts) async fn address_taken(
+    txn: &impl InTransaction,
+    id: AccountId,
+    address: &str,
+) -> Result<bool> {
+    super::exists_shared(txn, Column::Email.eq(address).and(Column::Id.ne(id.get()))).await
+}
+
+/// The address an email change of the account `id`, which the transaction holds, awaits
+/// confirmation for.
+pub(in crate::accounts) async fn pending_email(
+    txn: &impl InTransaction,
+    id: AccountId,
+) -> Result<Option<String>> {
+    Ok(Entity::find_by_id(id.get())
+        .one(txn)
+        .await?
+        .and_then(|row| row.pending_email))
 }
