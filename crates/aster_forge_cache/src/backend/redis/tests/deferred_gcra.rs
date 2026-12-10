@@ -260,10 +260,18 @@ async fn the_health_check_reruns_the_owed_checks() {
     ));
 
     redis.script_info("server", FakeInfo::Reply("redis_version:7.2.4\r\n".into()));
-    expire_recheck(&cache).await;
+    expire_recheck_of(&cache, RedisEvictionPolicy::AcceptEvictionRisk).await;
     assert!(cache.health_check().await.is_ok());
-    assert!(!owed(&cache));
-    assert_eq!(acquire(&cache).await, GcraSource::Backend);
+    assert!(
+        !cache
+            .gcra_checks
+            .of(RedisEvictionPolicy::AcceptEvictionRisk)
+            .owed()
+    );
+    assert_eq!(
+        acquire_as(&cache, RedisEvictionPolicy::AcceptEvictionRisk).await,
+        GcraSource::Backend
+    );
 }
 
 /// The eviction policy is each limiter's own: on one evicting Redis that came back, a
