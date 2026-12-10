@@ -185,8 +185,8 @@ pub(super) async fn a_key_change_issues_a_new_link(backend: Backend) {
     let first = issue_link(&db, &store, ALICE, &RESET, None).await;
 
     let ready = migrate(&db, clock.clone()).await.expect("migrate");
-    let rotated = VerificationTokenStore::connect(&ready, TokenKeys::derive(&master('r')))
-        .expect("store");
+    let rotated =
+        VerificationTokenStore::connect(&ready, TokenKeys::derive(&master('r'))).expect("store");
     assert!(
         rotated
             .find_link(&RESET, first.secret())
