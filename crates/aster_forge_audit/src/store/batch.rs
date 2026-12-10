@@ -12,11 +12,12 @@ use aster_forge_crypto::Sha256Hasher;
 use aster_forge_db::DbError;
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use sea_orm::{
-    ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Iterable,
-    QueryFilter, QuerySelect, TryInsertResult,
+    ColumnTrait, DatabaseBackend, DatabaseConnection, EntityTrait, Iterable, QueryFilter,
+    TryInsertResult,
 };
 
 use super::create::{StoredAuditLog, UNSTAMPED, key_disappeared};
@@ -265,14 +266,11 @@ pub(super) async fn create_rows_in(
 
 /// Stores every chunk on `txn`. Returns how many rows the inserts wrote, where the backend tells
 /// ([`store_chunk`]).
-async fn store_chunks<C>(
-    txn: &C,
+async fn store_chunks(
+    txn: &impl InTransaction,
     chunks: Vec<Vec<StoredAuditLog>>,
     dating: Dating<'_>,
-) -> std::result::Result<Option<u64>, ChunkError>
-where
-    C: ConnectionTrait,
-{
+) -> std::result::Result<Option<u64>, ChunkError> {
     let mut inserted = Some(0_u64);
     for chunk in chunks {
         let written = store_chunk(txn, chunk, dating).await?;
@@ -363,14 +361,11 @@ pub(super) async fn create_rows_in_chunks(
 /// one locking read of the digest stored under every key of the chunk, each compared with its
 /// request's. Returns how many rows the insert wrote, or `None` on `MySQL`, whose count includes
 /// skipped duplicates, so it always reads.
-async fn store_chunk<C>(
-    txn: &C,
+async fn store_chunk(
+    txn: &impl InTransaction,
     chunk: Vec<StoredAuditLog>,
     dating: Dating<'_>,
-) -> std::result::Result<Option<u64>, ChunkError>
-where
-    C: ConnectionTrait,
-{
+) -> std::result::Result<Option<u64>, ChunkError> {
     // An atomic batch reads the clock once, before the insert, rather than stamping each row
     // after it as `create_row` does: telling which rows a multi-row insert wrote takes
     // `RETURNING`, which `MySQL` lacks. The reading can precede the insert by the wait for
@@ -422,15 +417,19 @@ where
     }
     // A locking read, as in `already_present`: the latest committed rows, not a snapshot.
     let stored: Vec<(String, Vec<u8>)> = Entity::find()
-        .select_only()
-        .column(Column::IdempotencyKey)
-        .column(Column::RequestDigest)
         .filter(Column::IdempotencyKey.is_in(digests.keys().map(String::as_str)))
-        .lock_shared()
-        .into_tuple()
-        .all(txn)
+        .all_for_share(txn)
         .await
-        .map_err(database)?;
+        .map_err(database)?
+        .into_iter()
+        .map(|row| {
+            let row = row.into_row();
+            (
+                row.idempotency_key.0.as_str().to_owned(),
+                row.request_digest,
+            )
+        })
+        .collect();
     let mut found = 0_usize;
     let mut taken = Vec::new();
     for (key, digest) in stored {

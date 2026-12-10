@@ -4,16 +4,14 @@
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, Locked};
+use aster_forge_db::lock::{self, Locked, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, TimeDelta};
-use sea_orm::sea_query::{LockBehavior, LockType};
 use sea_orm::{
     ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
-    QuerySelect as _,
 };
 
 use super::{
@@ -256,20 +254,16 @@ async fn lock_rows(
 ) -> Result<Vec<cooldown::Model>> {
     keys.sort_unstable();
     keys.dedup();
-    let locking = lock::supports_row_locks(db.get_database_backend());
     let mut rows = Vec::with_capacity(keys.len());
     for key in &keys {
-        let mut select = cooldown::Entity::find().filter(row_of(key));
-        if locking {
-            select = match when_held {
-                WhenHeld::Wait => select.lock(LockType::Update),
-                WhenHeld::Skip => {
-                    select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-                }
-            };
+        let select = cooldown::Entity::find().filter(row_of(key));
+        let locked = match when_held {
+            WhenHeld::Wait => select.one_for_update(db).await,
+            WhenHeld::Skip => select.one_for_update_skip_locked(db).await,
         }
-        if let Some(row) = select.one(db).await.map_err(database)? {
-            rows.push(row);
+        .map_err(database)?;
+        if let Some(row) = locked.into_option() {
+            rows.push(row.into_row());
         }
     }
     Ok(rows)

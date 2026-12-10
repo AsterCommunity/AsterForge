@@ -2076,6 +2076,34 @@ cutover: stop old instances before the new one migrates. (#139)
   `()`: `AuditLogStore::connect(&ready, ())`. Migration, for `ForgeStore` calls only (not sqlx's
   `connect_with` or `NoSecondFactors::connect`): `Store::connect_with(&ready, config)` becomes
   `Store::connect(&ready, config)`, and `Store::connect(&ready)` becomes `Store::connect(&ready, ())`.
+- **Every row lock goes through `LockingSelect` (breaking, #622)** —
+  - `aster_forge_db::lock::LockingSelect` gains `one_for_update_skip_locked`,
+    `all_for_update_skip_locked` (`FOR UPDATE SKIP LOCKED`; a held row is skipped without
+    waiting), `one_for_share` and `all_for_share` (a shared lock). Each takes
+    `&impl InTransaction` and returns a witness; on `SQLite` each is a plain read under the
+    transaction's writer lock. The shared forms return the new `lock::Shared<'t, M>`, which is
+    `Held` (the clock reads after it) but not a `Locked`, so a write path cannot take it. A row
+    the transaction will write is locked with `one_for_update` from the start, never read
+    `for_share` first (an upgrade deadlocks).
+  - A read snapshot is no longer an `InTransaction`: `transaction::with_read_snapshot`'s callback
+    gets `&transaction::ReadSnapshot` (only `ConnectionTrait`) instead of `&C::Transaction`, so
+    locking reads, `ensure_locked`, `_in` writes, savepoints and nested boundaries refuse it at
+    compile time. On `SQLite` a snapshot holds no writer lock, so a lock there protected nothing;
+    on `PostgreSQL` it failed in the `READ ONLY` transaction. Reads written over
+    `C: ConnectionTrait` take the snapshot unchanged; streaming (`StreamTrait`) inside a
+    snapshot is no longer available. A raw write through `ConnectionTrait` still compiles there
+    and never persists.
+  - Clippy refuses the rest of the lock family in Forge: sea-orm `QuerySelect::{lock,
+    lock_shared, lock_with_behavior}` and sea-query `SelectStatement::{lock, lock_shared,
+    lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`
+    (Forge-local `clippy.toml` entries, guarded by `lock::lock_family_canary`, until the
+    aster-automation contract carries them with `since: 0.1.0-beta.1` for products too).
+  - Forge's own sites use the new forms: the account store's `lock_unheld` (which now reads the
+    whole row) and email/username checks, the username-hold upkeep, the verification cooldowns,
+    and the audit and mail stores' idempotency reads. The audit store's `already_present` and
+    batch chunks take `&impl InTransaction` instead of any `ConnectionTrait`. The three raw
+    statements with no entity (the account import's fix, the name-key fill) keep their lock
+    under a statement-level `#[expect]` naming their transaction and lock order.
 - **Public API audit, part 1: the db, db_migration and redis surfaces (breaking, #611)** —
   - `lock::LockingSelect::for_update_on` is no longer public (now crate-private): lock through
     `one_for_update` / `all_for_update`, in a transaction (`&impl InTransaction`), which return

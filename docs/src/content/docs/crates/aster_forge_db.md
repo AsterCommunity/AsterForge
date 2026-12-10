@@ -613,8 +613,9 @@ pub async fn create_in(&self, txn: &impl InTransaction, request: Request) -> Res
   `AccountStore` 的锁 / `advance` 按值推进阶段后见证仍然可用。
 - `ConnectionTrait` 的实现是能力本身，不是转发 API：SeaORM 的查询都接受 `&impl ConnectionTrait`。每个方法
   原样返回内部事务的 future，不再装箱一层。
-- 读快照（`with_read_snapshot`）也是 `DatabaseTransaction`，类型上同样满足 `InTransaction`；在里面写入会失败
-  （PostgreSQL/MySQL 的 `READ ONLY`）或在快照结束时被撤销（SQLite）。写入放在写事务里。
+- 读快照不是 `InTransaction`（#622）：`with_read_snapshot` 的回调拿到 `&ReadSnapshot`，只实现 `ConnectionTrait`，
+  所以 `_in` 方法、加锁读取、`ensure_locked`、savepoint 和嵌套边界都不接受它。SQLite 上快照以 `DEFERRED` 开始、
+  不持有写锁，PostgreSQL/MySQL 上是 `READ ONLY`，在里面加锁要么什么也保护不了、要么报错。写入放在写事务里。
 - 传参：自己持有的事务传 `&txn`；`with_transaction` / `with_effects` 回调里的 `txn` 已经是 `&DatabaseTransaction`，
   直接传 `txn`；`AuthConnection` 的事务里先 `let txn = auth.transaction();` 再传 `&txn`。回调里写 `&txn` 是 `&&DatabaseTransaction`，
   旧的具体参数类型靠解引用强制转换接受它，泛型参数不会（引用本身不是 `ConnectionTrait`，孤儿规则也不允许补上）。
@@ -852,7 +853,7 @@ if let Err(error) = &claimed && error.kind() == aster_forge_db::DbErrorKind::Out
 
 ### 读快照
 
-模块：`transaction`（`with_read_snapshot`；#611 起 `begin_read_snapshot` 是 crate 私有的）
+模块：`transaction`（`with_read_snapshot`、`ReadSnapshot`；#611 起 `begin_read_snapshot` 是 crate 私有的）
 
 一个响应由多条查询拼成、且这些查询必须彼此一致时（选择与投影、列表与总数），在同一个只读快照里执行：
 
@@ -869,13 +870,16 @@ let page = transaction::with_read_snapshot(handles.reader(), async |snapshot| {
   快照都不在 begin 时固定：PostgreSQL 在第一条语句时建立；MySQL（InnoDB）在第一次一致性读表时建立，`SELECT 1`
   这类不读表的语句不会固定它；SQLite 在第一次读取时建立。需要彼此一致的读取都放在快照内部执行。
 - 传 reader 句柄。SQLite 的写池只有一个连接，快照会在整个生命周期占住它。
+- 回调参数是 `&ReadSnapshot`（#622）：只实现 `ConnectionTrait`，不是 `InTransaction`，也不能开 savepoint 或嵌套边界。
+  读取函数写成 `C: ConnectionTrait` 泛型即可照旧传入；要求 `&impl InTransaction` 的 `_in` 方法和加锁读取
+  （`LockingSelect`、`ensure_locked`）都编译不过，因为快照不持有写锁（SQLite）或是只读事务（PostgreSQL/MySQL）。
 - 结束时总是 rollback，回调即使写入也不会持久化（SQLite 没有只读模式）。读取成功后的释放失败只记日志，不丢弃结果。
 - 快照保证只读查询的结果对应某一个已提交状态，不保证响应发出时仍是最新状态。回调若先写入再读取（SQLite 允许），
   会读到自己尚未提交的写入；结束时的 rollback 撤销的是数据库里的写入，不会从回调返回值里移除它，所以快照内只做读取。
 
 ### 加锁读取与锁见证
 
-模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
+模块：`lock`（`LockingSelect`、`LockedOne`、`Locked`、`Shared`、`insert_locked`、`ensure_locked`、`touch_one_for_update`、`KeyOrdered`）
 
 写入的前置条件（存在性、归属、状态、唯一性）要在写事务内加锁读取并复查。`LockingSelect` 按后端选择写法，
 调用点不再 `match` 后端；它只接受 `&impl InTransaction`（#256），在连接池上调用编译不过：
@@ -897,15 +901,29 @@ let owner_name = &user.name; // `Locked` 解引用到这一行；放弃见证用
 - PostgreSQL/MySQL 生成 `SELECT ... FOR UPDATE`。SQLite 没有行锁，查询保持原样：Forge 的 SQLite
   写事务从 BEGIN 起持有数据库写锁（`BEGIN IMMEDIATE`，见[事务](#事务)），与同一文件上的所有其他写者互斥，
   包括其他写池和其他进程。
-- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁；在读快照里加锁读取什么也保护不了。
-  事务的类型不记录它怎样开始：写事务一律经 `transaction` 开始（共享 clippy 清单禁止 `TransactionTrait::begin`）；
+- 只在写事务上调用。SQLite 下它本身不加锁，互斥来自写事务在 BEGIN 时拿到的写锁。读快照的回调拿到的是
+  `ReadSnapshot`，它不是 `InTransaction`，加锁读取在快照里编译不过（#622）。其余事务的类型不记录它怎样开始：
+  写事务一律经 `transaction` 开始（共享 clippy 清单禁止 `TransactionTrait::begin`）；
   `_in` 方法收到的调用方事务可能以 `DEFERRED` 开始时，用 `touch_one_for_update`（SQLite 上先做一次不改值的 `UPDATE`
   拿写锁，再读）。
 - 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。`for_update_on` 不再公开（#611）：自己组装的查询
   用 `one_for_update` / `all_for_update` 在事务里加锁，拿到见证。只在某个后端加锁的（例如 MySQL 上冲突后的
-  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。sea-orm / sea-query
-  其余的加锁方法（`lock`、`lock_with_behavior`、`lock_shared`、`SelectStatement::lock_exclusive` 等）还能绕过见证，
-  由 #622 收口（整族禁用，`LockingSelect` 补上 skip-locked 和共享锁）。
+  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。
+- `LockingSelect` 是加行锁的唯一入口（#622）。除了独占锁，还有：
+  - `one_for_update_skip_locked` / `all_for_update_skip_locked`（`FOR UPDATE SKIP LOCKED`）：别的事务持有的行直接跳过、
+    不等待，适合任何实例都能接手的工作（清理、领取任务）；单行版本跳过时返回 `LockedOne::Absent`。
+  - `one_for_share` / `all_for_share`（共享锁，PostgreSQL `FOR SHARE`，MySQL 的共享锁子句）：要读到最新已提交的行
+    并且不让它被改，但不让其他读者排队（例如插入被拒后的唯一性复查）。见证是 `Shared`，只用于只读的行；
+    本事务要写的行从一开始就用 `one_for_update`，不要先共享再升级（会死锁）。
+
+  SQLite 上这些都是普通读取：SQLite 没有行锁，事务从 `BEGIN IMMEDIATE` 起持有写锁，其他写者都进不来，所以独占或共享锁
+  不增加任何保护，`SKIP LOCKED` 也没有可跳过的行。
+- sea-orm / sea-query 的其余加锁方法（`QuerySelect::{lock, lock_shared, lock_with_behavior}`，
+  `SelectStatement::{lock, lock_shared, lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`）
+  被 clippy 拒绝：它们不要求 `InTransaction`，也不给见证，可以在连接池上跑，锁随语句结束。Forge 目前用本地条目
+  （`clippy.toml` 的 `# END` 之后，`lock::lock_family_canary` 守住路径），aster-automation 的契约以 `since: 0.1.0-beta.1`
+  带上它们后，pin 升级时并入托管块。没有实体的原始 sea-query 语句（运行时才知道表名，没有 Model 可做见证）在语句上写
+  `#[expect]`，理由写明它所在的事务和加锁顺序；Forge 里只有三处：账号导入修复和 name-key 回填的两处。
 
 `Locked` 像锁守卫一样解引用（`Deref`）到行，所以仓储函数直接返回见证，调用方照旧读字段；没有单独的 `row()`。
 store 要交出自己的类型（解码后的条目、投影）时用 `Locked::map(f)`，锁和生命周期不变，见证随之交给调用方
@@ -915,8 +933,9 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 
 | 见证 | 来源 | 是否 `Held` |
 | --- | --- | --- |
-| `Locked<'t, M>` | `one_for_update` 找到的行（`LockedOne::Found`）、`all_for_update` 的每一行、`touch_one_for_update` | 是 |
-| `LockedOne::Absent` | 没有匹配的行 | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
+| `Locked<'t, M>` | `one_for_update` / `one_for_update_skip_locked` 找到的行（`LockedOne::Found`）、`all_for_update` / `all_for_update_skip_locked` 的每一行、`touch_one_for_update` | 是 |
+| `LockedOne::Absent` | 没有匹配的行（skip-locked 时也包括被别人持有的行） | 否：PostgreSQL 上 `FOR UPDATE` 没匹配就什么也没锁 |
+| `Shared<'t, M>` | `one_for_share` / `all_for_share` 读到的行 | 是，但不是 `Locked`：要求 `Locked` 的写入路径拿不到它，编译器拒绝这种替换。要写的行从一开始就用 `one_for_update` 独占锁住，不要先 `for_share` 再独占：对本事务已共享持有的行再加独占锁是升级，会和另一个这样做的事务死锁，而第二次加锁读取本身能编译 |
 | `Locked<'t, M>`（ensure） | `ensure_locked(txn, placeholder)`：占位行是整行 `Model`（不是 `ActiveModel`），key 就是主键，类型保证每个 key 列都有值（#611）。`INSERT … ON CONFLICT (主键) DO UPDATE SET pk₀ = 表.pk₀`（不改值），插入占位行或碰一下已有行，再按主键加锁读出这一行；占位行占了别的行的另一个唯一键时在所有后端都报 `UniqueConstraint`（MySQL 上是 `DbError::Inferred`），不改任何行（MySQL 的 `ON DUPLICATE KEY` 匹配任意唯一键，所以不能写 `pk₀ = VALUES(pk₀)`，那会把别的行改成占位行的 key）。错误是 `DbError` | 是 |
 | `Inserted<'t, E>` | `insert_locked(txn, row)`：写入成功的行（插入持有该行的锁直到事务结束）；`None` 表示某个唯一键已被占用，什么也没写，事务可以继续 | 否：只能经 `Inserted::stamp` 读时钟 |
 
