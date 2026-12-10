@@ -1,9 +1,9 @@
 //! Runtime health checks for cache backends.
 //!
-//! Cache construction can intentionally fall back to memory when a configured
-//! remote backend is unavailable. The shared health check reports both states:
-//! degraded when the active backend differs from static configuration, and
-//! unhealthy when the active backend's own lightweight probe fails.
+//! The backend's own lightweight probe decides: healthy when it passes; degraded when the cache
+//! serves from its local fallback (Redis unavailable, [`CacheError::is_unavailable`]) or GCRA
+//! is on its fallback because Redis failed its deferred checks ([`CacheError::GcraChecksFailed`]);
+//! unhealthy otherwise.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use aster_forge_runtime::{
     runtime_component,
 };
 
-use crate::{CacheBackend, CacheConfig};
+use crate::{CacheBackend, CacheError};
 
 /// Stable component name used for cache diagnostics.
 pub const CACHE_COMPONENT: &str = "cache";
@@ -25,46 +25,39 @@ pub const CACHE_HEALTH_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Runtime component that registers the standard cache diagnostics check.
 pub struct CacheHealthComponent {
-    config: CacheConfig,
     cache: Arc<dyn CacheBackend>,
 }
 
 impl CacheHealthComponent {
-    /// Creates a cache health component from static configuration and active backend.
-    pub fn new(config: CacheConfig, cache: Arc<dyn CacheBackend>) -> Self {
-        Self { config, cache }
+    /// Creates a cache health component for the active backend.
+    pub fn new(cache: Arc<dyn CacheBackend>) -> Self {
+        Self { cache }
     }
 }
 
 impl RuntimeComponentBundle for CacheHealthComponent {
     fn register(self, registry: &mut RuntimeComponentRegistry) {
-        register_cache_health_check(registry, self.config, self.cache);
+        register_cache_health_check(registry, self.cache);
     }
 }
 
 /// Creates the standard cache diagnostics health component.
 pub fn cache_health_component(
-    config: CacheConfig,
     cache: Arc<dyn CacheBackend>,
 ) -> RuntimeComponentBundleRegistration<CacheHealthComponent> {
-    runtime_component(CacheHealthComponent::new(config, cache))
+    runtime_component(CacheHealthComponent::new(cache))
 }
 
 /// Registers cache diagnostics health checks.
-fn register_cache_health_check(
-    registry: &mut RuntimeComponentRegistry,
-    config: CacheConfig,
-    cache: Arc<dyn CacheBackend>,
-) {
+fn register_cache_health_check(registry: &mut RuntimeComponentRegistry, cache: Arc<dyn CacheBackend>) {
     registry.component_health_with_options(
         CACHE_COMPONENT,
         RuntimeComponentKind::Cache,
         CACHE_HEALTH_CHECK,
         cache_health_options(),
         move || {
-            let config = config.clone();
             let cache = cache.clone();
-            async move { check_cache_component(&config, cache.as_ref()).await }
+            async move { check_cache_component(cache.as_ref()).await }
         },
     );
 }
@@ -77,59 +70,51 @@ pub fn cache_health_options() -> HealthCheckOptions {
 }
 
 /// Runs the standard cache backend health check.
-pub async fn check_cache_component(
-    config: &CacheConfig,
-    cache: &dyn CacheBackend,
-) -> HealthComponentReport {
-    let configured_backend = config.normalized_backend();
-    if configured_backend != cache.backend_name() {
-        // `backend` is what the configuration asked for, `fallback` what serves instead; both
-        // static, never the configured text.
-        let backend = match configured_backend.as_ref() {
-            "redis" => "redis",
-            "memory" => "memory",
-            _ => "unknown",
-        };
-        aster_forge_logging::debug!(
-            backend,
-            fallback = cache.backend_name(),
-            "cache backend is using fallback"
-        );
-        return HealthComponentReport::degraded(
-            CACHE_HEALTH_CHECK,
-            format!(
-                "configured cache backend '{}' is using active backend '{}'",
-                configured_backend,
-                cache.backend_name()
-            ),
-        )
-        .with_detail("configured_backend", configured_backend.into_owned())
-        .with_detail("active_backend", cache.backend_name());
-    }
-
+pub async fn check_cache_component(cache: &dyn CacheBackend) -> HealthComponentReport {
+    let backend = cache.backend_name();
     match cache.health_check().await {
         Ok(()) => {
-            aster_forge_logging::trace!(
-                backend = cache.backend_name(),
-                "cache health check succeeded"
-            );
+            aster_forge_logging::trace!(backend, "cache health check succeeded");
             HealthComponentReport::healthy(CACHE_HEALTH_CHECK, "cache health check succeeded")
-                .with_detail("active_backend", cache.backend_name())
+                .with_detail("active_backend", backend)
+        }
+        Err(error) if error.is_unavailable() => {
+            aster_forge_logging::debug!(
+                backend,
+                error = &error as &dyn std::error::Error,
+                "cache is serving from its local fallback"
+            );
+            HealthComponentReport::degraded(
+                CACHE_HEALTH_CHECK,
+                format!("cache backend '{backend}' is serving from its local fallback: {error}"),
+            )
+            .with_detail("active_backend", backend)
+            .with_detail("fallback", "local")
+        }
+        Err(error @ CacheError::GcraChecksFailed(_)) => {
+            aster_forge_logging::debug!(
+                backend,
+                error = &error as &dyn std::error::Error,
+                "GCRA rate limits are on their fallback"
+            );
+            HealthComponentReport::degraded(
+                CACHE_HEALTH_CHECK,
+                format!("cache backend '{backend}': {error}"),
+            )
+            .with_detail("active_backend", backend)
+            .with_detail("gcra", "fallback")
         }
         Err(error) => {
             aster_forge_logging::debug!(
-                backend = cache.backend_name(),
+                backend,
                 error = &error as &dyn std::error::Error,
                 "cache health check failed"
             );
             HealthComponentReport::unhealthy(
                 CACHE_HEALTH_CHECK,
-                format!(
-                    "cache backend '{}' health check failed: {error}",
-                    cache.backend_name()
-                ),
+                format!("cache backend '{backend}' health check failed: {error}"),
             )
-            .with_detail("active_backend", cache.backend_name())
+            .with_detail("active_backend", backend)
         }
     }
 }

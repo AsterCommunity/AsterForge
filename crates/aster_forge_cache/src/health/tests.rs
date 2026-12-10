@@ -4,25 +4,25 @@ use aster_forge_runtime::{HealthComponentDetailValue, HealthStatus};
 use async_trait::async_trait;
 
 use super::{cache_health_component, check_cache_component};
-use crate::{CacheBackend, CacheConfig};
+use crate::{CacheBackend, CacheError};
 
 struct FakeCache {
     backend_name: &'static str,
-    healthy: bool,
+    health: fn() -> crate::Result<()>,
 }
 
 impl FakeCache {
     const fn new(backend_name: &'static str) -> Self {
         Self {
             backend_name,
-            healthy: true,
+            health: || Ok(()),
         }
     }
 
-    const fn unhealthy(backend_name: &'static str) -> Self {
+    const fn failing(backend_name: &'static str, health: fn() -> crate::Result<()>) -> Self {
         Self {
             backend_name,
-            healthy: false,
+            health,
         }
     }
 }
@@ -38,11 +38,7 @@ impl CacheBackend for FakeCache {
     }
 
     async fn health_check(&self) -> crate::Result<()> {
-        if self.healthy {
-            Ok(())
-        } else {
-            Err(crate::CacheError::RedisHealthCheckTimeout { timeout_ms: 250 })
-        }
+        (self.health)()
     }
 
     async fn get_bytes(&self, _key: &str) -> Option<Vec<u8>> {
@@ -103,91 +99,86 @@ impl CacheBackend for FakeCache {
     async fn invalidate_group(&self, _group: &crate::CacheGroup) {}
 }
 
-#[tokio::test]
-async fn cache_component_reports_configured_backend_fallback() {
-    let config = CacheConfig {
-        backend: "redis".to_string(),
-        endpoint: "redis://example.com:6379/0".into(),
-        default_ttl: 60,
-    };
-    let cache = FakeCache::new("memory");
-
-    let report = check_cache_component(&config, &cache).await;
-
-    assert_eq!(report.name, "cache");
-    assert_eq!(report.status, HealthStatus::Degraded);
-    assert_eq!(
-        report.message,
-        "configured cache backend 'redis' is using active backend 'memory'"
-    );
-    assert_eq!(
-        report
-            .detail("configured_backend")
-            .and_then(HealthComponentDetailValue::as_text),
-        Some("redis")
-    );
-    assert_eq!(
-        report
-            .detail("active_backend")
-            .and_then(HealthComponentDetailValue::as_text),
-        Some("memory")
-    );
+fn text<'a>(report: &'a aster_forge_runtime::HealthComponentReport, key: &str) -> Option<&'a str> {
+    report.detail(key).and_then(HealthComponentDetailValue::as_text)
 }
 
+/// The probe decides: healthy when it passes, unhealthy when it fails for a reason that is not
+/// an outage.
 #[tokio::test]
-async fn cache_component_reports_active_backend_probe_result() {
-    let config = CacheConfig {
-        backend: "redis".to_string(),
-        endpoint: "redis://example.com:6379/0".into(),
-        default_ttl: 60,
-    };
-
-    let healthy = check_cache_component(&config, &FakeCache::new("redis")).await;
+async fn cache_component_reports_the_backend_probe_result() {
+    let healthy = check_cache_component(&FakeCache::new("redis")).await;
+    assert_eq!(healthy.name, "cache");
     assert_eq!(healthy.status, HealthStatus::Healthy);
     assert_eq!(healthy.message, "cache health check succeeded");
-    assert_eq!(
-        healthy
-            .detail("active_backend")
-            .and_then(HealthComponentDetailValue::as_text),
-        Some("redis")
-    );
+    assert_eq!(text(&healthy, "active_backend"), Some("redis"));
 
-    let degraded = check_cache_component(&config, &FakeCache::unhealthy("redis")).await;
-    assert_eq!(degraded.status, HealthStatus::Unhealthy);
+    let unhealthy = check_cache_component(&FakeCache::failing("redis", || {
+        Err(CacheError::InvalidConfiguration {
+            field: "backend",
+            problem: crate::CacheConfigProblem::UnknownBackend,
+        })
+    }))
+    .await;
+    assert_eq!(unhealthy.status, HealthStatus::Unhealthy);
     assert!(
-        degraded
+        unhealthy
             .message
-            .contains("cache backend 'redis' health check failed")
+            .contains("cache backend 'redis' health check failed"),
+        "{}",
+        unhealthy.message
     );
-    assert_eq!(
-        degraded
-            .detail("active_backend")
-            .and_then(HealthComponentDetailValue::as_text),
-        Some("redis")
-    );
+    assert_eq!(text(&unhealthy, "active_backend"), Some("redis"));
 }
 
+/// A cache serving from its local fallback (Redis unavailable: the circuit is open, or the probe
+/// timed out) is degraded, not unhealthy: requests are still served (#614).
 #[tokio::test]
-async fn cache_component_uses_the_same_normalized_backend_as_factory() {
-    let config = CacheConfig {
-        backend: " ReDiS ".to_string(),
-        endpoint: "redis://example.com:6379/0".into(),
-        default_ttl: 60,
-    };
+async fn a_cache_on_its_local_fallback_is_degraded() {
+    for health in [
+        (|| Err(CacheError::RedisFallbackMode { remaining_ms: 4_000 })) as fn() -> _,
+        || Err(CacheError::RedisHealthCheckTimeout { timeout_ms: 250 }),
+    ] {
+        let report = check_cache_component(&FakeCache::failing("redis", health)).await;
+        assert_eq!(report.status, HealthStatus::Degraded, "{}", report.message);
+        assert!(
+            report.message.contains("serving from its local fallback"),
+            "{}",
+            report.message
+        );
+        assert_eq!(text(&report, "active_backend"), Some("redis"));
+        assert_eq!(text(&report, "fallback"), Some("local"));
+    }
+}
 
-    let report = check_cache_component(&config, &FakeCache::new("redis")).await;
-
-    assert_eq!(report.status, HealthStatus::Healthy);
+/// Redis answers but failed GCRA's deferred checks: degraded, with the reason (#614).
+#[tokio::test]
+async fn failed_deferred_gcra_checks_are_degraded_with_the_reason() {
+    let report = check_cache_component(&FakeCache::failing("redis", || {
+        Err(CacheError::GcraChecksFailed(
+            crate::GcraStartupError::RedisVersionUnsupported {
+                found: "4.0.14".into(),
+                required: "5.0",
+            },
+        ))
+    }))
+    .await;
+    assert_eq!(report.status, HealthStatus::Degraded);
+    assert!(
+        report.message.contains("redis failed the GCRA checks"),
+        "{}",
+        report.message
+    );
+    assert_eq!(text(&report, "gcra"), Some("fallback"));
 }
 
 #[tokio::test]
 async fn cache_health_component_registers_diagnostics_component() {
-    let config = CacheConfig::default();
     let cache = Arc::new(FakeCache::new("memory")) as Arc<dyn CacheBackend>;
 
     let mut registry = aster_forge_runtime::RuntimeComponentRegistry::configured(|registry| {
         aster_forge_runtime::RuntimeComponentBundle::register(
-            cache_health_component(config, cache),
+            cache_health_component(cache),
             registry,
         );
     });

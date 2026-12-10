@@ -19,8 +19,7 @@ use std::sync::Arc;
 use crate::redis_endpoint_host;
 #[cfg(feature = "memory")]
 use crate::{
-    CacheBackendFailurePolicy, CacheConfig, CacheConfigProblem, CacheError, CacheEvent,
-    CacheMetrics,
+    CacheBackendFailurePolicy, CacheConfig, CacheConfigProblem, CacheError, CacheMetrics,
 };
 use crate::{
     CacheGroup, GcraError, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraStartupError,
@@ -324,7 +323,7 @@ impl CacheExt for dyn CacheBackend {
 }
 
 /// Creates the configured cache backend, the one cache constructor; `failure_policy` decides
-/// what an unavailable backend does at startup.
+/// what a Redis that does not answer at startup does.
 ///
 /// # Errors
 ///
@@ -334,39 +333,22 @@ impl CacheExt for dyn CacheBackend {
 /// server behind `rediss://`), or a Redis that refuses the connection deterministically, such as
 /// failed authentication)
 /// returns [`CacheError`] whatever the policy: it would fail the same way on every start (#388).
-/// An unavailable backend (a first connection that failed because Redis is unreachable) returns
-/// it under [`CacheBackendFailurePolicy::ReturnError`]; under
-/// [`CacheBackendFailurePolicy::FallbackToMemory`] it builds a memory cache instead.
-#[cfg(feature = "memory")]
-pub async fn create_cache(
-    config: &CacheConfig,
-    failure_policy: CacheBackendFailurePolicy,
-    metrics: CacheMetrics,
-) -> Result<Arc<dyn CacheBackend>> {
-    match construct_cache(config, &metrics).await {
-        Ok(cache) => Ok(cache),
-        Err(error) => match failure_policy {
-            CacheBackendFailurePolicy::FallbackToMemory if error.is_unavailable() => {
-                Ok(fall_back_to_memory(config, &error, metrics))
-            }
-            CacheBackendFailurePolicy::FallbackToMemory
-            | CacheBackendFailurePolicy::ReturnError => Err(error),
-        },
-    }
-}
-
-/// Builds the configured backend, without any fallback.
+/// An unavailable Redis (unreachable, or in a transient state) returns it under
+/// [`CacheBackendFailurePolicy::ReturnError`]; under
+/// [`CacheBackendFailurePolicy::FallbackToMemory`] the Redis cache starts on its local fallback
+/// and reconnects by itself when Redis answers.
 #[cfg(feature = "memory")]
 #[cfg_attr(
     not(feature = "redis"),
     expect(
         clippy::unused_async,
-        reason = "The Redis feature awaits connection setup; keep one factory API across feature sets."
+        reason = "The Redis feature awaits its first PING; keep one factory API across feature sets."
     )
 )]
-async fn construct_cache(
+pub async fn create_cache(
     config: &CacheConfig,
-    metrics: &CacheMetrics,
+    failure_policy: CacheBackendFailurePolicy,
+    metrics: CacheMetrics,
 ) -> Result<Arc<dyn CacheBackend>> {
     match config.normalized_backend().as_ref() {
         #[cfg(feature = "redis")]
@@ -374,7 +356,8 @@ async fn construct_cache(
             let cache = self::redis::RedisCache::from_endpoint(
                 &config.endpoint,
                 config.default_ttl,
-                metrics.clone(),
+                metrics,
+                failure_policy,
             )
             .await?;
             aster_forge_logging::info!(
@@ -385,12 +368,13 @@ async fn construct_cache(
             Ok(Arc::new(cache))
         }
         "memory" => {
+            let _ = failure_policy;
             aster_forge_logging::info!(
                 backend = "memory",
                 default_ttl_ms = config.default_ttl.saturating_mul(1000),
                 "cache backend selected"
             );
-            Ok(create_memory_cache(config.default_ttl, metrics.clone()))
+            Ok(create_memory_cache(config.default_ttl, metrics))
         }
         #[cfg(not(feature = "redis"))]
         "redis" => Err(CacheError::InvalidConfiguration {
@@ -402,21 +386,6 @@ async fn construct_cache(
             problem: CacheConfigProblem::UnknownBackend,
         }),
     }
-}
-
-/// The memory cache [`CacheBackendFailurePolicy::FallbackToMemory`] builds, logged and counted.
-#[cfg(feature = "memory")]
-fn fall_back_to_memory(
-    config: &CacheConfig,
-    error: &CacheError,
-    metrics: CacheMetrics,
-) -> Arc<dyn CacheBackend> {
-    aster_forge_logging::warn!(
-        error = error as &dyn std::error::Error,
-        "cache backend construction failed; falling back to memory cache"
-    );
-    metrics.record(CacheEvent::StartupFellBackToMemory);
-    create_memory_cache(config.default_ttl, metrics)
 }
 
 #[cfg(feature = "memory")]

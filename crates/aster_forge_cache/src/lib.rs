@@ -92,6 +92,11 @@ pub enum CacheError {
         /// Health-check timeout in milliseconds.
         timeout_ms: u128,
     },
+    /// Redis answers, but failed GCRA's checks after they were deferred at startup (Redis was
+    /// unreachable then): GCRA rate limits stay on each call's fallback until it passes them.
+    /// The source says which check failed.
+    #[error("redis failed the GCRA checks; GCRA rate limits are on their fallback")]
+    GcraChecksFailed(#[source] GcraStartupError),
 }
 
 /// Why [`CacheError::InvalidConfiguration`] refused a field.
@@ -124,7 +129,7 @@ impl CacheError {
     #[must_use]
     pub fn is_unavailable(&self) -> bool {
         match self {
-            Self::InvalidConfiguration { .. } => false,
+            Self::InvalidConfiguration { .. } | Self::GcraChecksFailed(_) => false,
             Self::RedisFallbackMode { .. } | Self::RedisHealthCheckTimeout { .. } => true,
             #[cfg(feature = "redis")]
             Self::RedisClient(error) => match error {
@@ -249,14 +254,22 @@ impl Default for CacheConfig {
 
 /// Controls how [`create_cache`] handles a configured backend that is unavailable at
 /// startup, such as an unreachable Redis ([`CacheError::is_unavailable`]). A configuration error
-/// is returned under either policy (#388). Cache construction runs no GCRA checks; those belong
-/// to [`GcraLimiter::new`], which fails whatever this policy says.
+/// is returned under either policy (#388).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum CacheBackendFailurePolicy {
-    /// Return the construction error to the caller.
+    /// Return the construction error to the caller. [`GcraLimiter::new`] also refuses to start
+    /// when Redis is unavailable for its checks.
     ReturnError,
-    /// Construct a memory cache instead of an unavailable backend, logged and counted
-    /// ([`CacheEvent::StartupFellBackToMemory`]); a configuration error is still returned.
+    /// Start the Redis cache anyway, with its fallback circuit open: it serves from its local
+    /// memory fallback, logged and counted ([`CacheEvent::StartedOnLocalFallback`]), and
+    /// reconnects by itself when Redis answers, as after a runtime outage. Nothing waits for a
+    /// restart. A configuration error is still returned.
+    ///
+    /// [`GcraLimiter::new`] then defers its checks until Redis answers; GCRA acquisitions use
+    /// their [`GcraFallback`] until the checks pass ([`GcraEvent::ChecksDeferred`]). A Redis that
+    /// answers but fails them is refused at startup when it answers then, and otherwise keeps
+    /// GCRA on the fallback, logged, counted ([`GcraEvent::LateChecksFailed`]) and reported by
+    /// the health check ([`CacheError::GcraChecksFailed`]), until it passes them.
     #[default]
     FallbackToMemory,
 }

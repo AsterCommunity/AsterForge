@@ -81,7 +81,7 @@ async fn every_event_maps_to_its_instrument_and_labels() {
         CacheEvent::RedisCommandFailed {
             operation: "gcra_acquire",
         },
-        CacheEvent::StartupFellBackToMemory,
+        CacheEvent::StartedOnLocalFallback,
         CacheEvent::GroupDeletesCollapsed,
         CacheEvent::Gcra(GcraEvent::RedisUnavailable),
         CacheEvent::Gcra(GcraEvent::FallbackUsed),

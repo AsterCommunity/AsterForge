@@ -297,6 +297,14 @@ impl GcraLimiter {
     /// On Redis: the server is Redis 5.0 or later (`INFO server`), and `eviction` is applied to
     /// its eviction setting (`INFO memory`). The memory backend has nothing to check.
     ///
+    /// A Redis that answers and fails a check refuses to start. A Redis that does not answer
+    /// refuses to start too, unless the cache was built under
+    /// [`CacheBackendFailurePolicy::FallbackToMemory`](crate::CacheBackendFailurePolicy::FallbackToMemory):
+    /// then the checks wait until Redis answers, every acquisition until they pass uses its
+    /// [`GcraFallback`] (as during an outage), and a Redis that fails them once it answers keeps
+    /// GCRA on the fallback, logged, counted and reported by the cache's health check, until it
+    /// passes them (#614).
+    ///
     /// # Errors
     ///
     /// A [`GcraStartupError`]: refuse to start.
@@ -315,8 +323,8 @@ impl GcraLimiter {
 
     /// Which processes share this limiter's buckets: the [`CacheBackend::scope`] of the cache it
     /// was built on. On [`CacheScope::Shared`] (Redis) one bucket serves every instance; on
-    /// [`CacheScope::Process`] (memory, including a Redis configuration that fell back to memory
-    /// at startup) each instance has its own.
+    /// [`CacheScope::Process`] (memory) each instance has its own. While Redis is unavailable,
+    /// or its deferred checks have not passed, the [`GcraFallback`] of each acquisition decides.
     #[must_use]
     pub fn scope(&self) -> CacheScope {
         self.cache.scope()

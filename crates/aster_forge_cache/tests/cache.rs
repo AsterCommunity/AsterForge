@@ -667,12 +667,13 @@ async fn test_the_scope_is_the_constructed_backends() {
     assert_eq!(CacheScope::Shared.as_str(), "shared");
 }
 
-/// A Redis configuration that fell back to memory at startup (Redis unreachable) is per process:
-/// the scope follows the backend constructed, never the configured name.
+/// A Redis configuration whose Redis is unreachable at startup still builds the Redis cache, on
+/// its local fallback (#614): the scope is the backend's, shared, and the limiter's checks wait
+/// for Redis; until then each acquisition says it was decided by the local fallback.
 #[cfg(feature = "redis")]
 #[tokio::test]
-async fn test_a_startup_fallback_to_memory_is_process_scope() {
-    use aster_forge_cache::{CacheScope, GcraLimiter, RedisEvictionPolicy};
+async fn test_a_startup_fallback_keeps_the_redis_scope_and_decides_locally() {
+    use aster_forge_cache::{CacheScope, GcraFallback, GcraLimiter, GcraSource, RedisEvictionPolicy};
     let cache = aster_forge_cache::create_cache(
         &CacheConfig {
             backend: "redis".to_string(),
@@ -684,8 +685,8 @@ async fn test_a_startup_fallback_to_memory_is_process_scope() {
     )
     .await
     .unwrap();
-    assert_eq!(cache.backend_name(), "memory");
-    assert_eq!(cache.scope(), CacheScope::Process);
+    assert_eq!(cache.backend_name(), "redis");
+    assert_eq!(cache.scope(), CacheScope::Shared);
     let limiter = GcraLimiter::new(
         cache,
         RedisEvictionPolicy::RequireNoEviction,
@@ -693,7 +694,17 @@ async fn test_a_startup_fallback_to_memory_is_process_scope() {
     )
     .await
     .unwrap();
-    assert_eq!(limiter.scope(), CacheScope::Process);
+    assert_eq!(limiter.scope(), CacheScope::Shared);
+    let limit = aster_forge_cache::GcraLimit::new(
+        std::time::Duration::from_secs(1),
+        std::num::NonZeroU32::new(1).unwrap(),
+    )
+    .unwrap();
+    let outcome = limiter
+        .acquire("startup", limit, GcraFallback::Local)
+        .await
+        .unwrap();
+    assert_eq!(outcome.source(), GcraSource::LocalFallback);
 }
 
 /// Backends outside the crate can build outcomes.
