@@ -362,7 +362,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 | `DbOpenError` 变体 | 含义 | `kind()` |
 | --- | --- | --- |
 | `Config(DbConfigProblem)` | 连接前拒绝的配置：`EmptyUrl`、`BaseUrl`、`ZeroPoolSize`、`UnsupportedUrlScheme { scheme }`、`BackendNotCompiled { backend, feature }`、`TlsNotCompiled` | `Misconfigured` |
-| `Connect(DriverError)` | 重试用完仍连不上（服务器不可达、拒绝凭据、驱动拒绝 URL 里的选项），或会话设置（SQLite PRAGMA、MySQL 读 `VERSION()`）失败；`attach_reader` 连不上 reader 也是它（这时 writer 已关闭） | `Unreachable` |
+| `Connect(DriverError)` | 重试用完仍连不上（服务器不可达、拒绝凭据），或会话设置（SQLite PRAGMA、MySQL 读 `VERSION()`）失败；`attach_reader` 连不上 reader 也是它（这时 writer 已关闭）。驱动拒绝 URL 里的选项（sqlx 的 `Error::Configuration`，例如未知的 SQLite 选项、无效的 `sslmode`）也是这个变体，但不重试，`kind()` 是 `Misconfigured` | `Unreachable`；驱动拒绝配置时 `Misconfigured` |
 | `Server(ServerProblem)` | `open` 连上后拒绝的 MySQL 服务器（#536）：`TooOld`、`Unsupported`、`VersionUnreadable` | `UnsupportedServer` |
 
 启动错误都不重试（连接重试在 `open` 内部已经做完），所以 `DbOpenError` 没有 `is_retryable()`。

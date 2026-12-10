@@ -2006,7 +2006,10 @@ cutover: stop old instances before the new one migrates. (#139)
       failures, a lost session, a disconnect inside a transaction included), since an autocommit
       write may have applied) and
       `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
-      as on `ForgeMigrationsError::kind()`.
+      as on `ForgeMigrationsError::kind()`. A URL option the driver refuses (sqlx's
+      `Error::Configuration`: an unknown `SQLite` option, an invalid `sslmode`) is
+      `DbOpenError::Connect` with `kind()` `Misconfigured`, and the connect retry no longer
+      repeats it.
     - `DbError::commit_outcome_is_unknown()` is removed; use `kind() == DbErrorKind::OutcomeUnknown`.
   - `DatabaseOpen::open` returns a `DbWriter` (the writer only, for the migrations).
     `DbWriter::attach_reader(self)` returns the `DbHandles`, so the reader attaches exactly once
