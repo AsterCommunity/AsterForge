@@ -300,8 +300,9 @@ impl ExternalIdentityStore {
     ///
     /// The offers are deleted one row at a time by key, skipping a row another sign-in holds
     /// (`SKIP LOCKED`): pending flows come before identities in the lock order, so this never
-    /// waits for one. A skipped offer expires within its flow's lifetime, and taking it locks the
-    /// account, which is deleted by then.
+    /// waits for one. A skipped offer expires within its flow's lifetime and links nobody: a link
+    /// writes an identity only under the `Identity` stage of a live account's lock, which a
+    /// deleted account never gives, and account ids are never reused.
     ///
     /// # Errors
     ///
