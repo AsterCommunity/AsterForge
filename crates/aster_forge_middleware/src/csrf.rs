@@ -1,23 +1,21 @@
 //! Framework-neutral CSRF token and request-source validation.
-use http::{
-    Method,
-    header::{HeaderName, InvalidHeaderName},
-};
+use http::header::{HeaderName, InvalidHeaderName};
 use rand::RngExt;
-use std::sync::OnceLock;
 
 #[cfg(feature = "actix")]
 pub mod actix;
 #[cfg(feature = "axum")]
 pub mod axum;
 
-/// Default CSRF cookie name used by compatibility helpers.
+/// The cookie name of [`CsrfTokenNames::default`].
 ///
-/// Prefer [`CsrfTokenNames`] when a product can share a browser origin with another Aster service.
+/// A product that can share a browser origin with another Aster service configures its own
+/// [`CsrfTokenNames`].
 pub const CSRF_COOKIE: &str = "aster_csrf";
-/// Default CSRF request header name used by compatibility helpers.
+/// The header name of [`CsrfTokenNames::default`].
 ///
-/// Prefer [`CsrfTokenNames`] when a product can share a browser origin with another Aster service.
+/// A product that can share a browser origin with another Aster service configures its own
+/// [`CsrfTokenNames`].
 pub const CSRF_HEADER: &str = "X-CSRF-Token";
 const DEFAULT_CSRF_HEADER_LOWER: &str = "x-csrf-token";
 
@@ -217,22 +215,12 @@ impl Default for CsrfTokenNames {
     }
 }
 
-/// Returns the shared default CSRF token names.
-///
-/// This is intended for compatibility helpers and tests. Product integrations that support
-/// service-specific names should construct and store their own [`CsrfTokenNames`] instead.
-pub fn default_csrf_token_names() -> &'static CsrfTokenNames {
-    static DEFAULT_NAMES: OnceLock<CsrfTokenNames> = OnceLock::new();
-    DEFAULT_NAMES.get_or_init(CsrfTokenNames::default)
-}
-
-/// Returns whether `method` can mutate state and should be protected by CSRF checks.
+/// Returns whether `method` can mutate state and should be protected by CSRF checks: anything
+/// but the safe methods of RFC 9110 §9.2.1 (`GET`, `HEAD`, `OPTIONS`, `TRACE`). It takes any
+/// method type, so Axum's (`http` 1) and Actix's (`http` 0.2) both pass as they are.
 #[must_use]
-pub fn is_unsafe_method(method: &Method) -> bool {
-    !matches!(
-        *method,
-        Method::GET | Method::HEAD | Method::OPTIONS | Method::TRACE
-    )
+pub fn is_unsafe_method(method: &impl AsRef<str>) -> bool {
+    !matches!(method.as_ref(), "GET" | "HEAD" | "OPTIONS" | "TRACE")
 }
 
 /// Builds a URL-safe random CSRF token.

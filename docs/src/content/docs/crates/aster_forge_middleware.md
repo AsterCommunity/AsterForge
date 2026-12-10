@@ -508,15 +508,14 @@ HTTP(S) origin、public site URL 和 CSRF 来源解析不受这个 CORS 专用�
 主要 API：
 
 - `build_csrf_token()`
-- `CsrfTokenNames::new(cookie_name, header_name)`
-- `ensure_double_submit_token(req)`
-- `ensure_double_submit_token_with_names(req, names)`
-- `ensure_service_double_submit_token(req)`
-- `ensure_service_double_submit_token_with_names(req, names)`
-- `ensure_request_source_allowed(req, public_site_origins, mode)`
-- `ensure_service_request_source_allowed(req, public_site_origins, mode)`
+- `CsrfTokenNames::new(cookie_name, header_name)`、`CsrfTokenNames::default()`（`aster_csrf` / `X-CSRF-Token`）
+- `is_unsafe_method(method)`：接受任何 `AsRef<str>` 的方法类型，Actix（`http` 0.2）和 Axum（`http` 1）直接传 `req.method()`
 - `ensure_headers_allowed(origin, referer, sec_fetch_site, request_origin, public_site_origins, mode)`
-- `is_unsafe_method(method)`
+- `csrf::actix::ensure_double_submit_token(&HttpRequest, &CsrfTokenNames)`
+- `csrf::actix::ensure_request_source_allowed(&HttpRequest, public_site_origins, mode)`
+- `csrf::axum::ensure_double_submit_token(&HeaderMap, &CsrfTokenNames)`、`csrf::axum::ensure_request_source_allowed(&HeaderMap, &RequestSourcePolicy)`
+
+每个操作只有一个入口（#615）：`ServiceRequest` 的调用方传 `req.request()`；默认名传 `&CsrfTokenNames::default()`。原来的 `_with_names` / `ensure_service_*` 变体、`default_csrf_token_names()`、`csrf::actix::CsrfTokenNames` 和 `csrf::actix::is_unsafe_method` 已删除，`CsrfTokenNames` 只有核心一份。
 
 主要类型：
 
@@ -528,7 +527,7 @@ HTTP(S) origin、public site URL 和 CSRF 来源解析不受这个 CORS 专用�
 Forge 只做产品无关的 CSRF 机制：
 
 - URL-safe 32-byte random token。
-- cookie 与 header 的 double-submit 校验（常量时间比较，避免 token 值的时序侧信道）。默认兼容名是 `aster_csrf` 和 `X-CSRF-Token`，但产品可以传入 `CsrfTokenNames` 使用自己的 cookie/header 名。
+- cookie 与 header 的 double-submit 校验（常量时间比较，避免 token 值的时序侧信道）。默认名是 `aster_csrf` 和 `X-CSRF-Token`（`CsrfTokenNames::default()`），产品可以传入 `CsrfTokenNames` 使用自己的 cookie/header 名。
 - `Origin` / `Referer` / `Sec-Fetch-Site` 来源校验。
 - 请求 source header 长度上限和 origin 规范化。
 
@@ -539,11 +538,9 @@ Forge 只做产品无关的 CSRF 机制：
 ```rust
 use std::sync::OnceLock;
 
-use actix_web::{HttpRequest, dev::ServiceRequest};
-use aster_forge_middleware::csrf::actix::{
-    CsrfTokenNames, ensure_double_submit_token_with_names, ensure_service_request_source_allowed,
-};
-use aster_forge_middleware::csrf::{CsrfError, RequestSourceMode};
+use actix_web::HttpRequest;
+use aster_forge_middleware::csrf::actix::ensure_double_submit_token;
+use aster_forge_middleware::csrf::{CsrfError, CsrfTokenNames};
 
 static CSRF_NAMES: OnceLock<CsrfTokenNames> = OnceLock::new();
 
@@ -558,7 +555,7 @@ fn csrf_names() -> &'static CsrfTokenNames {
 }
 
 fn ensure_token(req: &HttpRequest) -> Result<(), CsrfError> {
-    ensure_double_submit_token_with_names(req, csrf_names())
+    ensure_double_submit_token(req, csrf_names())
 }
 
 fn csrf_header_for_cors() -> &'static str {

@@ -13,9 +13,8 @@ use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::csrf::RequestSourceMode;
 use aster_forge_middleware::csrf::actix as csrf;
-use aster_forge_middleware::csrf::actix::CsrfTokenNames;
+use aster_forge_middleware::csrf::{CsrfTokenNames, RequestSourceMode, is_unsafe_method};
 use aster_forge_middleware::rate_limit::actix::{
     RateLimit, build_ip_rate_limit_config_with_rejection_response,
 };
@@ -76,18 +75,18 @@ fn runtime_cors() -> RuntimeCors {
 }
 
 fn protect_write(request: &ServiceRequest) -> Result<(), Error> {
-    if !csrf::is_unsafe_method(request.method()) {
+    if !is_unsafe_method(request.method()) {
         return Ok(());
     }
     let state = request
         .app_data::<web::Data<AppState>>()
         .ok_or_else(|| actix_web::error::ErrorInternalServerError("missing example state"))?;
-    csrf::ensure_service_request_source_allowed(
-        request,
+    csrf::ensure_request_source_allowed(
+        request.request(),
         &state.public_origins,
         RequestSourceMode::Required,
     )
-    .and_then(|()| csrf::ensure_service_double_submit_token_with_names(request, &state.csrf_names))
+    .and_then(|()| csrf::ensure_double_submit_token(request.request(), &state.csrf_names))
     .map_err(|error| actix_web::error::ErrorForbidden(format!("CSRF: {:?}", error.kind())))
 }
 
