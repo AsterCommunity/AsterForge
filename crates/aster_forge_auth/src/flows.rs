@@ -177,6 +177,7 @@ use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTok
 
 mod activation;
 mod admin;
+mod deletion;
 mod deliver;
 mod error;
 mod hooks;
@@ -190,8 +191,11 @@ mod worker;
 pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
 pub use activation::Activation;
 pub use admin::{AdminAction, AdminChange, AdminOutcome, Administered, OtherWaysIn};
+pub use deletion::{AccountDeletion, NameAfterDeletion, NameRelease};
 pub use error::{FlowError, RequestRefused};
-pub use hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail};
+pub use hooks::{
+    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
+};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, FlowPolicy, MailPolicy,
     PASSWORD_RESET, PasswordSignIn,

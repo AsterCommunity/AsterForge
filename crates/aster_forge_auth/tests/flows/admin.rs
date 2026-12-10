@@ -31,7 +31,7 @@ const LIFETIMES: TokenLifetimes = TokenLifetimes {
 };
 
 /// The world's session store, its tokens verified at the world's clock.
-async fn sessions(world: &World) -> Sessions {
+pub(super) async fn sessions(world: &World) -> Sessions {
     let key = || JwtKey::hmac([9; 32]).expect("key");
     let domain = || JwtDomain::new("issuer", "web").expect("domain");
     let tokens = SessionTokens::new(JwtVerifier::new(
@@ -66,12 +66,12 @@ async fn budget(world: &World) -> SecondFactorBudget {
     )
 }
 
-fn mfa(world: &World) -> MfaStore {
+pub(super) fn mfa(world: &World) -> MfaStore {
     MfaStore::connect_with(&world.ready, MfaSecretKeys::new(master())).expect("mfa")
 }
 
 /// Signs `id` in with a passkey (both factors): its access token, and the restriction.
-async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (String, Restriction) {
+pub(super) async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (String, Restriction) {
     let account = find_account(world, id).await;
     let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
@@ -109,7 +109,7 @@ pub(super) async fn find_account(world: &World, id: i64) -> Account {
 }
 
 /// Makes `change` to `target` from the server's command line, in its own transaction.
-async fn administer(
+pub(super) async fn administer(
     world: &World,
     flows: &AccountFlows<Hooks>,
     target: i64,

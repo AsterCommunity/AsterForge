@@ -59,6 +59,8 @@ mod signed_in;
 mod version;
 
 pub use crate::shared::setting::{BearerSessions, BearerSessionsBounds};
+#[cfg(feature = "flows")]
+pub use admin::DeletedAdminLock;
 pub use admin::{Actor, AdminLock};
 pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
 pub(crate) use lock::live_row;

@@ -6,7 +6,7 @@ use aster_forge_validation::identity::username::Username;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, NoticeMail};
+use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner, SecondFactors};
 use crate::accounts::{AccountStatus, AdminHeld, EmailStanding, Renamed};
@@ -78,6 +78,10 @@ pub enum AdminAction {
     RemoveSecondFactor,
     /// [`AdminChange::Rename`].
     Rename,
+    /// The account's deletion ([`AccountFlows::delete_account_in`]).
+    Delete,
+    /// The release of a deleted account's name ([`AccountFlows::release_deleted_name_in`]).
+    ReleaseName,
 }
 
 impl AdminAction {
@@ -93,6 +97,8 @@ impl AdminAction {
             Self::Activate => "admin_activated",
             Self::RemoveSecondFactor => "admin_second_factor_removed",
             Self::Rename => "admin_renamed",
+            Self::Delete => "admin_deleted",
+            Self::ReleaseName => "admin_name_released",
         }
     }
 
@@ -108,11 +114,13 @@ impl AdminAction {
             Self::Activate => "admin_activated_refused",
             Self::RemoveSecondFactor => "admin_second_factor_removed_refused",
             Self::Rename => "admin_renamed_refused",
+            Self::Delete => "admin_deleted_refused",
+            Self::ReleaseName => "admin_name_released_refused",
         }
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 10] = [
         Self::RequirePasswordChange,
         Self::TemporaryPassword,
         Self::Enable,
@@ -121,6 +129,8 @@ impl AdminAction {
         Self::Activate,
         Self::RemoveSecondFactor,
         Self::Rename,
+        Self::Delete,
+        Self::ReleaseName,
     ];
 }
 
@@ -526,7 +536,7 @@ impl<H: AccountHooks> Inner<H> {
                 identity.auth(),
                 &FlowAudit {
                     event: AccountEvent::Administered(action),
-                    account: identity.target(),
+                    account: AuditedAccount::Live(identity.target()),
                     actor: identity.actor(),
                     repeat: false,
                     key: &key,
@@ -546,7 +556,7 @@ impl<H: AccountHooks> Inner<H> {
 
     /// Removes the target's second factors, if the product has Forge's: whether any was there.
     #[cfg(feature = "mfa")]
-    async fn remove_second_factors_in(
+    pub(super) async fn remove_second_factors_in(
         &self,
         held: &mut AdminHeld<'_, Mfa>,
     ) -> Result<bool, FlowError<H::Error>> {
@@ -562,7 +572,7 @@ impl<H: AccountHooks> Inner<H> {
     /// Without feature `mfa` the product has no second factors ([`SecondFactors::None`]): there
     /// is nothing to remove.
     #[cfg(not(feature = "mfa"))]
-    fn remove_second_factors_in(
+    pub(super) fn remove_second_factors_in(
         &self,
         _held: &mut AdminHeld<'_, Mfa>,
     ) -> impl Future<Output = Result<bool, FlowError<H::Error>>> {
@@ -579,16 +589,11 @@ impl<H: AccountHooks> Inner<H> {
     ) -> Result<Administered<'t>, FlowError<H::Error>> {
         let held: AdminHeld<'t, Identity> = held.advance();
         for &action in refused {
-            let key = fresh_key(action.refused_as_str())?;
-            self.audit_in(
+            self.audit_admin_in(
                 held.auth(),
-                &FlowAudit {
-                    event: AccountEvent::AdministrationRefused(action),
-                    account: held.target(),
-                    actor: held.actor(),
-                    repeat: false,
-                    key: &key,
-                },
+                AccountEvent::AdministrationRefused(action),
+                AuditedAccount::Live(held.target()),
+                held.actor(),
                 context,
             )
             .await?;
@@ -599,5 +604,29 @@ impl<H: AccountHooks> Inner<H> {
             done: Vec::new(),
             mailed: false,
         })
+    }
+
+    /// Audits an administrative event `event` of `account` by `actor`, under its own key.
+    pub(super) async fn audit_admin_in<S>(
+        &self,
+        auth: &crate::AuthTxn<'_, S>,
+        event: AccountEvent,
+        account: AuditedAccount<'_>,
+        actor: Option<crate::AccountId>,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let key = fresh_key(event.as_str())?;
+        self.audit_in(
+            auth,
+            &FlowAudit {
+                event,
+                account,
+                actor,
+                repeat: false,
+                key: &key,
+            },
+            context,
+        )
+        .await
     }
 }

@@ -295,6 +295,28 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Deleting an account, step 1 of the two-step deletion (#230, #153)** —
+  `AccountFlows::delete_account_in(held, NameAfterDeletion::{Reserve, Release}, ctx)`, its own
+  entry under `lock_for_admin`'s `AdminHeld`, decided by the new required hook
+  `AccountHooks::may_delete_in` (a refusal only audited). In one transaction, in the lock order,
+  it deletes everything that reaches the account (its sessions and pending sign-ins, second
+  factors, allowance slots, links and codes) and runs the product's `remove_credentials_in`; the
+  new required hook `account_deleted_in(txn, account)` closes the product's public access and
+  inserts its purge task, so the task commits with the deletion or neither does. The row is
+  marked deleted (address, standing, hash and pending address cleared, status disabled) and kept
+  for the keys that point at it; the name is kept, or released to `~<id>`. The answer is
+  `AccountDeletion::Deleted(DeletedAccount)`: no live account's lock is handed back.
+  `AccountFlows::release_deleted_name_in` releases a kept name later, under the new
+  `AccountStore::lock_deleted_for_admin` (`DeletedAdminHeld`), decided by the new required hook
+  `may_release_name_in` and audited (`AdminAction::ReleaseName`). `FlowAudit::account()` returns
+  `AuditedAccount::{Live, Deleted}`. The product's purge task works in batches under
+  `lock_deleted` and deletes its profile row last. A test classifies every table of every crate's
+  schema snapshots by what a deletion does with it.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `may_delete_in`,
+  `may_release_name_in` and `account_deleted_in`; `FlowAudit::account` returns `AuditedAccount`.
+- **`ExternalIdentityStore::delete_account_in` also deletes the account's pending link offers
+  (#230)** — the pending sign-ins that offer to link to the deleted account (its id and the
+  address they show), key by key, skipping a row another sign-in holds.
 - **Administration of an account (#230, #153)** — `AccountFlows::administer_in(held, &changes,
   ctx)`, under the `AdminHeld` that `AccountStore::lock_for_admin` gives, in the product's
   transaction: the one way an administrator changes an account, a batch all or nothing (a

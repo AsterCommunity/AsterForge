@@ -6,7 +6,9 @@ use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 
 use super::deliver::{eligible, fresh_key};
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, MailFlow, NoticeMail};
+use super::hooks::{
+    AccountEvent, AccountHooks, AuditedAccount, FlowAudit, FlowMail, MailFlow, NoticeMail,
+};
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AccountLock, AccountStore, Held};
@@ -373,7 +375,7 @@ impl<H: AccountHooks> Inner<H> {
             txn,
             &FlowAudit {
                 event: AccountEvent::PasswordReset,
-                account,
+                account: AuditedAccount::Live(account),
                 actor: None,
                 repeat: false,
                 key: &key,

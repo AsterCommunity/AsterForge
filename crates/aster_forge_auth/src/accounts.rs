@@ -70,6 +70,8 @@ pub(crate) use rows::live_ids;
 pub use crate::shared::setting::{RegistrationWindow, RegistrationWindowBounds};
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
+#[cfg(feature = "flows")]
+pub use held::DeletedAdminHeld;
 pub use held::{
     AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount, NewlyCreated,
     TakenAddress,
