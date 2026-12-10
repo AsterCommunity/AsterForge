@@ -257,6 +257,10 @@ async fn lock_unless_held<E: EntityTrait>(
     txn: &impl InTransaction,
     row: Condition,
 ) -> Result<bool, DbErr> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "KeyOrdered's own skip-locked probe: it reads only the key columns (into_tuple), and the witness is the KeyOrdered write that follows in this transaction"
+    )]
     let locked: Option<Key<E>> = E::find()
         .select_only()
         .columns(key_columns::<E>())

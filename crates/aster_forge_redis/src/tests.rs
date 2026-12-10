@@ -1,7 +1,13 @@
-use super::{RedisClientError, RedisDriverError, RedisEndpoint, TLS_COMPILED, client, tls_scheme};
+use super::{RedisClientError, RedisDriverError, TLS_COMPILED, tls_scheme};
+use aster_forge_utils::url::CredentialedUrl;
 
-fn url(value: &str) -> RedisEndpoint {
-    RedisEndpoint::Url(value.to_owned())
+/// [`super::client`] for the test endpoint key.
+fn client(endpoint: &CredentialedUrl) -> Result<redis::Client, RedisClientError> {
+    super::client(endpoint, "redis.endpoint")
+}
+
+fn url(value: &str) -> CredentialedUrl {
+    CredentialedUrl::Url(value.to_owned())
 }
 
 #[test]
@@ -21,13 +27,13 @@ fn plaintext_endpoints_build_with_or_without_a_tls_backend() {
     ] {
         client(&url(value)).expect(value);
     }
-    let credentials = RedisEndpoint::Credentials {
+    let credentials = CredentialedUrl::Credentials {
         base_url: "redis://cache.example:6379/0".into(),
         username: Some("app".into()),
         password: Some("p@ss:word/".into()),
     };
     client(&credentials).expect("credentials");
-    let password_only = RedisEndpoint::Credentials {
+    let password_only = CredentialedUrl::Credentials {
         base_url: "redis://cache.example:6379/0".into(),
         username: None,
         password: Some("secret".into()),
@@ -68,7 +74,7 @@ fn a_tls_endpoint_without_a_backend_is_the_shared_error_naming_the_features() {
             assert!(source.contains(needle), "{source}");
         }
     }
-    let credentials = RedisEndpoint::Credentials {
+    let credentials = CredentialedUrl::Credentials {
         base_url: "rediss://cache.example:6380".into(),
         username: Some("app".into()),
         password: Some("secret".into()),
@@ -89,7 +95,7 @@ fn a_tls_endpoint_builds_with_a_backend() {
 #[test]
 fn raw_credentials_reach_the_client_unchanged() {
     for raw in ["raw%2F#\u{5bc6}\u{7801}", "p@ss:word/?[]", "%", "100%25"] {
-        let endpoint = RedisEndpoint::Credentials {
+        let endpoint = CredentialedUrl::Credentials {
             base_url: "redis://cache.example:6379/0".into(),
             username: Some(raw.into()),
             password: Some(raw.into()),
@@ -125,7 +131,7 @@ fn tls_schemes_are_recognized_exactly() {
 #[test]
 fn errors_and_debug_never_show_the_url_or_credentials() {
     use std::error::Error as _;
-    let credentials = RedisEndpoint::Credentials {
+    let credentials = CredentialedUrl::Credentials {
         base_url: "redis://user@cache.example:6379".into(),
         username: Some("app".into()),
         password: Some("hunter2".into()),
@@ -200,7 +206,7 @@ async fn a_refused_first_connection_fails_the_first_command_as_unavailable() {
         .expect("bind");
     let port = listener.local_addr().expect("address").port();
     drop(listener);
-    let client = client(&RedisEndpoint::Credentials {
+    let client = client(&CredentialedUrl::Credentials {
         base_url: format!("redis://127.0.0.1:{port}/0"),
         username: None,
         password: Some("hunter2".into()),
@@ -228,4 +234,18 @@ async fn a_refused_first_connection_fails_the_first_command_as_unavailable() {
             .is_some_and(RedisDriverError::is_unavailable)
     );
     assert!(!format!("{error} {error:?}").contains("hunter2"));
+}
+
+/// A blank endpoint (the configuration's default) never builds a client: the error names the
+/// configuration key, so startup refuses it with something to fix (#626).
+#[test]
+fn a_blank_endpoint_is_refused_naming_the_field() {
+    for blank in [CredentialedUrl::default(), url("  ")] {
+        let error = super::client(&blank, "cache.endpoint").expect_err("blank");
+        let RedisClientError::InvalidEndpoint(source) = &error else {
+            panic!("{error:?}");
+        };
+        assert!(source.to_string().contains("cache.endpoint"), "{source}");
+        assert!(source.to_string().contains("must not be empty"), "{source}");
+    }
 }

@@ -439,7 +439,7 @@ impl ScheduledTaskImport {
             return Err(ScheduledTaskImportError::Collisions { collisions });
         }
 
-        let txn = transaction::begin(db).await?;
+        let txn = transaction::begin_write(db).await?;
         for (task_id, rows) in &by_key {
             for row in rows {
                 if row.task_id == *task_id {

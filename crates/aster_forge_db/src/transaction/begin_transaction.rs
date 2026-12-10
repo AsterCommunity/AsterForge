@@ -8,12 +8,12 @@ use sea_orm::{
 use std::future::Future;
 use std::pin::Pin;
 
-/// What [`super::begin`] and the boundaries begin a transaction on: a `DatabaseConnection`, a
+/// What [`super::begin_write`] and the boundaries begin a transaction on: a `DatabaseConnection`, a
 /// `DatabaseTransaction` (a savepoint), or a migration's `DatabaseExecutor`.
 ///
 /// Beginning a transaction on a connection is cancellation-safe: when the caller's future is
-/// dropped, the transaction it was beginning is rolled back. [`super::begin`] says what to do with
-/// a savepoint.
+/// dropped, the transaction it was beginning is rolled back. [`super::begin_write`] says what to do
+/// with a savepoint.
 ///
 /// A function generic over the connection that begins a transaction asks for
 /// `C: ConnectionTrait + BeginTransaction`:

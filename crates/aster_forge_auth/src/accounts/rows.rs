@@ -6,18 +6,13 @@
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{
-    Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked, supports_row_locks,
-};
+use aster_forge_db::lock::{Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, LockBehavior, LockType, SimpleExpr};
-use sea_orm::{
-    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QuerySelect as _,
-    Select, Set,
-};
+use sea_orm::sea_query::{Expr, SimpleExpr};
+use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, Select, Set};
 
 use super::error::{AccountStoreError, Result};
 use super::model::{
@@ -125,18 +120,16 @@ pub(crate) async fn lock_unheld(
     txn: &impl InTransaction,
     ids: impl IntoIterator<Item = i64>,
 ) -> Result<Vec<i64>> {
-    let locking = supports_row_locks(txn.get_database_backend());
     let mut ids: Vec<i64> = ids.into_iter().collect();
     ids.sort_unstable();
     ids.dedup();
     let mut held = Vec::with_capacity(ids.len());
     for id in ids {
-        let mut select = Entity::find_by_id(id).select_only().column(Column::Id);
-        if locking {
-            select = select.lock_with_behavior(LockType::Update, LockBehavior::SkipLocked);
-        }
-        if let Some(locked) = select.into_tuple::<i64>().one(txn).await? {
-            held.push(locked);
+        if let LockedOne::Found(row) = Entity::find_by_id(id)
+            .one_for_update_skip_locked(txn)
+            .await?
+        {
+            held.push(row.id);
         }
     }
     Ok(held)
@@ -150,6 +143,8 @@ pub(in crate::accounts) async fn live_id_named(
     conn: &impl ConnectionTrait,
     username: &str,
 ) -> Result<Option<AccountId>> {
+    use sea_orm::QuerySelect as _;
+
     Ok(live()
         .select_only()
         .column(Column::Id)
@@ -304,11 +299,11 @@ pub(in crate::accounts) async fn exists_shared(
     txn: &impl InTransaction,
     condition: SimpleExpr,
 ) -> Result<bool> {
-    let mut select = Entity::find().filter(condition);
-    if supports_row_locks(txn.get_database_backend()) {
-        select = select.lock(LockType::Share);
-    }
-    Ok(select.one(txn).await?.is_some())
+    Ok(Entity::find()
+        .filter(condition)
+        .one_for_share(txn)
+        .await?
+        .is_some())
 }
 
 /// Sets the times of the row [`insert`] just wrote and returns it as an account.
