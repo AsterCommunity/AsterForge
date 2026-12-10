@@ -1787,10 +1787,14 @@ cutover: stop old instances before the new one migrates. (#139)
     `transaction::test_support::fail_commit`), which now takes `&impl InTransaction`, so it can no
     longer end an arbitrary pool session.
   - Removed near-duplicates: `sort::order_by_id` (use `order_by_column`), `ping_database` (use
-    `db.ping().await.map_err(DbError::from)`), `DatabaseConfig::with_credentials` (use
-    `DatabaseConfig::new(DatabaseUrl::credentials(..))`; `new` takes any `Into<DatabaseUrl>`), and
-    the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
+    `db.ping().await.map_err(DbError::from)`), `DatabaseConfig::new` and
+    `DatabaseConfig::with_credentials` (build a `DatabaseConfig` with
+    `DatabaseConfigInput::resolve` or a literal, its `url` with `DatabaseUrl::credentials` or
+    `.into()`), and the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
     `utc_date_time_column`).
+  - The `Database` unit struct is removed: open with `config.connect().metrics(..).open().await`
+    (`DatabaseConfig::connect`), not `Database::connect(&config)`, which shared its name with
+    `sea_orm::Database::connect`.
   - `execute_sqlite_statements` returns the driver's `DbErr` unchanged, with its classification,
     and logs its context at WARN, instead of rewriting the error into a `DbErr::Custom` string.
   - The transaction boundaries no longer require `E: Display` of the product's error.
