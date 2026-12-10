@@ -377,6 +377,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
     );
     let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
     let holding = aster_forge_db::transaction::begin(&holder)
@@ -438,6 +439,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
     );
     let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
     let holding = aster_forge_db::transaction::begin(&holder)
@@ -515,6 +517,7 @@ pub(super) async fn two_confirmations_of_one_link_activate_once(backend: Backend
             world.credentials.clone(),
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
+            world.mail_wakeup.clone(),
         );
         sessions.push(Session::of(&confirm_db).await.unwrap().expect("not SQLite"));
         tasks.push((confirming, confirm_db));

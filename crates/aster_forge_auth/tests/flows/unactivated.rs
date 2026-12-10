@@ -451,6 +451,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
     );
     let session = Session::of(&removal_db).await.unwrap().expect("not SQLite");
     let mut task = tokio::spawn(async move { removing.delete_unactivated(limit()).await });
@@ -848,9 +849,11 @@ pub(super) async fn a_release_waits_no_longer_than_the_deadline(backend: Backend
     database.cleanup().await;
 }
 
-/// A resend for alice, an activation with her (ended) link and a sign-in, each answered without
-/// waiting for her account's lock, which another transaction holds: the link is refused before the
-/// lock, and sign-in never finds an account awaiting activation.
+/// A resend for alice, a reset of her address, an activation with her (ended) link and a sign-in,
+/// each answered without waiting for her account's lock, which another transaction holds: every
+/// flow's delivery refuses an account past its window before the lock, the link is refused before
+/// the lock, and sign-in never finds an account awaiting activation (a sign-in locks the account
+/// only after the verifier accepted the password, which it never does here).
 #[cfg(feature = "database-container-tests")]
 async fn registrant_paths_do_not_wait(world: &World) {
     let (resending, worker) = world.flows();
@@ -861,6 +864,19 @@ async fn registrant_paths_do_not_wait(world: &World) {
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await
         .expect("a resend after the window does not wait for the account's lock");
+    let (resetting, worker) = world.flows();
+    let running = start(worker);
+    resetting
+        .request_password_reset("alice@example.com", "request")
+        .expect("queued");
+    tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
+        .await
+        .expect("a reset after the window does not wait for the account's lock");
+    assert_eq!(
+        mails_of(world, MailFlow::PasswordReset, "alice@example.com").await,
+        0,
+        "no reset for an account awaiting its removal"
+    );
     let link = super::activation::last_link(world, "alice@example.com").await;
     assert!(
         matches!(

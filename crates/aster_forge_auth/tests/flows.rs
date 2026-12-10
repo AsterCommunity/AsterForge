@@ -62,6 +62,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::{MailOutboxCreate, MailTemplateCode};
+use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource};
 use aster_forge_validation::identity::username::UsernamePolicy;
@@ -463,6 +464,8 @@ struct World {
     accounts: AccountStore,
     cooldowns: CooldownStore,
     hooks: Hooks,
+    /// The outbox consumer's wakeup the flows notify.
+    mail_wakeup: TaskWakeup,
 }
 
 async fn world(db: DatabaseConnection) -> World {
@@ -481,6 +484,7 @@ async fn world(db: DatabaseConnection) -> World {
         clock,
         ready,
         hooks: Hooks::default(),
+        mail_wakeup: TaskWakeup::default(),
     }
 }
 
@@ -551,6 +555,7 @@ impl World {
             self.credentials.clone(),
             self.hooks.clone(),
             policy,
+            self.mail_wakeup.clone(),
         )
     }
 
@@ -657,6 +662,7 @@ async fn contract(backend: Backend) {
     losses::a_mailed_link_writes_its_outbox_and_audit_rows(backend).await;
     losses::a_declined_audit_still_mails(backend).await;
     losses::forge_owns_the_key_and_the_recipient(backend).await;
+    losses::a_delivered_mail_wakes_the_outbox_consumer(backend).await;
     registration::registration_mails_the_link_after_the_commit(backend).await;
     registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
     registration::an_assumed_account_has_no_activation_mail(backend).await;

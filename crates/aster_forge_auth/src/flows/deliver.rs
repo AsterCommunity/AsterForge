@@ -170,7 +170,8 @@ impl Outcome {
 /// Whether an account in this state takes `flow`: a reset for an account awaiting activation,
 /// unproven or proven; an activation mail for one awaiting activation; the taken-address notice
 /// for any live account (its owner should know, whatever the account's state). A reset or an
-/// activation is never for a disabled account or one awaiting a claim.
+/// activation is never for a disabled account or one awaiting a claim, and no flow is for an
+/// account whose registration window has passed (judged apart, before and under the lock).
 fn eligible(flow: MailFlow, account: &Account) -> bool {
     match flow {
         MailFlow::AddressTaken => true,
@@ -242,13 +243,13 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Outcome::Unknown);
         };
         // An account past its registration window awaits its removal, which waits for the
-        // account's lock: refused before the lock, so asking for its link cannot hold the removal
-        // up. Judged again under the lock below.
-        if request.flow == MailFlow::Activation
-            && self
-                .accounts
-                .window_ended_unlocked(&found)
-                .map_err(FlowError::from)?
+        // account's lock: every flow refuses it before the lock (a reset, an activation link, a
+        // taken-address notice), so no request for it can hold the removal up. Judged again under
+        // the lock below.
+        if self
+            .accounts
+            .window_ended_unlocked(&found)
+            .map_err(FlowError::from)?
         {
             return Ok(Outcome::NotEligible);
         }
@@ -279,7 +280,20 @@ impl<H: AccountHooks> Inner<H> {
                 retryable
             },
         );
-        match delivery.await {
+        let delivered = delivery.await;
+        // A mail committed, or may have (a commit cut by the deadline): wake the outbox's
+        // consumer so it sends it now, not at its next poll. The outbox stays the truth.
+        if matches!(
+            delivered,
+            Ok(Outcome::Mailed { .. })
+                | Err(FlowError::Database(DbError::PastDeadline {
+                    commit_in_flight: true,
+                    ..
+                }))
+        ) {
+            self.mail_wakeup.notify();
+        }
+        match delivered {
             Ok(outcome) => Ok(outcome),
             Err(FlowError::Database(DbError::PastDeadline { .. })) => Err(Dropped::PastDeadline {
                 stage: progress.stage(),
@@ -308,10 +322,9 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Ok(Outcome::Unknown);
         }
-        // An account whose registration window passed awaits its removal: no more links.
-        if !eligible(flow, &account)
-            || (flow == MailFlow::Activation && AccountStore::window_passed(&held))
-        {
+        // An account whose registration window passed awaits its removal: no more mail of any
+        // flow.
+        if !eligible(flow, &account) || AccountStore::window_passed(&held) {
             return Ok(Outcome::NotEligible);
         }
         let hooks = &self.hooks;

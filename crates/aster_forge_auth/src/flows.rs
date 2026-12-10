@@ -23,7 +23,8 @@
 //! | State of the account | Password reset | Activation mail |
 //! |---|---|---|
 //! | none, deleted, or no longer named so | nothing | nothing |
-//! | awaiting activation | mailed | mailed |
+//! | awaiting activation, within its window | mailed | mailed |
+//! | awaiting activation, its window passed (awaiting removal) | nothing | nothing |
 //! | unchecked, assumed, proven | mailed | nothing |
 //! | awaiting a claim, or disabled | nothing | nothing |
 //! | no profile, not admitted, allowance used up | nothing | nothing |
@@ -66,7 +67,8 @@
 //!     CooldownKey::derive(&master_key),
 //!     runtime_id, // the process's, as the outbox dispatcher's
 //! )?;
-//! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy);
+//! // The wakeup the product's `MailOutboxConsumer` was built with.
+//! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone());
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
 //! match flows.request_password_reset(&body.email, request_info) {
@@ -98,6 +100,7 @@ use std::sync::{Arc, RwLock};
 use aster_forge_audit::AuditLogStore;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use aster_forge_mail::MailOutboxStore;
+use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
@@ -180,6 +183,8 @@ pub(crate) struct Inner<H: AccountHooks> {
     cooldowns: CooldownStore,
     outbox: MailOutboxStore,
     audit: AuditLogStore,
+    /// The outbox consumer's wakeup: notified after a delivery committed its mail.
+    mail_wakeup: TaskWakeup,
     hooks: H,
     policy: RwLock<Arc<FlowPolicy>>,
     queue: Queue<H::Context>,
@@ -226,12 +231,16 @@ impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
 impl<H: AccountHooks> AccountFlows<H> {
     /// The flows over `stores`, checking passwords with `credentials` (the product's one
     /// verifier, with its backoff), and their worker, which the product spawns at once
-    /// ([`DeferredMailWorker::run`]); requests are refused until it runs.
+    /// ([`DeferredMailWorker::run`]); requests are refused until it runs. `mail_wakeup` is the
+    /// [`TaskWakeup`] the product's `MailOutboxConsumer` was built with: a delivery notifies it
+    /// once its mail committed, so the mail is sent at once instead of at the consumer's next
+    /// poll.
     pub fn new(
         stores: FlowStores,
         credentials: CredentialVerifier<UsernamePolicy>,
         hooks: H,
         policy: FlowPolicy,
+        mail_wakeup: TaskWakeup,
     ) -> (Self, DeferredMailWorker<H>) {
         let inner = Arc::new(Inner {
             credentials,
@@ -240,6 +249,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             cooldowns: stores.cooldowns,
             outbox: stores.outbox,
             audit: stores.audit,
+            mail_wakeup,
             hooks,
             policy: RwLock::new(Arc::new(policy)),
             queue: Queue::new(),

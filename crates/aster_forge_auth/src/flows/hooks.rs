@@ -245,6 +245,11 @@ impl std::fmt::Debug for LinkMail<'_> {
 /// One hook writes in the transaction: [`Self::remove_unactivated_in`], at the `Account` stage of
 /// the removal of an account that never activated, removes the product's rows keyed to the
 /// account, which only the product can find.
+///
+/// Lock order: the three async hooks run with the account's row already locked by Forge (the
+/// removal also holds the name's hold, taken before the account). They lock the product's own
+/// rows after it (the profile row, then anything else), never a row Forge locks, and never one a
+/// transaction may hold while it waits for an account.
 pub trait AccountHooks: Send + Sync + 'static {
     /// The product's error. [`Self::is_retryable`] tells which ones running the transaction
     /// again may cure.
@@ -301,6 +306,11 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// snapshot (audit off, or this action outside the recorded actions): Forge writes no audit row
     /// and the transaction goes on (the link is still mailed, the account still activated). That is
     /// the only reason to return `None`; an entry the product cannot compose is an error.
+    ///
+    /// Audit rows are append-only and keep the audit log's own retention: Forge does not delete
+    /// them with the account, also not when an account that never activated is removed. Name the
+    /// account by its id; put the plaintext address into the entry's details only where the
+    /// product needs it.
     ///
     /// # Errors
     ///

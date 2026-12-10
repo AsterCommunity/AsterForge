@@ -161,8 +161,9 @@ cutover: stop old instances before the new one migrates. (#139)
   taken address are freed in the same run. A release whose hook fails, or whose account row's
   delete the database refuses with an integrity error, is skipped with a WARN; any other error
   ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
-  link ends no later than its account's window, and none is mailed after it: a delivery for an
-  account past its window is refused before it locks the account.
+  link ends no later than its account's window, and no mail of any flow (a reset, an activation
+  link, a taken-address notice) goes to an account past its window: its delivery is refused before
+  it locks the account.
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
   Release notes for the product upgrade: accounts registered after it and not activated within
   the window are removed; imported accounts awaiting activation stay until activated, reset or
@@ -224,7 +225,13 @@ cutover: stop old instances before the new one migrates. (#139)
   `DeliveryDeadline` (`FlowPolicy::with_delivery_deadline`, 1–60 s, `DEFAULT_DELIVERY_DEADLINE`
   10 s) over the whole transaction, through `RetryConfig::within`: past it, the statement in
   flight is cancelled on the server, the delivery rolls back (the account's row free at once) and
-  is dropped with one WARN naming the stage, not retried. `FlowStores::connect` takes the account, link, allowance, outbox and audit stores
+  is dropped with one WARN naming the stage, not retried. The same deadline bounds the
+  activation's transactions and each release of `delete_unactivated` (a release cut by it ends the
+  run with one WARN naming the stage). `AccountFlows::new` takes the `TaskWakeup` the product's
+  `MailOutboxConsumer` was built with, and a delivery notifies it once its mail committed, so the
+  mail goes out at once. Audit rows are append-only and keep the audit log's retention: they stay
+  after an account that never activated is removed. `FlowStores::connect` takes the account, link,
+  allowance, outbox and audit stores
   from one `ForgeReady` and the process's `RuntimeId`; `FlowPolicy` holds the lifetimes, the
   allowances and `PasswordSignIn` (with it off, a reset is refused on the request path, and a
   queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a

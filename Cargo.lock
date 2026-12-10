@@ -590,6 +590,7 @@ dependencies = [
  "aster_forge_db_migration",
  "aster_forge_logging",
  "aster_forge_mail",
+ "aster_forge_tasks",
  "aster_forge_test",
  "aster_forge_utils",
  "aster_forge_validation",

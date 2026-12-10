@@ -312,3 +312,20 @@ pub(super) async fn a_delivery_past_the_deadline_is_rolled_back() {
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// A delivered mail wakes the outbox's consumer once its transaction committed, so the mail goes
+/// out now rather than at the consumer's next poll; a request that mails nothing (an unknown
+/// address) wakes nobody.
+pub(super) async fn a_delivered_mail_wakes_the_outbox_consumer(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 1, "assumed", "active").await;
+    let mut consumer = world.mail_wakeup.observe();
+    deliver(&world, &[(MailFlow::PasswordReset, "nobody@example.com")]).await;
+    assert!(!consumer.take(), "nothing mailed, nobody woken");
+    deliver(&world, &[(MailFlow::PasswordReset, "user1@example.com")]).await;
+    assert_eq!(world.mails().await.len(), 1, "the mail committed");
+    assert!(consumer.take(), "the delivery woke the outbox consumer");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

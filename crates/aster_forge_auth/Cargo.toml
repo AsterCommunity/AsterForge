@@ -268,6 +268,8 @@ flows = [
     "aster_forge_audit/store",
     "dep:aster_forge_mail",
     "aster_forge_mail/store",
+    "dep:aster_forge_tasks",
+    "aster_forge_tasks/runtime",
 ]
 # Test-only: reads of the verification token and cooldown tables for product tests
 # (`VerificationTokenStore::list`, `CooldownStore::slots`). Enable it in `[dev-dependencies]`, never
@@ -296,6 +298,8 @@ aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_logging.workspace = true
 # The account flows queue their link mail in the Forge outbox (no SMTP: no TLS backend here).
 aster_forge_mail = { workspace = true, optional = true }
+# The outbox consumer's wakeup, notified after a delivery commits its mail.
+aster_forge_tasks = { workspace = true, optional = true }
 # Bounded settings are `aster_forge_utils::setting::Bounded` values, deserialized from product
 # configuration.
 aster_forge_utils = { workspace = true, features = ["serde"] }
@@ -322,6 +326,8 @@ async-trait.workspace = true
 # The account flows' outbox and audit tables, migrated as a product does.
 aster_forge_audit = { workspace = true, features = ["migrations"] }
 aster_forge_mail = { workspace = true, features = ["migrations"] }
+# `TaskWakeup::observe`, to see that a delivery woke the outbox consumer.
+aster_forge_tasks = { workspace = true, features = ["test-support"] }
 # `CapturedLogs`, for the decision events.
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
