@@ -1,10 +1,10 @@
 use actix_web::cookie_0_18::Cookie;
 
-use crate::csrf::{CSRF_COOKIE, CSRF_HEADER};
+use crate::csrf::{CSRF_COOKIE, CSRF_HEADER, CsrfErrorKind};
 
 use super::{
-    CsrfErrorKind, CsrfTokenNames, RequestSourceMode, ensure_double_submit_token,
-    ensure_double_submit_token_with_names, ensure_headers_allowed, ensure_request_source_allowed,
+    CsrfTokenNames, RequestSourceMode, ensure_double_submit_token, ensure_headers_allowed,
+    ensure_request_source_allowed,
 };
 
 fn host_with_len(len: usize) -> String {
@@ -17,9 +17,9 @@ fn configured_header_name_remains_usable_with_actix_header_apis() {
     let names = CsrfTokenNames::new("custom_csrf", "X-Custom-CSRF").unwrap();
     let req = actix_web::test::TestRequest::post()
         .cookie_0_18(Cookie::new("custom_csrf", "token"))
-        .insert_header((names.header_name(), "token"))
+        .insert_header((names.header_name_str(), "token"))
         .to_http_request();
-    assert!(ensure_double_submit_token_with_names(&req, &names).is_ok());
+    assert!(ensure_double_submit_token(&req, &names).is_ok());
 }
 
 #[test]
@@ -165,7 +165,7 @@ fn csrf_token_check_requires_cookie_for_cookie_authenticated_writes() {
         .uri("/api/v1/auth/profile")
         .to_http_request();
 
-    let err = ensure_double_submit_token(&req).unwrap_err();
+    let err = ensure_double_submit_token(&req, &CsrfTokenNames::default()).unwrap_err();
     assert_eq!(err.kind(), CsrfErrorKind::CookieMissing);
 }
 
@@ -177,14 +177,14 @@ fn csrf_token_check_requires_matching_cookie_and_header() {
         .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
         .insert_header((CSRF_HEADER, "token-a"))
         .to_http_request();
-    assert!(ensure_double_submit_token(&req).is_ok());
+    assert!(ensure_double_submit_token(&req, &CsrfTokenNames::default()).is_ok());
 
     let missing_header = actix_web::test::TestRequest::patch()
         .uri("/api/v1/auth/profile")
         .insert_header(("Origin", "http://localhost"))
         .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
         .to_http_request();
-    let err = ensure_double_submit_token(&missing_header).unwrap_err();
+    let err = ensure_double_submit_token(&missing_header, &CsrfTokenNames::default()).unwrap_err();
     assert_eq!(err.kind(), CsrfErrorKind::HeaderMissing);
 
     let mismatch = actix_web::test::TestRequest::patch()
@@ -193,7 +193,7 @@ fn csrf_token_check_requires_matching_cookie_and_header() {
         .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
         .insert_header((CSRF_HEADER, "token-b"))
         .to_http_request();
-    let err = ensure_double_submit_token(&mismatch).unwrap_err();
+    let err = ensure_double_submit_token(&mismatch, &CsrfTokenNames::default()).unwrap_err();
     assert_eq!(err.kind(), CsrfErrorKind::TokenInvalid);
 }
 
@@ -204,7 +204,7 @@ fn csrf_token_check_rejects_tokens_of_different_lengths() {
         .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
         .insert_header((CSRF_HEADER, "token-a-with-a-longer-value"))
         .to_http_request();
-    let err = ensure_double_submit_token(&req).unwrap_err();
+    let err = ensure_double_submit_token(&req, &CsrfTokenNames::default()).unwrap_err();
     assert_eq!(err.kind(), CsrfErrorKind::TokenInvalid);
 }
 
@@ -219,12 +219,12 @@ fn csrf_token_check_accepts_custom_cookie_and_header_names() {
         .cookie_0_18(Cookie::new("aster_yggdrasil_csrf", "token-a"))
         .insert_header(("X-Yggdrasil-CSRF-Token", "token-a"))
         .to_http_request();
-    assert!(ensure_double_submit_token_with_names(&req, &names).is_ok());
+    assert!(ensure_double_submit_token(&req, &names).is_ok());
 
     let default_req = actix_web::test::TestRequest::patch()
         .cookie_0_18(Cookie::new(CSRF_COOKIE, "token-a"))
         .insert_header((CSRF_HEADER, "token-a"))
         .to_http_request();
-    let err = ensure_double_submit_token_with_names(&default_req, &names).unwrap_err();
+    let err = ensure_double_submit_token(&default_req, &names).unwrap_err();
     assert_eq!(err.kind(), CsrfErrorKind::CookieMissing);
 }

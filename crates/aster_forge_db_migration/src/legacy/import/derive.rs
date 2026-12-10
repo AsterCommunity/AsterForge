@@ -160,6 +160,10 @@ impl LegacyImport {
         };
         let mut unfilled = 0;
         for ComputedRow { id, values } in computed {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "migration time, one writer: one imported row by its key per statement"
+            )]
             let mut update = Query::update();
             update.table(Alias::new(self.target));
             for (column, bytes) in values {

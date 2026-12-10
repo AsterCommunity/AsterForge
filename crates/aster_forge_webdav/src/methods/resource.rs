@@ -7,7 +7,8 @@ use crate::wire::response::no_store_empty_response;
 use crate::{
     path::{DavPath, href_for_dav_path},
     ports::backend::{
-        DavBackendError, DavFileSystem, DavResolveError, DavResourceKind, DavTarget, FsError,
+        DavBackendError, DavBackendErrorKind, DavFileSystem, DavMetaData, DavResolveError,
+        DavResourceKind, DavTarget,
     },
     wire::headers::{DavOverwrite, DavTreeDepth, Depth},
     wire::multistatus::{DavMultiStatusError, DavMultiStatusLimits, dav_multistatus_bytes},
@@ -104,10 +105,10 @@ impl<T> DavParent<T> {
 /// # Errors
 ///
 /// Returns the backend's failure when it cannot resolve the parent path.
-pub async fn resolve_parent<T: DavTarget>(
-    filesystem: &dyn DavFileSystem<Target = T>,
-    target: &T,
-) -> Result<DavParent<T>, DavResolveError> {
+pub async fn resolve_parent<F: DavFileSystem>(
+    filesystem: &F,
+    target: &F::Target,
+) -> Result<DavParent<F::Target>, DavResolveError> {
     let parent = match target.path().parent() {
         Some(parent) => Some(filesystem.resolve(&parent).await?),
         None => None,
@@ -123,9 +124,9 @@ pub async fn resolve_parent<T: DavTarget>(
 /// # Errors
 ///
 /// Returns a typed failure when parent metadata lookup fails or the parent is unsuitable.
-pub async fn enforce_parent_collection<T: DavTarget>(
-    filesystem: &dyn DavFileSystem<Target = T>,
-    parent: &DavParent<T>,
+pub async fn enforce_parent_collection<F: DavFileSystem>(
+    filesystem: &F,
+    parent: &DavParent<F::Target>,
 ) -> Result<(), DavParentCollectionError> {
     let Some(parent) = parent.target() else {
         return Err(DavParentCollectionError::MethodNotAllowed);
@@ -135,8 +136,11 @@ pub async fn enforce_parent_collection<T: DavTarget>(
     }
     match filesystem.metadata(parent).await {
         Ok(metadata) if metadata.is_dir() => Ok(()),
-        Ok(_) | Err(FsError::NotFound) => Err(DavParentCollectionError::Conflict),
-        Err(error) => Err(DavParentCollectionError::Backend(error.into())),
+        Ok(_) => Err(DavParentCollectionError::Conflict),
+        Err(error) if error.kind == DavBackendErrorKind::NotFound => {
+            Err(DavParentCollectionError::Conflict)
+        }
+        Err(error) => Err(DavParentCollectionError::Backend(error)),
     }
 }
 

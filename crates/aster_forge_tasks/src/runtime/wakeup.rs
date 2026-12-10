@@ -61,10 +61,12 @@ impl TaskWakeup {
         }
     }
 
+    #[cfg(any(test, feature = "runtime-component"))]
     pub(crate) fn id(&self) -> uuid::Uuid {
         self.id
     }
 
+    #[cfg(any(test, feature = "runtime-component", feature = "test-support"))]
     pub(crate) fn subscribe(&self) -> watch::Receiver<()> {
         self.sender.subscribe()
     }

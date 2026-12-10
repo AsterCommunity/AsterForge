@@ -106,6 +106,10 @@ impl VerificationTokenStore {
         }
         let matched = code.is_some()
             && aster_forge_crypto::constant_time_eq(hash.as_bytes(), row.token_hash.as_bytes());
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let mut update = token::Entity::update_many().col_expr(
             token::Column::AttemptsLeft,
             Expr::value(row.attempts_left.saturating_sub(1)),

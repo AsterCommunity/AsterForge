@@ -1,11 +1,20 @@
-use aster_forge_runtime::{RuntimeComponentBundle, RuntimeComponentKind};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aster_forge_runtime::{
+    AsterRuntime, RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry,
+    RuntimeServiceComponent, RuntimeTaskDescriptor, StartupPhaseFailurePolicy,
+};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
-use super::{
-    BACKGROUND_TASKS_COMPONENT, BACKGROUND_TASKS_SHUTDOWN_PHASE,
-    background_task_component_from_shutdown, background_task_component_with_definitions,
+use super::{BACKGROUND_TASKS_SHUTDOWN_PHASE, BackgroundTaskComponent};
+use crate::{
+    BACKGROUND_TASKS_COMPONENT, BackgroundTasks, RuntimeTaskDefinition, TaskConsumer,
+    TaskConsumerConfig, TaskDispatchOutcome, TaskWakeup,
 };
-use crate::{BackgroundTasks, RuntimeTaskDefinition};
 
 const TEST_DEFINITIONS: &[RuntimeTaskDefinition<TestRuntimeTask, TestPresentationCode>] = &[
     RuntimeTaskDefinition {
@@ -34,186 +43,439 @@ enum TestPresentationCode {
     Dispatch,
 }
 
+/// An injected store failure (never returned by these tests' consumers).
+#[derive(Debug, thiserror::Error)]
+#[error("probe failure")]
+struct ProbeFailure;
+
+/// A consumer over an in-memory queue that records what it did, and whose executions wait for
+/// `gate`.
+#[derive(Clone)]
+struct Probe {
+    name: &'static str,
+    wakeup: TaskWakeup,
+    queue: Arc<Mutex<Vec<u32>>>,
+    claims: Arc<AtomicUsize>,
+    gate: Arc<Semaphore>,
+    events: Arc<Mutex<Vec<String>>>,
+}
+
+impl Probe {
+    fn new(name: &'static str, events: &Arc<Mutex<Vec<String>>>, tasks: &[u32]) -> Self {
+        Self {
+            name,
+            wakeup: TaskWakeup::default(),
+            queue: Arc::new(Mutex::new(tasks.to_vec())),
+            claims: Arc::default(),
+            gate: Arc::new(Semaphore::new(0)),
+            events: Arc::clone(events),
+        }
+    }
+
+    fn record(&self, event: impl Into<String>) {
+        self.events.lock().unwrap().push(event.into());
+    }
+}
+
+impl TaskConsumer for Probe {
+    type Task = u32;
+    type Error = ProbeFailure;
+
+    fn name(&self) -> &'static str {
+        self.name
+    }
+
+    fn concurrency(&self) -> usize {
+        1
+    }
+
+    fn poll_interval(&self) -> Duration {
+        Duration::from_hours(1)
+    }
+
+    fn wakeup(&self) -> &TaskWakeup {
+        &self.wakeup
+    }
+
+    fn claim(
+        &self,
+        available: usize,
+    ) -> impl Future<Output = Result<Vec<u32>, ProbeFailure>> + Send {
+        self.claims.fetch_add(1, Ordering::SeqCst);
+        let mut queue = self.queue.lock().unwrap();
+        let count = queue.len().min(available);
+        std::future::ready(Ok(queue.drain(..count).collect()))
+    }
+
+    async fn execute(
+        &self,
+        task: u32,
+        cancellation: CancellationToken,
+    ) -> Result<TaskDispatchOutcome, ProbeFailure> {
+        self.record(format!("{} started {task}", self.name));
+        tokio::select! {
+            permit = self.gate.acquire() => permit.unwrap().forget(),
+            () = cancellation.cancelled() => {
+                self.record(format!("{} cancelled {task}", self.name));
+                return Ok(TaskDispatchOutcome::canceled());
+            }
+        }
+        self.record(format!("{} finished {task}", self.name));
+        Ok(TaskDispatchOutcome::succeeded())
+    }
+
+    fn release_unstarted(
+        &self,
+        task: u32,
+    ) -> impl Future<Output = Result<(), ProbeFailure>> + Send {
+        self.queue.lock().unwrap().push(task);
+        std::future::ready(Ok(()))
+    }
+}
+
+fn budget(drain: Duration) -> TaskConsumerConfig {
+    TaskConsumerConfig {
+        drain_timeout: drain,
+        cancellation_timeout: Duration::from_secs(1),
+    }
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !done() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting until {what}"));
+}
+
+/// A component that names `dependency` and records when its shutdown phase runs.
+fn dependent(
+    dependency: &'static str,
+    events: &Arc<Mutex<Vec<String>>>,
+) -> impl FnOnce(&mut RuntimeComponentRegistry) {
+    let events = Arc::clone(events);
+    move |registry: &mut RuntimeComponentRegistry| {
+        registry
+            .component("dependent")
+            .depends_on(dependency)
+            .shutdown("dependent_shutdown", None, move || {
+                events
+                    .lock()
+                    .unwrap()
+                    .push("dependent shut down".to_owned());
+                async { Ok(()) }
+            });
+    }
+}
+
 #[test]
-fn background_task_component_registers_definitions_and_shutdown() {
-    let registry = aster_forge_runtime::RuntimeComponentRegistry::configured(|registry| {
-        background_task_component_with_definitions(BackgroundTasks::new(), TEST_DEFINITIONS)
+fn the_component_registers_its_definitions_kind_and_shutdown_phase() {
+    let registry = RuntimeComponentRegistry::configured(|registry| {
+        BackgroundTaskComponent::new(BACKGROUND_TASKS_COMPONENT)
+            .definitions(TEST_DEFINITIONS)
             .register(registry);
     });
 
-    let descriptor = registry
-        .descriptor(BACKGROUND_TASKS_COMPONENT)
-        .expect("background task component should be registered");
+    let descriptor = registry.descriptor(BACKGROUND_TASKS_COMPONENT).unwrap();
     assert_eq!(descriptor.kind, RuntimeComponentKind::Tasks);
     assert_eq!(
         descriptor
             .shutdown
-            .first()
-            .expect("background task shutdown should be registered")
-            .phase_name,
-        BACKGROUND_TASKS_SHUTDOWN_PHASE
+            .iter()
+            .map(|phase| phase.phase_name)
+            .collect::<Vec<_>>(),
+        [BACKGROUND_TASKS_SHUTDOWN_PHASE]
     );
+    assert!(descriptor.startup.is_empty(), "{:?}", descriptor.startup);
     assert_eq!(
         descriptor
             .tasks
             .iter()
             .map(|task| (task.task_name, task.display_name))
             .collect::<Vec<_>>(),
-        vec![("cleanup", "Cleanup"), ("dispatch", "Dispatch")]
+        [("cleanup", "Cleanup"), ("dispatch", "Dispatch")]
     );
 }
 
 #[tokio::test]
-async fn named_groups_register_only_their_own_definitions_and_shutdown_resources() {
-    let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
-    super::BackgroundTaskRuntimeDefinitionsComponent::new(BackgroundTasks::new(), TEST_DEFINITIONS)
-        .named("consumer")
-        .with_definition_filter(|kind| *kind == TestRuntimeTask::Dispatch)
+async fn named_groups_register_only_the_definitions_they_mount() {
+    let mut registry = RuntimeComponentRegistry::new();
+    BackgroundTaskComponent::new("consumer")
+        .definitions(
+            TEST_DEFINITIONS
+                .iter()
+                .filter(|task| task.kind == TestRuntimeTask::Dispatch),
+        )
         .register(&mut registry);
-    super::BackgroundTaskRuntimeDefinitionsComponent::new(BackgroundTasks::new(), TEST_DEFINITIONS)
-        .named("scheduler")
-        .with_definition_filter(|kind| *kind == TestRuntimeTask::Cleanup)
+    BackgroundTaskComponent::new("scheduler")
+        .definitions(
+            TEST_DEFINITIONS
+                .iter()
+                .filter(|task| task.kind == TestRuntimeTask::Cleanup),
+        )
         .register(&mut registry);
+    BackgroundTaskComponent::new("maintenance").register(&mut registry);
     registry.validate().unwrap();
     assert!(registry.descriptor(BACKGROUND_TASKS_COMPONENT).is_none());
+    let task_names = |name| {
+        registry
+            .descriptor(name)
+            .unwrap()
+            .tasks
+            .iter()
+            .map(|task| task.task_name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(task_names("consumer"), ["dispatch"]);
+    assert_eq!(task_names("scheduler"), ["cleanup"]);
     assert_eq!(
-        registry.descriptor("consumer").unwrap().tasks[0].task_name,
-        "dispatch"
-    );
-    assert_eq!(
-        registry.descriptor("scheduler").unwrap().tasks[0].task_name,
-        "cleanup"
+        registry.descriptor("maintenance").unwrap().tasks,
+        Vec::<RuntimeTaskDescriptor>::new()
     );
     assert!(!registry.shutdown().await.has_failures());
 }
 
+/// #604: at shutdown the consumer stops claiming at once, its running task finishes and is
+/// joined, and only then does a component that depends on the group shut down.
 #[tokio::test]
-async fn process_maintenance_stops_after_the_main_service_instead_of_on_signal() {
-    let captured = std::sync::Arc::new(std::sync::Mutex::new(None));
-    let capture = captured.clone();
-    let builder = aster_forge_runtime::AsterRuntime::builder();
-    let signal = builder.shutdown_token().clone();
-    let builder = builder.component(
-        super::background_task_component_with_definitions_from_shutdown(
-            TEST_DEFINITIONS,
-            move |stop: CancellationToken| {
-                *capture.lock().unwrap() = Some(stop.clone());
-                BackgroundTasks::with_shutdown_token(stop)
-            },
-        )
-        .after_service(),
+async fn shutdown_stops_claiming_joins_running_work_then_runs_dependents() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe::new("lane", &events, &[1]);
+    let component = BackgroundTaskComponent::new("workers")
+        .consumer(probe.clone(), budget(Duration::from_secs(5)));
+    let [status] = <[_; 1]>::try_from(component.consumer_statuses())
+        .ok()
+        .unwrap();
+    let mut registry = RuntimeComponentRegistry::new();
+    registry
+        .register_bundle(component)
+        .register_bundle(dependent("workers", &events));
+    registry.validate().unwrap();
+
+    until("the task started", || {
+        events
+            .lock()
+            .unwrap()
+            .contains(&"lane started 1".to_owned())
+    })
+    .await;
+    assert!(status.is_running());
+    let claims_before_shutdown = probe.claims.load(Ordering::SeqCst);
+
+    let shutdown = tokio::spawn(async move { registry.shutdown().await });
+    until("the consumer is draining", || !status.ready()).await;
+    // Work enqueued while draining is not claimed, even when the consumer is woken.
+    probe.queue.lock().unwrap().push(2);
+    probe.wakeup.notify();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["lane started 1"],
+        "the dependent waits for the running task"
     );
-    signal.cancel();
-    assert!(!captured.lock().unwrap().as_ref().unwrap().is_cancelled());
-    builder
-        .component(aster_forge_runtime::RuntimeServiceComponent::new(
-            "test_service",
+    probe.gate.add_permits(1);
+    let report = shutdown.await.unwrap();
+
+    assert!(!report.has_failures(), "{report:?}");
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["lane started 1", "lane finished 1", "dependent shut down"]
+    );
+    assert_eq!(probe.claims.load(Ordering::SeqCst), claims_before_shutdown);
+    assert_eq!(
+        *probe.queue.lock().unwrap(),
+        [2],
+        "left for the next process"
+    );
+    assert!(!status.is_running());
+    assert_eq!(
+        report
+            .phases
+            .iter()
+            .map(|phase| phase.name)
+            .collect::<Vec<_>>(),
+        [BACKGROUND_TASKS_SHUTDOWN_PHASE, "dependent_shutdown"]
+    );
+}
+
+/// A running task that outlives the drain budget is cancelled, and the group still joins it
+/// before its dependents run.
+#[tokio::test]
+async fn a_task_past_the_drain_budget_is_cancelled_before_dependents_run() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe::new("lane", &events, &[1]);
+    let mut registry = RuntimeComponentRegistry::new();
+    registry
+        .register_bundle(
+            BackgroundTaskComponent::new("workers")
+                .consumer(probe.clone(), budget(Duration::from_millis(20))),
+        )
+        .register_bundle(dependent("workers", &events));
+    until("the task started", || !events.lock().unwrap().is_empty()).await;
+
+    assert!(!registry.shutdown().await.has_failures());
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["lane started 1", "lane cancelled 1", "dependent shut down"]
+    );
+}
+
+/// Each consumer has its own runner and status, in the order they were added; every consumer of
+/// the group is stopped and joined by the one shutdown phase.
+#[tokio::test]
+async fn every_consumer_runs_with_its_own_status() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let first = Probe::new("first", &events, &[1]);
+    let second = Probe::new("second", &events, &[]);
+    let component = BackgroundTaskComponent::new("workers")
+        .consumer(first.clone(), budget(Duration::from_secs(5)))
+        .consumer(second.clone(), budget(Duration::from_secs(5)));
+    let statuses = component.consumer_statuses();
+    assert_eq!(statuses.len(), 2);
+    let mut registry = RuntimeComponentRegistry::new();
+    registry.register_bundle(component);
+
+    until("both consumers are ready", || {
+        statuses.iter().all(crate::TaskRuntimeStatus::ready)
+    })
+    .await;
+    until("the first consumer runs its task", || {
+        statuses[0].active() == 1
+    })
+    .await;
+    assert_eq!(statuses[1].active(), 0, "the second has nothing to run");
+    first.gate.add_permits(1);
+    until("the first task finished", || statuses[0].active() == 0).await;
+
+    let descriptor = registry.descriptor("workers").unwrap();
+    assert_eq!(descriptor.shutdown.len(), 1, "one phase for the group");
+    assert!(!registry.shutdown().await.has_failures());
+    assert!(statuses.iter().all(|status| !status.is_running()));
+}
+
+/// A consumer whose shutdown budget is refused does not run, and the component's required
+/// startup phase fails, so a runtime does not start.
+#[tokio::test]
+async fn a_refused_budget_fails_startup_and_never_runs_the_consumer() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe::new("lane", &events, &[1]);
+    let refused = TaskConsumerConfig {
+        drain_timeout: Duration::from_hours(24),
+        cancellation_timeout: Duration::from_secs(1),
+    };
+    let component = BackgroundTaskComponent::new("workers").consumer(probe.clone(), refused);
+    let status = component.consumer_statuses().remove(0);
+
+    let error = AsterRuntime::builder()
+        .component(RuntimeServiceComponent::new(
+            "service",
             RuntimeComponentKind::Core,
-            async {},
+            std::future::pending::<()>(),
+            CancellationToken::new(),
+            || async {},
+        ))
+        .component(component)
+        .run()
+        .await
+        .unwrap_err();
+
+    let aster_forge_runtime::AsterRuntimeError::Startup {
+        phase,
+        source,
+        report,
+        ..
+    } = &error
+    else {
+        panic!("expected a startup failure, got {error:?}");
+    };
+    assert_eq!(*phase, "task_consumer_config");
+    assert!(matches!(
+        source.downcast_ref::<crate::TaskCoreError>(),
+        Some(crate::TaskCoreError::ShutdownBudgetTooLong { max_hours: 24 })
+    ));
+    assert_eq!(report.phases.len(), 1);
+    assert_eq!(probe.claims.load(Ordering::SeqCst), 0, "never claimed");
+    assert!(!status.is_running());
+}
+
+#[test]
+fn a_refused_budget_registers_the_required_startup_phase_only_then() {
+    let registry = RuntimeComponentRegistry::configured(|registry| {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        BackgroundTaskComponent::new("refused")
+            .consumer(
+                Probe::new("lane", &events, &[]),
+                TaskConsumerConfig {
+                    drain_timeout: Duration::from_hours(25),
+                    cancellation_timeout: Duration::ZERO,
+                },
+            )
+            .register(registry);
+    });
+    let startup = &registry.descriptor("refused").unwrap().startup;
+    assert_eq!(startup.len(), 1);
+    assert_eq!(startup[0].phase_name, "task_consumer_config");
+    assert_eq!(
+        startup[0].failure_policy,
+        StartupPhaseFailurePolicy::Required
+    );
+}
+
+/// A consumer registered on a runtime stops claiming when the service stops, and the runtime
+/// returns after joining it.
+#[tokio::test]
+async fn a_runtime_consumer_stops_with_the_service() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe::new("lane", &events, &[1]);
+    probe.gate.add_permits(1);
+    let component = BackgroundTaskComponent::new("workers")
+        .consumer(probe.clone(), budget(Duration::from_secs(5)));
+    let status = component.consumer_statuses().remove(0);
+    let ran = Arc::clone(&events);
+    AsterRuntime::builder()
+        .component(component)
+        .component(RuntimeServiceComponent::new(
+            "service",
+            RuntimeComponentKind::Core,
+            async move {
+                until("the task ran", || {
+                    ran.lock().unwrap().contains(&"lane finished 1".to_owned())
+                })
+                .await;
+            },
             CancellationToken::new(),
             || async {},
         ))
         .run()
         .await
         .unwrap();
-    assert!(captured.lock().unwrap().as_ref().unwrap().is_cancelled());
+    assert!(!status.is_running());
 }
 
 #[tokio::test]
-async fn background_task_component_from_shutdown_uses_runtime_shutdown_token() {
-    let observed = std::sync::Arc::new(std::sync::Mutex::new(false));
-    let observed_spawn = observed.clone();
-    let runtime = aster_forge_runtime::AsterRuntime::builder()
-        .component(aster_forge_runtime::RuntimeServiceComponent::new(
-            "test_service",
-            RuntimeComponentKind::Core,
-            async {},
-            CancellationToken::default(),
-            || async {},
-        ))
-        .component(background_task_component_from_shutdown(move |shutdown| {
-            let mut tasks = BackgroundTasks::with_shutdown_token(shutdown.clone());
-            let observed_task = observed_spawn.clone();
-            tasks.push(async move {
-                shutdown.cancelled().await;
-                match observed_task.lock() {
-                    Ok(mut value) => *value = true,
-                    Err(poisoned) => *poisoned.into_inner() = true,
-                }
-            });
-            tasks
-        }))
-        .build()
-        .expect("runtime should build with spawned background task component");
-
-    runtime
-        .run()
-        .await
-        .expect("runtime should shut down cleanly");
-    assert!(
-        *observed
-            .lock()
-            .expect("observed mutex should not be poisoned")
-    );
-}
-#[tokio::test]
-async fn named_factories_isolate_signal_and_process_maintenance_tokens() {
+async fn process_maintenance_stops_after_the_main_service_instead_of_on_signal() {
     for after_service in [false, true] {
-        let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let capture = observed.clone();
-        let builder = aster_forge_runtime::AsterRuntime::builder();
+        let captured = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&captured);
+        let builder = AsterRuntime::builder();
         let signal = builder.shutdown_token().clone();
-        let component = super::background_task_component_from_shutdown(move |stop| {
-            capture.lock().unwrap().push(stop.clone());
+        let component = BackgroundTaskComponent::new("maintenance").spawn(move |stop| {
+            *capture.lock().unwrap() = Some(stop.clone());
             BackgroundTasks::with_shutdown_token(stop)
-        })
-        .named("local_maintenance");
-        let builder = if after_service {
-            builder.component(component.after_service())
+        });
+        let builder = builder.component(if after_service {
+            component.after_service()
         } else {
-            builder.component(component)
-        };
-        let capture = observed.clone();
-        let builder = builder.component(
-            super::background_task_component_with_definitions_from_shutdown(
-                TEST_DEFINITIONS,
-                move |stop| {
-                    capture.lock().unwrap().push(stop.clone());
-                    BackgroundTasks::with_shutdown_token(stop)
-                },
-            )
-            .named("task_consumers")
-            .with_definition_filter(|kind| *kind == TestRuntimeTask::Dispatch),
-        );
+            component
+        });
         signal.cancel();
-        {
-            let tokens = observed.lock().unwrap();
-            assert_eq!(tokens[0].is_cancelled(), !after_service);
-            assert!(tokens[1].is_cancelled());
-        }
-        let metadata_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let checked = metadata_seen.clone();
-        let builder = builder.component(aster_forge_runtime::runtime_component(
-            move |registry: &mut aster_forge_runtime::RuntimeComponentRegistry| {
-                assert!(registry.descriptor(BACKGROUND_TASKS_COMPONENT).is_none());
-                assert_eq!(
-                    registry.descriptor("task_consumers").unwrap().tasks.len(),
-                    1
-                );
-                assert_eq!(
-                    registry.descriptor("task_consumers").unwrap().tasks[0].task_name,
-                    "dispatch"
-                );
-                assert_eq!(
-                    registry.descriptor("local_maintenance").unwrap().tasks,
-                    Vec::<aster_forge_runtime::RuntimeTaskDescriptor>::new()
-                );
-                checked.store(true, std::sync::atomic::Ordering::SeqCst);
-            },
-        ));
+        let token = captured.lock().unwrap().clone().unwrap();
+        assert_eq!(token.is_cancelled(), !after_service);
         builder
-            .component(aster_forge_runtime::RuntimeServiceComponent::new(
-                "test_service",
+            .component(RuntimeServiceComponent::new(
+                "service",
                 RuntimeComponentKind::Core,
                 async {},
                 CancellationToken::new(),
@@ -222,13 +484,68 @@ async fn named_factories_isolate_signal_and_process_maintenance_tokens() {
             .run()
             .await
             .unwrap();
-        assert!(metadata_seen.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(
-            observed
-                .lock()
-                .unwrap()
-                .iter()
-                .all(CancellationToken::is_cancelled)
-        );
+        assert!(token.is_cancelled(), "the shutdown phase stops it");
     }
+}
+
+#[tokio::test]
+async fn spawned_workers_stop_on_the_runtime_shutdown_token_and_are_joined() {
+    let stopped = Arc::new(AtomicBool::new(false));
+    let observed = Arc::clone(&stopped);
+    AsterRuntime::builder()
+        .component(RuntimeServiceComponent::new(
+            "service",
+            RuntimeComponentKind::Core,
+            async {},
+            CancellationToken::new(),
+            || async {},
+        ))
+        .component(
+            BackgroundTaskComponent::new(BACKGROUND_TASKS_COMPONENT).spawn(move |stop| {
+                let mut tasks = BackgroundTasks::with_shutdown_token(stop.clone());
+                tasks.push(async move {
+                    stop.cancelled().await;
+                    observed.store(true, Ordering::SeqCst);
+                });
+                tasks
+            }),
+        )
+        .run()
+        .await
+        .unwrap();
+    assert!(stopped.load(Ordering::SeqCst));
+}
+
+/// One group may run product workers and consumers together; the shutdown phase joins both.
+#[tokio::test]
+async fn one_group_joins_spawned_workers_and_consumers_together() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let probe = Probe::new("lane", &events, &[]);
+    let worker_events = Arc::clone(&events);
+    let component = BackgroundTaskComponent::new("workers")
+        .spawn(move |stop| {
+            let mut tasks = BackgroundTasks::with_shutdown_token(stop.clone());
+            tasks.push(async move {
+                stop.cancelled().await;
+                worker_events
+                    .lock()
+                    .unwrap()
+                    .push("worker stopped".to_owned());
+            });
+            tasks
+        })
+        .consumer(probe, budget(Duration::from_secs(5)));
+    let status = component.consumer_statuses().remove(0);
+    let mut registry = RuntimeComponentRegistry::new();
+    registry
+        .register_bundle(component)
+        .register_bundle(dependent("workers", &events));
+    until("the consumer is ready", || status.ready()).await;
+
+    assert!(!registry.shutdown().await.has_failures());
+    assert_eq!(
+        *events.lock().unwrap(),
+        ["worker stopped", "dependent shut down"]
+    );
+    assert!(!status.is_running());
 }

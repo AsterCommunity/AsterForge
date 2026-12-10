@@ -132,6 +132,10 @@ pub(super) async fn revoke_live(
             live = live.add(Column::Kind.eq(credential_name(SessionCredential::Bearer)));
         }
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     let revoked = session::Entity::update_many()
         .col_expr(Column::RevokedAt, Expr::value(Some(now)))
         .filter(live)

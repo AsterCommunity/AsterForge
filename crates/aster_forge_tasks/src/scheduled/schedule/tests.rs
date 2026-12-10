@@ -6,11 +6,11 @@ use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
 
+use super::run::{run_scheduled_claim_renewal_loop, scheduled_claim_renew_interval};
 use super::{
     LeasedScheduledRuntimeConfig, ScheduledPeriodicTask, ScheduledRuntimeTaskGroup,
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskStore, run_scheduled_claim_renewal_loop,
-    run_scheduled_periodic_task, scheduled_claim_renew_interval,
+    ScheduledTaskCompletion, ScheduledTaskStore, run_scheduled_periodic_task,
 };
 use crate::{RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey, ScheduledTaskName};
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -561,7 +561,6 @@ async fn leased_scheduled_runtime_group_runs_worker_and_scheduled_task() {
     let scheduled_runs = Arc::new(AtomicUsize::new(0));
     let recorded_runs = Arc::new(AtomicUsize::new(0));
     let shutdown = CancellationToken::new();
-    let status = crate::TaskRuntimeStatus::default();
     let instance = owner("instance");
     let config = LeasedScheduledRuntimeConfig::new(
         ReverseDns::new("com.astercosm.test"),
@@ -586,11 +585,11 @@ async fn leased_scheduled_runtime_group_runs_worker_and_scheduled_task() {
             }
         },
     )
-    .status(status.clone())
     .claim_ttl(std::time::Duration::from_secs(30))
     .lease_ttl(std::time::Duration::from_secs(30))
     .lease_renew_interval(std::time::Duration::from_secs(10))
     .lease_standby_retry_interval(std::time::Duration::from_secs(5));
+    let status = config.status();
     let worker_runs_for_group = worker_runs.clone();
     let scheduled_runs_for_group = scheduled_runs.clone();
     let fences = Arc::new(Mutex::new(Vec::new()));

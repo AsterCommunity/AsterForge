@@ -284,3 +284,48 @@ fn every_kind_has_a_distinct_snake_case_name() {
             .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
     }));
 }
+
+/// The safe methods of RFC 9110 §9.2.1 are the only ones left alone, whichever `http` version
+/// the method comes from (#615: one check for Actix and Axum).
+#[test]
+fn only_the_safe_methods_are_safe_for_both_method_types() {
+    for method in ["GET", "HEAD", "OPTIONS", "TRACE"] {
+        assert!(!super::is_unsafe_method(
+            &http::Method::from_bytes(method.as_bytes()).unwrap()
+        ));
+        assert!(!super::is_unsafe_method(&method));
+    }
+    for method in [
+        "POST", "PUT", "PATCH", "DELETE", "CONNECT", "PROPFIND", "get",
+    ] {
+        assert!(super::is_unsafe_method(
+            &http::Method::from_bytes(method.as_bytes()).unwrap()
+        ));
+    }
+    #[cfg(feature = "actix")]
+    {
+        assert!(!super::is_unsafe_method(&actix_web::http::Method::GET));
+        assert!(super::is_unsafe_method(&actix_web::http::Method::POST));
+    }
+}
+
+/// The request origin a policy names is bounded and normalized before it is compared.
+#[test]
+fn the_request_origin_is_bounded_and_normalized() {
+    assert_eq!(
+        super::request_origin("https", "forge.example.com").unwrap(),
+        "https://forge.example.com"
+    );
+    assert_eq!(
+        super::request_origin("https", &"h".repeat(513))
+            .unwrap_err()
+            .kind(),
+        CsrfErrorKind::RequestHostInvalid
+    );
+    assert_eq!(
+        super::request_origin(&"x".repeat(17), "forge.example.com")
+            .unwrap_err()
+            .kind(),
+        CsrfErrorKind::RequestSchemeInvalid
+    );
+}

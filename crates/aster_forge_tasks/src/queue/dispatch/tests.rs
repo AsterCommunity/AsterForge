@@ -2,10 +2,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use super::pass::{drain_dispatcher, run_claimed_task_batch, run_with_concurrency_limit};
 use super::{
     ClaimableTaskRecord, DispatchStats, TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig,
-    available_lane_capacity, claim_due_for_lane, claim_limit_to_u64, dispatch_lanes,
-    drain_dispatcher, run_claimed_task_batch, run_with_concurrency_limit,
+    available_lane_capacity, claim_due_for_lane, claim_limit_to_u64,
 };
 use crate::{LeaseTtl, TaskRecord};
 
@@ -235,78 +235,6 @@ async fn run_with_concurrency_limit_caps_parallelism() {
 
     assert_eq!(results, vec![2, 4, 6, 8, 10]);
     assert_eq!(peak.load(Ordering::SeqCst), 2);
-}
-
-#[tokio::test]
-async fn dispatch_lanes_aggregates_successful_lane_stats() {
-    let lanes = vec![
-        TaskLaneConfig {
-            lane: TestLane::Default,
-            kinds: TEST_KINDS,
-            limit: 1,
-            cluster_limit: Some(2),
-        },
-        TaskLaneConfig {
-            lane: TestLane::Default,
-            kinds: TEST_KINDS,
-            limit: 2,
-            cluster_limit: Some(2),
-        },
-    ];
-
-    let stats = dispatch_lanes(lanes, 2, |lane| async move {
-        Ok::<_, ()>(DispatchStats {
-            canceled: 0,
-            claimed: lane.limit,
-            succeeded: lane.limit,
-            retried: 0,
-            failed: 0,
-        })
-    })
-    .await
-    .expect("lane dispatch should succeed");
-
-    assert_eq!(stats.claimed, 3);
-    assert_eq!(stats.succeeded, 3);
-}
-
-#[tokio::test]
-async fn dispatch_lanes_returns_first_error_after_all_lanes_finish() {
-    let lanes = vec![
-        TaskLaneConfig {
-            lane: TestLane::Default,
-            kinds: TEST_KINDS,
-            limit: 1,
-            cluster_limit: Some(2),
-        },
-        TaskLaneConfig {
-            lane: TestLane::Default,
-            kinds: TEST_KINDS,
-            limit: 2,
-            cluster_limit: Some(2),
-        },
-    ];
-    let calls = Arc::new(AtomicUsize::new(0));
-
-    let error = dispatch_lanes(lanes, 2, {
-        let calls = calls.clone();
-        move |lane| {
-            let calls = calls.clone();
-            async move {
-                calls.fetch_add(1, Ordering::SeqCst);
-                if lane.limit == 1 {
-                    Err("first")
-                } else {
-                    Ok(DispatchStats::default())
-                }
-            }
-        }
-    })
-    .await
-    .expect_err("lane dispatch should return first error");
-
-    assert_eq!(error, "first");
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]

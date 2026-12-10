@@ -1,6 +1,5 @@
 //! VERSION-CONTROL planning and execution, and versioning-method preconditions.
 
-use async_trait::async_trait;
 use http::StatusCode;
 
 use crate::wire::xml::parse_version_control_request;
@@ -69,17 +68,16 @@ pub struct DavVersionControlResult {
 }
 
 /// Product-owned atomic VERSION-CONTROL transaction boundary.
-#[async_trait]
 pub trait DavVersionControlPort: Send + Sync {
     /// Executes the planned VERSION-CONTROL action as one atomic product transaction.
     ///
     /// # Errors
     ///
     /// Returns the lock that refuses the change, or the product-neutral backend classification.
-    async fn version_control(
+    fn version_control(
         &self,
         plan: DavVersionControlPlan,
-    ) -> Result<DavVersionControlResult, DavWriteError>;
+    ) -> impl Future<Output = Result<DavVersionControlResult, DavWriteError>> + Send;
 }
 
 /// Executes an already validated VERSION-CONTROL plan through the product transaction port.

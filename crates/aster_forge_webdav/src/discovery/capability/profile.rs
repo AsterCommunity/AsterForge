@@ -434,10 +434,6 @@ write_profile!(
     true
 );
 
-#[expect(
-    async_fn_in_trait,
-    reason = "The provider is generic and intentionally preserves native async futures."
-)]
 /// Product-side source of resource-aware capability facts.
 ///
 /// The associated profile is the compile-time advertising maximum; runtime declarations that
@@ -451,11 +447,11 @@ pub trait DavCapabilityProvider: Send + Sync {
     /// # Errors
     ///
     /// Returns [`DavBackendError`] when the provider cannot resolve facts for the target.
-    async fn capabilities(
-        &self,
-        target: &DavCapabilityTarget,
-        context: &DavCapabilityContext,
-    ) -> Result<DavCapabilityDeclaration, DavBackendError>;
+    fn capabilities<'a>(
+        &'a self,
+        target: &'a DavCapabilityTarget,
+        context: &'a DavCapabilityContext,
+    ) -> impl Future<Output = Result<DavCapabilityDeclaration, DavBackendError>> + Send + 'a;
 }
 
 /// Resolves product facts and enforces the static profile maximum before planning.

@@ -7,7 +7,6 @@
 //! permanently fail, and aggregate the resulting dispatch counters. Keeping this flow in Forge
 //! makes product task systems smaller while preserving the product-owned persistence boundary.
 
-use std::future::Future;
 use std::time::Duration;
 
 use aster_forge_logging::Instrument;
@@ -16,10 +15,12 @@ use aster_forge_utils::time::LATEST_STORABLE;
 use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
+#[cfg(any(test, feature = "test-support"))]
+use crate::queue::dispatch::run_claimed_task_batch;
+use crate::queue::heartbeat::stop_task_heartbeat;
 use crate::{
     LeaseTtl, TaskCoreError, TaskDispatchOutcome, TaskExecutionContext, TaskHeartbeatStore,
-    TaskLease, TaskRecord, TaskRetryClass, run_claimed_task_batch,
-    spawn_task_heartbeat_with_interval, stop_task_heartbeat,
+    TaskLease, TaskRecord, TaskRetryClass, spawn_task_heartbeat_with_interval,
 };
 
 tokio::task_local! {
@@ -31,8 +32,11 @@ tokio::task_local! {
 
 /// Runs `future` (a product's execution of one claimed task) with its queue delay, which the
 /// `task_execution` span inside it records as `queue_delay_ms`.
-#[cfg(feature = "runtime")]
-pub(crate) async fn with_queue_delay<F: Future>(queue_delay_ms: u64, future: F) -> F::Output {
+#[cfg(feature = "runtime-component")]
+pub(crate) async fn with_queue_delay<F: std::future::Future>(
+    queue_delay_ms: u64,
+    future: F,
+) -> F::Output {
     QUEUE_DELAY_MS.scope(queue_delay_ms, future).await
 }
 
@@ -294,11 +298,15 @@ impl<RetryDelayFn> std::fmt::Debug for ClaimedTaskExecutionConfig<RetryDelayFn> 
     }
 }
 
-/// Runs a claimed task batch using the shared lifecycle and aggregates counters.
+/// Test support (feature `test-support`, `[dev-dependencies]` only): runs a claimed task batch
+/// through [`process_claimed_task`] and aggregates counters, for a product test that steps its
+/// queue pass by pass ([`drain_dispatcher`](crate::drain_dispatcher)). Production runs claimed
+/// tasks through a consumer's runner.
 ///
 /// # Errors
 ///
 /// Returns a store error when claimed-task processing or outcome persistence fails.
+#[cfg(any(test, feature = "test-support"))]
 pub async fn run_claimed_task_batch_with_store<Store, Task, Kind, SortKey, SortFn, RetryDelayFn>(
     store: Store,
     claimed_tasks: Vec<(Task, TaskLease)>,
@@ -594,18 +602,6 @@ where
     } else {
         Ok(None)
     }
-}
-
-/// Converts an operation into a boxed future.
-pub fn boxed_task_future<'a, T, Error, Fut>(future: Fut) -> crate::TaskProcessFuture<'a, Error>
-where
-    Fut: Future<Output = std::result::Result<T, Error>> + Send + 'a,
-    Error: Send + 'a,
-{
-    Box::pin(async move {
-        future.await?;
-        Ok(())
-    })
 }
 
 /// A product retry delay in seconds as the `retry_delay_ms` field: a negative delay logs as 0, a
