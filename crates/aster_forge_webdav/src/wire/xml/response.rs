@@ -20,6 +20,10 @@ pub struct DavPropStat {
     pub status: u16,
     /// Ordered property elements.
     pub properties: Vec<DavPropertyElement>,
+    /// The precondition that applies to these properties, written as `<D:error>` after the
+    /// status ([RFC 4918 §14.22](https://www.rfc-editor.org/rfc/rfc4918#section-14.22):
+    /// `<!ELEMENT propstat (prop, status, error?, responsedescription?)>`).
+    pub error: Option<DavErrorCondition>,
 }
 
 /// `WebDAV` precondition or postcondition carried inside `<D:error>`.
@@ -54,6 +58,11 @@ pub enum DavErrorCondition {
     /// RFC 4331 `quota-not-exceeded` precondition: "the request MUST NOT cause the allocated quota
     /// to be exceeded" ([§6](https://www.rfc-editor.org/rfc/rfc4331#section-6)).
     QuotaNotExceeded,
+    /// RFC 4918 `cannot-modify-protected-property` precondition: "The client attempted to set a
+    /// protected property in a PROPPATCH"
+    /// ([§16](https://www.rfc-editor.org/rfc/rfc4918#section-16)), the 403 of a protected
+    /// property's `propstat` (§9.2.1).
+    CannotModifyProtectedProperty,
 }
 
 /// One `<D:response>` entry in a multistatus response.
@@ -302,6 +311,9 @@ pub(crate) fn error_condition_parts(condition: &DavErrorCondition) -> (&'static 
         DavErrorCondition::CannotRenameVersion => ("cannot-rename-version", None),
         DavErrorCondition::NoVersionDelete => ("no-version-delete", None),
         DavErrorCondition::QuotaNotExceeded => ("quota-not-exceeded", None),
+        DavErrorCondition::CannotModifyProtectedProperty => {
+            ("cannot-modify-protected-property", None)
+        }
     }
 }
 
