@@ -1619,7 +1619,7 @@ cutover: stop old instances before the new one migrates. (#139)
   attempt, each finished with that attempt's outcome; an unknown commit
   outcome is never replayed.
 - **Commit failure injection** — The `test-support` feature exposes
-  `transaction::test_support::fail_commit`, which makes a real SQLite or
+  `testing::commit_failure::fail_commit`, which makes a real SQLite or
   PostgreSQL COMMIT fail through a deferred foreign key so products can test
   their effects and error handling for an unknown commit outcome without
   changing repository signatures.
@@ -1781,6 +1781,21 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Public API audit, part 3: helpers, test tools and the transaction docs (breaking, #611)** —
+  - Test tools are all under `aster_forge_db::testing`: `clock::LockAwareClock` (was
+    `aster_forge_db::clock::LockAwareClock`) and `commit_failure::fail_commit` (was
+    `transaction::test_support::fail_commit`), which now takes `&impl InTransaction`, so it can no
+    longer end an arbitrary pool session.
+  - Removed near-duplicates: `sort::order_by_id` (use `order_by_column`), `ping_database` (use
+    `db.ping().await.map_err(DbError::from)`), `DatabaseConfig::with_credentials` (use
+    `DatabaseConfig::new(DatabaseUrl::credentials(..))`; `new` takes any `Into<DatabaseUrl>`), and
+    the public `aster_forge_db_migration::utc_date_time_column_for_backend` (use
+    `utc_date_time_column`).
+  - `execute_sqlite_statements` returns the driver's `DbErr` unchanged, with its classification,
+    and logs its context at WARN, instead of rewriting the error into a `DbErr::Custom` string.
+  - The transaction boundaries no longer require `E: Display` of the product's error.
+  - The `transaction` module documents which boundary to use (a table of the six entry points
+    with what each guarantees), and each boundary's documentation starts with when to use it.
 - **One `ForgeStore::connect` (breaking, #611, 47's D5)** — `connect(&ready, config)` is the one
   way to build a store; `connect_with` is gone, and a store without configuration
   (`Config = ()`) passes `()`: `AuditLogStore::connect(&ready, ())`. Migration: rename
@@ -1845,7 +1860,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `TransactionOutcome::RolledBack` on `PostgreSQL` (the server rolls back a failed `COMMIT`) and
   `SQLite` (the transaction stays open and its drop queues the `ROLLBACK` ahead of any later
   statement), instead of `CommitOutcomeUnknown`. `MySQL` has no deferred constraints and keeps
-  "unknown" for any such failure. `transaction::test_support::fail_commit` no longer uses a
+  "unknown" for any such failure. `testing::commit_failure::fail_commit` no longer uses a
   deferred key, which is now a known rollback: it adds a deferred constraint trigger that ends the
   session (`pg_terminate_backend(pg_backend_pid())`) during `COMMIT`, a real unknown outcome
   (`kind()` `ConnectionLost`), and it refuses `SQLite` as well as `MySQL`. Tests of an unknown
@@ -2144,7 +2159,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `aster_forge_db::interleave` → `aster_forge_db::testing::interleave`, `aster_forge_db::lock_wait`
   → `aster_forge_db::testing::lock_wait` and `aster_forge_db::statement_log` →
   `aster_forge_db::testing::statement_log`. The items in them keep their names; the old paths are
-  gone. `pause_point!`, `transaction::test_support` and `clock::LockAwareClock` stay where they are.
+  gone. `pause_point!`, `testing::commit_failure` and `clock::LockAwareClock` stay where they are.
   The modules `connection`, `metrics` and `sql` become private, so their items have one path, the
   crate root they were already re-exported at (`aster_forge_db::connection::Database` →
   `aster_forge_db::Database`, `aster_forge_db::metrics::DbMetricsRecorder` →

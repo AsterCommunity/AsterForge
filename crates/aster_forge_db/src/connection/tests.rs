@@ -69,7 +69,7 @@ fn a_url_requiring_tls_needs_a_backend() {
 fn defaults_are_shared() {
     let configs = [
         DatabaseConfig::new("sqlite::memory:"),
-        DatabaseConfig::with_credentials("postgres://db.example/app", None, None),
+        DatabaseConfig::new(DatabaseUrl::credentials("postgres://db.example/app", None, None)),
         DatabaseConfigInput::default()
             .resolve("sqlite::memory:")
             .unwrap(),
@@ -387,11 +387,11 @@ fn credentialed_database_url_deserializes_without_serializing_secrets() {
 #[tokio::test]
 async fn invalid_credentialed_database_url_is_a_typed_configuration_error() {
     let raw_password = "raw#database-secret";
-    let mut config = DatabaseConfig::with_credentials(
+    let mut config = DatabaseConfig::new(DatabaseUrl::credentials(
         "postgres://existing@db.example/app",
         Some("replacement".to_string()),
         Some(raw_password.to_string()),
-    );
+    ));
     config.retry_count = 10;
 
     let error = super::Database::connect(&config).open().await.unwrap_err();

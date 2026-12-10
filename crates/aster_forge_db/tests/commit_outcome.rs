@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::testing::interleave::Scenario;
-use aster_forge_db::transaction::test_support::fail_commit;
+use aster_forge_db::testing::commit_failure::fail_commit;
 use aster_forge_db::transaction::{
     Attempt, TransactionEffects, TransactionOutcome, with_effects, with_effects_retry,
     with_transaction,

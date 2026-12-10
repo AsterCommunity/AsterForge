@@ -1,6 +1,6 @@
 //! Test support: make a real transaction's COMMIT end with an unknown outcome.
 //!
-//! Products test their [`super::TransactionEffects`] and error handling for a
+//! Products test their [`crate::transaction::TransactionEffects`] and error handling for a
 //! commit whose outcome is unknown. Wrapping the connection would change the
 //! transaction type that repositories accept, so the failure is injected
 //! through the database instead: [`fail_commit`] adds a deferred constraint
@@ -8,7 +8,7 @@
 //! The client sees its connection close in the middle of `COMMIT`, the one
 //! failure that leaves the outcome unknown, so Forge reports
 //! [`crate::DbError::CommitOutcomeUnknown`] and effects see
-//! [`super::TransactionOutcome::CommitOutcomeUnknown`]. The server ends the
+//! [`crate::transaction::TransactionOutcome::CommitOutcomeUnknown`]. The server ends the
 //! session before the commit record, so nothing persists; tests assert the
 //! reported outcome and the effects, not that the writes persisted.
 //!
@@ -19,7 +19,9 @@
 
 use crate::ExecuteSql as _;
 use crate::{DbError, DriverStage, Result};
-use sea_orm::{ConnectionTrait, DatabaseBackend, DbErr};
+use sea_orm::{DatabaseBackend, DbErr};
+
+use crate::transaction::InTransaction;
 
 const TABLE: &str = "forge_commit_failure";
 const TRIGGER: &str = "forge_commit_failure_trigger";
@@ -36,7 +38,7 @@ const TRIGGER: &str = "forge_commit_failure_trigger";
 ///
 /// Returns an error on `SQLite` and `MySQL`, which can't end a `COMMIT` this way, and when a
 /// statement fails.
-pub async fn fail_commit<C: ConnectionTrait>(txn: &C) -> Result<()> {
+pub async fn fail_commit(txn: &impl InTransaction) -> Result<()> {
     let backend = txn.get_database_backend();
     if backend != DatabaseBackend::Postgres {
         return Err(DbError::from(DbErr::BackendNotSupported {
@@ -66,7 +68,7 @@ pub async fn fail_commit<C: ConnectionTrait>(txn: &C) -> Result<()> {
     for statement in &statements {
         txn.execute_sql(statement)
             .await
-            .map_err(|error| super::driver_error(DriverStage::Operation, error))?;
+            .map_err(|error| DbError::Driver(crate::DriverError::new(DriverStage::Operation, error)))?;
     }
     Ok(())
 }

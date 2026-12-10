@@ -268,11 +268,11 @@ async fn open_rejects_an_invalid_configuration_before_connecting() {
             "the database URL is empty",
         ),
         (
-            DatabaseConfig::with_credentials(
+            DatabaseConfig::new(DatabaseUrl::credentials(
                 "postgres://existing@127.0.0.1:1/app",
                 Some("user".into()),
                 None,
-            ),
+            )),
             "must not include userinfo",
         ),
     ] {

@@ -34,7 +34,7 @@ use crate::{
         ExternalAuthField, ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
     },
 };
-use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::testing::clock::LockAwareClock;
 
 const LOGIN_TABLE: &str = "aster_forge_external_auth_login_flows";
 const PENDING_TABLE: &str = "aster_forge_external_auth_pending_flows";

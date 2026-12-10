@@ -43,7 +43,7 @@ use aster_forge_crypto::MasterKey;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::DatabaseErrorKind;
 #[cfg(feature = "database-container-tests")]
-use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::testing::clock::LockAwareClock;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap};
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};

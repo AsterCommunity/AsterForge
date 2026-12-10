@@ -73,7 +73,7 @@ fn mysql_binary_key(length: u32) -> String {
 }
 
 /// `MySQL`'s byte-exact collation: binary and `NO PAD`. The one spelling of it in this crate
-/// (`binary_key`, `ByteExactColumns`, `test_support::assert_byte_exact_keys`).
+/// (`binary_key`, `ByteExactColumns`, `testing::assert_byte_exact_keys`).
 pub(crate) const MYSQL_BYTE_EXACT: &str = "utf8mb4_0900_bin";
 
 /// `PostgreSQL`'s type for a [`binary_key`] of `length`.

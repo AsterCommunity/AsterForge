@@ -52,7 +52,9 @@ where
     .map_err(|error| super::driver_error(crate::DriverStage::Begin, error))
 }
 
-/// Runs `operation` inside a read snapshot and releases it afterwards.
+/// Runs `operation` in a read-only snapshot of one committed state and always rolls it back. Use
+/// it when a response reads several queries that must agree with each other; writes belong in
+/// [`super::with_transaction`]. On `SQLite` it takes no writer lock, unlike a write transaction.
 ///
 /// Use it when a response is assembled from several queries that must agree
 /// with each other, such as a selection and its projection. The result is
@@ -76,7 +78,7 @@ pub fn with_read_snapshot<C, F, T, E>(
 where
     C: RootConnection + ConnectionTrait,
     F: for<'txn> AsyncFnOnce(&'txn C::Transaction) -> std::result::Result<T, E>,
-    E: From<DbError> + std::fmt::Display,
+    E: From<DbError>,
 {
     let span = boundary_span(BoundaryKind::ReadSnapshot, Location::caller());
     async move {

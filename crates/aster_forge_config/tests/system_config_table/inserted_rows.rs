@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use aster_forge_config::system::{SystemConfigStore, SystemConfigStoreConfig};
-use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::testing::clock::LockAwareClock;
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction;

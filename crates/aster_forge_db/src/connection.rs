@@ -126,10 +126,12 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// A config for `url` with [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`].
-    pub fn new(url: impl Into<String>) -> Self {
+    /// A config for `url` (a complete URL, or [`DatabaseUrl::credentials`]) with
+    /// [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`]. A product's `[database]` section
+    /// resolves through [`DatabaseConfigInput::resolve`] instead.
+    pub fn new(url: impl Into<DatabaseUrl>) -> Self {
         Self {
-            url: DatabaseUrl::Url(url.into()),
+            url: url.into(),
             pool_size: DEFAULT_POOL_SIZE,
             retry_count: DEFAULT_RETRY_COUNT,
         }
@@ -148,20 +150,6 @@ impl DatabaseConfig {
     pub fn validate(&self) -> Result<()> {
         validate_url(&self.url)?;
         validate_pool_size(self.pool_size)
-    }
-
-    /// A config from a base URL and raw credentials, with [`DEFAULT_POOL_SIZE`] and
-    /// [`DEFAULT_RETRY_COUNT`].
-    pub fn with_credentials(
-        base_url: impl Into<String>,
-        username: Option<String>,
-        password: Option<String>,
-    ) -> Self {
-        Self {
-            url: DatabaseUrl::credentials(base_url, username, password),
-            pool_size: DEFAULT_POOL_SIZE,
-            retry_count: DEFAULT_RETRY_COUNT,
-        }
     }
 }
 
@@ -657,17 +645,6 @@ async fn connect_split_reader(handles: &DbHandles) -> Result<Option<DatabaseConn
     };
     aster_forge_logging::debug!(split = false, reason, "database read/write split decided");
     Ok(None)
-}
-
-/// Pings `db`, the primitive behind the standard database health check
-/// (`aster_forge_runtime`'s `db` feature registers it as a runtime component).
-///
-/// # Errors
-///
-/// Returns an error when the database operation fails.
-pub async fn ping_database(db: &DatabaseConnection) -> Result<()> {
-    aster_forge_logging::trace!("pinging database health check");
-    db.ping().await.map_err(DbError::from)
 }
 
 /// Returns the first close failure after both pools have been asked to close.

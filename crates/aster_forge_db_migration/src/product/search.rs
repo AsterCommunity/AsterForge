@@ -98,11 +98,13 @@ pub fn sqlite_fts_down_statements(config: &SqliteFtsConfig<'_>) -> Result<Vec<St
     ])
 }
 
-/// Executes generated `SQLite` migration statements in order with caller-provided error context.
+/// Executes generated `SQLite` migration statements in order. When one fails, `error_context`
+/// (the operator's next step, such as "requires FTS5 with trigram tokenizer support") is logged
+/// at WARN, and the driver's error is returned unchanged, with its classification (#611).
 ///
 /// # Errors
 ///
-/// Returns an error containing `error_context` when any generated SQL statement fails.
+/// The failed statement's [`DbErr`].
 pub async fn execute_sqlite_statements(
     manager: &SchemaManager<'_>,
     statements: impl IntoIterator<Item = String>,
@@ -110,9 +112,13 @@ pub async fn execute_sqlite_statements(
 ) -> Result<(), DbErr> {
     let db = manager.get_connection();
     for sql in statements {
-        db.execute_sql(&sql)
-            .await
-            .map_err(|error| DbErr::Custom(format!("{error_context}: {error}")))?;
+        if let Err(error) = db.execute_sql(&sql).await {
+            aster_forge_logging::warn!(
+                context = error_context,
+                "a generated SQLite migration statement failed"
+            );
+            return Err(error);
+        }
     }
     Ok(())
 }

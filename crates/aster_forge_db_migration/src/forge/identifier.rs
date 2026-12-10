@@ -53,7 +53,7 @@ const PRIMARY_KEY_SUFFIX: &str = "_pkey";
 ///
 /// Sequences and column-level unique constraints `PostgreSQL` names after a column
 /// (`<table>_<column>_seq`, `<table>_<column>_key`) depend on the columns the entry's create
-/// statement builds at run time; `test_support::assert_forge_identifiers` checks those.
+/// statement builds at run time; `testing::assert_forge_identifiers` checks those.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ForgeTableName(&'static str);
 

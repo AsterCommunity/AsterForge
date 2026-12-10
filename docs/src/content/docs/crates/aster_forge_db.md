@@ -199,11 +199,11 @@ let config = aster_forge_db::DatabaseConfig::new(
 userinfo，原始凭据不需要 trim 或预编码：
 
 ```rust
-let config = aster_forge_db::DatabaseConfig::with_credentials(
+let config = aster_forge_db::DatabaseConfig::new(aster_forge_db::DatabaseUrl::credentials(
     "postgres://db.example:5432/app?sslmode=require",
     Some("app-user".to_string()),
     Some(raw_password),
-);
+));
 ```
 
 ### 作为产品配置段
@@ -249,7 +249,7 @@ db_handles.close().await?;
 
 ## 健康检查
 
-`ping_database(&db)` 是标准数据库 ping 的原语，返回 `DbError`。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`database_health_component(...)`）。
+数据库 ping 就是 sea-orm 的 `db.ping().await.map_err(DbError::from)`（#611 删掉了只转发这一行的 `ping_database`）。注册成 readiness/diagnostics 健康检查的组件在 `aster_forge_runtime` 的 `db` feature 里（`database_health_component(...)`）。
 
 ## 重试
 
@@ -644,7 +644,7 @@ retry 形式都收 `|Attempt { txn, effects, .. }| Box::pin(async move { .. })`�
 每次尝试 clone；不是 `Copy` 的值先绑定成引用（`let store = &store;`）。
 
 测试「提交结果未知」时，开启 `test-support` feature，在事务回调里调用
-`transaction::test_support::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
+`testing::commit_failure::fail_commit(txn)`：它在事务里建一张临时表和一个 deferred 约束触发器，COMMIT 时触发器
 执行 `pg_terminate_backend(pg_backend_pid())` 结束自己的会话。客户端看到连接在 COMMIT 中途断开，这正是结果未知的
 那种失败，Forge 报告 `CommitOutcomeUnknown`（`kind()` 为 `ConnectionLost`），副作用收到同样的结局。会话在提交记录之前
 结束，实际没有提交，所以测试应断言报告的结局和副作用，而不是断言写入已持久化；连接池会换一个新连接。**只支持
@@ -659,7 +659,7 @@ aster_forge_db = { workspace = true, features = ["test-support"] }
 ```rust
 let error = transaction::with_effects(db, effects, async |txn, effects| {
     asset_repo::delete_on(txn, effects, id).await?;
-    transaction::test_support::fail_commit(txn).await.map_err(AppError::from)
+    testing::commit_failure::fail_commit(txn).await.map_err(AppError::from)
 })
 .await
 .unwrap_err();
@@ -807,7 +807,7 @@ A 对账时必须按自己的 token 判断，而不是看到行存在就认为�
 ```rust
 let claimed = transaction::with_effects(&db, effects, async |txn, _effects| {
     insert_claim(txn, token).await?;
-    transaction::test_support::fail_commit(txn).await
+    testing::commit_failure::fail_commit(txn).await
 })
 .await;
 if let Err(error) = &claimed && error.commit_outcome_is_unknown() {

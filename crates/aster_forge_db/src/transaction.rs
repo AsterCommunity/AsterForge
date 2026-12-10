@@ -1,17 +1,22 @@
-//! Transaction helpers with consistent error mapping and rollback tracing.
+//! Transaction boundaries with consistent error mapping and rollback tracing.
 //!
-//! Service code can either manually begin/commit/rollback with uniform error conversion or run a
-//! callback inside `with_transaction`. The rollback guard logs dropped transactions, which helps
-//! catch early-return paths that rely on rollback-on-drop instead of making rollback explicit.
+//! # Choosing an entry point
 //!
-//! Beyond the plain boundary:
+//! Every boundary begins its write transactions with `BEGIN IMMEDIATE` on `SQLite`, classifies a
+//! failed `COMMIT` the same way ([`commit`]), and reports a commit that may have succeeded as
+//! [`DbError::CommitOutcomeUnknown`]. They differ in what runs around the callback:
 //!
-//! - [`with_effects`] records side effects outside the database during the transaction and applies
-//!   them according to the [`TransactionOutcome`], so an unknown commit outcome never skips a
-//!   cache invalidation and a rollback never releases external objects.
-//! - [`with_transaction_retry`] and [`with_effects_retry`] repeat a transaction that is known to
-//!   have rolled back.
-//! - [`with_read_snapshot`] runs several reads against one committed snapshot.
+//! | Entry point | Use it when | Runs the callback | Guarantees |
+//! | --- | --- | --- | --- |
+//! | [`with_transaction`] | the work is only database writes | once | commit on `Ok`, rollback on `Err`; nested on a transaction it is a savepoint |
+//! | [`with_effects`] | the transaction also has work outside the database (cache invalidation, object deletion) | once | the [`TransactionEffects`] run once, after the boundary, with its [`TransactionOutcome`]: an unknown outcome never skips an invalidation, a rollback never deletes objects |
+//! | [`with_transaction_retry`] | a deadlock or serialization failure may roll the work back, and running it again is correct | until it commits, the budget is spent or the product's predicate refuses | reruns only after a known rollback, never after an unknown commit outcome; optional deadline ([`RetryConfig::within`](crate::retry::RetryConfig::within)) |
+//! | [`with_effects_retry`] | both of the above | as `with_transaction_retry` | each attempt gets fresh effects and its own outcome |
+//! | [`with_read_snapshot`] | a response reads several queries that must agree | once | one committed snapshot, read-only, always rolled back; no writer lock on `SQLite` |
+//! | [`begin`] + [`commit`] / [`rollback`] | the transaction outlives one callback (a stream, a guard handed to other code) | — | the caller ends it; dropping it rolls back, with a warning |
+//!
+//! The rollback guard logs dropped transactions, which catches early-return paths that rely on
+//! rollback-on-drop instead of ending the transaction explicitly.
 //!
 //! The callback has one of two shapes, for a reason (#483). A transaction that runs once takes an
 //! async closure, the form that reads best. A retry callback runs more than once, so it has to lend
@@ -48,8 +53,6 @@ mod in_transaction;
 mod retry;
 mod snapshot;
 mod source;
-#[cfg(any(test, feature = "test-support"))]
-pub mod test_support;
 
 pub use begin_transaction::BeginTransaction;
 pub use effects::{TransactionEffects, with_effects};
@@ -311,7 +314,9 @@ impl Drop for TransactionObservation {
     }
 }
 
-/// Begins and returns a write transaction so the caller can commit or roll it back.
+/// Begins and returns a write transaction that the caller ends with [`commit`] or [`rollback`]:
+/// the escape hatch for a transaction that outlives one callback. Prefer a boundary
+/// ([`with_transaction`] and its siblings), which ends the transaction on every path.
 ///
 /// This centralizes `begin` error mapping, and on `SQLite` it starts the transaction with
 /// `BEGIN IMMEDIATE`: the transaction takes the database's writer lock at BEGIN, before its first
@@ -412,11 +417,12 @@ fn commit_error(backend: sea_orm::DatabaseBackend, error: DriverError) -> DbErro
     }
 }
 
-/// Rolls back a transaction and maps errors consistently.
+/// Rolls back a transaction from [`begin`], mapping the failure to a [`DbError`] at
+/// [`DriverStage::Rollback`].
 ///
 /// # Errors
 ///
-/// Returns an error when transaction setup, execution, or finalization fails.
+/// The rollback's driver error.
 pub async fn rollback<T: sea_orm::TransactionSession>(txn: T) -> Result<()> {
     txn.rollback()
         .await
@@ -538,7 +544,11 @@ fn commit_outcome_known_rolled_back(
     }
 }
 
-/// Runs a transaction callback with consistent tracing and rollback guarding.
+/// Runs `operation` in one write transaction: commits when it returns `Ok`, rolls back when it
+/// returns `Err`. The boundary for database-only work that runs once; with work outside the
+/// database use [`with_effects`], and to run it again after a deadlock use
+/// [`with_transaction_retry`]. Called on a transaction instead of a connection, it opens a
+/// savepoint inside it.
 ///
 /// `db` decides what the callback receives ([`TransactionSource`]): a connection gives
 /// `&DatabaseTransaction`.
@@ -557,7 +567,7 @@ pub fn with_transaction<S, F, T, E>(
 where
     S: TransactionSource<Connection: BeginTransaction>,
     F: for<'txn> AsyncFnOnce(S::Handle<'txn>) -> std::result::Result<T, E>,
-    E: From<DbError> + std::fmt::Display,
+    E: From<DbError>,
 {
     let span = boundary_span(BoundaryKind::Transaction, Location::caller());
     async move { run_transaction(db, 1, operation).await.0 }.instrument(span)

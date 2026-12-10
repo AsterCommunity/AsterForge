@@ -312,7 +312,7 @@ rustls-aws-lc-rs = ["sqlx?/tls-rustls-aws-lc-rs", "aster_forge_tls/aws-lc-rs"]
 native-tls = ["sqlx?/tls-native-tls"]
 # Test-only: the tests that start PostgreSQL and MySQL containers, with their drivers.
 database-container-tests = ["test-support", "postgres", "mysql"]
-# Product test support: commit failure injection (`transaction::test_support`),
+# Product test support: commit failure injection (`testing::commit_failure`),
 # live `pause_point!`s with the `testing::interleave` scenario API, the lock-wait probe
 # (`testing::lock_wait`), the statement counter (`testing::statement_log`) and
 # `clock::LockAwareClock`. Without it, `pause_point!` expands to nothing.

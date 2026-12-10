@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aster_forge_db::lock::{Locked, LockedOne, LockingSelect};
-use aster_forge_db::transaction::test_support::fail_commit;
+use aster_forge_db::testing::commit_failure::fail_commit;
 use aster_forge_db::transaction::{
     TransactionEffects, TransactionOutcome, with_effects, with_read_snapshot, with_transaction,
 };
