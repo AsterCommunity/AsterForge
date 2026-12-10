@@ -4,6 +4,7 @@
 use aster_forge_auth::accounts::{Account, AccountStoreError};
 use aster_forge_auth::sessions::SessionProof;
 use aster_forge_auth::sessions::{SessionTokens, Sessions};
+use aster_forge_auth::sign_in::EmailCodes;
 use aster_forge_auth::sign_in::SignInDecision;
 use aster_forge_auth::sign_in::{
     FirstFactor, InPlace, NoSecondFactors, NoSecondFactorsError, PasskeyVerification,
@@ -69,7 +70,12 @@ async fn sign_in(
         };
         let decision = store
             .mfa
-            .second_factor_in(pending.advance::<Mfa>(), input, budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                input,
+                budget,
+                &EmailCodes::NOT_USED,
+            )
             .await?;
         if let SignInDecision::Completed(signed_in) = &decision {
             assert_eq!(
@@ -418,7 +424,12 @@ async fn session_of(db: &DatabaseConnection, store: &Stores, account: &Account) 
         };
         let SignInDecision::Completed(signed_in) = store
             .mfa
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                SecondFactorInput::None,
+                &budget,
+                &EmailCodes::NOT_USED,
+            )
             .await?
         else {
             panic!("a passkey with user verification signs in");
@@ -460,7 +471,12 @@ async fn reverify(
         };
         let decision: SignInDecision<'_, InPlace> = store
             .mfa
-            .second_factor_in(pending.advance::<Mfa>(), input, budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                input,
+                budget,
+                &EmailCodes::NOT_USED,
+            )
             .await?;
         Ok(match decision {
             SignInDecision::Completed(reverified) => {

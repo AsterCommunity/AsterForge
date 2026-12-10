@@ -43,14 +43,16 @@ use aster_forge_auth::credentials::{
 };
 use aster_forge_auth::flows::{
     AccountEvent, AccountFlows, AccountHooks, AdminAction, AdminChange, AuditedAccount,
-    DeferredMailWorker, DeliveryDeadline, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow,
-    MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused, SecondFactors,
+    DeferredMailWorker, DeliveryDeadline, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
+    FlowStores, MailFlow, MailPolicy, PASSWORD_RESET, PasswordSignIn, RequestRefused,
+    SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
 use aster_forge_auth::stage::Account as AccountStage;
 use aster_forge_auth::verification::{
-    Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, CooldownStore,
-    CooldownSubject, Lifetime, TokenKeys, TokenTtl, VerificationSubject,
+    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
+    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenKeys, TokenTtl,
+    VerificationSubject,
 };
 use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
 use aster_forge_cache::{CacheMetrics, MemoryCache};
@@ -141,6 +143,8 @@ struct Record {
     /// The account each administrative audit named while live, with its status, for the
     /// deletion's audit.
     audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
+    /// `email_code_factor_in` says email codes are a second factor of these accounts.
+    email_codes: Mutex<HashSet<AccountId>>,
     /// `admits_new_address_in` refuses every address.
     refuse_address: std::sync::atomic::AtomicBool,
     /// What `account_recovered_in` was told: the account, and whether its credentials went.
@@ -192,7 +196,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 14] = [
+const EVENTS: [AccountEvent; 15] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -207,6 +211,7 @@ const EVENTS: [AccountEvent; 14] = [
     AccountEvent::EmailChangeCancelled,
     AccountEvent::EmailChanged,
     AccountEvent::EmailChangeRefused,
+    AccountEvent::EmailCodeSent,
 ];
 
 /// Every event, the administrative ones of each action included.
@@ -289,7 +294,20 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
         mail(),
         mail(),
         mail(),
+        email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+    )
+}
+
+/// Six-digit email codes of three attempts for ten minutes, one a minute per account and address.
+fn email_codes() -> EmailCodePolicy {
+    EmailCodePolicy::new(
+        CodePolicy::new(
+            CodeDigits::new::<6>(),
+            CodeAttempts::new::<3>(),
+            Lifetime::new(TokenTtl::secs::<600>()),
+        ),
+        allowance(&[(1, 60)]),
     )
 }
 
@@ -396,7 +414,7 @@ impl World {
                 "SELECT template_code, to_address, payload_json, status \
                  FROM aster_forge_mail_outbox \
                  WHERE template_code NOT IN ('password_changed', 'second_factor_removed', \
-                 'address_in_use', 'email_changed') \
+                 'address_in_use', 'email_changed', 'email_code') \
                  ORDER BY id",
             ))
             .await
@@ -617,6 +635,26 @@ async fn contract(backend: Backend) {
     Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
     Box::pin(password_others::a_change_ends_every_other_way_in(backend)).await;
     Box::pin(password_others::a_stale_session_spends_no_backoff(backend)).await;
+    reset::a_reset_past_the_window_is_refused(backend).await;
+    Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
+    Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
+    Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
+    Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
+    Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;
+    Box::pin(unactivated::an_imported_account_is_never_removed(backend)).await;
+    Box::pin(unactivated::a_store_error_ends_the_run(backend)).await;
+    Box::pin(unactivated::the_last_removal_keeps_setup_closed(backend)).await;
+    Box::pin(unactivated::a_name_is_freed_alike_behind_a_backlog(backend)).await;
+    Box::pin(unactivated::a_hold_taken_while_placeholders_go_survives(
+        backend,
+    ))
+    .await;
+}
+
+/// The address flows' part of the contract: the email change and email codes. Called beside
+/// [`contract`], not from it: one more level of nested polls overflows the test thread's stack
+/// on `MySQL` in a debug build.
+async fn email_contract(backend: Backend) {
     Box::pin(email_change::a_change_is_confirmed_in_the_accounts_session(
         backend,
     ))
@@ -637,20 +675,13 @@ async fn contract(backend: Backend) {
         backend,
     ))
     .await;
-    reset::a_reset_past_the_window_is_refused(backend).await;
-    Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
-    Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
-    Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
-    Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
-    Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;
-    Box::pin(unactivated::an_imported_account_is_never_removed(backend)).await;
-    Box::pin(unactivated::a_store_error_ends_the_run(backend)).await;
-    Box::pin(unactivated::the_last_removal_keeps_setup_closed(backend)).await;
-    Box::pin(unactivated::a_name_is_freed_alike_behind_a_backlog(backend)).await;
-    Box::pin(unactivated::a_hold_taken_while_placeholders_go_survives(
+    Box::pin(email_codes::a_code_signs_in_and_proves_an_assumed_address(
         backend,
     ))
     .await;
+    Box::pin(email_codes::codes_go_only_to_vouched_addresses(backend)).await;
+    Box::pin(email_codes::the_allowances_and_attempts_hold(backend)).await;
+    Box::pin(email_codes::a_code_to_a_former_address_is_refused(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -658,6 +689,7 @@ async fn sqlite_flows() {
     // First: every later case delivers by draining the worker on shutdown.
     worker::the_worker_drains_on_shutdown().await;
     contract(Backend::Sqlite).await;
+    email_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
     worker::a_full_queue_answers_alike_and_warns_once().await;
@@ -674,6 +706,7 @@ async fn sqlite_flows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_flows() {
     contract(Backend::Postgres).await;
+    email_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
@@ -718,6 +751,7 @@ async fn postgres_flows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_flows() {
     contract(Backend::MySql).await;
+    email_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
@@ -768,6 +802,8 @@ mod deletion_tables;
 mod email_change;
 #[path = "flows/email_change_more.rs"]
 mod email_change_more;
+#[path = "flows/email_codes.rs"]
+mod email_codes;
 #[path = "flows/holds.rs"]
 mod holds;
 #[path = "flows/losses.rs"]

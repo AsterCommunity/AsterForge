@@ -18,6 +18,7 @@ use aster_forge_auth::mfa::{
     ImportedTotp, MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome, TotpImport,
     TotpImportSecret,
 };
+use aster_forge_auth::sign_in::EmailCodes;
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
 use aster_forge_auth::stage::{Cooldown, Mfa, Token};
 use aster_forge_auth::verification::{
@@ -339,6 +340,7 @@ async fn second_factor_checks_log_the_outcome_and_never_the_code() {
                         pending.advance::<Mfa>(),
                         SecondFactorInput::Totp("canary"),
                         &budget,
+                        &EmailCodes::NOT_USED,
                     )
                     .await
                     .map(|decision| decision.as_str())

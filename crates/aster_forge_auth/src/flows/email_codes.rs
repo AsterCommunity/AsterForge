@@ -1,0 +1,190 @@
+//! Email codes as a second factor (feature `mfa`, design §3.4): whether a sign-in's account has
+//! them ([`AccountFlows::email_codes_in`], for `MfaStore::second_factor_in`), and mailing one
+//! ([`AccountFlows::send_email_code_in`]).
+
+use std::time::Duration;
+
+use aster_forge_validation::email::NormalizedEmail;
+use chrono::{DateTime, Utc};
+
+use super::AccountFlows;
+use super::deliver::fresh_key;
+use super::error::FlowError;
+use super::hooks::{AccountEvent, AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
+use super::policy::EMAIL_CODE;
+use crate::accounts::{Account, AccountStoreError, EmailStanding};
+use crate::sign_in::{Continued, EmailCodes, PendingSignIn, SignInPurpose};
+use crate::stage::{Cooldown, Flow, Token};
+use crate::verification::{
+    AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
+};
+
+/// What [`AccountFlows::send_email_code_in`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum EmailCodeSend {
+    /// A new code is in the outbox, to the account's address; any code mailed before it no longer
+    /// works, and an unsent mail of one is superseded. After the commit, wake the outbox's
+    /// consumer.
+    Sent {
+        /// When the code stops working.
+        expires_at: DateTime<Utc>,
+    },
+    /// The account's or its address's allowance is used up: nothing was written. Answer `429`.
+    Limited {
+        /// How long until a code can be mailed.
+        retry_after: Duration,
+    },
+    /// Email codes are no second factor of this account (its address is not assumed or proven,
+    /// or the product's `email_code_factor_in` says no): nothing was written. Offer only the
+    /// account's other factors.
+    NotOffered,
+}
+
+impl<H: AccountHooks> AccountFlows<H> {
+    /// Whether email codes are a second factor of `pending`'s account, for
+    /// `MfaStore::second_factor_in`: for a new session or a continued sign-in (never a
+    /// confirmation in place), of an account whose address is assumed or proven (never unchecked
+    /// or awaiting: a code is only mailed to an address someone vouched for), when the product's
+    /// [`AccountHooks::email_code_factor_in`] says so. Read under the account's lock, at the
+    /// `Flow` stage, before the step.
+    ///
+    /// ```ignore
+    /// let pending = pending.advance::<Flow>();
+    /// let email_codes = flows.email_codes_in(&pending).await?;
+    /// let decision = mfa
+    ///     .second_factor_in(pending.advance(), input, &budget, &email_codes)
+    ///     .await?;
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// [`FlowError::Hook`] when the hook failed; return it so the transaction rolls back.
+    pub async fn email_codes_in<P: SignInPurpose>(
+        &self,
+        pending: &PendingSignIn<'_, Flow, P>,
+    ) -> Result<EmailCodes<'_>, FlowError<H::Error>> {
+        if !PendingSignIn::<'_, Flow, P>::takes_email_codes()
+            || !self.has_email_codes_in(pending).await?
+        {
+            return Ok(EmailCodes::NOT_USED);
+        }
+        let inner = &self.inner;
+        Ok(EmailCodes::offer(
+            &inner.tokens,
+            &inner.accounts,
+            pending.account().id(),
+        ))
+    }
+
+    /// Mails a code for the continued sign-in `pending` to its account's address, in the
+    /// product's transaction: when email codes are a second factor of the account
+    /// ([`Self::email_codes_in`]), within the allowance of the account and of its address
+    /// ([`EmailCodePolicy`](super::EmailCodePolicy), one decision for both: either used up writes
+    /// nothing), a new code of [`EMAIL_CODE`] whose target is the address (the one it can prove),
+    /// replacing any earlier one; its mail ([`FlowMail::EmailCode`], superseding an unsent one)
+    /// and its audit ([`AccountEvent::EmailCodeSent`]). Mailing a code does not complete the
+    /// sign-in: the code is then given to the second-factor step.
+    ///
+    /// # Errors
+    ///
+    /// A store's or a hook's error; return it so the transaction rolls back.
+    pub async fn send_email_code_in(
+        &self,
+        pending: PendingSignIn<'_, Flow, Continued>,
+        context: &H::Context,
+    ) -> Result<EmailCodeSend, FlowError<H::Error>> {
+        if !self.has_email_codes_in(&pending).await? {
+            return Ok(EmailCodeSend::NotOffered);
+        }
+        let inner = &self.inner;
+        let held = pending.into_held();
+        let account = held.account().clone();
+        let address = address_of(&account)?;
+        let subject = VerificationSubject::account_of(held.auth())?;
+        let cooling = held.advance::<Cooldown>();
+        let policy = inner.policy();
+        let codes = policy.email_codes();
+        if let AllowanceDecision::UsedUp { retry_after } = inner
+            .cooldowns
+            .try_take_in(
+                cooling.auth(),
+                &EMAIL_CODE,
+                &[
+                    CooldownSubject::Subject(&subject),
+                    CooldownSubject::Address(&address),
+                ],
+                codes.allowance(),
+            )
+            .await?
+        {
+            return Ok(EmailCodeSend::Limited { retry_after });
+        }
+        let token = cooling.advance::<Token>();
+        let target = VerificationTarget::new(address.as_str())?;
+        let issued = inner
+            .tokens
+            .issue_code_in(
+                token.auth(),
+                &EMAIL_CODE,
+                &subject,
+                Some(&target),
+                codes.code(),
+            )
+            .await?;
+        let key = fresh_key(AccountEvent::EmailCodeSent.as_str())?;
+        let mail = FlowMail::EmailCode(CodeMail {
+            account: &account,
+            code: issued.code(),
+            expires_at: issued.expires_at(),
+            key: &key,
+        });
+        inner.queue_mail_in(token.auth(), &mail, context).await?;
+        inner
+            .audit_in(
+                token.auth(),
+                &FlowAudit {
+                    event: AccountEvent::EmailCodeSent,
+                    account: AuditedAccount::Live(&account),
+                    actor: None,
+                    repeat: false,
+                    key: &key,
+                },
+                context,
+            )
+            .await?;
+        Ok(EmailCodeSend::Sent {
+            expires_at: issued.expires_at(),
+        })
+    }
+
+    /// Whether email codes are a second factor of `pending`'s account: an address someone vouched
+    /// for, and the product's word.
+    async fn has_email_codes_in<P>(
+        &self,
+        pending: &PendingSignIn<'_, Flow, P>,
+    ) -> Result<bool, FlowError<H::Error>> {
+        let account = pending.account();
+        if !matches!(
+            account.standing(),
+            EmailStanding::Assumed | EmailStanding::Proven { .. }
+        ) {
+            return Ok(false);
+        }
+        self.inner
+            .hooks
+            .email_code_factor_in(pending.auth(), account)
+            .await
+            .map_err(FlowError::Hook)
+    }
+}
+
+/// The account's address in its canonical form, as the allowance keys it.
+fn address_of<E>(account: &Account) -> Result<NormalizedEmail, FlowError<E>> {
+    NormalizedEmail::parse(account.email()).map_err(|_| {
+        FlowError::from(AccountStoreError::CorruptRow {
+            account: account.id(),
+            column: "email",
+        })
+    })
+}

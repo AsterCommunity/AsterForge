@@ -5,7 +5,7 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use crate::shared::setting::DeliveryDeadline;
-use crate::verification::{Allowance, Lifetime, VerificationPurpose};
+use crate::verification::{Allowance, CodePolicy, Lifetime, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
@@ -23,6 +23,46 @@ pub const ADDRESS_TAKEN_NOTICE: VerificationPurpose = VerificationPurpose::new(R
 /// address's).
 pub const EMAIL_CHANGE: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-change"));
+
+/// The purpose of the codes mailed as a second factor, and their allowance (the account's, and
+/// the address's).
+pub const EMAIL_CODE: VerificationPurpose =
+    VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-code"));
+
+/// The email codes of the second factor: the code (digits, attempts, lifetime) and how often one
+/// is mailed, per account and per address alike (the design's "one a minute"). Built from
+/// configuration, so a bad one refuses the start-up.
+#[derive(Clone, Debug)]
+pub struct EmailCodePolicy {
+    #[cfg_attr(
+        not(feature = "mfa"),
+        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
+    )]
+    code: CodePolicy,
+    #[cfg_attr(
+        not(feature = "mfa"),
+        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
+    )]
+    allowance: Allowance,
+}
+
+impl EmailCodePolicy {
+    /// Codes of `code`, mailed within `allowance` for the account and for its address each.
+    #[must_use]
+    pub const fn new(code: CodePolicy, allowance: Allowance) -> Self {
+        Self { code, allowance }
+    }
+
+    #[cfg(feature = "mfa")]
+    pub(super) const fn code(&self) -> CodePolicy {
+        self.code
+    }
+
+    #[cfg(feature = "mfa")]
+    pub(super) const fn allowance(&self) -> &Allowance {
+        &self.allowance
+    }
+}
 
 /// One flow's mail: the links' lifetime, and the allowance of a new link and of the live link
 /// mailed again (the design's "4 new links an hour, 4 repeats a day", both after "one a minute").
@@ -80,6 +120,11 @@ pub struct FlowPolicy {
     password_reset: MailPolicy,
     activation: MailPolicy,
     email_change: MailPolicy,
+    #[cfg_attr(
+        not(feature = "mfa"),
+        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
+    )]
+    email_codes: EmailCodePolicy,
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
 }
@@ -100,6 +145,7 @@ impl FlowPolicy {
         password_reset: MailPolicy,
         activation: MailPolicy,
         email_change: MailPolicy,
+        email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
     ) -> Self {
         Self {
@@ -108,6 +154,7 @@ impl FlowPolicy {
             password_reset,
             activation,
             email_change,
+            email_codes,
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
         }
@@ -163,6 +210,11 @@ impl FlowPolicy {
             MailFlow::EmailChange => Some(&self.email_change),
             MailFlow::AddressTaken => None,
         }
+    }
+
+    #[cfg(feature = "mfa")]
+    pub(super) const fn email_codes(&self) -> &EmailCodePolicy {
+        &self.email_codes
     }
 
     pub(super) const fn email_change(&self) -> &MailPolicy {

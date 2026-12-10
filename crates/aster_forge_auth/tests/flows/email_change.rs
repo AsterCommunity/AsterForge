@@ -452,6 +452,7 @@ pub(super) fn generous_policy() -> FlowPolicy {
         mail(),
         mail(),
         mail(),
+        email_codes(),
         allowance(&[(10, 3600)]),
     )
 }

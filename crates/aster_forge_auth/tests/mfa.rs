@@ -32,6 +32,7 @@ use aster_forge_auth::mfa::{
     SecondFactorOutcome, TOTP_ENROLLMENT_TTL, TotpEnrollment, TotpImport, TotpImportError,
     TotpImportOutcome, TotpImportProblem, TotpImportSecret, TotpStep,
 };
+use aster_forge_auth::sign_in::EmailCodes;
 use aster_forge_auth::sign_in::{
     FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
 };
@@ -339,7 +340,12 @@ async fn check_in(
     };
     Ok(
         match store
-            .second_factor_in(pending.advance::<Mfa>(), input, budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                input,
+                budget,
+                &EmailCodes::NOT_USED,
+            )
             .await?
         {
             SignInDecision::Completed(_) => SecondFactorOutcome::Accepted,

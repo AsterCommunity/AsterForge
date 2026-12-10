@@ -236,10 +236,10 @@ impl AccountStore {
     }
 
     /// Marks the held account's address as proven, at the time of its lock: the activation of an
-    /// account awaiting it (the account flows). The account may sign in from then on, its status
-    /// allowing.
+    /// account awaiting it (the account flows), or an accepted email code to an assumed address.
+    /// The account may sign in from then on, its status allowing.
     #[cfg(feature = "flows")]
-    pub(crate) async fn prove_address_in(&self, held: &mut Held<'_>) -> Result<()> {
+    pub(crate) async fn prove_address_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
         let (id, at) = (held.account().id(), held.locked_at());
         rows::set_proven(&held.auth().transaction(), id, at).await?;
         let account = held.account_mut();

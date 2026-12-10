@@ -8,6 +8,7 @@ use aster_forge_auth::mfa::{ImportedTotp, MfaSecretKeys, TotpImport, TotpImportS
 use aster_forge_auth::sessions::{
     BearerIssue, BearerSessions, PendingToken, Refresh, RefreshRefusal, Sessions,
 };
+use aster_forge_auth::sign_in::EmailCodes;
 use aster_forge_auth::sign_in::{
     ContinuedLock, FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
 };
@@ -52,7 +53,12 @@ async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
             panic!("may sign in");
         };
         let SignInDecision::Completed(signed_in) = store
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                SecondFactorInput::None,
+                &budget,
+                &EmailCodes::NOT_USED,
+            )
             .await
             .expect("second factor")
         else {
@@ -77,7 +83,12 @@ async fn bearer(world: &World, sessions: &Sessions, id: i64) -> String {
             panic!("may sign in");
         };
         let SignInDecision::Completed(signed_in) = store
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                SecondFactorInput::None,
+                &budget,
+                &EmailCodes::NOT_USED,
+            )
             .await
             .expect("second factor")
         else {
@@ -110,7 +121,12 @@ async fn waiting(world: &World, id: i64) -> PendingToken {
             panic!("may sign in");
         };
         match store
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                SecondFactorInput::None,
+                &budget,
+                &EmailCodes::NOT_USED,
+            )
             .await
             .expect("second factor")
         {

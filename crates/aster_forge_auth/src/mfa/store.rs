@@ -29,6 +29,8 @@ mod totp;
 
 use error::database;
 
+#[cfg(feature = "flows")]
+pub use error::EmailCodeError;
 pub(crate) use error::Result;
 pub use error::{MfaField, MfaFieldProblem, MfaStoreError};
 pub use keys::MfaSecretKeys;
@@ -332,7 +334,7 @@ impl MfaStore {
 }
 
 /// Takes one budget attempt: `Some` with the outcome to return when it was not admitted.
-async fn admit(
+pub(crate) async fn admit(
     budget: &SecondFactorBudget,
     account: AccountId,
 ) -> Result<Option<SecondFactorOutcome>> {

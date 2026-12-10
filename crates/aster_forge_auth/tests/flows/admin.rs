@@ -11,6 +11,7 @@ use aster_forge_auth::mfa::{RecoveryCodeCount, SecondFactorBudget};
 use aster_forge_auth::sessions::{
     Actor, AdminLock, PasswordChangeProof, Recency, SessionProof, SessionTokens, Sessions,
 };
+use aster_forge_auth::sign_in::EmailCodes;
 use aster_forge_auth::sign_in::{
     FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
 };
@@ -80,7 +81,12 @@ pub(super) async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (Str
             panic!("the account may sign in");
         };
         let SignInDecision::Completed(signed_in) = store
-            .second_factor_in(pending.advance::<Mfa>(), SecondFactorInput::None, &budget)
+            .second_factor_in(
+                pending.advance::<Mfa>(),
+                SecondFactorInput::None,
+                &budget,
+                &EmailCodes::NOT_USED,
+            )
             .await
             .expect("second factor")
         else {

@@ -88,6 +88,31 @@ impl VerificationTokenStore {
         subject: &VerificationSubject,
         input: &str,
     ) -> Result<CodeVerdict> {
+        self.consume_code(txn, purpose, subject, input).await
+    }
+
+    /// [`Self::consume_code_in`] for an account's own code, at any stage after its lock: the
+    /// second-factor step checks an email code at the `Mfa` stage, then completes the sign-in
+    /// there. An account subject's rows are locked only under that account's lock (every store
+    /// checks the holder), so where they sit in the lock order cannot deadlock two transactions.
+    #[cfg(all(feature = "mfa", feature = "flows"))]
+    pub(crate) async fn consume_account_code_in<S>(
+        &self,
+        txn: &AuthTxn<'_, S, crate::stage::AccountHeld>,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        input: &str,
+    ) -> Result<CodeVerdict> {
+        self.consume_code(txn, purpose, subject, input).await
+    }
+
+    async fn consume_code<S, H: Holder>(
+        &self,
+        txn: &AuthTxn<'_, S, H>,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        input: &str,
+    ) -> Result<CodeVerdict> {
         check_holder(txn, subject)?;
         let code = code_input(input);
         let hash = self

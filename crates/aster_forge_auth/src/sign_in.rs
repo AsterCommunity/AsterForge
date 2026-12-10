@@ -8,7 +8,8 @@
 //! second factors). An account with TOTP needs a code or a recovery code, whatever the first
 //! factor, except a passkey asserted with user verification ([`PasskeyVerification`]), which
 //! counts as both. Forge does not verify `WebAuthn` assertions (#529): the product does. An
-//! instance's email-code requirement is the product's to enforce until Forge has email codes.
+//! account whose second factors include email codes (`AccountFlows::email_codes_in`, features
+//! `flows` and `mfa`) needs a code too.
 //!
 //! [`FirstFactor`] (password, passkey) starts a sign-in only; it is no session.
 //! [`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor) locks the
@@ -19,8 +20,11 @@
 //! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
 //!     return Ok(SignIn::Refused);
 //! };
-//! // The product's own flow row, if it has one: `pending.advance::<Flow>()`, `.auth()`.
-//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget).await? {
+//! // The product's own flow row, if it has one, at the `Flow` stage, and whether email codes are a
+//! // second factor of the account (`EmailCodes::NOT_USED` for a product without them):
+//! let pending = pending.advance::<Flow>();
+//! let email_codes = flows.email_codes_in(&pending).await?;
+//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget, &email_codes).await? {
 //!     SignInDecision::Completed(signed_in) => signed_in,
 //!     // A pending sign-in started: send its token in a `__Host-` cookie and ask for the code.
 //!     SignInDecision::SecondFactorNeeded(pending) => return Ok(SignIn::AskForTheCode(pending)),
@@ -42,7 +46,10 @@
 //!     return Ok(SignIn::Again);
 //! };
 //! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
-//! let decision = mfa.second_factor_in(pending.advance(), SecondFactorInput::Totp(&code), &budget).await?;
+//! let email_codes = flows.email_codes_in(&pending).await?;
+//! let decision = mfa
+//!     .second_factor_in(pending.advance(), SecondFactorInput::Totp(&code), &budget, &email_codes)
+//!     .await?;
 //! ```
 //!
 
@@ -57,6 +64,8 @@ use factors::Factors;
 use purpose::Plan;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
+#[cfg(feature = "mfa")]
+mod email_codes;
 mod factors;
 mod lock;
 #[cfg(feature = "mfa")]
@@ -65,6 +74,8 @@ mod mfa;
 mod tests;
 
 use crate::sessions::SignedIn;
+#[cfg(feature = "mfa")]
+pub use email_codes::EmailCodes;
 pub use factors::{FirstFactor, PasskeyVerification};
 pub use lock::{ContinuedLock, ReverifyLock, SignInLock};
 #[cfg(feature = "mfa")]
@@ -162,6 +173,22 @@ impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
     }
 }
 
+#[cfg(feature = "mfa")]
+impl<S, P: SignInPurpose> PendingSignIn<'_, S, P> {
+    /// Whether an email code may pass this sign-in's second-factor step at all.
+    pub(crate) const fn takes_email_codes() -> bool {
+        <P as purpose::Complete>::EMAIL_CODES
+    }
+}
+
+#[cfg(all(feature = "mfa", feature = "flows"))]
+impl<'t, S, P> PendingSignIn<'t, S, P> {
+    /// The account's lock: for a step that does not complete the sign-in (mailing its code).
+    pub(crate) fn into_held(self) -> Held<'t, S> {
+        self.held
+    }
+}
+
 impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
     /// The witness at the `Flow` stage, for the product's own flow row
     /// ([`AuthTxn::transaction`]).
@@ -181,6 +208,10 @@ pub enum SecondFactorInput<'a> {
     Totp(&'a str),
     /// A recovery code.
     RecoveryCode(&'a str),
+    /// A code mailed to the account's address (`AccountFlows::send_email_code_in`), for an
+    /// account whose second factors include email codes (`MfaStore::second_factor_in`'s
+    /// `EmailCodes`).
+    EmailCode(&'a str),
 }
 
 impl std::fmt::Debug for SecondFactorInput<'_> {
@@ -189,6 +220,7 @@ impl std::fmt::Debug for SecondFactorInput<'_> {
             Self::None => "None",
             Self::Totp(_) => "Totp(..)",
             Self::RecoveryCode(_) => "RecoveryCode(..)",
+            Self::EmailCode(_) => "EmailCode(..)",
         })
     }
 }
@@ -242,6 +274,8 @@ mod purpose {
         Totp(&'a str),
         /// Check a recovery code.
         RecoveryCode(&'a str),
+        /// Check an email code.
+        EmailCode(&'a str),
         /// A continued sign-in: with the account's active TOTP, ask for the code or check the
         /// one given; without one, the sign-in waited for a factor that is gone, so start over,
         /// spending nothing.
@@ -252,6 +286,11 @@ mod purpose {
 
     /// What a sign-in of this purpose takes and gives.
     pub trait Complete: Sized {
+        /// Whether an email code may pass the step: a new session or a continued sign-in; not a
+        /// confirmation in place (the live session and a mailbox would be the same person's
+        /// reach, pending 47).
+        const EMAIL_CODES: bool;
+
         /// What the user gives at the second-factor step.
         type Input<'a>: Copy;
         /// [`super::SignedIn`] or [`super::Reverified`].
@@ -307,6 +346,7 @@ impl NewSession {
 impl SignInPurpose for NewSession {}
 
 impl purpose::Complete for NewSession {
+    const EMAIL_CODES: bool = true;
     type Input<'a> = SecondFactorInput<'a>;
     type Done<'t> = SignedIn<'t>;
     #[cfg(feature = "mfa")]
@@ -318,6 +358,7 @@ impl purpose::Complete for NewSession {
             (Factors::FirstOnly, SecondFactorInput::Totp(code)) => Plan::Totp(code),
             (Factors::FirstOnly, SecondFactorInput::RecoveryCode(code)) => Plan::RecoveryCode(code),
             (Factors::FirstOnly, SecondFactorInput::None) => Plan::UnlessTotp,
+            (Factors::FirstOnly, SecondFactorInput::EmailCode(code)) => Plan::EmailCode(code),
         }
     }
 
@@ -370,6 +411,7 @@ impl<S> PendingSignIn<'_, S, Continued> {
 impl SignInPurpose for Continued {}
 
 impl purpose::Complete for Continued {
+    const EMAIL_CODES: bool = true;
     type Input<'a> = SecondFactorInput<'a>;
     type Done<'t> = SignedIn<'t>;
     #[cfg(feature = "mfa")]
@@ -418,6 +460,7 @@ impl InPlace {
 impl SignInPurpose for InPlace {}
 
 impl purpose::Complete for InPlace {
+    const EMAIL_CODES: bool = false;
     type Input<'a> = ReverifyInput<'a>;
     type Done<'t> = Reverified<'t>;
     #[cfg(feature = "mfa")]
@@ -585,7 +628,11 @@ impl NoSecondFactors {
     ) -> Result<Option<P::Done<'t>>, AccountStoreError> {
         match pending.plan(input) {
             Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
-            Plan::Pending(_) | Plan::Totp(_) | Plan::RecoveryCode(_) | Plan::Refuse => Ok(None),
+            Plan::Pending(_)
+            | Plan::Totp(_)
+            | Plan::RecoveryCode(_)
+            | Plan::EmailCode(_)
+            | Plan::Refuse => Ok(None),
         }
     }
 }

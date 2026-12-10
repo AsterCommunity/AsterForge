@@ -314,7 +314,8 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
                     store.second_factor_in(
                         pending.advance::<Mfa>(),
                         SecondFactorInput::Totp(&code),
-                        &budget
+                        &budget,
+                        &EmailCodes::NOT_USED,
                     ),
                     replace
                 );

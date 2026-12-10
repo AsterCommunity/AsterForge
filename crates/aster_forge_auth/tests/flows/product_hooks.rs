@@ -85,6 +85,10 @@ impl AccountHooks for Hooks {
             | FlowMail::SecondFactorRemoved(_)
             | FlowMail::AddressInUse(_)
             | FlowMail::EmailChanged(_) => serde_json::json!({}),
+            FlowMail::EmailCode(code) => serde_json::json!({
+                "code": code.code(),
+                "expires_at": code.expires_at().timestamp(),
+            }),
         };
         let template_code = match mail {
             FlowMail::Link(link) => template(link.flow()),
@@ -93,6 +97,7 @@ impl AccountHooks for Hooks {
             FlowMail::SecondFactorRemoved(_) => SECOND_FACTOR_REMOVED,
             FlowMail::AddressInUse(_) => MailTemplateCode::new("address_in_use"),
             FlowMail::EmailChanged(_) => MailTemplateCode::new("email_changed"),
+            FlowMail::EmailCode(_) => MailTemplateCode::new("email_code"),
         };
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {
@@ -207,6 +212,20 @@ impl AccountHooks for Hooks {
         _address: &NormalizedEmail,
     ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
         std::future::ready(Ok(!self.0.refuse_address.load(Ordering::SeqCst)))
+    }
+
+    /// Whether the account is in `email_codes`.
+    fn email_code_factor_in(
+        &self,
+        _txn: &AuthTxn<'_, aster_forge_auth::stage::Flow>,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+        std::future::ready(Ok(self
+            .0
+            .email_codes
+            .lock()
+            .expect("email codes")
+            .contains(&account.id())))
     }
 
     /// Records the recovered account.
