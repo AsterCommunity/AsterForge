@@ -804,7 +804,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里。产品给每个登录的 cookie 不同的名字（固定一个名字时第二次开始会覆盖第一次，第一次的回调被拒）；纯 HTTP 上 cookie 不能带 `__Host-` 前缀，失去它的保证，只用于开发 | `a_callback_is_taken_once_in_its_browser` |
 | O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
 | O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个等前一个未提交的地址，之后得到"登录再关联"，不会出错；建账号期间身份被别的回调关联了，回滚并经那个关联登录；用户名最多试 5 个，都被占用回答"再试一次"，什么都不写。MySQL 上一个建号事务未结束时，另一个无关的建号会等它：影响吞吐，不影响正确性，#663 跟踪 | `two_first_callbacks_create_one_account`、`an_identity_linked_meanwhile_signs_in_through_the_link`（PostgreSQL、MySQL，等待由锁视图确认）、`exhausted_usernames_answer_try_again` |
-| O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_is_judged`（停用、已删除） |
+| O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_of_an_unavailable_account_is_refused`（待认领、停用、已删除） |
 
 ### 4. 数据库只读泄漏（A5）
 
