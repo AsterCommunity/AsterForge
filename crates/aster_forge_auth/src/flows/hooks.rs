@@ -1,6 +1,6 @@
 //! What the product does inside a flow's transaction: [`AccountHooks`].
 
-use crate::accounts::lifecycle::{AccountEvent, AdminChange};
+use crate::accounts::lifecycle::{AccountEvent, AdminChange, ExpiredRegistration, Permission};
 use std::future::Future;
 
 use aster_forge_audit::AuditLogCreate;
@@ -42,6 +42,16 @@ impl MailFlow {
             Self::Activation => "activation",
             Self::AddressTaken => "address_taken",
             Self::EmailChange => "email_change",
+        }
+    }
+
+    /// The audited event of a mail of this flow.
+    pub(super) const fn event(self) -> AccountEvent {
+        match self {
+            Self::PasswordReset => AccountEvent::ResetMailed,
+            Self::Activation => AccountEvent::ActivationMailed,
+            Self::AddressTaken => AccountEvent::AddressTakenNoticed,
+            Self::EmailChange => AccountEvent::EmailChangeRequested,
         }
     }
 }
@@ -298,18 +308,6 @@ impl std::fmt::Debug for CodeMail<'_> {
     }
 }
 
-impl AccountEvent {
-    /// The event of a mail of `flow`.
-    pub(super) const fn mailed(flow: MailFlow) -> Self {
-        match flow {
-            MailFlow::PasswordReset => Self::ResetMailed,
-            MailFlow::Activation => Self::ActivationMailed,
-            MailFlow::AddressTaken => Self::AddressTakenNoticed,
-            MailFlow::EmailChange => Self::EmailChangeRequested,
-        }
-    }
-}
-
 /// A link mail, for [`FlowMail::Link`]. `Debug` hides the link.
 pub struct LinkMail<'a> {
     pub(super) flow: MailFlow,
@@ -547,15 +545,15 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// account table are `RESTRICT`): its profile row and anything else of the product's; write
     /// nothing new. Async, with the transaction, because only the product knows its own rows; it
     /// runs within the removal's deadline (the policy's
-    /// [`DeliveryDeadline`](super::DeliveryDeadline)). `false` keeps the account (something
-    /// was granted to it): the transaction rolls back, whatever the hook wrote. A kept account
-    /// stays awaiting activation for good: its window has ended, so no activation link is mailed
-    /// or accepted any more; an administrator activates or deletes it.
+    /// [`DeliveryDeadline`](super::DeliveryDeadline)). [`ExpiredRegistration::Keep`] keeps the
+    /// account (something was granted to it): the transaction rolls back, whatever the hook
+    /// wrote. A kept account stays awaiting activation for good: its window has ended, so no
+    /// activation link is mailed or accepted any more; an administrator activates or deletes it.
     fn remove_unactivated_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<ExpiredRegistration, Self::Error>> + Send;
 
     /// Removes what gives access to `account` without a sign-in, when a password reset of an
     /// unproven account completes, in its transaction at the last stage of the lock order
@@ -649,25 +647,25 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// Whether `actor` may delete `target`
     /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), as
     /// [`Self::may_administer_in`] decides a change: the product's rule (the last administrator,
-    /// an administrator), read under the administrator's lock. `false` refuses it: audited, and
-    /// nothing else written.
+    /// an administrator), read under the administrator's lock. [`Permission::Refused`] refuses
+    /// it: audited, and nothing else written.
     fn may_delete_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         target: &Account,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
 
     /// Whether `actor` may release the name of the deleted account `target`
     /// ([`AccountFlows::release_deleted_name_in`](super::AccountFlows::release_deleted_name_in)),
-    /// read under the administrator's lock. `false` refuses it: audited, and nothing else
-    /// written.
+    /// read under the administrator's lock. [`Permission::Refused`] refuses it: audited, and
+    /// nothing else written.
     fn may_release_name_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         target: &DeletedAccount,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
 
     /// Whether `actor` may make `change` to `target` (design §2.4): the product's rule, read
     /// under the administrator's lock, with the transaction at the `Account` stage. Read the
@@ -676,15 +674,16 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// sentinel lock, then a locking count), team or quota rules. `actor` is `None` for the
     /// server's command line, which access to the database authorizes. Asked once for each
     /// change of a batch, before any write, so `target` is the account as locked, not as the
-    /// batch's earlier changes leave it. One `false` refuses the whole batch: each refused change
-    /// is audited ([`AccountEvent::AdministrationRefused`]) and nothing else is written.
+    /// batch's earlier changes leave it. One [`Permission::Refused`] refuses the whole batch: each
+    /// refused change is audited ([`AccountEvent::AdministrationRefused`]) and nothing else is
+    /// written.
     fn may_administer_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         target: &Account,
         change: &AdminChange<'_>,
-    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
+    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
 
     /// Whether running the whole transaction again may cure `error` (a deadlock in the product's
     /// statements, say). Three retries at most.

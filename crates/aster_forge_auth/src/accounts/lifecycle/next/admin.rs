@@ -2,9 +2,11 @@
 
 use super::super::audit::AccountEvent;
 use super::super::effect::{AddressStanding, Sessions, Transition, Write};
-use super::super::effect::{Audit, Decision, Effects, Hook, Links, Notice, Reason, Refusal};
+use super::super::effect::{Audit, Decision, Effects, FactorRemoval, Hook, Links, Notice};
+use super::super::effect::{Reason, Refusal};
 use super::super::event::{AddressCheck, AdminBatch, AdminChange, NameClaim, Need, OtherWaysIn};
-use super::super::state::{Live, Password, Standing, State};
+use super::super::event::{Ask, ChangeFacts, Permission, SecondFactorsRemoval};
+use super::super::state::{EmailChange, Live, Password, Standing, State};
 use super::refused;
 use crate::accounts::AccountStatus;
 
@@ -28,8 +30,9 @@ pub(super) const fn rank(change: &AdminChange<'_>) -> u8 {
 /// disabling (it is refused for a disabled account).
 fn conflicting(changes: &[AdminChange<'_>]) -> bool {
     let twice = changes.iter().enumerate().any(|(index, change)| {
-        changes[..index]
+        changes
             .iter()
+            .take(index)
             .any(|earlier| rank(earlier) == rank(change))
     });
     let disables = changes
@@ -51,38 +54,28 @@ const fn notice(change: &AdminChange<'_>) -> Option<Notice> {
     }
 }
 
-pub(super) fn administer<'a>(live: Live, batch: &AdminBatch<'a>) -> Decision<'a> {
-    let changes = batch.changes;
+pub(super) fn administer<'e, 'a>(live: Live, batch: &'e mut AdminBatch<'a>) -> Decision<'e, 'a> {
+    let AdminBatch {
+        changes,
+        facts,
+        second_factors,
+    } = batch;
+    let changes: &'a [AdminChange<'a>] = changes;
     if conflicting(changes) {
         return refused(Reason::ConflictingChanges);
     }
-    // The product decides each change first; one refusal refuses the batch, each refused change
-    // audited.
-    let mut declined = Vec::new();
-    for (index, change) in changes.iter().enumerate() {
-        match batch.allowed[index] {
-            None => return Decision::Need(Need::MayAdminister(index)),
-            Some(false) => declined.push(Audit::of(AccountEvent::AdministrationRefused(
-                change.action(),
-            ))),
-            Some(true) => {}
-        }
-    }
-    if !declined.is_empty() {
-        return Decision::Refused(Refusal {
-            reason: Reason::ProductRefused,
-            audits: declined,
-        });
-    }
-    let mut ordered: Vec<usize> = (0..changes.len()).collect();
-    ordered.sort_by_key(|&index| rank(&changes[index]));
+    let mut allowed = match allowed(changes, facts) {
+        Ok(allowed) => allowed,
+        Err(decision) => return decision,
+    };
+    allowed.sort_by_key(|(change, _)| rank(change));
     // Every check before any write, each on the account as the earlier changes leave it.
     let mut status = live.status;
     let mut pending = live.registration_pending();
     let mut awaiting = matches!(live.standing, Standing::AwaitingActivation(_));
-    let mut written = Vec::with_capacity(ordered.len());
-    for index in ordered {
-        match &changes[index] {
+    let mut written = Vec::with_capacity(allowed.len());
+    for (change, facts) in allowed {
+        match change {
             AdminChange::Status(to) => {
                 if status == *to {
                     continue;
@@ -96,22 +89,32 @@ pub(super) fn administer<'a>(live: Live, batch: &AdminBatch<'a>) -> Decision<'a>
                 awaiting = false;
                 pending = false;
             }
-            AdminChange::Rename(_) => {
+            AdminChange::Rename(username) => {
                 // A registration's name is held until its window ends; moving the hold would wait
                 // on the removal's hold lock while holding the account (the removal locks them
                 // the other way round).
                 if pending {
                     return refused(Reason::AwaitsActivation);
                 }
-                match batch.claims[index] {
-                    None => return Decision::Need(Need::ClaimName(index)),
+                match facts.claim {
+                    None => {
+                        return Decision::Need(Need::ClaimName {
+                            username,
+                            ask: Ask::new(&mut facts.claim),
+                        });
+                    }
                     Some(NameClaim::Same) => continue,
                     Some(NameClaim::Taken) => return refused(Reason::UsernameTaken),
                     Some(NameClaim::Free) => {}
                 }
             }
-            AdminChange::Email(_) => match batch.addresses[index] {
-                None => return Decision::Need(Need::CheckAddress(index)),
+            AdminChange::Email(address) => match facts.address {
+                None => {
+                    return Decision::Need(Need::CheckAddress {
+                        address,
+                        ask: Ask::new(&mut facts.address),
+                    });
+                }
                 Some(AddressCheck::Same) => continue,
                 Some(AddressCheck::Taken) => return refused(Reason::EmailTaken),
                 Some(AddressCheck::Free) => {}
@@ -121,7 +124,7 @@ pub(super) fn administer<'a>(live: Live, batch: &AdminBatch<'a>) -> Decision<'a>
                     return Decision::Refused(Refusal {
                         reason: Reason::NotForThisAccount,
                         audits: vec![Audit::of(AccountEvent::AdministrationRefused(
-                            changes[index].action(),
+                            change.action(),
                         ))],
                     });
                 }
@@ -130,24 +133,58 @@ pub(super) fn administer<'a>(live: Live, batch: &AdminBatch<'a>) -> Decision<'a>
             | AdminChange::RemoveSecondFactor
             | AdminChange::EndSessions => {}
         }
-        written.push(&changes[index]);
+        written.push(change);
     }
     if written
         .iter()
         .any(|change| matches!(change, AdminChange::RemoveSecondFactor))
     {
-        match batch.second_factors_removed {
-            None => return Decision::Need(Need::RemoveSecondFactors),
-            Some(false) => {
+        match *second_factors {
+            None => return Decision::Need(Need::RemoveSecondFactors(Ask::new(second_factors))),
+            Some(SecondFactorsRemoval::NoneFound) => {
                 written.retain(|change| !matches!(change, AdminChange::RemoveSecondFactor));
             }
-            Some(true) => {}
+            Some(SecondFactorsRemoval::Removed) => {}
         }
     }
     if written.is_empty() {
         return refused(Reason::NothingToDo);
     }
     Decision::Next(transition(live, &written))
+}
+
+/// The product decides each change first; one refusal refuses the batch, each refused change
+/// audited. Every change with its facts (an answer's slot is the asked change's), once the
+/// product allowed them all; else the decision.
+fn allowed<'e, 'a>(
+    changes: &'a [AdminChange<'a>],
+    facts: &'e mut [ChangeFacts],
+) -> Result<Vec<(&'a AdminChange<'a>, &'e mut ChangeFacts)>, Decision<'e, 'a>> {
+    let mut declined = Vec::new();
+    let mut allowed = Vec::with_capacity(changes.len());
+    for (change, facts) in changes.iter().zip(facts.iter_mut()) {
+        match facts.allowed {
+            None => {
+                return Err(Decision::Need(Need::MayAdminister {
+                    change,
+                    ask: Ask::new(&mut facts.allowed),
+                }));
+            }
+            Some(Permission::Refused) => declined.push(Audit::of(
+                AccountEvent::AdministrationRefused(change.action()),
+            )),
+            Some(Permission::Allowed) => {}
+        }
+        allowed.push((change, facts));
+    }
+    if declined.is_empty() {
+        Ok(allowed)
+    } else {
+        Err(Decision::Refused(Refusal {
+            reason: Reason::ProductRefused,
+            audits: declined,
+        }))
+    }
 }
 
 /// The writes of `written`, in the lock order, then each one's notice and audit.
@@ -185,16 +222,20 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
                     state.standing = Standing::Assumed;
                     AddressStanding::Assumed
                 };
-                state.pending_email = false;
+                state.email_change = EmailChange::None;
                 Write::Email { address, standing }
             }
             AdminChange::EndSessions | AdminChange::RemoveSecondFactor => continue,
         };
         effects.writes.push(write);
     }
-    effects.second_factors = written
+    // Kept only when the flow removed some: it did, before asking again.
+    if written
         .iter()
-        .any(|change| matches!(change, AdminChange::RemoveSecondFactor));
+        .any(|change| matches!(change, AdminChange::RemoveSecondFactor))
+    {
+        effects.second_factors = FactorRemoval::Removed;
+    }
     if written
         .iter()
         .any(|change| !matches!(change, AdminChange::Activate | AdminChange::Rename(_)))

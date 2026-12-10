@@ -320,7 +320,7 @@ impl AccountStore {
     /// [`AccountStoreError::Database`]; return it so the transaction rolls back.
     pub async fn finish_access_review_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
         let state = State::Live(Live::of(held.account(), held.locked_at()));
-        let transition = match lifecycle::next(state, &Event::FinishAccessReview) {
+        let transition = match lifecycle::next(state, &mut Event::FinishAccessReview) {
             Decision::Next(transition) => transition,
             Decision::Refused(_) => return Ok(()),
             Decision::Need(_) => return Err(AccountStoreError::LifecycleMismatch),

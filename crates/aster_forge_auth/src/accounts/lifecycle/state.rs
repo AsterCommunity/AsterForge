@@ -35,9 +35,27 @@ pub struct Live {
     /// Its local password.
     pub password: Password,
     /// Whether an email change awaits confirmation.
-    pub pending_email: bool,
+    pub email_change: EmailChange,
     /// Whether its access review is due.
-    pub review_due: bool,
+    pub access_review: AccessReview,
+}
+
+/// Whether a live account's email change awaits confirmation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EmailChange {
+    /// None.
+    None,
+    /// A new address awaits its owner's confirmation.
+    Pending,
+}
+
+/// Whether a live account's access review is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccessReview {
+    /// Not due: its sessions are not restricted to it.
+    Done,
+    /// Due: its sessions are restricted to it (`Restriction::ReviewAccess`).
+    Due,
 }
 
 /// [`EmailStanding`] with the registration window an account awaiting activation has, judged at
@@ -123,8 +141,16 @@ impl Live {
             status: account.status(),
             standing,
             password: Password::of(account.has_password(), account.must_change_password()),
-            pending_email: account.has_pending_email(),
-            review_due: account.access_review_due(),
+            email_change: if account.has_pending_email() {
+                EmailChange::Pending
+            } else {
+                EmailChange::None
+            },
+            access_review: if account.access_review_due() {
+                AccessReview::Due
+            } else {
+                AccessReview::Done
+            },
         }
     }
 
@@ -141,7 +167,7 @@ impl Live {
     pub const fn restriction(&self) -> Restriction {
         if self.password.must_change() {
             Restriction::MustChangePassword
-        } else if self.review_due {
+        } else if matches!(self.access_review, AccessReview::Due) {
             Restriction::ReviewAccess
         } else {
             Restriction::None
@@ -149,7 +175,8 @@ impl Live {
     }
 
     /// Whether the account awaits activation with a registration window, running or ended (an
-    /// imported account has none).
+    /// imported account has none). It stays `true` once the window ends ([`Window::Ended`]):
+    /// the account keeps waiting until an activation ends the wait or the upkeep removes it.
     #[must_use]
     pub const fn registration_pending(&self) -> bool {
         matches!(

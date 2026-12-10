@@ -1,7 +1,7 @@
 //! The external sign-in kernel (K7) on `SQLite`, `PostgreSQL` and `MySQL`: what a callback decides,
 //! the provider's lock, the silent proof, and two first callbacks at once.
 
-use crate::accounts::lifecycle::AdminChange;
+use crate::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -169,8 +169,8 @@ impl AccountHooks for Product {
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<ExpiredRegistration, Failed>> + Send {
+        std::future::ready(Ok(ExpiredRegistration::Keep))
     }
 
     fn remove_credentials_in(
@@ -240,8 +240,8 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &Account,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<Permission, Failed>> + Send {
+        std::future::ready(Ok(Permission::Refused))
     }
 
     fn may_release_name_in(
@@ -249,8 +249,8 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<Permission, Failed>> + Send {
+        std::future::ready(Ok(Permission::Refused))
     }
 
     fn may_administer_in(
@@ -259,8 +259,8 @@ impl AccountHooks for Product {
         _actor: Option<AccountId>,
         _target: &Account,
         _change: &AdminChange<'_>,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<Permission, Failed>> + Send {
+        std::future::ready(Ok(Permission::Refused))
     }
 
     fn is_retryable(&self, _error: &Failed) -> bool {

@@ -11,7 +11,7 @@ use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock, Recency};
 
 use super::*;
 
-/// `administer_in`: 7776 bytes reached (master 7800).
+/// `administer_in`: 7736 bytes reached (master 7800).
 const ADMINISTER: usize = 7800;
 /// `delete_account_in`: 7536 bytes reached (master 7976).
 const DELETE: usize = 7600;

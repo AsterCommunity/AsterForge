@@ -11,7 +11,8 @@ use super::hooks::{AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowM
 use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
 
 use crate::accounts::lifecycle::{
-    DeletedName, Effects, End, Hook, Links, Live, Notice, Sessions, State, Transition,
+    Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links, Live, Notice, Sessions,
+    State, Transition,
 };
 use crate::accounts::{AccountStore, AddressWrite, DeletedAccount, DeletedAdminHeld, Held};
 use crate::stage::{Cooldown, Identity, Mfa, Token};
@@ -22,8 +23,10 @@ use crate::{AccountId, AuthTxn};
 pub(super) enum Reached<'t> {
     /// The account stays, locked at the last stage.
     Identity(Held<'t, Identity>),
-    /// The account's row was deleted for good (`true`), or found gone (`false`).
-    Removed(bool),
+    /// The account's row was deleted for good.
+    Removed,
+    /// The account's row was found gone: nothing written after the links.
+    Gone,
 }
 
 /// What executing a transition left.
@@ -37,9 +40,10 @@ pub(super) enum Executed<'t> {
     },
     /// The account was marked deleted: what is left of it.
     Deleted(DeletedAccount),
-    /// The account's row was deleted for good (`true`), or found gone (`false`, nothing written
-    /// after the links).
-    Removed(bool),
+    /// The account's row was deleted for good.
+    Removed,
+    /// The account's row was found gone: nothing written after the links.
+    Gone,
 }
 
 impl<H: AccountHooks> Inner<H> {
@@ -72,7 +76,7 @@ impl<H: AccountHooks> Inner<H> {
                 self.write_account_in(&mut held, &transition.effects)
                     .await?;
                 let mut mfa: Held<'t, Mfa> = held.advance();
-                if transition.effects.second_factors {
+                if transition.effects.second_factors == FactorRemoval::Remove {
                     self.remove_second_factors_in(&mut mfa).await?;
                 }
                 let reached = self
@@ -82,7 +86,8 @@ impl<H: AccountHooks> Inner<H> {
                     Reached::Identity(identity) => {
                         self.finish_in(identity, actor, former, transition, context)
                     }
-                    Reached::Removed(removed) => return Ok(Executed::Removed(removed)),
+                    Reached::Removed => return Ok(Executed::Removed),
+                    Reached::Gone => return Ok(Executed::Gone),
                 }
             };
             rest.await
@@ -230,7 +235,7 @@ impl<H: AccountHooks> Inner<H> {
                 self.accounts.bump_session_version(&mut mfa).await?;
             }
             let cooldown: Held<'t, Cooldown> = mfa.advance();
-            if effects.allowances {
+            if effects.allowances == Allowances::Delete {
                 self.cooldowns.delete_account_in(cooldown.auth()).await?;
             }
             let token: Held<'t, Token> = cooldown.advance();
@@ -244,10 +249,10 @@ impl<H: AccountHooks> Inner<H> {
                 return Err(FlowError::LifecycleMismatch);
             }
             if !AccountStore::remove_unactivated_in(&token).await? {
-                return Ok(Reached::Removed(false));
+                return Ok(Reached::Gone);
             }
             AccountStore::delete_hold_in(token.auth(), token.account().username()).await?;
-            Ok(Reached::Removed(true))
+            Ok(Reached::Removed)
         }
     }
 
@@ -355,8 +360,9 @@ impl<H: AccountHooks> Inner<H> {
 fn only(effects: &Effects<'_>, allowed: &Effects<'_>) -> bool {
     (effects.writes.is_empty() || !allowed.writes.is_empty())
         && (effects.sessions.is_none() || allowed.sessions.is_some())
-        && (!effects.second_factors || allowed.second_factors)
-        && (!effects.allowances || allowed.allowances)
+        && (effects.second_factors == FactorRemoval::Keep
+            || effects.second_factors == allowed.second_factors)
+        && (effects.allowances == Allowances::Keep || effects.allowances == allowed.allowances)
         && (effects.links.is_empty() || !allowed.links.is_empty())
         && (effects.hooks.is_empty() || !allowed.hooks.is_empty())
         && (effects.audits.is_empty() || !allowed.audits.is_empty())

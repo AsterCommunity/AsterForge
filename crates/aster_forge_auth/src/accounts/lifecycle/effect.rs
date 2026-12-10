@@ -13,16 +13,17 @@ use super::state::{Password, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
 
-/// A decision of [`super::next`].
-#[derive(Clone, Debug)]
+/// A decision of [`super::next`] on an event it borrows for `'e` (a [`Need`] holds the slot
+/// of its answer), whose changes live for `'a`.
+#[derive(Debug)]
 #[must_use]
-pub enum Decision<'a> {
+pub enum Decision<'e, 'a> {
     /// The event happens: the new state and what follows.
     Next(Transition<'a>),
     /// The event doesn't happen: why, and the audits written anyway.
     Refused(Refusal),
-    /// The decision depends on a fact the flow learns next.
-    Need(Need),
+    /// The decision depends on a fact the flow learns next: answer it, and decide again.
+    Need(Need<'e, 'a>),
 }
 
 /// An event that happens.
@@ -81,12 +82,10 @@ pub struct Effects<'a> {
     /// The account's sessions end: deleted at the account stage, before the row's writes, or
     /// ended (the version moves) after the second factors.
     pub sessions: Option<Sessions>,
-    /// The account's second factors are removed. An administrator's removal is a [`Need`] too:
-    /// whether it removed any decides the rest, so the flow writes the row, removes them, and
-    /// asks again before the rest.
-    pub second_factors: bool,
-    /// Every allowance slot of the account (not of its address) is deleted.
-    pub allowances: bool,
+    /// The account's second factors: kept, to remove, or already removed by the flow.
+    pub second_factors: FactorRemoval,
+    /// The account's allowance slots (not its address's).
+    pub allowances: Allowances,
     /// Links and codes of the account end, in order.
     pub links: Vec<Links>,
     /// The product's hooks, in order.
@@ -95,6 +94,30 @@ pub struct Effects<'a> {
     pub audits: Vec<Audit>,
     /// How the account's row ends the transition.
     pub end: End,
+}
+
+/// What a transition does with the account's second factors.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FactorRemoval {
+    /// They stay.
+    #[default]
+    Keep,
+    /// The executor removes them, after the account's row (a deletion).
+    Remove,
+    /// The flow removed them already, answering [`Need::RemoveSecondFactors`] (an
+    /// administrator's removal: whether it removed any decides the rest, so the flow writes the
+    /// row, removes them, and asks again); the executor doesn't remove them again.
+    Removed,
+}
+
+/// What a transition does with the account's allowance slots (not its address's).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Allowances {
+    /// They stay.
+    #[default]
+    Keep,
+    /// Every one is deleted.
+    Delete,
 }
 
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
@@ -221,8 +244,8 @@ impl Effects<'_> {
     pub fn audits_only(&self) -> bool {
         self.writes.is_empty()
             && self.sessions.is_none()
-            && !self.second_factors
-            && !self.allowances
+            && self.second_factors == FactorRemoval::Keep
+            && self.allowances == Allowances::Keep
             && self.links.is_empty()
             && self.hooks.is_empty()
             && self.end == End::Keep

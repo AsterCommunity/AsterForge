@@ -30,7 +30,9 @@ mod account_support;
 )]
 mod database_support;
 
-use aster_forge_auth::accounts::lifecycle::{AccountEvent, AdminAction, AdminChange};
+use aster_forge_auth::accounts::lifecycle::{
+    AccountEvent, AdminAction, AdminChange, ExpiredRegistration, Permission,
+};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};

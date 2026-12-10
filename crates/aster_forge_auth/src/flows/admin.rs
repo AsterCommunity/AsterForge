@@ -13,7 +13,7 @@ use crate::AccountId;
 use crate::accounts::lifecycle::OtherWaysIn;
 use crate::accounts::lifecycle::{
     self, AccountEvent, AddressCheck, AdminAction, AdminBatch, AdminChange, Decision, Effects,
-    Event, Live, NameClaim, Need, Reason, State, Transition,
+    Event, Live, NameClaim, Need, Reason, SecondFactorsRemoval, State, Transition,
 };
 use crate::accounts::{AdminHeld, Held, Renamed};
 use crate::stage::{Identity, Mfa};
@@ -144,33 +144,33 @@ impl<H: AccountHooks> AccountFlows<H> {
             // decisions and the account-stage lock are gone from this future before its await.
             let (outcome, done, rest) = {
                 let state = State::Live(Live::of(held.account(), held.locked_at()));
-                let mut batch = AdminBatch::new(changes);
+                let mut event = Event::Administer(AdminBatch::new(changes));
                 let decided = loop {
-                    match lifecycle::next(state, &Event::Administer(batch.clone())) {
+                    match lifecycle::next(state, &mut event) {
                         // Nothing can refuse the batch any more: the row is written first, then the
                         // second factors removed, and whether any were there decides the rest.
-                        Decision::Need(Need::RemoveSecondFactors) => break None,
-                        Decision::Need(need) => {
-                            inner.learn_in(&held, actor, &mut batch, need).await?;
-                        }
-                        decision => break Some(decision),
+                        Decision::Need(Need::RemoveSecondFactors(_)) => break None,
+                        Decision::Need(need) => inner.learn_in(&held, actor, need).await?,
+                        decision => break Some(outcome_of(state, decision)?),
                     }
                 };
                 let removing_asked = decided.is_none();
-                let (outcome, planned) = if let Some(decision) = decided {
-                    outcome_of(state, decision)?
+                let (outcome, planned) = if let Some(decided) = decided {
+                    decided
                 } else {
-                    let mut removing = batch.clone();
-                    removing.set_second_factors_removed(true);
-                    outcome_of(state, lifecycle::next(state, &Event::Administer(removing)))?
+                    // The row as a removal that found some leaves it: the row is the same
+                    // whatever it finds.
+                    let mut removing = event.clone();
+                    answer_removal(state, &mut removing, SecondFactorsRemoval::Removed)?;
+                    outcome_of(state, lifecycle::next(state, &mut removing))?
                 };
                 let former = held.account().email().to_owned();
                 inner.write_account_in(&mut held, &planned.effects).await?;
                 let mut mfa = held.advance();
                 let transition = if removing_asked {
-                    let removed = inner.remove_second_factors_in(&mut mfa).await?;
-                    batch.set_second_factors_removed(removed);
-                    match outcome_of(state, lifecycle::next(state, &Event::Administer(batch)))? {
+                    let removal = inner.remove_second_factors_in(&mut mfa).await?;
+                    answer_removal(state, &mut event, removal)?;
+                    match outcome_of(state, lifecycle::next(state, &mut event))? {
                         // The row written above must be the one decided now.
                         (AdminOutcome::Done, again)
                             if again.effects.writes == planned.effects.writes =>
@@ -220,10 +220,10 @@ impl<H: AccountHooks> AccountFlows<H> {
 
 /// A batch's decision as its outcome and the transition to write: a refusal's is its audits,
 /// and the account stays in `state`. A reason a batch never gets is a mismatch.
-fn outcome_of<E>(
+fn outcome_of<'a, E>(
     state: State,
-    decision: Decision<'_>,
-) -> Result<(AdminOutcome, Transition<'_>), FlowError<E>> {
+    decision: Decision<'_, 'a>,
+) -> Result<(AdminOutcome, Transition<'a>), FlowError<E>> {
     let refusal = match decision {
         Decision::Next(transition) => return Ok((AdminOutcome::Done, transition)),
         Decision::Refused(refusal) => refusal,
@@ -251,43 +251,40 @@ fn outcome_of<E>(
 }
 
 impl<H: AccountHooks> Inner<H> {
-    /// Learns what deciding the batch needs, under the administrator's lock.
+    /// Learns what deciding the batch needs, under the administrator's lock, and answers it.
     async fn learn_in(
         &self,
         held: &Held<'_>,
         actor: Option<AccountId>,
-        batch: &mut AdminBatch<'_>,
-        need: Need,
+        need: Need<'_, '_>,
     ) -> Result<(), FlowError<H::Error>> {
-        let changes = batch.changes();
-        match (need, changes.get(need_index(need))) {
-            (Need::MayAdminister(index), Some(change)) => {
-                let allowed = self
-                    .hooks
+        match need {
+            Need::MayAdminister { change, ask } => ask.answer(
+                self.hooks
                     .may_administer_in(held.auth(), actor, held.account(), change)
                     .await
-                    .map_err(FlowError::Hook)?;
-                batch.set_allowed(index, allowed);
-            }
-            (Need::ClaimName(index), Some(AdminChange::Rename(username))) => {
-                let claim = match self.accounts.claim_name_in(held, username).await? {
+                    .map_err(FlowError::Hook)?,
+            ),
+            Need::ClaimName { username, ask } => {
+                ask.answer(match self.accounts.claim_name_in(held, username).await? {
                     Renamed::Same => NameClaim::Same,
                     Renamed::Taken => NameClaim::Taken,
                     Renamed::Done => NameClaim::Free,
-                };
-                batch.set_claim(index, claim);
+                });
             }
-            (Need::CheckAddress(index), Some(AdminChange::Email(address))) => {
-                let check = if held.account().email() == address.as_str() {
+            Need::CheckAddress { address, ask } => {
+                ask.answer(if held.account().email() == address.as_str() {
                     AddressCheck::Same
                 } else if self.accounts.address_taken_in(held, address).await? {
                     AddressCheck::Taken
                 } else {
                     AddressCheck::Free
-                };
-                batch.set_address(index, check);
+                });
             }
-            _ => return Err(FlowError::LifecycleMismatch),
+            Need::RemoveSecondFactors(_)
+            | Need::MayDelete(_)
+            | Need::MayReleaseName(_)
+            | Need::RemoveUnactivated(_) => return Err(FlowError::LifecycleMismatch),
         }
         Ok(())
     }
@@ -297,13 +294,17 @@ impl<H: AccountHooks> Inner<H> {
     pub(super) async fn remove_second_factors_in(
         &self,
         held: &mut Held<'_, Mfa>,
-    ) -> Result<bool, FlowError<H::Error>> {
+    ) -> Result<SecondFactorsRemoval, FlowError<H::Error>> {
         match &self.second_factors {
             SecondFactors::Mfa(store) => {
                 let removed = store.delete_account_in(held.auth()).await?;
-                Ok(removed.totp_factor || removed.recovery_codes > 0)
+                Ok(if removed.totp_factor || removed.recovery_codes > 0 {
+                    SecondFactorsRemoval::Removed
+                } else {
+                    SecondFactorsRemoval::NoneFound
+                })
             }
-            SecondFactors::None(_) => Ok(false),
+            SecondFactors::None(_) => Ok(SecondFactorsRemoval::NoneFound),
         }
     }
 
@@ -313,18 +314,24 @@ impl<H: AccountHooks> Inner<H> {
     pub(super) fn remove_second_factors_in(
         &self,
         _held: &mut Held<'_, Mfa>,
-    ) -> impl Future<Output = Result<bool, FlowError<H::Error>>> {
+    ) -> impl Future<Output = Result<SecondFactorsRemoval, FlowError<H::Error>>> {
         let SecondFactors::None(_) = &self.second_factors;
-        std::future::ready(Ok(false))
+        std::future::ready(Ok(SecondFactorsRemoval::NoneFound))
     }
 }
 
-/// The index of the batch's change a need is about.
-const fn need_index(need: Need) -> usize {
-    match need {
-        Need::MayAdminister(index) | Need::ClaimName(index) | Need::CheckAddress(index) => index,
-        _ => usize::MAX,
-    }
+/// Answers the batch's question of the second factors with `removal`: the one `event` asks
+/// once nothing can refuse it.
+fn answer_removal<E>(
+    state: State,
+    event: &mut Event<'_>,
+    removal: SecondFactorsRemoval,
+) -> Result<(), FlowError<E>> {
+    let Decision::Need(Need::RemoveSecondFactors(ask)) = lifecycle::next(state, event) else {
+        return Err(FlowError::LifecycleMismatch);
+    };
+    ask.answer(removal);
+    Ok(())
 }
 
 /// The changes a transition writes, as its audits name them.

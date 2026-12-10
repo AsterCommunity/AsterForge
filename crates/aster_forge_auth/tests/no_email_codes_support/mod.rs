@@ -4,7 +4,7 @@
 //! every other hook refuses (no profile, not admitted, may not), and composing a mail or an audit
 //! entry is unreachable.
 
-use aster_forge_auth::accounts::lifecycle::AdminChange;
+use aster_forge_auth::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
 use std::sync::Arc;
 
 use aster_forge_audit::AuditLogCreate;
@@ -94,8 +94,8 @@ impl AccountHooks for NoEmailCodes {
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
-    ) -> impl Future<Output = Result<bool, Never>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<ExpiredRegistration, Never>> + Send {
+        std::future::ready(Ok(ExpiredRegistration::Keep))
     }
 
     fn remove_credentials_in(
@@ -156,8 +156,8 @@ impl AccountHooks for NoEmailCodes {
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &Account,
-    ) -> impl Future<Output = Result<bool, Never>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<Permission, Never>> + Send {
+        std::future::ready(Ok(Permission::Refused))
     }
 
     fn may_release_name_in(
@@ -165,8 +165,8 @@ impl AccountHooks for NoEmailCodes {
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<bool, Never>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<Permission, Never>> + Send {
+        std::future::ready(Ok(Permission::Refused))
     }
 
     fn may_administer_in(
@@ -175,8 +175,8 @@ impl AccountHooks for NoEmailCodes {
         _actor: Option<AccountId>,
         _target: &Account,
         _change: &AdminChange<'_>,
-    ) -> impl Future<Output = Result<bool, Never>> + Send {
-        std::future::ready(Ok(false))
+    ) -> impl Future<Output = Result<Permission, Never>> + Send {
+        std::future::ready(Ok(Permission::Refused))
     }
 
     fn is_retryable(&self, _error: &Never) -> bool {

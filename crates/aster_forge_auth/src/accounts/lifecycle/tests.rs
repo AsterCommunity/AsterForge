@@ -43,14 +43,14 @@ fn states() -> Vec<State> {
                 Password::Temporary,
                 Password::NoneMustChange,
             ] {
-                for pending_email in [false, true] {
-                    for review_due in [false, true] {
+                for email_change in [EmailChange::None, EmailChange::Pending] {
+                    for access_review in [AccessReview::Done, AccessReview::Due] {
                         states.push(State::Live(Live {
                             status,
                             standing,
                             password,
-                            pending_email,
-                            review_due,
+                            email_change,
+                            access_review,
                         }));
                     }
                 }
@@ -143,96 +143,101 @@ fn events<'a>() -> Vec<Event<'a>> {
             allowed: None,
         });
     }
-    for named in [false, true] {
-        for renamed in [false, true] {
-            events.push(Event::RemoveUnactivated {
-                named,
-                renamed,
-                remove: None,
-            });
-        }
+    for holder in [Holder::None, Holder::Named, Holder::Renamed] {
+        events.push(Event::RemoveUnactivated {
+            holder,
+            remove: None,
+        });
     }
     events
 }
 
-/// `event` with `need` answered each way it can be.
-fn answered<'a>(event: &Event<'a>, need: Need) -> Vec<Event<'a>> {
+/// `event` with what [`next`] asks of it in `state` answered each way it can be.
+fn answered<'a>(state: State, event: &Event<'a>) -> Vec<Event<'a>> {
+    // After one refusal the batch is refused whatever the product says of the rest: explore
+    // the later answers only while every earlier one allowed (the product is asked in order).
+    let declined_before = match event {
+        Event::Administer(batch) => batch
+            .facts
+            .iter()
+            .any(|facts| facts.allowed == Some(Permission::Refused)),
+        _ => false,
+    };
     let mut out = Vec::new();
-    match (event, need) {
-        (Event::Administer(batch), Need::MayAdminister(index)) => {
-            // After one refusal the batch is refused whatever the product says of the rest:
-            // explore the later answers only while every earlier one allowed.
-            let declined_before = batch.allowed[..index].contains(&Some(false));
-            let answers: &[bool] = if declined_before {
-                &[true]
-            } else {
-                &[false, true]
-            };
-            for &allowed in answers {
-                let mut batch = batch.clone();
-                batch.set_allowed(index, allowed);
-                out.push(Event::Administer(batch));
-            }
+    for choice in 0.. {
+        let mut answered = event.clone();
+        let Decision::Need(need) = next(state, &mut answered) else {
+            panic!("{state:?}: {event:?} asked, then didn't");
+        };
+        if !answer(need, choice, declined_before) {
+            break;
         }
-        (Event::Administer(batch), Need::ClaimName(index)) => {
-            for claim in [NameClaim::Same, NameClaim::Taken, NameClaim::Free] {
-                let mut batch = batch.clone();
-                batch.set_claim(index, claim);
-                out.push(Event::Administer(batch));
-            }
-        }
-        (Event::Administer(batch), Need::CheckAddress(index)) => {
-            for check in [AddressCheck::Same, AddressCheck::Taken, AddressCheck::Free] {
-                let mut batch = batch.clone();
-                batch.set_address(index, check);
-                out.push(Event::Administer(batch));
-            }
-        }
-        (Event::Administer(batch), Need::RemoveSecondFactors) => {
-            for removed in [false, true] {
-                let mut batch = batch.clone();
-                batch.set_second_factors_removed(removed);
-                out.push(Event::Administer(batch));
-            }
-        }
-        (Event::Delete { name, .. }, Need::MayDelete) => {
-            for allowed in [false, true] {
-                out.push(Event::Delete {
-                    name: *name,
-                    allowed: Some(allowed),
-                });
-            }
-        }
-        (Event::ReleaseName { .. }, Need::MayReleaseName) => {
-            for allowed in [false, true] {
-                out.push(Event::ReleaseName {
-                    allowed: Some(allowed),
-                });
-            }
-        }
-        (Event::RemoveUnactivated { named, renamed, .. }, Need::RemoveUnactivated) => {
-            for remove in [false, true] {
-                out.push(Event::RemoveUnactivated {
-                    named: *named,
-                    renamed: *renamed,
-                    remove: Some(remove),
-                });
-            }
-        }
-        (event, need) => panic!("{event:?} asked for {need:?}, which it never learns"),
+        out.push(answered);
     }
     out
 }
 
+/// Answers `need` with its `choice`-th value; `false` when it has fewer.
+fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
+    fn pick<T: Copy>(ask: Ask<'_, T>, values: &[T], choice: usize) -> bool {
+        let Some(&value) = values.get(choice) else {
+            return false;
+        };
+        ask.answer(value);
+        true
+    }
+    let permissions = [Permission::Refused, Permission::Allowed];
+    match need {
+        Need::MayAdminister { ask, .. } if declined_before => {
+            pick(ask, &[Permission::Allowed], choice)
+        }
+        Need::MayAdminister { ask, .. } | Need::MayDelete(ask) | Need::MayReleaseName(ask) => {
+            pick(ask, &permissions, choice)
+        }
+        Need::ClaimName { ask, .. } => pick(
+            ask,
+            &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
+            choice,
+        ),
+        Need::CheckAddress { ask, .. } => pick(
+            ask,
+            &[AddressCheck::Same, AddressCheck::Taken, AddressCheck::Free],
+            choice,
+        ),
+        Need::RemoveSecondFactors(ask) => pick(
+            ask,
+            &[
+                SecondFactorsRemoval::NoneFound,
+                SecondFactorsRemoval::Removed,
+            ],
+            choice,
+        ),
+        Need::RemoveUnactivated(ask) => pick(
+            ask,
+            &[ExpiredRegistration::Keep, ExpiredRegistration::Remove],
+            choice,
+        ),
+    }
+}
+
 /// Calls `visit` with every decision `event` can reach from `state`, each need answered every
 /// way, and the fully answered event that reached it.
-fn decide<'a>(state: State, event: Event<'a>, visit: &mut impl FnMut(&Event<'a>, &Decision<'a>)) {
+fn decide<'a>(
+    state: State,
+    event: Event<'a>,
+    visit: &mut impl FnMut(&Event<'a>, &Decision<'_, 'a>),
+) {
     let mut open = vec![(event, 0_usize)];
     while let Some((event, depth)) = open.pop() {
         assert!(depth < 64, "{state:?}: {event:?} never decides");
-        match next(state, &event) {
-            Decision::Need(need) => {
-                open.extend(answered(&event, need).into_iter().map(|e| (e, depth + 1)));
+        let mut deciding = event.clone();
+        match next(state, &mut deciding) {
+            Decision::Need(_) => {
+                open.extend(
+                    answered(state, &event)
+                        .into_iter()
+                        .map(|answered| (answered, depth + 1)),
+                );
             }
             decision => visit(&event, &decision),
         }
@@ -243,7 +248,7 @@ fn decide<'a>(state: State, event: Event<'a>, visit: &mut impl FnMut(&Event<'a>,
 /// many.
 fn every(
     changes: &[AdminChange<'_>],
-    mut visit: impl FnMut(State, &Event<'_>, &Decision<'_>),
+    mut visit: impl FnMut(State, &Event<'_>, &Decision<'_, '_>),
 ) -> usize {
     let batches = batches(changes);
     let mut count = 0;
@@ -457,7 +462,7 @@ fn batch_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn()
         );
         assert_eq!(
             notices(Notice::SecondFactorRemoved),
-            usize::from(effects.second_factors),
+            usize::from(effects.second_factors != FactorRemoval::Keep),
             "{}",
             context()
         );
@@ -483,7 +488,7 @@ fn writes_invariants(
             Write::Status(status) => assert_eq!(after.status, status, "{}", context()),
             Write::Activate => assert_eq!(after.standing, Standing::Assumed, "{}", context()),
             Write::Email { standing, .. } => {
-                assert!(!after.pending_email, "{}", context());
+                assert_eq!(after.email_change, EmailChange::None, "{}", context());
                 match standing {
                     AddressStanding::Assumed => {
                         assert_eq!(after.standing, Standing::Assumed, "{}", context());
@@ -496,7 +501,9 @@ fn writes_invariants(
                     }
                 }
             }
-            Write::FinishAccessReview => assert!(!after.review_due, "{}", context()),
+            Write::FinishAccessReview => {
+                assert_eq!(after.access_review, AccessReview::Done, "{}", context());
+            }
             Write::Rename(_) => {}
         }
     }
@@ -532,25 +539,25 @@ async fn a_batch_is_applied_in_the_canonical_order() {
             )
         })
         .collect();
-    let mut batch = AdminBatch::new(&kinds);
-    for (index, change) in kinds.iter().enumerate() {
-        batch.set_allowed(index, true);
-        match change {
-            AdminChange::Rename(_) => batch.set_claim(index, NameClaim::Free),
-            AdminChange::Email(_) => batch.set_address(index, AddressCheck::Free),
-            _ => {}
-        }
-    }
-    batch.set_second_factors_removed(true);
     let state = State::Live(Live {
         status: AccountStatus::Disabled,
         standing: Standing::AwaitingActivation(Window::Open),
         password: Password::Set,
-        pending_email: false,
-        review_due: false,
+        email_change: EmailChange::None,
+        access_review: AccessReview::Done,
     });
-    let Decision::Next(transition) = next(state, &Event::Administer(batch)) else {
-        panic!("the batch is written");
+    let mut event = Event::Administer(AdminBatch::new(&kinds));
+    let transition = loop {
+        match next(state, &mut event) {
+            Decision::Need(Need::MayAdminister { ask, .. }) => ask.answer(Permission::Allowed),
+            Decision::Need(Need::ClaimName { ask, .. }) => ask.answer(NameClaim::Free),
+            Decision::Need(Need::CheckAddress { ask, .. }) => ask.answer(AddressCheck::Free),
+            Decision::Need(Need::RemoveSecondFactors(ask)) => {
+                ask.answer(SecondFactorsRemoval::Removed);
+            }
+            Decision::Next(transition) => break transition,
+            decision => panic!("the batch is written, not {decision:?}"),
+        }
     };
     let audited: Vec<AdminAction> = transition
         .effects

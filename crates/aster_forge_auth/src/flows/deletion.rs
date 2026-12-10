@@ -77,11 +77,14 @@ impl<H: AccountHooks> AccountFlows<H> {
             let (refused, run) = {
                 let (held, actor) = held.into_parts();
                 let state = State::Live(Live::of(held.account(), held.locked_at()));
-                let mut allowed = None;
+                let mut event = Event::Delete {
+                    name,
+                    allowed: None,
+                };
                 let decision = loop {
-                    match lifecycle::next(state, &Event::Delete { name, allowed }) {
-                        Decision::Need(Need::MayDelete) => {
-                            allowed = Some(
+                    match lifecycle::next(state, &mut event) {
+                        Decision::Need(Need::MayDelete(ask)) => {
+                            ask.answer(
                                 inner
                                     .hooks
                                     .may_delete_in(held.auth(), actor, held.account())
@@ -112,7 +115,9 @@ impl<H: AccountHooks> AccountFlows<H> {
             match run.await? {
                 Executed::Deleted(deleted) => Ok(AccountDeletion::Deleted(deleted)),
                 Executed::Kept { .. } if refused => Ok(AccountDeletion::Refused),
-                Executed::Kept { .. } | Executed::Removed(_) => Err(FlowError::LifecycleMismatch),
+                Executed::Kept { .. } | Executed::Removed | Executed::Gone => {
+                    Err(FlowError::LifecycleMismatch)
+                }
             }
         }
     }
@@ -146,11 +151,11 @@ impl<H: AccountHooks> AccountFlows<H> {
                 } else {
                     DeletedName::Reserved
                 });
-                let mut allowed = None;
+                let mut event = Event::ReleaseName { allowed: None };
                 let decision = loop {
-                    match lifecycle::next(state, &Event::ReleaseName { allowed }) {
-                        Decision::Need(Need::MayReleaseName) => {
-                            allowed = Some(
+                    match lifecycle::next(state, &mut event) {
+                        Decision::Need(Need::MayReleaseName(ask)) => {
+                            ask.answer(
                                 inner
                                     .hooks
                                     .may_release_name_in(held.auth(), held.actor(), held.target())

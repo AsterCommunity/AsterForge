@@ -20,61 +20,143 @@ pub enum Event<'a> {
         /// What happens to its name.
         name: NameAfterDeletion,
         /// The product's `may_delete_in`.
-        allowed: Option<bool>,
+        allowed: Option<Permission>,
     },
     /// An administrator releases a deleted account's name
     /// (`AccountFlows::release_deleted_name_in`).
     ReleaseName {
         /// The product's `may_release_name_in`.
-        allowed: Option<bool>,
+        allowed: Option<Permission>,
     },
     /// The upkeep removes an expired registration hold
     /// (`AccountFlows::delete_unactivated`): the state is the account the hold's
     /// name named, locked, or [`super::State::Absent`].
     RemoveUnactivated {
-        /// Whether the read before the lock found a live account with the name (absent at the
-        /// lock, it was deleted meanwhile).
-        named: bool,
-        /// Whether the account the lock found has another name now.
-        renamed: bool,
-        /// The product's `remove_unactivated_in`: `false` keeps the account.
-        remove: Option<bool>,
+        /// Whose the hold's name is, as the read before the lock and the lock found it.
+        holder: Holder,
+        /// The product's `remove_unactivated_in`.
+        remove: Option<ExpiredRegistration>,
     },
     /// The product finished the account's access review
     /// ([`crate::accounts::AccountStore::finish_access_review_in`]).
     FinishAccessReview,
 }
 
-/// What a decision waits for: learn it, set it on the event, and decide again.
+/// A product's answer to whether a change may be made (`AccountHooks::may_administer_in`,
+/// `may_delete_in`, `may_release_name_in`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Need {
-    /// The product's `may_administer_in` for the batch's change at this index.
-    MayAdminister(usize),
-    /// Claim the name of the batch's rename at this index (a registration's claim: it locks the
-    /// name's hold row) and tell whether it is taken.
-    ClaimName(usize),
-    /// Whether the batch's email change at this index names the account's own address, else
-    /// whether another live account has it, by a locking read.
-    CheckAddress(usize),
+pub enum Permission {
+    /// The change may be made.
+    Allowed,
+    /// The product refuses it: the refusal is audited.
+    Refused,
+}
+
+/// A product's answer for an account whose registration window ended unactivated
+/// (`AccountHooks::remove_unactivated_in`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpiredRegistration {
+    /// The account is removed and its name's hold released.
+    Remove,
+    /// The account stays (and keeps its hold).
+    Keep,
+}
+
+/// Whose an expired registration hold's name is: what the upkeep's read before the lock found,
+/// and whether the account the lock found still has the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// The read found no live account with the name (the state is
+    /// [`super::State::Absent`]).
+    None,
+    /// The read found a live account with the name, and the lock found it (or found it gone:
+    /// deleted meanwhile) still named so.
+    Named,
+    /// The account the read found has another name at the lock: this hold is not its name's.
+    Renamed,
+}
+
+/// Whether removing an account's second factors removed any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondFactorsRemoval {
+    /// It had some, and they are removed.
+    Removed,
+    /// It had none.
+    NoneFound,
+}
+
+/// The slot of an [`Event`] a [`Need`] asks the flow to fill: answer it, and decide again.
+/// Only [`super::next`] makes one, borrowing the exact slot of the event it decides, so an
+/// answer can't go to another change, another event, or be of the wrong kind.
+#[derive(Debug)]
+pub struct Ask<'e, T>(&'e mut Option<T>);
+
+impl<'e, T> Ask<'e, T> {
+    pub(super) const fn new(slot: &'e mut Option<T>) -> Self {
+        Self(slot)
+    }
+
+    /// Answers the question: the event holds `value` for the next decision.
+    pub fn answer(self, value: T) {
+        *self.0 = Some(value);
+    }
+}
+
+/// What a decision waits for, with the event's slot for the answer ([`Ask`]): learn it, answer,
+/// and decide again.
+#[derive(Debug)]
+pub enum Need<'e, 'a> {
+    /// The product's `may_administer_in` for `change`, one of the batch's.
+    MayAdminister {
+        /// The change.
+        change: &'a AdminChange<'a>,
+        /// The answer's slot.
+        ask: Ask<'e, Permission>,
+    },
+    /// Claim `username`, a rename's (a registration's claim: it locks the name's hold row), and
+    /// tell whether it is taken.
+    ClaimName {
+        /// The new name.
+        username: &'a Username,
+        /// The answer's slot.
+        ask: Ask<'e, NameClaim>,
+    },
+    /// Whether `address`, an email change's, is the account's own, else whether another live
+    /// account has it, by a locking read.
+    CheckAddress {
+        /// The new address.
+        address: &'a NormalizedEmail,
+        /// The answer's slot.
+        ask: Ask<'e, AddressCheck>,
+    },
     /// Remove the account's second factors and tell whether there were any. Asked only once
     /// nothing can refuse the batch any more.
-    RemoveSecondFactors,
+    RemoveSecondFactors(Ask<'e, SecondFactorsRemoval>),
     /// The product's `may_delete_in`.
-    MayDelete,
+    MayDelete(Ask<'e, Permission>),
     /// The product's `may_release_name_in`.
-    MayReleaseName,
+    MayReleaseName(Ask<'e, Permission>),
     /// The product's `remove_unactivated_in`.
-    RemoveUnactivated,
+    RemoveUnactivated(Ask<'e, ExpiredRegistration>),
 }
 
 /// A batch of administrative changes and what the flow learned about each.
 #[derive(Clone, Debug)]
 pub struct AdminBatch<'a> {
     pub(super) changes: &'a [AdminChange<'a>],
-    pub(super) allowed: Vec<Option<bool>>,
-    pub(super) claims: Vec<Option<NameClaim>>,
-    pub(super) addresses: Vec<Option<AddressCheck>>,
-    pub(super) second_factors_removed: Option<bool>,
+    /// One for each change, in the changes' order.
+    pub(super) facts: Vec<ChangeFacts>,
+    pub(super) second_factors: Option<SecondFactorsRemoval>,
+}
+
+/// What the flow learned about one change of a batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ChangeFacts {
+    pub(super) allowed: Option<Permission>,
+    /// A rename's.
+    pub(super) claim: Option<NameClaim>,
+    /// An email change's.
+    pub(super) address: Option<AddressCheck>,
 }
 
 /// What a rename's claim of its name found.
@@ -105,10 +187,8 @@ impl<'a> AdminBatch<'a> {
     pub fn new(changes: &'a [AdminChange<'a>]) -> Self {
         Self {
             changes,
-            allowed: vec![None; changes.len()],
-            claims: vec![None; changes.len()],
-            addresses: vec![None; changes.len()],
-            second_factors_removed: None,
+            facts: vec![ChangeFacts::default(); changes.len()],
+            second_factors: None,
         }
     }
 
@@ -116,26 +196,6 @@ impl<'a> AdminBatch<'a> {
     #[must_use]
     pub const fn changes(&self) -> &'a [AdminChange<'a>] {
         self.changes
-    }
-
-    /// The product's answer for the change at `index`.
-    pub fn set_allowed(&mut self, index: usize, allowed: bool) {
-        self.allowed[index] = Some(allowed);
-    }
-
-    /// The claim of the rename at `index`.
-    pub fn set_claim(&mut self, index: usize, claim: NameClaim) {
-        self.claims[index] = Some(claim);
-    }
-
-    /// What the check of the address of the email change at `index` found.
-    pub fn set_address(&mut self, index: usize, check: AddressCheck) {
-        self.addresses[index] = Some(check);
-    }
-
-    /// Whether removing the second factors removed any.
-    pub const fn set_second_factors_removed(&mut self, removed: bool) {
-        self.second_factors_removed = Some(removed);
     }
 }
 

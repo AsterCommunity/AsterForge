@@ -478,15 +478,8 @@ impl<H: AccountHooks> Inner<H> {
             repeat,
             key: &key,
         });
-        self.queue_mail_and_audit(
-            &token,
-            &mail,
-            AccountEvent::mailed(flow),
-            repeat,
-            context,
-            Some(progress),
-        )
-        .await?;
+        self.queue_mail_and_audit(&token, &mail, flow.event(), repeat, context, Some(progress))
+            .await?;
         Ok(Some(repeat))
     }
 

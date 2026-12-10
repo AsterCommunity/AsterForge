@@ -11,7 +11,9 @@ use super::error::FlowError;
 use super::execute::Executed;
 use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner};
-use crate::accounts::lifecycle::{self, Decision, Event, Live, Need, Reason, Refusal, State};
+use crate::accounts::lifecycle::{
+    self, Decision, Event, Holder, Live, Need, Reason, Refusal, State,
+};
 use crate::accounts::{AccountLock, AccountStoreError, ExpiredHold};
 use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AuthConnection, AuthTxn};
@@ -353,13 +355,13 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(Outcome::Skipped);
         };
-        let event = |renamed, remove| Event::RemoveUnactivated {
-            named: named.is_some(),
-            renamed,
-            remove,
+        let event = |holder| Event::RemoveUnactivated {
+            holder,
+            remove: None,
         };
         let Some(id) = named else {
-            let Decision::Next(transition) = lifecycle::next(State::Absent, &event(false, None))
+            let Decision::Next(transition) =
+                lifecycle::next(State::Absent, &mut event(Holder::None))
             else {
                 return Err(Abort::Failed(FlowError::LifecycleMismatch));
             };
@@ -375,7 +377,7 @@ impl<H: AccountHooks> Inner<H> {
         let AccountLock::Held(locked) = self.accounts.lock(auth, id).await.map_err(accounts)?
         else {
             // Deleted since the read: the account the name named is gone.
-            return match lifecycle::next(State::Absent, &event(false, None)) {
+            return match lifecycle::next(State::Absent, &mut event(Holder::Named)) {
                 Decision::Refused(_) => Ok(Outcome::Skipped),
                 Decision::Next(_) | Decision::Need(_) => {
                     Err(Abort::Failed(FlowError::LifecycleMismatch))
@@ -383,15 +385,19 @@ impl<H: AccountHooks> Inner<H> {
             };
         };
         aster_forge_db::pause_point!("unactivated.locked");
-        let renamed = locked.account().username() != hold.username;
+        let holder = if locked.account().username() == hold.username {
+            Holder::Named
+        } else {
+            Holder::Renamed
+        };
         let state = State::Live(Live::of(locked.account(), locked.locked_at()));
-        let mut remove = None;
+        let mut event = event(holder);
         let transition = loop {
-            match lifecycle::next(state, &event(renamed, remove)) {
-                Decision::Need(Need::RemoveUnactivated) => {
+            match lifecycle::next(state, &mut event) {
+                Decision::Need(Need::RemoveUnactivated(ask)) => {
                     progress.reach(Stage::Product);
                     let account = locked.account().clone();
-                    remove = Some(
+                    ask.answer(
                         self.hooks
                             .remove_unactivated_in(locked.auth(), &account)
                             .await
@@ -412,8 +418,8 @@ impl<H: AccountHooks> Inner<H> {
             progress.reach(Stage::Forge);
         }
         match self.execute_in(locked, None, transition, None).await {
-            Ok(Executed::Removed(true)) => Ok(Outcome::Removed),
-            Ok(Executed::Removed(false)) => Err(Abort::Gone),
+            Ok(Executed::Removed) => Ok(Outcome::Removed),
+            Ok(Executed::Gone) => Err(Abort::Gone),
             Ok(Executed::Kept { .. }) => Ok(Outcome::Released),
             Ok(Executed::Deleted(_)) => Err(Abort::Failed(FlowError::LifecycleMismatch)),
             Err(FlowError::Accounts(error)) if removal && refused(&error) => {
