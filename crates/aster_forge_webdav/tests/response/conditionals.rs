@@ -370,7 +370,7 @@ fn protocol_and_backend_failures_are_mapped_by_forge() {
         (DavBackendErrorKind::Conflict, StatusCode::CONFLICT),
         (DavBackendErrorKind::AlreadyExists, StatusCode::CONFLICT),
         (
-            DavBackendErrorKind::InsufficientStorage,
+            DavBackendErrorKind::QuotaExceeded,
             StatusCode::INSUFFICIENT_STORAGE,
         ),
         (

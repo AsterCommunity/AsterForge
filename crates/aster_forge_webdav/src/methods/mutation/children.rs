@@ -16,7 +16,7 @@ use crate::{
 use super::executor::propagate_frame_failure;
 use super::{
     Child, DavMutationExecutorLimits, DavMutationStop, DavMutationTargetRole, Frame, Work,
-    backend_status,
+    backend_failure,
 };
 
 pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>(
@@ -51,11 +51,9 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
             .checked_add(page.entries.len())
             .is_none_or(|count| count > limits.maximum_directory_entries)
         {
-            return Err(DavDirectoryReadError::Backend(
-                crate::ports::backend::DavBackendError::new(
-                    DavBackendErrorKind::InsufficientStorage,
-                ),
-            ));
+            // More members than the walk may hold: a traversal bound, which stops the walk as
+            // a page limit does.
+            return Err(DavDirectoryReadError::PageLimitExceeded);
         }
         for entry in page.entries {
             let is_collection = entry.metadata().is_dir();
@@ -250,11 +248,6 @@ pub(super) fn record_directory_read_failure(
 ) {
     match error {
         DavDirectoryReadError::Cancelled => *stop = Some(DavMutationStop::Cancelled),
-        DavDirectoryReadError::Backend(error)
-            if error.kind == DavBackendErrorKind::InsufficientStorage =>
-        {
-            *stop = Some(DavMutationStop::InsufficientStorage);
-        }
         DavDirectoryReadError::PageLimitExceeded
         | DavDirectoryReadError::InvalidLimit
         | DavDirectoryReadError::InvalidPage(_) => {
@@ -266,10 +259,7 @@ pub(super) fn record_directory_read_failure(
                 *stop = Some(stop_from_traversal(error));
                 return;
             }
-            failures.push(DavMutationFailure::status(
-                path,
-                backend_status(error.kind).as_u16(),
-            ));
+            failures.push(backend_failure(path, error.kind));
         }
     }
 }

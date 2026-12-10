@@ -308,5 +308,7 @@ mod discovery;
 mod propfind;
 #[path = "property/propname.rs"]
 mod propname;
+#[path = "property/quota.rs"]
+mod quota;
 #[path = "property/values.rs"]
 mod values;
