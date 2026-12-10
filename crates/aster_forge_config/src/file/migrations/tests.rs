@@ -9,6 +9,41 @@ use aster_forge_logging::{Level, StartupNotes};
 use super::*;
 use crate::file::environment::EnvironmentKeys;
 
+/// [`migrate_config`] with its notes added to `notes`, as a test reads them.
+fn migrate_noting(
+    path: &Path,
+    plan: &ConfigMigrations<'_>,
+    env_sets_key: impl Fn(&[&str]) -> bool,
+    clock: &dyn aster_forge_utils::time::TimeSource,
+    notes: &mut StartupNotes,
+) -> Result<(), ConfigMigrationError> {
+    absorb(notes, migrate_config(path, plan, env_sets_key, clock)?);
+    Ok(())
+}
+
+/// [`migrate_config_read_only`] with its notes added to `notes`, as a test reads them.
+fn read_only_noting(
+    path: &Path,
+    plan: &ConfigMigrations<'_>,
+    env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
+) -> Result<Option<String>, ConfigMigrationError> {
+    let read = migrate_config_read_only(path, plan, env_sets_key)?;
+    absorb(notes, read.notes);
+    Ok(read.content)
+}
+
+/// Adds every note of `from` to `into`, at its level.
+fn absorb(into: &mut StartupNotes, mut from: StartupNotes) {
+    for (level, text) in from.take() {
+        if level == Level::Warn {
+            into.warn(text);
+        } else {
+            into.info(text);
+        }
+    }
+}
+
 const NO_NOTES: [(Level, String); 0] = [];
 
 const BACKUP_SUFFIX: &str = ".bak-20261208T010203Z";
@@ -145,12 +180,12 @@ fn environment_variables_of_old_keys_are_refused_with_the_fix() {
     let path = directory.join("config.toml");
     let refuse = |migration: ConfigMigration, variable: &str| {
         let environment = EnvironmentKeys::from_names("ASTER", [variable]);
-        migrate_config(
+        migrate_noting(
             &path,
             &plan(&[migration]),
             |key| environment.sets(key),
             &clock(),
-            &mut StartupNotes::new(),
+            &mut StartupNotes::without_config_file(),
         )
         .unwrap_err()
     };
@@ -205,12 +240,12 @@ fn environment_variables_of_old_keys_are_refused_with_the_fix() {
         "ASTER",
         ["ASTER__AUTH__MASTER_KEY", "ASTER__LOGGING__LEVEL"],
     );
-    migrate_config(
+    migrate_noting(
         &path,
         &plan(&[RENAME, REMOVE_TOPIC, LEGACY_LOGGING_OUTPUTS]),
         |key| environment.sets(key),
         &clock(),
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert!(!path.exists(), "nothing is written");
@@ -481,7 +516,7 @@ fn wrong_declarations_are_refused() {
             "{error:?}"
         );
     }
-    let error = migrate_config(
+    let error = migrate_noting(
         &path,
         &ConfigMigrations {
             env_prefix: "",
@@ -489,7 +524,7 @@ fn wrong_declarations_are_refused() {
         },
         no_env,
         &clock(),
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap_err();
     assert!(
@@ -503,6 +538,9 @@ fn wrong_declarations_are_refused() {
 }
 
 /// The rename runs before generated secrets, so the existing key is moved, not generated anew.
+/// The notes flow as a product's loader passes them (#613): the migration returns its notes,
+/// generating secrets takes them, and its report hands back both steps' notes for
+/// `Logging::init`.
 #[cfg(feature = "generated-secrets")]
 #[test]
 fn a_renamed_secret_is_moved_before_secrets_are_generated() {
@@ -511,7 +549,7 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
     let directory = TestTempDir::new("config-migrations-then-secrets");
     let path = config(&directory, "[auth]\nmfa_secret_key = \"kept\"\n");
 
-    migrate(&path, &[RENAME]).unwrap();
+    let notes = migrate_config(&path, &plan(&[RENAME]), no_env, &clock()).unwrap();
     let report = ensure_generated_secrets(
         &path,
         &[GeneratedSecret {
@@ -521,12 +559,28 @@ fn a_renamed_secret_is_moved_before_secrets_are_generated() {
         }],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        notes,
     )
     .unwrap();
 
     assert_eq!(report.written(), NONE);
     assert!(report.content().contains("master_key = \"kept\""));
+    let notes: Vec<_> = report
+        .into_notes()
+        .take()
+        .into_iter()
+        .map(|(level, text)| (level, text.replace(&path.display().to_string(), "<file>")))
+        .collect();
+    assert_eq!(
+        notes.iter().map(|(level, _)| *level).collect::<Vec<_>>(),
+        [Level::Info, Level::Info],
+        "{notes:?}"
+    );
+    assert!(notes[0].1.starts_with("migrated <file>: "), "{notes:?}");
+    assert!(
+        notes[1].1.starts_with("saved the previous <file> as "),
+        "{notes:?}"
+    );
 }
 
 #[cfg(unix)]
@@ -556,8 +610,8 @@ fn migrate_config_read_only_writes_nothing() {
     let path = config(&directory, before);
     make_read_only(&path);
 
-    let mut notes = StartupNotes::new();
-    let migrated = migrate_config_read_only(&path, &plan(&[RENAME]), no_env, &mut notes)
+    let mut notes = StartupNotes::without_config_file();
+    let migrated = read_only_noting(&path, &plan(&[RENAME]), no_env, &mut notes)
         .unwrap()
         .unwrap();
 
@@ -581,8 +635,8 @@ fn migrate_config_read_only_writes_nothing() {
     let current = "[auth]\n# kept\nmaster_key = 1\n";
     let path = directory.join("current.toml");
     std::fs::write(&path, current).unwrap();
-    let mut quiet = StartupNotes::new();
-    let unchanged = migrate_config_read_only(&path, &plan(&[RENAME]), no_env, &mut quiet)
+    let mut quiet = StartupNotes::without_config_file();
+    let unchanged = read_only_noting(&path, &plan(&[RENAME]), no_env, &mut quiet)
         .unwrap()
         .unwrap();
     assert_eq!(quiet.take(), NO_NOTES);
@@ -607,16 +661,21 @@ fn migrate_config_read_only_reports_missing_files_and_refusals() {
     let directory = TestTempDir::new("config-migrations-read-only-errors");
     let missing = directory.join("absent.toml");
     assert!(
-        migrate_config_read_only(&missing, &plan(&[RENAME]), no_env, &mut StartupNotes::new())
-            .unwrap()
-            .is_none()
+        read_only_noting(
+            &missing,
+            &plan(&[RENAME]),
+            no_env,
+            &mut StartupNotes::without_config_file()
+        )
+        .unwrap()
+        .is_none()
     );
 
-    let error = migrate_config_read_only(
+    let error = read_only_noting(
         directory.path(),
         &plan(&[RENAME]),
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap_err();
     assert!(
@@ -628,9 +687,13 @@ fn migrate_config_read_only_reports_missing_files_and_refusals() {
     );
 
     let invalid = config(&directory, "[auth\nmfa_secret_key = \"do-not-print\"\n");
-    let error =
-        migrate_config_read_only(&invalid, &plan(&[RENAME]), no_env, &mut StartupNotes::new())
-            .unwrap_err();
+    let error = read_only_noting(
+        &invalid,
+        &plan(&[RENAME]),
+        no_env,
+        &mut StartupNotes::without_config_file(),
+    )
+    .unwrap_err();
     assert!(
         matches!(
             error,
@@ -642,11 +705,11 @@ fn migrate_config_read_only_reports_missing_files_and_refusals() {
 
     let env_sets_old = |key: &[&str]| key == ["auth", "mfa_secret_key"];
     for path in [&missing, &invalid] {
-        let error = migrate_config_read_only(
+        let error = read_only_noting(
             path,
             &plan(&[RENAME]),
             env_sets_old,
-            &mut StartupNotes::new(),
+            &mut StartupNotes::without_config_file(),
         )
         .unwrap_err();
         assert!(
@@ -668,7 +731,7 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let run = |path: &Path, notes: &mut StartupNotes| {
         logs.capture(|| {
-            migrate_config(
+            migrate_noting(
                 path,
                 &plan(&[RENAME, REMOVE_TOPIC]),
                 no_env,
@@ -679,7 +742,7 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
         .unwrap();
     };
 
-    let mut notes = StartupNotes::new();
+    let mut notes = StartupNotes::without_config_file();
     run(&path, &mut notes);
     let file = path.display();
     let backup = directory.join(format!("config.toml{BACKUP_SUFFIX}"));
@@ -702,11 +765,11 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
     );
     assert!(!format!("{notes:?}").contains("do-not-print"));
 
-    let mut again = StartupNotes::new();
+    let mut again = StartupNotes::without_config_file();
     run(&path, &mut again);
     assert_eq!(again.take(), NO_NOTES);
     // A missing file needs nothing and says nothing.
-    let mut absent = StartupNotes::new();
+    let mut absent = StartupNotes::without_config_file();
     run(&directory.join("absent.toml"), &mut absent);
     assert_eq!(absent.take(), NO_NOTES);
     assert_eq!(logs.text(), "");

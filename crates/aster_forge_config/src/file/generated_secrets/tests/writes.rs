@@ -7,12 +7,12 @@ fn an_empty_template_creates_a_file_with_only_the_generated_secrets() {
     let dir = TestTempDir::new("generated-secrets-missing");
     let path = dir.join("config.toml");
     let generate = fixed!("generated-value");
-    let report = ensure_generated_secrets(
+    let report = ensure_noting(
         &path,
         &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
@@ -30,7 +30,7 @@ fn existing_content_comments_and_keys_are_kept() {
     std::fs::write(&path, original).unwrap();
     let jwt = fixed!("must-not-replace");
     let generate = fixed!("generated-value");
-    let report = ensure_generated_secrets(
+    let report = ensure_noting(
         &path,
         &[
             GeneratedSecret {
@@ -42,7 +42,7 @@ fn existing_content_comments_and_keys_are_kept() {
         ],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
@@ -54,12 +54,12 @@ fn existing_content_comments_and_keys_are_kept() {
 
     // A second run finds everything present and does not touch the file.
     let before = std::fs::metadata(&path).unwrap().modified().unwrap();
-    let report = ensure_generated_secrets(
+    let report = ensure_noting(
         &path,
         &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
@@ -74,7 +74,7 @@ fn nested_tables_are_created_and_dotted_names_reported() {
     let dir = TestTempDir::new("generated-secrets-nested");
     let path = dir.join("config.toml");
     let generate = fixed!("v");
-    let report = ensure_generated_secrets(
+    let report = ensure_noting(
         &path,
         &[GeneratedSecret {
             table: &["storage", "credentials"],
@@ -83,7 +83,7 @@ fn nested_tables_are_created_and_dotted_names_reported() {
         }],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(report.written(), ["storage.credentials.master_key"]);
@@ -106,9 +106,9 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
         },
     ];
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
-    let mut notes = StartupNotes::new();
+    let mut notes = StartupNotes::without_config_file();
     let report = logs
-        .capture(|| ensure_generated_secrets(&path, &secrets, "", |key| key == ENV, &mut notes))
+        .capture(|| ensure_noting(&path, &secrets, "", |key| key == ENV, &mut notes))
         .unwrap();
     // The overridden key is neither generated nor noted.
     assert_eq!(report.written(), ["auth.jwt_secret"]);
@@ -128,8 +128,9 @@ fn the_notes_tell_the_operator_and_nothing_is_logged() {
     );
     assert!(!format!("{notes:?}{report:?}").contains("do-not-print"));
 
-    let mut again = StartupNotes::new();
-    logs.capture(|| ensure_generated_secrets(&path, &secrets, "", |key| key == ENV, &mut again))
+    let mut again = StartupNotes::without_config_file();
+    let _report = logs
+        .capture(|| ensure_noting(&path, &secrets, "", |key| key == ENV, &mut again))
         .unwrap();
     assert_eq!(again.take(), NO_NOTES);
     assert_eq!(logs.text(), "");
@@ -145,12 +146,12 @@ fn an_environment_override_is_never_written_back() {
         CALLS.fetch_add(1, Ordering::SeqCst);
         "generated".to_string()
     };
-    let report = ensure_generated_secrets(
+    let report = ensure_noting(
         &path,
         &[mfa(generate)],
         "",
         |key| key == ENV,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(report.written(), [] as [&str; 0]);
@@ -180,12 +181,12 @@ fn concurrent_starts_agree_on_one_key_and_never_corrupt_the_file() {
                 let mut arrival = meeting.arrival();
                 // A different value in each thread, from a closure that captures nothing.
                 let generate = || format!("value-from-{:?}", std::thread::current().id());
-                let report = ensure_with_hooks(
+                let report = ensure_noting_with_hooks(
                     &path,
                     &[mfa(generate)],
                     "",
                     no_env,
-                    &mut StartupNotes::new(),
+                    &mut StartupNotes::without_config_file(),
                     &mut Pauses {
                         before_lock: Some(Box::new(|| arrival.arrive())),
                         ..Pauses::default()
@@ -233,12 +234,12 @@ fn invalid_toml_and_non_table_paths_are_typed_errors_without_values() {
     let path = dir.join("config.toml");
     let generate = fixed!("generated");
     std::fs::write(&path, "secret = \"do-not-print\"\n[auth\n").unwrap();
-    let error = ensure_generated_secrets(
+    let error = ensure_noting(
         &path,
         &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap_err();
     assert!(
@@ -256,12 +257,12 @@ fn invalid_toml_and_non_table_paths_are_typed_errors_without_values() {
     assert!(!format!("{error:?}").contains("do-not-print"));
 
     std::fs::write(&path, "auth = \"not a table\"\n").unwrap();
-    let error = ensure_generated_secrets(
+    let error = ensure_noting(
         &path,
         &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap_err();
     assert!(
@@ -284,12 +285,12 @@ fn a_read_only_file_is_a_clear_error() {
     permissions.set_readonly(true);
     std::fs::set_permissions(&path, permissions).unwrap();
     let generate = fixed!("generated");
-    let error = ensure_generated_secrets(
+    let error = ensure_noting(
         &path,
         &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap_err();
     assert!(
@@ -321,12 +322,12 @@ fn a_symlink_is_refused_instead_of_being_detached() {
     let symlink = dir.join("symlink.toml");
     std::os::unix::fs::symlink(&target, &symlink).unwrap();
     let generate = fixed!("generated");
-    let error = ensure_generated_secrets(
+    let error = ensure_noting(
         &symlink,
         &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap_err();
     assert!(
@@ -355,9 +356,14 @@ fn a_hard_linked_file_is_refused_instead_of_being_detached() {
     std::fs::hard_link(&target, &hard_link).unwrap();
     let generate = fixed!("generated");
     for path in [&hard_link, &target] {
-        let error =
-            ensure_generated_secrets(path, &[mfa(generate)], "", no_env, &mut StartupNotes::new())
-                .unwrap_err();
+        let error = ensure_noting(
+            path,
+            &[mfa(generate)],
+            "",
+            no_env,
+            &mut StartupNotes::without_config_file(),
+        )
+        .unwrap_err();
         assert!(
             matches!(
                 error,
@@ -384,12 +390,12 @@ fn a_hard_link_is_not_detected_on_windows() {
     let hard_link = dir.join("hardlink.toml");
     std::fs::hard_link(&target, &hard_link).unwrap();
     let generate = fixed!("generated");
-    let report = ensure_generated_secrets(
+    let report = ensure_noting(
         &hard_link,
         &[mfa(generate)],
         "",
         no_env,
-        &mut StartupNotes::new(),
+        &mut StartupNotes::without_config_file(),
     )
     .unwrap();
     assert_eq!(report.written(), ["auth.mfa_secret_key"]);
@@ -405,6 +411,7 @@ fn reports_and_specs_never_print_values() {
         content: "mfa_secret_key = \"generated-secret-value\"".into(),
         created: true,
         written: vec!["auth.mfa_secret_key".into()],
+        notes: StartupNotes::without_config_file(),
     };
     assert!(!format!("{report:?}").contains("generated-secret-value"));
 }

@@ -4,7 +4,7 @@ use crate::test_support::CapturedLogs;
 
 #[test]
 fn notes_keep_their_order_and_level() {
-    let mut notes = StartupNotes::new();
+    let mut notes = StartupNotes::without_config_file();
     notes.info("created config.toml");
     notes.warn("config.toml is readable by other users");
     notes.info(String::from("generated auth.mfa_secret_key"));
@@ -27,7 +27,7 @@ fn notes_keep_their_order_and_level() {
 /// prints nothing.
 #[test]
 fn emitted_notes_are_events_at_their_level() {
-    let mut notes = StartupNotes::new();
+    let mut notes = StartupNotes::without_config_file();
     notes.info("first");
     notes.warn("second");
     let logs = CapturedLogs::new();

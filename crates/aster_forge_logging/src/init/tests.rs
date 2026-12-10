@@ -51,9 +51,10 @@ fn in_child(name: &str, rust_log: Option<&str>, body: impl FnOnce()) -> String {
 }
 
 fn refused(config: &LoggingConfig, rust_log: Option<&str>) -> LoggingInitError {
-    match Logging::from_config(config)
-        .init_with_rust_log(rust_log.map(OsString::from), StartupNotes::new())
-    {
+    match Logging::from_config(config).init_with_rust_log(
+        rust_log.map(OsString::from),
+        StartupNotes::without_config_file(),
+    ) {
         Err(error) => error,
         Ok(_) => panic!("initialization should be refused"),
     }
@@ -165,7 +166,7 @@ fn the_log_target_must_match_the_section() {
     {
         let unused = Logging::from_config(&LoggingConfig::default())
             .log_target(crate::LogTarget::Installed)
-            .init_with_rust_log(None, StartupNotes::new());
+            .init_with_rust_log(None, StartupNotes::without_config_file());
         assert!(matches!(unused, Err(LoggingInitError::LogTargetUnused)));
     }
 }
@@ -195,7 +196,7 @@ fn fmt_outputs_start_once() {
                 ],
                 ..LoggingConfig::default()
             };
-            let mut notes = StartupNotes::new();
+            let mut notes = StartupNotes::without_config_file();
             notes.info("created config.toml");
             notes.warn("config.toml is readable by other users");
             let guard = Logging::from_config(&config)
@@ -205,7 +206,7 @@ fn fmt_outputs_start_once() {
             log::info!(target: "reqwest::connect", "starting new connection");
             log::warn!(target: "quiet_crate", "filtered by RUST_LOG");
 
-            let second = Logging::from_config(&config).init(StartupNotes::new());
+            let second = Logging::from_config(&config).init(StartupNotes::without_config_file());
             assert!(
                 matches!(second, Err(LoggingInitError::LogLoggerInstalled)),
                 "{second:?}"
@@ -254,7 +255,7 @@ fn an_installed_subscriber_is_refused() {
         tracing::subscriber::set_global_default(tracing_subscriber::registry())
             .expect("first subscriber");
         let error = Logging::from_config(&LoggingConfig::default())
-            .init(StartupNotes::new())
+            .init(StartupNotes::without_config_file())
             .expect_err("a subscriber is installed");
         assert!(
             matches!(error, LoggingInitError::SubscriberInstalled),
@@ -284,7 +285,7 @@ fn an_installed_log_logger_is_refused() {
     in_child("an_installed_log_logger_is_refused", None, || {
         log::set_boxed_logger(Box::new(Discard)).expect("first logger");
         let error = Logging::from_config(&LoggingConfig::default())
-            .init(StartupNotes::new())
+            .init(StartupNotes::without_config_file())
             .expect_err("a logger is installed");
         assert!(
             matches!(error, LoggingInitError::LogLoggerInstalled),
@@ -313,7 +314,7 @@ fn an_owned_logger_receives_everything_with_span_context() {
             let sink = crate::output::log::tests::Lines::new(log::LevelFilter::Trace);
             let guard = Logging::from_config(&log_only())
                 .log_target(crate::LogTarget::Logger(Box::new(sink.clone())))
-                .init(StartupNotes::new())
+                .init(StartupNotes::without_config_file())
                 .expect("init");
             let span = crate::span!(INFO, "migrations", namespace = "drive");
             let _entered = span.enter();
@@ -348,7 +349,7 @@ fn an_installed_logger_receives_events_directly() {
         log::set_max_level(log::LevelFilter::Info);
         let guard = Logging::from_config(&log_only())
             .log_target(crate::LogTarget::Installed)
-            .init(StartupNotes::new())
+            .init(StartupNotes::without_config_file())
             .expect("init");
         let span = crate::span!(INFO, "migrations", namespace = "drive");
         let _entered = span.enter();
@@ -375,7 +376,7 @@ fn installed_without_a_logger_is_refused() {
     in_child("installed_without_a_logger_is_refused", None, || {
         let error = Logging::from_config(&log_only())
             .log_target(crate::LogTarget::Installed)
-            .init(StartupNotes::new())
+            .init(StartupNotes::without_config_file())
             .expect_err("no logger installed");
         assert!(
             matches!(error, LoggingInitError::LogLoggerMissing),
@@ -397,7 +398,7 @@ fn a_refused_initialization_prints_the_notes_to_stderr() {
                 outputs: Vec::new(),
                 ..LoggingConfig::default()
             };
-            let mut notes = StartupNotes::new();
+            let mut notes = StartupNotes::without_config_file();
             notes.info("created config.toml");
             notes.warn("config.toml is readable by other users");
             let refused = Logging::from_config(&silent).init(notes);
@@ -435,7 +436,7 @@ fn notes_the_filter_drops_go_to_stderr() {
             }],
             ..LoggingConfig::default()
         };
-        let mut notes = StartupNotes::new();
+        let mut notes = StartupNotes::without_config_file();
         notes.info("created config.toml");
         notes.warn("config.toml is readable by other users");
         let guard = Logging::from_config(&config).init(notes).expect("init");

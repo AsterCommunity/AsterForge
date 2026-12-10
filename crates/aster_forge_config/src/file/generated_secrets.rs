@@ -33,8 +33,8 @@
 //!
 //! [`ensure_generated_secrets`] runs before the configuration is loaded, so before logging is set
 //! up from it, and it logs nothing: what the operator should know (the file was created, a secret
-//! was generated, the file's mode) goes into the caller's [`StartupNotes`], which
-//! `aster_forge_logging::Logging::init` takes and emits. Notes name keys and the file, never a
+//! was generated, the file's mode) goes into the [`StartupNotes`] it takes and hands back in its
+//! report, which `aster_forge_logging::Logging::init` takes and emits. Notes name keys and the file, never a
 //! value.
 
 use std::path::Path;
@@ -110,16 +110,23 @@ impl std::fmt::Debug for GeneratedSecret<'_> {
     }
 }
 
-/// What [`ensure_generated_secrets`] produced: the content to load and what it changed. What the
-/// operator should know goes into the caller's [`StartupNotes`] instead.
-#[derive(Clone)]
+/// What [`ensure_generated_secrets`] produced: the content to load, what it changed, and the
+/// startup notes for the operator ([`Self::into_notes`]).
+#[must_use = "load its content, and pass its notes to Logging::init"]
 pub struct GeneratedSecretsReport {
     content: String,
     created: bool,
     written: Vec<String>,
+    notes: StartupNotes,
 }
 
 impl GeneratedSecretsReport {
+    /// The startup notes: the ones [`ensure_generated_secrets`] was given, then its own. Pass
+    /// them on to `aster_forge_logging::Logging::init` (#613).
+    pub fn into_notes(self) -> StartupNotes {
+        self.notes
+    }
+
     /// Whether this call created the file from the template. Of several concurrent first starts,
     /// one reports it.
     #[must_use]
@@ -172,10 +179,13 @@ impl std::fmt::Debug for GeneratedSecretsReport {
 /// reads no environment. It is a parameter so tests do not touch the process
 /// environment.
 ///
-/// It logs nothing (logging is not set up yet). It adds to `notes`, for the operator: at INFO, that
-/// the file was created, each generated secret and a tightened mode; at WARN, a mode that gives
-/// others access and could not be changed, and a failed directory sync before using a file
-/// another start wrote. Pass `notes` on to `aster_forge_logging::Logging::init`. Blocks while
+/// It logs nothing (logging is not set up yet). `notes` are the startup notes of the work before
+/// it, the ones `migrations::migrate_config` returned (#613); it adds its own for the operator:
+/// at INFO, that the file was created, each generated secret and a tightened mode; at WARN, a
+/// mode that gives others access and could not be changed, and a failed directory sync before
+/// using a file another start wrote. The report hands them all back
+/// ([`GeneratedSecretsReport::into_notes`]): pass them on to
+/// `aster_forge_logging::Logging::init`. Blocks while
 /// another process holds the lock, so call it at startup, before the async runtime serves
 /// requests.
 ///
@@ -194,7 +204,7 @@ pub fn ensure_generated_secrets(
     secrets: &[GeneratedSecret<'_>],
     template: &str,
     env_sets_key: impl Fn(&[&str]) -> bool,
-    notes: &mut StartupNotes,
+    notes: StartupNotes,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
     ensure_with_hooks(path, secrets, template, env_sets_key, notes, &mut NoHooks)
 }
@@ -205,7 +215,7 @@ fn ensure_with_hooks(
     secrets: &[GeneratedSecret<'_>],
     template: &str,
     env_sets_key: impl Fn(&[&str]) -> bool,
-    notes: &mut StartupNotes,
+    mut notes: StartupNotes,
     hooks: &mut dyn RewriteHooks,
 ) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
     let missing = MissingSecrets {
@@ -229,7 +239,7 @@ fn ensure_with_hooks(
     }
     #[cfg(unix)]
     if let Some(access) = file_access {
-        access.note(path, notes);
+        access.note(path, &mut notes);
     }
     if let Some(kind) = rewritten.unsynced_directory {
         notes.warn(write::unsynced_directory_notice(path, kind));
@@ -238,6 +248,7 @@ fn ensure_with_hooks(
         content: rewritten.content,
         created,
         written,
+        notes,
     })
 }
 

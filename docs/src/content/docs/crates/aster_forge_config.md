@@ -136,8 +136,8 @@ fn generate_key() -> String {
 }
 // 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
 let environment = EnvironmentKeys::from_process("ASTER");
-// 日志初始化之前的启动工作共用一个收集器，最后交给 `Logging::init`。
-let mut notes = aster_forge_logging::StartupNotes::new();
+// 先跑的 `migrate_config` 返回的说明（见下文），一路传下去，最后交给 `Logging::init`（#613）。
+let notes = migrate_config(/* … */)?;
 let report = ensure_generated_secrets(
     &config_path,
     &[GeneratedSecret {
@@ -148,12 +148,13 @@ let report = ensure_generated_secrets(
     // 产品默认配置的文本（含注释，不含上面的密钥），只在文件不存在时使用。
     &default_config_template,
     |key| environment.sets(key),
-    &mut notes,
+    notes,
 )?;
 // 从 report.content() 加载配置，再照常应用环境变量覆盖：
 // content 只含文件里的值，不含环境变量的值。
 // 这样本次生成的 secret 一定就是已持久化的那个值；被环境变量覆盖的 secret 以环境变量为准，它不写回文件。
-// 给运维的说明在 notes 里，日志装好后由 init 按级别输出。
+// 给运维的说明（迁移的和这一步的）由报告交回，日志装好后由 init 按级别输出。
+let notes = report.into_notes();
 let _logging = aster_forge_logging::Logging::from_config(&config.logging).init(notes)?;
 ```
 
@@ -200,14 +201,12 @@ const MIGRATIONS: &[ConfigMigration] = &[
 
 // 与产品用 config-rs `Environment::with_prefix("ASTER").separator("__")` 读取环境变量的方式一致。
 let environment = EnvironmentKeys::from_process("ASTER");
-// 与 ensure_generated_secrets 共用同一个收集器，最后交给 `Logging::init`。
-let mut notes = aster_forge_logging::StartupNotes::new();
-migrate_config(
+// 返回给运维的说明：交给接着运行的 ensure_generated_secrets，或者直接交给 `Logging::init`（#613）。
+let notes = migrate_config(
     &config_path,
     &ConfigMigrations { env_prefix: "ASTER", migrations: MIGRATIONS },
     |key| environment.sets(key),
     &aster_forge_utils::time::SystemClock,
-    &mut notes,
 )?;
 ```
 
@@ -217,11 +216,13 @@ migrate_config(
 - 三种原语：`Rename`（连同上方注释把值搬到新 key，必要时创建新表；新旧 key 同时存在时拒绝启动，`Conflict`）、`Remove`（删除，启动说明里给出原因）、`Transform`（`SectionTransform`：表里出现任一旧 key 时，把这张表交给产品函数改写；函数必须移除它声明的所有旧 key，不能承接的值用 `TransformRefusal` 指明 key 拒绝，`Refused`）。
 - 按声明顺序执行，每条作用于前面各条的结果；只在匹配时生效，已是新形状的文件只读不写，所以每次启动都可以调用。没有可迁移的内容时不取锁、不建锁文件、不备份，只读挂载照常启动。
 - 有迁移生效时，先把原内容写到同目录 `<file>.bak-<UTC 时间戳>`（`0600`，fsync，不覆盖已有文件），再按 `file::write` 的写入路径原子替换配置文件。只读、链接或非普通文件需要迁移时拒绝（`ConfigMigrationError::File`），文件不变。
-- 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行，返回 `()`。给运维的说明放进调用方的 `StartupNotes`：INFO 是每条生效的迁移（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`，key 路径和原因，从不含值）和备份（`saved the previous <file> as <backup>`），WARN 是读取路径上目录 fsync 失败。
-- 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_read_only(path, plan, env_sets_key, &mut notes) -> Result<Option<String>, _>`：读文件，按同样规则在内存里迁移并返回内容，下次启动会生效的迁移逐条作为 INFO 说明放进 notes，不备份、不写文件、不取锁；文件不存在返回 `None`，是否算错误由产品决定；目录等非普通文件是 `ConfigFileError::NotARegularFile`，读失败是 `Io`。产品不再自己读文件、自己处理 `NotFound`。
+- 不记日志：`migrate_config` 在加载配置之前、也就是日志初始化之前运行，给运维的说明作为返回值 `StartupNotes` 交回（#613，没有 `&mut StartupNotes` 参数，产品也造不出空的收集器，只能把加载步骤返回的说明传下去）：INFO 是每条生效的迁移（`migrated <file>: renamed auth.mfa_secret_key to auth.master_key`，key 路径和原因，从不含值）和备份（`saved the previous <file> as <backup>`），WARN 是读取路径上目录 fsync 失败。
+- 不能写文件的加载（例如只读的 CLI 检查）用 `migrate_config_read_only(path, plan, env_sets_key) -> Result<ReadOnlyConfig, _>`：读文件，按同样规则在内存里迁移，`ReadOnlyConfig { content, notes }` 交回内容和下次启动会生效的迁移（逐条 INFO 说明），不备份、不写文件、不取锁；文件不存在返回 `None`，是否算错误由产品决定；目录等非普通文件是 `ConfigFileError::NotARegularFile`，读失败是 `Io`。产品不再自己读文件、自己处理 `NotFound`。
 
 ```rust
-let content = migrate_config_read_only(&config_path, &plan, |key| environment.sets(key), &mut notes)?;
+let ReadOnlyConfig { content, notes } =
+    migrate_config_read_only(&config_path, &plan, |key| environment.sets(key))?;
+// 启动日志的命令把 notes 交给 `Logging::init`；自己输出的命令用 `notes.take()`。
 match content {
     Some(content) => builder = builder.add_source(File::from_str(&content, FileFormat::Toml)),
     None if allow_missing => {}

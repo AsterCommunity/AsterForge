@@ -74,6 +74,34 @@ impl RewriteHooks for Pauses<'_> {
     }
 }
 
+/// [`ensure_generated_secrets`] with the notes kept in `notes`, as a test reads them: the notes
+/// it was given and its own are back in `notes` after a success, and printed to stderr after an
+/// error, as in production.
+fn ensure_noting(
+    path: &std::path::Path,
+    secrets: &[GeneratedSecret<'_>],
+    template: &str,
+    env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
+) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
+    ensure_noting_with_hooks(path, secrets, template, env_sets_key, notes, &mut NoHooks)
+}
+
+/// [`ensure_noting`] with `hooks`.
+fn ensure_noting_with_hooks(
+    path: &std::path::Path,
+    secrets: &[GeneratedSecret<'_>],
+    template: &str,
+    env_sets_key: impl Fn(&[&str]) -> bool,
+    notes: &mut StartupNotes,
+    hooks: &mut dyn RewriteHooks,
+) -> Result<GeneratedSecretsReport, GeneratedSecretsError> {
+    let given = std::mem::replace(notes, StartupNotes::without_config_file());
+    let mut report = ensure_with_hooks(path, secrets, template, env_sets_key, given, hooks)?;
+    *notes = std::mem::replace(&mut report.notes, StartupNotes::without_config_file());
+    Ok(report)
+}
+
 const NO_NOTES: [(Level, String); 0] = [];
 
 fn mfa(generate: fn() -> String) -> GeneratedSecret<'static> {

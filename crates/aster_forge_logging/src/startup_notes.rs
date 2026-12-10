@@ -6,9 +6,12 @@ use crate::Level;
 /// writing generated secrets or migrating `config.toml`: each an operator's line with a level,
 /// naming keys and paths, never a value.
 ///
-/// Pass one collector through that work, then to [`Logging::init`](crate::Logging::init), which
-/// takes it as a required argument and emits every note at its level right after the subscriber
-/// is installed (target `aster_forge_logging::startup_notes`), so no caller can forget them. A
+/// The work that writes the notes hands them out: `aster_forge_config`'s `migrate_config` returns
+/// them, `ensure_generated_secrets` takes them and hands them back in its report, and
+/// [`Logging::init`](crate::Logging::init) takes them as a required argument (#613). There is no
+/// empty constructor for a program that loads its configuration file through those functions:
+/// pass on what they return. It emits every note at its level right after the subscriber is
+/// installed (target `aster_forge_logging::startup_notes`), so no caller can forget them. A
 /// note that does not reach the log is printed to stderr when the collector is dropped, one per
 /// line as `<level>: <text>`: after a refused initialization, in a command that never starts
 /// logging, and for a note the configured filter would drop (an INFO note under
@@ -20,13 +23,29 @@ use crate::Level;
 /// it, before such a path.
 ///
 /// ```no_run
-/// let mut notes = aster_forge_logging::StartupNotes::new();
-/// notes.warn("config.toml holds secrets, but its mode gives other users access");
-/// let config = aster_forge_logging::LoggingConfig::default();
-/// let _logging = aster_forge_logging::Logging::from_config(&config).init(notes)?;
+/// # fn load() -> (aster_forge_logging::LoggingConfig, aster_forge_logging::StartupNotes) {
+/// #     (Default::default(), aster_forge_logging::StartupNotes::without_config_file())
+/// # }
+/// // The product's loader returns the notes of its configuration file work with the config.
+/// let (logging_config, notes) = load();
+/// let _logging = aster_forge_logging::Logging::from_config(&logging_config).init(notes)?;
 /// # Ok::<(), aster_forge_logging::LoggingInitError>(())
 /// ```
-#[derive(Debug, Default)]
+///
+/// Notes nobody passes on warn: they are `must_use`.
+///
+/// ```compile_fail
+/// #![deny(unused_must_use)]
+/// fn load() -> Result<aster_forge_logging::StartupNotes, ()> {
+///     Ok(aster_forge_logging::StartupNotes::without_config_file())
+/// }
+/// fn start() -> Result<(), ()> {
+///     load()?;
+///     Ok(())
+/// }
+/// ```
+#[derive(Debug)]
+#[must_use = "pass the notes to Logging::init, or take them"]
 pub struct StartupNotes {
     notes: Vec<(Severity, String)>,
 }
@@ -48,10 +67,19 @@ impl Severity {
 }
 
 impl StartupNotes {
-    /// An empty collector.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
+    /// No notes, for a program that does no configuration file work before logging (no
+    /// `aster_forge_config::file` migration or generated secret): an example, a tool. Next to a
+    /// loader that runs that work it is a mistake: pass on the loader's notes instead.
+    pub const fn without_config_file() -> Self {
+        Self { notes: Vec::new() }
+    }
+
+    /// The empty collector a configuration file loader starts from. Only `aster_forge_config`'s
+    /// file loaders call it (a cross-crate constructor cannot be crate-private); products get
+    /// their notes from those loaders.
+    #[doc(hidden)]
+    pub const fn __from_config_loader() -> Self {
+        Self { notes: Vec::new() }
     }
 
     /// Adds a note emitted at INFO: something the operator should know, such as a file that was

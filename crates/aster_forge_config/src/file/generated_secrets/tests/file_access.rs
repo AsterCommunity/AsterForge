@@ -18,8 +18,8 @@ fn write(path: &Path, content: &str, mode: u32) {
 
 /// The notes of one start that has nothing to generate.
 fn ensure(path: &Path) -> Vec<(Level, String)> {
-    let mut notes = StartupNotes::new();
-    ensure_generated_secrets(
+    let mut notes = StartupNotes::without_config_file();
+    let _report = ensure_noting(
         path,
         &[mfa(fixed!("must-not-generate"))],
         "",
@@ -99,9 +99,9 @@ fn only_a_file_that_holds_a_secret_is_tightened() {
         ("", 0o644),
     ] {
         write(&path, content, 0o644);
-        let mut notes = StartupNotes::new();
-        ensure_generated_secrets(&path, &[mfa(generate)], "", |key| key == ENV, &mut notes)
-            .unwrap();
+        let mut notes = StartupNotes::without_config_file();
+        let _report =
+            ensure_noting(&path, &[mfa(generate)], "", |key| key == ENV, &mut notes).unwrap();
         assert_eq!(notes.take().len(), usize::from(expected == 0o600));
         assert_eq!(mode(&path), expected, "{content}");
     }
@@ -140,7 +140,7 @@ fn another_users_file_is_left_alone_and_warned_about() {
                 reason: OpenReason::OtherOwner
             }
         );
-        let mut notes = StartupNotes::new();
+        let mut notes = StartupNotes::without_config_file();
         access.note(path, &mut notes);
         let notes = notes.take();
         assert_one_warning(&notes, "0440");
@@ -187,8 +187,8 @@ fn a_refused_change_is_one_warning_and_the_start_goes_on() {
         key: "k",
         generate,
     };
-    let mut notes = StartupNotes::new();
-    let report = ensure_generated_secrets(path, &[secret], "", no_env, &mut notes).unwrap();
+    let mut notes = StartupNotes::without_config_file();
+    let report = ensure_noting(path, &[secret], "", no_env, &mut notes).unwrap();
     assert_eq!(report.content(), "a.k='secret'\n");
     let notes = notes.take();
     assert_one_warning(&notes, "0644");

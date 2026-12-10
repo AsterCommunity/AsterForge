@@ -142,9 +142,10 @@ async fn main() -> std::io::Result<()> {
         env!("CARGO_PKG_REPOSITORY"),
     ));
     // 配置段无效、RUST_LOG 无效、日志文件打不开、已有全局 subscriber 时都拒绝启动；guard 持有到进程退出。
-    // 日志初始化之前的启动工作（生成密钥、迁移 config.toml）留下的说明；没有就传空的。
+    // 日志初始化之前的启动工作（迁移 config.toml、生成密钥）留下的说明由加载器和配置一起返回，
+    // 传到这里；这个最小示例不做配置文件工作，所以是 without_config_file()（#613）。
     let _logging = aster_forge_logging::Logging::from_config(&logging_config())
-        .init(aster_forge_logging::StartupNotes::new())
+        .init(aster_forge_logging::StartupNotes::without_config_file())
         .map_err(to_io_error)?;
 
     let state = runtime::assembly::prepare_state().await.map_err(to_io_error)?;

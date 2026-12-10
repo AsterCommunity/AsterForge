@@ -68,7 +68,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Console text at INFO; `RUST_LOG` (`target=level`) replaces the level, as in a product.
     let _logging =
         aster_forge_logging::Logging::from_config(&aster_forge_logging::LoggingConfig::default())
-            .init(aster_forge_logging::StartupNotes::new())?;
+            .init(aster_forge_logging::StartupNotes::without_config_file())?;
     let wakeup = TaskWakeup::default();
     let stop = CancellationToken::new();
     let first = Queue {

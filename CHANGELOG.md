@@ -1856,6 +1856,17 @@ cutover: stop old instances before the new one migrates. (#139)
     `#[cfg(test)]` directory-sync failure field and branch are gone), and the reload
     subscription's reconnect policy is a constructor argument instead of a `#[cfg(test)]`
     setter. No public API change.
+  - Startup notes flow from the loader to `Logging::init`, with no way to start empty next to a
+    loader (#613; both products' adoption made the notes reach only stderr by creating their own
+    collector in the loader and an empty one at `init`). `migrate_config` returns the
+    `StartupNotes`; `migrate_config_read_only` returns `ReadOnlyConfig { content, notes }`;
+    `ensure_generated_secrets` takes the notes by value (run it after `migrate_config`) and its
+    `GeneratedSecretsReport` hands them back (`into_notes`). No function takes `&mut
+    StartupNotes` any more. `StartupNotes` is `must_use`, and `StartupNotes::new()` / `Default`
+    are removed: a product's loader returns the notes with its config, and `main` passes them to
+    `Logging::init`. A program that does no configuration file work (an example, a tool) uses
+    `StartupNotes::without_config_file()`. The stderr-on-drop backstop is unchanged.
+    `GeneratedSecretsReport` is no longer `Clone`.
   - `aster_forge_events::EventConnectionObserver` no longer needs feature `redis`, and
     `aster_forge_utils::id::RuntimeId` has validated serde impls (feature `serde`).
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
