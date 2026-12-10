@@ -94,8 +94,8 @@ pub use sender::{
     SmtpFailure, SmtpFailureKind, SmtpMailSender, send_rendered_with, smtp_sender,
 };
 pub use template::{
-    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateDefinition, MailTemplateRegistrar,
-    MailTemplateCatalogError, RenderedMail, TemplatePlaceholderSet,
+    MailTemplateCatalog, MailTemplateCatalogBuilder, MailTemplateCatalogError,
+    MailTemplateDefinition, MailTemplateRegistrar, RenderedMail, TemplatePlaceholderSet,
     TemplateVariableGroup, TemplateVariableItem, TemplateVariableSpec, html_to_text,
     render_placeholders, render_template,
 };

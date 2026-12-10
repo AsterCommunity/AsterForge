@@ -95,8 +95,8 @@ fn catalog_rejects_duplicate_template_codes() {
         MailTemplateCatalog::from_registrars(&[duplicates]),
         Err(MailTemplateCatalogError::DuplicateTemplateCode { code: WELCOME })
     );
-    let twice = MailTemplateCatalog::from_registrars(&[register_welcome, register_welcome])
-        .unwrap_err();
+    let twice =
+        MailTemplateCatalog::from_registrars(&[register_welcome, register_welcome]).unwrap_err();
     assert_eq!(
         twice.to_string(),
         "mail template code `welcome` is registered more than once"

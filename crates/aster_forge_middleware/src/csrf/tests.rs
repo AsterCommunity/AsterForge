@@ -290,11 +290,17 @@ fn every_kind_has_a_distinct_snake_case_name() {
 #[test]
 fn only_the_safe_methods_are_safe_for_both_method_types() {
     for method in ["GET", "HEAD", "OPTIONS", "TRACE"] {
-        assert!(!super::is_unsafe_method(&http::Method::from_bytes(method.as_bytes()).unwrap()));
+        assert!(!super::is_unsafe_method(
+            &http::Method::from_bytes(method.as_bytes()).unwrap()
+        ));
         assert!(!super::is_unsafe_method(&method));
     }
-    for method in ["POST", "PUT", "PATCH", "DELETE", "CONNECT", "PROPFIND", "get"] {
-        assert!(super::is_unsafe_method(&http::Method::from_bytes(method.as_bytes()).unwrap()));
+    for method in [
+        "POST", "PUT", "PATCH", "DELETE", "CONNECT", "PROPFIND", "get",
+    ] {
+        assert!(super::is_unsafe_method(
+            &http::Method::from_bytes(method.as_bytes()).unwrap()
+        ));
     }
     #[cfg(feature = "actix")]
     {
