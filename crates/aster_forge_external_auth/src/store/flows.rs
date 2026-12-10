@@ -14,9 +14,10 @@ use aster_forge_auth::stage::Flow;
 use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{

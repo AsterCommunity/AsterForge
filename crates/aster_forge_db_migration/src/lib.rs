@@ -29,9 +29,6 @@ mod product;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 
-/// The proof [`run_product_migrations`] returns, re-exported for products that build their
-/// stores from it.
-pub use aster_forge_db::schema::ForgeReady;
 pub use coordination::{
     MigrationFuture, MigrationLockError, MigrationLockOptions, MigrationLockOptionsProblem,
     MigrationLockStep, with_migration_lock,
@@ -44,7 +41,7 @@ pub use forge::{
     ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeMigrationsPending, ForgeTableName,
     ProductHistory, ProductHistoryGap, UnanchoredProductHistory, UnknownForgeMigrations,
     UnknownProductMigrations, UpgradeFloor, inspect_forge_history, inspect_product_history,
-    run_product_migrations, verify_forge_migrations_applied,
+    run_product_migrations,
 };
 pub use product::byte_exact::{
     ByteExactColumns, ByteExactColumnsError, ByteExactProblem, PreparedByteExact,
@@ -63,5 +60,5 @@ pub use product::refusal_report::{REFUSAL_REPORT_LINES, RefusalReport};
 pub use product::search::{
     SqliteFtsConfig, ensure_postgres_extension, execute_sqlite_statements,
     mysql_fulltext_index_sql, postgres_drop_index, postgres_trigram_index,
-    sqlite_fts_down_statements, sqlite_fts_up_statements, sqlite_fts_up_statements_with_rowid,
+    sqlite_fts_down_statements, sqlite_fts_up_statements,
 };

@@ -2,10 +2,10 @@
 //! composed letters, more ids than one statement takes, orders that depend on the collation, and
 //! a cursor whose account was deleted between pages.
 
+use aster_forge_api::SortOrder;
 use aster_forge_auth::accounts::{
     AccountFilter, AccountOrder, AccountPageQuery, AccountSearch, AccountSortKey, UnreadableAccount,
 };
-use aster_forge_db::sort::SortOrder;
 
 use super::lists::walk;
 use super::*;

@@ -38,11 +38,12 @@ use aster_forge_auth::verification::{
 use aster_forge_auth::{AccountId, AuthConnection};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::clock::LockAwareClock;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, ReverseDns, SchemaGap};
+use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap};
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, independent_connections, lock};

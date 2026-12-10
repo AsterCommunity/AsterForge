@@ -139,8 +139,8 @@ async fn with_transaction_retry_restarts_after_callback_failure() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let config = crate::retry::RetryConfig {
         max_retries: 2,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     let result = {
@@ -174,8 +174,8 @@ async fn with_transaction_retry_restarts_after_callback_failure() {
 fn transaction_delay_doubles_caps_and_handles_boundaries() {
     let config = crate::retry::RetryConfig {
         max_retries: 3,
-        base_delay_ms: 100,
-        max_delay_ms: 250,
+        base_delay: std::time::Duration::from_millis(100),
+        max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };
     assert_eq!(
@@ -197,16 +197,16 @@ fn transaction_delay_doubles_caps_and_handles_boundaries() {
 
     let zero_max = crate::retry::RetryConfig {
         max_retries: 1,
-        base_delay_ms: 100,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(100),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     assert_eq!(transaction_delay(&zero_max, 0), std::time::Duration::ZERO);
 
     let initial_above_max = crate::retry::RetryConfig {
         max_retries: 1,
-        base_delay_ms: 1_000,
-        max_delay_ms: 250,
+        base_delay: std::time::Duration::from_millis(1_000),
+        max_delay: std::time::Duration::from_millis(250),
         deadline: None,
     };
     assert_eq!(
@@ -226,8 +226,8 @@ async fn with_transaction_retry_zero_budget_runs_callback_once() {
     let attempts = Arc::new(AtomicUsize::new(0));
     let config = crate::retry::RetryConfig {
         max_retries: 0,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     let error = {
@@ -460,8 +460,8 @@ async fn retry_begin_failure_records_every_attempt_without_invoking_callback() {
     let callbacks = AtomicUsize::new(0);
     let config = crate::retry::RetryConfig {
         max_retries: 2,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     let result = logs
@@ -527,8 +527,8 @@ async fn retry_commit_unknown_is_never_replayed_even_when_policy_accepts_it() {
     let callbacks = AtomicUsize::new(0);
     let config = crate::retry::RetryConfig {
         max_retries: 2,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     let result = logs
@@ -569,8 +569,8 @@ async fn retry_replays_a_deferred_key_failure_at_commit() {
     let callbacks = AtomicUsize::new(0);
     let config = crate::retry::RetryConfig {
         max_retries: 2,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     let result = super::with_transaction_retry(
@@ -603,8 +603,8 @@ async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let config = crate::retry::RetryConfig {
         max_retries: 0,
-        base_delay_ms: 0,
-        max_delay_ms: 0,
+        base_delay: std::time::Duration::from_millis(0),
+        max_delay: std::time::Duration::from_millis(0),
         deadline: None,
     };
     let result = logs

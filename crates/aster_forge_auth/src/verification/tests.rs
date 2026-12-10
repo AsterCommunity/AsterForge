@@ -3,7 +3,7 @@
 //! `tests/verification.rs`.
 
 use aster_forge_db::DbError;
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, Database};
 

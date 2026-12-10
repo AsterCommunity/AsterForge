@@ -6,7 +6,8 @@ use std::num::NonZeroU32;
 use aster_forge_auth::stage::Identity;
 use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,

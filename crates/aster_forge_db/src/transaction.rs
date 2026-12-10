@@ -56,7 +56,9 @@ pub use effects::{TransactionEffects, with_effects};
 pub(crate) use in_transaction::lend;
 pub use in_transaction::{InTransaction, TransactionRef};
 pub use retry::{Attempt, AttemptFuture, with_effects_retry, with_transaction_retry};
-pub use snapshot::{begin_read_snapshot, with_read_snapshot};
+#[cfg(test)]
+use snapshot::begin_read_snapshot;
+pub use snapshot::with_read_snapshot;
 pub use source::{Fresh, TransactionSource};
 
 /// A connection that starts **top-level** transactions.
@@ -66,7 +68,7 @@ pub use source::{Fresh, TransactionSource};
 /// reads see the outer transaction's uncommitted writes. Boundaries whose
 /// guarantees depend on a real commit, a complete rollback or a committed snapshot
 /// ([`with_effects`], [`with_transaction_retry`], [`with_effects_retry`],
-/// [`with_read_snapshot`], [`begin_read_snapshot`]) therefore begin only on a root connection. Code that
+/// [`with_read_snapshot`]) therefore begin only on a root connection. Code that
 /// takes part in a caller's transaction composes through `*_on(txn, effects)`
 /// functions instead of opening a nested boundary.
 ///
@@ -429,11 +431,8 @@ fn driver_error(stage: DriverStage, error: DbErr) -> DbError {
 
 fn transaction_delay(config: &crate::retry::RetryConfig, attempt: u32) -> Duration {
     aster_forge_utils::backoff::cap_delay(
-        aster_forge_utils::backoff::exponential_delay(
-            Duration::from_millis(config.base_delay_ms),
-            attempt,
-        ),
-        Duration::from_millis(config.max_delay_ms),
+        aster_forge_utils::backoff::exponential_delay(config.base_delay, attempt),
+        config.max_delay,
     )
 }
 

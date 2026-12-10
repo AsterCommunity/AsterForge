@@ -5,13 +5,14 @@
 //! Ported from `AsterDrive`'s and `AsterYggdrasil`'s own product steps.
 
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db::schema::{ReverseDns, TableSpec};
+use aster_forge_db::schema::TableSpec;
 use aster_forge_db_migration::{
     CreateForgeTable, FORGE_MIGRATION_TABLE, ForeignKeyViolation, ForgeMigrationSet,
     ForgeMigrations, ForgeMigrationsError, ForgeTableName, MigrationLockOptions,
     run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
+use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseConnection, Statement,

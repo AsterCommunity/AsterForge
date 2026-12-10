@@ -1520,7 +1520,7 @@ cutover: stop old instances before the new one migrates. (#139)
   - Runtime lease ids and scheduled task ids, namespaces and names compare byte for byte on MySQL
     (`utf8mb4_0900_bin`).
   - `RuntimeLeaseStoreError::SchemaOutdated` now carries an
-    `aster_forge_db::SchemaGap` naming the missing table or columns. It checks
+    `aster_forge_db::schema::SchemaGap` naming the missing table or columns. It checks
     every column the store uses and names no migration.
   - A runtime-only consumer depends on `aster_forge_db` alone; CI checks that
     no table feature pulls in the migration crate or `sea-orm-migration`.
@@ -1657,12 +1657,12 @@ cutover: stop old instances before the new one migrates. (#139)
   the test-only escape hatch `ASTER_FORGE_ALLOW_TEST_SUPPORT_IN_RELEASE=1`
   (exactly `1`; changing it reruns the check). Dev-derived profiles are not
   guarded; aster-automation's dependency-graph guard covers them.
-- **Read snapshots** — `transaction::with_read_snapshot` /
-  `begin_read_snapshot` run several reads against one committed snapshot
+- **Read snapshots** — `transaction::with_read_snapshot` runs several reads against one committed
+  snapshot
   (`REPEATABLE READ READ ONLY` on PostgreSQL/MySQL, a WAL read transaction on
-  SQLite) and always release it with a rollback.
+  SQLite) and always releases it with a rollback.
 - **Backend-aware row locking** — `lock::LockingSelect` (`one_for_update`,
-  `all_for_update`, `for_update_on`) applies `FOR UPDATE` on PostgreSQL/MySQL
+  `all_for_update`) applies `FOR UPDATE` on PostgreSQL/MySQL
   and relies on the single-connection SQLite writer otherwise.
 - **Prometheus scrape Basic auth** — `aster_forge_middleware` gains a
   `metrics-auth` feature with `actix::metrics_auth::MetricsBasicAuth` and

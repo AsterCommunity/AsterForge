@@ -1,7 +1,8 @@
 //! [`AccountStore`].
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::schema::{ForgeStore, ReverseDns, TableSpec, Verified};
+use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -29,8 +30,8 @@ use crate::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
 /// `ForgeMigrationSet::requires`.
-pub const ACCOUNTS_DOMAIN: aster_forge_db::schema::ReverseDns =
-    aster_forge_db::schema::ReverseDns::new("com.astercosm.forge.auth.accounts");
+pub const ACCOUNTS_DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
+    aster_forge_utils::reverse_dns::ReverseDns::new("com.astercosm.forge.auth.accounts");
 
 /// The `aster_forge_auth_accounts` table (feature `accounts`); see the
 /// [module documentation](super).
