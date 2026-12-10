@@ -270,7 +270,10 @@ pub fn core_health_component(
     state: &AppState,
 ) -> RuntimeComponentBundleRegistration<impl RuntimeComponentBundle> {
     let database = aster_forge_runtime::database_health_component(state.reader_db().clone());
-    let cache = aster_forge_cache::cache_health_component(state.cache().clone());
+    let cache = aster_forge_cache::cache_health_component(
+        state.cache().clone(),
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+    );
 
     aster_forge_runtime::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
         registry.register_bundle(database).register_bundle(cache);
@@ -622,7 +625,10 @@ Forge 只提供健康报告模型和聚合规则：
 let mut registry = aster_forge_runtime::RuntimeComponentRegistry::new();
 registry
     .register_bundle(aster_forge_runtime::database_health_component(reader_db.clone()))
-    .register_bundle(aster_forge_cache::cache_health_component(cache.clone()));
+    .register_bundle(aster_forge_cache::cache_health_component(
+        cache.clone(),
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+    ));
 
 let report = registry.run_health(HealthCheckScope::Diagnostics).await;
 ```
@@ -703,7 +709,10 @@ where
     S: RemoteProtocolRuntimeState + Clone + Send + Sync + 'static,
 {
     let database = aster_forge_runtime::database_health_component(state.writer_db().clone());
-    let cache = aster_forge_cache::cache_health_component(state.cache().clone());
+    let cache = aster_forge_cache::cache_health_component(
+        state.cache().clone(),
+        aster_forge_cache::CacheBackendFailurePolicy::ReturnError,
+    );
 
     aster_forge_runtime::runtime_component(move |registry: &mut RuntimeComponentRegistry| {
         registry.register_bundle(database).register_bundle(cache);

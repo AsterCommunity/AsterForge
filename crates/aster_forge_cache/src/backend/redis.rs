@@ -31,7 +31,7 @@ mod startup;
 
 use circuit::{CircuitEpoch, RedisAvailability, RedisFailure};
 use client::{RedisClient, RedisConnectionManager};
-use gcra_checks::{DeferredGcraChecks, GcraReadiness};
+use gcra_checks::{DeferredGcraChecks, FallbackReason, GcraReadiness};
 use operation::{CommandErrorEdges, RedisOperation};
 use pending::PendingDeletes;
 use scripts::gcra_decision_from_reply;
@@ -71,8 +71,9 @@ fn trace_lookup(operation: RedisOperation, hit: bool) {
     );
 }
 
-/// Redis cache backend with a short-lived local memory fallback.
-pub struct RedisCache {
+/// Redis cache backend with a short-lived local memory fallback. Products build it through
+/// [`create_cache`](crate::create_cache), the one constructor (#614).
+pub(crate) struct RedisCache {
     inner: RedisCacheInner<RedisConnectionManager>,
 }
 
@@ -96,64 +97,6 @@ struct RedisCacheInner<R> {
 }
 
 impl RedisCache {
-    /// Creates a Redis cache from a Redis URL and default TTL in seconds, reporting to `metrics`
-    /// ([`CacheMetrics::disabled`] to report nothing). Redis must answer a first `PING`; the
-    /// product's cache goes through [`create_cache`](crate::create_cache), whose
-    /// [`CacheBackendFailurePolicy`] decides what an unreachable Redis does. GCRA's startup checks
-    /// are not part of construction; see [`GcraLimiter::new`](crate::GcraLimiter::new).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CacheError`] when the URL is invalid or the first `PING` fails.
-    pub async fn new(url: &str, default_ttl: u64, metrics: CacheMetrics) -> Result<Self> {
-        Self::open(
-            &aster_forge_redis::RedisEndpoint::Url(url.to_owned()),
-            default_ttl,
-            metrics,
-            CacheBackendFailurePolicy::ReturnError,
-        )
-        .await
-    }
-
-    /// Sets how many live GCRA buckets the local fallback keeps (default
-    /// [`DEFAULT_GCRA_BUCKET_CAPACITY`](crate::DEFAULT_GCRA_BUCKET_CAPACITY)).
-    ///
-    /// Configure this at construction, before the cache is used: it replaces the fallback's
-    /// bucket map, so fallback buckets recorded so far are dropped.
-    #[must_use]
-    pub fn with_gcra_capacity(mut self, capacity: std::num::NonZeroUsize) -> Self {
-        self.inner.local = self.inner.local.with_gcra_capacity(capacity);
-        self
-    }
-
-    /// Creates a Redis cache from a base URL and raw credentials. Redis must answer a first
-    /// `PING`, as for [`Self::new`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`CacheError`] when credential injection or URL parsing fails, or the first
-    /// `PING` fails.
-    pub async fn from_credentials(
-        base_url: &str,
-        username: Option<&str>,
-        password: Option<&str>,
-        default_ttl: u64,
-        metrics: CacheMetrics,
-    ) -> Result<Self> {
-        let endpoint = aster_forge_redis::RedisEndpoint::Credentials {
-            base_url: base_url.to_owned(),
-            username: username.map(str::to_owned),
-            password: password.map(str::to_owned),
-        };
-        Self::open(
-            &endpoint,
-            default_ttl,
-            metrics,
-            CacheBackendFailurePolicy::ReturnError,
-        )
-        .await
-    }
-
     /// The Redis cache [`create_cache`](crate::create_cache) builds: `failure_policy` decides
     /// what a Redis that does not answer the first `PING` does.
     pub(crate) async fn from_endpoint(
@@ -440,10 +383,13 @@ where
                 self.mark_redis_success(RedisOperation::HealthCheck, epoch);
                 // Deferred GCRA checks are rechecked here too, so health reports them without
                 // GCRA traffic.
-                if self.gcra_readiness().await == GcraReadiness::Fallback
-                    && let Some(error) = self.gcra_checks.failure().await
-                {
-                    return Err(CacheError::GcraChecksFailed(error));
+                for eviction in DeferredGcraChecks::POLICIES {
+                    if self.gcra_readiness(eviction).await
+                        == GcraReadiness::Fallback(FallbackReason::Unfit)
+                        && let Some(error) = self.gcra_checks.failure(eviction).await
+                    {
+                        return Err(CacheError::GcraChecksFailed(error));
+                    }
                 }
                 Ok(())
             }
@@ -591,7 +537,7 @@ where
                 if self.failure_policy == CacheBackendFailurePolicy::FallbackToMemory
                     && gcra_checks::is_unavailable(&error) =>
             {
-                self.gcra_checks.defer(eviction).await;
+                self.gcra_checks.of(eviction).defer().await;
                 aster_forge_logging::warn!(
                     error = &error as &dyn std::error::Error,
                     "GCRA startup checks deferred: redis is unavailable; acquisitions use their \
@@ -617,15 +563,17 @@ where
         apply_redis_eviction(memory, eviction)
     }
 
-    /// Whether GCRA may use Redis: always, unless its checks were deferred. Then, when the
-    /// circuit lets a probe through (and a failed check's cooldown has passed), one call reruns
-    /// them; the others, and every call until they pass, use the fallback.
-    async fn gcra_readiness(&self) -> GcraReadiness {
-        if !self.gcra_checks.owed() {
+    /// Whether GCRA of `eviction`'s limiters may use Redis: always, unless their checks were
+    /// deferred. Then, when the circuit lets a probe through (and a failed check's cooldown has
+    /// passed), one call reruns them; the others, and every call until they pass, use the
+    /// fallback.
+    async fn gcra_readiness(&self, eviction: RedisEvictionPolicy) -> GcraReadiness {
+        let checks = self.gcra_checks.of(eviction);
+        if !checks.owed() {
             return GcraReadiness::Redis;
         }
-        let Some(mut state) = self.gcra_checks.try_lock() else {
-            return GcraReadiness::Fallback;
+        let Some(mut state) = checks.try_lock() else {
+            return GcraReadiness::Fallback(checks.fallback_reason());
         };
         let Some(deferred) = state.as_mut() else {
             return GcraReadiness::Redis;
@@ -636,15 +584,15 @@ where
             .as_ref()
             .is_some_and(|(_, retry_at)| now < *retry_at)
         {
-            return GcraReadiness::Fallback;
+            return GcraReadiness::Fallback(FallbackReason::Unfit);
         }
         let Ok(epoch) = self.availability.admit(now) else {
-            return GcraReadiness::Fallback;
+            return GcraReadiness::Fallback(checks.fallback_reason());
         };
-        match self.run_gcra_checks(deferred.eviction).await {
+        match self.run_gcra_checks(eviction).await {
             Ok(()) => {
                 self.mark_redis_success(RedisOperation::GcraCheck, epoch);
-                self.gcra_checks.settle(&mut state);
+                checks.settle(&mut state);
                 aster_forge_logging::info!(
                     "GCRA checks passed now that redis answers; acquisitions use redis"
                 );
@@ -652,16 +600,16 @@ where
             }
             Err(GcraStartupError::RedisUnavailable { error, .. }) => {
                 self.mark_redis_error(RedisOperation::GcraCheck, &error);
-                GcraReadiness::Fallback
+                GcraReadiness::Fallback(checks.fallback_reason())
             }
             Err(GcraStartupError::RedisTimedOut { .. }) => {
                 self.mark_redis_timeout(RedisOperation::GcraCheck);
-                GcraReadiness::Fallback
+                GcraReadiness::Fallback(checks.fallback_reason())
             }
             Err(error) => {
                 // Redis answered: the circuit closes, only GCRA stays on the fallback.
                 self.mark_redis_success(RedisOperation::GcraCheck, epoch);
-                if self.gcra_checks.failing.failed() {
+                if checks.failing.failed() {
                     aster_forge_logging::error!(
                         error = &error as &dyn std::error::Error,
                         "redis failed the deferred GCRA checks; GCRA acquisitions stay on their \
@@ -674,27 +622,28 @@ where
                     );
                 }
                 self.metrics.record_gcra(GcraEvent::LateChecksFailed);
-                deferred.failed = Some((
+                checks.fail(
+                    deferred,
                     error,
                     now.checked_add(REDIS_CACHE_FALLBACK_COOLDOWN)
                         .unwrap_or(now),
-                ));
-                GcraReadiness::Fallback
+                );
+                GcraReadiness::Fallback(FallbackReason::Unfit)
             }
         }
     }
 
     async fn gcra_acquire(
         &self,
-        _ready: &GcraReady,
+        ready: &GcraReady,
         key: &str,
         limit: GcraLimit,
         clock: &dyn TimeSource,
         fallback: GcraFallback,
     ) -> std::result::Result<GcraOutcome, GcraError> {
         crate::rate::gcra::check_key(key)?;
-        if self.gcra_readiness().await == GcraReadiness::Fallback {
-            return self.gcra_fallback(key, limit, clock, fallback);
+        if let GcraReadiness::Fallback(reason) = self.gcra_readiness(ready.eviction()).await {
+            return self.gcra_fallback(key, limit, clock, fallback, reason);
         }
         let redis_key = gcra_redis_key(key);
         match self
@@ -712,20 +661,27 @@ where
             // A deterministic error (permissions, a script error) is not an outage: falling back
             // would quietly make every acquisition per-instance while Redis looks healthy.
             Err(RedisFailure::Command) => Err(GcraError::CommandFailed),
-            Err(RedisFailure::Unavailable) => self.gcra_fallback(key, limit, clock, fallback),
+            Err(RedisFailure::Unavailable) => {
+                self.gcra_fallback(key, limit, clock, fallback, FallbackReason::Unavailable)
+            }
         }
     }
 
     /// An acquisition Redis cannot decide (unavailable, or its deferred checks have not passed):
-    /// the caller's [`GcraFallback`] applies.
+    /// the caller's [`GcraFallback`] applies. Counted as [`GcraEvent::RedisUnavailable`] when
+    /// Redis did not answer, [`GcraEvent::RedisUnfit`] when it answered and failed the checks.
     fn gcra_fallback(
         &self,
         key: &str,
         limit: GcraLimit,
         clock: &dyn TimeSource,
         fallback: GcraFallback,
+        reason: FallbackReason,
     ) -> std::result::Result<GcraOutcome, GcraError> {
-        self.metrics.record_gcra(GcraEvent::RedisUnavailable);
+        self.metrics.record_gcra(match reason {
+            FallbackReason::Unavailable => GcraEvent::RedisUnavailable,
+            FallbackReason::Unfit => GcraEvent::RedisUnfit,
+        });
         match fallback {
             GcraFallback::Local => {
                 aster_forge_logging::debug!(

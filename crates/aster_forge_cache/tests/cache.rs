@@ -202,44 +202,6 @@ async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
     );
 }
 
-/// A Redis that refuses the credentials fails the same way on every start, so
-/// `FallbackToMemory` returns the error instead of running on memory (#388).
-#[cfg(feature = "redis")]
-#[tokio::test]
-async fn test_redis_backend_with_a_wrong_password_does_not_fall_back() {
-    let container =
-        aster_forge_test::redis::AuthenticatedRedisTestContainer::start("cache-right-password")
-            .await;
-    let Err(error) = create_cache(
-        &CacheConfig {
-            backend: "redis".to_string(),
-            endpoint: CacheEndpoint::credentials(
-                container.base_url(),
-                None,
-                Some("cache-wrong-password".to_owned()),
-            ),
-            default_ttl: 60,
-        },
-        CacheBackendFailurePolicy::FallbackToMemory,
-        aster_forge_cache::CacheMetrics::disabled(),
-    )
-    .await
-    else {
-        panic!("a wrong password is a configuration error, not an outage");
-    };
-    assert!(!error.is_unavailable(), "{error:?}");
-    assert!(
-        matches!(
-            &error,
-            aster_forge_cache::CacheError::RedisClient(
-                aster_forge_redis::RedisClientError::Connect(_)
-            )
-        ),
-        "{error:?}"
-    );
-    assert!(!format!("{error} {error:?}").contains("cache-wrong-password"));
-}
-
 #[cfg(feature = "redis")]
 #[tokio::test]
 async fn test_redis_backend_with_invalid_url_can_return_the_construction_error() {

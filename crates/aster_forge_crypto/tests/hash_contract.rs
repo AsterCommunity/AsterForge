@@ -24,12 +24,12 @@ fn public_default_api_uses_rfc_profile_and_verifies() {
     assert!(
         verify_password("public default contract", &hash, &policy)
             .unwrap()
-            .is_valid
+            .is_valid()
     );
     assert!(
         !verify_password("wrong password", &hash, &policy)
             .unwrap()
-            .is_valid
+            .is_valid()
     );
 }
 
@@ -40,8 +40,8 @@ fn public_custom_policy_controls_hashing_and_every_verification_limit() {
 
     assert!(hash.starts_with("$argon2id$v=19$m=8,t=1,p=1$"));
     let verification = verify_password("custom policy", &hash, &policy).unwrap();
-    assert!(verification.is_valid);
-    assert!(!verification.needs_rehash);
+    assert!(verification.is_valid());
+    assert!(!verification.needs_rehash());
 
     for (parameter, over_limit) in [
         ("m", hash.replacen("m=8", "m=9", 1)),
@@ -95,8 +95,8 @@ fn public_detailed_verification_marks_old_default_for_rehash() {
 
     let verification =
         verify_password("legacy password", &hash, &PasswordHashPolicy::default()).unwrap();
-    assert!(verification.is_valid);
-    assert!(verification.needs_rehash);
+    assert!(verification.is_valid());
+    assert!(verification.needs_rehash());
 }
 
 #[test]

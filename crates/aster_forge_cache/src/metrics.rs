@@ -57,10 +57,13 @@ pub enum RedisCircuitReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GcraEvent {
-    /// The shared store (Redis) could not decide an acquisition: circuit open, connection
-    /// failure, timeout or a transient server state, or its deferred checks have not passed.
-    /// Recorded before the fallback applies.
+    /// The shared store (Redis) did not answer for an acquisition: circuit open, connection
+    /// failure, timeout or a transient server state, or its deferred checks still wait for an
+    /// answer. Recorded before the fallback applies.
     RedisUnavailable,
+    /// Redis answers but failed the deferred checks of the acquisition's limiter, so the
+    /// acquisition took its fallback. Recorded before the fallback applies.
+    RedisUnfit,
     /// [`GcraLimiter::new`](crate::GcraLimiter::new) found Redis unavailable on a cache started
     /// under [`CacheBackendFailurePolicy::FallbackToMemory`](crate::CacheBackendFailurePolicy::FallbackToMemory):
     /// the checks wait until Redis answers, and acquisitions use their fallback until then.

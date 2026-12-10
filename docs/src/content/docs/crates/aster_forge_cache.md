@@ -75,7 +75,7 @@ let cache = aster_forge_cache::create_cache(
 ).await?;
 ```
 
-每个构造入口（`create_cache`、`MemoryCache::new`、`RedisCache::new`、`RedisCache::from_credentials`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
+每个构造入口（`create_cache`、`MemoryCache::new`）都必须传 `CacheMetrics`：`CacheMetrics::new(recorder)` 接入 recorder，或者显式写 `CacheMetrics::disabled()` 表示不计数。没有默认值，所以"不计数"在调用处是可见的选择。backend 在发生降级的地方自己上报 `CacheEvent`，不依赖调用方记得去记（见下文"指标"）。`aster_forge_metrics` 的 `CacheClientMetrics`（`cache` feature）是现成的 recorder。
 
 缓存构造不涉及 GCRA：不读 `INFO`，不需要淘汰策略参数，也不要求 Redis 版本。只有用 GCRA 的产品才在启动时构造 `GcraLimiter`，由它做 Redis 版本与淘汰检查（见下文 GCRA 一节）。
 
@@ -354,13 +354,17 @@ Forge 只负责后端机制，不负责产品可用性策略。
 如果产品使用 `aster_forge_runtime::RuntimeComponentRegistry`，可以直接注册标准 cache diagnostics：
 
 ```rust
-registry.register_bundle(aster_forge_cache::cache_health_component(cache.clone()));
+// 第二个参数是构造 cache 时传给 `create_cache` 的同一个 failure policy。
+registry.register_bundle(aster_forge_cache::cache_health_component(
+    cache.clone(),
+    CacheBackendFailurePolicy::FallbackToMemory,
+));
 ```
 
 这个检查注册在 `cache` component 下，只进入 diagnostics scope，并且是 optional health check。由 backend 自己的 `health_check()` 决定（不再比较配置字符串，#614：构造出来的永远是配置的 backend）：
 
 - 成功时返回 healthy。
-- 正在用本地 fallback 服务时（`CacheError::is_unavailable()`：circuit 打开、探测超时或失败）返回 degraded，detail `fallback = "local"`。请求仍有人服务，所以不是 unhealthy。
+- Redis 不可用（`CacheError::is_unavailable()`：circuit 打开、探测超时或失败）时看 failure policy：`FallbackToMemory`（产品声明可以靠本地 fallback 运行）返回 degraded，detail `fallback = "local"`；`ReturnError`（多实例共享 Redis）和以前一样返回 unhealthy。
 - Redis 应答但没通过推迟的 GCRA 检查（`CacheError::GcraChecksFailed`）返回 degraded，消息带原因，detail `gcra = "fallback"`。
 - 其他失败返回 unhealthy。
 - report detail 都包含 `active_backend`。

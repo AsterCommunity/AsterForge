@@ -33,8 +33,6 @@ mod rate;
 pub use backend::create_cache;
 #[cfg(feature = "memory")]
 pub use backend::memory::MemoryCache;
-#[cfg(feature = "redis")]
-pub use backend::redis::RedisCache;
 pub use backend::{CacheBackend, CacheExt, CacheScope, MAX_COUNTER_VALUE, parse_counter};
 
 pub use group::{CacheGroup, GroupFill, GroupLookup};

@@ -30,7 +30,7 @@ async fn immediate_verification_rejects_saturation_and_instances_are_independent
             .try_verify_password("secret", &hash)
             .await
             .unwrap()
-            .is_valid
+            .is_valid()
     );
     drop(permit);
     assert!(
@@ -38,7 +38,7 @@ async fn immediate_verification_rejects_saturation_and_instances_are_independent
             .try_verify_password("secret", &hash)
             .await
             .unwrap()
-            .is_valid
+            .is_valid()
     );
 }
 
@@ -94,7 +94,7 @@ fn cancelling_a_request_does_not_release_a_queued_blocking_job_permit() {
                 .try_verify_password("secret", &hash)
                 .await
                 .unwrap()
-                .is_valid
+                .is_valid()
         );
     });
 }
@@ -150,15 +150,15 @@ async fn verification_reports_legacy_rehash_and_wrong_password() {
         .verify_password("legacy-password", &legacy_hash)
         .await
         .unwrap();
-    assert!(verified.is_valid);
-    assert!(verified.needs_rehash);
+    assert!(verified.is_valid());
+    assert!(verified.needs_rehash());
 
     let rejected = runtime
         .verify_password("wrong-password", &legacy_hash)
         .await
         .unwrap();
-    assert!(!rejected.is_valid);
-    assert!(!rejected.needs_rehash);
+    assert!(!rejected.is_valid());
+    assert!(!rejected.needs_rehash());
 }
 
 #[tokio::test]
@@ -176,7 +176,7 @@ async fn malformed_hash_error_releases_the_concurrency_permit() {
             .verify_password("next-password", hash.as_str())
             .await
             .unwrap()
-            .is_valid
+            .is_valid()
     );
 }
 

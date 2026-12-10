@@ -338,6 +338,10 @@ impl CacheExt for dyn CacheBackend {
 #[cfg(feature = "memory")]
 pub async fn create_cache(
     config: &CacheConfig,
+    #[cfg_attr(
+        not(feature = "redis"),
+        expect(unused_variables, reason = "only a Redis cache can fail to connect")
+    )]
     failure_policy: CacheBackendFailurePolicy,
     metrics: CacheMetrics,
 ) -> Result<Arc<dyn CacheBackend>> {
@@ -359,7 +363,6 @@ pub async fn create_cache(
             Ok(Arc::new(cache))
         }
         "memory" => {
-            let _ = failure_policy;
             aster_forge_logging::info!(
                 backend = "memory",
                 default_ttl_ms = config.default_ttl.saturating_mul(1000),

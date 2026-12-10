@@ -49,7 +49,7 @@ fn default_hash_encodes_rfc_9106_second_recommended_profile() {
     assert!(
         verify_password("default policy password", &hash, &policy)
             .unwrap()
-            .is_valid
+            .is_valid()
     );
 }
 
@@ -61,12 +61,12 @@ fn password_hash_verifies_matching_password_and_rejects_wrong_password() {
     assert!(
         verify_password("correct horse battery staple", &hash, &policy)
             .unwrap()
-            .is_valid
+            .is_valid()
     );
     assert!(
         !verify_password("wrong password", &hash, &policy)
             .unwrap()
-            .is_valid
+            .is_valid()
     );
     assert!(hash.starts_with("$argon2id$v=19$m=8,t=1,p=1$"));
 }
@@ -81,12 +81,12 @@ fn password_hash_uses_fresh_salt() {
     assert!(
         verify_password("same password", &first, &policy)
             .unwrap()
-            .is_valid
+            .is_valid()
     );
     assert!(
         verify_password("same password", &second, &policy)
             .unwrap()
-            .is_valid
+            .is_valid()
     );
 }
 
@@ -217,12 +217,12 @@ fn legacy_work_factor_verifies_and_requests_rehash() {
     let hash = hash_with_work_factor("password", legacy);
     let verification = verify_password("password", &hash, &PasswordHashPolicy::default()).unwrap();
 
-    assert!(verification.is_valid);
-    assert!(verification.needs_rehash);
+    assert!(verification.is_valid());
+    assert!(verification.needs_rehash());
 
     let wrong = verify_password("wrong password", &hash, &PasswordHashPolicy::default()).unwrap();
-    assert!(!wrong.is_valid);
-    assert!(!wrong.needs_rehash);
+    assert!(!wrong.is_valid());
+    assert!(!wrong.needs_rehash());
 }
 
 #[test]
@@ -231,8 +231,8 @@ fn current_work_factor_does_not_request_rehash() {
     let hash = hash_password("password", &policy).unwrap();
     let verification = verify_password("password", &hash, &policy).unwrap();
 
-    assert!(verification.is_valid);
-    assert!(!verification.needs_rehash);
+    assert!(verification.is_valid());
+    assert!(!verification.needs_rehash());
 }
 
 #[test]
@@ -241,8 +241,8 @@ fn short_legacy_salt_verifies_and_requests_rehash() {
     let hash = hash_with_work_factor_and_salt("password", policy.work_factor(), &[5_u8; 8]);
     let verification = verify_password("password", &hash, &policy).unwrap();
 
-    assert!(verification.is_valid);
-    assert!(verification.needs_rehash);
+    assert!(verification.is_valid());
+    assert!(verification.needs_rehash());
 }
 
 #[test]
@@ -254,8 +254,8 @@ fn custom_limits_accept_stronger_hash_without_rehashing_down() {
     let hash = hash_with_work_factor("password", stronger);
     let verification = verify_password("password", &hash, &policy).unwrap();
 
-    assert!(verification.is_valid);
-    assert!(!verification.needs_rehash);
+    assert!(verification.is_valid());
+    assert!(!verification.needs_rehash());
 }
 
 #[test]

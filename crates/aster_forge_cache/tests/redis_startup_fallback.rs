@@ -1,9 +1,10 @@
 //! A Redis that is down when the process starts, under `FallbackToMemory` (#614): the cache
 //! starts on its local fallback, and a Redis that comes up later is picked up without a restart.
-//! A real Redis behind a local forwarder that starts accepting only after construction stands in
-//! for "Redis comes back".
+//! A real Redis behind a local forwarder that closes every connection until after construction
+//! stands in for "Redis comes back".
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use aster_forge_cache::{
@@ -15,30 +16,45 @@ use aster_forge_utils::time::SystemClock;
 
 const PASSWORD: &str = "startup-fallback";
 
-/// A loopback port nothing listens on yet.
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve a port")
-        .local_addr()
-        .expect("address")
-        .port()
+/// A stand-in for a Redis that is down and later comes back: a loopback listener that holds its
+/// port for the whole test (no release-and-rebind race) and closes every connection until
+/// [`Self::bring_up`], then forwards to the real Redis.
+struct Forwarder {
+    port: u16,
+    up: Arc<AtomicBool>,
 }
 
-/// Starts forwarding `port` to the Redis at `target` (`host:port`): Redis "comes back".
-async fn forward(port: u16, target: String) {
-    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
-        .await
-        .expect("the reserved port is still free");
-    tokio::spawn(async move {
-        while let Ok((mut inbound, _)) = listener.accept().await {
-            let target = target.clone();
-            tokio::spawn(async move {
-                if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
-                    let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+impl Forwarder {
+    /// Binds the port and starts refusing; `target` is the real Redis (`host:port`).
+    async fn start(target: String) -> Self {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind a loopback port");
+        let port = listener.local_addr().expect("address").port();
+        let up = Arc::new(AtomicBool::new(false));
+        let accepting = Arc::clone(&up);
+        tokio::spawn(async move {
+            while let Ok((mut inbound, _)) = listener.accept().await {
+                if !accepting.load(Ordering::SeqCst) {
+                    // Redis is down: the connection closes before any reply.
+                    drop(inbound);
+                    continue;
                 }
-            });
-        }
-    });
+                let target = target.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut outbound) = tokio::net::TcpStream::connect(target).await {
+                        let _ = tokio::io::copy_bidirectional(&mut inbound, &mut outbound).await;
+                    }
+                });
+            }
+        });
+        Self { port, up }
+    }
+
+    /// Redis "comes back": new connections reach it.
+    fn bring_up(&self) {
+        self.up.store(true, Ordering::SeqCst);
+    }
 }
 
 /// `host:port` of a `redis://host:port/db` URL.
@@ -112,14 +128,14 @@ async fn until_redis_answers(cache: &dyn CacheBackend) -> aster_forge_cache::Res
 #[tokio::test]
 async fn a_redis_that_comes_up_after_startup_is_used_without_a_restart() {
     let container = AuthenticatedRedisTestContainer::start(PASSWORD).await;
-    let port = free_port();
-    let (cache, limiter) = started_without_redis(port).await;
+    let redis = Forwarder::start(authority(container.base_url())).await;
+    let (cache, limiter) = started_without_redis(redis.port).await;
     assert_eq!(
         acquire(&limiter, "startup-fallback:before").await,
         GcraSource::LocalFallback
     );
 
-    forward(port, authority(container.base_url())).await;
+    redis.bring_up();
     until_redis_answers(cache.as_ref())
         .await
         .expect("Redis answers through the forwarder");
@@ -177,10 +193,10 @@ async fn a_redis_that_comes_up_unfit_keeps_gcra_on_its_fallback() {
             .await
             .expect("CONFIG SET on the test's own Redis");
     }
-    let port = free_port();
-    let (cache, limiter) = started_without_redis(port).await;
+    let redis = Forwarder::start(authority(container.base_url())).await;
+    let (cache, limiter) = started_without_redis(redis.port).await;
 
-    forward(port, authority(container.base_url())).await;
+    redis.bring_up();
     let health = until_redis_answers(cache.as_ref()).await;
     let Err(CacheError::GcraChecksFailed(GcraStartupError::RedisEvictionUnsafe { policy, .. })) =
         health

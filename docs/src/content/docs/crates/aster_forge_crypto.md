@@ -58,7 +58,7 @@ use aster_forge_crypto::{PasswordHashPolicy, hash_password, verify_password};
 let policy = PasswordHashPolicy::default();
 let hash = hash_password(password, &policy)?;
 let verification = verify_password(password, &hash, &policy)?;
-if verification.is_valid && verification.needs_rehash {
+if verification.needs_rehash() {
     // 存回 hash_password(password, &policy) 的新哈希：旧参数的哈希随登录升级。
 }
 ```
@@ -83,7 +83,7 @@ salt = 16 random bytes
 
 `validate_password_hash(hash, limits)` 只解析并验证 PHC、算法、参数及预算，不执行 Argon2，可用于启动校验。
 
-返回错误类型是 `CryptoError`。密码不匹配返回 `is_valid: false`；格式错误、不支持的算法或版本、非法参数和超出资源上限返回错误。产品侧应该把错误映射成内部错误，不要把底层失败细节直接暴露给用户。
+返回错误类型是 `CryptoError`。密码不匹配返回 `PasswordHashVerification::Mismatch`（三态枚举 `Mismatch` / `Match` / `MatchNeedsRehash`，`is_valid()`、`needs_rehash()` 读取，#614）；格式错误、不支持的算法或版本、非法参数和超出资源上限返回错误。产品侧应该把错误映射成内部错误，不要把底层失败细节直接暴露给用户。
 
 ## 自定义工作因子与验证上限
 
@@ -111,7 +111,7 @@ let policy = PasswordHashPolicy::new(work_factor, limits)?;
 
 let hash = hash_password(password, &policy)?;
 let verification = verify_password(password, &hash, &policy)?;
-if verification.is_valid && verification.needs_rehash {
+if verification.needs_rehash() {
     // 产品侧在自己的事务、审计和错误边界内更新持久化 hash。
 }
 ```

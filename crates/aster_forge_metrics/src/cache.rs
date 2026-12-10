@@ -79,6 +79,9 @@ impl CacheMetricsRecorder for CacheClientMetrics {
             CacheEvent::Gcra(event) => {
                 let (event, source) = match event {
                     GcraEvent::RedisUnavailable => ("redis_unavailable", ""),
+                    GcraEvent::RedisUnfit => ("redis_unfit", ""),
+                    GcraEvent::ChecksDeferred => ("checks_deferred", ""),
+                    GcraEvent::LateChecksFailed => ("late_checks_failed", ""),
                     GcraEvent::FallbackUsed => ("fallback_used", ""),
                     GcraEvent::CapacityExhausted { source } => (
                         "capacity_exhausted",

@@ -4,7 +4,7 @@ use aster_forge_runtime::{HealthComponentDetailValue, HealthStatus};
 use async_trait::async_trait;
 
 use super::{cache_health_component, check_cache_component};
-use crate::{CacheBackend, CacheError};
+use crate::{CacheBackend, CacheBackendFailurePolicy, CacheError};
 
 struct FakeCache {
     backend_name: &'static str,
@@ -109,18 +109,25 @@ fn text<'a>(report: &'a aster_forge_runtime::HealthComponentReport, key: &str) -
 /// an outage.
 #[tokio::test]
 async fn cache_component_reports_the_backend_probe_result() {
-    let healthy = check_cache_component(&FakeCache::new("redis")).await;
+    let healthy = check_cache_component(
+        &FakeCache::new("redis"),
+        CacheBackendFailurePolicy::ReturnError,
+    )
+    .await;
     assert_eq!(healthy.name, "cache");
     assert_eq!(healthy.status, HealthStatus::Healthy);
     assert_eq!(healthy.message, "cache health check succeeded");
     assert_eq!(text(&healthy, "active_backend"), Some("redis"));
 
-    let unhealthy = check_cache_component(&FakeCache::failing("redis", || {
-        Err(CacheError::InvalidConfiguration {
-            field: "backend",
-            problem: crate::CacheConfigProblem::UnknownBackend,
-        })
-    }))
+    let unhealthy = check_cache_component(
+        &FakeCache::failing("redis", || {
+            Err(CacheError::InvalidConfiguration {
+                field: "backend",
+                problem: crate::CacheConfigProblem::UnknownBackend,
+            })
+        }),
+        CacheBackendFailurePolicy::FallbackToMemory,
+    )
     .await;
     assert_eq!(unhealthy.status, HealthStatus::Unhealthy);
     assert!(
@@ -133,10 +140,11 @@ async fn cache_component_reports_the_backend_probe_result() {
     assert_eq!(text(&unhealthy, "active_backend"), Some("redis"));
 }
 
-/// A cache serving from its local fallback (Redis unavailable: the circuit is open, or the probe
-/// timed out) is degraded, not unhealthy: requests are still served (#614).
+/// Redis unavailable (the circuit is open, or the probe timed out): degraded when the product
+/// built the cache to run on its local fallback (`FallbackToMemory`), unhealthy as before when it
+/// did not (`ReturnError`: several instances share Redis) (#614).
 #[tokio::test]
-async fn a_cache_on_its_local_fallback_is_degraded() {
+async fn an_unavailable_redis_is_degraded_only_under_fallback_to_memory() {
     for health in [
         (|| {
             Err(CacheError::RedisFallbackMode {
@@ -145,7 +153,18 @@ async fn a_cache_on_its_local_fallback_is_degraded() {
         }) as fn() -> _,
         || Err(CacheError::RedisHealthCheckTimeout { timeout_ms: 250 }),
     ] {
-        let report = check_cache_component(&FakeCache::failing("redis", health)).await;
+        let report = check_cache_component(
+            &FakeCache::failing("redis", health),
+            CacheBackendFailurePolicy::ReturnError,
+        )
+        .await;
+        assert_eq!(report.status, HealthStatus::Unhealthy, "{}", report.message);
+        assert_eq!(text(&report, "fallback"), None);
+        let report = check_cache_component(
+            &FakeCache::failing("redis", health),
+            CacheBackendFailurePolicy::FallbackToMemory,
+        )
+        .await;
         assert_eq!(report.status, HealthStatus::Degraded, "{}", report.message);
         assert!(
             report.message.contains("serving from its local fallback"),
@@ -160,14 +179,17 @@ async fn a_cache_on_its_local_fallback_is_degraded() {
 /// Redis answers but failed GCRA's deferred checks: degraded, with the reason (#614).
 #[tokio::test]
 async fn failed_deferred_gcra_checks_are_degraded_with_the_reason() {
-    let report = check_cache_component(&FakeCache::failing("redis", || {
-        Err(CacheError::GcraChecksFailed(
-            crate::GcraStartupError::RedisVersionUnsupported {
-                found: "4.0.14".into(),
-                required: "5.0",
-            },
-        ))
-    }))
+    let report = check_cache_component(
+        &FakeCache::failing("redis", || {
+            Err(CacheError::GcraChecksFailed(
+                crate::GcraStartupError::RedisVersionUnsupported {
+                    found: "4.0.14".into(),
+                    required: "5.0",
+                },
+            ))
+        }),
+        CacheBackendFailurePolicy::FallbackToMemory,
+    )
     .await;
     assert_eq!(report.status, HealthStatus::Degraded);
     assert!(
@@ -184,7 +206,7 @@ async fn cache_health_component_registers_diagnostics_component() {
 
     let mut registry = aster_forge_runtime::RuntimeComponentRegistry::configured(|registry| {
         aster_forge_runtime::RuntimeComponentBundle::register(
-            cache_health_component(cache),
+            cache_health_component(cache, CacheBackendFailurePolicy::ReturnError),
             registry,
         );
     });

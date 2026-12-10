@@ -22,9 +22,17 @@ fn started_on_local_fallback() -> (
 }
 
 async fn acquire(cache: &RedisCacheInner<Arc<FakeRedisClient>>) -> GcraSource {
+    acquire_as(cache, RedisEvictionPolicy::RequireNoEviction).await
+}
+
+/// One acquisition by a limiter built with `eviction`.
+async fn acquire_as(
+    cache: &RedisCacheInner<Arc<FakeRedisClient>>,
+    eviction: RedisEvictionPolicy,
+) -> GcraSource {
     cache
         .gcra_acquire(
-            &crate::GcraReady::for_tests(),
+            &crate::GcraReady::for_tests(eviction),
             "acct:7f3a9c",
             gcra_limit(Duration::from_secs(1), 5),
             &manual_clock(GCRA_T0),
@@ -35,12 +43,28 @@ async fn acquire(cache: &RedisCacheInner<Arc<FakeRedisClient>>) -> GcraSource {
         .source()
 }
 
+/// Whether checks are owed for `RequireNoEviction` limiters.
+fn owed(cache: &RedisCacheInner<Arc<FakeRedisClient>>) -> bool {
+    cache
+        .gcra_checks
+        .of(RedisEvictionPolicy::RequireNoEviction)
+        .owed()
+}
+
 /// Lets the next deferred check run now, as if a failed check's cooldown had passed.
 async fn expire_recheck(cache: &RedisCacheInner<Arc<FakeRedisClient>>) {
+    expire_recheck_of(cache, RedisEvictionPolicy::RequireNoEviction).await;
+}
+
+/// [`expire_recheck`] for `eviction`'s limiters.
+async fn expire_recheck_of(
+    cache: &RedisCacheInner<Arc<FakeRedisClient>>,
+    eviction: RedisEvictionPolicy,
+) {
     let past = Instant::now()
         .checked_sub(REDIS_CACHE_FALLBACK_COOLDOWN)
         .expect("the monotonic clock is past one cooldown");
-    let mut state = cache.gcra_checks.state.lock().await;
+    let mut state = cache.gcra_checks.of(eviction).state.lock().await;
     let (_, retry_at) = state
         .as_mut()
         .and_then(|deferred| deferred.failed.as_mut())
@@ -72,7 +96,7 @@ async fn an_unavailable_redis_stops_the_limiter_unless_the_cache_started_on_its_
             ..
         })
     ));
-    assert!(!cache.gcra_checks.owed());
+    assert!(!owed(&cache));
     assert_eq!(events(&recorder), []);
 
     let (cache, _redis, recorder) = started_on_local_fallback();
@@ -80,7 +104,7 @@ async fn an_unavailable_redis_stops_the_limiter_unless_the_cache_started_on_its_
     logs.capture_future(cache.check_gcra_support(RedisEvictionPolicy::RequireNoEviction))
         .await
         .expect("deferred, not refused");
-    assert!(cache.gcra_checks.owed());
+    assert!(owed(&cache));
     assert_eq!(events(&recorder), [GcraEvent::ChecksDeferred]);
     let warnings = lines_at(&logs, "WARN");
     assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -100,7 +124,7 @@ async fn a_redis_that_answers_and_fails_still_stops_the_limiter() {
             .await,
         Err(GcraStartupError::RedisVersionUnsupported { .. })
     ));
-    assert!(!cache.gcra_checks.owed());
+    assert!(!owed(&cache));
 }
 
 /// Redis unreachable at startup, then back and fit: until it answers, GCRA uses the caller's
@@ -139,7 +163,7 @@ async fn a_redis_that_comes_back_fit_takes_over_gcra_without_a_restart() {
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let source = logs.capture_future(acquire(&cache)).await;
     assert_eq!(source, GcraSource::Backend);
-    assert!(!cache.gcra_checks.owed());
+    assert!(!owed(&cache));
     assert_eq!(redis.gcra_call_count(), 1);
     assert!(
         logs.text().contains("GCRA checks passed"),
@@ -190,11 +214,16 @@ async fn a_redis_that_comes_back_unfit_keeps_gcra_on_the_fallback_until_fixed() 
     let errors = lines_at(&logs, "ERROR");
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert!(errors[0].contains("deferred GCRA checks"), "{errors:?}");
-    let counted = events(&recorder)
-        .into_iter()
-        .filter(|event| *event == GcraEvent::LateChecksFailed)
-        .count();
-    assert_eq!(counted, 2, "the first check and the recheck");
+    let seen = events(&recorder);
+    let count = |wanted| seen.iter().filter(|event| **event == wanted).count();
+    assert_eq!(
+        count(GcraEvent::LateChecksFailed),
+        2,
+        "the first check and the recheck"
+    );
+    // Redis answers: the three fallbacks are an unfit Redis, never an unavailable one.
+    assert_eq!(count(GcraEvent::RedisUnfit), 3, "{seen:?}");
+    assert_eq!(count(GcraEvent::RedisUnavailable), 0, "{seen:?}");
 
     redis.script_info("server", FakeInfo::Reply("redis_version:7.2.4\r\n".into()));
     expire_recheck(&cache).await;
@@ -233,6 +262,115 @@ async fn the_health_check_reruns_the_owed_checks() {
     redis.script_info("server", FakeInfo::Reply("redis_version:7.2.4\r\n".into()));
     expire_recheck(&cache).await;
     assert!(cache.health_check().await.is_ok());
-    assert!(!cache.gcra_checks.owed());
+    assert!(!owed(&cache));
     assert_eq!(acquire(&cache).await, GcraSource::Backend);
+}
+
+/// The eviction policy is each limiter's own: on one evicting Redis that came back, a
+/// `RequireNoEviction` limiter stays on its fallback (and health reports why) while an
+/// `AcceptEvictionRisk` limiter on the same cache uses Redis, in either construction order.
+#[tokio::test]
+async fn each_limiter_follows_its_own_eviction_policy() {
+    for order in [
+        [
+            RedisEvictionPolicy::RequireNoEviction,
+            RedisEvictionPolicy::AcceptEvictionRisk,
+        ],
+        [
+            RedisEvictionPolicy::AcceptEvictionRisk,
+            RedisEvictionPolicy::RequireNoEviction,
+        ],
+    ] {
+        let (cache, redis, recorder) = started_on_local_fallback();
+        for eviction in order {
+            cache.check_gcra_support(eviction).await.expect("deferred");
+        }
+        let _ = events(&recorder);
+
+        redis.set_fail_operations(false);
+        redis.script_info(
+            "memory",
+            FakeInfo::Reply("maxmemory:1048576\r\nmaxmemory_policy:allkeys-lru\r\n".into()),
+        );
+        expire_cooldown(&cache);
+        assert_eq!(
+            acquire_as(&cache, RedisEvictionPolicy::RequireNoEviction).await,
+            GcraSource::LocalFallback,
+            "{order:?}"
+        );
+        assert_eq!(
+            acquire_as(&cache, RedisEvictionPolicy::AcceptEvictionRisk).await,
+            GcraSource::Backend,
+            "{order:?}"
+        );
+        assert_eq!(redis.gcra_call_count(), 1, "{order:?}");
+        assert!(owed(&cache), "{order:?}");
+        assert!(
+            !cache
+                .gcra_checks
+                .of(RedisEvictionPolicy::AcceptEvictionRisk)
+                .owed(),
+            "{order:?}"
+        );
+        assert!(
+            matches!(
+                cache.health_check().await,
+                Err(CacheError::GcraChecksFailed(
+                    GcraStartupError::RedisEvictionUnsafe { .. }
+                ))
+            ),
+            "{order:?}"
+        );
+
+        // Fixed: the strict limiter's next check passes and it uses Redis too.
+        redis.script_info(
+            "memory",
+            FakeInfo::Reply("maxmemory:0\r\nmaxmemory_policy:noeviction\r\n".into()),
+        );
+        expire_recheck(&cache).await;
+        assert_eq!(
+            acquire_as(&cache, RedisEvictionPolicy::RequireNoEviction).await,
+            GcraSource::Backend,
+            "{order:?}"
+        );
+        assert!(cache.health_check().await.is_ok(), "{order:?}");
+    }
+}
+
+/// While one call reruns the owed checks, a concurrent acquisition does not wait for it and does
+/// not reach Redis: it takes its fallback, counted as an unavailable Redis until one answered.
+#[tokio::test]
+async fn an_acquisition_during_a_rerun_takes_the_fallback() {
+    let (cache, redis, recorder) = started_on_local_fallback();
+    cache
+        .check_gcra_support(RedisEvictionPolicy::RequireNoEviction)
+        .await
+        .expect("deferred");
+    let _ = events(&recorder);
+    redis.set_fail_operations(false);
+    expire_cooldown(&cache);
+
+    // Another call holds the checks while it reruns them.
+    let rerun = cache
+        .gcra_checks
+        .of(RedisEvictionPolicy::RequireNoEviction)
+        .state
+        .lock()
+        .await;
+    assert_eq!(acquire(&cache).await, GcraSource::LocalFallback);
+    assert_eq!(acquire(&cache).await, GcraSource::LocalFallback);
+    assert_eq!(redis.gcra_call_count(), 0);
+    assert_eq!(
+        events(&recorder),
+        [
+            GcraEvent::RedisUnavailable,
+            GcraEvent::FallbackUsed,
+            GcraEvent::RedisUnavailable,
+            GcraEvent::FallbackUsed,
+        ]
+    );
+    drop(rerun);
+
+    assert_eq!(acquire(&cache).await, GcraSource::Backend);
+    assert!(!owed(&cache));
 }
