@@ -222,7 +222,7 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
-        "test-login",
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::default(),
         clock.clone() as Arc<dyn TimeSource>,
     );

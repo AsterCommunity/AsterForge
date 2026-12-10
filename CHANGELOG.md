@@ -161,8 +161,9 @@ cutover: stop old instances before the new one migrates. (#139)
   taken address are freed in the same run. A release whose hook fails, or whose account row's
   delete the database refuses with an integrity error, is skipped with a WARN; any other error
   ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
-  link ends no later than its account's window, and none is mailed after it: a delivery for an
-  account past its window is refused before it locks the account.
+  link ends no later than its account's window, and no mail of any flow (a reset, an activation
+  link, a taken-address notice) goes to an account past its window: its delivery is refused before
+  it locks the account.
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
   Release notes for the product upgrade: accounts registered after it and not activated within
   the window are removed; imported accounts awaiting activation stay until activated, reset or
@@ -191,8 +192,10 @@ cutover: stop old instances before the new one migrates. (#139)
   (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
   registration and no activation mail; a link mailed before still activates.
   - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
-    `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
-    `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;
+    `CredentialVerifier`; `AccountHooks::flow_mail` composes a `FlowMail` (`Link` or
+    `AddressTaken`) and `flow_audit` a `FlowAudit` of an `AccountEvent` (the mailed links, the
+    notice, the activation, a refusal, a wrong password), both written by Forge in the
+    transaction of the event; `MailFlow` gains `AddressTaken`;
     `FlowPolicy::new` takes the notices' `Allowance`; `FlowError` is public.
   - `FoundLink::target` gives what a found link carries, to compare with the account under its
     lock.
@@ -207,18 +210,33 @@ cutover: stop old instances before the new one migrates. (#139)
   `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
   class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
 
-- **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
+- **Account flows that mail a link, delivered by a worker (#230)** — feature `flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
   `DeferredMailWorker::run` delivers each request in one transaction (the account locked first,
   the product's profile and admission through `AccountHooks`, the allowance of a new link or the
-  live one again, the link, the mail and the audit), two at a time, retrying a deadlock three
-  times, isolating a panic and draining on shutdown. `FlowStores::connect` takes the three stores
-  from one `ForgeReady`; `FlowPolicy` holds the lifetimes, the allowances and `PasswordSignIn`
-  (with it off, a reset is refused on the request path, and a queued one dropped), and
-  `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
-  dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
-  again.
+  live one again, the link, then the outbox row and the audit row), two at a time, retrying a
+  deadlock three times, isolating a panic and draining on shutdown. The product composes the two
+  rows in the synchronous `AccountHooks::flow_mail` and `flow_audit` (no transaction, nothing to
+  wait on; `flow_audit` returns `None` when the product's audit scope declines the entry, and the
+  link is mailed without one), keyed by a fresh idempotency key per delivery; Forge writes them with
+  `MailOutboxStore::create_in` and `AuditLogStore::create_in` in the delivery's transaction, so a
+  mail is queued only if the delivery commits. A delivery is bounded by the policy's
+  `DeliveryDeadline` (`FlowPolicy::with_delivery_deadline`, 1–60 s, `DEFAULT_DELIVERY_DEADLINE`
+  10 s) over the whole transaction, through `RetryConfig::within`: past it, the statement in
+  flight is cancelled on the server, the delivery rolls back (the account's row free at once) and
+  is dropped with one WARN naming the stage, not retried. The same deadline bounds the
+  activation's transactions and each release of `delete_unactivated` (a release cut by it ends the
+  run with one WARN naming the stage). `AccountFlows::new` takes the `TaskWakeup` the product's
+  `MailOutboxConsumer` was built with, and a delivery notifies it once its mail committed, so the
+  mail goes out at once. Audit rows are append-only and keep the audit log's retention: they stay
+  after an account that never activated is removed. `FlowStores::connect` takes the account, link,
+  allowance, outbox and audit stores
+  from one `ForgeReady` and the process's `RuntimeId`; `FlowPolicy` holds the lifetimes, the
+  allowances and `PasswordSignIn` (with it off, a reset is refused on the request path, and a
+  queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a
+  full queue, a request dropped after its retries or past the deadline, a killed process) wrote
+  nothing and took no allowance; the user asks again.
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a
@@ -1809,6 +1827,145 @@ cutover: stop old instances before the new one migrates. (#139)
     `aster_forge_db_migration::verify_forge_migrations_applied` with the
     `ForgeMigrationsError::Pending` variant (use `inspect_forge_history`), and
     `sqlite_fts_up_statements_with_rowid`.
+- **An unreachable Redis at startup no longer means memory until a restart (breaking,
+  `aster_forge_cache`, `aster_forge_redis`, #614)** — under
+  `CacheBackendFailurePolicy::FallbackToMemory`, a Redis that did not answer at startup used to
+  get a permanent `MemoryCache` in its place: the process never reconnected, health stayed
+  degraded until a restart, and rate limits silently became per process. `create_cache` now
+  builds the `RedisCache` anyway, with its fallback circuit open: it serves from its local
+  fallback and reconnects when the circuit lets a probe through, exactly as after a runtime
+  outage.
+  - `aster_forge_redis::connection_manager(client, policy)` is synchronous and lazy: it connects
+    on the first command and reconnects by itself (redis-rs `new_lazy_with_config`). The cache sends a first
+    `PING`, whose error is the first connection's; a configuration error (authentication, a
+    refused TLS handshake) still refuses startup under either policy (#388), classified by the
+    driver's typed error kind (a real `requirepass` server proves it for both policies).
+  - `create_cache` is the one constructor: `RedisCache` (with `RedisCache::new`,
+    `RedisCache::from_credentials` and `RedisCache::with_gcra_capacity`) is no longer public. No
+    product, ACME or AsterGate builds it; Forge's own tests go through `create_cache`.
+  - GCRA's checks wait for Redis. When `GcraLimiter::new` finds Redis unavailable on a cache
+    built under `FallbackToMemory`, it starts (WARN, `GcraEvent::ChecksDeferred`) instead of
+    refusing; until the checks pass, every acquisition takes its `GcraFallback`, as during an
+    outage. They rerun when the circuit lets a probe through (an acquisition or the health
+    check). A Redis that answers but fails them keeps GCRA on the fallback: ERROR once per
+    failing run, `GcraEvent::LateChecksFailed` for every failed check, and the health check
+    reports `CacheError::GcraChecksFailed` (new) as degraded with the reason; it is checked again
+    at most once per cooldown and taken over when fixed. A Redis that answers at startup keeps the
+    fail-fast checks. The state machine is in the cache docs.
+  - The eviction policy is each limiter's own: the deferred state is kept per
+    `RedisEvictionPolicy` and `GcraReady` carries its limiter's, so on one evicting Redis a
+    `RequireNoEviction` limiter stays on its fallback while an `AcceptEvictionRisk` limiter uses
+    Redis.
+  - Each GCRA event has its own `event` label on `aster.cache.gcra.events`: `checks_deferred`,
+    `late_checks_failed`, and the new `GcraEvent::RedisUnfit` (`redis_unfit`) for an acquisition
+    that took its fallback because a Redis that answers failed the checks;
+    `redis_unavailable` now counts only a Redis that did not answer.
+  - The middleware's rate-limit tiers on such a cache are shared from the start: a `Refuse` tier
+    answers 429 until Redis is back, a `Local` tier limits per instance, as during any outage
+    (before, a startup without Redis ran every tier on the in-process limiter).
+  - `CacheEvent::StartupFellBackToMemory` is `CacheEvent::StartedOnLocalFallback` (same metric,
+    `aster.cache.startup.fallbacks`). The cache's scope stays `Shared` (it was `Process`).
+  - Health: `cache_health_component(cache)`, `CacheHealthComponent::new(cache)` and
+    `check_cache_component(cache)` no longer take the `CacheConfig`; the configured-vs-active
+    comparison is gone (the active backend is always the configured one). **An unavailable Redis
+    (`CacheError::is_unavailable`) is degraded under either failure policy**, detail
+    `fallback = "local"`: requests are still served from the local fallback. Under `ReturnError`
+    a Redis that drops while the process runs was unhealthy and is now degraded, so a readiness
+    probe that should react to it must look at degraded (47's decision). The policy still decides
+    startup only: an unreachable or unfit Redis at startup refuses where it did. Failed deferred
+    GCRA checks are degraded with the reason, detail `gcra = "fallback"`. AsterDrive
+    `src/api/routes/health.rs:167`
+    `check_cache_component(&state.config().cache, state.cache().as_ref())` and
+    `src/services/ops/health.rs:137`
+    `cache_health_component(state.config().cache.clone(), state.cache().clone())`, and the same
+    two calls in AsterYggdrasil `src/services/ops/health/mod.rs:31` and `:92`, drop the
+    configuration argument.
+- **`aster_forge_alloc::stats()` returns `AllocStats` (breaking, #614)** — the second value of
+  the old `(f64, f64)` was the peak on the system allocator, the resident size with
+  `jemalloc-stats` and `0` with `jemalloc` alone, so AsterDrive's health route reported RSS as
+  `heap_peak_mb` under jemalloc. `AllocStats { allocated_bytes, peak_bytes, resident_bytes }` has
+  one `Option<u64>` per quantity, in bytes, present only where the build reads it (system:
+  allocated and peak; `jemalloc-stats`: allocated and resident; `jemalloc` alone: none). The
+  `ALLOCATED` and `PEAK` statics are private. AsterDrive `src/api/routes/health.rs:215`
+  `let (allocated, peak) = aster_forge_alloc::stats();` becomes
+  `let stats = aster_forge_alloc::stats();` with `stats.allocated_bytes` and `stats.peak_bytes`.
+  The unit changes: the old values were MiB as `f64`, the fields are bytes as `Option<u64>`, so
+  a MiB display divides by `1024 * 1024` (Drive's `memory()` route formats `heap_allocated_mb`
+  and `heap_peak_mb` as `{:.2}`), and `None` means the build does not read that quantity (omit
+  the field rather than report `0`).
+  `aster_forge_metrics` (`allocator-metrics`) records `aster.process.heap` with `kind` =
+  `allocated`, `peak` or `resident`, one series per present field (the `peak_or_resident` label is
+  gone).
+- **One metrics provider constructor (breaking, `aster_forge_metrics`, #614)** —
+  `ObservabilityConfig::create_provider(&identity, otlp_outbound_http)` is the one way to build a
+  provider from configuration. Its new second argument, `Option<OtlpOutboundHttp>`, is the
+  product's outbound HTTP builder for the OTLP exporter (proxy, trust roots, user agent), which
+  the old constructor could not take: with the `otlp` feature `OtlpOutboundHttp` is
+  `aster_forge_http::HttpClientBuilder`; without it the type has no values, so `None` compiles
+  in every build. `MetricsProvider::create_from_source`, `MetricsProvider::create_recorder`, the
+  `ObservabilityConfigSource` trait and `MetricConfigProblem::Missing` are removed (no caller);
+  wrap the provider in `InfrastructureMetricsRecorder::new` as before. AsterDrive
+  `src/config/metrics.rs:40` and AsterYggdrasil `src/config/metrics.rs` pass the identity by reference
+  and add `, None` (or their outbound builder): `.create_provider(&identity, None)`.
+- **One password hash/verify pair, always with a policy (breaking, `aster_forge_crypto`, #614)**
+  — `verify_password(password, hash)` returned only `bool`, so its callers never saw
+  `needs_rehash` and never upgraded old hashes. The pair is now
+  `hash_password(password, &policy)` and
+  `verify_password(password, hash, &policy) -> PasswordHashVerification` (the old `_with_policy`
+  forms, renamed); the policy-less forms are removed. Use `&PasswordHashPolicy::default()` for the
+  RFC 9106 profile and store a new hash when `needs_rehash()`. `PasswordHashVerification` is an
+  enum, `Mismatch`, `Match` or `MatchNeedsRehash`, read with `is_valid()` and `needs_rehash()`
+  (it was two `bool` fields, which could say a mismatch needs a rehash). AsterDrive
+  (`tests/webdav/*`, `tests/auth/auth.rs`, `src/config/loader.rs`) and AsterYggdrasil
+  (`src/config/metrics.rs`, `src/runtime/metrics.rs`, `tests/test_cli.rs`): add the policy
+  argument, rename `hash_password_with_policy` to `hash_password`, and read `.is_valid()` where a
+  `bool` was used. AsterGate `src/services/account/security.rs:52` and
+  `tests/accounts/lifecycle.rs:180` call `verify_password(password, hash)` and become
+  `verify_password(password, hash, &PasswordHashPolicy::default())?.is_valid()`.
+- **`char_count` and `truncate_utf8_to_max_bytes` are removed (breaking,
+  `aster_forge_utils`, `aster_forge_validation`, #614)** — both crates had identical copies
+  (Drive used `aster_forge_validation::filename`, Ygg `aster_forge_utils::text`). Both are std
+  one-liners: `value.chars().count()` and `value[..value.floor_char_boundary(max)].to_owned()`
+  (`str::floor_char_boundary`, stable since Rust 1.91). The `aster_forge_utils::text` module is
+  gone.
+- **The cache's `bloom` feature is removed (breaking, `aster_forge_cache`, #614)** — `bloom`
+  (`BloomFilter`, `BloomConfig`, `BloomRebuild`, `BloomError`) had no caller in Forge or any
+  product; only a bench used it. The `bloomfilter` dependency goes with it.
+- **The axum Prometheus route matches the actix one (breaking, `aster_forge_observability`,
+  #614)** — `axum::prometheus_router(path)` takes the product's path (it was fixed at `/metrics`)
+  and reads the provider from an `Extension<MetricsProvider>` the product layers on, answering
+  503 `metrics provider is unavailable` without one, like actix's `prometheus_resource(path)`
+  with `app_data`. AsterGate `src/api/routes/health.rs:15`
+  `prometheus_router(provider).with_state(())` becomes
+  `prometheus_router("/metrics").layer(axum::Extension(provider))`.
+
+- **`aster_forge_auth` public API audit, first part (#612)** — **Breaking.**
+  - `SessionTokens::new(verifier)` signs with the verifier's key and domain; `JwtSigner`,
+    `IdSource` and `RandomIdSource` are no longer public (a signer that couldn't sign, and an id
+    source a product could make predictable). `SessionTokensError` is now only "the key is too
+    short for the domain's algorithm"; `DomainMismatch` and `KeyMismatch` are gone, as the two can
+    no longer disagree. **Migration:** `SessionTokens::new(JwtVerifier::new(key, domain, leeway,
+    clock))?`, and drop the `JwtSigner::new(..)`.
+  - `LoginBackoff::new` takes its namespace as a `ReverseDns` (`com.example.product.login`), as
+    the crate's other namespaces do. Backoff counters are volatile: a changed prefix starts empty.
+  - The token keys are only derived from the master key, `TokenKeys::derive`: `CodeHashKey`,
+    `LinkKey` and their `derive` are no longer public, and `CodeHashKey::new`, `LinkKey::new`,
+    `TokenKeys::new`, `MIN_TOKEN_KEY_BYTES`, `MAX_TOKEN_KEY_BYTES` and
+    `VerificationField::{CodeHashKey, LinkKey}` are removed.
+  - `MfaStore::verify_totp_in` and `use_recovery_code_in` are crate-private: a code is checked
+    in the sign-in's (or reverify's) second-factor step, `MfaStore::second_factor_in`, the one
+    path that marks the sign-in. `confirm_totp_in` (enrolment) stays.
+  - `AccountStore::hold_in` is crate-private: `AccountFlows::hold_taken_address_in` (feature
+    `flows`) is the one way to hold a registration's name, with its password-sign-in check.
+  - `PasswordHashRuntime` has no test-only counter: the tests prove how often a path queues for
+    the hash budget from outside.
+
+- **`aster_forge_cloud_files_{core,linux,macos_bridge,windows}` stay on the alpha line** — their
+  version is `0.1.0-alpha.4` (crates.io has `0.1.0-alpha.3`), not `0.1.0-beta.1`: no product syncs
+  files through them yet, so their API is not part of the beta. The release tooling versions each
+  crate on its own (`forge-release prepare --auto` publishes every version crates.io lacks), so
+  the beta.1 batch publishes them as `0.1.0-alpha.4`. Depend on them with
+  `version = "=0.1.0-alpha.4"`.
 - **The mail outbox is dispatched by `MailOutboxConsumer` (breaking, #452, #100)** — products
   ran mail dispatch as a fixed-interval scheduled task calling `MailOutboxStore::dispatch_due`:
   about five round trips per mail, one mail at a time, up to an interval's delay after an enqueue,
@@ -1877,8 +2034,10 @@ cutover: stop old instances before the new one migrates. (#139)
   - `RefusalReport` and `REFUSAL_REPORT_LINES` (new, public) write a refusal into
     `DbErr::Migration`: the summary, one line per refused item (control characters escaped, so
     a stored value cannot forge a line), at most 100, then how many more. `NameKeyColumnsError`
-    reports through it; its text is unchanged. `aster_forge_auth`'s account import moves onto
-    both in a follow-up.
+    reports through it; its text is unchanged. `aster_forge_auth`'s account import checks its
+    configured names with `is_plain_identifier` (lowercase on top), and the account and TOTP
+    imports write their refusal reports through `RefusalReport`. No visible change: their values
+    were already written escaped, so the report's escaping is defense in depth.
 - **Log targets follow the new module paths (breaking for operators, epic #558)** — tracing
   targets are module paths, and the domain layout of epic #558 renamed modules in crypto, webdav,
   db, config, middleware, tasks, external_auth, cloud_files, auth, runtime, mail, audit,
@@ -2828,7 +2987,10 @@ cutover: stop old instances before the new one migrates. (#139)
     `TokenLifetime` or `Switch`, bounded by the sealed `Setting` trait). `aster_forge_auth`'s settings are this
     type with auth's markers: `AuthSetting`, auth's `SettingError`, `SettingProblem`,
     `BoundedSetting`, `DurationSetting` and `CountSetting` are removed, and `as_secs()` returns
-    `u64` (was `u32`). `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
+    `u64` (was `u32`). The constant constructor's parameter is `u64` too:
+    `secs::<N>()` takes `const N: u64` (auth's was `const N: u32`), so a literal still compiles
+    and a `const` of type `u32` passed as `N` needs `as u64` or a `u64` const.
+    `aster_forge_utils::bool_like::parse_bool_like` is removed: use `Switch`.
   - A setting is read and checked through its `aster_forge_config::ConfigKey<T>` (#512): the
     default when nothing is stored, a `ConfigReadError` (`Display` names the key; the type's
     parse error is the source) when it does not parse. Reading logs nothing.

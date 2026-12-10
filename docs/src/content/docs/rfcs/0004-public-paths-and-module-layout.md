@@ -44,7 +44,7 @@ Forge crate 的每个公开项**只有一条公开路径**。crate 要么通过�
 - `pub use` 别的 crate 的项（`pub use sea_orm::DatabaseConnection`）是另一个项的路径，不在这条规则的管辖范围内。Forge crate 不 re-export 其他 Forge crate 的项，调用方直接依赖拥有它的那个 crate。
 
 例外：
-- 为宏展开而存在的 `#[doc(hidden)] pub mod`（`aster_forge_db::schema`）不属于 API，不受此规则约束。
+- 为宏展开而存在的 `#[doc(hidden)] pub mod` 不属于 API，只要没有东西从它 re-export，就不受此规则约束。从它 re-export 会让它的项多出一条有文档的路径，和别的情况一样被拒绝（2026-12-10 修订，#616）。
 - 没有 `prelude` 模块。以后如果有人提议加，需要单独写一份 RFC。
 
 ### 2. 由 crate 的形态决定用哪条路径
@@ -82,15 +82,16 @@ Forge crate 的每个公开项**只有一条公开路径**。crate 要么通过�
 
 ## 落实
 
-守卫 `scripts/ci/check-public-paths.py` 在 `rust.yml` 的 policies job 里运行。它用 tree-sitter 读取每个 `src/`，遇到以下四种情况就失败：
-- `pub use` re-export 了同一位置声明的 `pub mod` 里的东西（规则 1）；
+守卫 `scripts/ci/check-public-paths.py` 在 `rust.yml` 的 policies job 里运行。它用 tree-sitter 读取每个 `src/`，遇到以下情况就失败：
+- `pub use` 了同一位置声明的 `pub mod` 里的项，包括 `#[doc(hidden)] pub mod`；以及同一模块既整体 re-export 一个 crate、又 re-export 它的某个项（`pub use redis;` 加 `pub use redis::aio::ConnectionManager;`）（规则 1）；
+- `pub use` 了别的 `aster_forge_*` crate 的项（规则 1 最后一点）。crate 自己的过程宏伴生 crate（`aster_forge_config` re-export `aster_forge_config_macros::ValidateConfig`）算它自己的一部分。rustc 和 clippy 都表达不了这条：`clippy::pub_use` 拒绝所有 `pub use`，也没有 lint 知道哪些 crate 是 Forge 的（#616）；
 - 并列声明的两个模块，名字只差一个 `s`，或者一个是另一个加前缀（`<other>_`）或加后缀（`_<other>`）（规则 4）。判断依据是模块树（同一个文件或同一个内联模块里的 `mod` 声明），不是文件名。测试模块（`#[cfg(test)]`、`tests`、`*_tests`，以及测试文件里声明的模块）不受此限。按设计就相关的一对模块列在守卫的 `ALLOWED_PAIRS` 表里，并写明理由，例如 middleware 的 `metrics` / `metrics_auth`。表里某一对如果已经不存在，CI 会失败，所以这张表只记现存的组合；
 - `src/` 里的模块用了 `#[path]`（规则 5）；
 - 存在 `mod.rs` 文件（规则 5）。
 
 规则 2、3、6 要靠判断，由 review 负责；名字检查看不出来的规则 4 情况（两个意思几乎相同的名字）也一样。守卫分不清什么是领域、什么是工具。
 
-还违反守卫规则的 crate 列在守卫的 `PENDING` 表里，每个都附上它的布局 issue。这些 crate 的问题只打印、不让 CI 失败；如果表里某个 crate 已经没有问题了，CI 会失败，直到把这一项删掉。这张表只减不增：修好某个 crate 的 PR 同时删掉它那一项，不许新增条目。
+还违反守卫规则的 crate 列在守卫的 `PENDING` 表里，每个都附上它的布局 issue。这些 crate 的问题只打印、不让 CI 失败；如果表里某个 crate 已经没有问题了，CI 会失败，直到把这一项删掉。这张表只减不增：修好某个 crate 的 PR 同时删掉它那一项，不许新增条目。#616 新增的两项检查发现的 re-export 另有一张表 `PENDING_REEXPORTS`，每个 `(文件, 名字)` 一项，附上去掉它的 issue（#611、#615），规则相同。
 
 ## 迁移
 

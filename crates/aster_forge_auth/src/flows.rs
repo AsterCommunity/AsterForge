@@ -9,19 +9,22 @@
 //! - **The worker decides, in one transaction per request.** [`DeferredMailWorker::run`] looks
 //!   the account up, locks it, checks its state, asks the product ([`AccountHooks`]) for its
 //!   profile and admission, takes the flow's allowance (a new link or the live one again, as
-//!   `VerificationTokenStore::plan_link_in` says), mails the link and records it: all of it, or
-//!   none.
+//!   `VerificationTokenStore::plan_link_in` says), and writes the mail to the outbox and the
+//!   entry to the audit log, both composed by the product: all of it, or none, within
+//!   the policy's [`DeliveryDeadline`].
 //! - **What can be lost, and what that costs.** A request refused because the queue was full
-//!   (answered as accepted), one dropped after three retries or another error, and those waiting
-//!   when the process is killed: none of them wrote anything or took any allowance, and the user
-//!   asks again. A registration's mail is queued after its transaction committed: when it is
-//!   lost (no worker, a full queue, a crash before the delivery), the account awaits activation
-//!   without its mail, and "send the activation mail again" recovers it.
+//!   (answered as accepted), one dropped after three retries, another error or the deadline,
+//!   and those waiting when the process is killed: none of them wrote anything or took any
+//!   allowance, and the user asks again. A registration's mail is queued after its transaction
+//!   committed: when an activation mail is lost (no worker, a full queue, a crash before the
+//!   delivery), the account awaits activation without its mail, and "send the activation mail
+//!   again" recovers it within the window; a lost taken-address notice is not sent again.
 //!
 //! | State of the account | Password reset | Activation mail |
 //! |---|---|---|
 //! | none, deleted, or no longer named so | nothing | nothing |
-//! | awaiting activation | mailed | mailed |
+//! | awaiting activation, within its window | mailed | mailed |
+//! | awaiting activation, its window passed (awaiting removal) | nothing | nothing |
 //! | unchecked, assumed, proven | mailed | nothing |
 //! | awaiting a claim, or disabled | nothing | nothing |
 //! | no profile, not admitted, allowance used up | nothing | nothing |
@@ -57,8 +60,15 @@
 //!   only creates its accounts through them, which prove the address by their own mail.
 //!
 //! ```ignore
-//! let stores = FlowStores::connect(&ready, registration_window, TokenKeys::derive(&master_key), CooldownKey::derive(&master_key))?;
-//! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy);
+//! let stores = FlowStores::connect(
+//!     &ready,
+//!     registration_window,
+//!     TokenKeys::derive(&master_key),
+//!     CooldownKey::derive(&master_key),
+//!     runtime_id, // the process's, as the outbox dispatcher's
+//! )?;
+//! // The wakeup the product's `MailOutboxConsumer` was built with.
+//! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone());
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
 //! match flows.request_password_reset(&body.email, request_info) {
@@ -69,6 +79,10 @@
 //! }
 //!
 //! // In the handler of POST /register (with activation on): one transaction, then one mail.
+//! // Under the flows' delivery deadline: with a taken address, `create` reads the owner's account
+//! // with a shared lock until this transaction ends, which the removal of an account past its
+//! // window waits for.
+//! let retry = RetryConfig::deadlock().within(delivery_deadline);
 //! let mail = with_transaction_retry(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
 //!     match accounts.create(txn, new_account).await? {
 //!         Created::Held(created) => {
@@ -87,7 +101,11 @@
 
 use std::sync::{Arc, RwLock};
 
+use aster_forge_audit::AuditLogStore;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
+use aster_forge_mail::MailOutboxStore;
+use aster_forge_tasks::TaskWakeup;
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
@@ -107,11 +125,13 @@ mod registration;
 mod unactivated;
 mod worker;
 
+pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
 pub use activation::Activation;
 pub use error::{FlowError, RequestRefused};
-pub use hooks::{AccountEvent, AccountHooks, FlowMail, LinkMail, MailFlow};
+pub use hooks::{AccountEvent, AccountHooks, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail};
 pub use policy::{
-    ACTIVATION, ADDRESS_TAKEN_NOTICE, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+    ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, FlowPolicy, MailPolicy,
+    PASSWORD_RESET, PasswordSignIn,
 };
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
@@ -121,33 +141,40 @@ pub use worker::DeferredMailWorker;
 use queue::{Pushed, Queue, Request, Target};
 
 /// The stores the flows write, connected from one `ForgeReady`, so the flows' transactions and
-/// every store are on the one database.
+/// every store are on the one database: the accounts, the links, the allowances, and the mail
+/// outbox and the audit log the deliveries write.
 #[derive(Clone, Debug)]
 pub struct FlowStores {
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
+    outbox: MailOutboxStore,
+    audit: AuditLogStore,
 }
 
 impl FlowStores {
-    /// The account, link and allowance stores of `ready`, with the instance's registration
-    /// window, the link keys and the allowance key ([`TokenKeys::derive`] and
-    /// [`CooldownKey::derive`] from the master key, say).
+    /// The account, link, allowance, mail outbox and audit stores of `ready`, with the instance's
+    /// registration window, the link keys and the allowance key ([`TokenKeys::derive`] and
+    /// [`CooldownKey::derive`] from the master key, say) and the process's runtime id (the outbox
+    /// store's; the flows only insert rows).
     ///
     /// # Errors
     ///
-    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account and
-    /// verification migration sets.
+    /// [`StoreNotReady`] when `ready` lacks a store's tables: extend the account, verification,
+    /// mail and audit migration sets.
     pub fn connect(
         ready: &ForgeReady,
         window: RegistrationWindow,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
+        instance: RuntimeId,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
             accounts: AccountStore::connect(ready, window)?,
             tokens: VerificationTokenStore::connect(ready, token_keys)?,
             cooldowns: CooldownStore::connect(ready, cooldown_key)?,
+            outbox: MailOutboxStore::connect(ready, instance)?,
+            audit: AuditLogStore::connect(ready, ())?,
         })
     }
 }
@@ -158,6 +185,10 @@ pub(crate) struct Inner<H: AccountHooks> {
     accounts: AccountStore,
     tokens: VerificationTokenStore,
     cooldowns: CooldownStore,
+    outbox: MailOutboxStore,
+    audit: AuditLogStore,
+    /// The outbox consumer's wakeup: notified after a delivery committed its mail.
+    mail_wakeup: TaskWakeup,
     hooks: H,
     policy: RwLock<Arc<FlowPolicy>>,
     queue: Queue<H::Context>,
@@ -204,18 +235,25 @@ impl<H: AccountHooks> std::fmt::Debug for AccountFlows<H> {
 impl<H: AccountHooks> AccountFlows<H> {
     /// The flows over `stores`, checking passwords with `credentials` (the product's one
     /// verifier, with its backoff), and their worker, which the product spawns at once
-    /// ([`DeferredMailWorker::run`]); requests are refused until it runs.
+    /// ([`DeferredMailWorker::run`]); requests are refused until it runs. `mail_wakeup` is the
+    /// [`TaskWakeup`] the product's `MailOutboxConsumer` was built with: a delivery notifies it
+    /// once its mail committed, so the mail is sent at once instead of at the consumer's next
+    /// poll.
     pub fn new(
         stores: FlowStores,
         credentials: CredentialVerifier<UsernamePolicy>,
         hooks: H,
         policy: FlowPolicy,
+        mail_wakeup: TaskWakeup,
     ) -> (Self, DeferredMailWorker<H>) {
         let inner = Arc::new(Inner {
             credentials,
             accounts: stores.accounts,
             tokens: stores.tokens,
             cooldowns: stores.cooldowns,
+            outbox: stores.outbox,
+            audit: stores.audit,
+            mail_wakeup,
             hooks,
             policy: RwLock::new(Arc::new(policy)),
             queue: Queue::new(),

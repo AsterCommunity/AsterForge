@@ -81,9 +81,15 @@ async fn every_event_maps_to_its_instrument_and_labels() {
         CacheEvent::RedisCommandFailed {
             operation: "gcra_acquire",
         },
-        CacheEvent::StartupFellBackToMemory,
+        CacheEvent::StartedOnLocalFallback,
         CacheEvent::GroupDeletesCollapsed,
         CacheEvent::Gcra(GcraEvent::RedisUnavailable),
+        CacheEvent::Gcra(GcraEvent::RedisUnfit),
+        CacheEvent::Gcra(GcraEvent::RedisUnfit),
+        CacheEvent::Gcra(GcraEvent::ChecksDeferred),
+        CacheEvent::Gcra(GcraEvent::LateChecksFailed),
+        CacheEvent::Gcra(GcraEvent::LateChecksFailed),
+        CacheEvent::Gcra(GcraEvent::LateChecksFailed),
         CacheEvent::Gcra(GcraEvent::FallbackUsed),
         CacheEvent::Gcra(GcraEvent::FallbackUsed),
         CacheEvent::Gcra(GcraEvent::CapacityExhausted {
@@ -136,6 +142,12 @@ async fn every_event_maps_to_its_instrument_and_labels() {
     );
     let gcra = "aster_cache_gcra_events_total";
     assert_eq!(sample(&raw, gcra, &["event=\"redis_unavailable\""]), [1.0]);
+    // Each GCRA event under its own name: an unfit Redis is not an unavailable one, and no event
+    // lands in a catch-all (#614).
+    assert_eq!(sample(&raw, gcra, &["event=\"redis_unfit\""]), [2.0]);
+    assert_eq!(sample(&raw, gcra, &["event=\"checks_deferred\""]), [1.0]);
+    assert_eq!(sample(&raw, gcra, &["event=\"late_checks_failed\""]), [3.0]);
+    assert!(sample(&raw, gcra, &["event=\"other\""]).is_empty(), "{raw}");
     assert_eq!(sample(&raw, gcra, &["event=\"fallback_used\""]), [2.0]);
     assert_eq!(
         sample(

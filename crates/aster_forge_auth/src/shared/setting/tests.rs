@@ -81,6 +81,15 @@ fn credential_settings_have_their_documented_ranges() {
     );
 }
 
+#[cfg(feature = "flows")]
+#[test]
+fn the_delivery_deadline_has_its_documented_range() {
+    assert_eq!(
+        range::<DeliveryDeadlineBounds>(),
+        (1, 60, "delivery deadline (seconds)")
+    );
+}
+
 #[cfg(feature = "accounts")]
 #[test]
 fn the_registration_window_has_its_documented_range() {

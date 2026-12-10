@@ -589,3 +589,34 @@ async fn transient_server_error_opens_fallback_circuit() {
         "I/O errors still open the fallback circuit"
     );
 }
+
+/// A Redis that drops while the process runs is degraded, not unhealthy, under either failure
+/// policy: the cache keeps serving from its local fallback (47's decision, #614). The policy
+/// decides only what an unreachable Redis does at startup.
+#[cfg(feature = "runtime-component")]
+#[tokio::test]
+async fn a_runtime_disconnect_is_degraded_under_either_policy() {
+    for policy in [
+        crate::CacheBackendFailurePolicy::ReturnError,
+        crate::CacheBackendFailurePolicy::FallbackToMemory,
+    ] {
+        let (mut cache, redis) = cache_with_fake_redis(60);
+        cache.failure_policy = policy;
+        assert!(cache.health_check().await.is_ok(), "{policy:?}");
+
+        redis.set_fail_operations(true);
+        for probe in [
+            // The probe that finds Redis gone, then the open circuit's answer.
+            cache.health_check().await,
+            cache.health_check().await,
+        ] {
+            let report = crate::health::report("redis", probe);
+            assert_eq!(
+                report.status,
+                aster_forge_runtime::HealthStatus::Degraded,
+                "{policy:?}: {}",
+                report.message
+            );
+        }
+    }
+}

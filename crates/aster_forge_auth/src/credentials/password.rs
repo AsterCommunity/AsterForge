@@ -1,8 +1,7 @@
 use std::sync::Arc;
 
 use aster_forge_crypto::{
-    PasswordHashPolicy, PasswordHashVerification, hash_password_with_policy,
-    verify_password_with_policy,
+    PasswordHashPolicy, PasswordHashVerification, hash_password, verify_password,
 };
 use tokio::sync::Semaphore;
 
@@ -70,9 +69,6 @@ pub const DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY: PasswordHashConcurrency =
 pub struct PasswordHashRuntime {
     policy: PasswordHashPolicy,
     semaphore: Arc<Semaphore>,
-    /// Permits taken so far, so tests can assert how many hash jobs a path queued for.
-    #[cfg(test)]
-    permits_taken: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// What [`PasswordHashRuntime::verify_stored_or_dummy`] verified, in its one permit.
@@ -106,8 +102,6 @@ impl PasswordHashRuntime {
             policy,
             // At most 64: far below Tokio's semaphore capacity.
             semaphore: Arc::new(Semaphore::new(max_concurrency.get::<usize>())),
-            #[cfg(test)]
-            permits_taken: Arc::default(),
         }
     }
 
@@ -119,9 +113,6 @@ impl PasswordHashRuntime {
             .acquire_owned()
             .await
             .map_err(|_| PasswordWorkError::Closed)?;
-        #[cfg(test)]
-        self.permits_taken
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(permit)
     }
 
@@ -136,7 +127,7 @@ impl PasswordHashRuntime {
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            hash_password_with_policy(&password, &policy)
+            hash_password(&password, &policy)
         })
         .await
         .map_err(|_| PasswordWorkError::Worker)?
@@ -169,9 +160,6 @@ impl PasswordHashRuntime {
             .clone()
             .try_acquire_owned()
             .map_err(|_| PasswordWorkError::Busy)?;
-        #[cfg(test)]
-        self.permits_taken
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         self.verify_with_permit(password, stored_hash, permit).await
     }
 
@@ -219,10 +207,8 @@ impl PasswordHashRuntime {
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let dummy =
-                |check| verify_password_with_policy(&password, &dummy_hash, &policy).map(|_| check);
-            match stored_hash.map(|stored| verify_password_with_policy(&password, &stored, &policy))
-            {
+            let dummy = |check| verify_password(&password, &dummy_hash, &policy).map(|_| check);
+            match stored_hash.map(|stored| verify_password(&password, &stored, &policy)) {
                 Some(Ok(verification)) => Ok(StoredHashCheck::Stored(verification)),
                 Some(Err(_)) => dummy(StoredHashCheck::UnusableStored),
                 None => dummy(StoredHashCheck::Dummy),
@@ -239,12 +225,6 @@ impl PasswordHashRuntime {
         Arc::clone(&self.semaphore)
     }
 
-    /// How many permits this runtime (and its clones) has taken.
-    #[cfg(all(test, feature = "credentials"))]
-    pub(crate) fn permits_taken_for_tests(&self) -> usize {
-        self.permits_taken.load(std::sync::atomic::Ordering::SeqCst)
-    }
-
     async fn verify_with_permit(
         &self,
         password: &str,
@@ -257,7 +237,7 @@ impl PasswordHashRuntime {
 
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            verify_password_with_policy(&password, &stored_hash, &policy)
+            verify_password(&password, &stored_hash, &policy)
         })
         .await
         .map_err(|_| PasswordWorkError::Worker)?
