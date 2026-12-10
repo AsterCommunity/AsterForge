@@ -86,16 +86,6 @@ async fn explicit_proxy_and_pinned_dns_have_an_order_independent_boundary() {
         );
     }
 }
-/// Upload protocols can explicitly disable both timers and own progress cancellation.
-#[test]
-fn both_timers_can_be_disabled() {
-    let _client = support::builder()
-        .without_read_timeout()
-        .without_total_timeout()
-        .build()
-        .unwrap();
-}
-
 #[cfg(any(feature = "rustls-aws-lc-rs", feature = "native-tls"))]
 fn certificate() -> (
     reqwest::Certificate,

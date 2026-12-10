@@ -16,8 +16,14 @@ use std::time::Duration;
 /// The idle-read timer the tests configure.
 const READ_TIMEOUT: Duration = Duration::from_millis(100);
 
-/// [`READ_TIMEOUT`] less 1 ms: the longest wait the timer still allows.
+/// [`READ_TIMEOUT`] less 1 ms: the longest wait the timer still allows. Exact because the timer
+/// starts on a whole-millisecond tick: tokio rounds a deadline up to its 1 ms tick, the paused
+/// clock starts at the time source's start, and the tests advance only by whole milliseconds.
 const JUST_WITHIN: Duration = Duration::from_millis(99);
+
+/// How long the origin waits for the client to connect, in real time: a request that fails
+/// before it connects fails the test instead of leaving the origin blocked in `accept`.
+const ACCEPT_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// An origin that answers one request with `Content-Length: body.len()` headers, then writes the
 /// body one byte per message on the returned sender; dropping the sender ends the exchange.
@@ -33,7 +39,9 @@ impl ScriptedOrigin {
         let url = format!("http://{}", listener.local_addr().unwrap());
         let (next_byte, commands) = mpsc::channel::<()>();
         let server = tokio::task::spawn_blocking(move || {
-            let (mut socket, _) = listener.accept().unwrap();
+            let Some(mut socket) = accept(&listener, &commands) else {
+                return;
+            };
             let mut request = Vec::new();
             let mut buf = [0; 1024];
             while !request.windows(4).any(|window| window == b"\r\n\r\n") {
@@ -72,6 +80,34 @@ impl ScriptedOrigin {
     async fn finish(self) {
         drop(self.next_byte);
         self.server.await.unwrap();
+    }
+}
+
+/// The one connection to `listener`, waited for in real time and at most [`ACCEPT_WITHIN`];
+/// `None` once the test dropped its sender (it gave up before connecting).
+fn accept(listener: &TcpListener, commands: &mpsc::Receiver<()>) -> Option<std::net::TcpStream> {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + ACCEPT_WITHIN;
+    loop {
+        match listener.accept() {
+            Ok((socket, _)) => {
+                socket.set_nonblocking(false).unwrap();
+                return Some(socket);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                // The test sends byte commands only once it has the response, after the
+                // connection: a disconnect is the only message possible here.
+                if let Err(mpsc::TryRecvError::Disconnected) = commands.try_recv() {
+                    return None;
+                }
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no connection within {ACCEPT_WITHIN:?}"
+                );
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(error) => panic!("accept: {error}"),
+        }
     }
 }
 
@@ -134,6 +170,32 @@ async fn a_stalled_body_times_out_after_the_idle_read_timer() {
         panic!("the idle-read timer elapsed, but the read did not fail");
     };
     assert!(error.is_timeout(), "{error}");
+    drop(next);
+    origin.finish().await;
+}
+
+/// A protocol that owns its progress disables both timers: a body that stops is never a timeout,
+/// however long it waits.
+#[tokio::test(start_paused = true)]
+async fn with_both_timers_disabled_a_stalled_body_waits() {
+    let origin = ScriptedOrigin::start(b"body");
+    let client = super::support::builder()
+        .no_proxy()
+        .without_read_timeout()
+        .without_total_timeout()
+        .build()
+        .unwrap();
+    let mut response = client.get(&origin.url).send().await.unwrap();
+    origin.write_next_byte();
+    assert_eq!(&response.chunk().await.unwrap().unwrap()[..], b"b");
+    let mut next = Box::pin(response.chunk());
+    let mut context = Context::from_waker(Waker::noop());
+    assert!(next.as_mut().poll(&mut context).is_pending());
+    tokio::time::advance(Duration::from_secs(3600)).await;
+    assert!(
+        next.as_mut().poll(&mut context).is_pending(),
+        "an hour later, still waiting"
+    );
     drop(next);
     origin.finish().await;
 }
