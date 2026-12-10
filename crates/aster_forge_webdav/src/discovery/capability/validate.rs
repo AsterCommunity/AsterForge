@@ -2,7 +2,6 @@
 
 use aster_forge_utils::url::parse_url;
 use aster_forge_xml::is_valid_xml_local_name;
-use headers::Mime;
 use http::HeaderValue;
 
 use crate::discovery::extension::{
@@ -13,8 +12,7 @@ use crate::wire::request::{DavMethod, DavMethodSet};
 use super::error::DavCapabilityPlanError;
 use super::{
     DavAutoVersion, DavCapabilityDeclaration, DavLockingCapability, DavPartialPutCapability,
-    DavPatchCapability, DavPatchFormat, DavPrivateUpdateRangeCapability, DavSearchGrammar,
-    DavVersioningState,
+    DavPatchCapability, DavPrivateUpdateRangeCapability, DavSearchGrammar, DavVersioningState,
 };
 
 pub(super) fn validate_base_methods(
@@ -264,16 +262,12 @@ pub(super) fn validate_writes(
         return Err(DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch);
     }
     match declaration.writes.patch {
-        // The sabre/dav partial update is a PATCH format of its own.
+        // The sabre/dav partial update is the one PATCH format Forge runs.
         DavPatchCapability::Disabled if patch_enabled && !update_range => {
             Err(DavCapabilityPlanError::PatchWithoutFormats)
         }
         DavPatchCapability::Disabled => Ok(()),
-        DavPatchCapability::Formats(_) if !patch_enabled => {
-            Err(DavCapabilityPlanError::PatchFormatsWithoutMethod)
-        }
-        DavPatchCapability::Formats([]) => Err(DavCapabilityPlanError::PatchWithoutFormats),
-        DavPatchCapability::Formats(formats) => validate_patch_formats(formats),
+        DavPatchCapability::Formats(_) => Err(DavCapabilityPlanError::PatchFormatsWithoutPort),
     }
 }
 
@@ -368,41 +362,6 @@ fn validate_search_grammars(grammars: &[DavSearchGrammar]) -> Result<(), DavCapa
         }
     }
     Ok(())
-}
-
-fn validate_patch_formats(formats: &[DavPatchFormat]) -> Result<(), DavCapabilityPlanError> {
-    for (index, format) in formats.iter().enumerate() {
-        let media_type = format
-            .media_type
-            .parse::<Mime>()
-            .map_err(|_| DavCapabilityPlanError::InvalidPatchMediaType)?;
-        for duplicate in &formats[..index] {
-            let other = duplicate
-                .media_type
-                .parse::<Mime>()
-                .map_err(|_| DavCapabilityPlanError::InvalidPatchMediaType)?;
-            if media_type == other {
-                return Err(DavCapabilityPlanError::DuplicatePatchMediaType);
-            }
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn render_patch_formats(formats: &[DavPatchFormat]) -> String {
-    let capacity = formats
-        .iter()
-        .map(|format| format.media_type.len())
-        .sum::<usize>()
-        + formats.len().saturating_sub(1) * 2;
-    let mut rendered = String::with_capacity(capacity);
-    for (index, format) in formats.iter().enumerate() {
-        if index != 0 {
-            rendered.push_str(", ");
-        }
-        rendered.push_str(format.media_type);
-    }
-    rendered
 }
 
 pub(super) fn header_value(value: &str) -> Result<HeaderValue, DavCapabilityPlanError> {

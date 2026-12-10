@@ -1816,7 +1816,10 @@ cutover: stop old instances before the new one migrates. (#139)
     application/x-sabredav-partialupdate` and `X-Update-Range`. **Not an RFC**: its only
     specification is the sabre/dav documentation, "HTTP PATCH support"
     (<https://sabre.io/dav/http-patch/>), which Forge follows: `bytes=S-E`, `bytes=S-`, `bytes=-N`,
-    `append`; 400, 411, 415 (with `Accept-Patch`), 416; gaps read as zero bytes; 204.
+    `append`; 400, 411, 415 (with the snapshot's `Accept-Patch`; a `Content-Type` with
+    parameters is another type, as sabre/dav compares it), 416; 404 for a missing target
+    ([RFC 5789 §2.2](https://www.rfc-editor.org/rfc/rfc5789#section-2.2), "Resource not found");
+    gaps read as zero bytes; 204.
     `DavPrivateUpdateRangeCapability::XUpdateRange` now declares it: it requires PATCH among the
     methods (`DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` replaces `…WithoutPut`), adds
     the media type to `Accept-Patch` and `sabredav-partialupdate` to `DAV`. A PUT with
@@ -1826,10 +1829,21 @@ cutover: stop old instances before the new one migrates. (#139)
     for a required strong `If-Match`, 423, 412) and bind a conditional update to the evaluated
     representation with `DavWriteMode::ReplaceUnchanged`, checked where it commits.
   - `DavRandomWriteSystem` is folded into `DavWriteSystem`: `type RangeHandle:
-    DavRandomWriteHandle` and `open_range_write(target, mode, options)`, whose default refuses
-    with `Unsupported`. A backend without partial updates writes `type RangeHandle =
-    DavNoRangeWrite;`. `DavRandomWriteHandle` gains `current_length()`, and `write_at` beyond the
-    end leaves a gap of zero bytes.
+    DavRandomWriteHandle` and `open_range_write(target, mode, options)`. A backend without
+    partial updates writes `type RangeHandle = DavNoRangeWrite;`. `DavRandomWriteHandle` gains
+    `current_length()` and `const IMPLEMENTED` (false only for `DavNoRangeWrite`), and
+    `write_at` beyond the end leaves a gap of zero bytes.
+  - Fail fast: `DavPartialPutSupport` and `DavPrivateUpdateRangeSupport` name the write port
+    that runs the update (`type Writes: DavWriteSystem`), and a snapshot that declares a partial
+    update whose port has `RangeHandle = DavNoRangeWrite` refuses to build
+    (`DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`, naming `open_range_write`), a
+    static check instead of a 405 or 500 on every request.
+  - PATCH has one entry, `methods::patch::patch`. `plan_patch_request`, `DavPatchPlan`,
+    `DavPatchPlanError` and `patch_plan_error_response` are gone, and a declaration with
+    `DavPatchCapability::Formats` is refused (`DavCapabilityPlanError::PatchFormatsWithoutPort`,
+    replacing `PatchFormatsWithoutMethod`, `InvalidPatchMediaType` and
+    `DuplicatePatchMediaType`): no port applies a product's patch document yet, and Forge leaves
+    no PATCH for a product to run itself. The port is AsterForge #631 (0.1.0-beta.2).
   - `DavPutWritePlan::PrivateUpdateRange` and the 501 for declared partial updates are gone.
 
   | Before | After |
@@ -1838,6 +1852,8 @@ cutover: stop old instances before the new one migrates. (#139)
   | `impl DavWriteSystem for Fs { type Handle = H; .. }` without partial updates | add `type RangeHandle = DavNoRangeWrite;` |
   | `PUT` + `X-Update-Range`, product-interpreted | `PATCH` + `Content-Type: application/x-sabredav-partialupdate` + `X-Update-Range`, run by `methods::patch::patch` |
   | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPut` | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` |
+  | `impl DavPartialPutSupport for P {}` / `impl DavPrivateUpdateRangeSupport for P {}` | `impl DavPartialPutSupport for P { type Writes = Fs; }` (same for the other) |
+  | `plan_patch_request(&snapshot, &headers, resource)` + product PATCH | none in beta.1; `DavPatchSystem` (#631) |
 
 - **`aster_forge_webdav`: PUT and MKCOL run in Forge; one resolution serves the whole request; a
   refused COPY or MOVE step names its side from its lock (breaking, #618)** — a product resolved

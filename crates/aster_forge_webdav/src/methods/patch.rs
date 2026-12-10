@@ -1,12 +1,23 @@
-//! RFC 5789 PATCH format dispatch and request planning.
+//! PATCH ([RFC 5789](https://www.rfc-editor.org/rfc/rfc5789)): the one patch document format Forge
+//! runs, the sabre/dav partial update.
+//!
+//! Product-declared RFC 5789 formats need a port that applies a patch document; until it exists
+//! (tracked for beta.2), no declaration names one, so no PATCH is left for a product to run itself.
 
 use aster_forge_utils::http_validators;
 use bytes::Bytes;
 use futures::Stream;
 use headers::{ContentType, Header, Mime};
-use http::header::{CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE};
+use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
+use crate::discovery::capability::{
+    DavCapabilitySnapshot, DavPrivateUpdateRangeCapability, DavWritePrecondition,
+};
+use crate::methods::conditional::{
+    DavConditionalOutcome, DavConditionalResource, plan_http_conditionals,
+};
+use crate::methods::deltav::{plan_versioning_method, versioning_precondition_response};
 use crate::methods::lock::{enforce_unlocked, write_error_response};
 use crate::methods::put::{DavRangeStart, WriteCondition, write_condition, write_range};
 use crate::ports::backend::{
@@ -14,152 +25,13 @@ use crate::ports::backend::{
     DavWriteOptions, DavWriteSystem,
 };
 use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials, submitted_credentials};
-use crate::wire::headers::DavTreeDepth;
-use crate::wire::response::{DavBodyError, if_evaluation_error_response, no_store_empty_response};
-use crate::{
-    discovery::capability::{
-        DavCapabilitySnapshot, DavPatchBodyPolicy, DavPatchFormat, DavPrivateUpdateRangeCapability,
-        DavWritePrecondition,
-    },
-    methods::conditional::{
-        DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
-        plan_http_conditionals,
-    },
-    wire::headers::DavProtocolError,
-    wire::request::{DavBodyPolicy, DavMethod},
-    wire::response::{DavResponse, method_not_allowed_response},
+use crate::wire::headers::{DavProtocolError, DavTreeDepth};
+use crate::wire::request::DavMethod;
+use crate::wire::response::{
+    DavBodyError, DavResponse, backend_error_response, conditional_plan_error_response,
+    if_evaluation_error_response, method_not_allowed_response, no_store_empty_response,
+    protocol_error_response,
 };
-
-/// Selected patch format and transport policy after capability and precondition validation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DavPatchPlan {
-    /// Declared patch document format selected by the request's Content-Type.
-    pub format: &'static DavPatchFormat,
-    /// Bounded body policy the transport must enforce while collecting the patch document.
-    pub body_policy: DavBodyPolicy,
-    /// Whether the patched resource has a stored representation before this request.
-    pub resource_existed: bool,
-    /// Product must apply this versioning action atomically with the patch.
-    pub versioning: crate::methods::deltav::DavVersioningMethodPlan,
-}
-
-/// Failure while selecting and validating an RFC 5789 PATCH request.
-#[derive(Debug, thiserror::Error)]
-pub enum DavPatchPlanError {
-    /// The resource is version-controlled and its versioning precondition rejected the patch.
-    #[error(transparent)]
-    Versioning(#[from] crate::methods::deltav::DavVersioningPrecondition),
-    /// The resource exists but PATCH is not among its declared capabilities.
-    #[error("PATCH is not allowed for this resource")]
-    MethodNotAllowed,
-    /// The request Content-Type matched no patch format declared for the resource.
-    #[error("PATCH Content-Type is not supported for this resource")]
-    UnsupportedMediaType,
-    /// The resource contract demands a strong `If-Match` entity-tag that the request lacks.
-    #[error("PATCH requires If-Match with a strong entity-tag")]
-    PreconditionRequired,
-    /// The request head violated a protocol contract while parsing PATCH inputs.
-    #[error(transparent)]
-    Protocol(#[from] DavProtocolError),
-    /// An evaluated `If` or entity-tag conditional failed for the patched resource.
-    #[error("PATCH request precondition failed")]
-    PreconditionFailed(DavConditionalPlan),
-    /// The patch representation metadata, such as position markers, was structurally invalid.
-    #[error("invalid PATCH representation metadata")]
-    InvalidRepresentation,
-}
-
-/// Selects a declared patch document format and applies its conditional request contract.
-///
-/// # Errors
-///
-/// Returns [`DavPatchPlanError`] when PATCH is unavailable or its media type is invalid.
-pub fn plan_patch_request(
-    snapshot: &DavCapabilitySnapshot,
-    headers: &HeaderMap,
-    resource: DavConditionalResource<'_>,
-) -> Result<DavPatchPlan, DavPatchPlanError> {
-    let Some(formats) = snapshot.patch_formats() else {
-        return Err(DavPatchPlanError::MethodNotAllowed);
-    };
-    let content_type = parse_content_type(headers)?;
-    let format = formats
-        .iter()
-        .find(|format| {
-            format
-                .media_type
-                .parse::<Mime>()
-                .is_ok_and(|supported| supported == content_type)
-        })
-        .ok_or(DavPatchPlanError::UnsupportedMediaType)?;
-
-    enforce_write_precondition(format.precondition, headers).map_err(|error| match error {
-        DavWritePreconditionError::Required => DavPatchPlanError::PreconditionRequired,
-        DavWritePreconditionError::Protocol(error) => DavPatchPlanError::Protocol(error),
-    })?;
-    let conditional = plan_http_conditionals(DavMethod::Patch, headers, resource).map_err(
-        |error| match error {
-            DavConditionalPlanError::Protocol(error) => DavPatchPlanError::Protocol(error),
-            DavConditionalPlanError::InvalidRepresentation => {
-                DavPatchPlanError::InvalidRepresentation
-            }
-        },
-    )?;
-    if conditional.outcome != DavConditionalOutcome::Proceed {
-        return Err(DavPatchPlanError::PreconditionFailed(conditional));
-    }
-
-    let versioning = crate::methods::deltav::plan_versioning_method(snapshot, DavMethod::Patch)?;
-    let body_policy = match format.body_policy {
-        DavPatchBodyPolicy::Bounded { maximum } => DavBodyPolicy::Bounded { maximum },
-        DavPatchBodyPolicy::Stream => DavBodyPolicy::Stream,
-    };
-    Ok(DavPatchPlan {
-        format,
-        body_policy,
-        resource_existed: resource.exists,
-        versioning,
-    })
-}
-
-/// Maps PATCH planning failures to the RFC 5789 response contract.
-#[must_use]
-pub fn patch_plan_error_response(
-    error: &DavPatchPlanError,
-    snapshot: &DavCapabilitySnapshot,
-) -> DavResponse {
-    match error {
-        DavPatchPlanError::Versioning(error) => {
-            crate::methods::deltav::versioning_precondition_response(snapshot, *error)
-                .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR))
-        }
-        DavPatchPlanError::MethodNotAllowed => method_not_allowed_response(snapshot),
-        DavPatchPlanError::UnsupportedMediaType => {
-            let mut response = no_store_empty_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-            if let Some(accept_patch) = snapshot.accept_patch_header() {
-                response
-                    .headers
-                    .insert("Accept-Patch", accept_patch.clone());
-            }
-            response
-        }
-        DavPatchPlanError::PreconditionRequired => {
-            no_store_empty_response(StatusCode::PRECONDITION_REQUIRED)
-        }
-        DavPatchPlanError::Protocol(error) => crate::wire::response::protocol_error_response(error),
-        DavPatchPlanError::PreconditionFailed(plan) => {
-            let mut response = DavResponse::empty(StatusCode::PRECONDITION_FAILED);
-            response
-                .headers
-                .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            plan.apply_response_headers(response.status, &mut response.headers);
-            response
-        }
-        DavPatchPlanError::InvalidRepresentation => {
-            no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR)
-        }
-    }
-}
 
 pub(crate) enum DavWritePreconditionError {
     Required,
@@ -182,19 +54,6 @@ pub(crate) fn enforce_write_precondition(
     }
 }
 
-fn parse_content_type(headers: &HeaderMap) -> Result<Mime, DavPatchPlanError> {
-    let mut values = headers.get_all(CONTENT_TYPE).iter();
-    let Some(value) = values.next() else {
-        return Err(DavPatchPlanError::UnsupportedMediaType);
-    };
-    if values.next().is_some() {
-        return Err(DavPatchPlanError::UnsupportedMediaType);
-    }
-    let content_type = ContentType::decode(&mut std::iter::once(value))
-        .map_err(|_| DavPatchPlanError::UnsupportedMediaType)?;
-    Ok(content_type.into())
-}
-
 /// The media type of a sabre/dav partial update (<https://sabre.io/dav/http-patch/>).
 pub const SABREDAV_PARTIAL_UPDATE: &str = "application/x-sabredav-partialupdate";
 
@@ -212,14 +71,15 @@ pub const SABREDAV_PARTIAL_UPDATE: &str = "application/x-sabredav-partialupdate"
 ///   the end ("-1 will update the last byte"); `append` writes them at the end. A start beyond the
 ///   end leaves a gap that reads as zero bytes. Any other value is 400.
 /// - A request without `Content-Length` is 411, another `Content-Type` 415 with `Accept-Patch`
-///   (RFC 5789 §2.2), success 204.
+///   listing the formats the resource accepts (RFC 5789 §2.2), success 204.
 ///
 /// The product declares it with [`DavPrivateUpdateRangeCapability::XUpdateRange`];
 /// the snapshot then allows PATCH, lists the media type in `Accept-Patch` (RFC 5789 §3.1) and
 /// `sabredav-partialupdate` in `DAV` (the compliance token sabre/dav asks for). Otherwise the
-/// order is PUT's ([`crate::methods::put::put`], RFC 9110 §13.2.1): 405, 411/415/400/416, 409
-/// for an unmapped target ("Conflicting state", RFC 5789 §2.2: there is no representation to
-/// update) and 405 for a collection, 428 when the product requires a strong `If-Match`, 423 for
+/// order is PUT's ([`crate::methods::put::put`], RFC 9110 §13.2.1): 405, 411/415/400/416, 404
+/// for an unmapped target ([RFC 5789 §2.2](https://www.rfc-editor.org/rfc/rfc5789#section-2.2),
+/// "Resource not found": "the client attempted to apply a patch document to a non-existent
+/// resource"; sabre/dav answers 404 too) and 405 for a collection, 428 when the product requires a strong `If-Match`, 423 for
 /// the resource's locks, 412 for `If` and the RFC 9110 preconditions, then
 /// [`DavWriteSystem::open_range_write`] and the bytes. "Responses to this method MUST NOT be
 /// cached" does not apply to PATCH, but every error is `no-store`, as for PUT.
@@ -247,7 +107,7 @@ where
     };
     let head = request.head();
     let headers = head.method_headers();
-    let range = match parse_update_range(headers) {
+    let range = match parse_update_range(headers, snapshot) {
         Ok(range) => range,
         Err(response) => return response,
     };
@@ -256,12 +116,13 @@ where
         Ok(metadata) if metadata.is_dir() => return method_not_allowed_response(snapshot),
         Ok(metadata) => metadata,
         Err(error) if error.kind == DavBackendErrorKind::NotFound => {
-            return no_store_empty_response(StatusCode::CONFLICT);
+            return no_store_empty_response(StatusCode::NOT_FOUND);
         }
-        Err(error) => return crate::wire::response::backend_error_response(&error),
+        Err(error) => return backend_error_response(&error),
     };
-    if let Err(error) = crate::methods::deltav::plan_versioning_method(snapshot, DavMethod::Patch) {
-        return patch_plan_error_response(&DavPatchPlanError::Versioning(error), snapshot);
+    if let Err(error) = plan_versioning_method(snapshot, DavMethod::Patch) {
+        return versioning_precondition_response(snapshot, error)
+            .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR));
     }
     match enforce_write_precondition(precondition, headers) {
         Ok(()) => {}
@@ -269,7 +130,7 @@ where
             return no_store_empty_response(StatusCode::PRECONDITION_REQUIRED);
         }
         Err(DavWritePreconditionError::Protocol(error)) => {
-            return crate::wire::response::protocol_error_response(&error);
+            return protocol_error_response(&error);
         }
     }
     let submitted = submitted_credentials(principal.clone(), head);
@@ -286,7 +147,7 @@ where
         };
     let last_modified = match metadata.modified() {
         Ok(modified) => Some(modified),
-        Err(error) => return crate::wire::response::backend_error_response(&error),
+        Err(error) => return backend_error_response(&error),
     };
     let etag = metadata.etag();
     let resource = DavConditionalResource {
@@ -297,12 +158,11 @@ where
     match plan_http_conditionals(DavMethod::Patch, headers, resource) {
         Ok(plan) if plan.outcome == DavConditionalOutcome::Proceed => {}
         Ok(plan) => {
-            return patch_plan_error_response(
-                &DavPatchPlanError::PreconditionFailed(plan),
-                snapshot,
-            );
+            let mut response = no_store_empty_response(StatusCode::PRECONDITION_FAILED);
+            plan.apply_response_headers(response.status, &mut response.headers);
+            return response;
         }
-        Err(error) => return crate::wire::response::conditional_plan_error_response(&error),
+        Err(error) => return conditional_plan_error_response(&error),
     }
     let mode = match write_condition(headers, head.if_header.as_ref(), true) {
         WriteCondition::ReplaceUnchanged => DavWriteMode::ReplaceUnchanged(&metadata),
@@ -334,18 +194,26 @@ struct UpdateRange {
 
 /// Parses `Content-Type`, `Content-Length` and `X-Update-Range` as sabre/dav defines them, or the
 /// response for the first that fails.
-fn parse_update_range(headers: &HeaderMap) -> Result<UpdateRange, DavResponse> {
-    let media_type_matches = parse_content_type(headers).is_ok_and(|content_type| {
+fn parse_update_range(
+    headers: &HeaderMap,
+    snapshot: &DavCapabilitySnapshot,
+) -> Result<UpdateRange, DavResponse> {
+    // The media type is compared whole, parameters included, as sabre/dav compares it: a
+    // `charset` makes it another type.
+    let media_type_matches = parse_content_type(headers).is_some_and(|content_type| {
         SABREDAV_PARTIAL_UPDATE
             .parse::<Mime>()
             .is_ok_and(|expected| expected == content_type)
     });
     if !media_type_matches {
+        // RFC 5789 §2.2: the 415 "SHOULD include an Accept-Patch response header" with the
+        // formats the resource supports: the snapshot's whole set.
         let mut response = no_store_empty_response(StatusCode::UNSUPPORTED_MEDIA_TYPE);
-        response.headers.insert(
-            "Accept-Patch",
-            HeaderValue::from_static(SABREDAV_PARTIAL_UPDATE),
-        );
+        if let Some(accept_patch) = snapshot.accept_patch_header() {
+            response
+                .headers
+                .insert("Accept-Patch", accept_patch.clone());
+        }
         return Err(response);
     }
     let length = match headers.get(CONTENT_LENGTH).map(HeaderValue::to_str) {
@@ -405,5 +273,17 @@ fn parse_update_range(headers: &HeaderMap) -> Result<UpdateRange, DavResponse> {
 }
 
 fn bad_update_range(message: &'static str) -> DavResponse {
-    crate::wire::response::protocol_error_response(&DavProtocolError::bad_request(message))
+    protocol_error_response(&DavProtocolError::bad_request(message))
+}
+
+/// The single `Content-Type` of the request, or `None` for none, several or a malformed one.
+fn parse_content_type(headers: &HeaderMap) -> Option<Mime> {
+    let mut values = headers.get_all(CONTENT_TYPE).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    ContentType::decode(&mut std::iter::once(value))
+        .ok()
+        .map(Into::into)
 }

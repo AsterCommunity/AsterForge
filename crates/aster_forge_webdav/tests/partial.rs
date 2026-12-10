@@ -365,6 +365,19 @@ fn sabredav_x_update_range_refusals_have_the_documented_statuses() {
             ],
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
         ),
+        // The media type is compared whole, as sabre/dav compares it: a parameter makes it
+        // another type.
+        (
+            vec![
+                (
+                    "Content-Type",
+                    "application/x-sabredav-partialupdate; charset=utf-8",
+                ),
+                ("Content-Length", "4"),
+                ("X-Update-Range", "bytes=0-3"),
+            ],
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        ),
         // "the end offset must be greater or equal to the start offset"
         (
             vec![
@@ -414,8 +427,8 @@ fn sabredav_x_update_range_refusals_have_the_documented_statuses() {
 }
 
 /// The partial update runs only where it is declared (RFC 9110 §15.5.6: 405), changes an existing
-/// representation only (RFC 5789 §2.2, "Conflicting state": 409 for an unmapped URL), and never a
-/// collection (405).
+/// representation only (RFC 5789 §2.2, "Resource not found": 404 for a patch document applied to
+/// a non-existent resource), and never a collection (405).
 #[test]
 fn sabredav_x_update_range_needs_a_declared_existing_file() {
     let headers = [
@@ -437,7 +450,7 @@ fn sabredav_x_update_range_needs_a_declared_existing_file() {
                 ..DavWriteCapabilities::default()
             },
             "/docs/missing.txt",
-            StatusCode::CONFLICT,
+            StatusCode::NOT_FOUND,
         ),
         (
             DavWriteCapabilities {

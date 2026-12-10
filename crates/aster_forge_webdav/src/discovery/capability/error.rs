@@ -128,22 +128,30 @@ pub enum DavCapabilityPlanError {
     /// Partial PUT is advertised without the PUT method.
     #[error("partial PUT requires the PUT method")]
     PartialPutWithoutPut,
-    /// PATCH is advertised without any declared document format.
-    #[error("PATCH requires at least one declared patch document format")]
+    /// PATCH is advertised without the patch format Forge runs, the sabre/dav partial update.
+    #[error(
+        "PATCH requires a declared patch format: DavPrivateUpdateRangeCapability::XUpdateRange"
+    )]
     PatchWithoutFormats,
-    /// Patch document formats are declared without the PATCH method.
-    #[error("declared patch document formats require the PATCH method")]
-    PatchFormatsWithoutMethod,
-    /// A patch document media type is not a valid media type.
-    #[error("a patch document media type is invalid")]
-    InvalidPatchMediaType,
-    /// Two patch document formats share a media type.
-    #[error("patch document media types must be unique")]
-    DuplicatePatchMediaType,
+    /// Product-declared RFC 5789 patch document formats are refused: no port applies a patch
+    /// document yet (the `DavPatchSystem` port, `AsterForge#631`, 0.1.0-beta.2), and Forge leaves
+    /// no method for a product to run itself. The sabre/dav partial update is declared with
+    /// `DavPrivateUpdateRangeCapability::XUpdateRange` instead.
+    #[error("product-declared PATCH formats need the DavPatchSystem port (AsterForge #631)")]
+    PatchFormatsWithoutPort,
     /// The sabre/dav `X-Update-Range` partial update is advertised without the PATCH method it
     /// runs on (<https://sabre.io/dav/http-patch/>).
     #[error("X-Update-Range partial updates require the PATCH method")]
     PrivateUpdateRangeWithoutPatch,
+    /// A partial update is declared, but the write port its support trait names has no range
+    /// write: its `RangeHandle` is `DavNoRangeWrite`. Implement
+    /// `DavWriteSystem::open_range_write` with a real `RangeHandle`, or stop declaring the
+    /// partial update.
+    #[error(
+        "a partial update is declared, but its DavWriteSystem has no range write \
+         (RangeHandle = DavNoRangeWrite); implement open_range_write or drop the capability"
+    )]
+    PartialUpdateWithoutRangeWrite,
     /// Runtime class 1 advertising exceeds the provider's static profile.
     #[error("runtime class 1 capability exceeds the provider's static profile")]
     Class1ExceedsProfile,

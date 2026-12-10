@@ -88,6 +88,12 @@ static PATCH_FORMATS: [DavPatchFormat; 2] = [
 
 #[path = "capability/catalog.rs"]
 mod catalog;
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; these tests name its write port"
+)]
+mod memory;
 #[path = "capability/planning.rs"]
 mod planning;
 #[path = "capability/profiles.rs"]

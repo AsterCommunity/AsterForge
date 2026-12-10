@@ -186,7 +186,11 @@ pub struct DavPatchFormat {
     pub precondition: DavWritePrecondition,
 }
 
-/// RFC 5789 PATCH capability for one resource.
+/// Product-declared RFC 5789 PATCH formats for one resource.
+///
+/// Only [`Self::Disabled`] plans: a declaration with [`Self::Formats`] is refused with
+/// [`DavCapabilityPlanError::PatchFormatsWithoutPort`] until the `DavPatchSystem` port applies them
+/// (`AsterForge#631`, 0.1.0-beta.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DavPatchCapability {
     /// RFC 5789 PATCH is not supported for this resource.

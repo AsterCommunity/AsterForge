@@ -224,22 +224,15 @@ RFC 4331 quota 语义固定为：
 
 - 未声明 partial PUT 时，任何 PUT `Content-Range` 都在正文和存储写入前规划为 `400 Bad Request`。
 - 未声明私有兼容能力时，PUT `X-Update-Range` 同样规划为 `400`，不会被当作普通 PUT 忽略。
-- 未声明具体 patch document media type 时，PATCH 不得出现在 method set，OPTIONS 也不会输出 `Accept-Patch`。
-
-产品用静态 format slice 声明 PATCH，不需要运行时字符串注册表或 handler map：
+- PATCH 只运行 sabre/dav 部分更新这一种格式（见下文）；未声明它时 PATCH 不得出现在 method set，OPTIONS 也不会输出 `Accept-Patch`。
+- 产品自定义的 RFC 5789 patch 格式（`DavPatchCapability::Formats`）在 beta.1 一律被规划拒绝（`DavCapabilityPlanError::PatchFormatsWithoutPort`）：还没有应用 patch document 的端口，Forge 不留任何让产品自己执行的 PATCH 路径。端口 `DavPatchSystem` 在 AsterForge #631（0.1.0-beta.2）跟踪。
 
 ```rust
 use aster_forge_webdav::wire::request::{DavMethod, DavMethodSet};
 use aster_forge_webdav::discovery::capability::{
-    DavPartialPutCapability, DavPatchBodyPolicy, DavPatchCapability, DavPatchFormat,
-    DavWriteCapabilities, DavWritePrecondition,
+    DavPartialPutCapability, DavPrivateUpdateRangeCapability, DavWriteCapabilities,
+    DavWritePrecondition,
 };
-
-static PATCH_FORMATS: [DavPatchFormat; 1] = [DavPatchFormat {
-    media_type: "application/merge-patch+json",
-    body_policy: DavPatchBodyPolicy::Bounded { maximum: 64 * 1024 },
-    precondition: DavWritePrecondition::RequireStrongIfMatch,
-}];
 
 declaration.methods = DavMethodSet::from_methods(&[
     DavMethod::Options,
@@ -250,37 +243,30 @@ declaration.writes = DavWriteCapabilities {
     partial_put: DavPartialPutCapability::ContentRangeBytes {
         precondition: DavWritePrecondition::RequireStrongIfMatch,
     },
-    patch: DavPatchCapability::Formats(&PATCH_FORMATS),
+    private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
+        precondition: DavWritePrecondition::Optional,
+    },
     ..DavWriteCapabilities::default()
 };
 ```
 
-provider 的 associated profile 必须同步声明静态上限。partial PUT 使用 `DavWithPartialPut<Base>`，PATCH 使用 `DavWithPatch<Base>`，sabre/dav 的 `X-Update-Range` PATCH 使用 `DavWithPrivateUpdateRange<Base>`；wrapper 可以组合。每个 wrapper 分别要求 provider 实现 `DavPartialPutSupport`、`DavPatchSupport` 或 `DavPrivateUpdateRangeSupport`，缺少 impl 会在编译期报错。运行时 declaration 仍按资源类型、权限和配置投影，但不能超过静态 profile。
+provider 的 associated profile 必须同步声明静态上限。partial PUT 使用 `DavWithPartialPut<Base>`，sabre/dav 的 `X-Update-Range` PATCH 使用 `DavWithPrivateUpdateRange<Base>`；wrapper 可以组合。两个 wrapper 分别要求 provider 实现 `DavPartialPutSupport` 或 `DavPrivateUpdateRangeSupport`，缺少 impl 会在编译期报错；两个 support trait 都用 `type Writes: DavWriteSystem` 指明执行部分更新的写端口。fail fast：写端口的 `RangeHandle` 是 `DavNoRangeWrite`（没有实现范围写）时，声明部分更新的 snapshot 拒绝构建，返回 `DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`，错误信息指明要实现 `open_range_write`；这在类型上静态判定（`DavRandomWriteHandle::IMPLEMENTED`），不会变成每个请求的 405 或 500。运行时 declaration 仍按资源类型、权限和配置投影，但不能超过静态 profile。
 
 `methods::put::put` 用同一个 capability snapshot 规划 PUT：完整替换或 `Content-Range` 部分 PUT。Forge 使用 `headers::ContentRange` 解析 RFC 9110 `bytes` range，拒绝 unsatisfied、重复、溢出、非法 complete length 和已声明 `Content-Length` 不一致；body 的实际字节数由 Forge 在写入时核验，与范围不符时放弃写入（400）。
 
-PATCH handler 使用 `plan_patch_request` 按结构化 `Content-Type` 选择 `DavPatchFormat`。缺失、畸形、重复或未声明 media type 返回 `415 Unsupported Media Type`，并携带 snapshot 生成的 `Accept-Patch`。plan 返回 format 和 `DavBodyPolicy`；Actix adapter 只按这个已规划 policy 收集 bounded body，stream policy 保留 payload 流：
-
-```rust
-let plan = aster_forge_webdav::methods::patch::plan_patch_request(&snapshot, &headers, resource)?;
-let prepared = aster_forge_webdav::transport::actix::prepare_request_body(
-    plan.body_policy,
-    &mut payload,
-)
-.await?;
-```
+其他方法的 body 由 adapter 按 snapshot 规划的 `DavBodyPolicy` 收集，bounded policy 在读流时执行上限，stream policy 保留 payload 流。
 
 Axum adapter 的对应入口接收整个 `Request` 并按同一 policy 消费 body；policy 为 `Empty` 时第一个非空 chunk 即返回 `DavBodyError::BodyNotAllowed`，有界 policy 在读流过程中执行上限：恰好 `maximum` 字节通过，跨过上限的那个 chunk 立即返回 `DavBodyError::BodyTooLarge`，不会先缓冲整个 body。读取错误只按类型分类，不看错误文本：上游的 `http_body_util::Limited`（axum `DefaultBodyLimit` 下的 `with_limited_body`、tower-http `RequestBodyLimitLayer`）先截断 body 时，adapter 在错误的 source chain 中找到 `LengthLimitError`，返回 `BodyTooLarge`（`Empty` policy 下为 `BodyNotAllowed`）；其余读取错误一律是 `ReadFailed`。两个 adapter 返回同一个 `DavBodyError`，用 `body_error_response` 映射为 400/413/415：
 
 ```rust
 let prepared = aster_forge_webdav::transport::axum::prepare_request_body(
-    plan.body_policy,
+    body_policy,
     request,
 )
 .await?;
 ```
 
-以上能力只定义协议和 transport contract。产品 adapter 负责 partial write 的 staging、PATCH 的完整原子应用、provider session、quota、checksum、dedup/refcount、失败清理、audit 和最终 commit。依据 [RFC 9110 Section 14.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.5)，partial PUT 只在产品确认的 client private agreement 下启用；PATCH 行为与 `Accept-Patch` 以 [RFC 5789](https://www.rfc-editor.org/rfc/rfc5789.html) 为准。
+以上能力只定义协议和 transport contract。产品 adapter 负责 partial write 的 staging、provider session、quota、checksum、dedup/refcount、失败清理、audit 和最终 commit。依据 [RFC 9110 Section 14.5](https://www.rfc-editor.org/rfc/rfc9110.html#section-14.5)，partial PUT 只在产品确认的 client private agreement 下启用；PATCH 行为与 `Accept-Patch` 以 [RFC 5789](https://www.rfc-editor.org/rfc/rfc5789.html) 为准。
 
 ## 下载与写入 ports
 
@@ -468,8 +454,8 @@ aster_forge_webdav::methods::lock::enforce_parent_unlocked(&locks, &source_paren
 
 | 机制 | 规范 | 行为 |
 | --- | --- | --- |
-| `Content-Range` 的 PUT（`DavPartialPutCapability::ContentRangeBytes`） | [RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5)，语法 §14.4 | 用内容替换指定范围，回 204；未声明时 400（§14.5 SHOULD）；目标不存在 409；body 与范围长度不符 400 |
-| sabre/dav 部分更新（`DavPrivateUpdateRangeCapability::XUpdateRange`）：PATCH + `Content-Type: application/x-sabredav-partialupdate` + `X-Update-Range` | **不是 RFC**，唯一规范是 sabre/dav 文档 <https://sabre.io/dav/http-patch/> | `bytes=S-E`、`bytes=S-`、`bytes=-N`、`append`；400、411、415（带 `Accept-Patch`）、416；越过末尾的空隙填零字节；204。声明后快照在 `Accept-Patch` 列出媒体类型，在 `DAV` 加 `sabredav-partialupdate`，并要求方法里有 PATCH |
+| `Content-Range` 的 PUT（`DavPartialPutCapability::ContentRangeBytes`） | [RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5)，语法 §14.4 | 用内容替换指定范围，回 204；未声明时 400（§14.5 SHOULD）；目标不存在 409（选择：§14.5 没有规定，PUT 的部分更新需要已有表示）；body 与范围长度不符 400 |
+| sabre/dav 部分更新（`DavPrivateUpdateRangeCapability::XUpdateRange`）：PATCH + `Content-Type: application/x-sabredav-partialupdate` + `X-Update-Range` | **不是 RFC**，唯一规范是 sabre/dav 文档 <https://sabre.io/dav/http-patch/> | `bytes=S-E`、`bytes=S-`、`bytes=-N`、`append`；400、411、415（带 `Accept-Patch`，列出 snapshot 声明的全部格式；`Content-Type` 带参数也是 415，同 sabre/dav 的整串比较）、416；目标不存在 404（[RFC 5789 §2.2](https://www.rfc-editor.org/rfc/rfc5789#section-2.2) "Resource not found"）；越过末尾的空隙填零字节；204。声明后快照在 `Accept-Patch` 列出媒体类型，在 `DAV` 加 `sabredav-partialupdate`，并要求方法里有 PATCH |
 
 两者都按 RFC 9110 §13.2.1 的顺序检查，条件更新用 `DavWriteMode::ReplaceUnchanged` 绑定到求值时的表示，在提交时复核。PUT 带 `X-Update-Range` 回 400：它是 PATCH 的头，忽略它会把整个表示换成一个片段。
 
@@ -827,7 +813,7 @@ VERSION-TREE 的 selector 复制预算使用调用方的 `DavReportLimits::maxim
 
 `build_live_propfind_item` 和 `build_live_propfind_item_with_provider` 显式接收 `DavPropertyMaterializationLimits`；不保留套默认值的旧入口。默认值为每资源 64 MiB 的内容（名字、属性值、文本和存储的 XML）和 4096 个属性，调用方可按产品负载调整。预算在下一项属性组装前检查源值，并累计已保留的内容；超限返回 `DavLivePropertyError::LimitExceeded`。它独立于最终 `DavMultiStatusLimits` 的序列化配额。PROPFIND 和 version-tree selector 按 namespace/local name 去重，保留第一次出现的 lexical prefix；解析期复制的 selector 字节总量也受输入配额约束。LOCK owner 和一次 PROPPATCH 的全部 property value 取成文本后总共最多 10 MiB，包括从外层复制的 namespace 声明和 `xml:lang`，超出返回 413；属性显式覆盖或清空语言值时保持原有继承语义。
 
-`plan_patch_request` 执行与 PUT 相同的内容版本保护，禁止 immutable version 和未允许 checkout 的 checked-in 修改。调用方必须把返回的 `DavPatchPlan::versioning` checkout/checkin 操作与 PATCH 原子应用放在产品事务内。Forge 不替产品执行版本落库、权限或审计。
+PATCH 执行与 PUT 相同的内容版本保护，禁止 immutable version 和未允许 checkout 的 checked-in 修改。Forge 不替产品执行版本落库、权限或审计。
 
 ## 测试要求
 
@@ -844,8 +830,8 @@ VERSION-TREE 的 selector 复制预算使用调用方的 `DavReportLimits::maxim
 - live-property 测试必须覆盖 allprop/include/propname/explicit prop、200/404 分组、prefix 保留、
   provider 每资源只调用一次、quota 无限与 collection required value、发现属性生成和畸形产品值。
 - 写入能力测试必须覆盖 partial PUT 默认拒绝、Content-Range 全部边界、强 If-Match、
-  PATCH media-type 与 body policy dispatch、Accept-Patch、私有 header 冲突及实际 stream
-  长度由产品提交边界核验。
+  sabre/dav PATCH 的 media type（含参数即 415）、Accept-Patch、产品 patch 格式被拒绝、
+  未实现范围写的部分更新被拒绝，以及实际 stream 长度由 Forge 核验。
 - backend port 测试必须覆盖 full/range exact length、open failure、length drift、empty body 不打开 stream、顺序 finish/abort 和显式 random write。
 - observation 测试必须覆盖所有可选计数、未采集与零的区别、cancellation、response-started failure，以及 observer 缺失/失败不影响完成结果。
 - Multi-Status 测试必须覆盖 property/status grammar、item/property/byte/chunk 精确边界、空文档、

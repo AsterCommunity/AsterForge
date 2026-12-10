@@ -12,15 +12,6 @@ use aster_forge_webdav::{
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
 
-static PATCH_FORMATS: [aster_forge_webdav::discovery::capability::DavPatchFormat; 1] =
-    [aster_forge_webdav::discovery::capability::DavPatchFormat {
-        media_type: "application/example-patch",
-        body_policy: aster_forge_webdav::discovery::capability::DavPatchBodyPolicy::Bounded {
-            maximum: 64,
-        },
-        precondition: aster_forge_webdav::discovery::capability::DavWritePrecondition::Optional,
-    }];
-
 fn snapshot(
     resource: DavResourceState,
     methods: &[DavMethod],
@@ -167,8 +158,10 @@ fn snapshot_allowing(
         declaration.locking = DavLockingCapability::Class2;
     }
     if method == DavMethod::Patch {
-        declaration.writes.patch =
-            aster_forge_webdav::discovery::capability::DavPatchCapability::Formats(&PATCH_FORMATS);
+        declaration.writes.private_update_range =
+            aster_forge_webdav::discovery::capability::DavPrivateUpdateRangeCapability::XUpdateRange {
+                precondition: aster_forge_webdav::discovery::capability::DavWritePrecondition::Optional,
+            };
     }
     plan_capabilities(declaration)
         .unwrap_or_else(|error| panic!("snapshot allowing {method:?}: {error}"))

@@ -4,7 +4,7 @@
 use std::marker::PhantomData;
 
 use crate::discovery::extension::{DavExtensionPackage, DavExtensionSet};
-use crate::ports::backend::DavBackendError;
+use crate::ports::backend::{DavBackendError, DavRandomWriteHandle, DavWriteSystem};
 
 use super::error::{DavCapabilityEvaluationError, DavCapabilityPlanError};
 use super::snapshot::{DavCapabilitySnapshot, plan_capabilities};
@@ -81,12 +81,22 @@ pub trait DavAddMemberSupport: DavClass1Support {}
 /// Product implementation provides RFC 8144 Prefer handling.
 pub trait DavPreferSupport: DavClass1Support {}
 
-/// Product implementation provides RFC 9110 byte-range partial PUT.
-pub trait DavPartialPutSupport: Send + Sync {}
+/// Product implementation provides RFC 9110 byte-range partial PUT, through the range write of
+/// [`Self::Writes`].
+pub trait DavPartialPutSupport: Send + Sync {
+    /// The write port that runs the partial update; its
+    /// [`RangeHandle`](crate::ports::backend::DavWriteSystem::RangeHandle) decides
+    /// [`DavCapabilityProfile::RANGE_WRITES`].
+    type Writes: DavWriteSystem;
+}
 /// Product implementation provides RFC 5789 PATCH document handling.
 pub trait DavPatchSupport: Send + Sync {}
-/// Product implementation provides the private `X-Update-Range` compatibility surface.
-pub trait DavPrivateUpdateRangeSupport: Send + Sync {}
+/// Product implementation provides the sabre/dav `X-Update-Range` partial update, through the
+/// range write of [`Self::Writes`].
+pub trait DavPrivateUpdateRangeSupport: Send + Sync {
+    /// The write port that runs the partial update, as for [`DavPartialPutSupport::Writes`].
+    type Writes: DavWriteSystem;
+}
 
 mod sealed {
     pub trait Sealed {}
@@ -110,6 +120,11 @@ pub trait DavCapabilityProfile<Provider: ?Sized>: sealed::Sealed {
     const PATCH: bool;
     /// Whether the profile may advertise the private `X-Update-Range` surface.
     const PRIVATE_UPDATE_RANGE: bool;
+    /// Whether the write ports of the profile's partial updates implement the range write: false
+    /// when one names a backend whose `RangeHandle` is
+    /// [`DavNoRangeWrite`](crate::ports::backend::DavNoRangeWrite). Planning refuses such a
+    /// declaration ([`DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`]).
+    const RANGE_WRITES: bool = true;
 }
 
 /// Static profile advertising no DAV compliance classes.
@@ -309,6 +324,7 @@ where
     const PARTIAL_PUT: bool = Base::PARTIAL_PUT;
     const PATCH: bool = Base::PATCH;
     const PRIVATE_UPDATE_RANGE: bool = Base::PRIVATE_UPDATE_RANGE;
+    const RANGE_WRITES: bool = Base::RANGE_WRITES;
 }
 
 impl<Provider, Base, Extension> sealed::Class1Profile<Provider>
@@ -407,7 +423,7 @@ impl<Base: sealed::Sealed> sealed::Sealed for DavWithPatch<Base> {}
 impl<Base: sealed::Sealed> sealed::Sealed for DavWithPrivateUpdateRange<Base> {}
 
 macro_rules! write_profile {
-    ($wrapper:ident, $support:path, $partial:expr, $patch:expr, $private:expr) => {
+    ($wrapper:ident, $support:path, $partial:expr, $patch:expr, $private:expr, $range:ty) => {
         impl<Provider, Base> DavCapabilityProfile<Provider> for $wrapper<Base>
         where
             Provider: $support + ?Sized,
@@ -420,18 +436,54 @@ macro_rules! write_profile {
             const PARTIAL_PUT: bool = $partial || Base::PARTIAL_PUT;
             const PATCH: bool = $patch || Base::PATCH;
             const PRIVATE_UPDATE_RANGE: bool = $private || Base::PRIVATE_UPDATE_RANGE;
+            const RANGE_WRITES: bool =
+                <$range as RangeWrites<Provider>>::RANGE_WRITES && Base::RANGE_WRITES;
         }
     };
 }
 
-write_profile!(DavWithPartialPut, DavPartialPutSupport, true, false, false);
-write_profile!(DavWithPatch, DavPatchSupport, false, true, false);
+/// Whether the write port a wrapper's support trait names implements the range write.
+trait RangeWrites<Provider: ?Sized> {
+    const RANGE_WRITES: bool;
+}
+
+/// The partial PUT's write port.
+struct PartialPutWrites;
+/// The `X-Update-Range` PATCH's write port.
+struct UpdateRangeWrites;
+/// No write port: the wrapper adds no partial update.
+struct NoWrites;
+
+impl<Provider: DavPartialPutSupport + ?Sized> RangeWrites<Provider> for PartialPutWrites {
+    const RANGE_WRITES: bool =
+        <<Provider::Writes as DavWriteSystem>::RangeHandle as DavRandomWriteHandle>::IMPLEMENTED;
+}
+
+impl<Provider: DavPrivateUpdateRangeSupport + ?Sized> RangeWrites<Provider> for UpdateRangeWrites {
+    const RANGE_WRITES: bool =
+        <<Provider::Writes as DavWriteSystem>::RangeHandle as DavRandomWriteHandle>::IMPLEMENTED;
+}
+
+impl<Provider: ?Sized> RangeWrites<Provider> for NoWrites {
+    const RANGE_WRITES: bool = true;
+}
+
+write_profile!(
+    DavWithPartialPut,
+    DavPartialPutSupport,
+    true,
+    false,
+    false,
+    PartialPutWrites
+);
+write_profile!(DavWithPatch, DavPatchSupport, false, true, false, NoWrites);
 write_profile!(
     DavWithPrivateUpdateRange,
     DavPrivateUpdateRangeSupport,
     false,
     false,
-    true
+    true,
+    UpdateRangeWrites
 );
 
 /// Product-side source of resource-aware capability facts.
@@ -491,6 +543,14 @@ pub async fn plan_capabilities_with_provider<Provider: DavCapabilityProvider>(
         && !Provider::Profile::PRIVATE_UPDATE_RANGE
     {
         return Err(DavCapabilityPlanError::PrivateUpdateRangeExceedsProfile.into());
+    }
+    // Fail fast: a partial update the backend cannot write is refused when it is declared, not
+    // answered with an error by every request that uses it.
+    if (declaration.writes.partial_put != DavPartialPutCapability::Disabled
+        || declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled)
+        && !Provider::Profile::RANGE_WRITES
+    {
+        return Err(DavCapabilityPlanError::PartialUpdateWithoutRangeWrite.into());
     }
     plan_capabilities(declaration).map_err(Into::into)
 }
