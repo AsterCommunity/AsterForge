@@ -58,7 +58,7 @@ fn axum_request(parts: Parts) -> Request<Body> {
 /// say. `Forwarded` is never read.
 #[test]
 fn client_ip_resolves_alike() {
-    let cases: [(Parts, Option<&str>); 9] = [
+    let cases: [(Parts, Option<&str>); 10] = [
         // A client-forged leftmost hop is ignored: the trusted proxy appended the real one.
         (
             Parts {
@@ -109,6 +109,18 @@ fn client_ip_resolves_alike() {
                 ],
             },
             Some("198.51.100.2"),
+        ),
+        // Two lines form one chain: the client's hop is on the first line, a trusted proxy's
+        // on the second (dropping either line would give another answer).
+        (
+            Parts {
+                peer: Some("10.0.0.5:1234"),
+                headers: &[
+                    ("x-forwarded-for", "203.0.113.10"),
+                    ("x-forwarded-for", "10.0.0.9"),
+                ],
+            },
+            Some("203.0.113.10"),
         ),
         // A `Forwarded: for=` from a trusted peer is never read.
         (
