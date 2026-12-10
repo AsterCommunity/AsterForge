@@ -15,8 +15,8 @@ use aster_forge_webdav::{
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockAcquireResult, DavLockError, DavLockRemoval, DavLockRenewal, DavLockScope,
-        DavLockSystem, DavMetaData, DavResolve, DavResolveError, DavTarget, DavWriteError,
-        DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem,
+        DavLockSystem, DavMetaData, DavRandomWriteHandle, DavResolve, DavResolveError, DavTarget,
+        DavWriteError, DavWriteHandle, DavWriteMode, DavWriteOptions, DavWriteSystem,
     },
     ports::credential::{DavLockFacts, DavMutationCredentials, DavPrincipalId},
     wire::headers::DavTreeDepth,
@@ -112,6 +112,15 @@ pub enum Call {
         expected_length: Option<u64>,
     },
     Write {
+        bytes: usize,
+    },
+    OpenRangeWrite {
+        path: String,
+        /// As for `OpenWrite`.
+        mode: String,
+    },
+    WriteAt {
+        offset: u64,
         bytes: usize,
     },
     Finish,
@@ -227,6 +236,14 @@ impl Memory {
     /// The port calls Forge made, in order.
     pub fn calls(&self) -> Vec<Call> {
         self.calls.lock().expect("calls").clone()
+    }
+
+    /// Gives the file at `path` the bytes `content`, keeping its entity tag.
+    pub fn put_content(&self, path: &str, content: &[u8]) {
+        self.contents
+            .lock()
+            .expect("contents")
+            .insert(key(&DavPath::new(path).expect("path")), content.to_vec());
     }
 
     /// Whether a file is mapped at `path`.
@@ -588,8 +605,83 @@ impl Memory {
     }
 }
 
+/// A range write over a copy of the file, committed whole by `finish`.
+pub struct MemoryRangeWrite {
+    write: MemoryWrite,
+    current_length: u64,
+}
+
+impl DavRandomWriteHandle for MemoryRangeWrite {
+    fn current_length(&self) -> u64 {
+        self.current_length
+    }
+
+    fn write_at(
+        &mut self,
+        offset: u64,
+        buf: Bytes,
+    ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_ {
+        self.write.calls.lock().expect("calls").push(Call::WriteAt {
+            offset,
+            bytes: buf.len(),
+        });
+        let start = usize::try_from(offset).expect("test offsets fit");
+        let end = start + buf.len();
+        if self.write.buffer.len() < end {
+            // sabre/dav: the gap "will be filled with NULL bytes".
+            self.write.buffer.resize(end, 0);
+        }
+        self.write.buffer[start..end].copy_from_slice(&buf);
+        std::future::ready(Ok(()))
+    }
+
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        self.write.finish()
+    }
+
+    fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send {
+        self.write.abort()
+    }
+}
+
 impl DavWriteSystem for Memory {
     type Handle = MemoryWrite;
+    type RangeHandle = MemoryRangeWrite;
+
+    fn open_range_write<'a>(
+        &'a self,
+        target: &'a PathTarget,
+        mode: DavWriteMode<'a, Meta>,
+        options: DavWriteOptions,
+    ) -> impl Future<Output = Result<MemoryRangeWrite, DavWriteError>> + Send + 'a {
+        let path = target.path();
+        let opened = self.open_write_now(path, mode, &options).map(|mut write| {
+            let base = self
+                .contents
+                .lock()
+                .expect("contents")
+                .get(&key(path))
+                .cloned()
+                .unwrap_or_default();
+            write.buffer = base;
+            MemoryRangeWrite {
+                current_length: u64::try_from(write.buffer.len()).expect("test lengths fit"),
+                write,
+            }
+        });
+        // Record the range open instead of the complete one `open_write_now` recorded.
+        let mut calls = self.calls.lock().expect("calls");
+        if let Some(Call::OpenWrite { path, mode, .. }) = calls.pop() {
+            calls.push(Call::OpenRangeWrite { path, mode });
+        }
+        drop(calls);
+        if opened.is_ok() && !self.has_file(path.as_str()) {
+            return std::future::ready(Err(
+                DavBackendError::new(DavBackendErrorKind::NotFound).into()
+            ));
+        }
+        std::future::ready(opened)
+    }
 
     fn open_write<'a>(
         &'a self,

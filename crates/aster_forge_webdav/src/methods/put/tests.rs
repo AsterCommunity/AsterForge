@@ -387,53 +387,42 @@ fn partial_put_can_require_a_matching_strong_if_match() {
     ));
 }
 
+/// `X-Update-Range` is the sabre/dav PATCH header (<https://sabre.io/dav/http-patch/>), never a PUT
+/// one: a PUT carrying it is 400, declared or not, instead of replacing the whole representation
+/// with a fragment.
 #[test]
-fn private_update_range_is_separate_and_rejects_ambiguous_headers() {
-    let snapshot = put_snapshot(DavWriteCapabilities {
-        private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
-            precondition: DavWritePrecondition::Optional,
+fn x_update_range_on_a_put_is_400() {
+    for writes in [
+        DavWriteCapabilities::default(),
+        DavWriteCapabilities {
+            private_update_range: DavPrivateUpdateRangeCapability::XUpdateRange {
+                precondition: DavWritePrecondition::Optional,
+            },
+            ..DavWriteCapabilities::default()
         },
-        ..DavWriteCapabilities::default()
-    });
-    let mut headers = HeaderMap::new();
-    headers.insert("X-Update-Range", HeaderValue::from_static("bytes=0-3"));
-    let plan =
-        plan_put_request(&snapshot, &headers, existing(Some("v1"))).expect("private range plan");
-    assert!(matches!(
-        plan.write,
-        DavPutWritePlan::PrivateUpdateRange { ref value } if value == "bytes=0-3"
-    ));
-    // A range update changes an existing representation and never creates one.
-    assert!(matches!(
-        plan_put_request(&snapshot, &headers, DavPutResourceState::Missing),
-        Err(DavPutPlanError::PartialTargetMissing)
-    ));
-
-    headers.insert(CONTENT_RANGE, HeaderValue::from_static("bytes 0-3/10"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &headers, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
-
-    for value in [
-        HeaderValue::from_static("  "),
-        HeaderValue::from_bytes(b"\xff").unwrap(),
     ] {
-        let mut invalid = HeaderMap::new();
-        invalid.insert("X-Update-Range", value);
+        let methods: &[DavMethod] =
+            if writes.private_update_range == DavPrivateUpdateRangeCapability::Disabled {
+                &[DavMethod::Options, DavMethod::Put]
+            } else {
+                &[DavMethod::Options, DavMethod::Put, DavMethod::Patch]
+            };
+        let snapshot = plan_capabilities({
+            let mut declaration = DavCapabilityDeclaration::new(
+                DavResourceState::File,
+                DavMethodSet::from_methods(methods),
+            );
+            declaration.writes = writes;
+            declaration
+        })
+        .expect("snapshot");
+        let mut headers = HeaderMap::new();
+        headers.insert("X-Update-Range", HeaderValue::from_static("bytes=0-3"));
         assert!(matches!(
-            plan_put_request(&snapshot, &invalid, existing(Some("v1"))),
+            plan_put_request(&snapshot, &headers, existing(Some("v1"))),
             Err(DavPutPlanError::Protocol(_))
         ));
     }
-
-    let mut repeated = HeaderMap::new();
-    repeated.append("X-Update-Range", HeaderValue::from_static("first"));
-    repeated.append("X-Update-Range", HeaderValue::from_static("second"));
-    assert!(matches!(
-        plan_put_request(&snapshot, &repeated, existing(Some("v1"))),
-        Err(DavPutPlanError::Protocol(_))
-    ));
 }
 
 #[test]

@@ -31,10 +31,7 @@ use crate::wire::response::{
     no_store_empty_response,
 };
 use crate::{
-    discovery::capability::{
-        DavCapabilitySnapshot, DavPartialPutCapability, DavPrivateUpdateRangeCapability,
-        DavWritePrecondition,
-    },
+    discovery::capability::{DavCapabilitySnapshot, DavPartialPutCapability, DavWritePrecondition},
     methods::conditional::{
         DavConditionalOutcome, DavConditionalPlan, DavConditionalPlanError, DavConditionalResource,
         plan_http_conditionals,
@@ -83,9 +80,15 @@ use crate::{
 /// 7. 201 with `Content-Location` for a new resource, 204 for a replaced one
 ///    ([RFC 9110 §9.3.4](https://www.rfc-editor.org/rfc/rfc9110#section-9.3.4)).
 ///
-/// A partial update (`Content-Range` or `X-Update-Range`, when declared) is not run here yet: it
-/// answers 501 ([RFC 9110 §15.6.2](https://www.rfc-editor.org/rfc/rfc9110#section-15.6.2)) until
-/// its runner lands (#618).
+/// A partial PUT ([RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5)) is a PUT
+/// with `Content-Range` ([§14.4](https://www.rfc-editor.org/rfc/rfc9110#section-14.4)), accepted
+/// only when the product declares it, "since such support is inconsistent and depends on private
+/// agreements with user agents"; otherwise "An origin server SHOULD respond with a 400 (Bad
+/// Request)", which Forge does. It writes the content at the named offset of the existing
+/// representation through [`DavWriteSystem::open_range_write`], after the same checks, and answers
+/// 204. A missing target is 409: a range of nothing cannot be replaced. `X-Update-Range` is no PUT
+/// header: it is the sabre/dav PATCH convention ([`crate::methods::patch::patch`]), and a PUT
+/// carrying it is 400, rather than a full replacement the client did not mean.
 #[expect(
     clippy::too_many_lines,
     reason = "one PUT in the order of RFC 9110 §13.2.1; splitting it would hide the order"
@@ -173,8 +176,33 @@ where
             );
         }
     };
-    if plan.write != DavPutWritePlan::Replace {
-        return no_store_empty_response(StatusCode::NOT_IMPLEMENTED);
+    if let DavPutWritePlan::Partial(partial) = plan.write {
+        // RFC 9110 §14.5: the content replaces the range at the offset Content-Range names, in
+        // the existing representation; it never creates one (a missing target was 409 above).
+        let mode = match (
+            write_condition(headers, head.if_header.as_ref(), true),
+            &metadata,
+        ) {
+            (WriteCondition::ReplaceUnchanged, Some(metadata)) => {
+                DavWriteMode::ReplaceUnchanged(metadata)
+            }
+            _ => DavWriteMode::ReplaceOnly,
+        };
+        let options = DavWriteOptions {
+            expected_length: partial.complete_length,
+            credentials,
+        };
+        return write_range(
+            filesystem,
+            target,
+            mode,
+            options,
+            DavRangeStart::At(partial.offset),
+            partial.length,
+            body,
+            prefix,
+        )
+        .await;
     }
     let mode = match write_condition(headers, head.if_header.as_ref(), metadata.is_some()) {
         WriteCondition::CreateOrReplace => DavWriteMode::CreateOrReplace,
@@ -297,12 +325,6 @@ pub(crate) enum DavPutWritePlan {
     /// Replace one byte range of the existing representation. A missing target is
     /// [`DavPutPlanError::PartialTargetMissing`].
     Partial(DavPartialPutPlan),
-    /// Execute the explicitly enabled private header contract in the product adapter. It updates
-    /// a range of the existing representation, like [`Self::Partial`], and never creates one.
-    PrivateUpdateRange {
-        /// Raw private header value the product adapter must interpret.
-        value: HeaderValue,
-    },
 }
 
 /// Product-side open/write settings selected from capabilities and HTTP preconditions.
@@ -396,9 +418,7 @@ pub(crate) fn plan_put_request(
     }
     let content_length_hint = match &write {
         DavPutWritePlan::Partial(partial) => Some(partial.length),
-        DavPutWritePlan::Replace | DavPutWritePlan::PrivateUpdateRange { .. } => {
-            content_length_hint(headers)
-        }
+        DavPutWritePlan::Replace => content_length_hint(headers),
     };
     Ok(DavPutPlan {
         resource_existed: resource.exists,
@@ -442,20 +462,17 @@ fn plan_put_write(
     snapshot: &DavCapabilitySnapshot,
     headers: &HeaderMap,
 ) -> Result<(DavPutWritePlan, DavWritePrecondition), DavPutPlanError> {
-    let has_content_range = headers.contains_key(CONTENT_RANGE);
-    let has_private_range = headers.contains_key("X-Update-Range");
-    if has_content_range && has_private_range {
+    // `X-Update-Range` belongs to the sabre/dav PATCH (https://sabre.io/dav/http-patch/); on a PUT
+    // a server that ignored it would replace the whole representation with a fragment.
+    if headers.contains_key("X-Update-Range") {
         return Err(DavProtocolError::bad_request(
-            "Content-Range and X-Update-Range cannot be combined",
+            "X-Update-Range is a PATCH header (application/x-sabredav-partialupdate)",
         )
         .into());
     }
-    if has_content_range {
+    if headers.contains_key(CONTENT_RANGE) {
         let (plan, precondition) = plan_partial_put(snapshot, headers)?;
         return Ok((DavPutWritePlan::Partial(plan), precondition));
-    }
-    if has_private_range {
-        return plan_private_update_range(snapshot, headers);
     }
     Ok((DavPutWritePlan::Replace, DavWritePrecondition::Optional))
 }
@@ -509,31 +526,6 @@ fn plan_partial_put(
     ))
 }
 
-fn plan_private_update_range(
-    snapshot: &DavCapabilitySnapshot,
-    headers: &HeaderMap,
-) -> Result<(DavPutWritePlan, DavWritePrecondition), DavPutPlanError> {
-    let precondition = match snapshot.writes().private_update_range {
-        DavPrivateUpdateRangeCapability::Disabled => {
-            return Err(DavProtocolError::bad_request("X-Update-Range is not supported").into());
-        }
-        DavPrivateUpdateRangeCapability::XUpdateRange { precondition } => precondition,
-    };
-    let mut values = headers.get_all("X-Update-Range").iter();
-    let value = values
-        .next()
-        .ok_or_else(|| DavProtocolError::bad_request("Invalid X-Update-Range header"))?;
-    if values.next().is_some() || value.to_str().map_or(true, |value| value.trim().is_empty()) {
-        return Err(DavProtocolError::bad_request("Invalid X-Update-Range header").into());
-    }
-    Ok((
-        DavPutWritePlan::PrivateUpdateRange {
-            value: value.clone(),
-        },
-        precondition,
-    ))
-}
-
 fn request_content_length(headers: &HeaderMap) -> Result<Option<u64>, DavPutPlanError> {
     if !headers.contains_key(CONTENT_LENGTH) {
         return Ok(None);
@@ -582,6 +574,10 @@ fn header_equals(headers: &HeaderMap, name: http::header::HeaderName, expected: 
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.trim() == expected)
 }
+
+mod range;
+
+pub(crate) use range::{DavRangeStart, write_range};
 
 #[cfg(test)]
 mod tests;

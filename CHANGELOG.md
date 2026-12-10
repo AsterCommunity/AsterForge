@@ -1800,6 +1800,64 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`aster_forge_webdav`: partial updates run in Forge through one range write; `X-Update-Range`
+  moves to PATCH as sabre/dav defines it (breaking, #618)** — the random-write port had no caller
+  in Forge: a declared partial update was planned and handed to the product, and
+  `X-Update-Range` was a PUT header that no specification defines.
+  - A `Content-Range` PUT ([RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5),
+    grammar [§14.4](https://www.rfc-editor.org/rfc/rfc9110#section-14.4)) now runs in
+    `methods::put::put`: when the product declares `DavPartialPutCapability::ContentRangeBytes`,
+    the content replaces the named range of the existing representation and the answer is 204;
+    otherwise 400, as §14.5 asks; a missing target is 409. A body that does not fill its range
+    exactly is 400 and changes nothing.
+  - New `methods::patch::patch(filesystem, lock_system, &request, principal, &snapshot, body,
+    prefix) -> DavResponse` runs the sabre/dav partial update: PATCH
+    ([RFC 5789](https://www.rfc-editor.org/rfc/rfc5789)) with `Content-Type:
+    application/x-sabredav-partialupdate` and `X-Update-Range`. **Not an RFC**: its only
+    specification is the sabre/dav documentation, "HTTP PATCH support"
+    (<https://sabre.io/dav/http-patch/>), which Forge follows: `bytes=S-E`, `bytes=S-`, `bytes=-N`,
+    `append`; 400, 411, 415 (with the snapshot's `Accept-Patch`; a `Content-Type` with
+    parameters is another type, as sabre/dav compares it), 416; 404 for a missing target
+    ([RFC 5789 §2.2](https://www.rfc-editor.org/rfc/rfc5789#section-2.2), "Resource not found");
+    gaps read as zero bytes; 204.
+    `DavPrivateUpdateRangeCapability::XUpdateRange` now declares it: it requires PATCH among the
+    methods (`DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` replaces `…WithoutPut`), adds
+    the media type to `Accept-Patch` and `sabredav-partialupdate` to `DAV`. A PUT with
+    `X-Update-Range` is 400 instead of a planned private update. New constant
+    `methods::patch::SABREDAV_PARTIAL_UPDATE`.
+  - Both run in the order of RFC 9110 §13.2.1 (405, the request's own 400/411/415/416, 409, 428
+    for a required strong `If-Match`, 423, 412) and bind a conditional update to the evaluated
+    representation with `DavWriteMode::ReplaceUnchanged`, checked where it commits.
+  - `DavRandomWriteSystem` is folded into `DavWriteSystem`: `type RangeHandle:
+    DavRandomWriteHandle` and `open_range_write(target, mode, options)`. A backend without
+    partial updates writes `type RangeHandle = DavNoRangeWrite;`. `DavRandomWriteHandle` gains
+    `current_length()` and `const IMPLEMENTED` (false only for `DavNoRangeWrite`), and
+    `write_at` beyond the end leaves a gap of zero bytes.
+  - Fail fast: `DavPartialPutSupport` and `DavPrivateUpdateRangeSupport` name the write port
+    that runs the update (`type Writes: DavWriteSystem`), and a snapshot that declares a partial
+    update whose port has `RangeHandle = DavNoRangeWrite` refuses to build
+    (`DavCapabilityPlanError::PartialUpdateWithoutRangeWrite`, naming `open_range_write`), a
+    static check instead of a 405 or 500 on every request.
+  - PATCH has one entry, `methods::patch::patch`, and product-declared RFC 5789 formats are
+    gone until their port: `plan_patch_request`, `DavPatchPlan`, `DavPatchPlanError`,
+    `patch_plan_error_response`, `DavPatchCapability`, `DavPatchFormat`, `DavPatchBodyPolicy`,
+    `DavWriteCapabilities::patch`, `DavPatchSupport`, `DavWithPatch`,
+    `DavCapabilityProfile::PATCH` and the plan errors `PatchFormatsWithoutMethod`,
+    `InvalidPatchMediaType`, `DuplicatePatchMediaType` and `PatchExceedsProfile`. No port applies
+    a product's patch document yet, and Forge leaves no PATCH for a product to run itself. The
+    `DavPatchSystem` port adds the declaration back with a real format (AsterForge #631,
+    0.1.0-beta.2).
+  - `DavPutWritePlan::PrivateUpdateRange` and the 501 for declared partial updates are gone.
+
+  | Before | After |
+  | --- | --- |
+  | `impl DavRandomWriteSystem for Fs { type Handle = H; fn open_random_write(&path, options) }` | in `impl DavWriteSystem for Fs`: `type RangeHandle = H; fn open_range_write(&target, mode, options)` |
+  | `impl DavWriteSystem for Fs { type Handle = H; .. }` without partial updates | add `type RangeHandle = DavNoRangeWrite;` |
+  | `PUT` + `X-Update-Range`, product-interpreted | `PATCH` + `Content-Type: application/x-sabredav-partialupdate` + `X-Update-Range`, run by `methods::patch::patch` |
+  | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPut` | `DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch` |
+  | `impl DavPartialPutSupport for P {}` / `impl DavPrivateUpdateRangeSupport for P {}` | `impl DavPartialPutSupport for P { type Writes = Fs; }` (same for the other) |
+  | `DavPatchCapability::Formats(..)`, `plan_patch_request(..)` + product PATCH, `DavWithPatch` | none in beta.1; `DavPatchSystem` (#631) |
+
 - **`aster_forge_webdav`: PUT and MKCOL run in Forge; one resolution serves the whole request; a
   refused COPY or MOVE step names its side from its lock (breaking, #618)** — a product resolved
   the request's path for its capability snapshot and again for the request resource, and ran the
