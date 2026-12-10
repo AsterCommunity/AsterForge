@@ -148,7 +148,7 @@ use aster_forge_db::schema::ForgeStore;
 let forge = aster_forge_db_migration::ForgeMigrations::new()
     .extend(aster_forge_audit::migrations());
 let ready = aster_forge_db_migration::run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-let audit = aster_forge_audit::AuditLogStore::connect_with(&ready, db_handles.clone())?;
+let audit = aster_forge_audit::AuditLogStore::connect(&ready, db_handles.clone())?;
 ```
 
 - 条目以 `com.astercosm.forge.audit/m20261204_000001_audit_logs` 记录在 `aster_forge_migrations`；领域常量 `aster_forge_audit::DOMAIN` 同时是 store 的 `ForgeStore::DOMAIN`。
@@ -294,7 +294,7 @@ use std::sync::Arc;
 use aster_forge_audit::{AuditLogStore, AuditWriter};
 
 // The store is connected with the handles: the writer opens its own connection from them.
-let audit = AuditLogStore::connect_with(&ready, db_handles.clone())?;
+let audit = AuditLogStore::connect(&ready, db_handles.clone())?;
 let writer = Arc::new(AuditWriter::new(audit.clone()));
 // Register it in the runtime through `AuditComponent` (above).
 ```
@@ -394,7 +394,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | 删除的 API | 新接入方式 |
 | --- | --- |
 | `aster_forge_db` 的 `audit-log` feature 与 `audit_log` 模块 | `aster_forge_audit` 的 `store` feature |
-| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect_with(&ready, db_handles)`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
+| `aster_forge_db::AuditLogDbStore::new(db)` | `AuditLogStore::connect(&ready, db_handles)`（`ready` 来自 `run_product_migrations` 或 `SchemaPreflight`） |
 | `create_audit_log_row` / `create_audit_log_requests` / `create_audit_log_rows` 等自由函数 | `AuditLogStore` 的方法；事务内写入用 `create_in` / `create_many_in` |
 | `AuditLogDbStore::create_many(Vec<ActiveModel>)`、`create_many_requests` | `create_many(Vec<AuditLogCreate>)` |
 | `audit_log::Model`（查询结果） | `AuditLogEntry` |
@@ -402,7 +402,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | 条目 `com.astercosm.forge.audit/m20261202_000103_audit_logs` | `com.astercosm.forge.audit/m20261204_000001_audit_logs`（#170 之后的条目都未发布，不做兼容） |
 | `aster_forge_db_migration::legacy::{create_audit_logs_table, …, AUDIT_LOG_*}` | `aster_forge_audit::legacy::{…}`，内容不变 |
 | `LegacyImport::audit_logs()` | `aster_forge_audit::legacy::import()` |
-| `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore)`，store 用 `AuditLogStore::connect_with(&ready, db_handles)` 连接（#606）；PostgreSQL、MySQL 上每个进程在 `pool_size` 之外多用一条连接（#457） |
+| `AuditWriter::new(DatabaseConnection)` | `AuditWriter::new(AuditLogStore)`，store 用 `AuditLogStore::connect(&ready, db_handles)` 连接（#606）；PostgreSQL、MySQL 上每个进程在 `pool_size` 之外多用一条连接（#457） |
 | 返回 `aster_forge_db::DbError`（校验失败是 `non_retryable` 文本） | 返回 `AuditLogStoreError`：校验失败是 `InvalidEntry { field, problem }`，数据库失败是 `Database(DbError)`；writer 的 `flush`/`stop`/`snapshot` 和 `WriteFailure` 都改用它 |
 | `AuditRecordError::Invalid(DbError)` | `AuditRecordError::Invalid { field, problem }` |
 | `created_at` 超出 1000-01-01 到 9999-12-31（UTC）：MySQL 报数据库错误，PostgreSQL、SQLite 照存 | 返回 `InvalidEntry { field: CreatedAt, problem: OutOfRange }`，不写入 |

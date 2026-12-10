@@ -192,7 +192,7 @@ pub(crate) async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
         .expect("migrate");
-    AccountStore::connect_with(
+    AccountStore::connect(
         &ready,
         aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
     )
@@ -221,8 +221,8 @@ pub(crate) async fn stores(
     let ready = migrate(db, clock).await.expect("migrate");
     seed_accounts(db, ACCOUNTS).await.expect("accounts");
     (
-        ExternalIdentityStore::connect(&ready).expect("identity store"),
-        ExternalAuthFlowStore::connect(&ready).expect("flow store"),
+        ExternalIdentityStore::connect(&ready, ()).expect("identity store"),
+        ExternalAuthFlowStore::connect(&ready, ()).expect("flow store"),
     )
 }
 

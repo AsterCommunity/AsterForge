@@ -39,7 +39,7 @@ pub const ACCOUNTS_DOMAIN: aster_forge_utils::reverse_dns::ReverseDns =
 ///
 /// It is a `ForgeStore` of [`ACCOUNTS_DOMAIN`]: built only from a `ForgeReady` whose verified set
 /// contains the tables (`accounts::migrations()` extended), with the instance's
-/// [`RegistrationWindow`] (`AccountStore::connect_with(&ready, window)`). Every transaction passed
+/// [`RegistrationWindow`] (`AccountStore::connect(&ready, window)`). Every transaction passed
 /// to it must be on that same database.
 #[derive(Clone)]
 pub struct AccountStore {

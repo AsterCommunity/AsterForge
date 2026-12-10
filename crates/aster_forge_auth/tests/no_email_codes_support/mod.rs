@@ -197,12 +197,12 @@ pub async fn flows(
         TokenKeys::derive(master),
         CooldownKey::derive(master),
         aster_forge_utils::id::RuntimeId::generate(),
-        &aster_forge_audit::AuditLogStore::connect_with(
+        &aster_forge_audit::AuditLogStore::connect(
             ready,
             aster_forge_db::DbHandles::single(db.clone()),
         )
         .expect("audit store"),
-        SecondFactors::Mfa(MfaStore::connect_with(ready, keys).expect("mfa store")),
+        SecondFactors::Mfa(MfaStore::connect(ready, keys).expect("mfa store")),
     )
     .expect("flow stores");
     let backoff = LoginBackoff::new(

@@ -168,7 +168,7 @@ impl AuditLogStoreError {
 type Result<T> = std::result::Result<T, AuditLogStoreError>;
 
 /// The audit log store, over the connection of the `ForgeReady` it was connected from. Build it
-/// once at startup with `AuditLogStore::connect_with(&ready, db_handles.clone())` (the handles
+/// once at startup with `AuditLogStore::connect(&ready, db_handles.clone())` (the handles
 /// its writer opens its connection from) and clone it (clones share the pool).
 ///
 /// Products record audit with one of two semantics (#272), each with one entry point (see the

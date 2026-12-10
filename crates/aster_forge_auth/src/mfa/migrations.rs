@@ -23,7 +23,7 @@ pub(crate) mod names;
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_auth::mfa::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-/// let mfa = MfaStore::connect_with(&ready, MfaSecretKeys::new(master_key))?;
+/// let mfa = MfaStore::connect(&ready, MfaSecretKeys::new(master_key))?;
 /// ```
 #[must_use]
 pub fn migrations() -> ForgeMigrationSet {

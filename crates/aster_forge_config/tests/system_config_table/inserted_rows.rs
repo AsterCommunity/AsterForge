@@ -44,7 +44,7 @@ async fn store_on(
     let ready = migrate_config(db, aster_forge_db::clock::Clock::new(clock))
         .await
         .expect("migrate");
-    SystemConfigStore::connect_with(&ready, config).expect("store")
+    SystemConfigStore::connect(&ready, config).expect("store")
 }
 
 /// An open transaction on a connection of its own that inserted `key` and has not committed.

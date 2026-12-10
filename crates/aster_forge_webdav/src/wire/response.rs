@@ -389,6 +389,8 @@ pub fn backend_error_response(error: &DavBackendError) -> DavResponse {
         DavBackendErrorKind::NotFound => StatusCode::NOT_FOUND,
         DavBackendErrorKind::Forbidden => StatusCode::FORBIDDEN,
         DavBackendErrorKind::Conflict | DavBackendErrorKind::AlreadyExists => StatusCode::CONFLICT,
+        // RFC 4918 §11.5 with no RFC 4331 precondition: a server limit, not quota or disk.
+        DavBackendErrorKind::StorageLimit => StatusCode::INSUFFICIENT_STORAGE,
         DavBackendErrorKind::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
         DavBackendErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
         DavBackendErrorKind::Unsupported => StatusCode::METHOD_NOT_ALLOWED,

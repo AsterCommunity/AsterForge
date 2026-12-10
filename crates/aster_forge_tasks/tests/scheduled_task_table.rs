@@ -73,7 +73,7 @@ impl Tasks {
     /// The store from `ready`, which was made with [`Self::clock`]'s `clock`.
     fn connect(ready: &ForgeReady, clock: ManualClock) -> Self {
         Self {
-            store: ScheduledTaskDbStore::connect(ready).expect("store"),
+            store: ScheduledTaskDbStore::connect(ready, ()).expect("store"),
             clock,
         }
     }

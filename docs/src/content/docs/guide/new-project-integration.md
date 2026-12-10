@@ -230,7 +230,7 @@ impl MigratorTrait for Migrator {
 - presentation。
 - 哪些 action 需要记录、哪些 action 归入业务统计。
 
-写入、批量写入、cursor query、count、distinct user count、delete 用 Forge 的 `AuditLogStore`（启动时用 `AuditLogStore::connect_with(&ready, db_handles.clone())` 构造一次）；要和产品数据同一事务提交时用 `create_in(txn, ..)`：
+写入、批量写入、cursor query、count、distinct user count、delete 用 Forge 的 `AuditLogStore`（启动时用 `AuditLogStore::connect(&ready, db_handles.clone())` 构造一次）；要和产品数据同一事务提交时用 `create_in(txn, ..)`：
 
 ```rust
 state.audit_store.create_in(
@@ -350,7 +350,7 @@ aster_forge_config::define_config_registry! {
 use aster_forge_db::schema::ForgeStore;
 
 // `ready` comes from run_product_migrations with aster_forge_config::system::migrations() extended.
-let system_config_store = aster_forge_config::system::SystemConfigStore::connect_with(
+let system_config_store = aster_forge_config::system::SystemConfigStore::connect(
     &ready,
     aster_forge_config::system::SystemConfigStoreConfig::new(
         &CONFIG_REGISTRY,
