@@ -27,7 +27,8 @@ pub use password::{
 pub use verifier::{
     CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
     CredentialRejection, CredentialRejectionReason, CredentialVerifier,
-    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
+    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, NewPasswordHash,
+    VerifiedCredential,
 };
 
 #[cfg(feature = "credentials")]

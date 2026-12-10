@@ -1,0 +1,91 @@
+//! The administrative writes of an account's row (the account flows' administration), each one
+//! row by its key, of an account the transaction holds.
+
+use aster_forge_db::lock::KeyOrdered;
+use aster_forge_db::transaction::InTransaction;
+use chrono::{DateTime, Utc};
+use sea_orm::sea_query::Expr;
+use sea_orm::{ColumnTrait as _, EntityTrait as _};
+
+use super::entity::{Column, Entity};
+use crate::AccountId;
+use crate::accounts::error::Result;
+use crate::accounts::list::StandingKind;
+use crate::accounts::model::AccountStatus;
+use crate::credentials::PasswordHash;
+
+/// What an administrative change writes to the account's row, besides `updated_at`.
+pub(in crate::accounts) enum RowWrite<'a> {
+    /// A password change is due.
+    RequirePasswordChange,
+    /// A temporary password: its hash and a password change due; an account awaiting a claim
+    /// becomes unchecked (`claimed`).
+    TemporaryPassword {
+        hash: &'a PasswordHash,
+        claimed: bool,
+    },
+    /// Active or disabled.
+    Status(AccountStatus),
+    /// An account awaiting activation becomes unchecked, and leaves its registration window.
+    Activate,
+    /// Another username.
+    Rename(&'a str),
+}
+
+/// Writes `write` to the row of the account `id`, which the transaction holds, at `now`.
+pub(in crate::accounts) async fn write(
+    txn: &impl InTransaction,
+    id: AccountId,
+    write: &RowWrite<'_>,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .update(txn, |update| {
+            let update = update.col_expr(Column::UpdatedAt, Expr::value(now));
+            match write {
+                RowWrite::RequirePasswordChange => {
+                    update.col_expr(Column::MustChangePassword, Expr::value(true))
+                }
+                RowWrite::TemporaryPassword { hash, claimed } => {
+                    let update = update
+                        .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
+                        .col_expr(Column::MustChangePassword, Expr::value(true));
+                    if *claimed {
+                        update.col_expr(
+                            Column::EmailStanding,
+                            Expr::value(StandingKind::Unchecked.as_str()),
+                        )
+                    } else {
+                        update
+                    }
+                }
+                RowWrite::Status(status) => {
+                    update.col_expr(Column::Status, Expr::value(status.as_str()))
+                }
+                RowWrite::Activate => update
+                    .col_expr(
+                        Column::EmailStanding,
+                        Expr::value(StandingKind::Unchecked.as_str()),
+                    )
+                    .col_expr(
+                        Column::RegistrationExpiresAt,
+                        Expr::value(Option::<DateTime<Utc>>::None),
+                    ),
+                RowWrite::Rename(username) => {
+                    update.col_expr(Column::Username, Expr::value(*username))
+                }
+            }
+        })
+        .await?;
+    Ok(())
+}
+
+/// Whether an account row, live or deleted, has `username`: a locking read (shared), as
+/// `create`'s, so `MySQL` answers from the current row and not the transaction's snapshot. The
+/// caller claimed the name first, so a concurrent writer of it waits for this transaction.
+pub(in crate::accounts) async fn name_taken(
+    txn: &impl InTransaction,
+    username: &str,
+) -> Result<bool> {
+    super::exists_shared(txn, Column::Username.eq(username)).await
+}

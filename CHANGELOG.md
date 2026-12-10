@@ -295,6 +295,39 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Administration of an account (#230, #153)** — `AccountFlows::administer_in(held, &changes,
+  ctx)`, under the `AdminHeld` that `AccountStore::lock_for_admin` gives, in the product's
+  transaction: the one way an administrator changes an account, a batch all or nothing (a
+  product's multi-field update is one call; 47, 2026-12-10). A batch naming one kind of change
+  twice, or disabling together with a temporary password, is refused up front
+  (`FlowError::ConflictingChanges`). The new required hook
+  `AccountHooks::may_administer_in(txn, actor, target, &change)` decides each change under the
+  locks; one `false` refuses the batch (each refused change audited,
+  `AccountEvent::AdministrationRefused`, nothing else written). Every check runs before any write,
+  in a fixed order, and the writes follow in that order with one session-version bump. Changes
+  (`AdminChange`):
+  - `RequirePasswordChange` signs the account out everywhere; new sessions are restricted to the
+    change and bearer sessions refused;
+  - `TemporaryPassword(&NewPasswordHash, OtherWaysIn::{Keep, Remove})` sets it with a change due,
+    ends the sessions and the outstanding reset links, mails the "password changed" notice, turns
+    an account awaiting a claim unchecked, and with `Remove` runs `remove_credentials_in`; a
+    disabled account is refused. The hash comes from the new public
+    `CredentialVerifier::hash_new_password`, within the sign-in's password limit: the one way to
+    set an account's password (the reset uses it too);
+  - `Status` ends the sessions, disabling also the reset links;
+  - `EndSessions`;
+  - `Activate` (awaiting activation → unchecked, out of its window);
+  - `RemoveSecondFactor` (through the new `SecondFactors` slot: `Mfa(MfaStore)` or
+    `None(NoSecondFactors)`), which ends the sessions and mails a notice
+    (`FlowMail::SecondFactorRemoved`);
+  - `Rename`, which claims the name as a registration does and reads other accounts' names with
+    a locking read (a held, live or deleted account's name is taken; an account awaiting
+    activation is not renamed unless activated in the same batch).
+  Returns `Administered` (the lock at the last stage, the batch's `AdminOutcome`, the changes
+  written, whether a notice was mailed). Each change is audited as
+  `AccountEvent::Administered(AdminAction)` with `FlowAudit::actor`.
+  **Breaking for the unreleased account flows:** `AccountHooks` gains `may_administer_in`;
+  `FlowStores::connect` takes `SecondFactors`.
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a

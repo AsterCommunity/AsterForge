@@ -300,7 +300,10 @@ async fn taken_key(txn: &impl InTransaction, new: NewAccount<'_>) -> Result<Opti
 }
 
 /// Whether a row matches `condition`, read with a shared lock where the backend has row locks.
-async fn exists_shared(txn: &impl InTransaction, condition: SimpleExpr) -> Result<bool> {
+pub(in crate::accounts) async fn exists_shared(
+    txn: &impl InTransaction,
+    condition: SimpleExpr,
+) -> Result<bool> {
     let mut select = Entity::find().filter(condition);
     if supports_row_locks(txn.get_database_backend()) {
         select = select.lock(LockType::Share);
@@ -540,6 +543,8 @@ impl TryFrom<Model> for DeletedAccount {
     }
 }
 
+#[cfg(feature = "flows")]
+pub(in crate::accounts) mod admin;
 mod list;
 
 #[cfg(feature = "migrations")]
