@@ -430,7 +430,8 @@ async fn one_attempt_budget(world: &World) -> SecondFactorBudget {
     )
 }
 
-/// A code passes only the pending sign-in it was mailed for: a new session given it is rejected.
+/// A code passes only the pending sign-in it was mailed for: a later sign-in of the same account,
+/// or a new session, given it is rejected.
 /// An `EmailCodes` answer passes only the sign-in it was computed for: another account's, or an
 /// earlier sign-in's of the same account, is refused as a product bug, not taken as "none".
 pub(super) async fn email_codes_answers_belong_to_their_sign_in(backend: Backend) {
@@ -449,12 +450,28 @@ pub(super) async fn email_codes_answers_belong_to_their_sign_in(backend: Backend
         Some(EmailCodeSend::Sent { .. })
     ));
     let code = last_code(&world, "user66@example.com").await;
+    // A later continued sign-in of the same account, with no code of its own yet.
+    let later = start(&world, &flows, 66).await.1.expect("pending");
+    let budget = budget(&world).await;
+    assert_eq!(
+        verify(&world, &flows, &sessions, &later, &code, &budget).await,
+        "rejected",
+        "mailed for the earlier sign-in"
+    );
+    let code = {
+        world.clock.set(at(T0 + 61));
+        assert!(matches!(
+            send(&world, &flows, &sessions, &token).await,
+            Some(EmailCodeSend::Sent { .. })
+        ));
+        last_code(&world, "user66@example.com").await
+    };
     assert_eq!(
         start_with(&world, &flows, 66, SecondFactorInput::EmailCode(&code))
             .await
             .0,
         "rejected",
-        "mailed for another sign-in"
+        "a new session: no code was mailed for it"
     );
     // Answers computed in earlier transactions: account 67's (not offered), and an earlier
     // sign-in of 66 (offered).
