@@ -66,6 +66,9 @@ pub enum FlowMail<'a> {
     /// A notice to the account's former address that its address changed
     /// ([`AddressNotice::to`]): by its owner's confirmation, or by an administrator. No link.
     EmailChanged(AddressNotice<'a>),
+    /// A sign-in's email code, to the account's address
+    /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
+    EmailCode(CodeMail<'a>),
 }
 
 impl FlowMail<'_> {
@@ -78,6 +81,7 @@ impl FlowMail<'_> {
             | Self::PasswordChanged(notice)
             | Self::SecondFactorRemoved(notice) => notice.account,
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.account,
+            Self::EmailCode(mail) => mail.account,
         }
     }
 
@@ -91,6 +95,7 @@ impl FlowMail<'_> {
             | Self::PasswordChanged(notice)
             | Self::SecondFactorRemoved(notice) => notice.account.email(),
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.to,
+            Self::EmailCode(mail) => mail.account.email(),
         }
     }
 
@@ -104,6 +109,7 @@ impl FlowMail<'_> {
             | Self::PasswordChanged(notice)
             | Self::SecondFactorRemoved(notice) => notice.key,
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.key,
+            Self::EmailCode(mail) => mail.key,
         }
     }
 
@@ -114,7 +120,9 @@ impl FlowMail<'_> {
     #[must_use]
     pub const fn supersede(&self) -> MailSupersede {
         match self {
-            Self::Link(_) | Self::AddressTaken(_) | Self::AddressInUse(_) => MailSupersede::Unsent,
+            Self::Link(_) | Self::AddressTaken(_) | Self::AddressInUse(_) | Self::EmailCode(_) => {
+                MailSupersede::Unsent
+            }
             Self::PasswordChanged(_) | Self::SecondFactorRemoved(_) | Self::EmailChanged(_) => {
                 MailSupersede::Never
             }
@@ -161,6 +169,44 @@ impl AddressNotice<'_> {
     }
 }
 
+/// A sign-in's email code, for [`FlowMail::EmailCode`]. `Debug` hides the code.
+pub struct CodeMail<'a> {
+    pub(super) account: &'a Account,
+    pub(super) code: &'a str,
+    pub(super) expires_at: DateTime<Utc>,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl CodeMail<'_> {
+    /// The account, as read under its lock; the code goes to its address.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        self.account
+    }
+
+    /// The code's digits.
+    #[must_use]
+    pub const fn code(&self) -> &str {
+        self.code
+    }
+
+    /// When the code stops working, for the mail to name.
+    #[must_use]
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+}
+
+impl std::fmt::Debug for CodeMail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("CodeMail")
+            .field("account", &self.account.id())
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
 /// What [`AccountHooks::flow_audit`] composes an audit entry of. Exhaustive, as [`MailFlow`] is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountEvent {
@@ -203,6 +249,9 @@ pub enum AccountEvent {
     EmailChangeCancelled,
     /// The account's address changed by its owner's confirmation: the new address is proven.
     EmailChanged,
+    /// A sign-in's email code was mailed
+    /// ([`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)).
+    EmailCodeSent,
     /// An email change's link was refused under the lock (the account has another address or
     /// change pending now, or the new address was taken meanwhile).
     EmailChangeRefused,
@@ -234,6 +283,7 @@ impl AccountEvent {
             Self::EmailChangeCancelled => "email_change_cancelled",
             Self::EmailChanged => "email_changed",
             Self::EmailChangeRefused => "email_change_refused",
+            Self::EmailCodeSent => "email_code_sent",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }
@@ -559,6 +609,21 @@ pub trait AccountHooks: Send + Sync + 'static {
         account: &Account,
         credentials_removed: bool,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// Whether email codes are a second factor of `account` (feature `mfa`): the product's
+    /// per-account setting, read under the account's lock at the `Flow` stage of a sign-in
+    /// ([`AccountFlows::email_codes_in`](super::AccountFlows::email_codes_in),
+    /// [`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)). Forge asks
+    /// only for an account whose address is assumed or proven: a code never goes to an address
+    /// nobody vouched for. `true` makes a code needed for a sign-in without TOTP, and lets one pass
+    /// it beside TOTP; return `false` for an account with TOTP to keep email codes from standing
+    /// in for it.
+    #[cfg(feature = "mfa")]
+    fn email_code_factor_in(
+        &self,
+        txn: &AuthTxn<'_, crate::stage::Flow>,
+        account: &Account,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// Whether `actor` may delete `target`
     /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), as

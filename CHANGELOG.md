@@ -295,6 +295,22 @@ cutover: stop old instances before the new one migrates. (#139)
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
+- **Email codes as a second factor (#230, #153)** — `AccountFlows::email_codes_in` decides,
+  under the account's lock, whether email codes are a second factor of a sign-in's account: a
+  new session or a continued sign-in (not a confirmation in place), an assumed or proven address,
+  and the product's new `AccountHooks::email_code_factor_in`. `MfaStore::second_factor_in` takes
+  the answer (`&EmailCodes`, which only `email_codes_in` makes: a product without email codes
+  returns `false` from the hook): a sign-in without TOTP then
+  needs a code, and `SecondFactorInput::EmailCode` passes with the live code mailed to the
+  account's current address (shared `SecondFactorBudget` first, the code's own attempts, a wrong
+  one committed), proving an assumed address. `AccountFlows::send_email_code_in` mails one for a
+  continued sign-in within the account's and the address's allowance (`EmailCodePolicy`,
+  `FlowMail::EmailCode`, superseding an unsent one); the code is bound to that pending sign-in,
+  and mailing it again keeps the attempts the sign-in spent (`EmailCodeSend::SignInAgain` once
+  they run out). An `EmailCodes` answer is bound to its account and sign-in: another's is
+  `EmailCodeError::AnotherSignIn`.
+  **Breaking for the unreleased API:** `MfaStore::second_factor_in`'s new argument,
+  `FlowPolicy::new`'s `EmailCodePolicy`, the new hook, and feature `mfa` now implies `flows`.
 - **Changing an account's address (#230, #153)** — `AccountFlows::request_email_change`,
   `resend_email_change`, `cancel_email_change` and `confirm_email_change`, with a
   `SessionProof`. A new address needs a recent sign-in. A free address and another account's
