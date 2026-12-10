@@ -11,7 +11,6 @@ use crate::{
     path::DavPath,
     ports::backend::{
         DavFileSystem, DavLock, DavLockRefusal, DavLockScope, DavLockSystem, DavRequestResource,
-        DavTarget,
     },
     wire::headers::{
         DavIfEvaluationError, DavTreeDepth, IfHeader, IfStateCondition,
@@ -69,6 +68,20 @@ impl DavMutationCredentials {
         Self {
             principal,
             submitted_lock_tokens: Vec::new(),
+        }
+    }
+
+    /// Credentials that submitted `submitted_lock_tokens`, sorted and each once. Only
+    /// [`resolve_mutation_credentials`] and the `testing` constructors make them.
+    pub(crate) fn with_tokens(
+        principal: DavPrincipal,
+        mut submitted_lock_tokens: Vec<String>,
+    ) -> Self {
+        submitted_lock_tokens.sort();
+        submitted_lock_tokens.dedup();
+        Self {
+            principal,
+            submitted_lock_tokens,
         }
     }
 
@@ -291,22 +304,26 @@ pub(crate) fn is_expired(timeout_at: Option<SystemTime>, now: SystemTime) -> boo
 ///
 /// Returns an error when the header evaluates to false (412, RFC 4918 §10.4.3) or the state it
 /// refers to cannot be read.
-pub async fn resolve_mutation_credentials<T: DavTarget>(
+pub async fn resolve_mutation_credentials<F, L>(
     principal: DavPrincipal,
-    filesystem: &dyn DavFileSystem<Target = T>,
-    lock_system: &dyn DavLockSystem<Target = T>,
-    request: &DavRequestResource<'_, T>,
+    filesystem: &F,
+    lock_system: &L,
+    request: &DavRequestResource<'_, F::Target>,
     prefix: &str,
-) -> Result<DavMutationCredentials, DavIfEvaluationError> {
+) -> Result<DavMutationCredentials, DavIfEvaluationError>
+where
+    F: DavFileSystem,
+    L: DavLockSystem<Target = F::Target>,
+{
     enforce_if_header_with_backends(filesystem, lock_system, request, prefix).await?;
-    Ok(DavMutationCredentials {
+    Ok(DavMutationCredentials::with_tokens(
         principal,
-        submitted_lock_tokens: request
+        request
             .head()
             .if_header
             .as_ref()
             .map_or_else(Vec::new, submitted_lock_tokens),
-    })
+    ))
 }
 
 /// Returns every lock token in an `If` header, once each.
