@@ -143,6 +143,8 @@ struct Record {
     /// The account each administrative audit named while live, with its status, for the
     /// deletion's audit.
     audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
+    /// What `account_created_in` was told: the account a provider created, and its display name.
+    created: Mutex<Vec<(AccountId, Option<String>)>>,
     /// `email_code_factor_in` says email codes are a second factor of these accounts.
     email_codes: Mutex<HashSet<AccountId>>,
     /// `admits_new_address_in` refuses every address.
@@ -196,7 +198,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 15] = [
+const EVENTS: [AccountEvent; 18] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -212,6 +214,9 @@ const EVENTS: [AccountEvent; 15] = [
     AccountEvent::EmailChanged,
     AccountEvent::EmailChangeRefused,
     AccountEvent::EmailCodeSent,
+    AccountEvent::CreatedThroughProvider,
+    AccountEvent::ProvenThroughProvider,
+    AccountEvent::IdentityLinked,
 ];
 
 /// Every event, the administrative ones of each action included.

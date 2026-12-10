@@ -10,7 +10,7 @@ use openidconnect::core::{
 };
 use openidconnect::{ClientId, IssuerUrl, Nonce};
 
-use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind, MicrosoftTenantId};
 use crate::{
     ExternalAuthError, ExternalAuthFieldProblem, ProviderFailure, ProviderProblem, ProviderStep,
     Result,
@@ -259,6 +259,16 @@ async fn exchange_microsoft_callback(
             &profile.identity_namespace,
             ProviderStep::IdToken,
         )?;
+        // `Display` of the verified token emits the signing input it was verified over
+        // (openidconnect 4.1 `JsonWebToken::serialize`: `{signing_input}.{signature}`), so the
+        // payload read here is the verified one.
+        let payload = verified_payload(&id_token.to_string());
+        profile.tenant = payload
+            .as_ref()
+            .and_then(|payload| token_tenant(payload, &profile.identity_namespace));
+        profile.domain_owner_verified = payload.as_ref().is_some_and(|payload| {
+            member_with_verified_domain(payload, &profile.identity_namespace)
+        });
         Ok(profile)
     }
     .await;
@@ -292,6 +302,85 @@ fn microsoft_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
 /// the untrusted claim can never pass through.
 fn apply_microsoft_profile_overrides(profile: &mut ExternalAuthProfile) {
     profile.email_verified = false;
+}
+
+/// The payload of a compact JWT whose signature, issuer, audience and nonce were checked; `None`
+/// when it doesn't decode.
+fn verified_payload(token: &str) -> Option<serde_json::Value> {
+    use base64::Engine as _;
+    let payload = token.split('.').nth(1).and_then(|payload| {
+        base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .decode(payload)
+            .ok()
+    })?;
+    serde_json::from_slice(&payload).ok()
+}
+
+/// The tenant that issued a verified token (`payload`): its `tid`, when it is a tenant ID equal to
+/// the tenant of the token's (checked) `issuer`; `None` otherwise.
+fn token_tenant(payload: &serde_json::Value, issuer: &str) -> Option<MicrosoftTenantId> {
+    let tid = MicrosoftTenantId::parse(payload.get("tid")?.as_str()?)?;
+    let issued_by = microsoft_tenant_from_issuer_string(issuer).ok()?;
+    (issued_by == tid.as_str()).then_some(tid)
+}
+
+/// Whether a verified token (`payload`, issued by `issuer`) is its tenant's own member's, with
+/// the address's domain verified by that tenant. A B2B guest is homed elsewhere: an `idp` claim
+/// other than the issuer, or `acct` other than 0. The domain: Microsoft's `xms_edov` optional
+/// claim (email domain owner verified), `true` only; absent or anything else fails closed.
+fn member_with_verified_domain(payload: &serde_json::Value, issuer: &str) -> bool {
+    let member = payload
+        .get("idp")
+        .is_none_or(|idp| idp.as_str() == Some(issuer))
+        && payload
+            .get("acct")
+            .is_none_or(|acct| acct.as_i64() == Some(0));
+    member && payload.get("xms_edov") == Some(&serde_json::Value::Bool(true))
+}
+
+/// The tenant a Microsoft provider's policy trusts for its authoritative domains
+/// (`sign_in::ProviderPolicy::trusted_tenant`, feature `flows`): `tenant`, a tenant ID, when
+/// `provider` is a Microsoft provider configured with that one tenant. A sign-in counts as
+/// authoritative through it only when the verified token was issued by that tenant to one of its
+/// members whose domain it verified ([`ExternalAuthProfile::tenant`],
+/// [`ExternalAuthProfile::domain_owner_verified`]): enable the `xms_edov` optional claim in the
+/// app registration, or no address counts. Call it where the product saves the provider, so a
+/// wrong setting is refused there (fail fast). Where it builds the policy from its row at run
+/// time, an error means the row changed outside that check: treat the tenant as untrusted
+/// (`None`) and log a warning, so sign-ins go on without the authority instead of failing.
+///
+/// # Errors
+///
+/// [`ExternalAuthError::InvalidInput`] for `trusted_tenant`:
+/// [`ExternalAuthFieldProblem::NotSupported`] for another provider kind,
+/// [`ExternalAuthFieldProblem::NotSingleTenant`] for `common`, `organizations`, `consumers` or
+/// anything but a tenant ID, and [`ExternalAuthFieldProblem::NotConfiguredTenant`] when the
+/// provider is configured with another tenant or several. A provider whose own tenant setting is
+/// invalid answers that error.
+pub fn trusted_tenant(
+    provider: &ExternalAuthProviderConfig,
+    tenant: &str,
+) -> Result<MicrosoftTenantId> {
+    let refused = |problem| ExternalAuthError::invalid("trusted_tenant", problem);
+    if provider.provider_kind != ExternalAuthProviderKind::Microsoft {
+        return Err(refused(ExternalAuthFieldProblem::NotSupported));
+    }
+    let tenant = MicrosoftTenantId::parse(tenant.trim())
+        .ok_or_else(|| refused(ExternalAuthFieldProblem::NotSingleTenant))?;
+    let configured =
+        microsoft_tenant_from_issuer_string(&microsoft_effective_issuer_url(provider)?)?;
+    if configured != tenant.as_str() {
+        return Err(refused(ExternalAuthFieldProblem::NotConfiguredTenant));
+    }
+    Ok(tenant)
+}
+
+impl MicrosoftTenantId {
+    /// `value` as a tenant ID (a UUID, any case), lowercased; `None` for anything else, the
+    /// multi-tenant aliases included.
+    fn parse(value: &str) -> Option<Self> {
+        is_microsoft_tenant_id(value).then(|| Self(value.to_ascii_lowercase()))
+    }
 }
 
 async fn test_microsoft_provider(

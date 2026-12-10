@@ -116,6 +116,12 @@ pub struct TakenAddress<'t> {
 }
 
 impl<'t> TakenAddress<'t> {
+    /// The transaction, without an account, for a flow that goes on after the refusal.
+    #[cfg(feature = "flows")]
+    pub(crate) fn into_auth(self) -> AuthTxn<'t, stage::Open, stage::NoAccount> {
+        self.auth
+    }
+
     /// The witness, for the product's own SQL in the refused registration's transaction.
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, stage::Open, stage::NoAccount> {

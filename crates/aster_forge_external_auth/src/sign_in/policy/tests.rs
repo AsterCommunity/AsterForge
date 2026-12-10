@@ -1,0 +1,118 @@
+//! How much a sign-in's claims vouch for an address (D5, R10, O45).
+
+use super::*;
+
+const TENANT_ID: &str = "11111111-2222-3333-4444-555555555555";
+const OTHER_TENANT_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+fn policy(kind: ExternalAuthProviderKind) -> ProviderPolicy {
+    ProviderPolicy {
+        enabled: true,
+        kind,
+        account_creation: AccountCreation::Immediate,
+        registration_open: true,
+        allowed_domains: None,
+        authoritative_domains: vec!["corp.example".to_owned()],
+        trusted_tenant: None,
+        display_name: "Provider".to_owned(),
+    }
+}
+
+fn profile(verified: bool, tenant: Option<&str>) -> ExternalAuthProfile {
+    member(verified, tenant, true)
+}
+
+/// A profile from `tenant`, its domain verified by the tenant (`xms_edov` of a member) or not.
+fn member(
+    verified: bool,
+    tenant: Option<&str>,
+    domain_owner_verified: bool,
+) -> ExternalAuthProfile {
+    let mut profile = ExternalAuthProfile::new(
+        format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
+        "subject".to_owned(),
+    );
+    profile.email_verified = verified;
+    profile.tenant = tenant.map(|tenant| MicrosoftTenantId(tenant.to_owned()));
+    profile.domain_owner_verified = domain_owner_verified;
+    profile
+}
+
+fn email(address: &str) -> NormalizedEmail {
+    NormalizedEmail::parse(address).expect("an address")
+}
+
+/// A provider that reports the address verified: authoritative in its domains, verified
+/// elsewhere; Microsoft and QQ never count as reporting it.
+#[test]
+fn a_verified_flag_counts_only_where_it_means_something() {
+    let corp = email("ann@corp.example");
+    let mail = email("ann@mail.example");
+    let oidc = policy(ExternalAuthProviderKind::Oidc);
+    assert_eq!(
+        oidc.evidence(&profile(true, None), &corp),
+        Evidence::Authoritative
+    );
+    assert_eq!(
+        oidc.evidence(&profile(true, None), &mail),
+        Evidence::Verified
+    );
+    assert_eq!(oidc.evidence(&profile(false, None), &corp), Evidence::None);
+    for kind in [
+        ExternalAuthProviderKind::Microsoft,
+        ExternalAuthProviderKind::Qq,
+    ] {
+        let policy = policy(kind);
+        assert_eq!(
+            policy.evidence(&profile(true, None), &corp),
+            Evidence::None,
+            "{kind:?}"
+        );
+        assert_eq!(
+            policy.evidence(&profile(true, None), &mail),
+            Evidence::None,
+            "{kind:?}"
+        );
+    }
+}
+
+/// A trusted tenant vouches for its authoritative domains only in a token it issued (nOAuth):
+/// another tenant's token, a token without a tenant, an address outside the domains, and another
+/// provider kind never count.
+#[test]
+fn a_trusted_tenant_vouches_only_for_its_own_tokens() {
+    let corp = email("ann@corp.example");
+    let mut microsoft = policy(ExternalAuthProviderKind::Microsoft);
+    microsoft.trusted_tenant = Some(MicrosoftTenantId(TENANT_ID.to_owned()));
+    assert_eq!(
+        microsoft.evidence(&profile(false, Some(TENANT_ID)), &corp),
+        Evidence::Authoritative
+    );
+    assert_eq!(
+        microsoft.evidence(&profile(false, Some(OTHER_TENANT_ID)), &corp),
+        Evidence::None,
+        "another tenant's token"
+    );
+    assert_eq!(
+        microsoft.evidence(&profile(false, None), &corp),
+        Evidence::None,
+        "no tenant"
+    );
+    assert_eq!(
+        microsoft.evidence(&member(false, Some(TENANT_ID), false), &corp),
+        Evidence::None,
+        "the tenant's token for a guest, or without xms_edov"
+    );
+    assert_eq!(
+        microsoft.evidence(&profile(false, Some(TENANT_ID)), &email("ann@mail.example")),
+        Evidence::None,
+        "outside the authoritative domains"
+    );
+    let mut qq = microsoft.clone();
+    qq.kind = ExternalAuthProviderKind::Qq;
+    assert_eq!(
+        qq.evidence(&profile(true, Some(TENANT_ID)), &corp),
+        Evidence::None,
+        "QQ never vouches"
+    );
+}

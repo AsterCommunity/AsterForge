@@ -49,6 +49,8 @@ fn profile_shows_only_the_namespace_and_presence() {
         email_verified: true,
         display_name: Some("Canary Person".into()),
         preferred_username: None,
+        tenant: None,
+        domain_owner_verified: false,
     };
     let debug = format!("{profile:?}");
     assert_hidden(&debug);
