@@ -1,37 +1,13 @@
-/// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
-/// digits (names up to 16 bytes), so distinct names are distinct ids.
-fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
-    let hex: String = name
-        .bytes()
-        .flat_map(|byte| [byte >> 4, byte & 0x0f])
-        .filter_map(|nibble| char::from_digit(u32::from(nibble), 16))
-        .collect();
-    assert!(hex.len() <= 32, "test owner name too long: {name}");
-    aster_forge_utils::id::RuntimeId::parse(&format!("runtime-{hex:0<32}"))
-        .expect("a valid runtime id")
-}
-
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use chrono::{DateTime, Utc};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
-/// The lease the leased-runtime tests run under.
-const TEST_LEASE: aster_forge_utils::reverse_dns::ReverseDns =
-    aster_forge_utils::reverse_dns::ReverseDns::new("test.background");
-
 use super::{
-    BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP, BackgroundTaskDispatchBackoff,
-    BackgroundTaskDispatchIteration, BackgroundTaskDispatchTrigger, BackgroundTasks, PeriodicTask,
-    RecordedTaskHooks, drain_task_handles, effective_jitter_cap, periodic_sleep_duration,
-    run_dispatch_worker, run_leased_background_tasks, run_periodic_task,
-    run_recorded_task_iteration,
-};
-use aster_forge_runtime::{
-    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
-    RuntimeLeaseStore,
+    BackgroundTasks, PeriodicTask, RecordedTaskHooks, drain_task_handles, effective_jitter_cap,
+    periodic_sleep_duration, run_periodic_task, run_recorded_task_iteration,
 };
 use aster_forge_utils::time::ManualClock;
 use std::time::Duration;
@@ -65,7 +41,7 @@ fn periodic_sleep_duration_is_unchanged_without_jitter() {
 fn periodic_sleep_duration_raises_zero_interval_to_one_second_floor() {
     // A zero interval would hot-spin the runner loop; the scheduled variant would
     // tight-loop against the database. The dispatch worker already enforces the
-    // same floor via effective_dispatch_base_interval.
+    // same floor via the consumer backoff's base interval.
     assert_eq!(
         periodic_sleep_duration(Duration::ZERO, None),
         Duration::from_secs(1)
@@ -93,9 +69,32 @@ async fn drain_task_handles_counts_panics_and_ignores_cancellation() {
 
     // The panicked worker is the only one reported: the aborted worker ends in
     // cancellation, which is the expected outcome after abort_all.
-    let panicked = drain_task_handles(&mut handles).await;
+    let logs = aster_forge_logging::test_support::CapturedLogs::new();
+    let panicked = logs.capture_future(drain_task_handles(&mut handles)).await;
 
     assert_eq!(panicked, 1);
+    // The payload may be a product's text: only DEBUG carries it, escaped; ERROR has the kind.
+    let events = logs.events();
+    let error = events
+        .iter()
+        .find(|event| event.message == "background task worker panicked")
+        .expect("the panic is reported");
+    assert_eq!(error.level, aster_forge_logging::Level::Error);
+    assert_eq!(error.field("error_kind"), Some("panic"));
+    assert!(error.field("task_id").is_some());
+    assert!(
+        error
+            .fields
+            .iter()
+            .all(|(_, value)| !value.contains("worker exploded")),
+        "{error:?}"
+    );
+    let payload = events
+        .iter()
+        .find(|event| event.message == "background task worker panic payload")
+        .expect("the payload is logged at DEBUG");
+    assert_eq!(payload.level, aster_forge_logging::Level::Debug);
+    assert!(payload.field("error").unwrap().contains("worker exploded"));
 }
 
 #[test]
@@ -159,84 +158,6 @@ async fn external_shutdown_token_stops_background_worker_before_shutdown_join() 
         .expect("background worker should report shutdown");
 
     tasks.shutdown().await;
-}
-
-#[derive(Clone)]
-struct AlwaysAcquireLeaseStore;
-
-#[async_trait::async_trait]
-impl RuntimeLeaseStore for AlwaysAcquireLeaseStore {
-    type Error = std::convert::Infallible;
-
-    async fn try_acquire(
-        &self,
-        _claim: RuntimeLeaseClaim<'_>,
-    ) -> Result<RuntimeLeaseAcquire, Self::Error> {
-        Ok(RuntimeLeaseAcquire::Acquired { generation: 7 })
-    }
-
-    async fn renew(&self, _fence: &RuntimeLeaseFence, _ttl: Duration) -> Result<bool, Self::Error> {
-        Ok(true)
-    }
-
-    async fn release(&self, _fence: &RuntimeLeaseFence) -> Result<(), Self::Error> {
-        Ok(())
-    }
-}
-
-#[tokio::test]
-async fn leased_background_tasks_shutdown_stops_owned_worker_group() {
-    let shutdown_token = CancellationToken::new();
-    let (started_tx, started_rx) = oneshot::channel();
-    let (stopped_tx, stopped_rx) = oneshot::channel();
-    let started_tx = Arc::new(std::sync::Mutex::new(Some(started_tx)));
-    let stopped_tx = Arc::new(std::sync::Mutex::new(Some(stopped_tx)));
-    let handle = tokio::spawn(run_leased_background_tasks(
-        AlwaysAcquireLeaseStore,
-        RuntimeLeaseConfig::new(TEST_LEASE, owner("runtime-a"))
-            .ttl(Duration::from_millis(100))
-            .renew_interval(Duration::from_millis(10)),
-        shutdown_token.clone(),
-        move |leased_shutdown_token, fence: RuntimeLeaseFence| {
-            assert_eq!(
-                fence.generation, 7,
-                "the store's generation reaches the workers"
-            );
-            assert_eq!(fence.owner_id, owner("runtime-a"));
-            let mut tasks = BackgroundTasks::with_shutdown_token(leased_shutdown_token.clone());
-            let started_tx = started_tx.clone();
-            let stopped_tx = stopped_tx.clone();
-            tasks.push(async move {
-                if let Some(started_tx) = started_tx
-                    .lock()
-                    .expect("test sender mutex should not be poisoned")
-                    .take()
-                {
-                    let _ = started_tx.send(());
-                }
-                leased_shutdown_token.cancelled().await;
-                if let Some(stopped_tx) = stopped_tx
-                    .lock()
-                    .expect("test sender mutex should not be poisoned")
-                    .take()
-                {
-                    let _ = stopped_tx.send(());
-                }
-            });
-            tasks
-        },
-    ));
-
-    tokio::time::timeout(Duration::from_millis(100), started_rx)
-        .await
-        .expect("leased worker should start")
-        .expect("leased worker should report startup");
-    shutdown_token.cancel();
-    tokio::time::timeout(Duration::from_millis(100), stopped_rx)
-        .await
-        .expect("leased worker should observe shutdown")
-        .expect("leased worker should report shutdown");
-    handle.await.expect("lease supervisor should stop cleanly");
 }
 
 #[tokio::test]
@@ -378,186 +299,4 @@ async fn pre_cancelled_shutdown_token_skips_periodic_startup_iteration() {
     .await;
 
     assert_eq!(calls.load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn dispatch_worker_runs_startup_and_wakeup_iterations() {
-    #[derive(Clone)]
-    struct State {
-        notify: Arc<Notify>,
-        calls: Arc<AtomicUsize>,
-    }
-
-    let shutdown_token = CancellationToken::new();
-    let state = State {
-        notify: Arc::new(Notify::new()),
-        calls: Arc::new(AtomicUsize::new(0)),
-    };
-    let calls = state.calls.clone();
-
-    let worker = tokio::spawn(run_dispatch_worker(
-        "dispatch",
-        shutdown_token.clone(),
-        state.clone(),
-        |_| Duration::from_mins(1),
-        |_| Duration::from_mins(2),
-        |state: State| async move {
-            state.notify.notified().await;
-        },
-        |state: State, _shutdown| async move {
-            state.calls.fetch_add(1, Ordering::SeqCst);
-            BackgroundTaskDispatchIteration::idle()
-        },
-    ));
-
-    while calls.load(Ordering::SeqCst) == 0 {
-        tokio::task::yield_now().await;
-    }
-    state.notify.notify_one();
-    while calls.load(Ordering::SeqCst) < 2 {
-        tokio::task::yield_now().await;
-    }
-
-    shutdown_token.cancel();
-    worker.await.expect("dispatch worker should stop cleanly");
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
-}
-
-#[test]
-fn background_task_dispatch_zero_base_interval_uses_minimum_delay() {
-    let base = Duration::ZERO;
-    let max = Duration::from_secs(30);
-    let mut backoff = BackgroundTaskDispatchBackoff::new(base, max);
-
-    assert_eq!(backoff.sleep_duration(base, max), Duration::from_secs(1));
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), Duration::from_secs(2));
-}
-
-#[test]
-fn background_task_dispatch_backoff_grows_on_idle_and_caps() {
-    let base = Duration::from_secs(5);
-    let max = Duration::from_secs(30);
-    let mut backoff = BackgroundTaskDispatchBackoff::new(base, max);
-
-    assert_eq!(backoff.sleep_duration(base, max), base);
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), Duration::from_secs(10));
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), Duration::from_secs(20));
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), max);
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), max);
-}
-
-#[test]
-fn background_task_dispatch_backoff_resets_on_wakeup_and_activity() {
-    let base = Duration::from_secs(5);
-    let max = Duration::from_mins(1);
-    let mut backoff = BackgroundTaskDispatchBackoff::new(base, max);
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), Duration::from_secs(20));
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Wakeup,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), base);
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), Duration::from_secs(10));
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::active(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), base);
-}
-
-#[test]
-fn background_task_dispatch_backoff_never_polls_faster_than_normal_after_error() {
-    let base = Duration::from_secs(30);
-    let max = Duration::from_mins(2);
-    let mut backoff = BackgroundTaskDispatchBackoff::new(base, max);
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::failed(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), base);
-
-    let short_base = Duration::from_secs(1);
-    let mut short_backoff = BackgroundTaskDispatchBackoff::new(short_base, max);
-    short_backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::failed(),
-        short_base,
-        max,
-    );
-    assert_eq!(
-        short_backoff.sleep_duration(short_base, max),
-        BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP
-    );
-
-    backoff.record_iteration(
-        BackgroundTaskDispatchTrigger::Timer,
-        BackgroundTaskDispatchIteration::idle(),
-        base,
-        max,
-    );
-    assert_eq!(backoff.sleep_duration(base, max), Duration::from_mins(1));
 }

@@ -1800,6 +1800,56 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One background-task component, and Forge runs the consumers (breaking, #604, #607)** —
+  `aster_forge_tasks` built its runtime component four ways (`background_task_component`,
+  `_from_shutdown`, `_with_definitions`, `_with_definitions_from_shutdown`, with four types), and
+  every product ran each `TaskConsumer` by hand: a spawn closure calling `run_task_consumer` with
+  its own cancellation token and `TaskRuntimeStatus`. `BackgroundTaskComponent::new(name)` (feature
+  `runtime-component`) replaces all of it, with chained options: `.spawn(|stop| tasks)` for product
+  workers, `.consumer(consumer, config)` for a consumer Forge runs, `.definitions(iter)` for the
+  task descriptors (filter the iterator for a group that mounts part of a catalog) and
+  `.after_service()`. `consumer_statuses()` returns one status per consumer for the product's role
+  health. Registered on a runtime, the group stops with the runtime's shutdown token; its
+  `background_tasks` shutdown phase joins every worker, so the components that depend on it shut
+  down only after claiming stopped and running tasks ended. A consumer whose shutdown budget is
+  refused does not run and fails the required startup phase `task_consumer_config`. The same
+  component registers into a bare `RuntimeComponentRegistry` for graph tests. Migration: build the
+  group with `BackgroundTaskComponent::new` and take the statuses from it; delete the spawn
+  closures and tokens. Removed with no replacement: the four constructors and their types,
+  `run_task_consumer` and `TaskConsumerReport` (the runner logs its report at INFO when it stops).
+- **`TaskConsumer` takes `impl Future` methods, a required name and a real error (breaking, #604)**
+  — the trait no longer uses `async_trait` (write `async fn` in the impl, drop the attribute);
+  `name()` has no default (it was `type_name`, not stable); `Error` is `std::error::Error + Send +
+  Sync + 'static`, logged at DEBUG with its chain escaped, while WARN carries only `error_kind()`.
+- **`TaskRuntimeStatus` is made only by Forge (breaking, #604)** — one status per runner is now
+  enforced by type: no `Default`. A consumer's comes from
+  `BackgroundTaskComponent::consumer_statuses()`, a scheduled group's from
+  `LeasedScheduledRuntimeConfig::status()` (which replaces the `.status(status)` setter: build the
+  config before the spawn closure and read its status). Product tests of role health use
+  `TaskRuntimeStatus::unstarted()` (feature `test-support`).
+- **Zero-caller task runtime pieces removed or made private (breaking, API audit)** — removed:
+  `run_dispatch_worker` (a second consumer loop), `run_leased_background_tasks` (use
+  `LeasedScheduledRuntimeConfig::run`), `dispatch_lanes`, `boxed_task_future`. Now crate-private:
+  `run_with_concurrency_limit`, `run_claimed_task_batch`, `run_task_heartbeat_loop`,
+  `evaluate_heartbeat_result`, `stop_task_heartbeat`, `run_recorded_task_iteration`,
+  `run_scheduled_periodic_task`, `ScheduledPeriodicTask`, `run_scheduled_claim_renewal_loop`,
+  `scheduled_claim_renew_interval`, `periodic_sleep_duration`, `effective_jitter_cap`,
+  `effective_dispatch_base_interval`, `effective_dispatch_max_interval`,
+  `BackgroundTaskDispatch{Backoff,Trigger,Iteration}` and
+  `BACKGROUND_TASK_DISPATCH_ERROR_BACKOFF_CAP`. None had a caller outside the crate in Forge,
+  AsterDrive or AsterYggdrasil.
+- **The pass-by-pass dispatch engine is test support only (breaking, #604 review)** —
+  `drain_dispatcher` and `run_claimed_task_batch_with_store` claimed new work at every pass, so a
+  shutdown drain built on them kept claiming while the process stopped. Production now stops
+  through the consumer's runner (stop claiming, finish running tasks, join, in the
+  `background_tasks` phase). Both remain, behind feature `test-support` (`[dev-dependencies]`
+  only), for product tests that step a queue deterministically. Inside `TaskConsumer::execute`, use
+  `process_claimed_task`.
+- **Worker panics and execution failures log less (#604 review)** — a background worker's panic
+  is logged at ERROR with its `task_id` and `error_kind = "panic"` only; its payload, which may be
+  a product's text, is logged at DEBUG, escaped. A consumer's execution failures are
+  edge-triggered like its claim failures: the first of a run at WARN, repeats at DEBUG, and
+  `task consumer executions recovered` at INFO.
 - **No test code in the middleware's rate limiter (`aster_forge_middleware`, #615)** — the
   in-process limiter had a `#[cfg(test)]` sweep counter incremented in its production sweep, and
   the tier had `#[cfg(test)]` accessors. Both are gone; every sweep (on the interval, or by

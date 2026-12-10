@@ -14,7 +14,7 @@ New services should aim for a thin entrypoint:
 aster_forge_runtime::AsterRuntime::builder()
     .component(http_component(...))
     .component(database_component(...))
-    .component(background_task_component(...))
+    .component(BackgroundTaskComponent::new(..).spawn(..).consumer(..))
     .component(mail_outbox_component(...))
     .component(audit_component(...))
     .run()
