@@ -119,8 +119,11 @@ fn a_group_reads_and_validates_against_the_other_groups() {
 
 /// A checked value of a later group carries its index in the whole registry, which names its
 /// own definition: the store finds the definition by that index.
+#[cfg(feature = "store")]
 #[test]
 fn a_checked_value_indexes_the_whole_registry() {
+    use super::super::{ConfigDefinition, StoreRegistry};
+
     let lookup = product::REGISTRY.lookup(HashMap::<String, String>::new());
     for (index, key) in ["site_name", "signup_open", "invite_only", "mail_sender"]
         .into_iter()
@@ -130,13 +133,10 @@ fn a_checked_value_indexes_the_whole_registry() {
             .normalize_value(&lookup, key, "true")
             .unwrap();
         assert_eq!(checked.index(), index, "{key}");
-        #[cfg(feature = "store")]
         assert_eq!(
-            super::super::StoreRegistry::definition_at(&product::REGISTRY, index)
-                .map(super::super::ConfigDefinition::key),
+            StoreRegistry::definition_at(&product::REGISTRY, index).map(ConfigDefinition::key),
             Some(key)
         );
     }
-    #[cfg(feature = "store")]
-    assert!(super::super::StoreRegistry::definition_at(&product::REGISTRY, 4).is_none());
+    assert!(StoreRegistry::definition_at(&product::REGISTRY, 4).is_none());
 }
