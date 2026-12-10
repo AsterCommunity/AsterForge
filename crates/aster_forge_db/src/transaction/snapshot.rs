@@ -36,12 +36,9 @@ fn snapshot_config(backend: DatabaseBackend) -> (Option<IsolationLevel>, Option<
 /// Pass the reader handle: on `SQLite` the writer pool has a single connection
 /// that the snapshot would hold for its whole lifetime.
 ///
-/// Like [`super::begin`], it is cancellation-safe. Prefer [`with_read_snapshot`], which also releases the transaction.
-///
-/// # Errors
-///
-/// Returns an error when the transaction cannot be started.
-pub async fn begin_read_snapshot<C>(db: &C) -> Result<C::Transaction>
+/// Like [`super::begin`], it is cancellation-safe. Crate-private (#611): [`with_read_snapshot`]
+/// is the one public entry, which also releases the snapshot.
+pub(crate) async fn begin_read_snapshot<C>(db: &C) -> Result<C::Transaction>
 where
     C: RootConnection + ConnectionTrait,
 {
@@ -55,8 +52,7 @@ where
     .map_err(|error| super::driver_error(crate::DriverStage::Begin, error))
 }
 
-/// Runs `operation` inside a read snapshot ([`begin_read_snapshot`]) and
-/// releases it afterwards.
+/// Runs `operation` inside a read snapshot and releases it afterwards.
 ///
 /// Use it when a response is assembled from several queries that must agree
 /// with each other, such as a selection and its projection. The result is

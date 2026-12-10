@@ -2,8 +2,8 @@
 //! boundaries on ties and `NULL`s, the cursor tied to its order, combined filters, the half-open
 //! range and the limit bounds.
 
+use aster_forge_api::SortOrder;
 use aster_forge_audit::{AuditLogQueryError, AuditLogSortKey, AuditLogSortValue};
-use aster_forge_db::sort::SortOrder;
 
 use super::csv_export::{SORT_KEYS, expected_order};
 use super::*;

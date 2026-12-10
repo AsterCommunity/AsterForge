@@ -293,7 +293,6 @@ fn the_policy_limits_the_result() {
         max_elements: 2,
         max_text_bytes: 2,
         max_events: 5,
-        ..POLICY
     };
     let fragment = XmlFragment::from_element(element, exact).expect("exact limits");
     assert_eq!(fragment.as_str(), expected);
