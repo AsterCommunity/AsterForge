@@ -248,6 +248,11 @@ impl<B: Bounds> FromStr for Bounded<B> {
     type Err = SettingError;
 
     fn from_str(value: &str) -> Result<Self, SettingError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "every `ParseIntError` kind is `NotANumber` (documented above), and \
+                      `SettingError` never carries the value"
+        )]
         let value = value
             .trim()
             .parse::<u64>()
@@ -358,6 +363,11 @@ impl FromStr for FiniteF32 {
     type Err = SettingError;
 
     fn from_str(value: &str) -> Result<Self, SettingError> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`ParseFloatError` only says the text is not a number, and `SettingError` \
+                      never carries the value"
+        )]
         let value = value
             .trim()
             .parse::<f32>()

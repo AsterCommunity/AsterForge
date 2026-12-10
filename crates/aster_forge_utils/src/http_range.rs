@@ -53,7 +53,8 @@ impl HttpByteRange {
         Ok(Self {
             start,
             end,
-            length: end - start + 1,
+            // `start <= end < total_size`, so neither operation saturates.
+            length: end.saturating_sub(start).saturating_add(1),
             total_size,
         })
     }
@@ -134,7 +135,13 @@ pub fn parse_single_byte_range(
 ) -> Result<HttpByteRange, HttpRangeError> {
     let set = parse_byte_ranges(raw, total_size, raw.len(), 1).map_err(|error| match error {
         HttpRangeError::TooManyRanges => HttpRangeError::MultipleRangesUnsupported,
-        other => other,
+        other @ (HttpRangeError::UnsupportedUnit
+        | HttpRangeError::MultipleRangesUnsupported
+        | HttpRangeError::HeaderTooLong
+        | HttpRangeError::Malformed
+        | HttpRangeError::InvalidNumber
+        | HttpRangeError::EmptyRepresentation
+        | HttpRangeError::Unsatisfiable) => other,
     })?;
     set.into_ranges()
         .into_iter()
@@ -220,7 +227,13 @@ fn parse_byte_range_spec(
             return Ok(None);
         }
         let length = suffix_length.min(total_size);
-        return HttpByteRange::new(total_size - length, total_size - 1, total_size).map(Some);
+        // `0 < length <= total_size`, so neither subtraction saturates.
+        return HttpByteRange::new(
+            total_size.saturating_sub(length),
+            total_size.saturating_sub(1),
+            total_size,
+        )
+        .map(Some);
     }
 
     let start = parse_bound(start_raw)?;
@@ -235,10 +248,17 @@ fn parse_byte_range_spec(
     if total_size == 0 || start >= total_size {
         return Ok(None);
     }
-    let end = end.unwrap_or(total_size - 1).min(total_size - 1);
+    // `total_size` is positive here, so the subtraction never saturates.
+    let last = total_size.saturating_sub(1);
+    let end = end.unwrap_or(last).min(last);
     HttpByteRange::new(start, end, total_size).map(Some)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "every `ParseIntError` kind (empty, a non-digit, beyond `u64`) is `InvalidNumber`, \
+              and the error stays `Copy`"
+)]
 fn parse_bound(value: &str) -> Result<u64, HttpRangeError> {
     value
         .parse::<u64>()

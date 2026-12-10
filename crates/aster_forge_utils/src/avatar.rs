@@ -88,13 +88,18 @@ impl std::fmt::Display for GravatarBaseUrl {
 }
 
 fn hex_lower(bytes: &[u8]) -> String {
-    const HEX: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(char::from(HEX[usize::from(byte >> 4)]));
-        output.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    LowerHexBytes(bytes).to_string()
+}
+
+/// Renders bytes as lowercase hexadecimal, two digits per byte.
+struct LowerHexBytes<'a>(&'a [u8]);
+
+impl std::fmt::Display for LowerHexBytes<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0
+            .iter()
+            .try_for_each(|byte| write!(formatter, "{byte:02x}"))
     }
-    output
 }
 
 #[cfg(test)]

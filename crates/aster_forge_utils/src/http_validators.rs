@@ -28,6 +28,11 @@ pub enum HttpValidatorError {
 /// Returns [`HttpValidatorError::InvalidHttpDate`] for times before the Unix epoch or after the
 /// maximum date supported by the HTTP-date representation.
 pub fn validate_http_date(time: SystemTime) -> Result<(), HttpValidatorError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`SystemTimeError` only says the time precedes the epoch, which is one case of \
+                  `InvalidHttpDate`; the error stays `Copy`"
+    )]
     let duration = time
         .duration_since(UNIX_EPOCH)
         .map_err(|_| HttpValidatorError::InvalidHttpDate)?;
@@ -67,6 +72,10 @@ pub fn try_format_entity_tag(value: &str) -> Result<Cow<'_, str>, HttpValidatorE
     } else {
         Cow::Owned(format!("\"{value}\""))
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the `ETag` parse error only says the tag is invalid, which the variant states"
+    )]
     rendered
         .parse::<ETag>()
         .map_err(|_| HttpValidatorError::InvalidEtagList)?;
@@ -78,6 +87,10 @@ pub fn try_format_entity_tag(value: &str) -> Result<Cow<'_, str>, HttpValidatorE
 /// # Errors
 ///
 /// Returns [`HttpValidatorError::InvalidHttpDate`] when `value` is not a valid HTTP date.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`httpdate::Error` only says the date is invalid, which the variant states"
+)]
 pub fn parse_http_date(value: &str) -> Result<SystemTime, HttpValidatorError> {
     httpdate::parse_http_date(value).map_err(|_| HttpValidatorError::InvalidHttpDate)
 }
@@ -87,7 +100,8 @@ pub fn parse_http_date(value: &str) -> Result<SystemTime, HttpValidatorError> {
 pub fn http_date_epoch_seconds(time: SystemTime) -> i128 {
     match time.duration_since(UNIX_EPOCH) {
         Ok(duration) => i128::from(duration.as_secs()),
-        Err(error) => -i128::from(error.duration().as_secs()),
+        // A `u64` negated always fits an `i128`, so this never saturates.
+        Err(error) => i128::from(error.duration().as_secs()).saturating_neg(),
     }
 }
 
@@ -278,7 +292,11 @@ fn parse_etag_list(raw: &[u8]) -> Result<ParsedEtagList, HttpValidatorError> {
             .iter()
             .position(|byte| *byte == b'"')
             .ok_or(HttpValidatorError::InvalidEtagList)?;
-        let consumed = closing + 2 + usize::from(weak) * 2;
+        // The tag runs from `remaining`'s start through the closing quote: the opening quote, the
+        // optional `W/` and the closing quote come on top of `closing` bytes of tag body.
+        let consumed = closing
+            .checked_add(if weak { 4 } else { 2 })
+            .ok_or(HttpValidatorError::InvalidEtagList)?;
         let candidate = remaining
             .get(..consumed)
             .ok_or(HttpValidatorError::InvalidEtagList)?;
@@ -300,6 +318,10 @@ fn parse_etag_list(raw: &[u8]) -> Result<ParsedEtagList, HttpValidatorError> {
     Ok(ParsedEtagList::Tags(tags))
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the `ETag` parse error only says the tag is invalid, which the variant states"
+)]
 fn parse_entity_tag(value: &str) -> Result<ETag, HttpValidatorError> {
     let rendered = try_format_entity_tag(value)?;
     rendered
@@ -307,6 +329,11 @@ fn parse_entity_tag(value: &str) -> Result<ETag, HttpValidatorError> {
         .map_err(|_| HttpValidatorError::InvalidEtagList)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`InvalidHeaderValue` and the `ETag` decode error only say the tag is invalid, which \
+              the variant states"
+)]
 fn parse_entity_tag_bytes(value: &[u8]) -> Result<ETag, HttpValidatorError> {
     let value = HeaderValue::from_bytes(value).map_err(|_| HttpValidatorError::InvalidEtagList)?;
     ETag::decode(&mut std::iter::once(&value)).map_err(|_| HttpValidatorError::InvalidEtagList)
@@ -326,20 +353,18 @@ fn combined_header_bytes(headers: &HeaderMap, name: http::header::HeaderName) ->
 }
 
 fn trim_ows(value: &[u8]) -> &[u8] {
-    let value = trim_start_ows(value);
-    let end = value
-        .iter()
-        .rposition(|byte| !matches!(byte, b' ' | b'\t'))
-        .map_or(0, |index| index + 1);
-    &value[..end]
+    let mut value = trim_start_ows(value);
+    while let [rest @ .., b' ' | b'\t'] = value {
+        value = rest;
+    }
+    value
 }
 
-fn trim_start_ows(value: &[u8]) -> &[u8] {
-    let start = value
-        .iter()
-        .position(|byte| !matches!(byte, b' ' | b'\t'))
-        .unwrap_or(value.len());
-    &value[start..]
+fn trim_start_ows(mut value: &[u8]) -> &[u8] {
+    while let [b' ' | b'\t', rest @ ..] = value {
+        value = rest;
+    }
+    value
 }
 
 #[cfg(test)]

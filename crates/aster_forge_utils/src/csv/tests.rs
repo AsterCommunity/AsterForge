@@ -1,3 +1,5 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::borrow::Cow;
 
 use super::{ByteOrderMark, CsvCell, UTF8_BOM, write_record};

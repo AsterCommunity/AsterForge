@@ -47,8 +47,8 @@ impl TrustedProxies {
     pub fn parse<S: AsRef<str>>(entries: &[S]) -> Result<Self, TrustedProxyError> {
         entries
             .iter()
-            .enumerate()
-            .map(|(index, entry)| parse_entry(index + 1, entry.as_ref()))
+            .zip(1_usize..)
+            .map(|(entry, position)| parse_entry(position, entry.as_ref()))
             .collect::<Result<Arc<[IpNet]>, _>>()
             .map(Self)
     }
@@ -89,6 +89,11 @@ pub enum TrustedProxyError {
     },
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`AddrParseError` and `ipnet`'s parse error only say the text is not an address or \
+              network, which the variant states with its position"
+)]
 fn parse_entry(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError> {
     if entry.trim().is_empty() {
         return Err(TrustedProxyError::Empty { position });

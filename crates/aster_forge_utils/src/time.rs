@@ -99,7 +99,8 @@ pub(crate) fn canonical(at: DateTime<Utc>) -> DateTime<Utc> {
     let nanos = if nanos >= NANOS_PER_SECOND {
         LAST_MICROSECOND_NANOS
     } else {
-        nanos - nanos % NANOS_PER_MICRO
+        // The remainder is at most `nanos`, so this never saturates.
+        nanos.saturating_sub(nanos % NANOS_PER_MICRO)
     };
     // Both values are below a billion, which `with_nanosecond` always accepts; a leap second can
     // only fall on a `:59` second, so the held value is `:59.999999`.
