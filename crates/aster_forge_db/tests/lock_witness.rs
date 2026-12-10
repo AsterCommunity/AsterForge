@@ -294,7 +294,7 @@ mod containers {
         }
         let in_set =
             || super::keyed::Entity::find().filter(super::keyed::Column::Key.is_in(["s1", "s2"]));
-        let holder = transaction::begin(db).await.expect("begin");
+        let holder = transaction::begin_write(db).await.expect("begin");
         let held = super::keyed::Entity::find()
             .filter(super::keyed::Column::Key.eq("s1"))
             .one_for_update(&holder)
@@ -325,7 +325,7 @@ mod containers {
         drop(held);
         transaction::rollback(holder).await.expect("rollback");
 
-        let holder = transaction::begin(db).await.expect("begin");
+        let holder = transaction::begin_write(db).await.expect("begin");
         let shared = super::keyed::Entity::find()
             .filter(super::keyed::Column::Key.eq("s1"))
             .one_for_share(&holder)
