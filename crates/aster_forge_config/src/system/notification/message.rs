@@ -1,3 +1,4 @@
+use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -6,33 +7,17 @@ use aster_forge_utils::json::JsonCodecError;
 
 use crate::{ConfigCoreError, Result};
 
-/// Source that emitted a configuration reload notification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConfigNotificationSource {
-    /// Notification was emitted by an API mutation.
-    Api,
-    /// Notification was emitted by a CLI operation.
-    Cli,
-    /// Notification was emitted by a startup/bootstrap path.
-    Startup,
-    /// Notification was emitted by an unspecified or product-specific source.
-    Other(String),
-}
-
 /// Notification payload published after configuration changes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfigReloadMessage {
     /// The product's reverse-DNS namespace, for example `com.astercosm.yggdrasil`. Decoding a
     /// payload validates it.
     pub namespace: ReverseDns,
-    /// Runtime instance ID that emitted the message. Receivers can use this to ignore
-    /// their own message after already applying the local change.
-    pub origin_runtime_id: String,
+    /// Runtime instance that emitted the message. Receivers ignore their own message: they
+    /// applied the change before publishing it.
+    pub origin_runtime_id: RuntimeId,
     /// Changed keys. Empty means receivers should reload all runtime config.
     pub keys: Vec<String>,
-    /// Source of the change.
-    pub source: ConfigNotificationSource,
 }
 
 impl ConfigReloadMessage {
@@ -40,18 +25,16 @@ impl ConfigReloadMessage {
     #[must_use]
     pub fn new(
         namespace: ReverseDns,
-        origin_runtime_id: impl Into<String>,
+        origin_runtime_id: RuntimeId,
         keys: impl IntoIterator<Item = impl Into<String>>,
-        source: ConfigNotificationSource,
     ) -> Self {
         let mut keys = keys.into_iter().map(Into::into).collect::<Vec<_>>();
         keys.sort();
         keys.dedup();
         Self {
             namespace,
-            origin_runtime_id: origin_runtime_id.into(),
+            origin_runtime_id,
             keys,
-            source,
         }
     }
 
@@ -78,23 +61,6 @@ impl ConfigReloadMessage {
     }
 }
 
-/// Local event delivered by a notifier.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConfigChangeEvent {
-    /// Receivers should reload from storage.
-    Reload(ConfigReloadMessage),
-}
-
-impl ConfigChangeEvent {
-    /// Returns the reload message carried by this event.
-    #[must_use]
-    pub const fn reload_message(&self) -> &ConfigReloadMessage {
-        match self {
-            Self::Reload(message) => message,
-        }
-    }
-}
-
 /// Result of handling one reload notification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigReloadDecision {
@@ -118,50 +84,27 @@ impl ConfigReloadDecision {
     }
 }
 
-/// Runtime reload worker configuration.
+/// What a reload subscription filters on: the product's namespace and this process's runtime id.
+/// Crate-private: the only reload path is `ConfigSyncRuntime::reload_subscription`, which adds
+/// the check and the reconcile (#455).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConfigReloadWorkerConfig {
+pub(crate) struct ConfigReloadWorkerConfig {
     /// The product's reverse-DNS namespace accepted by this worker.
-    pub namespace: ReverseDns,
-    /// Runtime instance ID for the current process.
-    pub runtime_id: String,
+    pub(crate) namespace: ReverseDns,
+    /// Runtime instance of the current process.
+    pub(crate) runtime_id: RuntimeId,
 }
 
 impl ConfigReloadWorkerConfig {
-    /// Creates a worker config.
-    #[must_use]
-    pub fn new(namespace: ReverseDns, runtime_id: impl Into<String>) -> Self {
-        Self {
-            namespace,
-            runtime_id: runtime_id.into(),
-        }
-    }
-
     /// Returns whether a message belongs to this worker namespace.
-    #[must_use]
-    pub fn accepts_namespace(&self, message: &ConfigReloadMessage) -> bool {
+    fn accepts_namespace(&self, message: &ConfigReloadMessage) -> bool {
         message.namespace == self.namespace
     }
 
     /// Returns whether a message was emitted by this process.
-    #[must_use]
-    pub fn is_local_origin(&self, message: &ConfigReloadMessage) -> bool {
+    fn is_local_origin(&self, message: &ConfigReloadMessage) -> bool {
         message.origin_runtime_id == self.runtime_id
     }
-}
-
-/// Decodes one transport payload into a config reload event.
-///
-/// Transport adapters should use this helper before forwarding data into the common notifier path.
-/// Malformed payloads are returned as errors so listeners can log and continue instead of ending the
-/// subscription loop.
-///
-/// # Errors
-///
-/// Returns [`ConfigCoreError`](crate::ConfigCoreError) when the transport payload is malformed or
-/// fails message validation.
-pub fn decode_config_reload_transport_payload(payload: &str) -> Result<ConfigChangeEvent> {
-    ConfigReloadMessage::decode(payload).map(ConfigChangeEvent::Reload)
 }
 
 /// Handles one reload notification by filtering namespace/origin and invoking `reload`.
@@ -170,7 +113,7 @@ pub fn decode_config_reload_transport_payload(payload: &str) -> Result<ConfigCha
 ///
 /// Returns [`ConfigCoreError`](crate::ConfigCoreError) when notification decoding or the selected
 /// reload callback fails.
-pub async fn handle_config_reload_notification<F, Fut>(
+pub(crate) async fn handle_config_reload_notification<F, Fut>(
     config: &ConfigReloadWorkerConfig,
     message: ConfigReloadMessage,
     reload: F,

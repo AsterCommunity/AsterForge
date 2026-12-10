@@ -200,7 +200,7 @@ feature：`db`
 aster_forge_runtime = { git = "https://github.com/AsterCommunity/AsterForge", features = ["db"] }
 ```
 
-`aster_forge_db` 句柄的生命周期适配器：`DatabaseRuntimeComponent`、`DatabaseHealthComponent`、`check_database_component(...)`、`database_health_options()` 以及组件、shutdown phase 和健康检查的名字（`DATABASE_COMPONENT` = `database`、`DATABASE_CONNECTIONS_SHUTDOWN_PHASE` = `database_connections`、`DATABASE_HEALTH_CHECK` = `database`、`DATABASE_HEALTH_CHECK_TIMEOUT`）。它们以前在 `aster_forge_db` 的 `runtime-component` feature 下；搬到这里让 L0 的 db 不依赖 runtime（RFC 0001，#180）。名字的字符串值没变，产品的 shutdown 顺序不受影响。ping 原语 `aster_forge_db::ping_database` 留在 db。这个 feature 不选数据库 TLS 后端。
+`aster_forge_db` 句柄的生命周期适配器：`DatabaseRuntimeComponent`、`DatabaseHealthComponent`、`check_database_component(...)`、`database_health_options()` 以及组件、shutdown phase 和健康检查的名字（`DATABASE_COMPONENT` = `database`、`DATABASE_CONNECTIONS_SHUTDOWN_PHASE` = `database_connections`、`DATABASE_HEALTH_CHECK` = `database`、`DATABASE_HEALTH_CHECK_TIMEOUT`）。它们以前在 `aster_forge_db` 的 `runtime-component` feature 下；搬到这里让 L0 的 db 不依赖 runtime（RFC 0001，#180）。名字的字符串值没变，产品的 shutdown 顺序不受影响。ping 直接用 sea-orm 的 `DatabaseConnection::ping`（#611 删掉了 `aster_forge_db::ping_database`）。这个 feature 不选数据库 TLS 后端。
 
 使用 `AsterRuntime` component 模式的产品把数据库句柄注册成 runtime component：
 

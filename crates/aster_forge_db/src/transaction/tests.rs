@@ -16,11 +16,12 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, TransactionTrait};
 use std::fmt;
 
 async fn sqlite_db() -> DatabaseConnection {
-    crate::Database::connect(&DatabaseConfig {
+    (DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .opener()
     .open()
     .await
     .expect("sqlite memory database should connect")
@@ -589,7 +590,7 @@ async fn retry_replays_a_deferred_key_failure_at_commit() {
     )
     .await;
     let error = result.expect_err("every attempt fails at commit");
-    assert!(!error.commit_outcome_is_unknown(), "{error:?}");
+    assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
     assert_eq!(
         callbacks.load(Ordering::SeqCst),
         3,

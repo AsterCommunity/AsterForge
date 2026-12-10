@@ -30,7 +30,7 @@ use crate::{
     },
 };
 use aster_forge_auth::accounts::AccountStore;
-use aster_forge_db::clock::LockAwareClock;
+use aster_forge_db::testing::clock::LockAwareClock;
 
 const TABLE: &str = "aster_forge_external_auth_identities";
 /// 2027-01-15T08:00:00Z.

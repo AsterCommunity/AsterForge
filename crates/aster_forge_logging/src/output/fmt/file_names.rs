@@ -44,19 +44,6 @@ impl RotatedName {
         date_key(date, self.hourly)
     }
 
-    /// The prefix tracing-appender's rolling appender would be given; the naming tests compare
-    /// with it.
-    #[cfg(test)]
-    pub(crate) fn stem(&self) -> &str {
-        &self.stem
-    }
-
-    /// The suffix tracing-appender's rolling appender would be given.
-    #[cfg(test)]
-    pub(crate) fn extension(&self) -> Option<&str> {
-        self.extension.as_deref()
-    }
-
     /// The name of the file whose date key is `key`, byte for byte as tracing-appender 0.2.5's
     /// rolling appender names it.
     pub(crate) fn file_name(&self, key: u64) -> String {

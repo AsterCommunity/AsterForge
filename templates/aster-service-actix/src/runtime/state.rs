@@ -67,8 +67,8 @@ impl AppState {
         self.config_sync.enabled()
     }
 
-    /// Returns the generated runtime instance ID.
-    pub fn runtime_id(&self) -> &str {
+    /// Returns the process's runtime instance id.
+    pub fn runtime_id(&self) -> &aster_forge_utils::id::RuntimeId {
         self.config_sync.runtime_id()
     }
 }

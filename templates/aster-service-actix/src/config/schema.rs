@@ -45,7 +45,7 @@ impl Default for AppConfig {
                 default_ttl: 3600,
             },
             config_sync: aster_forge_config::system::ConfigSyncConfig {
-                backend: "disabled".to_string(),
+                backend: aster_forge_config::system::ConfigSyncBackend::Disabled,
                 endpoint: aster_forge_config::system::ConfigSyncEndpoint::default(),
             },
             logging: aster_forge_logging::LoggingConfig::default(),

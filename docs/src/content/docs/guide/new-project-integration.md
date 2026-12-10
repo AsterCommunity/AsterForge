@@ -142,9 +142,10 @@ async fn main() -> std::io::Result<()> {
         env!("CARGO_PKG_REPOSITORY"),
     ));
     // 配置段无效、RUST_LOG 无效、日志文件打不开、已有全局 subscriber 时都拒绝启动；guard 持有到进程退出。
-    // 日志初始化之前的启动工作（生成密钥、迁移 config.toml）留下的说明；没有就传空的。
+    // 日志初始化之前的启动工作（迁移 config.toml、生成密钥）留下的说明由加载器和配置一起返回，
+    // 传到这里；这个最小示例不做配置文件工作，所以是 without_config_file()（#613）。
     let _logging = aster_forge_logging::Logging::from_config(&logging_config())
-        .init(aster_forge_logging::StartupNotes::new())
+        .init(aster_forge_logging::StartupNotes::without_config_file())
         .map_err(to_io_error)?;
 
     let state = runtime::assembly::prepare_state().await.map_err(to_io_error)?;
@@ -341,10 +342,13 @@ Forge 承接：
 
 ```rust
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY = [
-        BRANDING_TITLE,
-        PUBLIC_SITE_URL,
-    ];
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+    pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", DisplayText::default)
+        .in_category("site.branding")
+        .visible_to(ConfigVisibility::Public);
+    pub const PUBLIC_SITE_URL: PublicSiteOrigins = ("public_site_url", PublicSiteOrigins::default)
+        .in_category("site.public")
+        .visible_to(ConfigVisibility::Public);
 }
 
 use aster_forge_db::schema::ForgeStore;
@@ -373,7 +377,7 @@ let presented = entry.map(|entry| {
 });
 ```
 
-新项目的 config sync 配置结构应该表达“notification backend / pubsub backend”，具体 Redis、RabbitMQ 或其他实现通过 feature 和 backend adapter 接入。
+新项目直接使用 `aster_forge_config::system::ConfigSyncConfig`：`backend` 是 `ConfigSyncBackend`（`"disabled"` 或 `"redis"`，其他值拒绝启动）。
 
 启动时直接用 Forge builder，不要在产品仓库再写 backend match：
 
@@ -381,21 +385,19 @@ let presented = entry.map(|entry| {
 // The product's reverse-DNS namespace; the reload channel derives from it and the Redis database.
 const PRODUCT_NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.product");
 
+// Generated once at startup and shared with the lease owner and the mail outbox.
+let runtime_id = aster_forge_utils::id::RuntimeId::generate();
 let config_sync = aster_forge_config::system::build_config_sync_runtime(
     &config.config_sync,
     PRODUCT_NAMESPACE,
+    runtime_id.clone(),
 )?;
 ```
 
 配置更新先通过 registry 完成逻辑值校验（得到 store 唯一接受的 `StorageValue`；以密封形式存的秘密按信封检查）；使用 `SystemConfigStore::upsert_in()` 在同一事务内写入配置和产品审计。成功提交后更新本进程 runtime snapshot，再发 reload 信号。store 只收 registry 造的值，未经检查的写入编译不过（#522），完整顺序见[配置更新流水线](/crates/aster_forge_config/#更新流水线)：
 
 ```rust
-config_sync
-    .publish_reload(
-        [saved.key.clone()],
-        aster_forge_config::system::ConfigNotificationSource::Api,
-    )
-    .await?;
+config_sync.publish_reload([saved.key.clone()]).await?;
 ```
 
 后台订阅任务只有一个入口 `reload_subscription(check, reconcile, reload)`，三个参数都必填：`reconcile` 在首次连接和每次重连成功后从权威存储全量 reload，`reload` 处理真实 pub/sub 通知。这样 Redis 短暂中断期间丢失的通知不会让本地 snapshot 长期停留在旧值：
@@ -404,7 +406,7 @@ config_sync
 config_sync
     .reload_subscription(
         // 定期检查丢失的通知：连接 writer 的 store，和回调写入的 SyncRuntimeConfig
-        ConfigCheck { store: &system_config_store, cache: &runtime_values },
+        ConfigCheck { store: &system_config_store, cache: &*runtime_values },
         {
             let state = state.clone();
             move || {
@@ -429,7 +431,7 @@ config_sync
     .await?;
 ```
 
-supervisor 会在 subscribe/recv 错误后使用有界指数退避和 50%-100% 抖动重连；shutdown 会立即中断连接等待和退避。transport 恢复后不会重放 Redis 历史消息，而是执行一次全量 reconcile。`ConfigSyncConnectionObserver` 可记录 `connected`、`disconnected`、`reconnecting`、`recovered` 四种低基数状态。
+supervisor 会在 subscribe/recv 错误后使用有界指数退避和 50%-100% 抖动重连；shutdown 会立即中断连接等待和退避。transport 恢复后不会重放 Redis 历史消息，而是执行一次全量 reconcile。`connection_observer` 接收 `aster_forge_events::EventConnectionObserver`，可记录 `connected`、`disconnected`、`reconnecting`、`recovered` 四种低基数状态。
 reload 或 reconcile 临时读取失败时，同一个 worker 会保留待校准状态并退避重试全量 reconcile，无需下一条通知或重连。reconcile 成功后清除重试；产品回调需支持重复执行及 shutdown 取消，并在全量加载后清理全部派生配置缓存。
 订阅正常但通知丢失时，worker 最多每隔 180 秒（`CONFIG_CHECK_INTERVAL`）比较一次 `store` 和 `cache`，用有差异的 key 调用 `reload`。
 

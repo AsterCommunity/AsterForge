@@ -26,12 +26,16 @@ async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconcil
             }
         };
         let mut reload = |_| async { Ok(()) };
-        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(zero_reconnect_policy())
-            .connection_observer(worker_observer.as_ref())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .connection_observer(worker_observer.as_ref())
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -65,7 +69,7 @@ async fn reload_supervisor_recovers_from_initial_subscribe_failures_and_reconcil
     assert!(
         observations
             .iter()
-            .all(|observation| observation.backoff_seconds == 0.0)
+            .all(|observation| observation.backoff.is_zero())
     );
 
     shutdown.cancel();
@@ -90,9 +94,8 @@ async fn reload_supervisor_subscribes_before_reconcile_to_close_startup_race() {
                 reconcile_notifier
                     .publish_reload(ConfigReloadMessage::new(
                         TEST_NAMESPACE,
-                        "node-b",
+                        rid("node-b"),
                         ["during_reconcile"],
-                        ConfigNotificationSource::Api,
                     ))
                     .await
             }
@@ -104,11 +107,15 @@ async fn reload_supervisor_subscribes_before_reconcile_to_close_startup_race() {
                 Ok(())
             }
         };
-        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(zero_reconnect_policy())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -149,12 +156,11 @@ async fn lagged_subscription_reconnects_and_reconciles_without_reload_observatio
                 if attempt == 0 {
                     for key in ["first", "second"] {
                         lag_sender
-                            .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+                            .send(ConfigReloadMessage::new(
                                 TEST_NAMESPACE,
-                                "node-b",
+                                rid("node-b"),
                                 [key],
-                                ConfigNotificationSource::Api,
-                            )))
+                            ))
                             .expect("lag test subscription should still exist");
                     }
                 }
@@ -162,12 +168,16 @@ async fn lagged_subscription_reconnects_and_reconciles_without_reload_observatio
             }
         };
         let mut reload = |_| async { Ok(()) };
-        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(zero_reconnect_policy())
-            .reload_observer(worker_reload_observer.as_ref())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .reload_observer(worker_reload_observer.as_ref())
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -220,12 +230,16 @@ async fn stable_subscription_resets_reconnect_attempt_sequence() {
             }
         };
         let mut reload = |_| async { Ok(()) };
-        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(policy)
-            .connection_observer(worker_observer.as_ref())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            policy,
+        )
+        .connection_observer(worker_observer.as_ref())
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -282,12 +296,16 @@ async fn reload_supervisor_reconnects_after_subscription_closes_and_reconciles_a
             }
         };
         let mut reload = |_| async { Ok(()) };
-        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(zero_reconnect_policy())
-            .connection_observer(worker_observer.as_ref())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .connection_observer(worker_observer.as_ref())
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -358,11 +376,15 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
                 Ok(())
             }
         };
-        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(zero_reconnect_policy())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -373,12 +395,11 @@ async fn reload_supervisor_keeps_subscription_after_reconcile_error() {
     .await
     .unwrap();
     sender
-        .send(ConfigChangeEvent::Reload(ConfigReloadMessage::new(
+        .send(ConfigReloadMessage::new(
             TEST_NAMESPACE,
-            "node-b",
+            rid("node-b"),
             ["feature"],
-            ConfigNotificationSource::Api,
-        )))
+        ))
         .unwrap();
 
     timeout(Duration::from_secs(1), async {
@@ -412,12 +433,16 @@ async fn reload_supervisor_shutdown_interrupts_reconnect_backoff() {
     let worker = tokio::spawn(async move {
         let mut reconcile = || async { Ok(()) };
         let mut reload = |_| async { Ok(()) };
-        runtime(notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(policy)
-            .connection_observer(worker_observer.as_ref())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            policy,
+        )
+        .connection_observer(worker_observer.as_ref())
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -449,11 +474,15 @@ async fn reload_supervisor_shutdown_interrupts_pending_subscribe() {
     let worker = tokio::spawn(async move {
         let mut reconcile = || async { Ok(()) };
         let mut reload = |_| async { Ok(()) };
-        runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-            .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-            .reconnect_policy(zero_reconnect_policy())
-            .run(worker_shutdown)
-            .await
+        with_policy(
+            &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+            quiet_check(),
+            &mut reconcile,
+            &mut reload,
+            zero_reconnect_policy(),
+        )
+        .run(worker_shutdown)
+        .await
     });
 
     timeout(Duration::from_secs(1), async {
@@ -485,7 +514,7 @@ fn reconnect_delay_grows_with_equal_jitter_and_caps() {
     for (attempt, min_ms, max_ms) in expected_bounds {
         for _ in 0..64 {
             let delay_ms = aster_forge_utils::numbers::duration_to_u64_millis_saturating(
-                config_reload_reconnect_delay(policy, attempt),
+                policy.reconnect_delay(attempt),
             );
             assert!(
                 (min_ms..=max_ms).contains(&delay_ms),
@@ -528,11 +557,15 @@ async fn one_disconnect_gives_one_warn() {
                     }
                 };
                 let mut reload = |_| async { Ok(()) };
-                runtime(worker_notifier, TEST_NAMESPACE, "node-a")
-                    .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-                    .reconnect_policy(zero_reconnect_policy())
-                    .run(worker_shutdown)
-                    .await
+                with_policy(
+                    &runtime(worker_notifier, TEST_NAMESPACE, "node-a"),
+                    quiet_check(),
+                    &mut reconcile,
+                    &mut reload,
+                    zero_reconnect_policy(),
+                )
+                .run(worker_shutdown)
+                .await
             })
             .await
     });
@@ -609,11 +642,15 @@ async fn repeated_reconcile_failures_warn_once_and_recover_at_info() {
                     }
                 };
                 let mut reload = |_| async { Ok(()) };
-                runtime(notifier, TEST_NAMESPACE, "node-a")
-                    .reload_subscription(quiet_check(), &mut reconcile, &mut reload)
-                    .reconnect_policy(zero_reconnect_policy())
-                    .run(worker_shutdown)
-                    .await
+                with_policy(
+                    &runtime(notifier, TEST_NAMESPACE, "node-a"),
+                    quiet_check(),
+                    &mut reconcile,
+                    &mut reload,
+                    zero_reconnect_policy(),
+                )
+                .run(worker_shutdown)
+                .await
             })
             .await
     });

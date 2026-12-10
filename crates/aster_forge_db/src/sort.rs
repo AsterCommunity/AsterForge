@@ -27,24 +27,12 @@ where
     C: ColumnTrait,
     I: ColumnTrait,
 {
-    order_by_id(order_by_column(query, column, order), id_column, order)
-}
-
-/// Orders a query by an id column.
-pub fn order_by_id<Q, I>(query: Q, id_column: I, order: SortOrder) -> Q
-where
-    Q: QueryOrder,
-    I: ColumnTrait,
-{
-    match order {
-        SortOrder::Asc => query.order_by_asc(id_column),
-        SortOrder::Desc => query.order_by_desc(id_column),
-    }
+    order_by_column(order_by_column(query, column, order), id_column, order)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{SortOrder, order_by_column, order_by_column_with_id, order_by_id};
+    use super::{SortOrder, order_by_column, order_by_column_with_id};
     use sea_orm::{
         ActiveModelBehavior, DeriveEntityModel, DerivePrimaryKey, DeriveRelation, EntityTrait,
         EnumIter, PrimaryKeyTrait, QueryTrait,
@@ -88,8 +76,8 @@ mod tests {
     }
 
     #[test]
-    fn order_by_id_orders_by_primary_key() {
-        let sql = order_by_id(Entity::find(), Column::Id, SortOrder::Asc)
+    fn order_by_column_orders_by_the_primary_key_too() {
+        let sql = order_by_column(Entity::find(), Column::Id, SortOrder::Asc)
             .build(sea_orm::DbBackend::Sqlite)
             .to_string();
 

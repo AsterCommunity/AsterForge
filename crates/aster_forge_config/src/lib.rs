@@ -187,98 +187,136 @@ pub use error::{
     BoxedError, ConfigCoreError, ConfigDefinitionProblem, ConfigNotificationError,
     ConfigSettingProblem, ConfigValueProblem, LoaderError, Result,
 };
-/// Builds a static [`ConfigRegistry`](system::ConfigRegistry) from a list of
-/// [`ConfigDefinition`](system::ConfigDefinition) items, each built from its setting's
-/// [`ConfigKey`](system::ConfigKey), or from a definitions slice (`static NAME = SLICE;`). It
-/// is the only way to build a registry.
+/// Declares a registry's settings and builds the static [`ConfigRegistry`](system::ConfigRegistry)
+/// over them: the only way to make a [`ConfigKey`](system::ConfigKey) and the only way to build a
+/// registry (#613).
 ///
-/// Product crates normally wrap this macro in their own module that names
-/// product-specific keys and default functions. Keeping registration declarative
-/// makes it easier for services to hand the same registry to default
-/// initialization, validation, `OpenAPI` presentation, and admin UI metadata.
-/// Duplicate and empty keys in the static list are rejected at compile time.
+/// `pub static CONFIG_REGISTRY: ConfigRegistry<Product>;` declares the registry and its marker
+/// type `Product`, a zero-sized type whose field is private to a module the macro generates. Each
+/// setting is then a constant: its name, its type, then its stored key and its default, then its
+/// definition's builder methods ([`ConfigDeclaration`](system::ConfigDeclaration)). The macro
+/// declares `pub const SITE_NAME: ConfigKey<String, Product>` and the registry's definition of
+/// it.
 ///
-/// Each invocation declares a private marker type inside the registry's initializer, and the
-/// registry's [`RegistryId`](system::RegistryId) is that type's `TypeId`: no two registries share
-/// one, even over the same definitions, and no code can copy one into another registry. The store
-/// writes only the [`CheckedValue`](system::CheckedValue)s of its own registry (#522):
-///
-/// ```
-/// use aster_forge_config::system::{ConfigDefinition, ConfigKey};
-///
-/// const SITE_NAME: ConfigKey<String> = ConfigKey::new("site_name", String::new);
-/// static DEFINITIONS: &[ConfigDefinition] = &[SITE_NAME.definition()];
-/// aster_forge_config::define_config_registry! {
-///     static STORE_REGISTRY = DEFINITIONS;
-/// }
-/// aster_forge_config::define_config_registry! {
-///     static OTHER_REGISTRY = DEFINITIONS;
-/// }
-/// assert_ne!(STORE_REGISTRY.id(), OTHER_REGISTRY.id());
-/// ```
+/// The marker binds a key to its registry: a key reads only `ConfigValueLookup<Product>`, the
+/// cache and snapshots of that registry (`SyncRuntimeConfig<Product>`,
+/// `SyncConfigSnapshot<Product>`), so a setting has one read path,
+/// [`ConfigKey::read`](system::ConfigKey::read), as the type its registry declares. A product
+/// names its cache with one alias, `type RuntimeConfig = SyncRuntimeConfig<Product>;`. Duplicate
+/// keys and keys that are empty or only whitespace do not compile.
 ///
 /// ```
-/// use aster_forge_config::system::{ConfigKey, MultilineText};
+/// use aster_forge_config::system::{ConfigVisibility, MultilineText, SyncRuntimeConfig};
+/// use aster_forge_utils::setting::Switch;
 ///
-/// const FIRST: ConfigKey<String> = ConfigKey::new("first", String::new);
-/// const SECOND: ConfigKey<MultilineText> = ConfigKey::new("second", MultilineText::default);
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY = [FIRST.definition(), SECOND.definition().in_category("site")];
+///     /// The product's settings.
+///     pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
+///
+///     /// The site's name.
+///     pub const SITE_NAME: String = ("site_name", String::new)
+///         .in_category("site")
+///         .visible_to(ConfigVisibility::Public);
+///     pub const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
+///     pub const FOOTER: MultilineText = ("footer", MultilineText::default);
 /// }
+/// type RuntimeConfig = SyncRuntimeConfig<Product>;
+///
+/// # fn main() {
+/// let cache: std::sync::Arc<RuntimeConfig> =
+///     RuntimeConfig::load_at_startup(Vec::new()).into_config();
+/// assert!(CONFIG_REGISTRY.contains_key("site_name"));
+/// assert_eq!(SITE_NAME.read(&*cache).unwrap(), "");
+/// # }
+/// ```
+///
+/// Declare a registry at module level, as a product does: the macro puts the marker, the keys
+/// and the registry in a module of their own, which reaches the declaring module's items through
+/// `use super::*` and so cannot see the items of a function body around it.
+///
+/// The registry's [`RegistryId`](system::RegistryId) is the marker's `TypeId`: no two registries
+/// share one, and since a registry is built only with a marker value, no code but the registry's
+/// declaration can build one with another registry's id. The store writes only the
+/// [`CheckedValue`](system::CheckedValue)s of its own registry (#522).
+///
+/// A key declared anywhere else does not compile:
+///
+/// ```compile_fail,E0624
+/// const SHADOW: aster_forge_config::system::ConfigKey<String, ()> =
+///     aster_forge_config::system::ConfigKey::new("site_name", String::new);
+/// ```
+///
+/// Neither does a duplicate key, nor an empty or whitespace-only one:
+///
+/// ```compile_fail,E0080
 /// aster_forge_config::define_config_registry! {
-///     static EMPTY_REGISTRY = [];
+///     static REGISTRY: ConfigRegistry<Product>;
+///     const SETTING: String = ("duplicate", String::new);
+///     const OTHER: bool = ("duplicate", || false);
 /// }
-/// assert!(REGISTRY.contains_key("second"));
-/// assert!(EMPTY_REGISTRY.validate_unique_keys().is_ok());
+/// # fn main() {}
 /// ```
 ///
 /// ```compile_fail,E0080
-/// use aster_forge_config::system::ConfigKey;
-///
-/// const SETTING: ConfigKey<String> = ConfigKey::new("duplicate", String::new);
-/// const OTHER: ConfigKey<bool> = ConfigKey::new("duplicate", || false);
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY = [SETTING.definition(), OTHER.definition()];
+///     static REGISTRY: ConfigRegistry<Product>;
+///     const SETTING: String = (" \u{3000}", String::new);
 /// }
-/// ```
-///
-/// The same check for a definitions slice, the shape products use:
-///
-/// ```compile_fail,E0080
-/// use aster_forge_config::system::{ConfigDefinition, ConfigKey};
-///
-/// const SETTING: ConfigKey<String> = ConfigKey::new("duplicate", String::new);
-/// const OTHER: ConfigKey<bool> = ConfigKey::new("duplicate", || false);
-/// static ALL_CONFIGS: &[ConfigDefinition] = &[SETTING.definition(), OTHER.definition()];
-/// aster_forge_config::define_config_registry! {
-///     pub static CONFIG_REGISTRY = ALL_CONFIGS;
-/// }
-/// ```
-///
-/// ```compile_fail,E0080
-/// use aster_forge_config::system::ConfigKey;
-///
-/// const SETTING: ConfigKey<String> = ConfigKey::new("", String::new);
-/// aster_forge_config::define_config_registry! {
-///     static REGISTRY = [SETTING.definition()];
-/// }
+/// # fn main() {}
 /// ```
 #[macro_export]
 macro_rules! define_config_registry {
-    ($(#[$attribute:meta])* $vis:vis static $name:ident = [$($definition:expr),* $(,)?];) => {
-        $crate::define_config_registry! {
+    (
+        $(#[$attribute:meta])* $vis:vis static $name:ident: ConfigRegistry<$marker:ident>;
+        $(
+            $(#[$key_attribute:meta])*
+            $key_vis:vis const $key:ident: $setting:ty = ($stored:expr, $default:expr $(,)?)
+                $(.$method:ident($($argument:expr),* $(,)?))*;
+        )*
+    ) => {
+        // The marker, its keys and its registry live in a module of their own, the only place the
+        // marker's private field is visible: no other code, in this module or any other, can make
+        // a marker value, so none can mint a key or a registry of it. Re-exported below.
+        #[doc(hidden)]
+        #[expect(
+            non_snake_case,
+            reason = "named after the registry's static, so two registries in one module never clash"
+        )]
+        mod $name {
+            use super::*;
+            // The declarations below name the declaring scope's items through this glob; this
+            // keeps it in use when they name none (`$name` is this module, seen from there).
+            const _: Option<$name::$marker> = None;
+
+            #[doc = concat!(
+                "The marker type of [`", stringify!($name), "`]: the `R` of its keys ",
+                "(`ConfigKey<T, R>`), its cache (`SyncRuntimeConfig<R>`) and its snapshots. ",
+                "Only the registry's declaration can make one."
+            )]
+            pub struct $marker(());
+            $(
+                $(#[$key_attribute])*
+                pub const $key: $crate::system::ConfigKey<$setting, $marker> =
+                    $crate::system::ConfigKey::__declare(&$marker(()), $stored, $default);
+            )*
             $(#[$attribute])*
-            $vis static $name = &[$($definition),*];
+            pub static $name: $crate::system::ConfigRegistry<$marker> = {
+                const DECLARATIONS: &[$crate::system::ConfigDeclaration<$marker>] =
+                    &[$($key.declaration()$(.$method($($argument),*))*),*];
+                const _: () = $crate::__assert_unique_config_definition_keys(DECLARATIONS);
+                $crate::system::ConfigRegistry::__from_macro(&$marker(()), DECLARATIONS)
+            };
         }
-    };
-    ($(#[$attribute:meta])* $vis:vis static $name:ident = $definitions:expr;) => {
-        $(#[$attribute])*
-        $vis static $name: $crate::system::ConfigRegistry = {
-            const _: () = $crate::__assert_unique_config_definition_keys($definitions);
-            // Private to this initializer: only this registry can carry its `TypeId`.
-            struct Marker;
-            $crate::system::ConfigRegistry::__from_macro::<Marker>($definitions)
-        };
+        // The marker and the registry, at the registry's visibility (a glob, in use as soon as either
+        // is); each key at its own. A key the product reads only through its registry is in use,
+        // as the registry declaration uses it.
+        $vis use $name::*;
+        $(
+            $key_vis use $name::$key;
+            const _: () = {
+                let _ = &$key;
+            };
+        )*
     };
 }
 
@@ -286,22 +324,50 @@ macro_rules! define_config_registry {
 ///
 /// This is public only because exported macros expand in the caller's crate.
 #[doc(hidden)]
-pub const fn __assert_unique_config_definition_keys(definitions: &[system::ConfigDefinition]) {
+pub const fn __assert_unique_config_definition_keys<R>(
+    declarations: &[system::ConfigDeclaration<R>],
+) {
     let mut index = 0;
-    while index < definitions.len() {
-        let key = definitions[index].key();
-        assert!(!key.is_empty(), "config definition key cannot be empty");
+    while index < declarations.len() {
+        let key = declarations[index].definition().key();
+        assert!(!is_blank(key), "config definition key cannot be empty");
 
         let mut other = index + 1;
-        while other < definitions.len() {
+        while other < declarations.len() {
             assert!(
-                !const_str_eq(key, definitions[other].key()),
+                !const_str_eq(key, declarations[other].definition().key()),
                 "duplicate config definition key"
             );
             other += 1;
         }
         index += 1;
     }
+}
+
+/// Whether `key` is empty or only whitespace (`str::trim` would leave nothing), in const.
+const fn is_blank(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        // `key` is UTF-8: decode one scalar value from its lead byte and continuation bytes.
+        let lead = bytes[index] as u32;
+        let (width, mut scalar) = match lead {
+            0x00..=0x7f => (1, lead),
+            0xc0..=0xdf => (2, lead & 0x1f),
+            0xe0..=0xef => (3, lead & 0x0f),
+            _ => (4, lead & 0x07),
+        };
+        let mut continuation = 1;
+        while continuation < width {
+            scalar = (scalar << 6) | (bytes[index + continuation] as u32 & 0x3f);
+            continuation += 1;
+        }
+        match char::from_u32(scalar) {
+            Some(character) if character.is_whitespace() => index += width,
+            _ => return false,
+        }
+    }
+    true
 }
 
 const fn const_str_eq(left: &str, right: &str) -> bool {
