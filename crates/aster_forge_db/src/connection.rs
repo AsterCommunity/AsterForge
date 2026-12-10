@@ -361,7 +361,7 @@ pub struct DatabaseOpen {
 
 impl DatabaseOpen {
     /// Records every query, and later pool snapshots, through `recorder`. The handles keep it, so
-    /// [`DbHandles::attach_reader`] and [`DbHandles::record_pool_metrics`] use it too.
+    /// [`DbWriter::attach_reader`] and [`DbHandles::record_pool_metrics`] use it too.
     pub fn metrics(mut self, recorder: SharedDbMetricsRecorder) -> Self {
         self.metrics = Some(recorder);
         self

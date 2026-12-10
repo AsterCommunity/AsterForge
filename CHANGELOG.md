@@ -1781,6 +1781,32 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Public API audit, part 4: startup and runtime database errors, and the reader typestate (breaking, #611)** —
+  - `DbError` is runtime-only: `Driver`, `CommitOutcomeUnknown`, `PastDeadline`, `Inferred`.
+    Opening a database fails with the new `DbOpenError`:
+    - `Config(DbConfigProblem)`: every configuration refusal. `UnsupportedUrlScheme`,
+      `BackendNotCompiled` and `Tls` (now `TlsNotCompiled`) moved into `DbConfigProblem`.
+    - `Connect(DriverError)`.
+    - `Server(ServerProblem)`: `TooOld`, `Unsupported`, `VersionUnreadable` (were `DbError::Server*`).
+
+    `DatabaseConfig::validate`, `DatabaseConfigInput::validate` and `resolve` return `DbConfigProblem`.
+  - `DbError`, `DbOpenError`, `DbConfigProblem`, `ServerProblem` and
+    `aster_forge_db_migration::ForgeMigrationsError` are `#[non_exhaustive]`: exhaustive matches
+    no longer compile.
+    - Branch on `DbError::kind()` (`DbErrorKind::{RolledBack, OutcomeUnknown, Unavailable}`) and
+      `DbOpenError::kind()` (`DbOpenErrorKind::{Misconfigured, Unreachable, UnsupportedServer}`),
+      as on `ForgeMigrationsError::kind()`.
+    - `DbError::commit_outcome_is_unknown()` is removed; use `kind() == DbErrorKind::OutcomeUnknown`.
+  - `DatabaseOpen::open` returns a `DbWriter` (the writer only, for the migrations).
+    `DbWriter::attach_reader(self)` returns the `DbHandles`, so the reader attaches exactly once
+    by type. `DbError::ReaderAlreadyAttached` is removed, and `DbHandles` has no `attach_reader`.
+    `DbWriter::close` closes the pool when startup stops before the reader.
+  - `lock::ensure_locked(txn, placeholder)` takes the placeholder as a whole `Model` and locks by
+    its primary key. The `ActiveModel` and the key-column array are gone, so a key column can no
+    longer be unset.
+    - It returns `DbError`. On `MySQL`, a placeholder that takes another unique key is
+      `DbError::Inferred { kind: UniqueConstraint }`, as `PostgreSQL` and `SQLite` report it,
+      instead of `DbErr::RecordNotFound`.
 - **Public API audit, part 3: helpers, test tools and the transaction docs (breaking, #611)** —
   - Test tools are all under `aster_forge_db::testing`: `clock::LockAwareClock` (was
     `aster_forge_db::clock::LockAwareClock`) and `commit_failure::fail_commit` (was

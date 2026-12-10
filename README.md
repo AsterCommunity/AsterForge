@@ -147,14 +147,14 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 // clock the `ForgeReady` carries, and the product keeps a clone for its own reads.
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
-let db = config.database.connect().open().await?;
+let writer = config.database.connect().open().await?;
 
 let forge = ForgeMigrations::new()
     .extend(aster_forge_runtime::migrations())
     .extend(aster_forge_audit::migrations());
 
 let ready = run_product_migrations::<Migrator>(
-    db.writer(),
+    writer.writer(),
     forge,
     &MigrationLockOptions::new("my_product:database_migrations"),
     clock.clone(),
@@ -162,6 +162,7 @@ let ready = run_product_migrations::<Migrator>(
 .await?;
 
 let audit = AuditLogStore::connect(&ready, ())?;
+let db = writer.attach_reader().await?; // the handles the service reads and writes through
 ```
 
 A store whose domain was not extended fails at `connect` with an error naming the migrations to add. Stores that need inputs, such as the mail outbox, use `connect(&ready, config)`.
