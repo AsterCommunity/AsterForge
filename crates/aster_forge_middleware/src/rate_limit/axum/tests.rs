@@ -263,9 +263,7 @@ fn keyed_app(enabled: bool) -> Router {
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_string)
                 .ok_or_else(|| {
-                    Box::new(
-                        (StatusCode::UNPROCESSABLE_ENTITY, "missing product key").into_response(),
-                    )
+                    (StatusCode::UNPROCESSABLE_ENTITY, "missing product key").into_response()
                 })
         },
         reject,
