@@ -186,7 +186,7 @@ pub fn with_flow_tables(migrations: ForgeMigrations) -> ForgeMigrations {
 /// `keys` for the MFA store they hold; the audit store's writer handles are `db` too.
 pub async fn flows(
     ready: &ForgeReady,
-    db: &DatabaseConnection,
+    db: &sea_orm::DatabaseConnection,
     keys: MfaSecretKeys,
     master: &MasterKey,
     clock: Arc<dyn TimeSource>,
@@ -197,12 +197,12 @@ pub async fn flows(
         TokenKeys::derive(master),
         CooldownKey::derive(master),
         aster_forge_utils::id::RuntimeId::generate(),
-        &aster_forge_audit::AuditLogStore::connect_with(
+        &aster_forge_audit::AuditLogStore::connect(
             ready,
             aster_forge_db::DbHandles::single(db.clone()),
         )
         .expect("audit store"),
-        SecondFactors::Mfa(MfaStore::connect_with(ready, keys).expect("mfa store")),
+        SecondFactors::Mfa(MfaStore::connect(ready, keys).expect("mfa store")),
     )
     .expect("flow stores");
     let backoff = LoginBackoff::new(

@@ -1,7 +1,7 @@
 //! Administrative batches (47, 2026-12-10): all or nothing, in the canonical order, and two
 //! renames to one name at once.
 
-use aster_forge_auth::accounts::{AccountStatus, AccountStore, EmailStanding};
+use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_auth::flows::{AdminOutcome, FlowError, OtherWaysIn};
 use aster_forge_auth::sessions::{Actor, AdminLock, Recency};
 use aster_forge_validation::identity::username::UsernamePolicy;
@@ -229,6 +229,7 @@ pub(super) async fn the_checks_read_the_batch_so_far(backend: Backend) {
 /// error from a stale snapshot.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend) {
+    use aster_forge_auth::accounts::AccountStore;
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
@@ -241,7 +242,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
     let first = connections.pop().expect("first");
     let flows_on = async |conn: &DatabaseConnection| {
         let ready = ready_on(conn, &world.clock).await;
-        let accounts = AccountStore::connect_with(
+        let accounts = AccountStore::connect(
             &ready,
             aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         )

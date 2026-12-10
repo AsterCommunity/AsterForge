@@ -66,8 +66,8 @@ async fn stores(
     .await
     .expect("migrations");
     (
-        ScheduledTaskDbStore::connect(&ready).expect("tasks store"),
-        RuntimeLeaseDbStore::connect(&ready).expect("lease store"),
+        ScheduledTaskDbStore::connect(&ready, ()).expect("tasks store"),
+        RuntimeLeaseDbStore::connect(&ready, ()).expect("lease store"),
     )
 }
 

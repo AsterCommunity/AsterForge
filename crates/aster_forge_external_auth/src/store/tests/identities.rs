@@ -183,7 +183,7 @@ async fn the_set_makes_the_store_ready(backend: Backend) {
     )
     .await
     .expect("no domain");
-    let error = ExternalIdentityStore::connect(&bare).expect_err("not verified");
+    let error = ExternalIdentityStore::connect(&bare, ()).expect_err("not verified");
     assert!(error.to_string().contains(TABLE), "{error}");
     stores(&db, SecondsClock::at(T0)).await;
     stores(&db, SecondsClock::at(T0)).await;

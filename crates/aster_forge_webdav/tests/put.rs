@@ -477,3 +477,19 @@ fn rfc4331_6_a_put_over_quota_is_507_with_quota_not_exceeded() {
         Some("v1".to_owned())
     );
 }
+
+/// [RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5): a server limit that is
+/// neither quota nor disk is a plain 507, "unable to store the representation", with no RFC 4331
+/// precondition: neither `DAV:quota-not-exceeded` nor `DAV:sufficient-disk-space` holds.
+#[test]
+fn rfc4918_11_5_a_put_over_a_storage_limit_is_a_plain_507() {
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.finish_failure = Some(DavBackendError::new(DavBackendErrorKind::StorageLimit).into());
+    let response = send(&memory, "/a.txt", &[], vec![Ok(b"x")]);
+    assert_eq!(response.status, StatusCode::INSUFFICIENT_STORAGE);
+    assert!(
+        matches!(response.body, DavResponseBody::Empty),
+        "{}",
+        body(&response)
+    );
+}

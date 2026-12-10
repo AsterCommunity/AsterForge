@@ -268,7 +268,7 @@ pub(super) async fn links_issued_before_a_reset_die_with_it(backend: Backend) {
     );
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    let tokens = VerificationTokenStore::connect_with(&world.ready, TokenKeys::derive(&master()))
+    let tokens = VerificationTokenStore::connect(&world.ready, TokenKeys::derive(&master()))
         .expect("tokens");
     for (id, standing) in [(8, "unchecked"), (9, "proven")] {
         seed(&world.db, id, standing, "active").await;

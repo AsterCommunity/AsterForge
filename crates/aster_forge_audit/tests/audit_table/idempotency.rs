@@ -228,7 +228,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let other = second_connection(&database).await;
-    let other_store = AuditLogStore::connect_with(
+    let other_store = AuditLogStore::connect(
         &SchemaPreflight::new(
             &other,
             aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -389,7 +389,7 @@ pub(super) async fn concurrent_creates_of_one_request_store_one_row(backend: Bac
     let mut connections = Vec::new();
     for _ in 0..WRITERS {
         let connection = second_connection(&database).await;
-        let store = AuditLogStore::connect_with(
+        let store = AuditLogStore::connect(
             &SchemaPreflight::new(
                 &connection,
                 aster_forge_db::clock::Clock::new(std::sync::Arc::new(

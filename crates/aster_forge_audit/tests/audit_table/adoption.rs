@@ -177,7 +177,7 @@ pub(super) async fn adoption_on_a_fresh_install(backend: Backend) {
     let (database, db) = backend.open().await;
     let ready = adopt(&db).await.expect("fresh install");
     assert!(!has_table(&db, "audit_logs").await);
-    let store = AuditLogStore::connect_with(&ready, aster_forge_db::DbHandles::single(db.clone()))
+    let store = AuditLogStore::connect(&ready, aster_forge_db::DbHandles::single(db.clone()))
         .expect("store");
     assert_eq!(
         create(&store, &db, request("first"))
@@ -202,7 +202,7 @@ pub(super) async fn adoption_moves_rows_and_ids(backend: Backend) {
     PreAdoption::up(&db, None).await.expect("legacy schema");
     seed_legacy(&db, &[3, 40]).await;
     let before = rows(&db, "audit_logs").await;
-    let store = AuditLogStore::connect_with(
+    let store = AuditLogStore::connect(
         &adopt(&db).await.expect("adopt"),
         aster_forge_db::DbHandles::single(db.clone()),
     )
@@ -274,7 +274,7 @@ async fn imported_rows_keep_their_requests(store: &AuditLogStore, db: &DatabaseC
 pub(super) async fn adoption_refuses_a_taken_legacy_key(backend: Backend) {
     let (database, db) = backend.open().await;
     // The legacy schema and the Forge table, before the adoption migration runs.
-    let store = AuditLogStore::connect_with(
+    let store = AuditLogStore::connect(
         &run_product_migrations::<PreAdoption>(
             &db,
             ForgeMigrations::new().extend(migrations()),
@@ -343,7 +343,7 @@ pub(super) async fn ids_below_one_restart_the_sequence(backend: Backend) {
         PreAdoption::up(&db, None).await.expect("legacy schema");
         seed_legacy(&db, seeded).await;
         assert_eq!(ids(&db, "audit_logs").await, seeded, "{seeded:?} seeded");
-        let store = AuditLogStore::connect_with(
+        let store = AuditLogStore::connect(
             &adopt(&db).await.expect("adopt"),
             aster_forge_db::DbHandles::single(db.clone()),
         )

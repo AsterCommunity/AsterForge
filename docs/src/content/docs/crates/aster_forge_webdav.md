@@ -803,11 +803,19 @@ resource failure 时的 507/500；Drive 一类产品 adapter 不再维护自己�
 
 - 协议输入错误使用 `DavProtocolError`，由 transport adapter 映射为 WebDAV 状态码和响应。
 - 产品 adapter 把业务错误压缩为 `DavBackendErrorKind`；详细错误和产品文案留在产品日志与 API 边界。
-- 配额超限用 `DavBackendErrorKind::QuotaExceeded`：PUT、PATCH、MKCOL 回 507，并带 `<D:error><D:quota-not-exceeded/></D:error>`；COPY/MOVE 的某一步用 `DavMutationStepError::from_backend` 报告时，在 207 对应成员的条目里带同一个前置条件，失败的是请求本身时就是这个 507（[RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)）；遍历时 enumerator 列某个成员目录返回的配额拒绝也一样。`DavMutationStepError::status(role, 507)` 仍是不带前置条件的 507，只用于不是配额的存储失败；配额以外的服务端上限（例如内存预算）映射为 `Internal`，不能声称 `DAV:quota-not-exceeded`。没有「物理存储已满」的 kind（`DAV:sufficient-disk-space`）：目前没有 backend 把它报给 WebDAV（Drive 的 WebDAV 写入把所有 I/O 错误，包括磁盘满，都映射为同一个内部失败）。
+- 配额超限用 `DavBackendErrorKind::QuotaExceeded`：PUT、PATCH、MKCOL 回 507，并带 `<D:error><D:quota-not-exceeded/></D:error>`；COPY/MOVE 的某一步用 `DavMutationStepError::from_backend` 报告时，在 207 对应成员的条目里带同一个前置条件，失败的是请求本身时就是这个 507（[RFC 4331 §6](https://www.rfc-editor.org/rfc/rfc4331#section-6)）；遍历时 enumerator 列某个成员目录返回的配额拒绝也一样。配额以外的服务端存储或资源上限（遍历上限、lock 元数据内存预算）用 `DavBackendErrorKind::StorageLimit`：回不带 RFC 4331 前置条件的普通 507（RFC 4918 §11.5），在 COPY/MOVE/DELETE 的 207 里也是对应成员 href 下的普通 507；它既不是 `DAV:quota-not-exceeded` 也不是 `DAV:sufficient-disk-space`。其他失败用 `Internal`（500）。没有「物理存储已满」的 kind（`DAV:sufficient-disk-space`）：目前没有 backend 把它报给 WebDAV（Drive 的 WebDAV 写入把所有 I/O 错误，包括磁盘满，都映射为同一个内部失败）。
 - `DavReportPlanError` 区分未知 REPORT QName 与已知但当前资源未开放的 REPORT；产品通过
   `DavReportErrorResponsePolicy` 选择这两类错误的状态码、文案和响应 envelope，XML 错误仍由
   Forge 按协议分类生成响应。
 - Forge 不直接返回产品 API envelope，也不依赖产品错误类型。
+
+存储类失败的三种 kind：
+
+| 产品侧原因 | kind | 响应 |
+| --- | --- | --- |
+| 配额拒绝 | `QuotaExceeded` | 507 + `DAV:quota-not-exceeded` |
+| 遍历上限、lock/元数据预算 | `StorageLimit` | 普通 507 |
+| 其他失败 | `Internal` | 500 |
 
 ### 属性内存预算与 PATCH 版本操作
 

@@ -253,7 +253,7 @@ impl FlowStores {
     /// audit rows in their own transactions on `ready`, so they connect that store's handles over
     /// `ready`: the audit tables are checked here, and the rows land in `ready`'s database
     /// whatever `audit` was connected from. Connect `audit` from this same `ready`
-    /// (`AuditLogStore::connect_with(&ready, db_handles)`), so the writer and the flows record
+    /// (`AuditLogStore::connect(&ready, db_handles)`), so the writer and the flows record
     /// into one database.
     ///
     /// # Errors
@@ -270,11 +270,11 @@ impl FlowStores {
         second_factors: SecondFactors,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
-            accounts: AccountStore::connect_with(ready, window)?,
-            tokens: VerificationTokenStore::connect_with(ready, token_keys)?,
-            cooldowns: CooldownStore::connect_with(ready, cooldown_key)?,
-            outbox: MailOutboxStore::connect_with(ready, instance)?,
-            audit: AuditLogStore::connect_with(ready, audit.handles().clone())?,
+            accounts: AccountStore::connect(ready, window)?,
+            tokens: VerificationTokenStore::connect(ready, token_keys)?,
+            cooldowns: CooldownStore::connect(ready, cooldown_key)?,
+            outbox: MailOutboxStore::connect(ready, instance)?,
+            audit: AuditLogStore::connect(ready, audit.handles().clone())?,
             second_factors,
         })
     }

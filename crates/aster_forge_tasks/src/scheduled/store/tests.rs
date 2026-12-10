@@ -82,7 +82,7 @@ async fn store_on(db: &DatabaseConnection) -> Tasks {
     )
     .await
     .expect("the tasks migrations run");
-    let store = ScheduledTaskDbStore::connect(&ready).expect("the store connects");
+    let store = ScheduledTaskDbStore::connect(&ready, ()).expect("the store connects");
     Tasks { store, clock }
 }
 

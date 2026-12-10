@@ -101,7 +101,7 @@ async fn sqlite_store() -> Leases {
     db.execute_sql("CREATE TABLE guarded_writes (id INTEGER PRIMARY KEY)")
         .await
         .expect("guarded write table should be created");
-    let store = RuntimeLeaseDbStore::connect(&ready).expect("the store connects");
+    let store = RuntimeLeaseDbStore::connect(&ready, ()).expect("the store connects");
     Leases { store, clock }
 }
 
