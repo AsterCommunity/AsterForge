@@ -132,8 +132,9 @@ GcraLimiter::new 运行检查
        ├─ ReturnError ───────────────────────────────▶ 拒绝启动（和以前一样）
        └─ FallbackToMemory ─▶ 待检查（WARN 一次，GcraEvent::ChecksDeferred）
 
-待检查 / 检查失败：每次 acquire 都走调用方的 GcraFallback（Local 或 Refuse），和运行中断连一样，
-GcraEvent::RedisUnavailable 照常计数。circuit 放行探测时（检查失败后至少隔一个冷却期，5 秒），
+待检查 / 检查失败：每次 acquire 都走调用方的 GcraFallback（Local 或 Refuse），和运行中断连一样；
+待检查时计 GcraEvent::RedisUnavailable（Redis 没应答），检查失败时计 GcraEvent::RedisUnfit（Redis
+应答了但不合格）。circuit 放行探测时（检查失败后至少隔一个冷却期，5 秒），
 一次 acquire 或一次健康检查重跑检查（同一时间只有一个调用在跑，其余直接走 fallback）：
   ├─ 通过 ────────────▶ 之后 GCRA 由 Redis 判定（INFO 一次），不再检查
   ├─ Redis 仍不可用 ──▶ circuit 重新打开，仍是待检查
@@ -144,6 +145,10 @@ GcraEvent::RedisUnavailable 照常计数。circuit 放行探测时（检查失�
 ```
 
 Redis 启动时就能应答的部署不受影响：检查照旧在启动时一次做完，失败就拒绝启动。
+
+eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `RedisEvictionPolicy` 分开保存，
+`GcraReady` 带着自己 limiter 的 policy，acquire 只看自己那份状态。同一个会淘汰的 Redis 上，
+`RequireNoEviction` 的 limiter 留在 fallback（健康检查报原因），`AcceptEvictionRisk` 的 limiter 照常用 Redis。
 
 ## CacheBackend 边界
 
@@ -271,7 +276,7 @@ second_factor = { seconds_per_request = 60, burst_size = 5 }
 | `RedisCircuitClosed` | circuit 打开后（含冷却期结束后的探测）第一次成功，每次故障恢复只记一次 | info |
 | `RedisCommandFailed { operation }` | Redis 用确定性命令错误回答（WRONGTYPE、NOPERM、脚本错误），circuit 保持关闭。每次都计数 | 每个 operation 一次故障记一次 warn，重复记 debug，该 operation 再次成功记 info |
 | `StartedOnLocalFallback` | `FallbackToMemory` 下启动时 Redis 不可用，Redis cache 在本地 fallback 上启动（circuit 打开）；Redis 回来时照常记 `RedisCircuitClosed` | warn |
-| `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`、`FallbackUsed`、`CapacityExhausted { source }`；推迟的检查：`ChecksDeferred`（启动时推迟，一次）、`LateChecksFailed`（Redis 应答但检查没过，每次检查都计） | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info；推迟记 warn，检查失败每段记一次 error，检查通过记 info |
+| `Gcra(GcraEvent)` | GCRA 的 `RedisUnavailable`（Redis 没应答）、`RedisUnfit`（Redis 应答但没通过推迟的检查，acquire 走了 fallback）、`FallbackUsed`、`CapacityExhausted { source }`；推迟的检查：`ChecksDeferred`（启动时推迟，一次）、`LateChecksFailed`（Redis 应答但检查没过，每次检查都计） | fallback 的使用记 debug（circuit 打开时已 warn）；bucket 表满一次故障记一次 warn，重复记 debug，再放得下新 bucket 时记 info；推迟记 warn，检查失败每段记一次 error，检查通过记 info |
 
 选中的 backend 记一条 INFO `cache backend selected`：Redis 带 `endpoint_host`（只有主机名，不带凭据、端口、路径和查询），memory 带 `default_ttl_ms`。每次读取在 TRACE 级记 `operation`、`hit`、`source`（`redis`、`local_fallback` 或 `memory`），从不记录 key。
 
