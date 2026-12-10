@@ -171,7 +171,7 @@ L2 已登记的同层依赖：`external_auth → auth`（`default-features = fal
 | --- | --- |
 | ~~`db`（L0）依赖 `mail?`、`tasks?`、`config?`，以及 `runtime?` 的 `runtime-lease` 部分（L1/L2）~~ **已解决（#216、#222、#243、#172）** | 这些依赖只为 db 里的表 store 服务。表搬到拥有它的 crate 之后，这些依赖一并删除。做法：每张表连同 store 搬进拥有它的 crate；config 搬表删掉了最后一条 `db → config`，`db` 只依赖 L0 的 `api`、`tls` 和 `utils`。 |
 | ~~`db`（L0）通过 `runtime-component` feature 依赖 `runtime`（L1）；总开关 feature `all` 会把 L1/L2 的 crate 一起拉进来~~ **已解决（#180）** | `runtime-component` 是数据库句柄的生命周期适配器，不是表的 store，搬表之后它仍然在。改为放到 `aster_forge_runtime` 中、由一个依赖 `db` 的 feature 开启；`all` 不再引入更高层的 crate（#180）。做法：数据库组件和健康检查放到 `aster_forge_runtime` 的 `db` feature 下，名字不变；`aster_forge_db` 删掉 `runtime-component` 和 `all`。 |
-| ~~`db`（L0）依赖 `metrics`（L1）~~ **已解决（#187）** | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。#187 的做法：db 自己定义 `DbMetricsRecorder`，`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`；supertrait 直接删掉；打开数据库的 API 统一为 `Database::connect(&cfg).metrics(..).open()`。 |
+| ~~`db`（L0）依赖 `metrics`（L1）~~ **已解决（#187）** | 依赖倒置：查询指标的 trait 和 `DbQueryKind` 移进 `db`，由 `metrics` 在 `db` feature 下实现，或者由产品在启动时接入。`metrics → db` 是 L1 依赖 L0，方向正确。#187 的做法：db 自己定义 `DbMetricsRecorder`，`metrics` 在 `db` feature 下提供 `DbClientMetrics::new(&provider)`；supertrait 直接删掉；打开数据库的 API 统一为 `cfg.connect().metrics(..).open()`（#611 前是 `Database::connect(&cfg)`）。 |
 | ~~`db_migration` 认识所有 Forge 表~~ **已解决（#172）** | 迁移条目搬到拥有表的 crate；`db_migration` 只保留执行器、历史表、锁、DDL 辅助和导入机制。做法：每张表的条目、schema 名字和旧 builder 随表搬走；`db_migration` 不再有表 feature 和逐表的集合函数。 |
 | ~~`audit`（L2）依赖 `mail`（L2），没有登记~~ **已解决（#202）** | 它只用到一个组件名常量 `MAIL_OUTBOX_COMPONENT`，用来声明关机顺序。改成由产品显式传入组件依赖，删掉这条依赖：每个 audit 构造函数都接收 `shutdown_dependencies`。 |
 
@@ -318,7 +318,7 @@ let mail = MailOutboxStore::connect(&ready, ())?;
    - **只由产品选一次**：产品写 `aster_forge_db = { features = ["rustls"] }`（或 `native-tls`），Cargo 的 feature 合并会让整棵依赖树里的 sqlx 都用上这个选择。
    - **领域 crate 永远不提 TLS**：依赖 `aster_forge_db`、`aster_forge_db_migration` 时一律 `default-features = false`；`store`、`migrations` 各只有一个 feature，没有 `-native-tls` 变体。现有的 `db-writer-native-tls`、`mail-outbox-native-tls` 这类变体随搬表删除。
    - **两种都选就编译失败**：`aster_forge_db` 中的 `compile_error!`（#166）。
-   - **一种都不选是允许的**（只用 SQLite 或本地明文连接的产品）。但配置要求 TLS（例如 `sslmode=require`）而编译时没有选择时，`Database::connect(..).open()` 在启动时直接报错，并写明要开启哪个 feature。
+   - **一种都不选是允许的**（只用 SQLite 或本地明文连接的产品）。但配置要求 TLS（例如 `sslmode=require`）而编译时没有选择时，`DatabaseConfig::connect().open()` 在启动时直接报错，并写明要开启哪个 feature。
    - **机械强制**：除 `aster_forge_db`、`aster_forge_db_migration` 外，任何 crate 都不能开启 sqlx 或 sea-orm 的 TLS feature，也不能开启 `aster_forge_db/rustls` 这类 feature。由一个读取 `cargo metadata` 的守卫检查。
    - **其他 TLS 后端（2026-12-03，#166）**：同一套原则扩展到 Redis、出站 HTTP 和 SMTP。
      - **默认一律 rustls**：任何 crate 的默认 feature 要么选 rustls，要么不选 TLS，不能有任何路径默认走到 native-tls；native-tls 只能由产品显式选择。守卫检查每个 crate 的默认 feature 解析后不含 native-tls。

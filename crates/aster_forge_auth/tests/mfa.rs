@@ -38,9 +38,9 @@ use aster_forge_cache::{
     RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
+use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap, TableSpec};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::clock::LockAwareClock;
-use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap, TableSpec};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;

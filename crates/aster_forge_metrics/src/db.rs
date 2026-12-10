@@ -17,7 +17,7 @@ crate::product_metrics! {
 /// native pool `db.client.connection.count` / `db.client.connection.max`.
 ///
 /// Build it once per provider and pass it to
-/// `aster_forge_db::Database::connect(..).metrics(Arc::new(db_metrics))`; clones share the same
+/// `(..).connect().metrics(Arc::new(db_metrics))`; clones share the same
 /// instruments. Registering it twice on one provider is a duplicate-registration error.
 #[derive(Clone)]
 pub struct DbClientMetrics {

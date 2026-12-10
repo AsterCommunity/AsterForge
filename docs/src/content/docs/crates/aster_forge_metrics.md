@@ -46,7 +46,7 @@ basic-auth hash 的基础校验（启用的 `prometheus.basic_auth` 必须同时
 | `allocator-metrics` | allocator 快照 | infrastructure updater 采样 |
 | `runtime-health` | health report adapter | `recorder.record_health(scope, report)` |
 | `cache` | `CacheClientMetrics`：实现 `aster_forge_cache::CacheMetricsRecorder`，注册 `aster.cache.*` instruments，记录 cache 的每一处运行时降级（#205） | `CacheMetrics::new(Arc::new(CacheClientMetrics::new(&provider)?))` 传给 cache 构造入口 |
-| `db` | `DbClientMetrics`：实现 `aster_forge_db::DbMetricsRecorder`，注册 `db.client.*` instruments | `DbClientMetrics::new(&provider)?` 传给 `Database::connect(..).metrics(..)` |
+| `db` | `DbClientMetrics`：实现 `aster_forge_db::DbMetricsRecorder`，注册 `db.client.*` instruments | `DbClientMetrics::new(&provider)?` 传给 `DatabaseConfig::connect().metrics(..)` |
 
 feature 只提供能力，不初始化全局 provider，也不注册 HTTP 路由。配置和部署默认值由产品决定。
 
@@ -297,7 +297,7 @@ convenience API 跳过失败观测并累计 provider 本地失败数，采样为
 | 全局 health report | 注入的 recorder `record_health` |
 | `aster_forge_metrics::{DbMetricsRecorder, DbQueryMetric, DbMetricBackend, DbQueryKind, SharedDbMetricsRecorder}` | `aster_forge_db` 里的同名类型；`NoopDbMetrics`、`as_label()`、`status_label()` 删除，label 映射只在 `DbClientMetrics` 里 |
 | `MetricsRecorder: DbMetricsRecorder`（`enabled()` 来自 supertrait） | `MetricsRecorder::enabled()` 是 trait 自己的必需方法；不再有 supertrait |
-| `connect_with_metrics(&cfg, shared_recorder)` 等四个连接函数 | `aster_forge_db::Database::connect(&cfg).metrics(Arc::new(DbClientMetrics::new(&provider)?)).open()`，migration 后 `attach_reader()` |
+| `connect_with_metrics(&cfg, shared_recorder)` 等四个连接函数 | `cfg.connect().metrics(Arc::new(DbClientMetrics::new(&provider)?)).open()`，migration 后 `attach_reader()` |
 | `MetricsRecorder::db_pool(pool, idle, used, max)` | `DbClientMetrics` 的 `record_db_pool(&DbPoolMetric)`；`DbHandles::record_pool_metrics(identity)` 用句柄保存的 recorder |
 | `InfrastructureMetricsRecorder` 记录 DB 查询 | 不再记录；同一个 provider 上另建 `DbClientMetrics` |
 

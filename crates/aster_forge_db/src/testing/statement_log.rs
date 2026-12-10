@@ -7,7 +7,7 @@
 //!
 //! ```ignore
 //! let log = Arc::new(StatementLog::default());
-//! let db = Database::connect(&config).metrics(log.clone()).open().await?;
+//! let db = config.connect().metrics(log.clone()).open().await?;
 //! log.clear();
 //! store.renew(&fence, ttl).await?;
 //! assert_eq!(log.take(), [LoggedStatement::Succeeded(DbQueryKind::Update)]);

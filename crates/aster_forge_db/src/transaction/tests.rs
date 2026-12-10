@@ -16,11 +16,12 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, TransactionTrait};
 use std::fmt;
 
 async fn sqlite_db() -> DatabaseConnection {
-    crate::Database::connect(&DatabaseConfig {
+    (DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .connect()
     .open()
     .await
     .expect("sqlite memory database should connect")

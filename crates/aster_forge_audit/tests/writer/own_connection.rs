@@ -4,7 +4,7 @@
 
 use super::*;
 use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
-use aster_forge_db::{Database, DatabaseConfig, DbQueryKind};
+use aster_forge_db::{DatabaseConfig, DbQueryKind};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -118,13 +118,14 @@ async fn contract(db: &DatabaseConnection, url: &str) {
     let (server, database) = location.split_once('/').unwrap();
     let address = proxy(server.to_owned(), rules.clone()).await;
     let log = Arc::new(StatementLog::default());
-    let handles = Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: format!("{credentials}@{address}/{database}")
             .as_str()
             .into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .connect()
     .metrics(log.clone())
     .open()
     .await
@@ -402,11 +403,12 @@ async fn sessions(db: &DatabaseConnection) -> i64 {
 /// A locked audit table: the blocked statement fails by itself after 20 seconds (this test waits
 /// for that), and however many attempts are given up, the server sees no further connection.
 async fn locked_table(db: &DatabaseConnection, url: &str) {
-    let handles = Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: url.into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .connect()
     .open()
     .await
     .unwrap();
@@ -462,11 +464,12 @@ async fn locked_table(db: &DatabaseConnection, url: &str) {
 /// A request whose record takes the overflow slot returns after five seconds while the table
 /// stays locked, and the record is stored once the lock is gone.
 async fn a_locked_table_holds_no_request(db: &DatabaseConnection, url: &str) {
-    let handles = Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: url.into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .connect()
     .open()
     .await
     .unwrap();

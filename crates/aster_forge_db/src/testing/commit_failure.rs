@@ -66,9 +66,9 @@ pub async fn fail_commit(txn: &impl InTransaction) -> Result<()> {
         format!("INSERT INTO {TABLE} (id) VALUES (1)"),
     ];
     for statement in &statements {
-        txn.execute_sql(statement)
-            .await
-            .map_err(|error| DbError::Driver(crate::DriverError::new(DriverStage::Operation, error)))?;
+        txn.execute_sql(statement).await.map_err(|error| {
+            DbError::Driver(crate::DriverError::new(DriverStage::Operation, error))
+        })?;
     }
     Ok(())
 }

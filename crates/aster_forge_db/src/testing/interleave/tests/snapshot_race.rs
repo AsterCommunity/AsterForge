@@ -10,7 +10,7 @@
 use super::super::Scenario;
 use crate::DbError;
 use crate::ExecuteSql as _;
-use crate::connection::{Database, DatabaseConfig};
+use crate::connection::DatabaseConfig;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -32,11 +32,12 @@ impl PolicySnapshot {
 }
 
 async fn policy_db() -> DatabaseConnection {
-    let db = Database::connect(&DatabaseConfig {
+    let db = (DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .connect()
     .open()
     .await
     .expect("sqlite memory database should connect")

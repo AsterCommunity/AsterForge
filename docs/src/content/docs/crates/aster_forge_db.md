@@ -103,7 +103,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 
 ```rust
 // 不调用 .metrics(..) 就没有 DB 指标，调用处一眼可见。
-let mut db = aster_forge_db::Database::connect(&config.database)
+let mut db = config.database.connect()
     .metrics(Arc::new(aster_forge_metrics::DbClientMetrics::new(&provider)?))
     .open()
     .await?;
@@ -181,29 +181,32 @@ db.execute_unprepared_sql(
 ```
 
 - 两个方法都原样返回 SeaORM 的 `DbErr`，记录指标不改变结果和错误分类（`database_error_kind` 照旧）。
-- `execute_unprepared_sql` 的 `metrics` 是 `Database::connect(..).metrics(recorder)` 用的同一个 recorder；
+- `execute_unprepared_sql` 的 `metrics` 是 `DatabaseConfig::connect().metrics(recorder)` 用的同一个 recorder；
   传 `None` 或 `enabled()` 为 `false` 时不记录。它的计时包含取池连接（事务里是事务锁），SeaORM 回调的计时不含。
 - 不要直接调用 `ConnectionTrait::execute_unprepared`：`ExecuteSql` 是 Forge 里唯一的调用点（#191）。
   共享的 clippy 禁用清单会在 aster-automation 合入对应条目后强制这一点（aster-automation#15）。
 - `aster_forge_test` 在 `aster_forge_db` 之下，不能依赖它；它的管理连接（建库、删库）用 `execute_raw`，不记指标。
 
-完整 URL 是正常的配置写法，凭据要自己 percent-encode：
+`DatabaseConfig` 从产品配置段 `DatabaseConfigInput::resolve` 得到（见下一节），或者直接写结构体字面量（#611 起没有 `new` / `with_credentials` 构造函数）。`url` 是 `DatabaseUrl`：完整 URL 是正常的写法，凭据要自己 percent-encode：
 
 ```rust
-let config = aster_forge_db::DatabaseConfig::new(
-    "postgres://user:encoded-password@db.example/app",
-);
+let config = aster_forge_db::DatabaseConfig {
+    url: "postgres://user:encoded-password@db.example/app".into(),
+    pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+    retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+};
+let handles = config.connect().open().await?;
 ```
 
 部署系统提供原始 username/password 时，使用显式分离凭据模式。base URL 不能包含
 userinfo，原始凭据不需要 trim 或预编码：
 
 ```rust
-let config = aster_forge_db::DatabaseConfig::new(aster_forge_db::DatabaseUrl::credentials(
+let url = aster_forge_db::DatabaseUrl::credentials(
     "postgres://db.example:5432/app?sslmode=require",
     Some("app-user".to_string()),
     Some(raw_password),
-));
+);
 ```
 
 ### 作为产品配置段
@@ -216,12 +219,12 @@ let config = aster_forge_db::DatabaseConfig::new(aster_forge_db::DatabaseUrl::cr
 | `pool_size` | `DEFAULT_POOL_SIZE`（10） | 非 SQLite 连接池和 SQLite reader 池的上限 |
 | `retry_count` | `DEFAULT_RETRY_COUNT`（3） | 启动时连接的重试次数 |
 
-整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `Database::connect` 和其余消费方不处理“没有 URL”。`DatabaseConfig::new`、`with_credentials` 和输入的默认值共用同一组默认（`pool_size` 10，`retry_count` 3）。
+整个段或其中任意字段都可以省略。`input.resolve(PRODUCT_DEFAULT_DATABASE_URL)?` 用段里的 URL，没有时用产品默认值，校验后返回连接用的 `DatabaseConfig`；`DatabaseConfig::url` 始终是 `DatabaseUrl`，不是 `Option`，所以 `DatabaseConfig::connect` 和其余消费方不处理“没有 URL”。输入的默认值就是 `DEFAULT_POOL_SIZE`（10）和 `DEFAULT_RETRY_COUNT`（3）。
 
 ```rust
 // config.database: aster_forge_db::DatabaseConfigInput, validated by load_config
 let database = config.database.clone().resolve(PRODUCT_DEFAULT_DATABASE_URL)?;
-let mut db = aster_forge_db::Database::connect(&database).open().await?;
+let mut db = database.connect().open().await?;
 ```
 
 `aster_forge_config` 的 `db` feature 给 `DatabaseConfigInput` 实现 `ValidatableConfig`（调用 `DatabaseConfigInput::validate()`）：段里写了的东西在加载时就校验（给出的 URL 不能为空、scheme 必须受支持、凭据要能与 base URL 合并、`pool_size` 至少为 1），坏配置在任何连接之前失败。没写 URL 在这一步合法，`resolve` 补上默认值后再整体校验。默认 SQLite 路径如果要相对配置文件目录解析，产品在 loader 里先把默认值填进 `url` 再解析路径，`resolve` 就用这个值。

@@ -60,7 +60,6 @@ use chrono::{DateTime, Utc};
 
 use crate::lock::Held;
 
-
 /// The wall clock as Forge and products read it: a [`TimeSource`], readable only after a lock
 /// or with a named [`WaitBound`] (see the [module documentation](self)). Every reading is in
 /// stored form: microseconds, within the range every backend stores, not before the Unix epoch.

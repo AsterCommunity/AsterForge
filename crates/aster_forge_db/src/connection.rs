@@ -112,7 +112,7 @@ pub const DEFAULT_POOL_SIZE: u32 = 10;
 /// The default [`DatabaseConfig::retry_count`] and [`DatabaseConfigInput::retry_count`].
 pub const DEFAULT_RETRY_COUNT: u32 = 3;
 
-/// Database connection configuration: what [`Database::connect`] opens. The URL is always set;
+/// Database connection configuration: what [`DatabaseConfig::connect`] opens. The URL is always set;
 /// a product's `[database]` section is a [`DatabaseConfigInput`] that
 /// [`DatabaseConfigInput::resolve`] turns into this.
 #[derive(Clone, Debug)]
@@ -126,18 +126,7 @@ pub struct DatabaseConfig {
 }
 
 impl DatabaseConfig {
-    /// A config for `url` (a complete URL, or [`DatabaseUrl::credentials`]) with
-    /// [`DEFAULT_POOL_SIZE`] and [`DEFAULT_RETRY_COUNT`]. A product's `[database]` section
-    /// resolves through [`DatabaseConfigInput::resolve`] instead.
-    pub fn new(url: impl Into<DatabaseUrl>) -> Self {
-        Self {
-            url: url.into(),
-            pool_size: DEFAULT_POOL_SIZE,
-            retry_count: DEFAULT_RETRY_COUNT,
-        }
-    }
-
-    /// Checks the configuration without connecting. [`Database::connect`]'s `open` runs this
+    /// Checks the configuration without connecting. [`DatabaseConfig::connect`]'s `open` runs this
     /// first, so a bad configuration fails before any retry loop.
     ///
     /// # Errors
@@ -329,9 +318,7 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
     Ok(())
 }
 
-/// Entry point for opening database handles.
-///
-/// Opening wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
+/// Opening database handles ([`DatabaseConfig::connect`]) wraps `SeaORM` connection creation with retry behavior, optional metrics callbacks,
 /// and SQLite-specific pooling rules. `SQLite` writer connections are constrained so transaction
 /// serialization is explicit, while read-only handles can still be split out when the URL supports
 /// it.
@@ -341,7 +328,8 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 /// #     config: &aster_forge_db::DatabaseConfig,
 /// #     recorder: aster_forge_db::SharedDbMetricsRecorder,
 /// # ) -> aster_forge_db::Result<()> {
-/// let mut db = aster_forge_db::Database::connect(config)
+/// let mut db = config
+///     .connect()
 ///     .metrics(recorder)
 ///     .open()
 ///     .await?;
@@ -351,22 +339,20 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone, Copy)]
-pub struct Database;
-
-impl Database {
-    /// Starts opening a database from `config`. Without [`DatabaseOpen::metrics`] the handles
-    /// record no database metrics.
+impl DatabaseConfig {
+    /// Starts opening a database from this configuration (#611: the `Database` unit struct that
+    /// only carried this function is gone). Without [`DatabaseOpen::metrics`] the handles record
+    /// no database metrics.
     #[must_use = "call .open().await to connect"]
-    pub fn connect(config: &DatabaseConfig) -> DatabaseOpen {
+    pub fn connect(&self) -> DatabaseOpen {
         DatabaseOpen {
-            config: config.clone(),
+            config: self.clone(),
             metrics: None,
         }
     }
 }
 
-/// Builder returned by [`Database::connect`].
+/// Builder returned by [`DatabaseConfig::connect`].
 #[derive(Clone)]
 #[must_use = "call .open().await to connect"]
 pub struct DatabaseOpen {

@@ -33,9 +33,9 @@ use aster_forge_auth::sign_in::{
 use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::Restriction;
 use aster_forge_auth::{AccountId, AuthConnection, SessionId};
+use aster_forge_db::schema::{ForgeStore as _, SchemaGap, TableSpec};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::clock::LockAwareClock;
-use aster_forge_db::schema::{ForgeStore as _, SchemaGap, TableSpec};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_db::transaction::with_transaction;

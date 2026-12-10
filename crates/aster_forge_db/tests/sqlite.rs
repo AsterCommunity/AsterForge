@@ -12,7 +12,8 @@ use tokio::time::{Duration, timeout};
 
 /// Opens the writer only, as these tests need a bare connection.
 async fn connect(config: &DatabaseConfig) -> aster_forge_db::Result<sea_orm::DatabaseConnection> {
-    aster_forge_db::Database::connect(config)
+    config
+        .connect()
         .open()
         .await
         .map(|handles| handles.writer().clone())
@@ -44,11 +45,12 @@ async fn pool_metrics_read_native_snapshot_without_inventing_reader() {
         }
     }
     let recorder = std::sync::Arc::new(Capture::default());
-    let handles = aster_forge_db::Database::connect(&DatabaseConfig {
+    let handles = (DatabaseConfig {
         url: "sqlite::memory:".into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .connect()
     .metrics(recorder.clone())
     .open()
     .await

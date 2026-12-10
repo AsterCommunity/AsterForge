@@ -9,18 +9,19 @@
 use super::super::{begin, begin_read_snapshot, commit, rollback, with_read_snapshot};
 use super::super::{with_effects, with_transaction};
 use crate::ExecuteSql as _;
-use crate::connection::{Database, DatabaseConfig};
+use crate::connection::DatabaseConfig;
 use crate::{DatabaseErrorKind, DbError};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbBackend, Statement};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 async fn writer_pool(database: &SqliteTestDatabase) -> DatabaseConnection {
-    Database::connect(&DatabaseConfig {
+    (DatabaseConfig {
         url: database.url().into(),
         pool_size: 1,
         retry_count: 0,
     })
+    .connect()
     .open()
     .await
     .expect("sqlite writer should connect")
@@ -276,11 +277,12 @@ async fn nested_transactions_stay_savepoints() {
 #[tokio::test]
 async fn a_write_transaction_on_the_reader_fails_at_begin() {
     let database = SqliteTestDatabase::new("immediate-reader");
-    let mut handles = Database::connect(&DatabaseConfig {
+    let mut handles = (DatabaseConfig {
         url: database.url().into(),
         pool_size: 2,
         retry_count: 0,
     })
+    .connect()
     .open()
     .await
     .expect("sqlite writer should connect");
