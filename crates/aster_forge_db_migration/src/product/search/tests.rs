@@ -96,3 +96,38 @@ fn postgres_identifiers_escape_quotes_without_losing_valid_names() {
     let sql = postgres_trigram_index(name, "files", "name").to_string(PostgresQueryBuilder);
     assert!(sql.contains("\"idx\"\"; SELECT 1; --\""));
 }
+
+/// A failed statement returns the driver's own error, with its classification, not a
+/// `DbErr::Custom` string; the context goes to a WARN line (#611).
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_failed_sqlite_statement_keeps_the_driver_error() {
+    use aster_forge_logging::test_support::CapturedLogs;
+
+    let db = sea_orm_migration::sea_orm::Database::connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let manager = SchemaManager::new(&db);
+    let logs = CapturedLogs::new();
+    let error = logs
+        .capture_future(execute_sqlite_statements(
+            &manager,
+            [
+                "CREATE TABLE t (id INTEGER)".to_owned(),
+                "CREATE TABLE t (id INTEGER)".to_owned(),
+            ],
+            "the operator's next step",
+        ))
+        .await
+        .unwrap_err();
+    assert!(!matches!(error, DbErr::Custom(_)), "{error:?}");
+    assert!(
+        !error.to_string().contains("the operator's next step"),
+        "{error}"
+    );
+    let warned = logs
+        .events()
+        .into_iter()
+        .any(|event| event.field("context") == Some("the operator's next step"));
+    assert!(warned, "{}", logs.text());
+}
