@@ -67,6 +67,10 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                     }),
                     effects: Effects {
                         writes: vec![Write::FinishAccessReview],
+                        // The review session goes on unrestricted (unless a password change is
+                        // due); every other session, restricted to the review, ends.
+                        sessions: Some(Sessions::CarryOver),
+                        audits: vec![Audit::of(AccountEvent::AccessReviewFinished)],
                         ..Effects::default()
                     },
                 })

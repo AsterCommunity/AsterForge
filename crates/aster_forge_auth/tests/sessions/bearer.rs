@@ -351,8 +351,9 @@ pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
 /// An account that must change its password, or whose access review is due (after a password
 /// reset), gets no bearer session: a launcher can't act on either restriction, and a due
 /// password change comes first. Nothing is written. Its browser session is restricted to the
-/// review, which an `AccessReviewProof` accepts and a `SessionProof` refuses; once the review is
-/// finished under that session's lock, the launcher gets its session.
+/// review, which an `AccessReviewProof` accepts (and locks with) and a `SessionProof` refuses;
+/// once no review is due (`AccountFlows::finish_access_review`, `tests/flows/access_review.rs`),
+/// the launcher gets its session.
 pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
@@ -401,17 +402,22 @@ pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend
     with_transaction(&AuthConnection::new(&db), async |auth| {
         let SessionLock::Held(session) = store.lock_session(auth, &proof, Recency::Any).await?
         else {
-            panic!("the review's session is live");
+            panic!("the review's session locks");
         };
-        let mut held = session.into_held();
-        store.finish_access_review_in(&mut held).await?;
-        assert!(!held.account().access_review_due());
+        assert!(session.held().account().access_review_due());
         Ok::<_, AccountStoreError>(())
     })
     .await
-    .expect("the review finished");
+    .expect("locked");
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET access_review_due = FALSE WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
     let reviewed = locked(&db, &store, alice.id()).await.expect("live");
-    assert!(!reviewed.access_review_due(), "stored");
     assert!(
         issue_bearer(&db, &reviewed, T0, KEEP).await.is_ok(),
         "the launcher signs in after the review"

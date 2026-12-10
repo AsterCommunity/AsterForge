@@ -37,8 +37,8 @@ pub enum Event<'a> {
         /// The product's `remove_unactivated_in`.
         remove: Option<ExpiredRegistration>,
     },
-    /// The product finished the account's access review
-    /// ([`crate::accounts::AccountStore::finish_access_review_in`]).
+    /// The account's owner finishes the access review in its review session
+    /// (`AccountFlows::finish_access_review`).
     FinishAccessReview,
 }
 

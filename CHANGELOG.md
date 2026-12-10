@@ -301,7 +301,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `access_review_due` (in the unreleased `m20261208_000001_accounts` entry, `NOT NULL DEFAULT FALSE`): while it
   is set, new sessions are restricted to `Restriction::ReviewAccess` (after `MustChangePassword`),
   `Sessions::issue_bearer_in` refuses a bearer session (`BearerIssue::Restricted`), and
-  `AccountStore::finish_access_review_in` clears it.
+  `AccountFlows::finish_access_review` (#689) clears it.
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
@@ -2015,6 +2015,21 @@ cutover: stop old instances before the new one migrates. (#139)
   `AccountEvent` and `NameAfterDeletion` move from `flows` to `accounts::lifecycle`;
   `credentials::NewPasswordHash` is compiled with `accounts`; `FlowError::LifecycleMismatch` is
   new (a decision a flow can't carry out: a Forge bug, the transaction rolls back).
+- **Finishing the access review issues a normal session (#689)** — after a password reset the
+  review session (`Restriction::ReviewAccess`) had no way out: `AccountStore::finish_access_review_in`
+  cleared the account's flag, but nothing replaced the restricted session and a refresh kept its
+  restriction, so every route answered "access review required" until the user signed in again.
+  New `AccountFlows::finish_access_review(&Sessions, &AccessReviewProof, lifetimes, ctx) ->
+  AccessReviewFinish` (`Finished(IssuedSession)`, `NothingToDo`, `SignInAgain`), the one entry:
+  under the session's lock it runs the lifecycle's `Event::FinishAccessReview`, which now also
+  carries the session over (the new effect `lifecycle::Sessions::CarryOver`: the session version
+  moves, every other session and pending sign-in ends, and this session gets a new pair with the
+  restriction the account has now, `MustChangePassword` while a change is due, else none) and
+  audits it (`AccountEvent::AccessReviewFinished`, no mail). With no review due nothing is written.
+  **Breaking for the unreleased API:** `AccountStore::finish_access_review_in` is removed;
+  `AccountEvent` gains `AccessReviewFinished` and `lifecycle::Sessions` gains `CarryOver` (exhaustive
+  matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is removed
+  (only that method returned it).
 
 - **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
   #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`

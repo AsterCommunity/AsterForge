@@ -1,5 +1,6 @@
-//! [`Sessions::carry_over_in`]: an account changed its own password in one of its sessions; every
-//! other session ends, and that one goes on at the new session version.
+//! [`Sessions::carry_over_in`]: an account changed its own password, or finished its access
+//! review, in one of its sessions; every other session ends, and that one goes on at the new
+//! session version.
 
 use aster_forge_db::lock::KeyOrdered;
 use sea_orm::EntityTrait as _;
@@ -16,8 +17,9 @@ impl Sessions {
     /// Moves the held account's session version on, ending every other session of both kinds
     /// (and every first factor that passed but has no session yet, as a version bump does), and
     /// carries `held`'s own session over to the new version: its row gets the version, the
-    /// restriction the account has now (a password change no longer due) and a new pair living
-    /// `lifetimes`, which it returns. The old pair names the old version, so it no longer works;
+    /// restriction the held account has now (a due password change first, then a due access
+    /// review: one no longer due lifts its restriction, one still due keeps it) and a new pair
+    /// living `lifetimes`, which it returns. The old pair names the old version, so it no longer works;
     /// its refresh token is refused as ended, not as reused. The session's sign-in time stays.
     ///
     /// One mechanism for "everything else ends": the version, which the products' own
@@ -74,7 +76,7 @@ impl Sessions {
                     .col_expr(Column::RotatedAt, Expr::value(Some(now)))
             })
             .await?;
-        aster_forge_logging::debug!("session carried over a password change");
+        aster_forge_logging::debug!("session carried over to a new session version");
         Ok(IssuedSession { session, tokens })
     }
 }

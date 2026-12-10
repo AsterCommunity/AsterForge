@@ -202,7 +202,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 18] = [
+const EVENTS: [AccountEvent; 19] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -213,6 +213,7 @@ const EVENTS: [AccountEvent; 18] = [
     AccountEvent::CredentialsRemoved,
     AccountEvent::ResetRefused,
     AccountEvent::PasswordChanged,
+    AccountEvent::AccessReviewFinished,
     AccountEvent::EmailChangeRequested,
     AccountEvent::EmailChangeCancelled,
     AccountEvent::EmailChanged,
@@ -650,6 +651,19 @@ async fn contract(backend: Backend) {
     Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
     Box::pin(password_others::a_change_ends_every_other_way_in(backend)).await;
     Box::pin(password_others::a_stale_session_spends_no_backoff(backend)).await;
+    Box::pin(access_review::a_finished_review_goes_on_unrestricted(
+        backend,
+    ))
+    .await;
+    Box::pin(access_review::a_due_password_change_keeps_its_restriction(
+        backend,
+    ))
+    .await;
+    Box::pin(access_review::no_review_due_writes_nothing(backend)).await;
+    Box::pin(access_review::a_proof_from_before_a_finish_signs_in_again(
+        backend,
+    ))
+    .await;
     reset::a_reset_past_the_window_is_refused(backend).await;
     Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
     Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
@@ -798,6 +812,10 @@ async fn postgres_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
     reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
+    Box::pin(access_review::two_finishes_of_one_review_finish_once(
+        Backend::Postgres,
+    ))
+    .await;
     Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
         Backend::Postgres,
     ))
@@ -843,6 +861,10 @@ async fn mysql_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
     reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
+    Box::pin(access_review::two_finishes_of_one_review_finish_once(
+        Backend::MySql,
+    ))
+    .await;
     Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
         Backend::MySql,
     ))
@@ -863,6 +885,8 @@ async fn mysql_flows() {
     .await;
 }
 
+#[path = "flows/access_review.rs"]
+mod access_review;
 #[path = "flows/activation.rs"]
 mod activation;
 #[path = "flows/admin.rs"]

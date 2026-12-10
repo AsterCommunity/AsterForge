@@ -343,6 +343,14 @@ fn transition_invariants(
             context()
         );
     }
+    // Only an event the owner makes in a session carries that session over: the end of the
+    // access review; and it always does, so its other sessions, restricted to it, end.
+    assert_eq!(
+        effects.sessions == Some(Sessions::CarryOver),
+        matches!(event, Event::FinishAccessReview),
+        "{}",
+        context()
+    );
     // The end matches the state after it.
     match effects.end {
         End::MarkDeleted { release_name } => assert_eq!(

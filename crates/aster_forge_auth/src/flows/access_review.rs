@@ -1,0 +1,146 @@
+//! Finishing the access review a password reset made due (#689):
+//! [`AccountFlows::finish_access_review`].
+
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+
+use super::error::FlowError;
+use super::execute::Executed;
+use super::hooks::AccountHooks;
+use super::{AccountFlows, Inner};
+#[cfg(doc)]
+use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{self, Decision, Event, Live, Reason, State};
+use crate::sessions::{AccessReviewProof, IssuedSession, Recency, SessionLock, Sessions};
+use crate::stage::{NoAccount, Open};
+use crate::tokens::TokenLifetimes;
+use crate::{AuthConnection, AuthTxn};
+
+/// The answer to [`AccountFlows::finish_access_review`].
+#[derive(Debug)]
+#[must_use]
+pub enum AccessReviewFinish {
+    /// The review is finished: this session goes on at a new session version with this new pair
+    /// (the old one no longer works, its refresh token included), restricted only by a password
+    /// change still due; every other session of the account ended. Hand the pair to the client.
+    Finished(IssuedSession),
+    /// No review is due (finished before, or never made due): nothing was written, and the
+    /// session goes on with the pair it has.
+    NothingToDo,
+    /// The session ended, the account may no longer sign in, or its sessions were ended since
+    /// the proof was made (a finish of the same review that came first among them: its pair is
+    /// the one that works now). Nothing was written: sign in again.
+    SignInAgain,
+}
+
+impl AccessReviewFinish {
+    /// A stable `snake_case` name for logs and metrics labels.
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Finished(_) => "finished",
+            Self::NothingToDo => "nothing_to_do",
+            Self::SignInAgain => "sign_in_again",
+        }
+    }
+}
+
+impl<H: AccountHooks> AccountFlows<H> {
+    /// The account's owner finishes the access review a password reset made due (#689), the one
+    /// way to: in the review session (a session restricted to `Restriction::ReviewAccess`;
+    /// `proof` is made per request from it, `AccessReviewProof::new`), after the product's review
+    /// page let them remove what they don't recognize, each removal in its own request under the
+    /// same proof. One transaction under the account's lock (`lock_session` with
+    /// `Recency::Any`: the session is live and still at the version its proof names, else
+    /// [`AccessReviewFinish::SignInAgain`]), deciding through the account lifecycle
+    /// (`Event::FinishAccessReview`):
+    ///
+    /// - no review due: [`AccessReviewFinish::NothingToDo`], nothing written;
+    /// - otherwise the review is cleared; the session version moves, ending every other session
+    ///   of the account (each restricted to the review too) and every first factor waiting for
+    ///   its second; this session is carried over to the new version with a new pair living
+    ///   `lifetimes` and the restriction the account has now: none, or
+    ///   `Restriction::MustChangePassword` while a password change is due
+    ///   ([`AccessReviewFinish::Finished`]);
+    /// - the finish is audited ([`AccountEvent::AccessReviewFinished`]; the owner acted, so no
+    ///   administrator is named). No mail.
+    ///
+    /// # Errors
+    ///
+    /// A store's or a hook's error, and `DbError::PastDeadline` past the policy's delivery
+    /// deadline. Nothing was written, unless the error says the commit's outcome is unknown
+    /// (`DbErrorKind::OutcomeUnknown`): then the review may have finished, and this session's
+    /// old pair no longer works.
+    pub async fn finish_access_review(
+        &self,
+        sessions: &Sessions,
+        proof: &AccessReviewProof,
+        lifetimes: TokenLifetimes,
+        context: &H::Context,
+    ) -> Result<AccessReviewFinish, FlowError<H::Error>> {
+        let answer = self
+            .inner
+            .finish_access_review(sessions, proof, lifetimes, context)
+            .await?;
+        aster_forge_logging::debug!(answer = answer.as_str(), "access review finish decided");
+        Ok(answer)
+    }
+}
+
+impl<H: AccountHooks> Inner<H> {
+    async fn finish_access_review(
+        &self,
+        sessions: &Sessions,
+        proof: &AccessReviewProof,
+        lifetimes: TokenLifetimes,
+        context: &H::Context,
+    ) -> Result<AccessReviewFinish, FlowError<H::Error>> {
+        let retry = self.policy().delivery_retry();
+        with_transaction_retrying(
+            &AuthConnection::new(self.db()),
+            &retry,
+            |Attempt { txn, .. }| {
+                Box::pin(self.finish_review_in(txn, sessions, proof, lifetimes, context))
+            },
+            |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
+        )
+        .await
+    }
+
+    /// The finish's transaction: the account under the session's lock, the lifecycle's
+    /// decision, and its execution with the session carried over.
+    async fn finish_review_in(
+        &self,
+        auth: AuthTxn<'_, Open, NoAccount>,
+        sessions: &Sessions,
+        proof: &AccessReviewProof,
+        lifetimes: TokenLifetimes,
+        context: &H::Context,
+    ) -> Result<AccessReviewFinish, FlowError<H::Error>> {
+        let SessionLock::Held(held) = self
+            .accounts
+            .lock_session(auth, proof, Recency::Any)
+            .await?
+        else {
+            return Ok(AccessReviewFinish::SignInAgain);
+        };
+        let state = State::Live(Live::of(held.held().account(), held.held().locked_at()));
+        let transition = match lifecycle::next(state, &mut Event::FinishAccessReview) {
+            Decision::Next(transition) => transition,
+            Decision::Refused(refusal)
+                if refusal.reason == Reason::NothingToDo && refusal.audits.is_empty() =>
+            {
+                return Ok(AccessReviewFinish::NothingToDo);
+            }
+            Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+        };
+        let (issued, executed) = self
+            .execute_session_in(held, sessions, lifetimes, transition, context)
+            .await?;
+        match executed {
+            Executed::Kept { .. } => Ok(AccessReviewFinish::Finished(issued)),
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone => {
+                Err(FlowError::LifecycleMismatch)
+            }
+        }
+    }
+}

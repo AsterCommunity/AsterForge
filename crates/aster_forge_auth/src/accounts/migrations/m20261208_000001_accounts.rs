@@ -62,7 +62,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .not_null(),
         )
         // An access review is due after a password reset, until the account confirms its ways
-        // in (`AccountStore::finish_access_review_in`).
+        // in (`AccountFlows::finish_access_review`).
         .col(
             ColumnDef::new(Alias::new(names::ACCESS_REVIEW_DUE))
                 .boolean()
