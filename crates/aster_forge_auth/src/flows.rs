@@ -1,6 +1,7 @@
 //! The account flows that mail (feature `flows`): a password reset, registration's
 //! activation mail (or the notice to the owner of a taken address) and the activation mail asked
-//! for again, answered at once and delivered by a worker; and the activation itself.
+//! for again, answered at once and delivered by a worker; the activation itself, and the reset's
+//! confirmation.
 //!
 //! - **The request path does no database work.** [`AccountFlows::request_password_reset`],
 //!   [`AccountFlows::request_activation`] and [`AccountFlows::queue_registration_mail`] queue the
@@ -59,6 +60,34 @@
 //!   ([`Activation::ActivatedSignInAnotherWay`]). An instance that signs in through providers
 //!   only creates its accounts through them, which prove the address by their own mail.
 //!
+//! The password reset by its link (§3.3):
+//!
+//! - **Before the form:** [`AccountFlows::preview_password_reset`] makes the confirmation's
+//!   checks on a plain read and says whether the reset keeps the account's passkeys, linked
+//!   logins and app passwords ([`ResetPreview::KeepsCredentials`]: the address is proven) or
+//!   removes them ([`ResetPreview::RemovesCredentials`]); the page says so before the new password
+//!   is set.
+//! - **Confirming:** [`AccountFlows::confirm_password_reset`] is the one way a reset link sets a
+//!   password. A dead link, or one the account no longer takes, is refused without a hash; under
+//!   the account's lock it is checked again, password sign-in included (read from the policy
+//!   now: a link mailed before it was switched off stops working at once, and works again once
+//!   it is back on, while live). Then the address is proven (an account awaiting activation
+//!   inside its window leaves it: the removal then leaves it alone), the session version moves,
+//!   and the access review is due: the account's next sessions are restricted to
+//!   `Restriction::ReviewAccess`, bearer sessions refused, until the product finishes the review
+//!   (`AccountStore::finish_access_review_in`). The link is consumed, and every other link and
+//!   code of the account deleted: nothing issued before the reset (an email change awaiting
+//!   confirmation, say) works after it. Last, an unproven account loses what gives access
+//!   without a sign-in ([`AccountHooks::remove_credentials_in`]); second factors stay.
+//!
+//! | State of the account at the confirmation | Answer | Written |
+//! |---|---|---|
+//! | proven | [`PasswordReset::Reset`] | password, version, review due, link spent, the account's other links and codes deleted, allowance cleared, notice, audit |
+//! | awaiting activation inside its window, unchecked, assumed | [`PasswordReset::Reset`], credentials removed | the same, the product's credentials removed, the address proven |
+//! | awaiting activation past its window, awaiting a claim, disabled, another address, password sign-in off | [`PasswordReset::LinkNotValid`] | nothing |
+//! | no profile, not admitted (under the lock) | [`PasswordReset::LinkNotValid`] | the refusal's audit |
+//! | dead, malformed or spent link | [`PasswordReset::LinkNotValid`] | nothing, no hash |
+//!
 //! ```ignore
 //! let stores = FlowStores::connect(
 //!     &ready,
@@ -98,6 +127,19 @@
 //!     Some(mail) => { flows.queue_registration_mail(mail, request_info); answer_check_your_mail() }
 //!     None => answer_username_taken(),
 //! }
+//!
+//! // GET the reset page, before its form; then POST /password/reset/confirm, after the
+//! // product's own password rules:
+//! match flows.preview_password_reset(&query.token).await? {
+//!     ResetPreview::KeepsCredentials => reset_form(),
+//!     ResetPreview::RemovesCredentials => reset_form_saying_what_goes(),
+//!     ResetPreview::LinkNotValid => link_not_valid_page(),
+//! }
+//! match flows.confirm_password_reset(&body.token, &body.new_password, &request_info).await? {
+//!     PasswordReset::Reset(done) => sign_in_with(done.first_factor()), // a review session next
+//!     PasswordReset::PasswordTooLong => answer_password_too_long(),
+//!     PasswordReset::LinkNotValid => answer_link_not_valid(),
+//! }
 //! ```
 
 use std::sync::{Arc, RwLock};
@@ -123,6 +165,7 @@ mod hooks;
 mod policy;
 mod queue;
 mod registration;
+mod reset;
 mod unactivated;
 mod worker;
 
@@ -136,6 +179,7 @@ pub use policy::{
 };
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::RegistrationMail;
+pub use reset::{PasswordReset, ResetDone, ResetPreview};
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
 

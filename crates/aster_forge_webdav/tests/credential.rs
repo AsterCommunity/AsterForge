@@ -1,6 +1,7 @@
 //! RFC 4918 §6.4 and §7.5: a request may change what a lock protects only if its `If` header is
 //! true, it submitted the lock's token, and its authenticated principal created the lock.
 
+use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
@@ -71,7 +72,8 @@ async fn parent_unlocked(
 
 /// The request's own resource, resolved once from its head.
 fn resource(request: &DavRequestHead) -> DavRequestResource<'_, PathTarget> {
-    block_on(DavRequestResource::resolve(&NoFiles, request)).expect("request resource")
+    let target = block_on(NoFiles.resolve(request.target())).expect("request target");
+    DavRequestResource::bind(request, target).expect("request resource")
 }
 
 struct NoFiles;
@@ -91,24 +93,20 @@ impl DavResolve for NoFiles {
 struct NoMeta;
 
 impl DavMetaData for NoMeta {
-    fn len(&self) -> u64 {
+    fn content_length(&self) -> u64 {
         0
     }
 
-    fn modified(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
+    fn modified(&self) -> Option<SystemTime> {
+        Some(NOW)
     }
 
     fn is_dir(&self) -> bool {
         false
     }
 
-    fn etag(&self) -> Option<String> {
+    fn etag(&self) -> Option<DavEntityTag> {
         None
-    }
-
-    fn created(&self) -> Result<SystemTime, DavBackendError> {
-        Ok(NOW)
     }
 }
 
@@ -124,7 +122,7 @@ impl DavFileSystem for NoFiles {
 
     fn create_dir(
         &self,
-        _path: &DavPath,
+        _target: &PathTarget,
         _credentials: DavMutationCredentials,
     ) -> impl Future<Output = Result<(), DavWriteError>> + Send {
         std::future::ready(Err(
@@ -292,11 +290,10 @@ fn principal(value: &str) -> DavPrincipal {
 fn lock(root: &str, token: &str, creator: Option<&str>) -> DavLock {
     DavLock {
         token: token.to_owned(),
-        path: Box::new(path(root)),
+        path: path(root),
         creator: creator.map(id),
         owner: None,
         timeout_at: Some(NOW + Duration::from_secs(1)),
-        timeout: None,
         scope: DavLockScope::Exclusive,
         depth: DavTreeDepth::Infinity,
     }
@@ -582,6 +579,7 @@ fn deep_operations_need_the_locks_of_members() {
         check(DavTreeDepth::Infinity),
         Err(DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/tree/member"),
+            checked: path("/tree/"),
         }))
     );
 }
@@ -594,9 +592,11 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
     let refusals = [
         DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/locked/"),
+            checked: path("/locked/member"),
         },
         DavLockRefusal::NotUsable {
             lock_root: path("/locked/"),
+            checked: path("/locked/member"),
         },
     ];
     for (if_header, refusal) in [None, Some(submitted.as_str())].into_iter().zip(refusals) {

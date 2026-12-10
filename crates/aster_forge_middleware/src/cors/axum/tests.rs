@@ -381,11 +381,7 @@ async fn request_and_response_errors_keep_distinct_product_mappings() {
 #[tokio::test]
 async fn product_policy_resolver_errors_are_returned_unchanged() {
     let config = RuntimeCorsConfig::new(
-        |_| {
-            Err(Box::new(
-                (StatusCode::SERVICE_UNAVAILABLE, "policy unavailable").into_response(),
-            ))
-        },
+        |_| Err((StatusCode::SERVICE_UNAVAILABLE, "policy unavailable").into_response()),
         |_| false,
         |_| StatusCode::BAD_REQUEST.into_response(),
     );
@@ -397,9 +393,7 @@ async fn product_policy_resolver_errors_are_returned_unchanged() {
 #[tokio::test]
 async fn product_origin_resolver_failure_is_returned_unchanged() {
     let config = listed().request_origin(|_| {
-        Err(Box::new(
-            (StatusCode::SERVICE_UNAVAILABLE, "origin unavailable").into_response(),
-        ))
+        Err((StatusCode::SERVICE_UNAVAILABLE, "origin unavailable").into_response())
     });
     let response = send(app(config), request("GET", "https://panel.example.com")).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);

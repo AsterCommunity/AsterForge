@@ -78,7 +78,7 @@ pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
     DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
-    MailOutboxStore, MailOutboxStoreError,
+    MailOutboxStore, MailOutboxStoreError, MailSupersede,
 };
 // The dispatcher: it runs only as its component, so it exists with `runtime-component` (#605).
 #[cfg(feature = "runtime-component")]

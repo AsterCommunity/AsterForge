@@ -2,6 +2,7 @@ use super::{
     RateLimit, RateLimitKeyExtractor, RateLimiterConfig, TrustedProxies,
     TrustedProxyIpKeyExtractor, build_ip_rate_limit_config,
 };
+use crate::rate_limit::RateLimitRejection;
 use crate::rate_limit::sweep_probe::SweepProbe;
 use crate::rate_limit::{RateLimitTier, memory_limiter, test_tier};
 use actix_web::dev::ServiceRequest;
@@ -23,12 +24,12 @@ impl RateLimitKeyExtractor for StringKeyExtractor {
 
     fn exceed_rate_limit_response(
         &self,
-        retry_after: u64,
-        mut response: HttpResponseBuilder,
+        rejection: RateLimitRejection,
+        response: HttpResponseBuilder,
     ) -> HttpResponse {
-        response
-            .insert_header(("Retry-After", retry_after.to_string()))
-            .body(format!("limited, retry in {retry_after}s"))
+        let retry_after = rejection.retry_after_seconds();
+        let mut response = response;
+        response.body(format!("limited, retry in {retry_after}s"))
     }
 }
 
@@ -44,7 +45,7 @@ impl RateLimitKeyExtractor for FailingKeyExtractor {
 
     fn exceed_rate_limit_response(
         &self,
-        _retry_after: u64,
+        _rejection: RateLimitRejection,
         _response: HttpResponseBuilder,
     ) -> HttpResponse {
         HttpResponse::TooManyRequests().finish()
@@ -72,12 +73,10 @@ impl RateLimitKeyExtractor for FailOnceExtractor {
 
     fn exceed_rate_limit_response(
         &self,
-        retry_after: u64,
+        _rejection: RateLimitRejection,
         mut response: HttpResponseBuilder,
     ) -> HttpResponse {
-        response
-            .insert_header(("Retry-After", retry_after.to_string()))
-            .finish()
+        response.finish()
     }
 }
 
@@ -404,10 +403,10 @@ async fn custom_rejection_response_preserves_product_envelope() {
     use governor::clock::FakeRelativeClock;
 
     let extractor = TrustedProxyIpKeyExtractor::new(TrustedProxies::default())
-        .with_rejection_response(|retry_after, mut response| {
+        .with_rejection_response(|rejection, mut response| {
             response.json(serde_json::json!({
                 "code": "rate_limited",
-                "retry_after": retry_after,
+                "retry_after": rejection.retry_after_seconds(),
             }))
         });
     let config = RateLimiterConfig::with_clock(
@@ -590,9 +589,23 @@ fn trusted_proxy_extractor_accepts_cidr_and_single_ip() {
         TrustedProxies::parse(&["10.0.0.0/8", "192.168.1.1"]).unwrap(),
     );
 
-    assert!(extractor.is_trusted("10.0.0.5".parse().unwrap()));
-    assert!(extractor.is_trusted("192.168.1.1".parse().unwrap()));
-    assert!(!extractor.is_trusted("203.0.113.1".parse().unwrap()));
+    // A peer in the CIDR or equal to the single IP is a trusted proxy (its forwarded hop is the
+    // key); any other peer is the client itself.
+    for (peer, expected) in [
+        ("10.0.0.5:1", "203.0.113.7"),
+        ("192.168.1.1:1", "203.0.113.7"),
+        ("203.0.113.1:1", "203.0.113.1"),
+    ] {
+        let req = actix_test::TestRequest::default()
+            .peer_addr(peer.parse().unwrap())
+            .insert_header(("X-Forwarded-For", "203.0.113.7"))
+            .to_srv_request();
+        assert_eq!(
+            extractor.extract_key(&req).unwrap(),
+            expected.parse::<IpAddr>().unwrap(),
+            "{peer}"
+        );
+    }
 }
 
 #[actix_web::test]
@@ -677,12 +690,10 @@ impl RateLimitKeyExtractor for HeaderKeyExtractor {
 
     fn exceed_rate_limit_response(
         &self,
-        retry_after: u64,
+        _rejection: RateLimitRejection,
         mut response: HttpResponseBuilder,
     ) -> HttpResponse {
-        response
-            .insert_header(("Retry-After", retry_after.to_string()))
-            .finish()
+        response.finish()
     }
 }
 

@@ -31,10 +31,19 @@ pub fn direct_peer(request: &Request) -> Option<IpAddr> {
         .map(|peer| peer.0.ip())
 }
 
-/// Resolves the request's client IP, retaining `None` when connection info is missing.
+/// The request's client IP: the direct peer, or behind a trusted proxy the `X-Forwarded-For`
+/// hop; `None` without a peer, whatever the headers say.
 #[must_use]
 pub fn client_ip(request: &Request, trusted: &TrustedProxies) -> Option<IpAddr> {
-    direct_peer(request).map(|peer| real_ip_from_headers(request.headers(), peer, trusted))
+    crate::client_ip::client_ip(
+        direct_peer(request),
+        request
+            .headers()
+            .get_all("x-forwarded-for")
+            .iter()
+            .map(|value| value.to_str().ok()),
+        trusted,
+    )
 }
 
 #[cfg(test)]

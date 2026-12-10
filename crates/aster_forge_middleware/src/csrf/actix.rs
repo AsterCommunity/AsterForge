@@ -1,6 +1,5 @@
 //! Actix request/cookie adapter for the shared CSRF core.
-use crate::csrf::request_origin;
-use crate::csrf::{CsrfTokenNames, RequestSourceMode, Result, ensure_headers_allowed};
+use crate::csrf::{CsrfTokenNames, RequestSourcePolicy, Result, ensure_request_source};
 use actix_web::{HttpRequest, http::header};
 
 /// Ensures an Actix request carries matching CSRF cookie and header values under `names`
@@ -25,27 +24,32 @@ pub fn ensure_double_submit_token(req: &HttpRequest, names: &CsrfTokenNames) -> 
     )
 }
 
-/// Validates the source headers of an Actix request against its own origin and
-/// `public_site_origins`. Middleware on a `ServiceRequest` passes `req.request()`.
+/// Validates the source headers of an Actix request against `policy` ([`RequestSourcePolicy`]),
+/// like the Axum adapter. Under [`OwnOrigin::RequestHost`](crate::csrf::OwnOrigin::RequestHost)
+/// the own origin is the `Host` header (or the URI authority); forwarded headers are never read.
+/// Middleware on a `ServiceRequest` passes `req.request()`.
 ///
 /// # Errors
 ///
-/// Returns [`CsrfError`](crate::csrf::CsrfError) when the request origin or source headers are
+/// Returns [`CsrfError`](crate::csrf::CsrfError) when the policy's origin or a source header is
 /// malformed or untrusted.
 pub fn ensure_request_source_allowed(
     req: &HttpRequest,
-    public_site_origins: &[String],
-    mode: RequestSourceMode,
+    policy: &RequestSourcePolicy,
 ) -> Result<()> {
-    let conn = req.connection_info();
-    let request_origin = request_origin(conn.scheme(), conn.host())?;
-    ensure_headers_allowed(
+    ensure_request_source(
         header_value(req, header::ORIGIN),
         header_value(req, header::REFERER),
         header_value(req, header::HeaderName::from_static("sec-fetch-site")),
-        &request_origin,
-        public_site_origins,
-        mode,
+        policy,
+        crate::csrf::arrival_host(
+            req.headers()
+                .get(header::HOST)
+                .map(header::HeaderValue::as_bytes),
+            req.uri()
+                .authority()
+                .map(actix_web::http::uri::Authority::as_str),
+        ),
     )
 }
 

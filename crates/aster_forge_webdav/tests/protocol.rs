@@ -65,9 +65,11 @@ fn evaluate(
     let mut head = head.clone();
     head.if_header = if_header.cloned();
     futures::executor::block_on(async {
-        let resource = DavRequestResource::resolve(resolver, &head)
+        let target = resolver
+            .resolve(head.target())
             .await
             .map_err(DavBackendError::from)?;
+        let resource = DavRequestResource::bind(&head, target).expect("the request's own path");
         enforce_if_header(resolver, &resource, "/webdav").await
     })
 }
@@ -486,7 +488,10 @@ fn if_evaluator_uses_or_between_lists_and_and_inside_each_list() {
         states: HashMap::from([(
             "/current.txt".to_string(),
             DavIfResourceState {
-                etag: Some("etag-1".to_string()),
+                etag: Some(
+                    aster_forge_webdav::ports::backend::DavEntityTag::new("etag-1")
+                        .expect("entity tag"),
+                ),
                 lock_tokens: vec!["urn:uuid:one".to_string()],
             },
         )]),

@@ -11,8 +11,8 @@ use aster_forge_webdav::{
     },
     path::DavPath,
     ports::backend::{
-        DavBackendError, DavIfResourceState, DavIfStateResolver, DavRequestResource, DavResolve,
-        DavResolveError, DavTarget,
+        DavBackendError, DavEntityTag, DavIfResourceState, DavIfStateResolver, DavRequestResource,
+        DavResolve, DavResolveError, DavTarget,
     },
     wire::headers::{DavProtocolErrorKind, IfHeader},
     wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
@@ -28,10 +28,15 @@ fn modified() -> std::time::SystemTime {
     UNIX_EPOCH + Duration::from_secs(2_000_000)
 }
 
-fn mapped(etag: Option<&str>) -> DavConditionalResource<'_> {
+/// A strong entity tag for the whole test: the conditional plans borrow it.
+fn tag(value: &'static str) -> &'static DavEntityTag {
+    Box::leak(Box::new(DavEntityTag::new(value).expect("entity tag")))
+}
+
+fn mapped(etag: Option<&'static str>) -> DavConditionalResource<'static> {
     DavConditionalResource {
         exists: true,
-        etag,
+        etag: etag.map(tag),
         last_modified: Some(modified()),
     }
 }
@@ -46,7 +51,7 @@ fn headers(name: HeaderName, value: &'static str) -> HeaderMap {
 fn get_head_and_unsafe_methods_select_distinct_matching_outcomes() {
     let headers = headers(IF_NONE_MATCH, "\"v1\"");
     for method in [DavMethod::Get, DavMethod::Head] {
-        let plan = plan_http_conditionals(method, &headers, mapped(Some("\"v1\"")))
+        let plan = plan_http_conditionals(method, &headers, mapped(Some("v1")))
             .expect("retrieval conditions");
         assert_eq!(plan.outcome, DavConditionalOutcome::NotModified);
         assert_eq!(plan.range, DavRangeEvaluation::Skip);
@@ -58,7 +63,7 @@ fn get_head_and_unsafe_methods_select_distinct_matching_outcomes() {
         DavMethod::Move,
         DavMethod::Lock,
     ] {
-        let plan = plan_http_conditionals(method, &headers, mapped(Some("\"v1\"")))
+        let plan = plan_http_conditionals(method, &headers, mapped(Some("v1")))
             .expect("unsafe conditions");
         assert_eq!(plan.outcome, DavConditionalOutcome::PreconditionFailed);
         assert_eq!(plan.range, DavRangeEvaluation::Skip);
@@ -170,32 +175,22 @@ fn empty_etag_lists_follow_rfc_zero_member_condition_semantics() {
 fn etag_lists_use_strong_if_match_and_weak_if_none_match_comparison() {
     let strong = headers(IF_MATCH, "W/\"v1\", \"v2\"");
     assert_eq!(
-        plan_http_conditionals(DavMethod::Put, &strong, mapped(Some("\"v1\"")))
+        plan_http_conditionals(DavMethod::Put, &strong, mapped(Some("v1")))
             .expect("valid strong list")
             .outcome,
         DavConditionalOutcome::PreconditionFailed
     );
     let matching_strong = headers(IF_MATCH, "W/\"other\", \"v1\"");
     assert_eq!(
-        plan_http_conditionals(DavMethod::Put, &matching_strong, mapped(Some("\"v1\"")),)
+        plan_http_conditionals(DavMethod::Put, &matching_strong, mapped(Some("v1")),)
             .expect("matching strong list")
             .outcome,
         DavConditionalOutcome::Proceed
     );
-    assert_eq!(
-        plan_http_conditionals(
-            DavMethod::Put,
-            &headers(IF_MATCH, "\"v1\""),
-            mapped(Some("W/\"v1\"")),
-        )
-        .expect("weak current validator")
-        .outcome,
-        DavConditionalOutcome::PreconditionFailed
-    );
 
     let weak = headers(IF_NONE_MATCH, "W/\"v1\", \"v2\"");
     assert_eq!(
-        plan_http_conditionals(DavMethod::Get, &weak, mapped(Some("\"v1\"")))
+        plan_http_conditionals(DavMethod::Get, &weak, mapped(Some("v1")))
             .expect("valid weak list")
             .outcome,
         DavConditionalOutcome::NotModified
@@ -207,7 +202,7 @@ fn etag_headers_suppress_their_date_fallbacks() {
     let mut if_match = headers(IF_MATCH, "\"v1\"");
     if_match.insert(IF_UNMODIFIED_SINCE, HeaderValue::from_static("not a date"));
     assert_eq!(
-        plan_http_conditionals(DavMethod::Put, &if_match, mapped(Some("\"v1\"")))
+        plan_http_conditionals(DavMethod::Put, &if_match, mapped(Some("v1")))
             .expect("If-Match suppresses date parsing")
             .outcome,
         DavConditionalOutcome::Proceed
@@ -216,7 +211,7 @@ fn etag_headers_suppress_their_date_fallbacks() {
     let mut if_none_match = headers(IF_NONE_MATCH, "\"different\"");
     if_none_match.insert(IF_MODIFIED_SINCE, HeaderValue::from_static("not a date"));
     assert_eq!(
-        plan_http_conditionals(DavMethod::Get, &if_none_match, mapped(Some("\"v1\"")),)
+        plan_http_conditionals(DavMethod::Get, &if_none_match, mapped(Some("v1")),)
             .expect("If-None-Match suppresses date parsing")
             .outcome,
         DavConditionalOutcome::Proceed
@@ -274,7 +269,7 @@ fn invalid_or_repeated_date_fields_are_ignored_per_rfc_9110() {
 
     let without_modified = DavConditionalResource {
         exists: true,
-        etag: Some("v1"),
+        etag: Some(tag("v1")),
         last_modified: None,
     };
     assert_eq!(
@@ -314,7 +309,7 @@ fn unsafe_methods_apply_if_unmodified_since_without_if_match() {
         DavMethod::Lock,
     ] {
         assert_eq!(
-            plan_http_conditionals(method, &headers, mapped(Some("\"v1\"")))
+            plan_http_conditionals(method, &headers, mapped(Some("v1")))
                 .expect("valid date")
                 .outcome,
             DavConditionalOutcome::PreconditionFailed,
@@ -369,7 +364,7 @@ fn http_dates_compare_at_one_second_resolution_and_validate_metadata_only_when_n
 
     let pre_epoch = DavConditionalResource {
         exists: true,
-        etag: Some("v1"),
+        etag: Some(tag("v1")),
         last_modified: Some(UNIX_EPOCH - Duration::from_secs(2)),
     };
     let plan = plan_http_conditionals(DavMethod::Get, &HeaderMap::new(), pre_epoch)
@@ -390,7 +385,7 @@ fn http_dates_compare_at_one_second_resolution_and_validate_metadata_only_when_n
 
     let after_http_date_range = DavConditionalResource {
         exists: true,
-        etag: Some("invalid\netag"),
+        etag: None,
         last_modified: Some(UNIX_EPOCH + Duration::from_hours(70_389_528)),
     };
     let plan = plan_http_conditionals(DavMethod::Get, &HeaderMap::new(), after_http_date_range)
@@ -408,38 +403,25 @@ fn http_dates_compare_at_one_second_resolution_and_validate_metadata_only_when_n
     ));
 }
 
+/// One entity-tag shape: the bare opaque value of a strong tag (RFC 9110 §8.8.3 `etagc`). A
+/// quoted or weak tag, or one with a character a header cannot carry, is refused where the
+/// backend makes it, so no response can carry a different rendering.
 #[test]
-fn etag_metadata_is_validated_only_for_conditions_that_need_the_current_tag() {
-    let resource = DavConditionalResource {
-        exists: true,
-        etag: Some("invalid\netag"),
-        last_modified: Some(modified()),
-    };
-    let plan = plan_http_conditionals(DavMethod::Get, &HeaderMap::new(), resource)
-        .expect("unconditional requests skip an invalid ETag");
+fn entity_tags_take_the_bare_strong_shape_only() {
+    for refused in [
+        "\"v1\"",
+        "W/\"v1\"",
+        "invalid\netag",
+        "space here",
+        "caf\u{e9}",
+    ] {
+        assert!(DavEntityTag::new(refused).is_err(), "{refused:?}");
+    }
+    let plan = plan_http_conditionals(DavMethod::Get, &HeaderMap::new(), mapped(Some("v1")))
+        .expect("conditional plan");
     let mut response_headers = HeaderMap::new();
     plan.apply_response_headers(StatusCode::OK, &mut response_headers);
-    assert!(response_headers.get(ETAG).is_none());
-    assert_eq!(
-        response_headers
-            .get(LAST_MODIFIED)
-            .expect("valid Last-Modified"),
-        "Sat, 24 Jan 1970 03:33:20 GMT"
-    );
-
-    for name in [IF_MATCH, IF_NONE_MATCH] {
-        assert!(matches!(
-            plan_http_conditionals(DavMethod::Get, &headers(name, "\"candidate\""), resource),
-            Err(DavConditionalPlanError::InvalidRepresentation)
-        ));
-    }
-
-    for (name, value) in [(IF_MATCH, "*"), (IF_NONE_MATCH, "*"), (IF_MATCH, "")] {
-        assert!(
-            plan_http_conditionals(DavMethod::Get, &headers(name.clone(), value), resource).is_ok(),
-            "{name} {value:?} does not inspect the current ETag"
-        );
-    }
+    assert_eq!(response_headers.get(ETAG).expect("ETag"), "\"v1\"");
 }
 
 #[test]
@@ -500,7 +482,7 @@ fn invalid_etag_lists_are_stable_bad_requests_and_obs_text_is_preserved() {
 
 #[test]
 fn response_validator_contract_covers_success_and_conditional_statuses() {
-    let plan = plan_http_conditionals(DavMethod::Get, &HeaderMap::new(), mapped(Some("W/\"v1\"")))
+    let plan = plan_http_conditionals(DavMethod::Get, &HeaderMap::new(), mapped(Some("v1")))
         .expect("conditional plan");
     for status in [
         StatusCode::OK,
@@ -511,7 +493,7 @@ fn response_validator_contract_covers_success_and_conditional_statuses() {
     ] {
         let mut response_headers = HeaderMap::new();
         plan.apply_response_headers(status, &mut response_headers);
-        assert_eq!(response_headers.get(ETAG).expect("ETag"), "W/\"v1\"");
+        assert_eq!(response_headers.get(ETAG).expect("ETag"), "\"v1\"");
         assert_eq!(
             response_headers.get(LAST_MODIFIED).expect("Last-Modified"),
             "Sat, 24 Jan 1970 03:33:20 GMT"
@@ -560,9 +542,11 @@ fn plan_request<R: DavIfStateResolver<Target = PathTarget>>(
     head.method = method;
     head.if_header = if_header.cloned();
     futures::executor::block_on(async {
-        let request = DavRequestResource::resolve(resolver, &head)
+        let target = resolver
+            .resolve(head.target())
             .await
             .expect("these resolvers resolve every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         plan_conditionals(resolver, &request, "/webdav", headers, resource).await
     })
 }
@@ -627,7 +611,7 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
     let invalid_http = headers(IF_MATCH, "bare-etag");
 
     let failing_resolver = FixedResolver(DavIfResourceState {
-        etag: Some("different".to_owned()),
+        etag: Some(DavEntityTag::new("different").expect("entity tag")),
         lock_tokens: Vec::new(),
     });
     let error = plan_request(
@@ -652,7 +636,7 @@ fn webdav_if_runs_before_http_conditionals_through_the_combined_entrypoint() {
     assert_eq!(response.headers.get("Cache-Control").unwrap(), "no-store");
 
     let passing_resolver = FixedResolver(DavIfResourceState {
-        etag: Some("required".to_owned()),
+        etag: Some(DavEntityTag::new("required").expect("entity tag")),
         lock_tokens: Vec::new(),
     });
     let error = plan_request(
@@ -706,7 +690,7 @@ fn tagged_webdav_if_and_request_target_http_conditions_keep_separate_scopes() {
     .expect("If header");
     let request_target = target("/source.txt");
     let resolver = FixedResolver(DavIfResourceState {
-        etag: Some("destination".to_owned()),
+        etag: Some(DavEntityTag::new("destination").expect("entity tag")),
         lock_tokens: Vec::new(),
     });
 

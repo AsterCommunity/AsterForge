@@ -24,6 +24,10 @@ pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
             &[names::STATUS, names::CLAIM_STALE_AT, names::CREATED_AT],
         ),
         ForgeIndex::new(names::SENT_AT_INDEX, &[names::SENT_AT]),
+        ForgeIndex::new(
+            names::SUPERSEDE_INDEX,
+            &[names::SUPERSEDE_KEY, names::STATUS],
+        ),
     ],
 );
 
@@ -92,5 +96,12 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         )
         // `aster_forge_utils::id::RuntimeId::BYTES`; operators only, never a fence (#239).
         .col(binary_key(backend, names::CLAIMED_BY, 40).null())
+        // SHA-256 of the purpose and the normalized recipient, for a mail that supersedes the
+        // unsent ones before it (#149); `NULL` for one that supersedes nothing.
+        .col(
+            ColumnDef::new(Alias::new(names::SUPERSEDE_KEY))
+                .binary_len(32)
+                .null(),
+        )
         .to_owned()
 }

@@ -12,14 +12,15 @@ use aster_forge_webdav::{
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
 
-static PATCH_FORMATS: [aster_forge_webdav::discovery::capability::DavPatchFormat; 1] =
-    [aster_forge_webdav::discovery::capability::DavPatchFormat {
-        media_type: "application/example-patch",
-        body_policy: aster_forge_webdav::discovery::capability::DavPatchBodyPolicy::Bounded {
-            maximum: 64,
-        },
-        precondition: aster_forge_webdav::discovery::capability::DavWritePrecondition::Optional,
-    }];
+#[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend serves the protocol suites; this one names its write port"
+)]
+mod memory;
+#[path = "support/profile.rs"]
+mod profile;
+use profile::Unlimited;
 
 fn snapshot(
     resource: DavResourceState,
@@ -47,7 +48,7 @@ fn snapshot(
                 ..aster_forge_webdav::discovery::capability::DavVersioningCapabilities::default()
             };
     }
-    plan_capabilities(declaration).expect("preference snapshot")
+    plan_capabilities::<Unlimited>(declaration).expect("preference snapshot")
 }
 
 fn prefer(value: &'static str) -> HeaderMap {
@@ -167,10 +168,12 @@ fn snapshot_allowing(
         declaration.locking = DavLockingCapability::Class2;
     }
     if method == DavMethod::Patch {
-        declaration.writes.patch =
-            aster_forge_webdav::discovery::capability::DavPatchCapability::Formats(&PATCH_FORMATS);
+        declaration.writes.private_update_range =
+            aster_forge_webdav::discovery::capability::DavPrivateUpdateRangeCapability::XUpdateRange {
+                precondition: aster_forge_webdav::discovery::capability::DavWritePrecondition::Optional,
+            };
     }
-    plan_capabilities(declaration)
+    plan_capabilities::<Unlimited>(declaration)
         .unwrap_or_else(|error| panic!("snapshot allowing {method:?}: {error}"))
 }
 

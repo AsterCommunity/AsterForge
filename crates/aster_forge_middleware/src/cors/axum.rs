@@ -9,11 +9,10 @@ use axum::{
 use http::{StatusCode, header};
 use std::sync::Arc;
 
-type PolicyResolver =
-    dyn Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Box<Response>> + Send + Sync;
+type PolicyResolver = dyn Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Response> + Send + Sync;
 type ExemptPredicate = dyn Fn(&str) -> bool + Send + Sync;
 type ErrorMapper = dyn Fn(CorsMiddlewareError) -> Response + Send + Sync;
-type OriginResolver = dyn Fn(&Request) -> Result<Option<String>, Box<Response>> + Send + Sync;
+type OriginResolver = dyn Fn(&Request) -> Result<Option<String>, Response> + Send + Sync;
 type RejectionResponse = dyn Fn(CorsRejection) -> Response + Send + Sync;
 
 /// State for `from_fn_with_state(config, runtime_cors)`. No CORS policy is enabled implicitly.
@@ -36,7 +35,7 @@ impl RuntimeCorsConfig {
     /// once per change.
     pub fn new<P, X, M>(policy: P, exempt_path: X, map_error: M) -> Self
     where
-        P: Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Box<Response>> + Send + Sync + 'static,
+        P: Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Response> + Send + Sync + 'static,
         X: Fn(&str) -> bool + Send + Sync + 'static,
         M: Fn(CorsMiddlewareError) -> Response + Send + Sync + 'static,
     {
@@ -69,7 +68,7 @@ impl RuntimeCorsConfig {
     #[must_use]
     pub fn request_origin<R>(mut self, resolver: R) -> Self
     where
-        R: Fn(&Request) -> Result<Option<String>, Box<Response>> + Send + Sync + 'static,
+        R: Fn(&Request) -> Result<Option<String>, Response> + Send + Sync + 'static,
     {
         self.request_origin = Arc::new(resolver);
         self
@@ -116,14 +115,14 @@ pub async fn runtime_cors(
     }
     let policy = match (config.policy)(&request) {
         Ok(policy) => policy,
-        Err(response) => return *response,
+        Err(response) => return response,
     };
     if !policy.enforces_requests() {
         return next.run(request).await;
     }
     let origin = match (config.request_origin)(&request) {
         Ok(origin) => origin,
-        Err(response) => return *response,
+        Err(response) => return response,
     };
     let decision = crate::cors::evaluate(
         request.method().as_str(),

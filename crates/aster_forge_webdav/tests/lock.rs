@@ -7,11 +7,11 @@
 use std::time::Duration;
 
 use aster_forge_webdav::{
-    methods::lock::{lock, lock_discovery_element, unlock, write_error_response},
+    methods::lock::{lock, unlock, write_error_response},
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavLockError, DavLockRefusal, DavLockScope,
-        DavRequestResource,
+        DavRequestResource, DavResolve,
     },
     ports::credential::{DavPrincipal, DavPrincipalId},
     wire::headers::DavTreeDepth,
@@ -23,6 +23,10 @@ use http::StatusCode;
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 
 #[path = "support/memory.rs"]
+#[expect(
+    dead_code,
+    reason = "the shared backend's write and MKCOL helpers serve the PUT and MKCOL suites"
+)]
 mod memory;
 
 use memory::{Call, Memory, held};
@@ -67,9 +71,11 @@ fn send_lock(
 ) -> DavResponse {
     let head = head(DavMethod::Lock, path, headers);
     block_on(async {
-        let request = DavRequestResource::resolve(memory, &head)
+        let target = memory
+            .resolve(head.target())
             .await
             .expect("the memory backend resolves every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         lock(
             memory,
             memory,
@@ -91,9 +97,11 @@ fn send_unlock(
 ) -> DavResponse {
     let head = head(DavMethod::Unlock, path, headers);
     block_on(async {
-        let request = DavRequestResource::resolve(memory, &head)
+        let target = memory
+            .resolve(head.target())
             .await
             .expect("the memory backend resolves every path");
+        let request = DavRequestResource::bind(&head, target).expect("the request's own path");
         unlock(memory, memory, &request, principal, PREFIX).await
     })
 }
@@ -831,6 +839,7 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
         PREFIX,
         &DavLockRefusal::TokenNotSubmitted {
             lock_root: path.clone(),
+            checked: path.clone(),
         }
         .into(),
     );
@@ -842,7 +851,11 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
 
     let unusable = write_error_response(
         PREFIX,
-        &DavLockRefusal::NotUsable { lock_root: path }.into(),
+        &DavLockRefusal::NotUsable {
+            lock_root: path.clone(),
+            checked: path,
+        }
+        .into(),
     );
     assert_eq!(unusable.status, StatusCode::LOCKED);
     assert_not_cached(&unusable);
@@ -855,22 +868,65 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
     assert_eq!(failed.status, StatusCode::INSUFFICIENT_STORAGE);
 }
 
-/// RFC 4918 §15.8: `DAV:lockdiscovery` lists each lock with its token and root.
+/// The LOCK response's remaining time is measured from a clock read before the lock commits: a
+/// clock that fails once the lock exists cannot turn a granted lock into a 500 without its token,
+/// and a clock that fails before leaves no lock.
 #[test]
-fn rfc4918_15_8_lockdiscovery_lists_each_lock_with_its_root() {
-    let lock = held(
-        "urn:uuid:lock",
-        "/a.txt",
-        "alice",
-        DavLockScope::Exclusive,
-        DavTreeDepth::Zero,
-    );
-    let discovery = lock_discovery_element(&[lock], PREFIX)
-        .to_bytes()
-        .expect("lockdiscovery XML");
-    let discovery = String::from_utf8(discovery).expect("UTF-8 lockdiscovery XML");
-    assert!(discovery.contains("/webdav/a.txt"));
-    assert!(discovery.contains("urn:uuid:lock"));
+fn a_clock_failure_never_follows_a_committed_lock() {
+    for create in [true, false] {
+        let fresh = |clock_failure| {
+            let mut memory = Memory::new(&[], &["/a.txt"]);
+            memory.clock_failure = Some(clock_failure);
+            if !create {
+                memory.hold(held(
+                    "urn:uuid:alice",
+                    "/a.txt",
+                    "alice",
+                    DavLockScope::Exclusive,
+                    DavTreeDepth::Zero,
+                ));
+            }
+            memory
+        };
+        let send = |memory: &Memory| {
+            if create {
+                send_lock(memory, alice(), "/a.txt", &[], &lockinfo("exclusive"))
+            } else {
+                send_lock(
+                    memory,
+                    alice(),
+                    "/a.txt",
+                    &[("If", "(<urn:uuid:alice>)"), ("Timeout", "Second-120")],
+                    "",
+                )
+            }
+        };
+
+        let after_commit = fresh(memory::ClockFailure::AfterCommit);
+        let response = send(&after_commit);
+        assert_eq!(response.status, StatusCode::OK, "create: {create}");
+        assert!(body(&response).contains("Second-"), "create: {create}");
+
+        let broken = fresh(memory::ClockFailure::Always);
+        let response = send(&broken);
+        assert_eq!(
+            response.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "create: {create}"
+        );
+        assert_eq!(
+            broken.locks().len(),
+            usize::from(!create),
+            "create: {create}"
+        );
+        assert!(
+            broken
+                .calls()
+                .iter()
+                .all(|call| !matches!(call, Call::Lock { .. } | Call::Refresh { .. })),
+            "create: {create}"
+        );
+    }
 }
 
 /// RFC 4918 §6.1 and §7.4: a lock covers its root, and a depth-infinity lock every descendant.
@@ -906,4 +962,27 @@ fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
             "lock on {root}, {depth:?}, against {path}"
         );
     }
+}
+
+/// RFC 9110 §13.2.1: a LOCK that creates a resource under a locked parent is 423 even when its
+/// `If` header is false; the refusal is detectable before the method acts.
+#[test]
+fn rfc9110_13_2_1_a_parent_lock_precedes_the_if_header() {
+    let memory = Memory::new(&["/docs"], &[]);
+    memory.hold(held(
+        "urn:uuid:bob",
+        "/docs/",
+        "bob",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    let response = send_lock(
+        &memory,
+        alice(),
+        "/docs/new.txt",
+        &[("If", "([\"other\"])")],
+        &lockinfo("exclusive"),
+    );
+    assert_eq!(response.status, StatusCode::LOCKED);
+    assert_eq!(memory.calls(), NO_CALLS);
 }

@@ -36,17 +36,21 @@ pub(super) struct Model {
     pub(super) status: String,
     /// Whether the user has to choose a new password first.
     pub(super) must_change_password: bool,
+    /// Whether the account's access review is due: set by a password reset, cleared by the
+    /// product once its review page is done.
+    #[sea_orm(default_value = false)]
+    pub(super) access_review_due: bool,
     /// The session generation, from 1.
     pub(super) session_version: i64,
+    /// When the account is removed if it is still awaiting activation: set by a registration,
+    /// `None` for every other account (imported ones included).
+    pub(super) registration_expires_at: Option<DateTimeUtc>,
     /// When the account was deleted; `None` while it is live.
     pub(super) deleted_at: Option<DateTimeUtc>,
     /// When the account was created.
     pub(super) created_at: DateTimeUtc,
     /// Last change, rehashes aside.
     pub(super) updated_at: DateTimeUtc,
-    /// When the account is removed if it is still awaiting activation: set by a registration,
-    /// `None` for every other account (imported ones included).
-    pub(super) registration_expires_at: Option<DateTimeUtc>,
 }
 
 /// No relations.
