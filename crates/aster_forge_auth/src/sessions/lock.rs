@@ -41,6 +41,11 @@ impl<'t> HeldSession<'t> {
         &self.session
     }
 
+    #[cfg(feature = "flows")]
+    pub(crate) const fn held_mut(&mut self) -> &mut Held<'t> {
+        &mut self.held
+    }
+
     /// The lock alone, for a store method that takes it (a password change, a version bump).
     pub fn into_held(self) -> Held<'t> {
         self.held

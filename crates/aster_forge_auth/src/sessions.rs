@@ -48,6 +48,8 @@ use crate::{AccountId, AuthError, SessionId};
 
 mod admin;
 mod bearer;
+#[cfg(feature = "flows")]
+mod carry_over;
 mod catalog;
 mod cleanup;
 mod lock;

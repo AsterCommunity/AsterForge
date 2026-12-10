@@ -681,6 +681,14 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **完整性**：每个 Forge 表里指向账号的列都有归属（测试扫描所有 crate 的 schema 快照，新加一列不归类就失败）：会话、pending sign-in、TOTP、恢复码、链接和验证码、账号的发送名额由第一步删除；外部身份由产品的 `remove_credentials_in` 删除；外部登录流程里"链接到这个账号"的提议几分钟就过期，而且接受时要锁存活账号，已删除的账号锁不到；审计日志的 `user_id` 保留（历史永远指向同一个 id）。
 - **不会自己删除或转交账号**：Forge 没有任何定时任务删除存活、停用或已删除的账号行，只有从未激活、过了注册窗口的账号会被 `delete_unactivated` 删除（见上）。id 和公开 id 不复用；已删除账号的地址可以注册新账号，得到的是新 id，旧账号保持已删除；保留的用户名只有产品调用 `release_name_in` 才释放。
 
+
+### 修改自己的密码（`flows`，K5f，47 2026-12-10）
+
+- **唯一入口**：`AccountFlows::change_password(&Sessions, PasswordChangeRequest { proof, current, new, source }, lifetimes, ctx)`。`proof` 是 `PasswordChangeProof`：完整会话，或者被限制为必须改密码的会话（管理员要求改密码或设了临时密码之后），改完之后这个会话不再受限。
+- **锁之前**：新密码和当前密码相同回答 `SamePassword`；当前密码经产品的 `CredentialVerifier` 校验（一次哈希、带退避、按用户名分桶，和登录一样），错误回答 `WrongPassword`，退避中回答 `Backoff`；新密码经 `hash_new_password` 在锁外哈希（和重置、临时密码同一个入口，同一个长度上限），过长回答 `PasswordTooLong`。这些都不写任何东西。
+- **一个事务**：`lock_session(proof, Recency::Recent)` 锁住账号和会话行：会话已结束、账号不能登录、会话版本已经变了（期间有人改了密码、重置、"登出所有设备"），或者登录时间不在 10 分钟内，回答 `SignInAgain`，什么都不写；产品先让用户 reverify 再来。然后：写新哈希、清掉"必须改密码"；**会话版本加一**，结束其他所有会话（两种都算）和还在等第二因子的登录，当前会话**接续到新版本**（行上换版本、按账号现在的状态重算限制、发一对新 token，旧的一对随旧版本失效，旧 refresh token 回答"已结束"而不是"重放"，登录时间不变）；按用途结束未用的**重置链接**（邮箱变更等其他用途的链接保留）；寄"密码已修改"通知（`supersede` 是 `Never`）；记 `AccountEvent::PasswordChanged` 审计（账号主人自己操作，`actor()` 是 `None`，和其他主人自己引起的事件一样）。第二因子和 passkey 保留。提交后唤醒发件箱 consumer。
+- **为什么用版本而不是按 key 结束其他会话**：会话版本是唯一的"其他都结束"机制，产品自己绑定版本的凭据（WOPI token、启动器 token）和等第二因子的登录也看它；按 key 只撤销会话行会让这些继续有效。
+
 ## 威胁模型
 
 本节划定 auth 防什么、不防什么，是审查 auth 的边界。"依据"一列指向实现或测试；改动机制时同步更新对应的行。
@@ -750,6 +758,9 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 | O29 | 清理任务删到存活账号的内容 | 防 | 清理每批只能拿 `lock_deleted` 给的 `DeletedHeld`，存活或不存在的 id 是 `NotDeleted` | `a_purge_locks_deleted_accounts_only` |
 | O30 | 已删除账号的名字或地址被别人拿去，冒充原来的人（历史、作者） | 防 | 名字默认保留，只有产品调用 `release_name_in` 才释放成 `~<id>`；地址立即释放，但注册得到新 id，旧账号保持已删除，id 和公开 id 不复用 | `a_kept_name_is_released_on_demand`、`nothing_deletes_or_hands_over_an_account_by_itself` |
 | O31 | 账号被自动删除或转交 | 防 | Forge 没有删除存活、停用或已删除账号的定时任务（只有从未激活、过了窗口的账号）；一年后跑完所有清理，账号不变 | `nothing_deletes_or_hands_over_an_account_by_itself` |
+| O32 | 被盗的会话改密码，把主人锁在外面 | 防 | 要求近期登录（不近期回答 `SignInAgain`，产品让用户 reverify）并且当前密码经验证器校验（带退避）；两者都过不了什么都不写 | `a_refused_change_writes_nothing` |
+| O33 | 改密码之后，之前发出的重置链接还能用 | 防 | 同一个事务里按用途结束重置链接；其他用途的链接保留 | `a_change_keeps_this_session_and_ends_the_rest` |
+| O34 | 改密码之后，其他设备仍然登录着 | 防 | 会话版本加一，其他会话（两种）、等第二因子的登录和产品绑定版本的凭据都结束，只有改密码的会话接续到新版本；在改之前会话已被结束的证明不能再改 | `a_change_keeps_this_session_and_ends_the_rest`、`a_change_after_sessions_ended_is_refused` |
 
 ### 4. 数据库只读泄漏（A5）
 

@@ -30,6 +30,8 @@ pub(in crate::accounts) enum RowWrite<'a> {
     Activate,
     /// Another username.
     Rename(&'a str),
+    /// The account changed its own password: its hash, no change due.
+    OwnPassword(&'a PasswordHash),
 }
 
 /// Writes `write` to the row of the account `id`, which the transaction holds, at `now`.
@@ -74,6 +76,9 @@ pub(in crate::accounts) async fn write(
                 RowWrite::Rename(username) => {
                     update.col_expr(Column::Username, Expr::value(*username))
                 }
+                RowWrite::OwnPassword(hash) => update
+                    .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
+                    .col_expr(Column::MustChangePassword, Expr::value(false)),
             }
         })
         .await?;

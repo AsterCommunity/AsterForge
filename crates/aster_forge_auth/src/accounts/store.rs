@@ -269,6 +269,29 @@ impl AccountStore {
         Ok(())
     }
 
+    /// Sets the password the held account chose for itself (the account flows' password change),
+    /// with no change due: the hash only, in its transaction. The session version and the links
+    /// are the flow's.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn change_own_password_in<S>(
+        &self,
+        held: &mut Held<'_, S>,
+        hash: &PasswordHash,
+    ) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::admin::write(
+            &held.auth().transaction(),
+            id,
+            &rows::admin::RowWrite::OwnPassword(hash),
+            at,
+        )
+        .await?;
+        let account = held.account_mut();
+        account.has_password = true;
+        account.must_change_password = false;
+        Ok(())
+    }
+
     /// Finishes the held account's access review, at any stage: its new sessions are no longer
     /// restricted to `Restriction::ReviewAccess`. The product calls it in the transaction of its
     /// review page's answer, holding the account through the review session

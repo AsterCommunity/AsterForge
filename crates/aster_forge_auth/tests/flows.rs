@@ -406,7 +406,7 @@ const FLOWS: [MailFlow; 3] = [
     MailFlow::AddressTaken,
 ];
 
-const EVENTS: [AccountEvent; 9] = [
+const EVENTS: [AccountEvent; 10] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -416,6 +416,7 @@ const EVENTS: [AccountEvent; 9] = [
     AccountEvent::PasswordReset,
     AccountEvent::CredentialsRemoved,
     AccountEvent::ResetRefused,
+    AccountEvent::PasswordChanged,
 ];
 
 /// Every event, the administrative ones of each action included.
@@ -813,6 +814,13 @@ async fn contract(backend: Backend) {
     Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
     Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
     Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
+    Box::pin(password::a_change_keeps_this_session_and_ends_the_rest(
+        backend,
+    ))
+    .await;
+    Box::pin(password::a_restricted_session_goes_on_unrestricted(backend)).await;
+    Box::pin(password::a_refused_change_writes_nothing(backend)).await;
+    Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
     reset::a_reset_past_the_window_is_refused(backend).await;
     Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
     Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
@@ -926,6 +934,8 @@ mod deletion;
 mod holds;
 #[path = "flows/losses.rs"]
 mod losses;
+#[path = "flows/password.rs"]
+mod password;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
