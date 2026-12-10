@@ -5,7 +5,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
-use actix_web::{App, HttpResponse, test, web};
+use actix_web::{App, HttpResponse, test as actix_test, web};
 use aster_forge_cache::GcraLimitConfig;
 use aster_forge_utils::net::TrustedProxies;
 use axum::{Router, body::Body, extract::ConnectInfo, middleware, response::IntoResponse};
@@ -26,8 +26,8 @@ struct Parts {
     headers: &'static [(&'static str, &'static str)],
 }
 
-fn actix_request(parts: Parts) -> test::TestRequest {
-    let mut request = test::TestRequest::post();
+fn actix_request(parts: Parts) -> actix_test::TestRequest {
+    let mut request = actix_test::TestRequest::post();
     if let Some(peer) = parts.peer {
         request = request.peer_addr(peer.parse::<SocketAddr>().unwrap());
     }
@@ -88,6 +88,13 @@ fn client_ip_resolves_alike() {
     }
 }
 
+/// The source headers of a request, the policy's mode, and the refusal expected (`None`: passes).
+type SourceCase = (
+    &'static [(&'static str, &'static str)],
+    RequestSourceMode,
+    Option<CsrfErrorKind>,
+);
+
 fn source_policy(mode: RequestSourceMode) -> RequestSourcePolicy {
     RequestSourcePolicy {
         scheme: "https".to_owned(),
@@ -101,7 +108,7 @@ fn source_policy(mode: RequestSourceMode) -> RequestSourcePolicy {
 /// request's `Host` and forwarded headers never make an origin trusted.
 #[test]
 fn csrf_source_checks_decide_alike() {
-    let cases: [(&[(&str, &str)], RequestSourceMode, Option<CsrfErrorKind>); 7] = [
+    let cases: [SourceCase; 7] = [
         (
             &[("origin", "https://forge.example.com")],
             RequestSourceMode::Required,
@@ -228,7 +235,7 @@ async fn ip_rate_limits_key_and_reject_alike() {
             response.finish()
         },
     );
-    let actix = test::init_service(
+    let actix = actix_test::init_service(
         App::new()
             .wrap(crate::rate_limit::actix::RateLimit::new(&actix_config))
             .route("/", web::post().to(HttpResponse::Ok)),
@@ -288,7 +295,7 @@ async fn ip_rate_limits_key_and_reject_alike() {
             429,
         ),
     ] {
-        let left = test::call_service(&actix, actix_request(parts).to_request()).await;
+        let left = actix_test::call_service(&actix, actix_request(parts).to_request()).await;
         let right = axum.clone().oneshot(axum_request(parts)).await.unwrap();
         assert_eq!(
             left.status().as_u16(),

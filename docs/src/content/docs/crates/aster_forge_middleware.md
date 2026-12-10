@@ -490,6 +490,14 @@ fn runtime_cors() -> RuntimeCors {
                 }
             },
         )
+        // 服务对外的 origin（配置里的公开地址，规范化后的 `scheme://host`）：同源请求凭它放行。
+        // 不再从请求的 Host / Forwarded 推断（#615 后续）；不设置就没有同源放行。
+        .request_origin(|req: &ServiceRequest| {
+            let state = req
+                .app_data::<web::Data<AppState>>()
+                .ok_or_else(|| AsterError::internal_error("AppState not found"))?;
+            Ok(Some(state.runtime_config().public_origin()))
+        })
         .allowed_methods(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
         .allowed_headers(["authorization", "content-type", "x-csrf-token", "x-request-id"])
         .exposed_headers(["content-length", "etag", "x-request-id"])

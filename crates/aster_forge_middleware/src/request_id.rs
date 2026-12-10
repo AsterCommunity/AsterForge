@@ -9,7 +9,7 @@ pub mod actix;
 pub mod axum;
 
 /// The response header that echoes the request id.
-pub const REQUEST_ID_HEADER: &str = "x-request-id";
+pub(crate) const REQUEST_ID_HEADER: &str = "x-request-id";
 
 /// The server-generated id of one request: a UUID v4, never taken from the client. Both
 /// adapters store it in the request's extensions; read it with [`Self::as_str`].

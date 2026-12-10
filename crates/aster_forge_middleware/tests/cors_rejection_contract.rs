@@ -69,7 +69,7 @@ fn cases() -> Vec<Case> {
         outcome: Outcome::Rejected(CorsRejection::HeadersNotAllowed),
         ..preflight
     };
-    vec![
+    let mut cases = vec![
         actual,
         Case {
             origin: actual.origin,
@@ -115,17 +115,6 @@ fn cases() -> Vec<Case> {
             ..actual
         },
         Case {
-            origin: Some("http://api.test"),
-            outcome: Outcome::Handler,
-            ..actual
-        },
-        // Same-origin only by the request's own Host: rejected on both stacks (#615).
-        Case {
-            origin: Some("http://spoofed.test"),
-            host: "spoofed.test",
-            ..actual
-        },
-        Case {
             origin: None,
             outcome: Outcome::Handler,
             ..actual
@@ -146,6 +135,25 @@ fn cases() -> Vec<Case> {
             ..actual
         },
         preflight,
+    ];
+    cases.extend(same_origin_cases(actual));
+    cases
+}
+
+/// Same-origin is the product-trusted origin only (`request_origin`), never the request's own
+/// `Host` or `X-Forwarded-Host`: the same on both stacks (#615 follow-up).
+fn same_origin_cases(actual: Case) -> [Case; 2] {
+    [
+        Case {
+            origin: Some("http://api.test"),
+            outcome: Outcome::Handler,
+            ..actual
+        },
+        Case {
+            origin: Some("http://spoofed.test"),
+            host: "spoofed.test",
+            ..actual
+        },
     ]
 }
 
