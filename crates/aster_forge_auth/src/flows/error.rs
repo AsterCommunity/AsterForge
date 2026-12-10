@@ -1,6 +1,10 @@
 //! What can end a deferred request: [`FlowError`], and the answers of the request path.
 
+use aster_forge_audit::AuditLogStoreError;
 use aster_forge_db::DbError;
+use aster_forge_db::lock::StampError;
+use aster_forge_mail::MailOutboxStoreError;
+use aster_forge_utils::idempotency_key::IdempotencyKeyError;
 
 use crate::accounts::AccountStoreError;
 use crate::credentials::PasswordWorkError;
@@ -34,8 +38,9 @@ pub enum RequestRefused {
 /// |---|---|
 /// | `activation_mail` | `Disabled`, `NotAwaitingActivation` |
 /// | `hold_taken_address_in` | `Disabled`, `Accounts` |
-/// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `PasswordWork`, `Hook` |
-/// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
+/// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
+/// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
+/// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Outbox`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `Hook` |
 #[derive(Debug, thiserror::Error)]
 pub enum FlowError<E> {
     /// The account store failed.
@@ -47,7 +52,20 @@ pub enum FlowError<E> {
     /// The allowance store failed.
     #[error("the cooldown store failed")]
     Cooldowns(#[from] CooldownStoreError),
-    /// Beginning or committing the transaction failed.
+    /// The mail outbox store failed.
+    #[error("the mail outbox store failed")]
+    Outbox(#[from] MailOutboxStoreError),
+    /// The audit log store failed.
+    #[error("the audit log store failed")]
+    Audit(#[from] AuditLogStoreError),
+    /// The fresh idempotency key of a mail or an audit row was refused.
+    #[error("the delivery's idempotency key was refused")]
+    DeliveryKey(#[from] IdempotencyKeyError),
+    /// The own fresh key of a mail or an audit row was already in the outbox or the audit log.
+    #[error("the delivery's idempotency key is already taken")]
+    KeyTaken,
+    /// Beginning or committing the transaction failed, or it passed its deadline
+    /// (`DbError::PastDeadline`).
     #[error("the transaction failed")]
     Database(#[from] DbError),
     /// The password could not be verified (the hash workers are closed or failed).
@@ -74,9 +92,21 @@ impl<E> FlowError<E> {
             Self::Accounts(error) => error.is_retryable(),
             Self::Tokens(VerificationStoreError::Database(error))
             | Self::Cooldowns(CooldownStoreError::Database(error))
+            | Self::Outbox(
+                MailOutboxStoreError::Database(error)
+                | MailOutboxStoreError::AfterInsert(StampError::Database(error)),
+            )
+            | Self::Audit(
+                AuditLogStoreError::Database(error)
+                | AuditLogStoreError::AfterInsert(StampError::Database(error)),
+            )
             | Self::Database(error) => error.is_retryable(),
             Self::Tokens(_)
             | Self::Cooldowns(_)
+            | Self::Outbox(_)
+            | Self::Audit(_)
+            | Self::DeliveryKey(_)
+            | Self::KeyTaken
             | Self::PasswordWork(_)
             | Self::Disabled
             | Self::NotAwaitingActivation => false,

@@ -163,7 +163,6 @@ pub const AUTH_LOCAL_EMAIL_ALLOWLIST: aster_forge_config::system::ConfigKey<Emai
 - `copy_name_template(name)`
 - `format_copy_name(template, copy_number)`
 - `format_copy_name_with_limit(template, copy_number, max_len)`
-- `truncate_utf8_to_max_bytes(value, max_len)`
 - `next_copy_name(name)`
 
 文件名校验适合用户可见名称，不等同于对象存储 key 校验。存储 key 请用 `aster_forge_storage_core`。

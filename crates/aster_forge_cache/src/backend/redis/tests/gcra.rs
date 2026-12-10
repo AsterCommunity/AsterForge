@@ -9,7 +9,7 @@ async fn gcra_decides_in_redis_with_the_server_clock_while_it_answers() {
     for remaining in [1, 0] {
         let outcome = cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "bucket",
                 limit,
                 &clock,
@@ -26,7 +26,7 @@ async fn gcra_decides_in_redis_with_the_server_clock_while_it_answers() {
     assert_eq!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "bucket",
                 limit,
                 &clock,
@@ -60,7 +60,9 @@ async fn gcra_local_fallback_decides_locally_reports_and_counts_while_redis_is_u
                 outcomes.push(
                     cache
                         .gcra_acquire(
-                            &crate::GcraReady::for_tests(),
+                            &crate::GcraReady::for_tests(
+                                crate::RedisEvictionPolicy::RequireNoEviction,
+                            ),
                             "acct:7f3a9c",
                             limit,
                             &clock,
@@ -141,7 +143,7 @@ async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
     assert_eq!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "bucket",
                 limit,
                 &clock,
@@ -155,7 +157,7 @@ async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
     assert!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "bucket",
                 limit,
                 &clock,
@@ -188,7 +190,7 @@ async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
             assert_eq!(
                 cache
                     .gcra_acquire(
-                        &crate::GcraReady::for_tests(),
+                        &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                         "bucket",
                         limit,
                         &clock,
@@ -218,7 +220,7 @@ async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
     // the same key finds it full.
     let local = cache
         .gcra_acquire(
-            &crate::GcraReady::for_tests(),
+            &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
             "bucket",
             limit,
             &clock,
@@ -237,7 +239,7 @@ async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
     assert_eq!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "bucket",
                 limit,
                 &clock,
@@ -262,7 +264,7 @@ async fn gcra_command_error_is_no_decision_whatever_the_fallback() {
         assert_eq!(
             cache
                 .gcra_acquire(
-                    &crate::GcraReady::for_tests(),
+                    &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                     "bucket",
                     limit,
                     &clock,
@@ -281,7 +283,7 @@ async fn gcra_command_error_is_no_decision_whatever_the_fallback() {
     assert_eq!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "bucket",
                 limit,
                 &clock,
@@ -305,7 +307,7 @@ async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
     redis.set_fail_operations(true);
     let first = cache
         .gcra_acquire(
-            &crate::GcraReady::for_tests(),
+            &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
             "bucket",
             limit,
             &clock,
@@ -320,7 +322,7 @@ async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
     cache.availability.mark_success(cache.availability.epoch());
     let shared = cache
         .gcra_acquire(
-            &crate::GcraReady::for_tests(),
+            &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
             "bucket",
             limit,
             &clock,
@@ -339,7 +341,7 @@ async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
     redis.set_fail_operations(true);
     let second = cache
         .gcra_acquire(
-            &crate::GcraReady::for_tests(),
+            &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
             "bucket",
             limit,
             &clock,
@@ -372,7 +374,7 @@ async fn gcra_full_fallback_map_refuses_and_counts() {
     assert!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "a",
                 limit,
                 &clock,
@@ -385,7 +387,7 @@ async fn gcra_full_fallback_map_refuses_and_counts() {
     assert_eq!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 "b",
                 limit,
                 &clock,
@@ -413,7 +415,7 @@ async fn gcra_over_long_keys_are_refused_before_redis() {
     assert!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 &"k".repeat(512),
                 limit,
                 &clock,
@@ -425,7 +427,7 @@ async fn gcra_over_long_keys_are_refused_before_redis() {
     assert_eq!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(),
+                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
                 &"k".repeat(513),
                 limit,
                 &clock,

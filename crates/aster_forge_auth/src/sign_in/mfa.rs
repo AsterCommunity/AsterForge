@@ -63,7 +63,7 @@ impl MfaStore {
     /// |---|---|---|
     /// | Passkey with user verification | any (not read) | completed: the passkey counts as both factors |
     /// | Password, passkey with presence only | `None` | completed when the account has no active TOTP, read under the factor row's lock; else [`SignInDecision::SecondFactorNeeded`] with a new pending sign-in's token (at most [`PENDING_SIGN_INS_KEPT`](crate::sessions::PENDING_SIGN_INS_KEPT) per account) |
-    /// | Password, passkey with presence only | `Totp`, `RecoveryCode` | completed when [`Self::verify_totp_in`] or [`Self::use_recovery_code_in`] accepts, with one attempt of `budget` taken first |
+    /// | Password, passkey with presence only | `Totp`, `RecoveryCode` | completed when the code is accepted (a TOTP step not spent yet, or an unused recovery code), with one attempt of `budget` taken first |
     ///
     /// For a sign-in continued from its pending row ([`Continued`](crate::sign_in::Continued)),
     /// only a code completes, as above, and completing deletes the row; `None` is
@@ -82,9 +82,11 @@ impl MfaStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::verify_totp_in`] and [`Self::use_recovery_code_in`];
-    /// [`MfaStoreError::Database`](crate::mfa::MfaStoreError::Database)
-    /// for the factor row's lock. Return the error from the callback so the transaction rolls back.
+    /// [`MfaStoreError::Budget`](crate::mfa::MfaStoreError::Budget) when the budget gave no
+    /// decision (nothing verified), [`MfaStoreError::SecretUnreadable`](crate::mfa::MfaStoreError::SecretUnreadable),
+    /// [`MfaStoreError::Clock`](crate::mfa::MfaStoreError::Clock) and
+    /// [`MfaStoreError::Database`](crate::mfa::MfaStoreError::Database) (the factor row's lock
+    /// included). Return the error from the callback so the transaction rolls back.
     pub async fn second_factor_in<'t, P: SignInPurpose>(
         &self,
         pending: PendingSignIn<'t, Mfa, P>,

@@ -6,7 +6,8 @@
 //!   [`VerificationPurpose`] and [`VerificationSubject`] (issuing again supersedes; a live link
 //!   is mailed again rather than replaced), finds a link without a lock so the product learns
 //!   whom it is for, and consumes links and codes once. Secrets are stored only as hashes; a
-//!   link's secret is derived under the [`LinkKey`], so only the key's holder can mail it again.
+//!   link's secret is derived under the link key ([`TokenKeys`]), so only the key's holder can mail
+//!   it again.
 //! - [`CooldownStore`] owns `aster_forge_auth_verification_cooldowns` (same domain): how often
 //!   something is sent per purpose and [`CooldownSubject`] (an address, an account, a flow, or
 //!   a requester and an address), as an [`Allowance`] of windows (`count` per `period`) whose
@@ -165,8 +166,7 @@ pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreEr
 pub use migrations::migrations;
 pub use policy::{CodePolicy, Lifetime};
 pub use secret::{
-    CODE_HASH_KEY_LABEL, CodeHashKey, IssueId, LINK_KEY_LABEL, LINK_SECRET_CHARS, LinkKey,
-    LinkSecret, MAX_TOKEN_KEY_BYTES, MIN_TOKEN_KEY_BYTES, TokenKeys,
+    CODE_HASH_KEY_LABEL, IssueId, LINK_KEY_LABEL, LINK_SECRET_CHARS, LinkSecret, TokenKeys,
 };
 #[cfg(feature = "test-support")]
 pub use store::VerificationTokenSnapshot;
