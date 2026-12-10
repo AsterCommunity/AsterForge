@@ -66,6 +66,9 @@ pub trait DavResolve: Send + Sync {
 
     /// Resolves `path` once for the request. Every later read of the resource takes the result.
     ///
+    /// The target's [`DavTarget::path`] is `path` exactly, with or without its trailing slash as
+    /// given: [`DavRequestResource::bind`] compares the two.
+    ///
     /// Every path in the mount resolves. A path that maps to nothing, **also one below a missing
     /// collection**, resolves to an unmapped target, whose metadata is
     /// [`DavBackendErrorKind::NotFound`] and

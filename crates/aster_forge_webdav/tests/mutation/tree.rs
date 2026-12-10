@@ -154,8 +154,8 @@ fn no_step_runs_after_a_failed_tree_attempt() {
                 ),
                 (
                     DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
+                        checked: lock_root.clone(),
                         lock_root,
-                        depth: DavTreeDepth::Infinity,
                     }),
                     StatusCode::LOCKED,
                 ),
@@ -261,7 +261,7 @@ fn declined_tree_continues_node_by_node() {
         for request in [request(operation), replacement(operation)] {
             let error = DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
                 lock_root: lock_root.clone(),
-                depth: DavTreeDepth::Zero,
+                checked: lock_root.clone(),
             });
             let port = TreePort {
                 steps: Port::default().failing("/destination/a.txt", error.clone()),
@@ -562,14 +562,14 @@ fn rfc4918_16_member_lock_failures_ask_only_for_missing_tokens() {
         (
             DavLockRefusal::TokenNotSubmitted {
                 lock_root: lock_root(),
-                depth: DavTreeDepth::Infinity,
+                checked: DavPath::new("/destination/nested/b.txt").unwrap(),
             },
             true,
         ),
         (
             DavLockRefusal::NotUsable {
                 lock_root: lock_root(),
-                depth: DavTreeDepth::Infinity,
+                checked: DavPath::new("/destination/nested/b.txt").unwrap(),
             },
             false,
         ),

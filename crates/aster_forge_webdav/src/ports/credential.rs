@@ -7,6 +7,7 @@
 
 use std::time::SystemTime;
 
+use crate::wire::request::DavRequestHead;
 use crate::{
     path::DavPath,
     ports::backend::{
@@ -192,7 +193,6 @@ impl DavMutationCredentials {
             })
             .map(|(index, lock)| DavBlockingLock {
                 index,
-                depth: lock.depth,
                 submitted: self.submitted(lock.token),
             })
     }
@@ -258,7 +258,6 @@ impl<'a, N> DavLockFacts<'a, N> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavBlockingLock {
     index: usize,
-    depth: DavTreeDepth,
     /// Whether the request submitted the lock's token.
     submitted: bool,
 }
@@ -270,17 +269,19 @@ impl DavBlockingLock {
         self.index
     }
 
-    /// Returns the refusal to report for this lock, whose root is `lock_root`.
+    /// Returns the refusal to report for this lock, whose root is `lock_root`, found when
+    /// checking `checked` (the target passed to [`DavMutationCredentials::blocking_lock`]). A COPY
+    /// or MOVE step reports it under the side `checked` belongs to (RFC 4918 §9.8.5, §9.9.4).
     ///
     /// If the request submitted the token, the principal may not use the lock, and asking the
     /// client for the token (`DAV:lock-token-submitted`) would mislead it.
     #[must_use]
-    pub fn refusal(&self, lock_root: &DavPath) -> DavLockRefusal {
-        let (lock_root, depth) = (lock_root.clone(), self.depth);
+    pub fn refusal(&self, lock_root: &DavPath, checked: &DavPath) -> DavLockRefusal {
+        let (lock_root, checked) = (lock_root.clone(), checked.clone());
         if self.submitted {
-            DavLockRefusal::NotUsable { lock_root, depth }
+            DavLockRefusal::NotUsable { lock_root, checked }
         } else {
-            DavLockRefusal::TokenNotSubmitted { lock_root, depth }
+            DavLockRefusal::TokenNotSubmitted { lock_root, checked }
         }
     }
 }
@@ -326,6 +327,28 @@ where
             .as_ref()
             .map_or_else(Vec::new, submitted_lock_tokens),
     ))
+}
+
+/// The credentials of the tokens a request submits, before its `If` header is evaluated.
+///
+/// [RFC 9110 §13.2.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1) puts "failures that
+/// can be detected before significant processing occurs" ahead of preconditions, and a lock
+/// refusal (423) is one. A token counts as submitted "independently of whether or not the
+/// condition it expressed was found to be true"
+/// ([RFC 4918 §10.4.1](https://www.rfc-editor.org/rfc/rfc4918#section-10.4.1)), so the method
+/// runners check the locks with these first, then evaluate `If` with
+/// [`resolve_mutation_credentials`], whose result is what a backend gets: a lock is satisfied only
+/// when the `If` header holds too (§7.5).
+pub(crate) fn submitted_credentials(
+    principal: DavPrincipal,
+    head: &DavRequestHead,
+) -> DavMutationCredentials {
+    DavMutationCredentials::with_tokens(
+        principal,
+        head.if_header
+            .as_ref()
+            .map_or_else(Vec::new, submitted_lock_tokens),
+    )
 }
 
 /// Returns every lock token in an `If` header, once each.

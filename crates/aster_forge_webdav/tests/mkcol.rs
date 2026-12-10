@@ -208,3 +208,38 @@ fn rfc4918_9_3_a_mkcol_body_is_415() {
         StatusCode::UNSUPPORTED_MEDIA_TYPE
     );
 }
+
+/// RFC 9110 §13.1.1: "An origin server MUST NOT perform the requested method if a received
+/// If-Match condition evaluates to false". A MKCOL target is unmapped, so any `If-Match` is false
+/// there: 412, nothing created. `If-None-Match: *` holds and the collection is created.
+#[test]
+fn rfc9110_13_1_1_mkcol_with_if_match_is_412() {
+    for value in ["*", "\"v1\""] {
+        let memory = Memory::new(&["/docs"], &[]);
+        let response = send(&memory, "/docs/new/", &[("If-Match", value)]);
+        assert_eq!(response.status, StatusCode::PRECONDITION_FAILED, "{value}");
+        assert!(not_cached(&response), "{value}");
+        assert!(!memory.has_collection("/docs/new/"), "{value}");
+        assert_eq!(memory.calls(), NO_CALLS, "{value}");
+    }
+    let memory = Memory::new(&["/docs"], &[]);
+    let response = send(&memory, "/docs/new/", &[("If-None-Match", "*")]);
+    assert_eq!(response.status, StatusCode::CREATED);
+}
+
+/// RFC 9110 §13.2.1: the parent's lock refusal (423) precedes the preconditions' 412.
+#[test]
+fn rfc9110_13_2_1_mkcol_lock_refusal_precedes_the_preconditions() {
+    let memory = Memory::new(&["/docs"], &[]);
+    memory.hold(held(
+        "urn:uuid:bob",
+        "/docs/",
+        "bob",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    for headers in [&[("If-Match", "*")][..], &[("If", "(<urn:uuid:none>)")][..]] {
+        let response = send(&memory, "/docs/new/", headers);
+        assert_eq!(response.status, StatusCode::LOCKED, "{headers:?}");
+    }
+}

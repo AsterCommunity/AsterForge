@@ -158,8 +158,8 @@ fn failed_collection_replacement_does_not_transfer_file() {
         let port = Port::default().failing(
             locked_path,
             DavMutationStepError::Locked(DavLockRefusal::TokenNotSubmitted {
+                checked: locked.clone(),
                 lock_root: locked,
-                depth: DavTreeDepth::Zero,
             }),
         );
         let outcome = execute_recursive_mutation(

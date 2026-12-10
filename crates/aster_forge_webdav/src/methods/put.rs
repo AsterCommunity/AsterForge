@@ -10,6 +10,7 @@ use futures::{Stream, StreamExt};
 use headers::{ContentLength, ContentRange, Header};
 use http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_LOCATION, CONTENT_RANGE, IF_MATCH, IF_NONE_MATCH,
+    IF_UNMODIFIED_SINCE,
 };
 use http::{HeaderMap, HeaderValue, StatusCode};
 
@@ -22,8 +23,9 @@ use crate::ports::backend::{
     DavBackendErrorKind, DavLockSystem, DavMetaData, DavRequestResource, DavTarget, DavWriteHandle,
     DavWriteOptions, DavWriteSystem,
 };
-use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials};
+use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials, submitted_credentials};
 use crate::wire::headers::DavTreeDepth;
+use crate::wire::headers::{IfHeader, IfStateCondition};
 use crate::wire::response::{
     DavBodyError, backend_error_response, body_error_response, if_evaluation_error_response,
     no_store_empty_response,
@@ -50,33 +52,44 @@ use crate::{
 /// Runs a PUT on the request's resolved resource, writing `body`, and returns its response.
 ///
 /// `body` is the request content as the transport reads it; Forge reads it only after every check
-/// passed, and never buffers it whole. In the order of
-/// [RFC 9110 §13.2.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1), which evaluates
-/// preconditions only for a request that would otherwise succeed:
+/// passed, and never buffers it whole. The order is
+/// [RFC 9110 §13.2.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1)'s: "failures that can
+/// be detected before significant processing occurs take precedence over the evaluation of
+/// preconditions", and preconditions are evaluated "just before" the method acts:
 ///
-/// 1. The target's metadata decides its state: unmapped, a representation, or a collection.
+/// 1. PUT must be declared for the resource, else 405 with the declared `Allow`
+///    ([RFC 9110 §15.5.6](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.6)), before any
+///    backend read.
 /// 2. An unmapped target needs a parent collection: "A PUT that would result in the creation of a
 ///    resource without an appropriately scoped parent collection MUST fail with a 409 (Conflict)"
 ///    ([RFC 4918 §9.7.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.7.1)).
-/// 3. The plan from the capability snapshot: PUT must be declared (else 405), a collection is
-///    405 ([§9.7.2](https://www.rfc-editor.org/rfc/rfc4918#section-9.7.2): "A PUT request to an
-///    existing collection MAY be treated as an error (405 Method Not Allowed)", which Forge
-///    chooses, since a collection has no representation to replace), the versioning
-///    preconditions of [RFC 3253](https://www.rfc-editor.org/rfc/rfc3253), and the HTTP
-///    preconditions `If-Match`, `If-None-Match` and `If-Unmodified-Since`
+/// 3. A collection is 405 ([§9.7.2](https://www.rfc-editor.org/rfc/rfc4918#section-9.7.2): "A PUT
+///    request to an existing collection MAY be treated as an error (405 Method Not Allowed)", which
+///    Forge chooses, since a collection has no representation to replace), and the request's
+///    headers must form a valid write (400, and the versioning rules of
+///    [RFC 3253](https://www.rfc-editor.org/rfc/rfc3253)).
+/// 4. The locks ([§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)) of an existing
+///    resource, or of the parent of a new one: 423. This is a failure detectable before the
+///    method acts, so it precedes the preconditions; the tokens it reads count as submitted
+///    whether or not the `If` header holds
+///    ([§10.4.1](https://www.rfc-editor.org/rfc/rfc4918#section-10.4.1)).
+/// 5. The preconditions: the `If` header ([§10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)),
+///    then `If-Match`, `If-None-Match` and `If-Unmodified-Since`
 ///    ([RFC 9110 §13.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1)): 412.
-/// 4. The `If` header ([RFC 4918 §10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)): 412.
-/// 5. The locks ([§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)): an existing resource's
-///    own, or, for a new one, its parent's: 423.
-/// 6. [`DavWriteSystem::open_write`] opens the write against the target that was read, every chunk
-///    of `body` is written, and `finish` commits. A body that fails to read is 400 and the write is
-///    abandoned.
+/// 6. [`DavWriteSystem::open_write`] opens the write with the [`DavWriteMode`] the preconditions
+///    were evaluated against, so a change in between is refused at the commit (412, §13.1.1).
+///    Every chunk of `body` is written and `finish` commits. A body that fails to read is 400 and
+///    the write is abandoned.
 /// 7. 201 with `Content-Location` for a new resource, 204 for a replaced one
 ///    ([RFC 9110 §9.3.4](https://www.rfc-editor.org/rfc/rfc9110#section-9.3.4)).
 ///
 /// A partial update (`Content-Range` or `X-Update-Range`, when declared) is not run here yet: it
 /// answers 501 ([RFC 9110 §15.6.2](https://www.rfc-editor.org/rfc/rfc9110#section-15.6.2)) until
 /// its runner lands (#618).
+#[expect(
+    clippy::too_many_lines,
+    reason = "one PUT in the order of RFC 9110 §13.2.1; splitting it would hide the order"
+)]
 pub async fn put<W, L, B>(
     filesystem: &W,
     lock_system: &L,
@@ -91,6 +104,9 @@ where
     L: DavLockSystem<Target = W::Target>,
     B: Stream<Item = Result<Bytes, DavBodyError>>,
 {
+    if !snapshot.allows(DavMethod::Put) {
+        return crate::wire::response::method_not_allowed_response(snapshot);
+    }
     let target = request.target();
     let metadata = match filesystem.metadata(target).await {
         Ok(metadata) => Some(metadata),
@@ -125,11 +141,22 @@ where
     } else {
         None
     };
-    let headers = request.head().method_headers();
+    let head = request.head();
+    let headers = head.method_headers();
+    // Every failure but the preconditions' answers now; the preconditions answer after the locks.
     let plan = match plan_put_request(snapshot, headers, state) {
-        Ok(plan) => plan,
+        Ok(plan) => Ok(plan),
+        Err(DavPutPlanError::PreconditionFailed(conditional)) => Err(conditional),
         Err(error) => return put_plan_error_response(snapshot, &error),
     };
+    let submitted = submitted_credentials(principal.clone(), head);
+    let checked = match &parent {
+        Some(parent) => enforce_parent_unlocked(lock_system, parent, &submitted).await,
+        None => enforce_unlocked(lock_system, target, DavTreeDepth::Zero, &submitted).await,
+    };
+    if let Err(error) = checked {
+        return write_error_response(prefix, &error);
+    }
     let credentials =
         match resolve_mutation_credentials(principal, filesystem, lock_system, request, prefix)
             .await
@@ -137,19 +164,29 @@ where
             Ok(credentials) => credentials,
             Err(error) => return if_evaluation_error_response(&error),
         };
-    let checked = match &parent {
-        Some(parent) => enforce_parent_unlocked(lock_system, parent, &credentials).await,
-        None => enforce_unlocked(lock_system, target, DavTreeDepth::Zero, &credentials).await,
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(conditional) => {
+            return put_plan_error_response(
+                snapshot,
+                &DavPutPlanError::PreconditionFailed(conditional),
+            );
+        }
     };
-    if let Err(error) = checked {
-        return write_error_response(prefix, &error);
-    }
-    let DavPutWritePlan::Replace { mode } = plan.write else {
+    if plan.write != DavPutWritePlan::Replace {
         return no_store_empty_response(StatusCode::NOT_IMPLEMENTED);
+    }
+    let mode = match write_condition(headers, head.if_header.as_ref(), metadata.is_some()) {
+        WriteCondition::CreateOrReplace => DavWriteMode::CreateOrReplace,
+        WriteCondition::CreateOnly => DavWriteMode::CreateOnly,
+        WriteCondition::ReplaceOnly => DavWriteMode::ReplaceOnly,
+        WriteCondition::ReplaceUnchanged => match &metadata {
+            Some(metadata) => DavWriteMode::ReplaceUnchanged(metadata),
+            None => DavWriteMode::CreateOnly,
+        },
     };
     let options = DavWriteOptions {
         expected_length: plan.content_length_hint,
-        conditional: has_write_preconditions(headers),
         credentials,
     };
     let mut handle = match filesystem.open_write(target, mode, options).await {
@@ -179,12 +216,49 @@ where
         .unwrap_or_else(|_| no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR))
 }
 
-/// Whether the request carries a precondition that binds the write to the representation it was
-/// evaluated against ([`DavWriteOptions::conditional`]).
-fn has_write_preconditions(headers: &HeaderMap) -> bool {
-    [IF_MATCH, IF_NONE_MATCH, http::header::IF_UNMODIFIED_SINCE]
-        .iter()
-        .any(|name| headers.contains_key(name))
+/// Which [`DavWriteMode`] a complete write gets, before the evaluated metadata is attached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WriteCondition {
+    CreateOrReplace,
+    CreateOnly,
+    ReplaceOnly,
+    ReplaceUnchanged,
+}
+
+/// The write condition of a PUT whose preconditions held for a target that `exists` or not.
+///
+/// Any precondition binds the write to the state it was evaluated against, since that state can
+/// change before the commit (RFC 9110 §13.1.1): an unmapped target must stay unmapped, an existing
+/// representation unchanged. `If-Match: *` alone asks only that some representation exists
+/// (§13.1.1), and `If-None-Match: *` that none does (§13.1.2). The preconditions are `If-Match`,
+/// `If-None-Match`, `If-Unmodified-Since` (§13.1.4), and an entity tag in an untagged list of the
+/// `If` header, which RFC 4918 §10.4 evaluates against the same resource; a tagged list names
+/// another resource or the same one by URL, and binds nothing here.
+pub(crate) fn write_condition(
+    headers: &HeaderMap,
+    if_header: Option<&IfHeader>,
+    exists: bool,
+) -> WriteCondition {
+    let if_match_any = header_equals(headers, IF_MATCH, "*");
+    let if_etag = if_header.is_some_and(|header| {
+        header
+            .groups
+            .iter()
+            .filter(|group| group.tagged_path.is_none())
+            .flat_map(|group| &group.lists)
+            .flat_map(|list| &list.conditions)
+            .any(|condition| matches!(condition, IfStateCondition::Etag { .. }))
+    });
+    let other = (headers.contains_key(IF_MATCH) && !if_match_any)
+        || headers.contains_key(IF_NONE_MATCH)
+        || headers.contains_key(IF_UNMODIFIED_SINCE)
+        || if_etag;
+    match (exists, if_match_any, other) {
+        (_, false, false) => WriteCondition::CreateOrReplace,
+        (false, _, _) => WriteCondition::CreateOnly,
+        (true, true, false) => WriteCondition::ReplaceOnly,
+        (true, _, true) => WriteCondition::ReplaceUnchanged,
+    }
 }
 
 /// Resolved state of the PUT request target.
@@ -219,10 +293,7 @@ pub(crate) struct DavPartialPutPlan {
 pub(crate) enum DavPutWritePlan {
     /// Replace the complete representation using ordinary PUT semantics, with
     /// [`DavWriteSystem::open_write`](crate::ports::backend::DavWriteSystem::open_write).
-    Replace {
-        /// Whether the write may create the target, replace it, or both.
-        mode: DavWriteMode,
-    },
+    Replace,
     /// Replace one byte range of the existing representation. A missing target is
     /// [`DavPutPlanError::PartialTargetMissing`].
     Partial(DavPartialPutPlan),
@@ -306,7 +377,7 @@ pub(crate) fn plan_put_request(
         DavPutResourceState::Collection => return Err(DavPutPlanError::CollectionTarget),
     };
     let (write, precondition) = plan_put_write(snapshot, headers)?;
-    if !matches!(write, DavPutWritePlan::Replace { .. }) && !resource.exists {
+    if write != DavPutWritePlan::Replace && !resource.exists {
         return Err(DavPutPlanError::PartialTargetMissing);
     }
     enforce_write_precondition(precondition, headers).map_err(|error| match error {
@@ -325,7 +396,7 @@ pub(crate) fn plan_put_request(
     }
     let content_length_hint = match &write {
         DavPutWritePlan::Partial(partial) => Some(partial.length),
-        DavPutWritePlan::Replace { .. } | DavPutWritePlan::PrivateUpdateRange { .. } => {
+        DavPutWritePlan::Replace | DavPutWritePlan::PrivateUpdateRange { .. } => {
             content_length_hint(headers)
         }
     };
@@ -386,26 +457,7 @@ fn plan_put_write(
     if has_private_range {
         return plan_private_update_range(snapshot, headers);
     }
-    Ok((
-        DavPutWritePlan::Replace {
-            mode: replace_mode(headers),
-        },
-        DavWritePrecondition::Optional,
-    ))
-}
-
-/// RFC 9110 §13.1.1 and §13.1.2: an `If-Match` of any form holds only for an existing
-/// representation, and `If-None-Match: *` only for a missing one. Both were evaluated already, but
-/// the target can appear or disappear before the backend opens the write, so the backend checks
-/// again. A request with both failed its conditions before this.
-fn replace_mode(headers: &HeaderMap) -> DavWriteMode {
-    if headers.contains_key(IF_MATCH) {
-        DavWriteMode::ReplaceOnly
-    } else if header_equals(headers, IF_NONE_MATCH, "*") {
-        DavWriteMode::CreateOnly
-    } else {
-        DavWriteMode::CreateOrReplace
-    }
+    Ok((DavPutWritePlan::Replace, DavWritePrecondition::Optional))
 }
 
 fn plan_partial_put(

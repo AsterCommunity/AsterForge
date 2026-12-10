@@ -107,8 +107,8 @@ pub enum Call {
     },
     OpenWrite {
         path: String,
-        mode: DavWriteMode,
-        conditional: bool,
+        /// The mode, with the entity tag a `ReplaceUnchanged` was evaluated against.
+        mode: String,
         expected_length: Option<u64>,
     },
     Write {
@@ -138,6 +138,9 @@ pub struct Memory {
     pub create_failure: Option<DavWriteError>,
     /// A failure `finish` returns, as the transaction that commits a write would.
     pub finish_failure: Option<DavWriteError>,
+    /// Another request's write that commits this entity tag after Forge read the target's
+    /// metadata and before the write opens: the race RFC 9110 §13.1.1 guards against.
+    pub concurrent_commit: Option<&'static str>,
 }
 
 fn key(path: &DavPath) -> String {
@@ -180,6 +183,7 @@ impl Memory {
             lock_failure: None,
             create_failure: None,
             finish_failure: None,
+            concurrent_commit: None,
         }
     }
 
@@ -342,7 +346,7 @@ impl Memory {
                     .blocking_lock(&segments, DavTreeDepth::Zero, &facts, NOW)
             {
                 return Err(DavLockError::ParentLocked(
-                    blocking.refusal(&parent_locks[blocking.index()].path),
+                    blocking.refusal(&parent_locks[blocking.index()].path, &parent),
                 ));
             }
         }
@@ -487,21 +491,42 @@ impl Memory {
     fn open_write_now(
         &self,
         path: &DavPath,
-        mode: DavWriteMode,
+        mode: DavWriteMode<'_, Meta>,
         options: &DavWriteOptions,
     ) -> Result<MemoryWrite, DavWriteError> {
         self.fail()?;
         self.record(Call::OpenWrite {
             path: path.as_str().to_owned(),
-            mode,
-            conditional: options.conditional,
+            mode: match mode {
+                DavWriteMode::ReplaceUnchanged(evaluated) => format!(
+                    "ReplaceUnchanged({})",
+                    evaluated.etag.as_deref().unwrap_or("")
+                ),
+                mode => format!("{mode:?}"),
+            },
             expected_length: options.expected_length,
         });
-        let exists = self.lookup(path).is_some();
-        // RFC 9110 §13.1.1, §13.1.2: the mode holds at the commit, not only when it was planned.
-        if (mode == DavWriteMode::CreateOnly && exists)
-            || (mode == DavWriteMode::ReplaceOnly && !exists)
-        {
+        if let Some(etag) = self.concurrent_commit {
+            self.files
+                .lock()
+                .expect("files")
+                .insert(key(path), etag.to_owned());
+            self.contents
+                .lock()
+                .expect("contents")
+                .insert(key(path), b"concurrent".to_vec());
+        }
+        let current = self.lookup(path);
+        // RFC 9110 §13.1.1, §13.1.2: the mode holds at the commit, not only when it was evaluated.
+        let holds = match mode {
+            DavWriteMode::CreateOrReplace => true,
+            DavWriteMode::CreateOnly => current.is_none(),
+            DavWriteMode::ReplaceOnly => current.is_some(),
+            DavWriteMode::ReplaceUnchanged(evaluated) => {
+                current.is_some_and(|current| !current.is_dir && current.etag == evaluated.etag)
+            }
+        };
+        if !holds {
             return Err(DavWriteError::PreconditionFailed);
         }
         Ok(MemoryWrite {
@@ -518,12 +543,12 @@ impl Memory {
 impl DavWriteSystem for Memory {
     type Handle = MemoryWrite;
 
-    fn open_write(
-        &self,
-        target: &PathTarget,
-        mode: DavWriteMode,
+    fn open_write<'a>(
+        &'a self,
+        target: &'a PathTarget,
+        mode: DavWriteMode<'a, Meta>,
         options: DavWriteOptions,
-    ) -> impl Future<Output = Result<MemoryWrite, DavWriteError>> + Send {
+    ) -> impl Future<Output = Result<MemoryWrite, DavWriteError>> + Send + 'a {
         std::future::ready(self.open_write_now(target.path(), mode, &options))
     }
 }

@@ -3,10 +3,15 @@
 use http::header::{CACHE_CONTROL, CONTENT_LOCATION, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
 
+use crate::methods::conditional::{
+    DavConditionalOutcome, DavConditionalResource, plan_http_conditionals,
+};
 use crate::methods::lock::{enforce_parent_unlocked, write_error_response};
-use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials};
+use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials, submitted_credentials};
+use crate::wire::request::DavMethod;
 use crate::wire::response::{
-    backend_error_response, if_evaluation_error_response, no_store_empty_response,
+    backend_error_response, conditional_plan_error_response, if_evaluation_error_response,
+    no_store_empty_response,
 };
 use crate::{
     path::{DavPath, href_for_dav_path},
@@ -178,10 +183,16 @@ pub fn parent_collection_error_response(error: &DavParentCollectionError) -> Dav
 ///    executed on an unmapped URL" (§9.3.1).
 /// 2. A missing parent, or one that is no collection, is 409: "all ancestors MUST already
 ///    exist" and the server "MUST NOT create those intermediate collections" (§9.3, §9.3.1).
-/// 3. The `If` header is evaluated ([§10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4));
-///    false is 412.
-/// 4. The new collection becomes a member of its parent, so the parent's locks must allow it
-///    ([§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)): 423 otherwise.
+/// 3. The new collection becomes a member of its parent, so the parent's locks must allow it
+///    ([§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4)): 423 otherwise. A refusal
+///    detectable before the method acts precedes the preconditions (RFC 9110 §13.2.1); the tokens
+///    count as submitted whether or not the `If` header holds
+///    ([§10.4.1](https://www.rfc-editor.org/rfc/rfc4918#section-10.4.1)).
+/// 4. The preconditions: the `If` header ([§10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)),
+///    then `If-Match`, `If-None-Match` and `If-Unmodified-Since` against an unmapped target
+///    ([RFC 9110 §13.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1)): any `If-Match` is
+///    false there, and an origin server "MUST NOT perform the requested method if a received
+///    If-Match condition evaluates to false" (§13.1.1): 412.
 /// 5. [`DavFileSystem::create_dir`] creates it: 201 with `Content-Location`. A resource that
 ///    appeared meanwhile is 405, a parent that went away 409, a full store 507 (§9.3.1).
 ///
@@ -213,6 +224,10 @@ where
     if let Err(error) = enforce_parent_collection(filesystem, &parent).await {
         return parent_collection_error_response(&error);
     }
+    let submitted = submitted_credentials(principal.clone(), request.head());
+    if let Err(error) = enforce_parent_unlocked(lock_system, &parent, &submitted).await {
+        return write_error_response(prefix, &error);
+    }
     let credentials =
         match resolve_mutation_credentials(principal, filesystem, lock_system, request, prefix)
             .await
@@ -220,8 +235,18 @@ where
             Ok(credentials) => credentials,
             Err(error) => return if_evaluation_error_response(&error),
         };
-    if let Err(error) = enforce_parent_unlocked(lock_system, &parent, &credentials).await {
-        return write_error_response(prefix, &error);
+    match plan_http_conditionals(
+        DavMethod::Mkcol,
+        request.head().method_headers(),
+        DavConditionalResource::missing(),
+    ) {
+        Ok(plan) if plan.outcome == DavConditionalOutcome::Proceed => {}
+        Ok(plan) => {
+            let mut response = no_store_empty_response(StatusCode::PRECONDITION_FAILED);
+            plan.apply_response_headers(response.status, &mut response.headers);
+            return response;
+        }
+        Err(error) => return conditional_plan_error_response(&error),
     }
     match filesystem.create_dir(target, credentials).await {
         Ok(()) => collection_created_response(prefix, target.path())

@@ -839,7 +839,7 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
         PREFIX,
         &DavLockRefusal::TokenNotSubmitted {
             lock_root: path.clone(),
-            depth: DavTreeDepth::Zero,
+            checked: path.clone(),
         }
         .into(),
     );
@@ -852,8 +852,8 @@ fn rfc4918_16_a_refused_write_names_the_lock_root_unless_the_token_was_submitted
     let unusable = write_error_response(
         PREFIX,
         &DavLockRefusal::NotUsable {
-            lock_root: path,
-            depth: DavTreeDepth::Zero,
+            lock_root: path.clone(),
+            checked: path,
         }
         .into(),
     );
@@ -919,4 +919,27 @@ fn rfc4918_7_4_lock_coverage_follows_depth_on_segment_boundaries() {
             "lock on {root}, {depth:?}, against {path}"
         );
     }
+}
+
+/// RFC 9110 §13.2.1: a LOCK that creates a resource under a locked parent is 423 even when its
+/// `If` header is false; the refusal is detectable before the method acts.
+#[test]
+fn rfc9110_13_2_1_a_parent_lock_precedes_the_if_header() {
+    let memory = Memory::new(&["/docs"], &[]);
+    memory.hold(held(
+        "urn:uuid:bob",
+        "/docs/",
+        "bob",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    let response = send_lock(
+        &memory,
+        alice(),
+        "/docs/new.txt",
+        &[("If", "([\"other\"])")],
+        &lockinfo("exclusive"),
+    );
+    assert_eq!(response.status, StatusCode::LOCKED);
+    assert_eq!(memory.calls(), NO_CALLS);
 }

@@ -18,10 +18,10 @@ const TOP: &[u32] = &[];
 const OWN: &str = "urn:uuid:own";
 const OTHER: &str = "urn:uuid:other";
 
-fn not_submitted(lock_root: &str, depth: DavTreeDepth) -> DavLockRefusal {
+fn not_submitted(lock_root: &str, checked: &str) -> DavLockRefusal {
     DavLockRefusal::TokenNotSubmitted {
         lock_root: path(lock_root),
-        depth,
+        checked: path(checked),
     }
 }
 
@@ -195,8 +195,8 @@ fn rfc4918_6_2_a_shared_lock_clears_what_it_protects() {
             if let Some(blocking) = blocking {
                 assert_eq!(locks[blocking.index()], bob, "{case}");
                 assert_eq!(
-                    blocking.refusal(&path("/a/")),
-                    not_submitted("/a/", locks[blocking.index()].depth)
+                    blocking.refusal(&path("/a/"), &path("/a/x")),
+                    not_submitted("/a/", "/a/x")
                 );
             }
         }
@@ -223,12 +223,15 @@ fn only_shared_webdav_locks_are_cleared_by_another_lock() {
         for depth in [ZERO, INF] {
             let blocking = credentials.blocking_lock(A, depth, &[own, other], NOW);
             assert_eq!(
-                blocking.map(|blocking| (blocking.index(), blocking.refusal(&path("/a/")))),
+                blocking.map(|blocking| (
+                    blocking.index(),
+                    blocking.refusal(&path("/a/"), &path("/a/"))
+                )),
                 (!allowed).then(|| (
                     1,
                     DavLockRefusal::NotUsable {
                         lock_root: path("/a/"),
-                        depth: INF,
+                        checked: path("/a/"),
                     }
                 )),
                 "{scope:?}, creator {creator:?}"
@@ -337,8 +340,11 @@ fn every_lock_is_cleared_by_a_single_own_lock() {
     let one_left = [own((A_X, INF)), bob((A_X, ZERO)), bob((A, ZERO))];
     let blocking = credentials.blocking_lock(A, INF, &one_left, NOW);
     assert_eq!(
-        blocking.map(|blocking| (blocking.index(), blocking.refusal(&path("/a/")))),
-        Some((2, not_submitted("/a/", ZERO)))
+        blocking.map(|blocking| (
+            blocking.index(),
+            blocking.refusal(&path("/a/"), &path("/a/"))
+        )),
+        Some((2, not_submitted("/a/", "/a/")))
     );
     let together = [own((A, ZERO)), own((A_X, INF)), bob((A, INF))];
     assert!(credentials.blocking_lock(A, INF, &together, NOW).is_some());

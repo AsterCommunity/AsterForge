@@ -583,7 +583,7 @@ fn deep_operations_need_the_locks_of_members() {
         check(DavTreeDepth::Infinity),
         Err(DavWriteError::Locked(DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/tree/member"),
-            depth: DavTreeDepth::Infinity,
+            checked: path("/tree/"),
         }))
     );
 }
@@ -596,11 +596,11 @@ fn a_refusal_tells_a_missing_token_from_an_unusable_lock() {
     let refusals = [
         DavLockRefusal::TokenNotSubmitted {
             lock_root: path("/locked/"),
-            depth: DavTreeDepth::Infinity,
+            checked: path("/locked/member"),
         },
         DavLockRefusal::NotUsable {
             lock_root: path("/locked/"),
-            depth: DavTreeDepth::Infinity,
+            checked: path("/locked/member"),
         },
     ];
     for (if_header, refusal) in [None, Some(submitted.as_str())].into_iter().zip(refusals) {

@@ -127,9 +127,10 @@ pub enum DavWriteError {
     /// The request does not satisfy a lock that protects what it changes.
     #[error(transparent)]
     Locked(#[from] DavLockRefusal),
-    /// The request's `If-Match` or `If-None-Match` no longer holds: [`DavWriteMode`] does not allow
-    /// the write now, or the stored entity tag is another one. The response is 412 (RFC 9110
-    /// §13.1.1, §13.1.2).
+    /// The target changed since the request's preconditions were evaluated: the
+    /// [`DavWriteMode`] does not hold at the commit. The response is 412
+    /// ([RFC 9110 §13.1.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1.1),
+    /// [§13.2.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.2.1)).
     #[error("a precondition of the write no longer holds")]
     PreconditionFailed,
     /// The backend failed or refused for another reason.
@@ -151,8 +152,9 @@ pub enum DavLockRefusal {
     TokenNotSubmitted {
         /// Root of the lock.
         lock_root: DavPath,
-        /// Depth of the lock: what it protects below its root.
-        depth: DavTreeDepth,
+        /// The resource whose check the lock refused: the target or the parent passed to
+        /// [`blocking_lock`](crate::ports::credential::DavMutationCredentials::blocking_lock).
+        checked: DavPath,
     },
     /// The request submitted the token, but its principal may not use the lock: another principal
     /// created it, or no `WebDAV` principal did (§6.4). The 423 does not ask for the token again.
@@ -160,8 +162,8 @@ pub enum DavLockRefusal {
     NotUsable {
         /// Root of the lock.
         lock_root: DavPath,
-        /// Depth of the lock: what it protects below its root.
-        depth: DavTreeDepth,
+        /// The resource whose check the lock refused, as for [`Self::TokenNotSubmitted`].
+        checked: DavPath,
     },
 }
 
@@ -176,11 +178,11 @@ impl DavLockRefusal {
         }
     }
 
-    /// Returns the depth of the lock that refuses the request.
+    /// Returns the resource whose check the lock refused.
     #[must_use]
-    pub const fn depth(&self) -> DavTreeDepth {
+    pub const fn checked(&self) -> &DavPath {
         match self {
-            Self::TokenNotSubmitted { depth, .. } | Self::NotUsable { depth, .. } => *depth,
+            Self::TokenNotSubmitted { checked, .. } | Self::NotUsable { checked, .. } => checked,
         }
     }
 }
@@ -216,24 +218,51 @@ pub trait DavIfStateResolver: DavResolve {
     ) -> impl Future<Output = Result<DavIfResourceState, DavBackendError>> + Send + 'a;
 }
 
-/// Whether a complete write may create its target, replace it, or both (RFC 9110 §9.3.4,
-/// §13.1.1, §13.1.2).
+/// What a complete write may find at its target when it commits: the state the request's
+/// preconditions were evaluated against ([RFC 9110 §13.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1)).
 ///
-/// The target can appear or disappear after the conditional headers were evaluated, so the backend
-/// decides it atomically with the write, in `open_write` or in `finish`. A write that the mode does
-/// not allow fails with [`DavWriteError::PreconditionFailed`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DavWriteMode {
-    /// A PUT without `If-Match` or `If-None-Match: *`: create the target, or replace it.
+/// Another request can change the target between the evaluation and the commit. RFC 9110
+/// §13.1.1 has `If-Match` for exactly that lost update, so the backend decides the mode atomically
+/// with the write, in `open_write` or in `finish`, and fails with
+/// [`DavWriteError::PreconditionFailed`] (412) when it no longer holds. The preconditions are
+/// `If-Match`, `If-None-Match`, `If-Unmodified-Since` and the entity tags of the `If` header's
+/// untagged lists ([RFC 4918 §10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4)).
+pub enum DavWriteMode<'a, M> {
+    /// The request has no precondition: create the target, or replace whatever is there.
     CreateOrReplace,
-    /// `If-None-Match: *`: create the target, and fail if it exists.
+    /// The URL must still be unmapped: `If-None-Match: *`, or preconditions that were evaluated
+    /// against an unmapped target.
     CreateOnly,
-    /// `If-Match`, with `*` or entity tags: replace the existing target, and fail if it is gone.
+    /// `If-Match: *` alone: replace whatever representation is current, and fail if there is none.
     ReplaceOnly,
+    /// The preconditions were evaluated against this representation, the metadata
+    /// [`DavFileSystem::metadata`] returned for the target: replace it only if it is still the
+    /// current one. The backend compares by its own identity of the version (an entity tag, a
+    /// row version), never by the time.
+    ReplaceUnchanged(&'a M),
 }
 
-/// What every write passes to the backend: the planned size, whether the request's preconditions
-/// bind the write to the target it resolved, and the credentials.
+impl<M> Clone for DavWriteMode<'_, M> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<M> Copy for DavWriteMode<'_, M> {}
+
+/// Shows the mode, not the product's metadata, which need not be `Debug`.
+impl<M> std::fmt::Debug for DavWriteMode<'_, M> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::CreateOrReplace => "CreateOrReplace",
+            Self::CreateOnly => "CreateOnly",
+            Self::ReplaceOnly => "ReplaceOnly",
+            Self::ReplaceUnchanged(_) => "ReplaceUnchanged",
+        })
+    }
+}
+
+/// What every write passes to the backend: the planned size and the credentials.
 ///
 /// A complete write ([`DavWriteSystem::open_write`]) gets a [`DavWriteMode`] as well. A random
 /// write ([`DavRandomWriteSystem::open_random_write`]) changes ranges of an existing
@@ -242,15 +271,6 @@ pub enum DavWriteMode {
 pub struct DavWriteOptions {
     /// Planned final length, when the protocol layer can determine it up front.
     pub expected_length: Option<u64>,
-    /// The request carried `If-Match`, `If-None-Match` or `If-Unmodified-Since`, which Forge
-    /// evaluated against the metadata of the target it passes with this write
-    /// ([RFC 9110 §13.1](https://www.rfc-editor.org/rfc/rfc9110#section-13.1)). The write then
-    /// commits only if the target's representation is still the current one, or, for an unmapped
-    /// target, if the URL is still unmapped; otherwise it fails with
-    /// [`DavWriteError::PreconditionFailed`]. RFC 9110 §13.1.1 asks for this to avoid the lost
-    /// update the precondition exists for: a write that slipped in between the evaluation and this
-    /// commit would otherwise be overwritten.
-    pub conditional: bool,
     /// Credentials the backend checks again in the transaction that commits.
     pub credentials: DavMutationCredentials,
 }
@@ -435,19 +455,18 @@ pub trait DavWriteSystem: DavFileSystem {
     /// Opens a sequential write that replaces the whole representation of `target`, as `mode`
     /// allows.
     ///
-    /// `target` is the request's resource as it was resolved and read for the preconditions. In
-    /// its transaction the backend resolves `target`'s path again, checks the parent's or the
-    /// resource's locks with `options.credentials`, and, when `options.conditional` is set,
-    /// compares what it finds with what `target` resolved.
+    /// `target` is the request's resource as it was resolved. In its transaction the backend
+    /// resolves `target`'s path again, checks the parent's or the resource's locks with
+    /// `options.credentials`, and checks that `mode` still holds.
     ///
     /// # Errors
     ///
-    /// [`DavWriteError::PreconditionFailed`] when `mode` or `options.conditional` does not allow
-    /// the write now; [`DavWriteError::Locked`] for a lock; a backend error otherwise.
+    /// [`DavWriteError::PreconditionFailed`] when `mode` no longer holds; [`DavWriteError::Locked`]
+    /// for a lock; a backend error otherwise.
     fn open_write<'a>(
         &'a self,
         target: &'a Self::Target,
-        mode: DavWriteMode,
+        mode: DavWriteMode<'a, Self::Metadata>,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
 }

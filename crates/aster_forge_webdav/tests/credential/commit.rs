@@ -50,7 +50,9 @@ impl DavFileSystem for Backend<'_> {
                 if let Some(blocking) =
                     credentials.blocking_lock(&parent, DavTreeDepth::Zero, &facts, NOW)
                 {
-                    break 'port Err(blocking.refusal(&lock.path).into());
+                    break 'port Err(blocking
+                        .refusal(&lock.path, &target.path().parent().expect("a parent"))
+                        .into());
                 }
             }
             Ok(())

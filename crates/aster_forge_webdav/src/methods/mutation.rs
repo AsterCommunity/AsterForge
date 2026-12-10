@@ -2,7 +2,6 @@
 
 use http::StatusCode;
 
-use crate::ports::credential::protects;
 use crate::wire::response::{no_store_empty_response, xml_document_response};
 use crate::{
     methods::resource::{
@@ -126,18 +125,18 @@ pub struct DavMutationCommand {
 /// side of its member. A deletion has one resource. For [`DavMutationPort::transfer_tree`], the
 /// sides are the two roots of the transfer.
 ///
-/// A lock names its side itself: Forge reads it from the lock root of the refusal, so a backend
-/// reports the refusal its lock check returned and nothing else. A status names its side with a
+/// A lock names its side itself: Forge reads it from the resource whose check the refusal came
+/// from, so a backend reports the refusal its lock check returned and nothing else. A status names its side with a
 /// [`DavMutationTargetRole`], because only the backend knows which resource it failed on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DavMutationStepError {
     /// The request does not satisfy a lock that protects a resource of the step.
     ///
-    /// The side is the one the lock protects. A COPY changes only its destination side (§9.8), so
-    /// every lock of a COPY step is the destination's. For a MOVE, a lock that protects the source
-    /// (its root and depth cover it, §7.4) or that is rooted at the source's parent (which loses a
-    /// member) is the source's, also when it protects the destination as well: the MOVE cannot
-    /// remove the source. Any other lock of a MOVE is the destination's.
+    /// The side is the one whose check the lock refused ([`DavLockRefusal::checked`]), not the one
+    /// the lock's geometry suggests: a shared lock can be cleared on one side by the requester's
+    /// own lock and refuse on the other (§6.2). A COPY changes only its destination side (§9.8), so
+    /// every lock of a COPY step is the destination's. For a MOVE, a refusal checked at the source
+    /// or at its parent (which loses a member, §7.4) is the source's, any other the destination's.
     Locked(DavLockRefusal),
     /// The commit failed with a concrete resource status.
     Status {
@@ -198,31 +197,23 @@ impl DavMutationStepError {
     }
 }
 
-impl From<DavLockRefusal> for DavMutationStepError {
-    fn from(refusal: DavLockRefusal) -> Self {
-        Self::Locked(refusal)
-    }
-}
-
-/// The side of a step that a lock rooted at `lock_root` protects; see
-/// [`DavMutationStepError::Locked`].
+/// The side of a step whose check a lock refused; see [`DavMutationStepError::Locked`].
 fn lock_side(
     operation: DavMutationOperation,
     refusal: &DavLockRefusal,
     source: &DavPath,
 ) -> DavMutationTargetRole {
-    let root = refusal.lock_root().segments().collect::<Vec<_>>();
+    let checked = refusal.checked().segments().collect::<Vec<_>>();
     let source = source.segments().collect::<Vec<_>>();
-    // RFC 4918 §7.4: a lock protects its root (and, at depth infinity, everything below it), and
-    // a lock on a collection protects removing its members, so a lock on the source's parent
-    // refuses the MOVE on the source side too.
-    let protects_source = protects(&root, refusal.depth(), &source)
+    // The source side of a MOVE is the source and its parent, which loses a member (RFC 4918
+    // §7.4). A rename within one collection checks that parent for both sides; it is the source's.
+    let source_side = checked == source
         || source
             .split_last()
-            .is_some_and(|(_, parent)| parent == root.as_slice());
+            .is_some_and(|(_, parent)| parent == checked.as_slice());
     match operation {
         DavMutationOperation::Delete => DavMutationTargetRole::Source,
-        DavMutationOperation::Move if protects_source => DavMutationTargetRole::Source,
+        DavMutationOperation::Move if source_side => DavMutationTargetRole::Source,
         DavMutationOperation::Copy | DavMutationOperation::Move => {
             DavMutationTargetRole::Destination
         }

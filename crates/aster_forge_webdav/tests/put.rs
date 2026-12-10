@@ -12,7 +12,7 @@ use aster_forge_webdav::{
     methods::put::put,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavLockScope, DavRequestResource, DavResolve,
-        DavWriteError, DavWriteMode,
+        DavWriteError,
     },
     ports::credential::{DavPrincipal, DavPrincipalId},
     wire::headers::DavTreeDepth,
@@ -110,11 +110,10 @@ fn body(response: &DavResponse) -> String {
     }
 }
 
-fn opened(mode: DavWriteMode, conditional: bool, path: &str) -> Call {
+fn opened(mode: &str, path: &str) -> Call {
     Call::OpenWrite {
         path: path.to_owned(),
-        mode,
-        conditional,
+        mode: mode.to_owned(),
         expected_length: None,
     }
 }
@@ -144,7 +143,7 @@ fn rfc9110_9_3_4_put_creates_with_201_and_replaces_with_204() {
     assert_eq!(
         memory.calls(),
         [
-            opened(DavWriteMode::CreateOrReplace, false, "/docs/new.txt"),
+            opened("CreateOrReplace", "/docs/new.txt"),
             Call::Write { bytes: 6 },
             Call::Write { bytes: 5 },
             Call::Finish,
@@ -200,7 +199,7 @@ fn rfc4918_9_7_2_put_to_a_collection_or_undeclared_is_405() {
 
 /// RFC 9110 §13.1.1 and §13.1.2: a false `If-Match` or `If-None-Match` is 412 before anything is
 /// written. A true one binds the write to what it was evaluated against: Forge opens it with the
-/// mode it implies and `conditional` set, so the backend re-checks it where it commits.
+/// mode it implies, carrying the evaluated metadata, so the backend re-checks it where it commits.
 #[test]
 fn rfc9110_13_1_put_preconditions_are_412_or_bind_the_write() {
     for (path, headers, status, open) in [
@@ -220,19 +219,19 @@ fn rfc9110_13_1_put_preconditions_are_412_or_bind_the_write() {
             "/a.txt",
             &[("If-Match", "\"v1\"")][..],
             StatusCode::NO_CONTENT,
-            Some(opened(DavWriteMode::ReplaceOnly, true, "/a.txt")),
+            Some(opened("ReplaceUnchanged(v1)", "/a.txt")),
         ),
         (
             "/new.txt",
             &[("If-None-Match", "*")][..],
             StatusCode::CREATED,
-            Some(opened(DavWriteMode::CreateOnly, true, "/new.txt")),
+            Some(opened("CreateOnly", "/new.txt")),
         ),
         (
             "/a.txt",
             &[("If-Unmodified-Since", "Fri, 01 Jan 2100 00:00:00 GMT")][..],
             StatusCode::NO_CONTENT,
-            Some(opened(DavWriteMode::CreateOrReplace, true, "/a.txt")),
+            Some(opened("ReplaceUnchanged(v1)", "/a.txt")),
         ),
     ] {
         let memory = Memory::new(&[], &["/a.txt"]);
@@ -320,7 +319,7 @@ fn a_body_that_fails_to_read_abandons_the_write() {
     assert_eq!(
         memory.calls(),
         [
-            opened(DavWriteMode::CreateOrReplace, false, "/new.txt"),
+            opened("CreateOrReplace", "/new.txt"),
             Call::Write { bytes: 4 },
             Call::Abort,
         ]
@@ -368,9 +367,80 @@ fn the_declared_length_reaches_the_backend() {
         memory.calls().first(),
         Some(&Call::OpenWrite {
             path: "/new.txt".to_owned(),
-            mode: DavWriteMode::CreateOrReplace,
-            conditional: false,
+            mode: "CreateOrReplace".to_owned(),
             expected_length: Some(3),
         })
     );
+}
+
+/// RFC 9110 §13.1.1: `If-Match` exists to prevent the lost update, so a precondition that held
+/// when it was evaluated must still hold where the write commits. Another request commits v9
+/// between Forge's read of the metadata and the write: the conditional PUT is 412 and writes
+/// nothing; the `If` header's entity tag (RFC 4918 §10.4) binds the same way. A PUT without
+/// preconditions replaces whatever is there.
+#[test]
+fn rfc9110_13_1_1_a_change_after_the_evaluation_is_412_and_writes_nothing() {
+    for headers in [&[("If-Match", "\"v1\"")][..], &[("If", "([\"v1\"])")][..]] {
+        let mut memory = Memory::new(&[], &["/a.txt"]);
+        memory.concurrent_commit = Some("v9");
+        let response = send(&memory, "/a.txt", headers, vec![Ok(b"mine")]);
+        assert_eq!(
+            response.status,
+            StatusCode::PRECONDITION_FAILED,
+            "{headers:?}"
+        );
+        assert_eq!(
+            memory.file("/a.txt"),
+            Some(("v9".to_owned(), b"concurrent".to_vec())),
+            "{headers:?}"
+        );
+    }
+
+    let mut memory = Memory::new(&[], &["/a.txt"]);
+    memory.concurrent_commit = Some("v9");
+    let response = send(&memory, "/a.txt", &[], vec![Ok(b"mine")]);
+    assert_eq!(response.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        memory.file("/a.txt").map(|(_, bytes)| bytes),
+        Some(b"mine".to_vec())
+    );
+}
+
+/// RFC 9110 §13.2.1: "failures that can be detected before significant processing occurs take
+/// precedence over the evaluation of preconditions". A locked resource is 423 whatever its
+/// preconditions say; the lock's tokens count as submitted either way (RFC 4918 §10.4.1).
+#[test]
+fn rfc9110_13_2_1_a_lock_refusal_precedes_the_preconditions() {
+    let memory = Memory::new(&[], &["/a.txt"]);
+    memory.hold(held(
+        "urn:uuid:bob",
+        "/a.txt",
+        "bob",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    for headers in [
+        &[("If-Match", "\"other\"")][..],
+        &[("If", "([\"other\"])")][..],
+    ] {
+        let response = send(&memory, "/a.txt", headers, vec![Ok(b"x")]);
+        assert_eq!(response.status, StatusCode::LOCKED, "{headers:?}");
+    }
+    assert_eq!(memory.calls(), NO_CALLS);
+}
+
+/// RFC 9110 §15.5.6: a PUT the resource does not declare is 405, before the backend is read.
+#[test]
+fn rfc9110_15_5_6_an_undeclared_put_reads_nothing() {
+    let mut memory = Memory::new(&[], &[]);
+    // Every read would fail: the 405 must come first.
+    memory.failure = Some(DavBackendErrorKind::Internal);
+    let response = send_with(
+        &memory,
+        &snapshot(&[DavMethod::Options, DavMethod::Get]),
+        "/missing/new.txt",
+        &[],
+        vec![Ok(b"x")],
+    );
+    assert_eq!(response.status, StatusCode::METHOD_NOT_ALLOWED);
 }
