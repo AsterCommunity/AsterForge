@@ -395,7 +395,7 @@ PostgreSQL 默认转义符就是 `\`，SQLite 没有默认转义符，所以自�
 
 产品侧仍然负责字段白名单和索引设计。
 
-`sort::SortOrder` 直接重导出 `aster_forge_api::SortOrder`。API 查询参数和 repository
+排序方向就是 `aster_forge_api::SortOrder`（#611 起 `aster_forge_db::sort` 不再重导出它，直接从 api crate 引入）。API 查询参数和 repository
 排序必须复用同一个方向类型，不要在产品仓库或 DB crate 里再定义一套等价 enum，也不需要
 编写 `API SortOrder -> DB SortOrder` 转换 facade：
 
@@ -623,7 +623,7 @@ let deleted = transaction::with_effects(db, Effects::new(state), async |txn, eff
 - 收集器在事务闭包外部，回调在失败语句之前登记的副作用，仍会按真实结局执行。
 - 参与更大操作的代码接受 `(&txn, &mut effects)`，组合进调用方的事务，不自己开事务。
 - 第一个参数是 `TransactionSource`（#477），它决定回调拿到什么：连接给 `&DatabaseTransaction`，`aster_forge_auth::AuthConnection` 给锁序见证 `AuthTxn`。`with_transaction` 和两个 retry 形式同样如此。对连接泛型、里面调用 `with_transaction` 的函数写 `C: ConnectionTrait + BeginTransaction`。
-- `with_effects`、`with_transaction_retry`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot`、`begin_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
+- `with_effects`、`with_transaction_retry`、`with_effects_retry` 只接受连接是 `RootConnection`（即 `DatabaseConnection`）的 `TransactionSource`：`DatabaseConnection` 或 `AuthConnection`；`with_read_snapshot` 只接受 `RootConnection`。传入已有事务会编译失败：在事务上 begin 只是 savepoint，内层「提交」不持久，读也会看到外层未提交的写入。
 - `finish` 不能失败；问题写日志或持久化重试记录，因为事务结局已经确定。
 - 返回的 future 在事务结束前被丢弃（任务取消）时，`finish` 不会执行，并记录 WARN。
 - 提交已确认、`finish` 正在执行（例如清理对象存储）时 future 被丢弃（请求超时），剩余副作用直接中止，只记录
@@ -867,10 +867,11 @@ let owner_name = &user.name; // `Locked` 解引用到这一行；放弃见证用
   事务的类型不记录它怎样开始：写事务一律经 `transaction` 开始（共享 clippy 清单禁止 `TransactionTrait::begin`）；
   `_in` 方法收到的调用方事务可能以 `DEFERRED` 开始时，用 `touch_one_for_update`（SQLite 上先做一次不改值的 `UPDATE`
   拿写锁，再读）。
-- 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。没有不产生见证的加锁写法：
-  `for_update_on` 是 crate 私有的（#611），产品自己组装的查询也用 `one_for_update` / `all_for_update` 在事务里加锁。
-  只在某个后端加锁的（例如 MySQL 上冲突后的 current read）按 `txn.get_database_backend()` 分支，一边
-  `one_for_update`，一边普通的 `one`。
+- 锁等待超时和死锁以驱动错误返回，由 `database_error_kind` 分类。`for_update_on` 不再公开（#611）：自己组装的查询
+  用 `one_for_update` / `all_for_update` 在事务里加锁，拿到见证。只在某个后端加锁的（例如 MySQL 上冲突后的
+  current read）按 `txn.get_database_backend()` 分支，一边 `one_for_update`，一边普通的 `one`。sea-orm / sea-query
+  其余的加锁方法（`lock`、`lock_with_behavior`、`lock_shared`、`SelectStatement::lock_exclusive` 等）还能绕过见证，
+  由 #622 收口（整族禁用，`LockingSelect` 补上 skip-locked 和共享锁）。
 
 `Locked` 像锁守卫一样解引用（`Deref`）到行，所以仓储函数直接返回见证，调用方照旧读字段；没有单独的 `row()`。
 store 要交出自己的类型（解码后的条目、投影）时用 `Locked::map(f)`，锁和生命周期不变，见证随之交给调用方

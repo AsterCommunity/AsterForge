@@ -43,7 +43,8 @@
 //! # use aster_forge_db::transaction::with_transaction;
 //! # use aster_forge_crypto::MasterKey;
 //! # use aster_forge_db::DbError;
-//! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _, ReverseDns};
+//! # use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+//! # use aster_forge_utils::reverse_dns::ReverseDns;
 //! # use aster_forge_validation::email::NormalizedEmail;
 //! # use sea_orm::{ConnectionTrait, DatabaseConnection};
 //! /// The product's error. Both stores' errors (and the database's, for begin and commit)
