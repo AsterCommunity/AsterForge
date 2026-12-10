@@ -15,8 +15,8 @@ use super::validate::{
     validate_extensions, validate_writes, versioning_live_property, versioning_report,
 };
 use super::{
-    DavCapabilityDeclaration, DavPatchCapability, DavPatchFormat, DavResourceState,
-    DavWriteCapabilities,
+    DavCapabilityDeclaration, DavPatchCapability, DavPatchFormat, DavPrivateUpdateRangeCapability,
+    DavResourceState, DavWriteCapabilities,
 };
 
 /// Immutable capability state consumed by discovery, dispatch and property planning.
@@ -236,9 +236,22 @@ pub fn plan_capabilities(
     let allow = header_value(&declaration.methods.render())?;
     let dav = render_dav_header(&declaration)?;
     let dasl = render_dasl_header(&declaration)?;
-    let accept_patch = match declaration.writes.patch {
-        DavPatchCapability::Disabled => None,
-        DavPatchCapability::Formats(formats) => Some(header_value(&render_patch_formats(formats))?),
+    // RFC 5789 §3.1: `Accept-Patch` lists every patch document format the resource accepts,
+    // the sabre/dav partial update among them.
+    let mut accepted = match declaration.writes.patch {
+        DavPatchCapability::Disabled => String::new(),
+        DavPatchCapability::Formats(formats) => render_patch_formats(formats),
+    };
+    if declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled {
+        if !accepted.is_empty() {
+            accepted.push_str(", ");
+        }
+        accepted.push_str(crate::methods::patch::SABREDAV_PARTIAL_UPDATE);
+    }
+    let accept_patch = if accepted.is_empty() {
+        None
+    } else {
+        Some(header_value(&accepted)?)
     };
     let mut live_properties = DavLivePropertySet::empty();
     let mut reports = DavReportSet::empty();

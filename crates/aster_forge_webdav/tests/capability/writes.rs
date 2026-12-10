@@ -57,14 +57,18 @@ fn planner_rejects_incomplete_runtime_extension_and_write_declarations() {
         Err(DavCapabilityPlanError::SearchGrammarsWithoutPackage)
     );
 
-    let mut private_without_put = declaration(DavResourceState::File, &[DavMethod::Options]);
-    private_without_put.writes.private_update_range =
+    // sabre/dav's X-Update-Range runs on PATCH (https://sabre.io/dav/http-patch/).
+    let mut private_without_patch = declaration(
+        DavResourceState::File,
+        &[DavMethod::Options, DavMethod::Put],
+    );
+    private_without_patch.writes.private_update_range =
         DavPrivateUpdateRangeCapability::XUpdateRange {
             precondition: DavWritePrecondition::Optional,
         };
     assert_eq!(
-        plan_capabilities(private_without_put),
-        Err(DavCapabilityPlanError::PrivateUpdateRangeWithoutPut)
+        plan_capabilities(private_without_patch),
+        Err(DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch)
     );
 
     let patch_without_formats = declaration(

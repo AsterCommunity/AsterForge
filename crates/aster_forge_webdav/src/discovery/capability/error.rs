@@ -140,9 +140,10 @@ pub enum DavCapabilityPlanError {
     /// Two patch document formats share a media type.
     #[error("patch document media types must be unique")]
     DuplicatePatchMediaType,
-    /// Private range-update support is advertised without the PUT method.
-    #[error("private X-Update-Range support requires the PUT method")]
-    PrivateUpdateRangeWithoutPut,
+    /// The sabre/dav `X-Update-Range` partial update is advertised without the PATCH method it
+    /// runs on (<https://sabre.io/dav/http-patch/>).
+    #[error("X-Update-Range partial updates require the PATCH method")]
+    PrivateUpdateRangeWithoutPatch,
     /// Runtime class 1 advertising exceeds the provider's static profile.
     #[error("runtime class 1 capability exceeds the provider's static profile")]
     Class1ExceedsProfile,

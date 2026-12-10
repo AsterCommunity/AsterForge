@@ -257,14 +257,15 @@ pub(super) fn validate_writes(
     if declaration.writes.partial_put != DavPartialPutCapability::Disabled && !put_enabled {
         return Err(DavCapabilityPlanError::PartialPutWithoutPut);
     }
-    if declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled
-        && !put_enabled
-    {
-        return Err(DavCapabilityPlanError::PrivateUpdateRangeWithoutPut);
-    }
     let patch_enabled = declaration.methods.contains(DavMethod::Patch);
+    let update_range =
+        declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled;
+    if update_range && !patch_enabled {
+        return Err(DavCapabilityPlanError::PrivateUpdateRangeWithoutPatch);
+    }
     match declaration.writes.patch {
-        DavPatchCapability::Disabled if patch_enabled => {
+        // The sabre/dav partial update is a PATCH format of its own.
+        DavPatchCapability::Disabled if patch_enabled && !update_range => {
             Err(DavCapabilityPlanError::PatchWithoutFormats)
         }
         DavPatchCapability::Disabled => Ok(()),
@@ -293,6 +294,11 @@ pub(super) fn render_dav_header(
         if let Some(token) = package.descriptor().dav_token {
             push_token(&mut rendered, token);
         }
+    }
+    // sabre/dav (https://sabre.io/dav/http-patch/): "you must also return
+    // 'sabredav-partialupdate' in the 'DAV:' header".
+    if declaration.writes.private_update_range != DavPrivateUpdateRangeCapability::Disabled {
+        push_token(&mut rendered, "sabredav-partialupdate");
     }
     if rendered.is_empty() {
         Ok(None)

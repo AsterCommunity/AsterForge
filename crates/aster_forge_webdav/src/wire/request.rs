@@ -465,8 +465,9 @@ pub struct DavRequestHead {
 
 /// The headers a method runner reads only when the request needs them: a LOCK's `Depth` and
 /// `Timeout` (a refresh ignores `Depth`, RFC 4918 §9.10.2), an UNLOCK's `Lock-Token`, and the
-/// representation and conditional headers of a write. The head keeps these and nothing else.
-const METHOD_HEADERS: [http::header::HeaderName; 13] = [
+/// representation and conditional headers of a write, among them a partial update's
+/// `Content-Range`, `Content-Type` and `X-Update-Range`. The head keeps these and nothing else.
+const METHOD_HEADERS: [http::header::HeaderName; 14] = [
     http::header::HeaderName::from_static("depth"),
     http::header::HeaderName::from_static("timeout"),
     http::header::HeaderName::from_static("lock-token"),
@@ -478,6 +479,7 @@ const METHOD_HEADERS: [http::header::HeaderName; 13] = [
     http::header::RANGE,
     http::header::CONTENT_LENGTH,
     http::header::CONTENT_RANGE,
+    http::header::CONTENT_TYPE,
     http::header::HeaderName::from_static("x-update-range"),
     http::header::HeaderName::from_static("x-expected-entity-length"),
 ];

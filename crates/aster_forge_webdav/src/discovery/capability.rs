@@ -196,13 +196,18 @@ pub enum DavPatchCapability {
     Formats(&'static [DavPatchFormat]),
 }
 
-/// Explicitly named private range-update compatibility surface.
+/// The sabre/dav partial update: PATCH with `Content-Type: application/x-sabredav-partialupdate`
+/// and an `X-Update-Range` header, run by [`crate::methods::patch::patch`].
+///
+/// Not an RFC: its only specification is the sabre/dav documentation, "HTTP PATCH support"
+/// (<https://sabre.io/dav/http-patch/>). Declaring it requires PATCH among the methods; the
+/// snapshot then lists the media type in `Accept-Patch` and `sabredav-partialupdate` in `DAV`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum DavPrivateUpdateRangeCapability {
     /// Private range updates are not accepted.
     #[default]
     Disabled,
-    /// Non-standard `X-Update-Range` range updates.
+    /// `X-Update-Range` partial updates, as sabre/dav defines them.
     XUpdateRange {
         /// Precondition policy enforced before a range is applied.
         precondition: DavWritePrecondition,

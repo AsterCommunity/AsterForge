@@ -268,9 +268,8 @@ impl<M> std::fmt::Debug for DavWriteMode<'_, M> {
 
 /// What every write passes to the backend: the planned size and the credentials.
 ///
-/// A complete write ([`DavWriteSystem::open_write`]) gets a [`DavWriteMode`] as well. A random
-/// write ([`DavRandomWriteSystem::open_random_write`]) changes ranges of an existing
-/// representation and never creates one, so it has no mode.
+/// Both a complete write ([`DavWriteSystem::open_write`]) and a range write
+/// ([`DavWriteSystem::open_range_write`]) get a [`DavWriteMode`] as well.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DavWriteOptions {
     /// Planned final length, when the protocol layer can determine it up front.
@@ -473,15 +472,50 @@ pub trait DavWriteSystem: DavFileSystem {
         mode: DavWriteMode<'a, Self::Metadata>,
         options: DavWriteOptions,
     ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
+
+    /// The handle of a range write: [`DavNoRangeWrite`] for a backend that declares no partial
+    /// update.
+    type RangeHandle: DavRandomWriteHandle;
+
+    /// Opens a range write of the existing representation of `target`, for a partial update the
+    /// product declared (a `Content-Range` PUT or an `X-Update-Range` PATCH). `mode` is
+    /// [`DavWriteMode::ReplaceOnly`] or [`DavWriteMode::ReplaceUnchanged`]: a partial update never
+    /// creates a representation.
+    ///
+    /// The default refuses with [`DavBackendErrorKind::Unsupported`] (405). Forge calls this only
+    /// for a capability the product declared, so a product that declares one implements it.
+    ///
+    /// # Errors
+    ///
+    /// [`DavBackendErrorKind::NotFound`] when the representation is gone, and the errors of
+    /// [`Self::open_write`].
+    fn open_range_write<'a>(
+        &'a self,
+        _target: &'a Self::Target,
+        _mode: DavWriteMode<'a, Self::Metadata>,
+        _options: DavWriteOptions,
+    ) -> impl Future<Output = Result<Self::RangeHandle, DavWriteError>> + Send + 'a {
+        std::future::ready(Err(
+            DavBackendError::new(DavBackendErrorKind::Unsupported).into()
+        ))
+    }
 }
 
-/// Explicit random-write handle used only by negotiated partial-write capabilities.
+/// A write of byte ranges of an existing representation, for the partial updates a product
+/// declares: a `Content-Range` PUT ([RFC 9110 §14.5](https://www.rfc-editor.org/rfc/rfc9110#section-14.5))
+/// and the sabre/dav `X-Update-Range` PATCH (<https://sabre.io/dav/http-patch/>).
 ///
 /// Dropping a handle before `finish` or `abort` must roll back or clean up the uncommitted write.
 /// It must never commit implicitly or leak staging resources. `finish` remains the sole commit
 /// boundary, while `abort` is the explicit abandonment and cleanup path.
 pub trait DavRandomWriteHandle: Send {
-    /// Writes one chunk at an explicit byte offset.
+    /// The length of the representation the write started from, for a range that Forge places
+    /// relative to its end (`X-Update-Range: bytes=-N` and `append`).
+    fn current_length(&self) -> u64;
+
+    /// Writes one chunk at an explicit byte offset. An offset beyond the current end extends the
+    /// representation, and the gap reads as zero bytes ("the space in between will be filled with
+    /// NULL bytes", sabre/dav).
     fn write_at(
         &mut self,
         offset: u64,
@@ -493,18 +527,42 @@ pub trait DavRandomWriteHandle: Send {
     fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send;
 }
 
-/// Optional product adapter for random writes. Ordinary writers do not implement this port.
-pub trait DavRandomWriteSystem: DavFileSystem {
-    /// Random-write handle type produced by this system.
-    type Handle: DavRandomWriteHandle;
+/// The range-write handle of a backend that declares no partial update: it cannot exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DavNoRangeWrite {}
 
-    /// Opens an explicit-offset write of the existing representation of `target` and returns its
-    /// handle. It fails with [`DavBackendErrorKind::NotFound`] if the representation is gone.
-    fn open_random_write<'a>(
-        &'a self,
-        target: &'a Self::Target,
-        options: DavWriteOptions,
-    ) -> impl Future<Output = Result<Self::Handle, DavWriteError>> + Send + 'a;
+impl DavRandomWriteHandle for DavNoRangeWrite {
+    fn current_length(&self) -> u64 {
+        match *self {}
+    }
+
+    #[expect(
+        unreachable_code,
+        reason = "the type has no values, so no write is ever made"
+    )]
+    fn write_at(
+        &mut self,
+        _offset: u64,
+        _buf: Bytes,
+    ) -> impl Future<Output = Result<(), DavBackendError>> + Send + '_ {
+        std::future::ready(match *self {})
+    }
+
+    #[expect(
+        unreachable_code,
+        reason = "the type has no values, so no write is ever made"
+    )]
+    fn finish(self) -> impl Future<Output = Result<(), DavWriteError>> + Send {
+        std::future::ready(match self {})
+    }
+
+    #[expect(
+        unreachable_code,
+        reason = "the type has no values, so no write is ever made"
+    )]
+    fn abort(self) -> impl Future<Output = Result<(), DavBackendError>> + Send {
+        std::future::ready(match self {})
+    }
 }
 
 /// Stored dead property exchanged with the product adapter.
