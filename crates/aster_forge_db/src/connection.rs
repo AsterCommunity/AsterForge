@@ -329,7 +329,7 @@ fn validate_pool_size(pool_size: u32) -> Result<()> {
 /// #     recorder: aster_forge_db::SharedDbMetricsRecorder,
 /// # ) -> aster_forge_db::Result<()> {
 /// let mut db = config
-///     .connect()
+///     .opener()
 ///     .metrics(recorder)
 ///     .open()
 ///     .await?;

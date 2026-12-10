@@ -28,11 +28,18 @@ pub struct SqliteFtsConfig<'a> {
 /// 3.34.0 or later), then creates each virtual table, backfills it from its source table and
 /// adds the synchronization triggers, keyed by the source table's `id` column.
 ///
+/// The probe reads `SQLite`'s compile options, so it has two limits: an `SQLite` that has FTS5 as a
+/// loadable or statically registered extension, not compiled in with `SQLITE_ENABLE_FTS5`, is
+/// refused; and one built with `SQLITE_OMIT_COMPILEOPTION_DIAGS` fails the probe with the
+/// driver's "no such function" error, unchanged. The `SQLite` Forge bundles (`libsqlite3-sys`,
+/// `bundled`) is built with `SQLITE_ENABLE_FTS5`.
+///
 /// # Errors
 ///
-/// [`DbErr::Migration`] naming what this `SQLite` lacks, before any statement runs, when it has
-/// no FTS5 or no `trigram` tokenizer; an error for a configuration with an invalid identifier or
-/// no indexed columns; or the failed statement's driver error, unchanged.
+/// [`DbErr::Migration`] before any statement runs: when `manager` is not on `SQLite`, or this
+/// `SQLite` has no FTS5 or no `trigram` tokenizer (naming what it lacks); an error for a
+/// configuration with an invalid identifier or no indexed columns; or the failed statement's
+/// driver error, unchanged.
 pub async fn create_sqlite_fts(
     manager: &SchemaManager<'_>,
     configs: &[SqliteFtsConfig<'_>],
@@ -70,10 +77,12 @@ const SQLITE_TRIGRAM_MINIMUM: (u32, u32, u32) = (3, 34, 0);
 /// needs: one typed query, so the operator reads what is missing instead of a driver error from
 /// the first `CREATE VIRTUAL TABLE`.
 async fn require_fts5_trigram(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
+    let backend = manager.get_database_backend();
+    require_sqlite(backend)?;
     let db = manager.get_connection();
     let row = db
         .query_one_raw(Statement::from_string(
-            manager.get_database_backend(),
+            backend,
             "SELECT sqlite_compileoption_used('ENABLE_FTS5'), sqlite_version()",
         ))
         .await?
@@ -81,6 +90,16 @@ async fn require_fts5_trigram(manager: &SchemaManager<'_>) -> Result<(), DbErr> 
     let fts5: i64 = row.try_get_by_index(0)?;
     let version: String = row.try_get_by_index(1)?;
     fts5_refusal(fts5 != 0, &version).map_or(Ok(()), |refusal| Err(DbErr::Migration(refusal)))
+}
+
+/// Refuses another backend by type, before the probe: its `SQL` functions are `SQLite`'s.
+fn require_sqlite(backend: sea_orm_migration::sea_orm::DatabaseBackend) -> Result<(), DbErr> {
+    match backend {
+        sea_orm_migration::sea_orm::DatabaseBackend::Sqlite => Ok(()),
+        other => Err(DbErr::Migration(format!(
+            "create_sqlite_fts needs an SQLite connection, and this one is {other:?}"
+        ))),
+    }
 }
 
 /// What a `SQLite` with FTS5 compiled in or not, at `version`, lacks for [`create_sqlite_fts`],
