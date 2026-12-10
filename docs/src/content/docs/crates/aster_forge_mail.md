@@ -203,7 +203,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect_with(&ready, instance)?;
 - 取代未发出的邮件（#149）：`MailOutboxCreate::supersede` 是 `MailSupersede::Never` 或 `Unsent`（必填）。`Unsent` 时，`create_in` 在同一个事务里经 `aster_forge_db::lock::KeyOrdered`（#543，先读出 id，再按 id 顺序逐行 `UPDATE`，在行锁下重新确认仍未发出）把同一用途（template code）、同一收件人（规范化后的地址）的未发出邮件（pending 或 retry）标成 `MailOutboxStatus::Superseded`：清空 payload、推进 state version（在此之前列出的 claim 会被 fence 挡住）、`updated_at` 写成这次入队的时间；它们不会再被 claim，`count_active` 不计入。用于重发的验证链接或验证码：旧的那封已经作废，不该再发。
   - 收件人按 `aster_forge_validation::email::NormalizedEmail` 规范化后比较，大小写和 Unicode 写法不同的同一地址算一个收件人。Forge 把 template code 和规范化地址的 SHA-256（编码带版本标签 `com.astercosm.forge.mail/outbox-supersede/v1`、字段长度前缀，由测试钉住）存进 `supersede_key`，产品不写这一列；`Never` 的邮件这一列为空，永远不会被取代。`Unsent` 而地址无法规范化时拒绝入队：`InvalidEntry { field: RecipientAddress, problem: MailOutboxFieldProblem::NotAnEmailAddress }`，什么都不写，错误不带地址。
   - 已经被 claim 的邮件不会被撤回：两封都可能发出（投递本来就是至少一次）。重试创建（同一幂等键，`AlreadyPresent`）不取代任何邮件。
-  - "只留最新一封"只在调用方串行化同一收件人的入队时严格成立，账号流程在账号锁下入队就是这样；两个并发入队各自提交前看不到对方时，两封都可能留下。
+  - "只留最新一封"只在调用方串行化同一收件人的入队时严格成立，账号流程在账号锁下入队就是这样；两个并发入队各自提交前看不到对方时，两封都可能留下。MySQL（可重复读）上还要求这把锁在事务的第一条普通读之前拿：取代是用一致性读找未发出的行，快照在事务第一条普通读时就定了，等锁期间别的事务提交的那封不会被看到。账号流程先锁账号再读任何东西；PostgreSQL 和 SQLite 没有这个条件。
   - 取代的行数在 DEBUG 记一条（新行的 id 和数量），不含地址。
 - `count_active()`：统计 pending/retry row（不含 superseded）。
 - 测试读取（feature `test-support`）：生产代码只经过意图 API 读 outbox，产品测试需要检查流程入队了什么、dispatch 之后行变成什么样，不必再用 SQL 读表。两者都经 store 的连接、在事务外读，返回和其他路径相同的 `MailOutboxEntry`：

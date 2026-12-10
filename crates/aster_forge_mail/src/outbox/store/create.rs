@@ -66,7 +66,12 @@ pub struct MailOutboxCreate {
 /// cleared and it is never claimed. A row a dispatcher already claimed is not recalled, so both
 /// may go out (delivery is at least once). "Only the newest survives" is exact when the caller
 /// serializes its enqueues for one recipient, as the account flows do under the account lock;
-/// two concurrent enqueues that each commit before seeing the other may both stay.
+/// two concurrent enqueues that each commit before seeing the other may both stay. On `MySQL`
+/// (repeatable read) it also needs that lock to come before the transaction's first plain read:
+/// the supersede finds the unsent rows with a consistent read, whose snapshot is taken at that
+/// first read, so a mail another transaction committed while this one waited for the lock would
+/// stay. The account flows lock the account before they read anything; `PostgreSQL` and `SQLite`
+/// have no such condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailSupersede {
     /// The mail replaces nothing: an invitation, a notice, any mail each of which matters.
@@ -220,7 +225,8 @@ pub(super) async fn create_row(
 }
 
 /// Marks the unsent rows (pending or retry) with `key`, other than the new row `id`, as
-/// superseded (#149): payload cleared, claim fields cleared, state version moved on, stamped
+/// superseded (#149): payload cleared, processing time and claim deadline cleared (the last
+/// claimant stays recorded), state version moved on, stamped
 /// `now`. Written through [`KeyOrdered`] (#543) in the create's transaction: the keys, then one
 /// `UPDATE` per row in id order, each rechecking under the row's lock that the row is still
 /// unsent. A claimed row is not touched, and a claim racing this write matches nothing once the

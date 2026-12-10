@@ -76,13 +76,17 @@ cutover: stop old instances before the new one migrates. (#139)
   product never writes it. A mail a dispatcher already claimed is not recalled, a mail enqueued
   with `Never` is never superseded, and a retry of a create (`AlreadyPresent`) supersedes nothing.
   "Only the newest survives" is exact when the caller serializes its enqueues for a recipient, as
-  the account flows do under the account lock. A recipient that doesn't normalize is refused for
+  the account flows do under the account lock (on MySQL, that lock must also come before the
+  transaction's first plain read). A recipient that doesn't normalize is refused for
   `Unsent` with `InvalidEntry { field: RecipientAddress, problem:
   MailOutboxFieldProblem::NotAnEmailAddress }`. A supersede is logged at DEBUG with the new row's
   id and the count, never the address. Migration: add `supersede: MailSupersede::Never` to every
   `MailOutboxCreate`, or `Unsent` for a link or code mailed again (verification, password reset,
   email change, external-auth verification); match `Superseded` where statuses are matched
   exhaustively.
+  `aster_forge_auth`'s account flows set `Unsent` on every mail they queue, whatever the
+  product's `flow_mail` hook composes, as they set its key and recipient: a second reset or
+  activation link replaces the unsent first one.
 - **`MailOutboxDispatchContext::idempotency_key` (#158)** — `on_sent` and `on_failed` receive the
   key the row was created with, the same on every attempt. It is the correlation between the
   request that enqueued a mail and the mail's own audit entries: derive the key from the
