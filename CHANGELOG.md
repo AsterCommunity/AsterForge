@@ -161,8 +161,9 @@ cutover: stop old instances before the new one migrates. (#139)
   taken address are freed in the same run. A release whose hook fails, or whose account row's
   delete the database refuses with an integrity error, is skipped with a WARN; any other error
   ends the run. Returns `Removed { holds, accounts, placeholders, kept, skipped }`. An activation
-  link ends no later than its account's window, and none is mailed after it: a delivery for an
-  account past its window is refused before it locks the account.
+  link ends no later than its account's window, and no mail of any flow (a reset, an activation
+  link, a taken-address notice) goes to an account past its window: its delivery is refused before
+  it locks the account.
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_unactivated_in`.
   Release notes for the product upgrade: accounts registered after it and not activated within
   the window are removed; imported accounts awaiting activation stay until activated, reset or
@@ -191,8 +192,10 @@ cutover: stop old instances before the new one migrates. (#139)
   (`AccountEvent::ActivationFailed`). While password sign-in is off there is no local
   registration and no activation mail; a link mailed before still activates.
   - **Breaking for the unreleased account flows:** `AccountFlows::new` takes the
-    `CredentialVerifier`; `AccountHooks::send_mail_in` takes a `FlowMail` (`Link` or
-    `AddressTaken`) and `record_in` an `AccountEvent`; `MailFlow` gains `AddressTaken`;
+    `CredentialVerifier`; `AccountHooks::flow_mail` composes a `FlowMail` (`Link` or
+    `AddressTaken`) and `flow_audit` a `FlowAudit` of an `AccountEvent` (the mailed links, the
+    notice, the activation, a refusal, a wrong password), both written by Forge in the
+    transaction of the event; `MailFlow` gains `AddressTaken`;
     `FlowPolicy::new` takes the notices' `Allowance`; `FlowError` is public.
   - `FoundLink::target` gives what a found link carries, to compare with the account under its
     lock.
@@ -207,18 +210,33 @@ cutover: stop old instances before the new one migrates. (#139)
   `DatabaseErrorKind::is_integrity_constraint` is true for all three. A trigger that raises another
   class (`PostgreSQL` `P0001`, `MySQL` `45000`) stays unclassified.
 
-- **Account flows that mail a link, delivered by a worker (#230)** — feature `account-flows` of
+- **Account flows that mail a link, delivered by a worker (#230)** — feature `flows` of
   `aster_forge_auth`: `flows::AccountFlows::request_password_reset` and `request_activation`
   parse, queue and return without database work, the same for every address;
   `DeferredMailWorker::run` delivers each request in one transaction (the account locked first,
   the product's profile and admission through `AccountHooks`, the allowance of a new link or the
-  live one again, the link, the mail and the audit), two at a time, retrying a deadlock three
-  times, isolating a panic and draining on shutdown. `FlowStores::connect` takes the three stores
-  from one `ForgeReady`; `FlowPolicy` holds the lifetimes, the allowances and `PasswordSignIn`
-  (with it off, a reset is refused on the request path, and a queued one dropped), and
-  `AccountFlows::set_policy` replaces it at run time. What can be lost (a full queue, a request
-  dropped after its retries, a killed process) wrote nothing and took no allowance; the user asks
-  again.
+  live one again, the link, then the outbox row and the audit row), two at a time, retrying a
+  deadlock three times, isolating a panic and draining on shutdown. The product composes the two
+  rows in the synchronous `AccountHooks::flow_mail` and `flow_audit` (no transaction, nothing to
+  wait on; `flow_audit` returns `None` when the product's audit scope declines the entry, and the
+  link is mailed without one), keyed by a fresh idempotency key per delivery; Forge writes them with
+  `MailOutboxStore::create_in` and `AuditLogStore::create_in` in the delivery's transaction, so a
+  mail is queued only if the delivery commits. A delivery is bounded by the policy's
+  `DeliveryDeadline` (`FlowPolicy::with_delivery_deadline`, 1–60 s, `DEFAULT_DELIVERY_DEADLINE`
+  10 s) over the whole transaction, through `RetryConfig::within`: past it, the statement in
+  flight is cancelled on the server, the delivery rolls back (the account's row free at once) and
+  is dropped with one WARN naming the stage, not retried. The same deadline bounds the
+  activation's transactions and each release of `delete_unactivated` (a release cut by it ends the
+  run with one WARN naming the stage). `AccountFlows::new` takes the `TaskWakeup` the product's
+  `MailOutboxConsumer` was built with, and a delivery notifies it once its mail committed, so the
+  mail goes out at once. Audit rows are append-only and keep the audit log's retention: they stay
+  after an account that never activated is removed. `FlowStores::connect` takes the account, link,
+  allowance, outbox and audit stores
+  from one `ForgeReady` and the process's `RuntimeId`; `FlowPolicy` holds the lifetimes, the
+  allowances and `PasswordSignIn` (with it off, a reset is refused on the request path, and a
+  queued one dropped), and `AccountFlows::set_policy` replaces it at run time. What can be lost (a
+  full queue, a request dropped after its retries or past the deadline, a killed process) wrote
+  nothing and took no allowance; the user asks again.
 - **`aster_forge_test::suite::TestContainerSuite::disposable_container` (#467)** — a container for
   one test alone, for a test that changes a server-wide setting: a unique name per call, never
   reused, with the checkout and suite labels of `reusable_container`, so the reaper removes one a

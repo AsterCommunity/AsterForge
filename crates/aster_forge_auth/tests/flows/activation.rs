@@ -12,9 +12,10 @@ fn source() -> IpAddr {
 }
 
 /// The link of the last mail to `to`.
-pub(super) fn last_link(hooks: &Hooks, to: &str) -> String {
-    hooks
+pub(super) async fn last_link(world: &World, to: &str) -> String {
+    world
         .mails()
+        .await
         .into_iter()
         .rev()
         .find(|sent| sent.to == to)
@@ -66,7 +67,7 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
     let world = world(db).await;
     let (flows, _worker) = world.flows();
     registered(&world, "alice").await;
-    let link = last_link(&world.hooks, "alice@example.com");
+    let link = last_link(&world, "alice@example.com").await;
     assert!(matches!(
         confirm(&flows, "not a link", PASSWORD).await,
         Activation::LinkNotValid
@@ -86,8 +87,8 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
     let alice = find(&world, "alice").await.expect("alice").id();
     assert_eq!(
         world
-            .hooks
             .audits()
+            .await
             .iter()
             .filter(
                 |(event, account, context)| *event == AccountEvent::ActivationFailed
@@ -114,8 +115,8 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
     );
     assert!(
         world
-            .hooks
             .audits()
+            .await
             .iter()
             .any(|(event, _, _)| *event == AccountEvent::Activated),
         "the activation is audited"
@@ -130,7 +131,7 @@ pub(super) async fn the_activation_needs_the_password(backend: Backend) {
 
     // The backoff: three wrong passwords, then even the right one is refused unhashed.
     registered(&world, "bobby").await;
-    let bob_link = last_link(&world.hooks, "bobby@example.com");
+    let bob_link = last_link(&world, "bobby@example.com").await;
     for _ in 0..3 {
         assert!(matches!(
             confirm(&flows, &bob_link, "wrong").await,
@@ -158,7 +159,7 @@ pub(super) async fn the_activation_clears_the_allowance(backend: Backend) {
     registered(&world, "alice").await;
     let slots = || activation_slots(&world, "alice");
     assert_eq!(slots().await, 1, "the registration's mail took a slot");
-    let link = last_link(&world.hooks, "alice@example.com");
+    let link = last_link(&world, "alice@example.com").await;
     assert!(matches!(
         confirm(&flows, &link, PASSWORD).await,
         Activation::Activated(_)
@@ -194,7 +195,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
     ];
     for (name, change) in &changes {
         registered(&world, name).await;
-        let link = last_link(&world.hooks, &format!("{name}@example.com"));
+        let link = last_link(&world, &format!("{name}@example.com")).await;
         world.db.execute_sql(change).await.expect("change");
         assert!(
             matches!(
@@ -205,7 +206,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
         );
     }
     registered(&world, "gina").await;
-    let gina = last_link(&world.hooks, "gina@example.com");
+    let gina = last_link(&world, "gina@example.com").await;
     let gina_id = find(&world, "gina").await.expect("gina").id();
     world
         .hooks
@@ -227,8 +228,8 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
         "nothing written"
     );
     let refused = world
-        .hooks
         .audits()
+        .await
         .iter()
         .filter(|(event, _, _)| *event == AccountEvent::ActivationRefused)
         .count();
@@ -259,7 +260,7 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
     // for want of a worker.
     let running = start(worker);
     registered(&world, "alice").await;
-    let link = last_link(&world.hooks, "alice@example.com");
+    let link = last_link(&world, "alice@example.com").await;
     flows.set_policy(policy(PasswordSignIn::Disabled));
     assert!(
         matches!(
@@ -304,7 +305,7 @@ pub(super) async fn a_dead_link_checks_no_password(backend: Backend) {
     let world = world(db).await;
     let (flows, _worker) = world.flows();
     registered(&world, "alice").await;
-    let link = last_link(&world.hooks, "alice@example.com");
+    let link = last_link(&world, "alice@example.com").await;
     let dead = link
         .strip_prefix('A')
         .map_or_else(|| format!("A{}", &link[1..]), |rest| format!("B{rest}"));
@@ -330,7 +331,7 @@ pub(super) async fn an_unparseable_username_cannot_activate(backend: Backend) {
     let world = world(db).await;
     let (flows, _worker) = world.flows();
     registered(&world, "henry").await;
-    let link = last_link(&world.hooks, "henry@example.com");
+    let link = last_link(&world, "henry@example.com").await;
     world
         .db
         .execute_sql(&format!(
@@ -345,8 +346,8 @@ pub(super) async fn an_unparseable_username_cannot_activate(backend: Backend) {
     );
     assert!(
         !world
-            .hooks
             .audits()
+            .await
             .iter()
             .any(|(event, _, _)| *event == AccountEvent::ActivationFailed),
         "not a wrong password"
@@ -366,7 +367,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
     let (database, db) = backend.open().await;
     let world = world(db).await;
     registered(&world, "alice").await;
-    let link = last_link(&world.hooks, "alice@example.com");
+    let link = last_link(&world, "alice@example.com").await;
     let mut connections = independent_connections(&database, 2).await;
     let confirm_db = connections.pop().expect("confirm");
     let holder = connections.pop().expect("holder");
@@ -376,6 +377,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
     );
     let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
     let holding = aster_forge_db::transaction::begin(&holder)
@@ -427,7 +429,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     registered(&world, "alice").await;
-    let link = last_link(&world.hooks, "alice@example.com");
+    let link = last_link(&world, "alice@example.com").await;
     let mut connections = independent_connections(&database, 2).await;
     let confirm_db = connections.pop().expect("confirm");
     let holder = connections.pop().expect("holder");
@@ -437,6 +439,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
     );
     let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
     let holding = aster_forge_db::transaction::begin(&holder)
@@ -502,7 +505,7 @@ pub(super) async fn two_confirmations_of_one_link_activate_once(backend: Backend
     let (database, db) = backend.open().await;
     let world = world(db).await;
     registered(&world, "alice").await;
-    let link = last_link(&world.hooks, "alice@example.com");
+    let link = last_link(&world, "alice@example.com").await;
     let mut connections = independent_connections(&database, 3).await;
     let holder = connections.pop().expect("holder");
     let mut sessions = Vec::new();
@@ -514,6 +517,7 @@ pub(super) async fn two_confirmations_of_one_link_activate_once(backend: Backend
             world.credentials.clone(),
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
+            world.mail_wakeup.clone(),
         );
         sessions.push(Session::of(&confirm_db).await.unwrap().expect("not SQLite"));
         tasks.push((confirming, confirm_db));
