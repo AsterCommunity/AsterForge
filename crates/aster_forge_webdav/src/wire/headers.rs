@@ -524,6 +524,11 @@ fn tagged_dav_path(
 /// §10.7 says the server "is not required to honor or even consider" the header, so a value it
 /// cannot read could be ignored or refused. **Chosen: refused, 400**: ignoring it would grant a
 /// lifetime the client did not ask for.
+///
+/// `TimeType = ("Second-" DAVTimeOutVal | "Infinite")` is written in the augmented BNF of
+/// [RFC 2616 §2.1](https://www.rfc-editor.org/rfc/rfc2616#section-2.1)
+/// ([RFC 4918 §2](https://www.rfc-editor.org/rfc/rfc4918#section-2)), where quoted literal text
+/// "is case-insensitive" unless stated otherwise: `second-60` and `INFINITE` are both valid.
 pub(crate) fn parse_lock_timeout(
     headers: &HeaderMap,
     maximum: Duration,
@@ -543,8 +548,10 @@ pub(crate) fn parse_lock_timeout(
             return Ok(maximum);
         }
         if let Some(seconds) = candidate
-            .strip_prefix("Second-")
-            .and_then(|seconds| seconds.parse::<u64>().ok())
+            .get(..7)
+            .zip(candidate.get(7..))
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case("Second-"))
+            .and_then(|(_, seconds)| seconds.parse::<u64>().ok())
         {
             return Ok(Duration::from_secs(seconds).min(maximum));
         }

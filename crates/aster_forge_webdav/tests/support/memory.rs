@@ -117,6 +117,8 @@ pub struct Memory {
     pub lock_administrators: Vec<String>,
     /// A failure every port call but `resolve` returns, for the mapping of backend errors.
     pub failure: Option<DavBackendErrorKind>,
+    /// A failure `lock` returns after it recorded its call, as a backend's transaction would.
+    pub lock_failure: Option<DavLockError>,
 }
 
 fn key(path: &DavPath) -> String {
@@ -155,6 +157,7 @@ impl Memory {
             lock_limit: usize::MAX,
             lock_administrators: Vec::new(),
             failure: None,
+            lock_failure: None,
         }
     }
 
@@ -265,6 +268,9 @@ impl Memory {
             timeout: request.timeout(),
             creator: request.creator().as_str().to_owned(),
         });
+        if let Some(error) = &self.lock_failure {
+            return Err(error.clone());
+        }
         let existed = self.lookup(&path).is_some();
         if !existed {
             let parent = path.parent().unwrap_or_else(DavPath::root);

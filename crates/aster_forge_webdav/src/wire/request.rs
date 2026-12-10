@@ -457,8 +457,30 @@ pub struct DavRequestHead {
     pub destination: Option<Destination>,
     /// Parsed `If` header with tags and state tokens, when present.
     pub if_header: Option<IfHeader>,
-    headers: HeaderMap,
+    /// The headers the method runners read only when the request needs them
+    /// ([`METHOD_HEADERS`]); never `Authorization`, `Cookie` or any other header, so the head can
+    /// be logged.
+    method_headers: HeaderMap,
 }
+
+/// The headers a method runner reads only when the request needs them: a LOCK's `Depth` and
+/// `Timeout` (a refresh ignores `Depth`, RFC 4918 §9.10.2), an UNLOCK's `Lock-Token`, and the
+/// representation and conditional headers of a write. The head keeps these and nothing else.
+const METHOD_HEADERS: [http::header::HeaderName; 13] = [
+    http::header::HeaderName::from_static("depth"),
+    http::header::HeaderName::from_static("timeout"),
+    http::header::HeaderName::from_static("lock-token"),
+    http::header::IF_MATCH,
+    http::header::IF_NONE_MATCH,
+    http::header::IF_MODIFIED_SINCE,
+    http::header::IF_UNMODIFIED_SINCE,
+    http::header::IF_RANGE,
+    http::header::RANGE,
+    http::header::CONTENT_LENGTH,
+    http::header::CONTENT_RANGE,
+    http::header::HeaderName::from_static("x-update-range"),
+    http::header::HeaderName::from_static("x-expected-entity-length"),
+];
 
 impl DavRequestTarget<'_> {
     /// Mount-relative `WebDAV` path decoded from the request URI.
@@ -475,11 +497,9 @@ impl DavRequestHead {
         &self.target
     }
 
-    /// The request's headers, for the method-specific ones that Forge's method runners read only
-    /// when the request needs them, such as `Timeout` and `Lock-Token`.
-    #[must_use]
-    pub const fn headers(&self) -> &HeaderMap {
-        &self.headers
+    /// The request's [`METHOD_HEADERS`], for the method runners.
+    pub(crate) const fn method_headers(&self) -> &HeaderMap {
+        &self.method_headers
     }
 
     /// Parses a mount-relative target before method dispatch or product code runs.
@@ -542,7 +562,18 @@ impl DavRequestHead {
             overwrite,
             destination,
             if_header: parse_if_header(headers)?,
-            headers: headers.clone(),
+            method_headers: method_headers(headers),
         })
     }
+}
+
+/// The [`METHOD_HEADERS`] of `headers`, every line of each.
+fn method_headers(headers: &HeaderMap) -> HeaderMap {
+    let mut kept = HeaderMap::new();
+    for name in METHOD_HEADERS {
+        for value in headers.get_all(&name) {
+            kept.append(name.clone(), value.clone());
+        }
+    }
+    kept
 }

@@ -10,7 +10,8 @@ use aster_forge_webdav::{
     methods::lock::{lock, lock_discovery_element, unlock, write_error_response},
     path::DavPath,
     ports::backend::{
-        DavBackendError, DavBackendErrorKind, DavLockRefusal, DavLockScope, DavRequestResource,
+        DavBackendError, DavBackendErrorKind, DavLockError, DavLockRefusal, DavLockScope,
+        DavRequestResource,
     },
     ports::credential::{DavPrincipal, DavPrincipalId},
     wire::headers::DavTreeDepth,
@@ -283,6 +284,9 @@ fn rfc4918_10_7_the_timeout_is_negotiated_down_to_the_maximum() {
         (Some("Second-4100000000"), MAXIMUM),
         (Some("Second-18446744073709551615"), MAXIMUM),
         (Some("Extension, Second-60"), Duration::from_mins(1)),
+        // RFC 2616 §2.1 (RFC 4918 §2): quoted literals are case-insensitive.
+        (Some("second-60"), Duration::from_mins(1)),
+        (Some("INFINITE"), MAXIMUM),
         (Some("Infinite, Second-60"), MAXIMUM),
     ] {
         let memory = Memory::new(&[], &["/a.txt"]);
@@ -499,6 +503,114 @@ fn rfc4918_9_10_6_a_refresh_outside_the_locks_scope_is_412() {
     assert_not_cached(&response);
     assert!(body(&response).contains("lock-token-matches-request-uri"));
     assert_eq!(memory.calls(), NO_CALLS);
+}
+
+/// RFC 4918 §9.10.6: a refresh whose lock "could have disappeared, or the token may be invalid" is
+/// 412 with `lock-token-matches-request-uri`. With the usual untagged `If: (<token>)`, the `If`
+/// header itself is already false then; the 412 still names the condition. A false `If` for
+/// another reason, with the lock in place, stays a plain 412.
+#[test]
+fn rfc4918_9_10_6_an_untagged_refresh_of_a_gone_lock_names_the_condition() {
+    let memory = Memory::new(&[], &["/a.txt"]);
+    let mut expired = held(
+        "urn:uuid:expired",
+        "/a.txt",
+        "alice",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    );
+    expired.timeout_at = Some(memory::NOW);
+    memory.hold(expired);
+    for token in ["urn:uuid:expired", "urn:uuid:unknown"] {
+        let if_header = format!("(<{token}>)");
+        let response = send_lock(&memory, alice(), "/a.txt", &[("If", &if_header)], "");
+        assert_eq!(response.status, StatusCode::PRECONDITION_FAILED, "{token}");
+        assert_not_cached(&response);
+        assert!(
+            body(&response).contains("lock-token-matches-request-uri"),
+            "{token}"
+        );
+    }
+
+    memory.hold(held(
+        "urn:uuid:alice",
+        "/a.txt",
+        "alice",
+        DavLockScope::Shared,
+        DavTreeDepth::Zero,
+    ));
+    let response = send_lock(
+        &memory,
+        alice(),
+        "/a.txt",
+        &[("If", "(<urn:uuid:alice> [\"other-etag\"])")],
+        "",
+    );
+    assert_eq!(response.status, StatusCode::PRECONDITION_FAILED);
+    assert!(!body(&response).contains("lock-token-matches-request-uri"));
+    assert_eq!(memory.calls(), NO_CALLS);
+}
+
+/// RFC 4918 §9.10.3: "If the lock cannot be granted to all resources, the server MUST return a
+/// Multi-Status response with a 'response' element for at least one resource that prevented the
+/// lock", and "SHOULD include a 'response' element for the Request-URI as well, with a 'status'
+/// element containing 424 Failed Dependency". Forge follows this over §7.4's plain 423 (see
+/// `methods::lock::lock`); a lock on the Request-URI or above it stays a 423.
+#[test]
+fn rfc4918_9_10_3_a_member_lock_refuses_a_depth_infinity_lock_with_207() {
+    let memory = Memory::new(&["/docs"], &["/docs/a.txt"]);
+    memory.hold(held(
+        "urn:uuid:bob",
+        "/docs/a.txt",
+        "bob",
+        DavLockScope::Exclusive,
+        DavTreeDepth::Zero,
+    ));
+    let response = send_lock(&memory, alice(), "/docs/", &[], &lockinfo("exclusive"));
+
+    assert_eq!(response.status, StatusCode::MULTI_STATUS);
+    assert_not_cached(&response);
+    let xml = body(&response);
+    let member = xml
+        .find("<D:href>/webdav/docs/a.txt</D:href>")
+        .expect("the member's response");
+    let request_uri = xml
+        .find("<D:href>/webdav/docs/</D:href>")
+        .expect("the Request-URI's response");
+    assert!(xml[member..request_uri].contains("423"), "{xml}");
+    assert!(
+        xml[member..request_uri].contains("no-conflicting-lock"),
+        "{xml}"
+    );
+    assert!(xml[request_uri..].contains("424"), "{xml}");
+    assert_eq!(memory.locks().len(), 1);
+}
+
+/// The port's own failure, in its transaction, is answered by its kind.
+#[test]
+fn a_failure_of_the_lock_port_is_answered_by_its_kind() {
+    for (error, status) in [
+        (
+            DavLockError::Backend(DavBackendError::new(DavBackendErrorKind::Internal)),
+            StatusCode::INTERNAL_SERVER_ERROR,
+        ),
+        (
+            DavBackendError::new(DavBackendErrorKind::Forbidden).into(),
+            StatusCode::FORBIDDEN,
+        ),
+        (DavLockError::ParentMissing, StatusCode::CONFLICT),
+    ] {
+        let mut memory = Memory::new(&[], &["/a.txt"]);
+        memory.lock_failure = Some(error.clone());
+        let response = send_lock(&memory, alice(), "/a.txt", &[], &lockinfo("exclusive"));
+        assert_eq!(response.status, status, "{error:?}");
+        assert_eq!(memory.calls().len(), 1, "{error:?}");
+    }
+    // One representation of a refusal.
+    assert_eq!(
+        DavLockError::from(DavBackendError::new(DavBackendErrorKind::Forbidden)),
+        DavLockError::Forbidden
+    );
 }
 
 /// RFC 4918 §6.4: only the creator may use a lock, so another principal that submits its token

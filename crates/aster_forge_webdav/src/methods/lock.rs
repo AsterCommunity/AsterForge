@@ -11,14 +11,17 @@ use std::time::Duration;
 use http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
 
-use crate::methods::resource::{DavParent, resolve_parent};
+use crate::methods::resource::{DavParent, is_inside, resolve_parent};
 use crate::ports::credential::{is_expired, resolve_mutation_credentials, submitted_lock_tokens};
+use crate::wire::headers::{DavIfEvaluationError, DavProtocolErrorKind};
+use crate::wire::multistatus::{DavMultiStatusLimits, dav_multistatus_bytes};
 use crate::wire::response::{
     backend_error_response, if_evaluation_error_response, no_store_empty_response,
     protocol_error_response, xml_request_error_response,
 };
+use crate::wire::xml::response::DavMultiStatusItem;
 use crate::{
-    path::href_for_dav_path,
+    path::{DavPath, href_for_dav_path},
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavFileSystem, DavLock, DavLockAcquireRequest,
         DavLockError, DavLockRefusal, DavLockRemoval, DavLockRenewal, DavLockScope, DavLockSystem,
@@ -54,10 +57,18 @@ use crate::{
 ///    ignoring it or refusing the request. **Chosen: 400.** Ignoring it would grant a lifetime the
 ///    client did not ask for.
 /// 3. The body is the `DAV:lockinfo` of §14.11. A refresh "MUST NOT have a body" and names
-///    exactly one lock token in `If` (§9.10.2), or the request is 400. A new lock reads `Depth`:
-///    0 or infinity, infinity when absent (§9.10.3). A refresh ignores `Depth`, as it MUST.
+///    exactly one lock token in `If` (§9.10.2); §9.10.2 gives no status for a refresh that names
+///    none or several, and **Forge chooses 400**, the status of a malformed request
+///    ([RFC 9110 §15.5.1](https://www.rfc-editor.org/rfc/rfc9110#section-15.5.1)). A new lock
+///    reads `Depth`: 0 or infinity, infinity when absent (§9.10.3). "Values other than 0 or
+///    infinity MUST NOT be used" says what a client must not send, not what a server answers;
+///    **Forge chooses 400** for it, as for any malformed header. A refresh ignores `Depth`, as it
+///    MUST.
 /// 4. The `If` header is evaluated once ([§10.4](https://www.rfc-editor.org/rfc/rfc4918#section-10.4));
-///    a false one is 412.
+///    a false one is 412. For a refresh whose token names no active lock that covers the resource
+///    (it expired, was removed, or is rooted elsewhere), the 412 carries
+///    `DAV:lock-token-matches-request-uri`, which §9.10.6 names for exactly that case, whether
+///    the `If` list that submitted the token was tagged or not.
 /// 5. A refresh needs a visible lock with the token that covers the resource (else 412 with
 ///    `DAV:lock-token-matches-request-uri`, §9.10.6), created by the principal (else 403), and
 ///    answers 200 with the lock's `DAV:lockdiscovery` and no `Lock-Token` header (§9.10.2).
@@ -67,9 +78,15 @@ use crate::{
 ///    `DAV:lock-token-submitted`. The backend checks them again in its transaction.
 /// 7. [`DavLockSystem::lock`] acquires the lock atomically. Success is 200, or 201 when the lock
 ///    created the resource (§9.10.6, §7.3), with the lock in `DAV:lockdiscovery` and its token in
-///    `Lock-Token` (§9.10.1). A conflicting lock is 423 with `DAV:no-conflicting-lock` naming its
-///    root (§9.10.6), a missing parent 409 (§9.10.6), a full lock store 507
-///    ([§11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5)).
+///    `Lock-Token` (§9.10.1). A conflicting lock on the resource or above it is 423 with
+///    `DAV:no-conflicting-lock` naming its root (§9.10.6). A conflicting lock on a member of a
+///    depth-infinity lock is a 207 Multi-Status: the member with 423 and
+///    `DAV:no-conflicting-lock`, and the Request-URI with 424
+///    ([§9.10.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.3)). A missing parent is
+///    409 (§9.10.6). A backend's limit on locks is 507: the RFC names no status for it, and
+///    **Forge chooses** "unable to store the representation needed to successfully complete the
+///    request" ([§11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5)), since a lock is
+///    state the server stores, over 503, which promises the request may succeed later.
 ///
 /// Every response carries `Cache-Control: no-store`: "Responses to this method MUST NOT be
 /// cached" (§9.10).
@@ -95,7 +112,21 @@ where
             .await
         {
             Ok(credentials) => credentials,
-            Err(error) => return if_evaluation_error_response(&error),
+            Err(error) => {
+                if let DavLockPlan::Refresh { token, .. } = &plan
+                    && is_precondition_failed(&error)
+                    && matches!(
+                        covering_lock(lock_system, request.target(), token).await,
+                        Err(DavLockError::TokenMismatch)
+                    )
+                {
+                    return lock_condition_response(
+                        StatusCode::PRECONDITION_FAILED,
+                        &DavErrorCondition::LockTokenMatchesRequestUri,
+                    );
+                }
+                return if_evaluation_error_response(&error);
+            }
         };
     let target = request.target();
     match plan {
@@ -138,6 +169,11 @@ where
                     true,
                 ),
                 Err(AcquireError::Parent(error)) => write_error_response(prefix, &error),
+                Err(AcquireError::Lock(DavLockError::Conflict { lock_root }))
+                    if is_inside(target.path().as_str(), lock_root.as_str()) =>
+                {
+                    member_conflict_response(prefix, target.path(), &lock_root)
+                }
                 Err(AcquireError::Lock(error)) => lock_error_response(prefix, &error),
             }
         }
@@ -166,7 +202,7 @@ where
     F: DavFileSystem,
     L: DavLockSystem<Target = F::Target>,
 {
-    let token = match parse_lock_token_header(request.head().headers()) {
+    let token = match parse_lock_token_header(request.head().method_headers()) {
         Ok(token) => token,
         Err(error) => return protocol_error_response(&error),
     };
@@ -226,7 +262,7 @@ fn plan_lock_request<T: DavTarget>(
         return Err(DavLockPlanError::AnonymousPrincipal);
     }
     let head = request.head();
-    let timeout = parse_lock_timeout(head.headers(), maximum_timeout)?;
+    let timeout = parse_lock_timeout(head.method_headers(), maximum_timeout)?;
     if body.is_empty() {
         let tokens = head
             .if_header
@@ -237,7 +273,7 @@ fn plan_lock_request<T: DavTarget>(
         return Ok(DavLockPlan::Refresh { token, timeout });
     }
     let lockinfo = parse_lock_request(body).map_err(DavLockPlanError::Xml)?;
-    let depth = match parse_depth_header(head.headers())? {
+    let depth = match parse_depth_header(head.method_headers())? {
         None | Some(Depth::Infinity) => DavTreeDepth::Infinity,
         Some(Depth::Zero) => DavTreeDepth::Zero,
         Some(Depth::One) => {
@@ -301,6 +337,58 @@ where
     let request = DavLockAcquireRequest::new(target, owner, timeout, scope, depth, credentials)
         .ok_or(AcquireError::Lock(DavLockError::Forbidden))?;
     lock_system.lock(request).await.map_err(AcquireError::Lock)
+}
+
+/// Whether `If` evaluated to false, rather than failing to parse or to read state.
+fn is_precondition_failed(error: &DavIfEvaluationError) -> bool {
+    matches!(error, DavIfEvaluationError::Protocol(error) if error.kind() == DavProtocolErrorKind::PreconditionFailed)
+}
+
+/// The 207 for a depth-infinity LOCK that a lock on the member `lock_root` refuses.
+///
+/// [RFC 4918 §9.10.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.3): "If the lock cannot
+/// be granted to all resources, the server MUST return a Multi-Status response with a 'response'
+/// element for at least one resource that prevented the lock from being granted, along with a
+/// suitable status code for that failure (e.g., 403 (Forbidden) or 423 (Locked)). Additionally,
+/// if the resource causing the failure was not the resource requested, then the server SHOULD
+/// include a 'response' element for the Request-URI as well, with a 'status' element containing
+/// 424 Failed Dependency."
+///
+/// [§7.4](https://www.rfc-editor.org/rfc/rfc4918#section-7.4) says that the same LOCK "MUST fail
+/// with a 423 (Locked) status code". The two contradict each other. §9.10.3 takes precedence: it
+/// is the rule of the LOCK method itself, it names the resource that is in the way, which a
+/// single 423 for the Request-URI cannot, and the member's response still carries the 423 and the
+/// `no-conflicting-lock` condition that §7.4 asks for.
+fn member_conflict_response(
+    prefix: &str,
+    request_uri: &DavPath,
+    lock_root: &DavPath,
+) -> DavResponse {
+    let items = [
+        DavMultiStatusItem::status(
+            href_for_dav_path(prefix, lock_root),
+            StatusCode::LOCKED.as_u16(),
+        )
+        .with_error(DavErrorCondition::NoConflictingLock {
+            href: href_for_dav_path(prefix, lock_root),
+        }),
+        DavMultiStatusItem::status(
+            href_for_dav_path(prefix, request_uri),
+            StatusCode::FAILED_DEPENDENCY.as_u16(),
+        ),
+    ];
+    let Ok(body) = dav_multistatus_bytes(items, DavMultiStatusLimits::default()) else {
+        return no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let mut response = DavResponse::bytes(StatusCode::MULTI_STATUS, body);
+    response.headers.insert(
+        CONTENT_TYPE,
+        HeaderValue::from_static("application/xml; charset=utf-8"),
+    );
+    response
+        .headers
+        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 /// The response to a lock failure whose status is the same for LOCK and UNLOCK.
@@ -390,7 +478,7 @@ async fn remove_lock<L: DavLockSystem>(
             (DavPrincipal::Authenticated(principal), Some(_)) => lock_system
                 .may_remove_lock(principal, &lock)
                 .await
-                .map_err(lookup_error)?,
+                .map_err(DavLockError::from)?,
             _ => false,
         };
     if !allowed {
@@ -435,19 +523,11 @@ async fn covering_lock<L: DavLockSystem>(
         .discover(target)
         .await
         .and_then(|locks| active_locks(lock_system, locks))
-        .map_err(lookup_error)?;
+        .map_err(DavLockError::from)?;
     locks
         .into_iter()
         .find(|lock| lock.token == token)
         .ok_or(DavLockError::TokenMismatch)
-}
-
-/// Keeps a backend's refusal apart from its failures: 403, not 500.
-fn lookup_error(error: DavBackendError) -> DavLockError {
-    match error.kind {
-        DavBackendErrorKind::Forbidden => DavLockError::Forbidden,
-        _ => DavLockError::Backend(error),
-    }
 }
 
 /// Returns the active locks that cover `collection` or any of its direct members, each once.

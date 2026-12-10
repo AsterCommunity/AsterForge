@@ -646,6 +646,27 @@ fn request_head_parses_method_specific_contract() {
     );
 }
 
+/// A parsed head keeps only the headers Forge reads, so logging it never prints the client's
+/// credentials.
+#[test]
+fn a_request_head_keeps_no_credentials() {
+    let uri: Uri = "/webdav/a.txt".parse().expect("valid request URI");
+    let origin = DavRequestOrigin {
+        scheme: "https".to_owned(),
+        host: "dav.example".to_owned(),
+    };
+    let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
+    let mut request_headers = headers("Authorization", "Basic c2VjcmV0");
+    request_headers.insert("Cookie", HeaderValue::from_static("session=secret"));
+    request_headers.insert("Timeout", HeaderValue::from_static("Second-60"));
+    let head = DavRequestHead::parse_known_method(DavMethod::Lock, &target, &request_headers)
+        .expect("request head");
+    let shown = format!("{head:?}");
+    assert!(!shown.contains("c2VjcmV0"), "{shown}");
+    assert!(!shown.contains("session=secret"), "{shown}");
+    assert!(shown.contains("Second-60"), "{shown}");
+}
+
 #[test]
 fn request_head_exercises_every_method_specific_depth_parser() {
     let uri: Uri = "/webdav/source".parse().expect("valid request URI");

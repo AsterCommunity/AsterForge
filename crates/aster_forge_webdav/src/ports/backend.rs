@@ -559,7 +559,9 @@ pub enum DavLockError {
     /// An existing lock conflicts with the requested one
     /// ([RFC 4918 §9.10.5](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.5)): 423 with
     /// `DAV:no-conflicting-lock` naming its root
-    /// ([§9.10.6](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.6)).
+    /// ([§9.10.6](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.6)). A lock rooted at a
+    /// member of a depth-infinity LOCK is a 207 naming that member
+    /// ([§9.10.3](https://www.rfc-editor.org/rfc/rfc4918#section-9.10.3)).
     #[error("a lock on `{lock_root:?}` conflicts with the requested lock")]
     Conflict {
         /// Root of the conflicting lock.
@@ -582,16 +584,30 @@ pub enum DavLockError {
     #[error("no lock with the submitted token covers the resource")]
     TokenMismatch,
     /// The principal may not hold, refresh or remove the lock: 403
-    /// ([§9.11.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.11.1)).
+    /// ([§9.11.1](https://www.rfc-editor.org/rfc/rfc4918#section-9.11.1)). This is the one
+    /// representation of a refusal: Forge's own (the principal did not create the lock) and a
+    /// backend's alike. A [`DavBackendError`] of kind [`DavBackendErrorKind::Forbidden`] converts to
+    /// this variant, never to [`Self::Backend`].
     #[error("the principal may not use this lock")]
     Forbidden,
     /// The backend stores no more locks for this scope: 507
     /// ([RFC 4918 §11.5](https://www.rfc-editor.org/rfc/rfc4918#section-11.5)).
     #[error("the lock limit is reached")]
     LimitExceeded,
-    /// Any other backend failure, answered by its kind.
+    /// Any other backend failure, answered by its kind; never [`DavBackendErrorKind::Forbidden`],
+    /// which is [`Self::Forbidden`].
     #[error(transparent)]
-    Backend(#[from] DavBackendError),
+    Backend(DavBackendError),
+}
+
+impl From<DavBackendError> for DavLockError {
+    /// A backend's refusal is [`Self::Forbidden`]; every other failure is [`Self::Backend`].
+    fn from(error: DavBackendError) -> Self {
+        match error.kind {
+            DavBackendErrorKind::Forbidden => Self::Forbidden,
+            _ => Self::Backend(error),
+        }
+    }
 }
 
 /// Outcome of a successful lock acquisition.
