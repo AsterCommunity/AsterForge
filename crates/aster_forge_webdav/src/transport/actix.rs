@@ -8,11 +8,8 @@ use http::{HeaderMap, HeaderName, HeaderValue, Uri};
 
 use crate::wire::headers::DavProtocolError;
 use crate::{
-    discovery::capability::{
-        DavCapabilityContext, DavCapabilityProvider, DavCapabilitySnapshot, DavCapabilityTarget,
-    },
+    discovery::capability::DavCapabilitySnapshot,
     methods::conditional::{DavConditionalPlan, DavConditionalResource},
-    methods::resource::DavParentCollectionError,
     wire::request::{DavBodyPolicy, DavMethod, DavRequestHead, DavRequestOrigin, DavRequestTarget},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
 };
@@ -84,19 +81,6 @@ pub fn request_target<'a>(
         host: connection.host().to_string(),
     };
     DavRequestHead::parse_target(&uri, mount_path, &origin)
-}
-
-/// Resolves and validates the product capability declaration.
-///
-/// # Errors
-///
-/// Returns a typed failure when provider lookup or capability validation fails.
-pub async fn capability_snapshot<Provider: DavCapabilityProvider>(
-    provider: &Provider,
-    target: &DavCapabilityTarget,
-    context: &DavCapabilityContext,
-) -> Result<DavCapabilitySnapshot, crate::discovery::capability::DavCapabilityEvaluationError> {
-    crate::discovery::capability::plan_capabilities_with_provider(provider, target, context).await
 }
 
 /// Applies the resource-aware dispatch gate to an Actix request method.
@@ -177,14 +161,12 @@ pub fn plan_http_conditionals(
     crate::methods::conditional::plan_http_conditionals(method, &headers, resource)
 }
 
-/// Maps capability evaluation failures to Actix at the handler boundary.
+/// Maps a refused capability declaration to Actix at the handler boundary.
 #[must_use]
 pub fn capability_error_response(
-    error: &crate::discovery::capability::DavCapabilityEvaluationError,
+    error: &crate::discovery::capability::DavCapabilityPlanError,
 ) -> HttpResponse {
-    into_response(crate::wire::response::capability_evaluation_error_response(
-        error,
-    ))
+    into_response(crate::wire::response::capability_plan_error_response(error))
 }
 
 /// Maps a rejected method gate to the canonical 405 Actix response.
@@ -201,26 +183,6 @@ pub fn conditional_plan_error_response(
     into_response(crate::wire::response::conditional_plan_error_response(
         error,
     ))
-}
-
-/// Maps parent-collection enforcement failures to Actix at the handler boundary.
-#[must_use]
-pub fn parent_collection_error_response(error: DavParentCollectionError) -> HttpResponse {
-    match error {
-        DavParentCollectionError::MethodNotAllowed => {
-            into_response(crate::methods::resource::mutation_plan_error_response(
-                crate::methods::resource::DavMutationPlanError::MethodNotAllowed,
-            ))
-        }
-        DavParentCollectionError::Conflict => {
-            into_response(crate::methods::resource::mutation_plan_error_response(
-                crate::methods::resource::DavMutationPlanError::Conflict,
-            ))
-        }
-        DavParentCollectionError::Backend(error) => {
-            into_response(crate::wire::response::backend_error_response(&error))
-        }
-    }
 }
 
 /// Copies Actix header types into the transport-neutral `http` 1.x map.
@@ -277,6 +239,21 @@ pub async fn collect_bounded_body(
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// The request content of a method whose body policy is [`DavBodyPolicy::Stream`], as the
+/// stream [`crate::methods::put::put`] writes. A payload that fails to read ends it with
+/// [`DavBodyError::ReadFailed`]; one over the transport's payload limit with
+/// [`DavBodyError::BodyTooLarge`].
+pub fn body_stream(
+    payload: &mut actix_web::web::Payload,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, DavBodyError>> + '_ {
+    payload.map(|chunk| {
+        chunk.map_err(|error| match error {
+            actix_web::error::PayloadError::Overflow => DavBodyError::BodyTooLarge,
+            _ => DavBodyError::ReadFailed,
+        })
+    })
 }
 
 /// Applies an already planned body policy while leaving streaming bodies untouched.

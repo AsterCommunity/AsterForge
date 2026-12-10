@@ -5,7 +5,6 @@
 -- entry com.astercosm.forge.auth.accounts/m20261209_000001_sessions
 -- entry com.astercosm.forge.auth.accounts/m20261209_000002_pending_sign_ins
 -- entry com.astercosm.forge.auth.accounts/m20261209_000003_username_holds
--- entry com.astercosm.forge.auth.accounts/m20261210_000001_registration_expiry
 -- entry com.astercosm.forge.auth.accounts/m20261210_000002_first_account
 -- current schema
 item KEY `idx_aster_forge_auth_accounts_created` (`deleted_at`,`created_at`,`id`)
@@ -14,6 +13,7 @@ item PRIMARY KEY (`id`)
 item UNIQUE KEY `idx_aster_forge_auth_accounts_email` (`email`)
 item UNIQUE KEY `idx_aster_forge_auth_accounts_public_id` (`public_id`)
 item UNIQUE KEY `idx_aster_forge_auth_accounts_username` (`username`)
+item `access_review_due` tinyint(1) NOT NULL DEFAULT '0'
 item `created_at` datetime(6) NOT NULL
 item `deleted_at` datetime(6) DEFAULT NULL
 item `email_proven_at` datetime(6) DEFAULT NULL

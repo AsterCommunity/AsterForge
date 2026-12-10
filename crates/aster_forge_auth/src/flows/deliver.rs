@@ -7,7 +7,6 @@ use std::time::Duration;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
 use aster_forge_db::DbError;
-use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
@@ -172,7 +171,7 @@ impl Outcome {
 /// for any live account (its owner should know, whatever the account's state). A reset or an
 /// activation is never for a disabled account or one awaiting a claim, and no flow is for an
 /// account whose registration window has passed (judged apart, before and under the lock).
-fn eligible(flow: MailFlow, account: &Account) -> bool {
+pub(super) fn eligible(flow: MailFlow, account: &Account) -> bool {
     match flow {
         MailFlow::AddressTaken => true,
         MailFlow::PasswordReset => {
@@ -257,9 +256,9 @@ impl<H: AccountHooks> Inner<H> {
         let progress = Progress::new();
         // Past it, the runner cancels the statement in flight on the server, so the account's
         // row and the connection are free at once, not when a hook's wait ends.
-        let deadline = Duration::from_secs(policy.delivery_deadline().as_secs());
+        let deadline = policy.delivery_deadline();
         let connection = AuthConnection::new(self.db());
-        let retry = RetryConfig::deadlock().within(deadline);
+        let retry = policy.delivery_retry();
         let delivery = with_transaction_retry(
             &connection,
             &retry,
@@ -394,8 +393,15 @@ impl<H: AccountHooks> Inner<H> {
             account: &account,
             key: &key,
         });
-        self.queue_mail_and_audit(token.auth(), &mail, false, context, progress)
-            .await?;
+        self.queue_mail_and_audit(
+            token.auth(),
+            &mail,
+            AccountEvent::AddressTakenNoticed,
+            false,
+            context,
+            progress,
+        )
+        .await?;
         Ok(Some(false))
     }
 }
@@ -471,35 +477,69 @@ impl<H: AccountHooks> Inner<H> {
             repeat,
             key: &key,
         });
-        self.queue_mail_and_audit(token.auth(), &mail, repeat, context, progress)
-            .await?;
+        self.queue_mail_and_audit(
+            token.auth(),
+            &mail,
+            AccountEvent::mailed(flow),
+            repeat,
+            context,
+            progress,
+        )
+        .await?;
         Ok(Some(repeat))
     }
 
-    /// The mail's outbox row and its audit row, composed by the product and written by Forge in
-    /// the delivery's transaction, under the delivery's own key.
+    /// The mail's outbox row and its audit row (`event`), composed by the product and written by
+    /// Forge in the delivery's transaction, under the delivery's own key.
     async fn queue_mail_and_audit(
         &self,
         txn: &AuthTxn<'_, Token>,
         mail: &FlowMail<'_>,
+        event: AccountEvent,
         repeat: bool,
         context: &H::Context,
         progress: &Progress,
     ) -> Result<(), FlowError<H::Error>> {
-        let (account, key) = (mail.account(), mail.idempotency_key());
         progress.reach(Stage::Mail);
+        self.queue_mail_in(txn, mail, context).await?;
+        progress.reach(Stage::Audit);
+        self.audit_in(
+            txn,
+            &FlowAudit {
+                event,
+                account: mail.account(),
+                repeat,
+                key: mail.idempotency_key(),
+            },
+            context,
+        )
+        .await
+    }
+
+    /// The mail's outbox row, composed by the product and written by Forge in `txn`, under the
+    /// mail's own key and to the account's address as read under its lock.
+    pub(super) async fn queue_mail_in<S>(
+        &self,
+        txn: &AuthTxn<'_, S>,
+        mail: &FlowMail<'_>,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
         let outbox_row = self
             .hooks
             .flow_mail(mail, context)
             .map_err(FlowError::Hook)?;
-        // Forge's, whatever the product composed: the delivery's own key, and the account's
-        // address as read under its lock.
+        // Forge's, whatever the product composed: the mail's own key, the account's address as
+        // read under its lock, and the supersede (#149): a link or an address-taken notice
+        // mailed again replaces the unsent one before it; a notice of a change never does (each
+        // reports its own change). Exact, as the flow holds the account's lock before it reads
+        // anything.
         let outbox_row = MailOutboxCreate {
-            idempotency_key: key.clone(),
-            to_address: account.email().to_owned(),
+            idempotency_key: mail.idempotency_key().clone(),
+            to_address: mail.account().email().to_owned(),
+            supersede: mail.supersede(),
             ..outbox_row
         };
-        // The key is this delivery's own and new: a row already present is a fault.
+        // The key is this mail's own and new: a row already present is a fault.
         if let MailOutboxCreateOutcome::AlreadyPresent(_) = self
             .outbox
             .create_in(&txn.transaction(), outbox_row)
@@ -507,18 +547,7 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Err(FlowError::KeyTaken);
         }
-        progress.reach(Stage::Audit);
-        self.audit_in(
-            txn,
-            &FlowAudit {
-                event: AccountEvent::mailed(mail.flow()),
-                account,
-                repeat,
-                key,
-            },
-            context,
-        )
-        .await
+        Ok(())
     }
 
     /// The audit row of `audit`, composed by the product and written by Forge in `txn`, under the

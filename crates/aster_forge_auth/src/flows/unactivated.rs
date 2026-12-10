@@ -214,9 +214,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         // Each release ends within the policy's delivery deadline: past it, the statement in
         // flight (the wait for the account's lock, say) is cancelled on the server and the run
         // ends with `DbError::PastDeadline`.
-        let retry = RetryConfig::deadlock().within(std::time::Duration::from_secs(
-            inner.policy().delivery_deadline().as_secs(),
-        ));
+        let retry = inner.policy().delivery_retry();
         let now = inner.accounts.removal_time()?;
         for _ in 0..PLACEHOLDER_PASSES {
             let deleted = inner.accounts.delete_placeholders(limit).await?;

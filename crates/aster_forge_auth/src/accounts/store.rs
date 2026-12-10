@@ -248,6 +248,46 @@ impl AccountStore {
         Ok(())
     }
 
+    /// Sets the held account's password by a password reset, at the time of its lock: the hash,
+    /// no password change due, the address proven (the mail proved it: an account awaiting
+    /// activation leaves its registration window, so the removal leaves it alone), and the access
+    /// review due. The account flows' reset confirmation bumps the session version with it.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn reset_password_in(
+        &self,
+        held: &mut Held<'_>,
+        hash: &PasswordHash,
+    ) -> Result<()> {
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::set_reset_password(&held.auth().transaction(), id, hash, at).await?;
+        let account = held.account_mut();
+        account.has_password = true;
+        account.must_change_password = false;
+        account.standing = EmailStanding::Proven { at };
+        account.registration_expires_at = None;
+        account.access_review_due = true;
+        Ok(())
+    }
+
+    /// Finishes the held account's access review, at any stage: its new sessions are no longer
+    /// restricted to `Restriction::ReviewAccess`. The product calls it in the transaction of its
+    /// review page's answer, holding the account through the review session
+    /// (`lock_session` with an `AccessReviewProof`), or at once when there is nothing to choose;
+    /// then it issues a normal session. Nothing happens to an account without a review due.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Database`]; return it so the transaction rolls back.
+    pub async fn finish_access_review_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
+        if !held.account().access_review_due() {
+            return Ok(());
+        }
+        let (id, at) = (held.account().id(), held.locked_at());
+        rows::clear_access_review(&held.auth().transaction(), id, at).await?;
+        held.account_mut().access_review_due = false;
+        Ok(())
+    }
+
     /// Stores a stronger hash of the password that just passed
     /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)), in one
     /// statement outside any transaction. It returns `false` and writes nothing when the hash is

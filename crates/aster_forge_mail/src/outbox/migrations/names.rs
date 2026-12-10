@@ -41,6 +41,8 @@ pub(crate) const STATE_VERSION: &str = "state_version";
 pub(crate) const IDEMPOTENCY_KEY_INDEX: &str = "idx_aster_forge_mail_outbox_idempotency_key";
 /// The runtime instance that claimed the row last (#239), for operators only.
 pub(crate) const CLAIMED_BY: &str = "claimed_by";
+pub(crate) const SUPERSEDE_KEY: &str = "supersede_key";
+pub(crate) const SUPERSEDE_INDEX: &str = "idx_aster_forge_mail_outbox_supersede";
 /// Index name for due-row dispatch scans.
 pub(crate) const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
 /// Index name for takeover scans of processing rows past their claim deadline.
@@ -68,4 +70,5 @@ pub(crate) const COLUMNS: &[&str] = &[
     UPDATED_AT,
     STATE_VERSION,
     CLAIMED_BY,
+    SUPERSEDE_KEY,
 ];

@@ -32,10 +32,13 @@ pub(super) fn restriction_of(name: &str) -> Option<Restriction> {
     }
 }
 
-/// The restriction a new session of `account` gets: fixed at issue, from the account.
+/// The restriction a new session of `account` gets: fixed at issue, from the account. A due
+/// password change comes first, then a due access review (after a reset).
 pub(super) const fn restriction_for(account: &Account) -> Restriction {
     if account.must_change_password() {
         Restriction::MustChangePassword
+    } else if account.access_review_due() {
+        Restriction::ReviewAccess
     } else {
         Restriction::None
     }

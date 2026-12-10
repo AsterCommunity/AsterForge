@@ -10,6 +10,8 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 use super::password::StoredHashCheck;
 #[cfg(doc)]
 use crate::credentials::ExactIdentifier;
+#[cfg(feature = "flows")]
+use crate::credentials::PasswordHash;
 use crate::credentials::{
     CredentialIdentifier, InputBytes, LoginBackoff, LoginBackoffDecision, LoginBackoffKey,
     PasswordHashRuntime, PasswordWorkError,
@@ -361,6 +363,22 @@ impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
             .field("limits", &self.limits)
             .field("identifiers", &self.identifiers)
             .finish_non_exhaustive()
+    }
+}
+
+impl<P> CredentialVerifier<P> {
+    /// Hashes a new password with the verifier's runtime and policy, as the account flows' reset
+    /// sets it: `None` when it is longer than the password limit, which a sign-in would refuse
+    /// unhashed too.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn hash_new_password(
+        &self,
+        password: &str,
+    ) -> Result<Option<PasswordHash>, PasswordWorkError> {
+        if !CredentialLimits::within(password, self.limits.max_password_bytes) {
+            return Ok(None);
+        }
+        self.hasher.hash_password(password).await.map(Some)
     }
 }
 

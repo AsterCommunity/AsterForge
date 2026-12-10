@@ -61,6 +61,11 @@ pub(crate) struct Model {
     /// The runtime instance that claimed the row last, for operators. Never part of a fence.
     #[sea_orm(column_type = "String(StringLen::N(40))")]
     pub(crate) claimed_by: Option<ClaimantColumn>,
+    /// What makes a later mail supersede this one while it is unsent (#149): SHA-256 of the
+    /// purpose and the normalized recipient (`super::supersede`); `None` when it supersedes
+    /// nothing.
+    #[sea_orm(column_type = "Binary(32)")]
+    pub(crate) supersede_key: Option<Vec<u8>>,
 }
 
 /// An [`IdempotencyKey`] as the column stores it. Rows are read through the key's rules, so a
