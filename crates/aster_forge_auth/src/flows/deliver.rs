@@ -9,7 +9,7 @@ use aster_forge_audit::{AuditLogCreate, AuditLogCreateOutcome};
 use aster_forge_db::DbError;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retry};
-use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
+use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome, MailSupersede};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
@@ -492,11 +492,14 @@ impl<H: AccountHooks> Inner<H> {
             .hooks
             .flow_mail(mail, context)
             .map_err(FlowError::Hook)?;
-        // Forge's, whatever the product composed: the delivery's own key, and the account's
-        // address as read under its lock.
+        // Forge's, whatever the product composed: the delivery's own key, the account's
+        // address as read under its lock, and the supersede (#149): a newer mail of the flow
+        // replaces the unsent one before it, whose link or notice it repeats or replaces. Exact,
+        // as the flow holds the account's lock before it reads anything.
         let outbox_row = MailOutboxCreate {
             idempotency_key: key.clone(),
             to_address: account.email().to_owned(),
+            supersede: MailSupersede::Unsent,
             ..outbox_row
         };
         // The key is this delivery's own and new: a row already present is a fault.

@@ -15,8 +15,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
-  unique byte-wise `idempotency_key` and the `request_digest` (#232), and the operators' column
-  `claimed_by` (#239).
+  unique byte-wise `idempotency_key` and the `request_digest` (#232), the operators' column
+  `claimed_by` (#239), and the nullable `supersede_key` with its index on
+  (`supersede_key`, `status`) (#149).
 - `com.astercosm.forge.audit/m20261204_000001_audit_logs`
   (`aster_forge_audit::migrations()`, feature `migrations` of `aster_forge_audit`)
   — `aster_forge_audit_logs`, including the unique byte-wise `idempotency_key` and the
@@ -62,6 +63,36 @@ Products adopting it add one import migration per legacy table (see
 cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
+
+- **A mail can supersede the unsent mails of its purpose to its recipient (#149)** —
+  `MailOutboxCreate` has a new required field `supersede: MailSupersede { Never, Unsent }`. With
+  `Unsent`, `create_in` marks the unsent rows (pending or retry) with the same template code and
+  recipient as the new status `MailOutboxStatus::Superseded`, in the enqueue's transaction: their
+  payload is cleared, their state version moves (a claim listed before is fenced out), they are
+  never claimed and `count_active` doesn't count them. The recipient is compared normalized
+  (`aster_forge_validation::email::NormalizedEmail`, so case and Unicode spellings agree):
+  Forge stores the SHA-256 of the template code and the normalized address
+  (`com.astercosm.forge.mail/outbox-supersede/v1`, pinned by a test) in `supersede_key`; the
+  product never writes it. A mail a dispatcher already claimed is not recalled, a mail enqueued
+  with `Never` is never superseded, and a retry of a create (`AlreadyPresent`) supersedes nothing.
+  "Only the newest survives" is exact when the caller serializes its enqueues for a recipient, as
+  the account flows do under the account lock (on MySQL, that lock must also come before the
+  transaction's first plain read). A recipient that doesn't normalize is refused for
+  `Unsent` with `InvalidEntry { field: RecipientAddress, problem:
+  MailOutboxFieldProblem::NotAnEmailAddress }`. A supersede is logged at DEBUG with the new row's
+  id and the count, never the address. Migration: add `supersede: MailSupersede::Never` to every
+  `MailOutboxCreate`, or `Unsent` for a link or code mailed again (verification, password reset,
+  email change, external-auth verification); match `Superseded` where statuses are matched
+  exhaustively.
+  `aster_forge_auth`'s account flows set `Unsent` on every mail they queue, whatever the
+  product's `flow_mail` hook composes, as they set its key and recipient: a second reset or
+  activation link replaces the unsent first one.
+- **`MailOutboxDispatchContext::idempotency_key` (#158)** — `on_sent` and `on_failed` receive the
+  key the row was created with, the same on every attempt. It is the correlation between the
+  request that enqueued a mail and the mail's own audit entries: derive the key from the
+  request-side audit entry (for example `password-reset:<audit entry id>`) and record it on the
+  "mail sent" and "delivery failed" entries. The outbox stores no IP, user agent or actor; a mail
+  that supersedes another has its own key; an imported legacy row has `legacy:<id>`.
 
 - **`lock::KeyOrdered`: writes to several rows in primary-key order (#543)** —
   `KeyOrdered::rows(select)[.skip_locked()][.recheck(condition)]` then `.delete(txn)` or
