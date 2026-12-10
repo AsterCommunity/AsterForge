@@ -864,8 +864,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 - `CONFIG_SYNC_BACKEND_DISABLED`
 - `CONFIG_SYNC_BACKEND_REDIS`
-- `ConfigSyncConfig`
-- `ConfigSyncEndpoint`
+- `ConfigSyncConfig`（`endpoint` 是 `aster_forge_utils::url::CredentialedUrl`）
 - `ConfigSyncRuntime`
 - `build_config_sync_runtime(config, namespace)`
 - `build_config_sync_runtime_with_runtime_id(config, namespace, runtime_id)`
@@ -888,7 +887,7 @@ Redis 连接、单次 subscription、断线状态、退避、jitter 和 shutdown
 
 产品侧如果需要构造静态配置或测试数据，优先使用 `CONFIG_SYNC_BACKEND_DISABLED` 和 `CONFIG_SYNC_BACKEND_REDIS`，不要在各仓库散写 backend 字符串。
 
-`ConfigSyncConfig.endpoint` 是 untagged `ConfigSyncEndpoint`，两种写法都是正常配置：完整的 Redis URL 字符串，
+`ConfigSyncConfig.endpoint` 是 `aster_forge_utils::url::CredentialedUrl`（untagged，#626 取代了 `ConfigSyncEndpoint`），两种写法都是正常配置：完整的 Redis URL 字符串，
 或者用结构化模式写原始凭据：
 
 ```toml
@@ -900,9 +899,9 @@ endpoint = { base_url = "redis://cache.example:6379/0", username = "app", passwo
 没有 `topic` 配置项。reload topic 是 `<namespace>.config_reload`（产品传给 `build_config_sync_runtime` 的 namespace），Redis channel 由它和 endpoint 的逻辑库号推导（`RedisEventBus::channel()`，例如 `com:astercosm:drive:config_reload:db2`）：Redis Pub/Sub 不按库号隔离而缓存按库隔离，所以共用一台 Redis 的两个部署靠各自的库号互不干扰，部署的隔离设置只有 endpoint URL。不支持 Redis Cluster（Forge 没有启用 redis-rs 的 cluster 客户端）。无论从哪个来源设置了 `[config_sync].topic`（配置文件，或产品的环境变量映射，例如 `ASTER__CONFIG_SYNC__TOPIC`；任何值，包括旧的默认值 `aster.config_reload` 和 `null`），读取配置都会失败，错误说明 `remove [config_sync].topic from the configuration file and the environment (such as ASTER__CONFIG_SYNC__TOPIC): the reload channel is derived from the product namespace and the Redis database of config_sync.endpoint`，不会被静默忽略。namespace 太长、使 `<namespace>.config_reload` 超过 128 字节时，构建 runtime 返回 `ConfigCoreError::ReloadTopic`：这是产品常量的错误，不是配置错误，产品在测试里断言 `PRODUCT_NAMESPACE.join("config_reload")` 成功，不让它留到启动时。产品的其他 Pub/Sub topic 用同一套命名：`PRODUCT_NAMESPACE.join("<name>")` 交给 `RedisEventBus`，不要自己拼 channel。消息里的 namespace 随产品的反向域名改变：旧版本实例发出的 `aster_drive` 消息解码失败，每条记一次 WARN（`failed to parse Redis config reload message`），不算作 `IgnoredNamespace`；旧实例也会把新实例的消息当作别的 namespace 忽略，而且 channel 名也变了。所以接入这一版要先停掉所有实例再升级。
 
 产品负责 TOML、环境变量和 Secret 的字段来源及优先级，然后映射为完整 URL 或结构化模式。
-Forge 不感知产品环境变量名。结构化模式最终调用
-`aster_forge_events::RedisEventBus::from_credentials()`，因此 cache、events 和 config-sync 不会
-各自维护一份 URL encoding 逻辑。endpoint 的 `Debug` 脱敏，reload 观测和 health detail 也不应
+Forge 不感知产品环境变量名。两种写法都经 `RedisConfigChangeNotifier::open(&endpoint, "config_sync.endpoint", topic)`
+→ `aster_forge_events::RedisEventBus::open` → `CredentialedUrl::resolve`，因此 cache、events 和 config-sync 不会
+各自维护一份 URL encoding 逻辑。`backend = "redis"` 时空白 endpoint 在校验和构建 runtime 时都被拒绝，错误写出配置键。endpoint 的 `Debug` 脱敏，reload 观测和 health detail 也不应
 包含连接串。
 结构化 endpoint 的 username/password 只用于反序列化与连接构造；再次序列化配置时仅保留
 `base_url`，避免 Secret 被写入配置快照或管理接口输出。

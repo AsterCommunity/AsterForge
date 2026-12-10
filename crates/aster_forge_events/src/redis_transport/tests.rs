@@ -235,3 +235,23 @@ async fn an_unreachable_redis_is_a_typed_unavailable_driver_error() {
         assert!(!text.contains("hunter2"), "{text}");
     }
 }
+
+/// A blank endpoint (the configuration's default) never opens a bus: the error names the
+/// configuration key the product passed (#626).
+#[test]
+fn a_blank_endpoint_is_refused_naming_the_field() {
+    for blank in [CredentialedUrl::default(), CredentialedUrl::from(" ")] {
+        let Err(error) = RedisEventBus::open(&blank, "config_sync.endpoint", EVENTS) else {
+            panic!("a blank endpoint must not open a bus");
+        };
+        let RedisEventBusError::Open(aster_forge_redis::RedisClientError::InvalidEndpoint(source)) =
+            &error
+        else {
+            panic!("{error:?}");
+        };
+        assert!(
+            source.to_string().contains("config_sync.endpoint"),
+            "{source}"
+        );
+    }
+}

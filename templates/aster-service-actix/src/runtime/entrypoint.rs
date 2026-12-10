@@ -51,7 +51,7 @@ fn prepare_runtime_directories(config: &crate::config::AppConfig) -> crate::erro
         .database
         .url
         .as_ref()
-        .and_then(aster_forge_db::DatabaseUrl::as_url)
+        .and_then(aster_forge_utils::url::CredentialedUrl::as_url)
     {
         create_sqlite_parent_dir(database_url)?;
     }

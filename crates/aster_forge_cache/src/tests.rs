@@ -599,3 +599,54 @@ fn a_health_check_error_keeps_a_safe_driver_source() {
     let text = format!("{error} {error:?} {source}");
     assert!(!text.contains("alice"), "{text}");
 }
+
+/// A blank endpoint is a configuration error naming the key, for both the URL and the
+/// base-URL form, and the Redis backend never starts with one: not even under
+/// `FallbackToMemory`, which covers an unreachable Redis only (#626).
+#[cfg(feature = "redis")]
+#[tokio::test]
+async fn a_blank_redis_endpoint_refuses_startup_naming_the_field() {
+    use aster_forge_config::{ConfigCoreError, ValidatableConfig};
+    for (endpoint, field) in [
+        (CredentialedUrl::default(), "cache.endpoint"),
+        (CredentialedUrl::from("  "), "cache.endpoint"),
+        (
+            CredentialedUrl::Credentials {
+                base_url: " ".to_owned(),
+                username: None,
+                password: Some("secret".to_owned()),
+            },
+            "cache.endpoint.base_url",
+        ),
+    ] {
+        let config = CacheConfig {
+            backend: "redis".to_owned(),
+            endpoint,
+            default_ttl: 60,
+        };
+        let Err(ConfigCoreError::InvalidSetting { field: refused, .. }) = config.validate() else {
+            panic!("{field}: a blank endpoint must not validate");
+        };
+        assert_eq!(refused, field);
+
+        // `create_cache` refuses it too, when a product skips validation.
+        let Err(error) = super::create_cache(
+            &config,
+            CacheBackendFailurePolicy::FallbackToMemory,
+            crate::CacheMetrics::disabled(),
+        )
+        .await
+        else {
+            panic!("{field}: a blank endpoint must not start a cache");
+        };
+        assert!(!error.is_unavailable(), "{error:?}");
+        let chain = std::iter::successors(Some(&error as &dyn std::error::Error), |error| {
+            error.source()
+        })
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(": ");
+        assert!(chain.contains("cache.endpoint"), "{chain}");
+        assert!(chain.contains("must not be empty"), "{chain}");
+    }
+}

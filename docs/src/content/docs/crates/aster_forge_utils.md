@@ -360,6 +360,30 @@ URL 和未经 percent-encoding 的原始凭据，并通过 `url::Url::set_userna
 
 产品侧应在配置加载、API handler 或 service 边界映射成具体错误。不要把 `UtilsError` 直接作为产品 API error 类型。
 
+### 带凭据的连接 URL：`url::CredentialedUrl`
+
+Forge 连接的每个数据库、缓存和消息代理端点都是同一个类型（#626）：`[database] url`、`[cache] endpoint`、`[config_sync] endpoint`。原来的 `aster_forge_db::DatabaseUrl`、`aster_forge_redis::RedisEndpoint`、`aster_forge_cache::CacheEndpoint`、`aster_forge_config::ConfigSyncEndpoint` 形状完全相同，已合并为这一个，没有别名。
+
+```rust
+pub enum CredentialedUrl {
+    Url(String),                                   // 完整 URL，凭据已 percent-encode 在里面
+    Credentials { base_url: String, username: Option<String>, password: Option<String> },
+}
+```
+
+```toml
+url = "postgres://user:pass@db.internal/app"
+url = { base_url = "postgres://db.internal:5432/app", username = "RAW", password = "RAW" }
+```
+
+- serde（`serde` feature）：untagged，字符串或 inline table 两种写法；序列化只写 `base_url`，从不写 username/password。配置文件和 `ASTER__*` 环境变量的写法不变。
+- `Debug` 只打印变体（`CredentialedUrl::Url(<redacted>)`），没有 `Display`。
+- `From<String>` / `From<&str>`（`Url` 变体），`Default` 是空的 `Url`，即“没有配置”。
+- `as_url()`：是完整 URL 时返回它。`is_blank()`：URL 或 base URL 为空或只有空白。
+- `resolve(field)`：连接用的 URL，空白先被拒绝，再把原始凭据经 `url_with_credentials` 编码进 base URL；错误是 `UtilsError::InvalidUrl { field, .. }`，`field` 是配置键（如 `"database.url"`），不含 URL 和凭据。结果带凭据，只交给驱动。
+
+各消费方只保留自己的规则：db 校验 scheme 和后端是否编译，redis 校验 TLS scheme，cache 和 config 在 `backend = "redis"` 时要求 endpoint 非空。空白 URL 在每个消费方都在启动时被拒绝，错误写出配置键。
+
 ### 启动错误的运维视图：`error::OperatorDetail`
 
 `aster_forge_utils::error::OperatorDetail<'_>` 是所有启动错误共用的运维视图：会让服务起不来的错误类型（如 `aster_forge_db_migration::ForgeMigrationsError`、`MigrationLockError`）从 `operator_detail()` 返回它，它的 `Display` 写出整条错误链，并写出每一环在自己的 `Display`、`Debug`、`source()` 里藏起来的原文（失败 SQL 的驱动消息、旧表导入的拒绝原因、配置解析错误）。错误类型用 `OperatorDetail::new(&error).revealing(reveal)` 构造它：`reveal` 对某一环返回被藏起来的内部错误。`Debug` 只显示错误本身（已脱敏）的 `Debug`。

@@ -249,3 +249,41 @@ fn config_sync_runtime_can_use_explicit_runtime_id() {
     assert_eq!(runtime.namespace(), &TEST_NAMESPACE);
     assert_eq!(runtime.runtime_id(), "runtime-explicit");
 }
+
+/// A Redis config sync without an endpoint (the default, whitespace, or a blank base URL) is a
+/// configuration error naming the key, both when the configuration is validated and when the
+/// runtime is built: it never starts (#626).
+#[cfg(feature = "redis-pubsub")]
+#[test]
+fn a_blank_redis_endpoint_refuses_startup_naming_the_field() {
+    use crate::ValidatableConfig;
+    for (endpoint, field) in [
+        (CredentialedUrl::default(), "config_sync.endpoint"),
+        (CredentialedUrl::from(" "), "config_sync.endpoint"),
+        (
+            CredentialedUrl::Credentials {
+                base_url: String::new(),
+                username: None,
+                password: Some("secret".to_owned()),
+            },
+            "config_sync.endpoint.base_url",
+        ),
+    ] {
+        let config = ConfigSyncConfig {
+            backend: super::super::CONFIG_SYNC_BACKEND_REDIS.to_owned(),
+            endpoint,
+        };
+        for error in [
+            config.validate().expect_err("validate"),
+            build_config_sync_runtime(&config, TEST_NAMESPACE)
+                .err()
+                .expect("build refuses it"),
+        ] {
+            assert!(
+                matches!(&error, ConfigCoreError::InvalidSetting { field: refused, .. } if *refused == field),
+                "{field}: {error:?}"
+            );
+            assert!(!format!("{error} {error:?}").contains("secret"));
+        }
+    }
+}

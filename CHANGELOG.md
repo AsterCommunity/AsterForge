@@ -1799,6 +1799,34 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **One credentialed URL type, `aster_forge_utils::url::CredentialedUrl` (breaking,
+  `aster_forge_utils`, `aster_forge_db`, `aster_forge_redis`, `aster_forge_cache`,
+  `aster_forge_events`, `aster_forge_config`, #626)** — `aster_forge_db::DatabaseUrl`,
+  `aster_forge_redis::RedisEndpoint`, `aster_forge_cache::CacheEndpoint` and
+  `aster_forge_config::ConfigSyncEndpoint` were one shape, `Url(String) | Credentials { base_url,
+  username, password }`, with four redacting `Debug`s and four resolutions. They are one type,
+  with no aliases: serde untagged (utils feature `serde`; credentials never serialized), a
+  redacting `Debug`, `Default` (an empty `Url`), `From<String>` / `From<&str>`, `as_url()`,
+  `is_blank()` and `resolve(field)`. **Configuration files and environment variables are
+  unchanged**: the same string or inline table, the same keys.
+  - Removed with the types: the `url()` / `credentials()` constructors and `as_url_mut()` (match
+    on `CredentialedUrl::Url`), and `DatabaseConfig::with_credentials` (`DatabaseConfig::new`
+    takes any `Into<CredentialedUrl>`).
+  - `aster_forge_redis::client(&endpoint, field)` takes the configuration key it reports.
+    `RedisEventBus::from_url` + `::from_credentials` are one `RedisEventBus::open(&endpoint,
+    field, topic)`, and `RedisConfigChangeNotifier::from_url` + `::from_credentials` one
+    `RedisConfigChangeNotifier::open(&endpoint, field, topic)`.
+  - A blank URL (the `Default`) never starts a component: the database (`EmptyUrl`, now naming
+    `database.url`), the cache (`cache.endpoint`; `FallbackToMemory` does not start on the
+    fallback for it), config sync (`config_sync.endpoint`), a Redis client and an event bus all
+    refuse it with the configuration key.
+  - Product adoption (Drive, Ygg, Gate; ACME uses none): rename the types in
+    `src/config/schema.rs` / `deployment.rs` / `loader.rs` and the CLI database helpers; replace
+    the `cache_endpoint_is_blank` / `config_sync_endpoint_is_blank` helpers with `is_blank()`;
+    Gate `src/config/loader.rs:102` `as_url_mut()` becomes `if let CredentialedUrl::Url(url) =
+    &mut config.database.url`; Drive `src/services/events/storage_change/transport.rs:29` becomes
+    `RedisEventBus::open(&config.endpoint, "config_sync.endpoint", topic)`.
+
 - **An unreachable Redis at startup no longer means memory until a restart (breaking,
   `aster_forge_cache`, `aster_forge_redis`, #614)** — under
   `CacheBackendFailurePolicy::FallbackToMemory`, a Redis that did not answer at startup used to
