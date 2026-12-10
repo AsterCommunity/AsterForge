@@ -917,9 +917,8 @@ let owner_name = &user.name; // `Locked` 解引用到这一行；放弃见证用
   不增加任何保护，`SKIP LOCKED` 也没有可跳过的行。
 - sea-orm / sea-query 的其余加锁方法（`QuerySelect::{lock, lock_shared, lock_with_behavior}`，
   `SelectStatement::{lock, lock_shared, lock_exclusive, lock_with_behavior, lock_with_tables, lock_with_tables_behavior}`）
-  被 clippy 拒绝：它们不要求 `InTransaction`，也不给见证，可以在连接池上跑，锁随语句结束。Forge 目前用本地条目
-  （`clippy.toml` 的 `# END` 之后，`lock::lock_family_canary` 守住路径），aster-automation 的契约以 `since: 0.1.0-beta.1`
-  带上它们后，pin 升级时并入托管块。没有实体的原始 sea-query 语句（运行时才知道表名，没有 Model 可做见证）在语句上写
+  被 clippy 拒绝：它们不要求 `InTransaction`，也不给见证，可以在连接池上跑，锁随语句结束。这些条目在 aster-automation
+  契约 v0.1.6 的托管块里（`since: 0.1.0-beta.1`，产品升到 beta.1 时一并生效），`lock::lock_family_canary` 守住路径。没有实体的原始 sea-query 语句（运行时才知道表名，没有 Model 可做见证）在语句上写
   `#[expect]`，理由写明它所在的事务和加锁顺序；Forge 里只有三处：账号导入修复和 name-key 回填的两处。
 
 `Locked` 像锁守卫一样解引用（`Deref`）到行，所以仓储函数直接返回见证，调用方照旧读字段；没有单独的 `row()`。
