@@ -366,8 +366,8 @@ streams 会随 transport stream 一起释放。
   其他标签资源每个资源解析一次、读一次状态，不论有几个列表提到它。
 - 修改还要检查父集合：`resolve_parent` 解析一次父级，得到 `DavParent<T>`，再传给 `enforce_parent_collection` 和
   `enforce_parent_unlocked`。这两个函数只收 `DavParent`，不能传入别的资源。
-- 列目录时，`DavDirectoryEnumerator::Collection` 决定 page request 怎样指明集合，通常就是产品的已解析值，分页不再解析路径。
-  递归 COPY/MOVE/DELETE 执行器只知道根以下集合的路径，对每个要列的集合调用一次 `collection_at`，同一个枚举器两边都能用。
+- 列目录时，page request 用枚举器的 `DavResolve::Target`（`DavDirectoryEnumerator: DavResolve`）指明集合，分页不再解析路径。
+  递归 COPY/MOVE/DELETE 执行器只知道根以下集合的路径，对每个要列的集合调用一次 `resolve`；解析只有这一个端口，同一个枚举器两边都能用。
 
 ```rust
 // 每个请求一次。
@@ -661,15 +661,15 @@ sink write failure 分类，并携带 `DavMultiStatusProgress`。stream 在取�
 目录遍历使用独立的 `DavDirectoryEnumerator`，不再通过 `DavFileSystem::read_dir` 返回一个可能
 在创建 stream 前已经全量收集的伪流。产品 adapter 定义自己的 opaque associated cursor 和
 page entry 类型；metadata 随 page entry 一起返回，允许产品批量查询，避免协议 contract 强制
-逐 entry metadata N+1。page request 用 associated `Collection` 指明集合，通常是产品的已解析值；递归执行器
-对每个要列的集合调用一次 `collection_at(path)` 得到它，不是每页一次。
+逐 entry metadata N+1。page request 用枚举器解析出的 `Target` 指明集合；递归执行器
+对每个要列的集合调用一次 `resolve(path)` 得到它，不是每页一次。
 
 ```rust
 let mut state = aster_forge_webdav::methods::traversal::DavDirectoryPageState::new();
 let limits = aster_forge_webdav::methods::traversal::DavDirectoryPageLimits::new(256, 10_000)?;
 let page = aster_forge_webdav::methods::traversal::read_next_directory_page(
     &enumerator,
-    &collection, // E::Collection, e.g. the request's resolved target
+    &collection, // E::Target: the request's resolved target
     &mut state,
     256,
     limits,

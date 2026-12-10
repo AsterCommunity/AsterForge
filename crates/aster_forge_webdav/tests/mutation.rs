@@ -20,7 +20,8 @@ use aster_forge_webdav::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
-        DavDirectoryPage, DavDirectoryPageRequest, DavLockRefusal, DavMetaData, DavResourceKind,
+        DavDirectoryPage, DavDirectoryPageRequest, DavLockRefusal, DavMetaData, DavResolve,
+        DavResolveError, DavResourceKind, DavTarget,
     },
     wire::headers::{DavOverwrite, DavTreeDepth},
     wire::multistatus::DavMultiStatusLimits,
@@ -134,15 +135,20 @@ impl Enumerator {
     }
 }
 
-impl DavDirectoryEnumerator for Enumerator {
-    type Collection = Listed;
-    type Cursor = usize;
-    type Entry = Entry;
+impl DavTarget for Listed {
+    fn path(&self) -> &DavPath {
+        &self.path
+    }
+}
 
-    fn collection_at<'a>(
+/// The walk resolves each collection it lists once; `named` records the resolutions.
+impl DavResolve for Enumerator {
+    type Target = Listed;
+
+    fn resolve<'a>(
         &'a self,
         path: &'a DavPath,
-    ) -> impl Future<Output = Result<Listed, DavBackendError>> + Send + 'a {
+    ) -> impl Future<Output = Result<Listed, DavResolveError>> + Send + 'a {
         let mut named = self.named.lock().unwrap();
         named.push(path.as_str().to_owned());
         let listed = Listed {
@@ -151,10 +157,15 @@ impl DavDirectoryEnumerator for Enumerator {
         };
         std::future::ready(Ok(listed))
     }
+}
+
+impl DavDirectoryEnumerator for Enumerator {
+    type Cursor = usize;
+    type Entry = Entry;
 
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Target, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     {
         self.pages.lock().unwrap().push(request.collection.naming);

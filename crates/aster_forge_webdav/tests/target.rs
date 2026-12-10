@@ -189,13 +189,8 @@ impl DavFileSystem for Namespace {
 
 /// A listing of a resolved collection: each page starts from the target, never from a path.
 impl DavDirectoryEnumerator for Namespace {
-    type Collection = Counted;
     type Cursor = usize;
     type Entry = Member;
-
-    async fn collection_at(&self, path: &DavPath) -> Result<Counted, DavBackendError> {
-        Ok(self.resolve(path).await?)
-    }
 
     fn read_directory_page<'a>(
         &'a self,

@@ -338,8 +338,8 @@ pub trait DavDirectoryEntry: Send {
 /// [`DavDirectoryEnumerator::read_directory_page`] receives a non-zero `maximum_entries` value.
 /// The backend must return no more than that number of entries.
 pub struct DavDirectoryPageRequest<'a, K, C> {
-    /// Collection whose children are enumerated, as the enumerator identifies it
-    /// ([`DavDirectoryEnumerator::Collection`]).
+    /// Collection whose children are enumerated, as the enumerator resolved it
+    /// ([`DavResolve::resolve`], the one resolution port): paging resolves no path.
     pub collection: &'a K,
     /// Continuation cursor from the previous page, if any.
     pub cursor: Option<&'a C>,
@@ -381,35 +381,17 @@ pub struct DavDirectoryPage<E, C> {
 }
 
 /// Product adapter for stable, bounded directory enumeration.
-pub trait DavDirectoryEnumerator: Send + Sync {
-    /// How a page request names its collection: the product's resolved value (for example its
-    /// [`DavTarget`], or a collection handle made from it), so paging resolves no path.
-    type Collection: Send + Sync;
+pub trait DavDirectoryEnumerator: DavResolve {
     /// Opaque, product-owned continuation cursor type.
     type Cursor: Eq + Hash + Send + Sync;
     /// Entry type yielded by pages of this enumerator.
     type Entry: DavDirectoryEntry;
 
-    /// Names the collection at `path` for listing.
-    ///
-    /// The recursive COPY, MOVE and DELETE executor knows only the paths of the collections below
-    /// the request's resource. It calls this once for each collection it lists, never once per
-    /// page.
-    ///
-    /// # Errors
-    ///
-    /// Returns a backend error when the collection cannot be resolved; the walk reports it for
-    /// that collection.
-    fn collection_at<'a>(
-        &'a self,
-        path: &'a DavPath,
-    ) -> impl Future<Output = Result<Self::Collection, DavBackendError>> + Send + 'a;
-
     /// Returns one page satisfying the bounds and ordering contract on
     /// [`DavDirectoryPageRequest`] and [`DavDirectoryPage`].
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Target, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     + Send
     + 'a;

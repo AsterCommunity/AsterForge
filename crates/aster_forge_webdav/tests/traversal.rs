@@ -16,7 +16,8 @@ use aster_forge_webdav::{
     path::DavPath,
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavDirectoryEntry, DavDirectoryEnumerator,
-        DavDirectoryPage, DavDirectoryPageRequest, DavMetaData,
+        DavDirectoryPage, DavDirectoryPageRequest, DavMetaData, DavResolve, DavResolveError,
+        DavTarget,
     },
 };
 
@@ -262,21 +263,33 @@ impl RecordingEnumerator {
     }
 }
 
+/// A collection the enumerator resolved: paging names it, never a path.
+struct Collection(DavPath);
+
+impl DavTarget for Collection {
+    fn path(&self) -> &DavPath {
+        &self.0
+    }
+}
+
+impl DavResolve for RecordingEnumerator {
+    type Target = Collection;
+
+    fn resolve<'a>(
+        &'a self,
+        path: &'a DavPath,
+    ) -> impl Future<Output = Result<Collection, DavResolveError>> + Send + 'a {
+        std::future::ready(Ok(Collection(path.clone())))
+    }
+}
+
 impl DavDirectoryEnumerator for RecordingEnumerator {
-    type Collection = DavPath;
     type Cursor = u64;
     type Entry = TestEntry;
 
-    fn collection_at<'a>(
-        &'a self,
-        path: &'a DavPath,
-    ) -> impl Future<Output = Result<DavPath, DavBackendError>> + Send + 'a {
-        std::future::ready(Ok(path.clone()))
-    }
-
     fn read_directory_page<'a>(
         &'a self,
-        request: DavDirectoryPageRequest<'a, Self::Collection, Self::Cursor>,
+        request: DavDirectoryPageRequest<'a, Self::Target, Self::Cursor>,
     ) -> impl Future<Output = Result<DavDirectoryPage<Self::Entry, Self::Cursor>, DavBackendError>>
     {
         self.calls
@@ -327,7 +340,7 @@ fn pager_applies_product_limit_preserves_cursor_and_stops_after_completion() {
                 next_cursor: None,
             },
         ]);
-        let path = DavPath::new("/docs/").expect("path");
+        let path = Collection(DavPath::new("/docs/").expect("path"));
         let mut state = DavDirectoryPageState::default();
         assert_eq!(state, DavDirectoryPageState::new());
         let limits = page_limits(2, 2);
@@ -395,7 +408,7 @@ fn pager_checks_cancellation_before_requesting_the_next_page() {
                 next_cursor: None,
             },
         ]);
-        let path = DavPath::new("/docs/").expect("path");
+        let path = Collection(DavPath::new("/docs/").expect("path"));
         let mut state = DavDirectoryPageState::new();
         let cancellation = ToggleCancellation::new();
         read_next_directory_page(
@@ -430,7 +443,7 @@ fn pager_checks_cancellation_before_requesting_the_next_page() {
 #[test]
 fn pager_preserves_state_on_invalid_limit_page_or_backend_failure() {
     futures::executor::block_on(async {
-        let path = DavPath::new("/docs/").expect("path");
+        let path = Collection(DavPath::new("/docs/").expect("path"));
         let enumerator = RecordingEnumerator::new([DavDirectoryPage {
             entries: vec![TestEntry::new("b"), TestEntry::new("a")],
             next_cursor: None,
@@ -535,7 +548,7 @@ fn pager_preserves_state_on_invalid_limit_page_or_backend_failure() {
 #[test]
 fn pager_rejects_cross_page_order_regressions_cursor_cycles_and_page_exhaustion() {
     futures::executor::block_on(async {
-        let path = DavPath::new("/docs/").expect("path");
+        let path = Collection(DavPath::new("/docs/").expect("path"));
         let cross_page = RecordingEnumerator::new([
             DavDirectoryPage {
                 entries: vec![TestEntry::new("b")],
