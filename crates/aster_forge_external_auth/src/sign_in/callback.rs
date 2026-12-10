@@ -285,8 +285,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         })
     }
 
-    /// A new identity, judged under the provider's lock: the address ([`vouched`]), then its
-    /// owner ([`owned`], read after the lock), then whether the provider creates the account.
+    /// A new identity, judged under the provider's lock: the address ([`vouched`]), then whether
+    /// an account has it (read after the lock), then whether the provider creates the account.
     async fn judge_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
