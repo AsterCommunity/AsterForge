@@ -41,10 +41,9 @@ fn target(path: &str) -> PathTarget {
 
 /// A `method` request to `path` whose `If` header is `if_header`, parsed as a transport does.
 fn head(method: DavMethod, path: &str, if_header: Option<&IfHeader>) -> DavRequestHead {
-    let origin = DavRequestOrigin {
-        scheme: "https".to_owned(),
-        host: "dav.example".to_owned(),
-    };
+    let origin = "https://dav.example"
+        .parse::<DavRequestOrigin>()
+        .expect("origin");
     let uri: http::Uri = format!("/webdav{path}").parse().expect("request URI");
     let target = DavRequestHead::parse_target(&uri, "/webdav", &origin).expect("request target");
     let mut head = DavRequestHead::parse_known_method(DavMethod::Get, &target, &HeaderMap::new())

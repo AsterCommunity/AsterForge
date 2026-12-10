@@ -5,13 +5,13 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Before Making Changes
 
 1. Read `Cargo.toml`, `src/lib.rs`, the target protocol module, and the corresponding `tests/*.rs` files.
-   Modules are grouped by role: `src/wire/` (request heads, headers, XML, responses), `src/methods/` (per-method planning), `src/discovery/` (capabilities, extensions, preferences), `src/ports/` (product backends, credentials, events), and `src/transport/` (the optional Actix and Axum adapters); `src/path.rs` stays at the root. Each public item has one path, in its module; `src/lib.rs` re-exports nothing.
+   Modules are grouped by role: `src/wire/` (request heads, headers, XML, responses), `src/methods/` (per-method planning), `src/discovery/` (capabilities, extensions, preferences), `src/ports/` (product backends and credentials), and `src/transport/` (the optional Actix and Axum adapters); `src/path.rs` and `src/observe.rs` (the values a product reports to its own event sink; Forge publishes nothing) stay at the root. Each public item has one path, in its module; `src/lib.rs` re-exports nothing.
 2. For XML changes, first determine whether `aster_forge_xml` should provide a generic upstream primitive. Keep only DAV grammar, selection, and response composition here.
 3. Use downstream projects only to validate adapters. Authentication, permissions, workspace scope, storage, quota, persistence, and audit remain product-owned.
 
 ## Ownership Boundaries
 
-- This crate owns the WebDAV and DeltaV protocol engine: path, header, and body parsing; preconditions; LOCK; properties; COPY/MOVE/DELETE/PUT/GET/HEAD planning; response grammar; backend ports; events; and the optional Actix adapter.
+- This crate owns the WebDAV and DeltaV protocol engine: path, header, and body parsing; preconditions; LOCK; properties; COPY/MOVE/DELETE/PUT/GET/HEAD planning; response grammar; backend ports; operation observation values; and the optional Actix and Axum adapters.
 - `aster_forge_xml` owns bounded parsing, streaming, writing, safety limits, and namespace primitives. This crate owns DAV XML semantics.
 - Products own Basic account authentication, rate limiting, principals and workspace permissions, file/blob/quota/storage policy, dead-property and lock persistence, business transactions, audit, and notifications.
 

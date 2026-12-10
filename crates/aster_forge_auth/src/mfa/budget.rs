@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use aster_forge_cache::{GcraDecision, GcraError, GcraFallback, GcraLimitConfig, GcraLimiter};
-use aster_forge_db::schema::ReverseDns;
+use aster_forge_utils::reverse_dns::ReverseDns;
 
 use crate::AccountId;
 

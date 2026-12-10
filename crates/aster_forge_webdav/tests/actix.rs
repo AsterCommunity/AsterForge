@@ -25,7 +25,7 @@ use aster_forge_webdav::{
         DavMultiStatusLimits, DavMultiStatusSourceError, multistatus_stream_response,
         multistatus_stream_response_with_cancellation,
     },
-    wire::request::{DavMethod, DavMethodSet},
+    wire::request::{DavMethod, DavMethodSet, DavRequestOrigin},
     wire::response::{DavBodyError, DavResponse, DavResponseBody},
     wire::xml::DavRequestedProperty,
     wire::xml::response::DavMultiStatusItem,
@@ -334,15 +334,17 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
 
 #[test]
 fn unknown_methods_still_parse_and_validate_the_request_target_first() {
+    let origin: DavRequestOrigin = "https://dav.example".parse().expect("origin");
     let unknown = actix_web::test::TestRequest::default()
         .method(Method::from_bytes(b"TARGET-METHOD").expect("unknown method"))
         .uri("/webdav/folder/file.txt")
         .to_http_request();
-    let target = aster_forge_webdav::transport::actix::request_target(&unknown, "/webdav")
-        .expect("unknown method target should parse");
+    let target =
+        aster_forge_webdav::transport::actix::request_target(&unknown, "/webdav", Some(&origin))
+            .expect("unknown method target should parse");
     assert_eq!(target.target().as_str(), "/folder/file.txt");
     assert!(
-        aster_forge_webdav::transport::actix::request_head(&unknown, "/webdav")
+        aster_forge_webdav::transport::actix::request_head(&unknown, "/webdav", Some(&origin))
             .expect("target should parse")
             .is_none()
     );
@@ -351,7 +353,10 @@ fn unknown_methods_still_parse_and_validate_the_request_target_first() {
         .method(Method::from_bytes(b"TARGET-METHOD").expect("unknown method"))
         .uri("/outside/file.txt")
         .to_http_request();
-    assert!(aster_forge_webdav::transport::actix::request_head(&outside, "/webdav").is_err());
+    assert!(
+        aster_forge_webdav::transport::actix::request_head(&outside, "/webdav", Some(&origin))
+            .is_err()
+    );
 }
 
 fn actix_snapshot() -> aster_forge_webdav::discovery::capability::DavCapabilitySnapshot {

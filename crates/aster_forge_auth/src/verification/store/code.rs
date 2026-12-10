@@ -43,6 +43,74 @@ impl VerificationTokenStore {
         check_holder(txn, subject)?;
         let db = &txn.transaction();
         let ensured = ensure_locked(db, purpose, subject).await?;
+        self.write_code(
+            db,
+            ensured,
+            purpose,
+            subject,
+            target,
+            policy,
+            attempts(policy),
+        )
+        .await
+    }
+
+    /// [`Self::issue_code_in`] for an account's code mailed again to the same target (address and
+    /// binding): the new code keeps the attempts the one it replaces had left, so mailing again
+    /// never adds attempts. A code for another target starts with the policy's. `None` when none
+    /// are left: nothing is written, and only a new target (a new sign-in) gets a code.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn reissue_code_in(
+        &self,
+        txn: &AuthTxn<'_, Token, crate::stage::AccountHeld>,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        target: &VerificationTarget,
+        policy: CodePolicy,
+    ) -> Result<Option<IssuedCode>> {
+        check_holder(txn, subject)?;
+        let db = &txn.transaction();
+        let ensured = ensure_locked(db, purpose, subject).await?;
+        let same_target = ensured.kind == CODE
+            && ensured.target.as_deref() == Some(target.value())
+            && ensured.binding.as_deref() == target.binding();
+        let attempts_left = if same_target {
+            ensured.attempts_left
+        } else {
+            attempts(policy)
+        };
+        if attempts_left <= 0 {
+            return Ok(None);
+        }
+        let issued = self
+            .write_code(
+                db,
+                ensured,
+                purpose,
+                subject,
+                Some(target),
+                policy,
+                attempts_left,
+            )
+            .await?;
+        Ok(Some(issued))
+    }
+
+    /// Writes a new code over the row `ensured` locked, with `attempts_left`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the locked row, its key, the target, the policy and the attempts are one issue"
+    )]
+    async fn write_code(
+        &self,
+        db: &impl aster_forge_db::transaction::InTransaction,
+        ensured: aster_forge_db::lock::Locked<'_, token::Model>,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        target: Option<&VerificationTarget>,
+        policy: CodePolicy,
+        attempts_left: i16,
+    ) -> Result<IssuedCode> {
         // Short codes can repeat: a new code equal to the superseded one (read under the lock;
         // the placeholder's random hash when there was none) would let the old message's code
         // verify for the new issue, so it is drawn again.
@@ -58,7 +126,7 @@ impl VerificationTokenStore {
             subject,
             kind: CODE,
             target,
-            attempts: attempts(policy),
+            attempts: attempts_left,
             lifetime: policy.ttl(),
         };
         let expires_at = write_issue(db, issue, now, token_hash, &issue_id).await?;
@@ -84,6 +152,31 @@ impl VerificationTokenStore {
     pub async fn consume_code_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        input: &str,
+    ) -> Result<CodeVerdict> {
+        self.consume_code(txn, purpose, subject, input).await
+    }
+
+    /// [`Self::consume_code_in`] for an account's own code, at any stage after its lock: the
+    /// second-factor step checks an email code at the `Mfa` stage, then completes the sign-in
+    /// there. An account subject's rows are locked only under that account's lock (every store
+    /// checks the holder), so where they sit in the lock order cannot deadlock two transactions.
+    #[cfg(feature = "mfa")]
+    pub(crate) async fn consume_account_code_in<S>(
+        &self,
+        txn: &AuthTxn<'_, S, crate::stage::AccountHeld>,
+        purpose: &VerificationPurpose,
+        subject: &VerificationSubject,
+        input: &str,
+    ) -> Result<CodeVerdict> {
+        self.consume_code(txn, purpose, subject, input).await
+    }
+
+    async fn consume_code<S, H: Holder>(
+        &self,
+        txn: &AuthTxn<'_, S, H>,
         purpose: &VerificationPurpose,
         subject: &VerificationSubject,
         input: &str,

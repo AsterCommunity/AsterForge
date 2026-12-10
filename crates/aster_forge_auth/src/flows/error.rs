@@ -71,6 +71,18 @@ pub enum FlowError<E> {
     /// The password could not be verified (the hash workers are closed or failed).
     #[error("password verification failed")]
     PasswordWork(#[from] PasswordWorkError),
+    /// An administrative batch names one kind of change twice, or disables the account together
+    /// with a temporary password: nothing was asked or written. A product bug.
+    #[error("the administrative changes conflict")]
+    ConflictingChanges,
+    /// An administrator's new address was taken by another account between the batch's check and
+    /// its write (a concurrent registration or change): the transaction rolls back. Ask again.
+    #[error("the new address was taken meanwhile")]
+    AddressTakenMeanwhile,
+    /// The MFA store failed (an administrator removing the second factors).
+    #[cfg(feature = "mfa")]
+    #[error("the MFA store failed")]
+    Mfa(#[from] crate::mfa::MfaStoreError),
     /// A product hook failed.
     #[error("a product hook failed")]
     Hook(#[source] E),
@@ -109,7 +121,13 @@ impl<E> FlowError<E> {
             | Self::KeyTaken
             | Self::PasswordWork(_)
             | Self::Disabled
+            | Self::ConflictingChanges
+            | Self::AddressTakenMeanwhile
             | Self::NotAwaitingActivation => false,
+            #[cfg(feature = "mfa")]
+            Self::Mfa(crate::mfa::MfaStoreError::Database(error)) => error.is_retryable(),
+            #[cfg(feature = "mfa")]
+            Self::Mfa(_) => false,
             Self::Hook(error) => hook(error),
         }
     }
