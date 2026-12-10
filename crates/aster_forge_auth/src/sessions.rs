@@ -475,6 +475,10 @@ impl Sessions {
     ///
     /// [`AccountStoreError::Database`].
     pub async fn revoke_in<S>(&self, held: &Held<'_, S>, session: &SessionId) -> Result<bool> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         let revoked = entity::Entity::update_many()
             .col_expr(
                 Column::RevokedAt,

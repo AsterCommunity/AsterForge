@@ -203,10 +203,7 @@ impl HttpClientBuilder {
             builder = builder.resolve_to_addrs(&host, &addrs);
         }
         let client = builder.build().map_err(HttpClientBuildError::new)?;
-        Ok(match self.observer {
-            Some(observer) => HttpClient::observed(client, observer),
-            None => client.into(),
-        })
+        Ok(HttpClient::built(client, self.observer))
     }
 
     /// Blocking transport for synchronous SDK exporters. Construct/drop outside an async runtime.

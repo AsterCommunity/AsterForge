@@ -265,6 +265,10 @@ async fn the_recheck_sees_the_holders_change(fixture: &Fixture) {
         "the writer waits for row 1",
     )
     .await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: the holder changes the one row it locked"
+    )]
     Entity::update_many()
         .col_expr(Column::Value, Expr::value(5))
         .filter(Column::Id.eq(1))

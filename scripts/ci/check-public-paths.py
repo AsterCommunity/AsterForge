@@ -82,9 +82,7 @@ ALLOWED_PAIRS: dict[tuple[str, str, str], str] = {
 
 # (file, re-exported item) -> the issue that removes the finding (rules 1 to 3). Frozen: only
 # shrinks (test_check_public_paths.py holds the set at #616).
-PENDING_REEXPORTS: dict[tuple[str, str], int] = {
-    ("crates/aster_forge_middleware/src/rate_limit.rs", "GcraLimitConfig"): 615,
-}
+PENDING_REEXPORTS: dict[tuple[str, str], int] = {}
 
 HOW = "RFC 0004 (docs/src/content/docs/en/rfcs/0004-public-paths-and-module-layout.md)"
 

@@ -188,6 +188,10 @@ async fn start_rolled_back(
 }
 
 async fn set_login_expiry(db: &DatabaseConnection, state: &StateHash, expires_at: DateTime<Utc>) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: moves one login flow's expiry outside the store"
+    )]
     login_flow::Entity::update_many()
         .col_expr(login_flow::Column::ExpiresAt, Expr::value(expires_at))
         .filter(login_flow::Column::StateHash.eq(state.as_str()))
@@ -197,6 +201,10 @@ async fn set_login_expiry(db: &DatabaseConnection, state: &StateHash, expires_at
 }
 
 async fn set_pending_expiry(db: &DatabaseConnection, flow: &FlowHash, expires_at: DateTime<Utc>) {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test fixture: moves one pending flow's expiry outside the store"
+    )]
     pending_flow::Entity::update_many()
         .col_expr(pending_flow::Column::ExpiresAt, Expr::value(expires_at))
         .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))

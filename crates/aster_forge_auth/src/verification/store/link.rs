@@ -240,6 +240,10 @@ impl VerificationTokenStore {
             log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         }
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        )]
         token::Entity::update_many()
             .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
             .col_expr(token::Column::AttemptsLeft, Expr::value(0_i16))
@@ -267,6 +271,10 @@ async fn shorten_expiry(
     if latest >= row.expires_at {
         return Ok(row.expires_at);
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+    )]
     token::Entity::update_many()
         .col_expr(token::Column::ExpiresAt, Expr::value(latest))
         .filter(key(subject, purpose))
