@@ -85,7 +85,7 @@ pub fn short_text(column: &'static str, max_chars: u32) -> ColumnDef {
 ///
 /// `column` is any [`IntoIden`], unlike the other size classes' `&'static str`: product migrations
 /// name their columns with `DeriveIden` enums, and the backfill step above is one of them
-/// (AsterDrive's `m20260606_000001_add_external_auth_provider_options` passes
+/// (`AsterDrive`'s `m20260606_000001_add_external_auth_provider_options` passes
 /// `ExternalAuthProviders::Options`), while Forge's own entries pass string constants (which are
 /// `IntoIden` too).
 #[must_use]
