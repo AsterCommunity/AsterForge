@@ -9,18 +9,18 @@
 //! contains the table (`run_product_migrations` with `aster_forge_audit::migrations()` extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
 use aster_forge_db::clock::{Clock, WaitBound};
-use aster_forge_db::lock::StampError;
+use aster_forge_db::lock::{KeyOrdered, StampError};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
-use aster_forge_db::transaction::InTransaction;
+use aster_forge_db::transaction::{self, InTransaction};
 use aster_forge_db::{DbError, DbHandles};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 
 mod batch;
 mod create;
@@ -61,6 +61,9 @@ pub(crate) const AUDIT_LOG_TRUNCATED_MAX_CHARACTERS: usize = 255;
 /// `MySQL`'s `TEXT` holds 65,535 bytes. The limit applies on every backend, so all three accept
 /// the same records and `MySQL` never truncates one.
 pub(crate) const AUDIT_LOG_DETAILS_MAX_BYTES: usize = 65_535;
+/// Rows one batch of [`AuditLogStore::delete_expired`] deletes at most, so one batch of keys is
+/// in memory at a time.
+const AUDIT_DELETE_BATCH: u32 = 256;
 
 /// The product-controlled value of an [`AuditLogCreate`] that [`AuditLogStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -416,39 +419,56 @@ impl AuditLogStore {
         create_rows_in(txn, self.rows_per_statement, requests, &self.clock).await
     }
 
-    /// Deletes the rows older than `retention` by the store's clock (created before its reading
-    /// minus `retention`), in one statement, and returns how many were deleted.
+    /// Deletes up to `limit` of the rows older than `retention` by the store's clock (created
+    /// before its reading minus `retention`), oldest first, and returns how many it deleted. A
+    /// return below `limit` means no expired row is left that no one holds; a product that
+    /// deletes on a schedule calls it again while it returns `limit`.
     ///
-    /// The reading is taken before the statement, which may wait for the row locks of a
-    /// product transaction writing audit rows; a reading that is stale by then only deletes
-    /// less. A retention reaching back before the Unix epoch, where no row is dated, deletes
-    /// nothing and touches no row. A zero retention deletes every row created before the
-    /// reading: products that let operators disable retention skip the call.
+    /// The rows go in batches of at most 256, one transaction each, through
+    /// [`KeyOrdered`] (#543): a batch reads the primary keys of its oldest expired rows, then
+    /// deletes them one primary key at a time in key order, skipping a row another transaction
+    /// holds (`SKIP LOCKED`, left for the next run). So it never reads more than one batch of keys
+    /// into memory, never waits for a product transaction, and never locks a range. The reading
+    /// is taken once, before the first batch. A retention reaching back before the Unix epoch,
+    /// where no row is dated, deletes nothing and touches no row. A zero retention deletes the
+    /// rows created before the reading: products that let operators disable retention skip the
+    /// call.
     ///
     /// # Errors
     ///
     /// [`AuditLogStoreError::Clock`] when the store's clock reads a time no backend stores
-    /// (nothing deleted), and [`AuditLogStoreError::Database`] when the statement fails.
-    pub async fn delete_expired(&self, retention: Duration) -> Result<u64> {
+    /// (nothing deleted), and [`AuditLogStoreError::Database`] when a statement fails; batches
+    /// deleted before it stay deleted.
+    pub async fn delete_expired(&self, retention: Duration, limit: NonZeroU32) -> Result<u64> {
         let now = self
             .clock
-            .now_unlocked(WaitBound::RowLocksOf(
-                "a product transaction creating audit rows",
-            ))
+            .now_unlocked(WaitBound::NoLock)
             .map_err(AuditLogStoreError::Clock)?;
         let Some(cutoff) = retention_cutoff(now, retention) else {
             return Ok(0);
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: several rows: the retention delete by created_at"
-        )]
-        let result = Entity::delete_many()
-            .filter(Column::CreatedAt.lt(cutoff))
-            .exec(&self.db)
+        let mut deleted = 0_u64;
+        let mut left = limit.get();
+        while left > 0 {
+            let batch = left.min(AUDIT_DELETE_BATCH);
+            let expired = Entity::find()
+                .filter(Column::CreatedAt.lt(cutoff))
+                .order_by_asc(Column::CreatedAt)
+                .order_by_asc(Column::Id)
+                .limit(u64::from(batch));
+            let removed = transaction::with_transaction(&self.db, async |txn| {
+                KeyOrdered::rows(expired).skip_locked().delete(txn).await
+            })
             .await
             .map_err(database)?;
-        Ok(result.rows_affected)
+            deleted = deleted.saturating_add(removed);
+            // A short batch: nothing left, or the rest is held. Neither gets better this run.
+            if removed < u64::from(batch) {
+                break;
+            }
+            left = left.saturating_sub(batch);
+        }
+        Ok(deleted)
     }
 }
 

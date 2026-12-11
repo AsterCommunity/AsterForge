@@ -10,7 +10,8 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, sea_query::Expr,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, Set, UpdateMany,
+    sea_query::Expr,
 };
 
 use super::supervisor::RuntimeLeaseStore;
@@ -442,24 +443,20 @@ async fn acquire_existing_lease(
     let owner_or_expired = Condition::any()
         .add(Column::OwnerId.eq(owner_id.as_str()))
         .add(Column::ExpiresAt.lte(now));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one lease row by lease id, fenced on generation and owner or expiry"
-    )]
-    let update = Entity::update_many()
-        .col_expr(Column::OwnerId, Expr::value(owner_id.as_str()))
-        .col_expr(Column::ExpiresAt, Expr::value(expires_at))
-        .col_expr(Column::LastRenewedAt, Expr::value(now))
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        .col_expr(Column::Generation, Expr::value(generation))
-        .filter(Column::LeaseId.eq(existing.lease_id.as_str()))
-        .filter(Column::Generation.eq(existing.generation))
-        .filter(owner_or_expired)
-        .exec(db)
-        .await
-        .map_err(DbError::from)?;
+    let fence = Condition::all()
+        .add(Column::Generation.eq(existing.generation))
+        .add(owner_or_expired);
+    let updated = update_row(db, &existing.lease_id, fence, |update| {
+        update
+            .col_expr(Column::OwnerId, Expr::value(owner_id.as_str()))
+            .col_expr(Column::ExpiresAt, Expr::value(expires_at))
+            .col_expr(Column::LastRenewedAt, Expr::value(now))
+            .col_expr(Column::UpdatedAt, Expr::value(now))
+            .col_expr(Column::Generation, Expr::value(generation))
+    })
+    .await?;
 
-    if update.rows_affected == 1 {
+    if updated == 1 {
         aster_forge_logging::trace!(
             outcome = if reacquire {
                 "reacquired"
@@ -489,24 +486,18 @@ async fn renew_lease(
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
 ) -> aster_forge_db::Result<bool> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one lease row by its fence (lease id, owner, generation)"
-    )]
-    let update = Entity::update_many()
-        .col_expr(Column::ExpiresAt, Expr::value(expires_at))
-        .col_expr(Column::LastRenewedAt, Expr::value(now))
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(fence_condition(fence))
-        // A renewal that reaches the database after the owner released the
-        // lease must not revive it. A naturally expired lease that nobody has
-        // taken over can still be renewed.
-        .filter(Column::ExpiresAt.gt(released_expires_at()))
-        .exec(db)
-        .await
-        .map_err(DbError::from)?;
+    // A renewal that reaches the database after the owner released the lease must not revive
+    // it. A naturally expired lease that nobody has taken over can still be renewed.
+    let held = fence_condition(fence).add(Column::ExpiresAt.gt(released_expires_at()));
+    let updated = update_row(db, fence.lease_id.as_str(), held, |update| {
+        update
+            .col_expr(Column::ExpiresAt, Expr::value(expires_at))
+            .col_expr(Column::LastRenewedAt, Expr::value(now))
+            .col_expr(Column::UpdatedAt, Expr::value(now))
+    })
+    .await?;
 
-    Ok(update.rows_affected == 1)
+    Ok(updated == 1)
 }
 
 /// Marks the owned lease released instead of deleting it, so the generation
@@ -519,26 +510,45 @@ async fn release_lease(
     fence: &RuntimeLeaseFence,
     now: DateTime<Utc>,
 ) -> aster_forge_db::Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one lease row by its fence (lease id, owner, generation)"
-    )]
-    Entity::update_many()
-        .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(fence_condition(fence))
-        .exec(db)
-        .await
-        .map_err(DbError::from)?;
+    update_row(db, fence.lease_id.as_str(), fence_condition(fence), |update| {
+        update
+            .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
+            .col_expr(Column::UpdatedAt, Expr::value(now))
+    })
+    .await?;
 
     Ok(())
 }
 
+/// The fence of the lease row's writes: still this owner's, at this generation.
 fn fence_condition(fence: &RuntimeLeaseFence) -> Condition {
     Condition::all()
-        .add(Column::LeaseId.eq(fence.lease_id.as_str()))
         .add(Column::OwnerId.eq(fence.owner_id.as_str()))
         .add(Column::Generation.eq(fence.generation))
+}
+
+/// Writes the lease row `lease_id`, if it still matches `fence`, with what `set` adds, and returns
+/// how many rows it wrote (0 or 1). The one-row exemption of #543: one statement by the full
+/// primary key, run on its own on the pool (it takes the connection, never a caller's
+/// transaction), so it locks that row and nothing else, and there is no lock order to keep.
+async fn update_row(
+    db: &DatabaseConnection,
+    lease_id: &str,
+    fence: Condition,
+    set: impl FnOnce(UpdateMany<Entity>) -> UpdateMany<Entity>,
+) -> aster_forge_db::Result<u64> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one statement by the full primary key, on its own connection"
+    )]
+    let update = Entity::update_many();
+    let result = set(update)
+        .filter(Column::LeaseId.eq(lease_id))
+        .filter(fence)
+        .exec(db)
+        .await
+        .map_err(DbError::from)?;
+    Ok(result.rows_affected)
 }
 
 /// Generation stored by the first acquisition of a lease row.
