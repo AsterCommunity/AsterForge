@@ -1,14 +1,16 @@
 //! A session's life on a `SQLite` database, the path every product takes: migrate, create an
-//! account, sign in (a first factor, then the second-factor step), issue the session, check a
+//! account (the server's command line creating the first administrator, through the account
+//! flows), sign in (a first factor, then the second-factor step), issue the session, check a
 //! request against it, refresh it, sign it out.
+
+mod product;
 
 use std::error::Error;
 use std::sync::Arc;
 
 use aster_forge_auth::AuthConnection;
 use aster_forge_auth::accounts::{AccountStore, Created, NewAccount};
-use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
-use aster_forge_auth::sessions::SessionLock;
+use aster_forge_auth::sessions::{Actor, SessionLock};
 use aster_forge_auth::sessions::{
     LiveRequest, Recency, Refresh, SessionProof, SessionTokens, Sessions,
 };
@@ -51,7 +53,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let source: Arc<dyn TimeSource> = Arc::new(SystemClock);
     let ready = run_product_migrations::<Product>(
         &db,
-        ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations()),
+        // The account flows write links, allowances, mail and audit rows too.
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::verification::migrations())
+            .extend(aster_forge_mail::migrations())
+            .extend(aster_forge_audit::migrations()),
         &MigrationLockOptions::new("session-flow-example"),
         aster_forge_db::clock::Clock::new(source.clone()),
     )
@@ -66,34 +73,34 @@ async fn main() -> Result<(), Box<dyn Error>> {
             key,
             domain,
             JwtLeeway::secs::<0>(),
-            source,
+            source.clone(),
         ))?,
     )
     .await?;
     let no_second = NoSecondFactors::connect(&ready).await?;
+    // The account flows, the one way accounts are created.
+    let (flows, hasher) = product::flows(&ready, &db, no_second.clone(), source).await?;
 
-    // An account.
+    // The command line creates the first administrator: it has no sign-in, so `Recency::Any` (a
+    // route passes `Actor::Session` and `Recent`). The product writes its profile row in it.
     let username = UsernamePolicy::ASCII_4_TO_16.parse("alice")?;
     let email = NormalizedEmail::parse("alice@example.com")?;
-    let password = PasswordHashRuntime::new(PasswordHashConcurrency::new::<1>())
-        .hash_password("correct horse")
-        .await?;
+    let password = hasher.hash_password("correct horse").await?;
+    let request = product::Request;
     let alice = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let created = accounts
-            .create(
-                auth,
-                NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &password,
-                    must_change_password: false,
-                },
-            )
-            .await?;
-        let Created::Held(held) = created else {
+        let new = NewAccount {
+            username: &username,
+            email: &email,
+            password: &password,
+            must_change_password: false,
+        };
+        let Created::Held(created) = flows
+            .create_account_in(auth, &Actor::Offline, new, Recency::Any, &request)
+            .await?
+        else {
             return Err("taken".into());
         };
-        Ok::<_, Box<dyn Error>>(held.account().clone())
+        Ok::<_, Box<dyn Error>>(created.account().clone())
     })
     .await?;
 

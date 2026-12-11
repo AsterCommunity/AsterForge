@@ -202,7 +202,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 19] = [
+const EVENTS: [AccountEvent; 20] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -222,6 +222,7 @@ const EVENTS: [AccountEvent; 19] = [
     AccountEvent::CreatedThroughProvider,
     AccountEvent::ProvenThroughProvider,
     AccountEvent::IdentityLinked,
+    AccountEvent::CreatedByAdministrator,
 ];
 
 /// Every event, the administrative ones of each action included.
@@ -803,6 +804,7 @@ async fn sqlite_flows() {
     // First: every later case delivers by draining the worker on shutdown.
     worker::the_worker_drains_on_shutdown().await;
     contract(Backend::Sqlite).await;
+    creation::cases(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
@@ -821,6 +823,7 @@ async fn sqlite_flows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_flows() {
     contract(Backend::Postgres).await;
+    creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
     access_review_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
@@ -865,12 +868,17 @@ async fn postgres_flows() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::Postgres))
+        .await;
+    Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::Postgres))
+        .await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_flows() {
     contract(Backend::MySql).await;
+    creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
     access_review_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
@@ -911,6 +919,10 @@ async fn mysql_flows() {
         Backend::MySql,
     ))
     .await;
+    Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::MySql))
+        .await;
+    Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::MySql))
+        .await;
 }
 
 #[path = "flows/access_review.rs"]
@@ -921,6 +933,8 @@ mod activation;
 mod admin;
 #[path = "flows/admin_batch.rs"]
 mod admin_batch;
+#[path = "flows/creation.rs"]
+mod creation;
 #[path = "flows/deletion.rs"]
 mod deletion;
 #[path = "flows/deletion_tables.rs"]

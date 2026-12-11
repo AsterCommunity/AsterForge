@@ -2097,6 +2097,23 @@ cutover: stop old instances before the new one migrates. (#139)
   administrator's, an invitation's); `TakenAddress` keeps only the witness;
   `FlowError::NotAwaitingActivation` is removed.
 
+- **An administrator creates an account only through a flow (breaking, #709)** —
+  `AccountStore::create` is removed from the public API; `AccountFlows::create_account_in(auth,
+  &Actor, NewAccount { username, email, password, must_change_password }, Recency, &context) ->
+  Created` is the one way an administrator (`Actor::Session`) or the server's command line
+  (`Actor::Offline`) creates an account. It refuses with `FlowError::Disabled` while password
+  sign-in is off (as `register_in`), judges the actor's session under its lock with the recency
+  the product asks for, as `lock_for_admin` does (`Created::SignInAgain`, new), decides
+  `Event::Create` through `lifecycle::next` from `State::Absent` (`Write::Create`,
+  `Reason::AccountExists`), and audits `AccountEvent::CreatedByAdministrator` (`admin_created`;
+  it has no refusal event, and `AdminAction` is unchanged). `Created::Held` carries the new
+  account at the last stage of the lock order (`NewlyCreated` gains a stage parameter, default
+  `Account`). Who may create accounts stays the product's route guard; there is no hook. Tests
+  without the account flows create accounts through `accounts::test_support::create_account`
+  (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
+  `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
+  password the administrator knows, as a temporary password does) and answer `SignInAgain`.
+
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.
   `define_config_registry!` declares the marker and lists the groups,

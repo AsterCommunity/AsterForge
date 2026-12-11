@@ -54,13 +54,13 @@ checks = ["test"]
 
 # The account table, its store and its migrations on SQLite, and the lock-order witness over it
 # (`AuthConnection` commits and rolls back); the doctests hold the proofs' compile-fail cases.
-# `test-support` for the session cleanup's pause points.
+# `test-support` for the session cleanup's pause points and the accounts the tests create
+# (`accounts::test_support`).
 [[package.metadata.aster-forge.test]]
 name = "accounts"
 no-default-features = true
 features = ["accounts", "migrations", "test-support"]
 tests = ["lib", "accounts", "sessions", "txn"]
-examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
@@ -74,11 +74,11 @@ toolchain = "msrv"
 checks = ["clippy", "doc"]
 
 # Second factors: the primitives, the MFA store and its migrations on SQLite, over the account
-# table its rows reference.
+# table its rows reference (`test-support` for the accounts the tests create).
 [[package.metadata.aster-forge.test]]
 name = "mfa"
 no-default-features = true
-features = ["accounts", "mfa", "migrations"]
+features = ["accounts", "mfa", "migrations", "test-support"]
 tests = ["lib", "mfa"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
@@ -116,12 +116,14 @@ toolchain = "msrv"
 checks = ["clippy", "doc"]
 
 # The account flows on SQLite: the request path, the queue, the worker, every request row, and
-# the administration (whose second factors need `mfa`).
+# the administration (whose second factors need `mfa`); the session example, which creates its
+# account through them.
 [[package.metadata.aster-forge.test]]
 name = "flows"
 no-default-features = true
 features = ["flows", "mfa", "migrations", "test-support"]
 tests = ["lib", "flows"]
+examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
@@ -384,8 +386,8 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [[example]]
 name = "session_flow"
-path = "examples/session_flow.rs"
-required-features = ["accounts", "migrations"]
+path = "examples/session_flow/main.rs"
+required-features = ["flows", "migrations"]
 
 [[test]]
 name = "login_backoff"
@@ -395,22 +397,22 @@ required-features = ["credentials"]
 [[test]]
 name = "txn"
 path = "tests/txn.rs"
-required-features = ["accounts", "migrations"]
+required-features = ["accounts", "migrations", "test-support"]
 
 [[test]]
 name = "accounts"
 path = "tests/accounts.rs"
-required-features = ["accounts", "migrations"]
+required-features = ["accounts", "migrations", "test-support"]
 
 [[test]]
 name = "sessions"
 path = "tests/sessions.rs"
-required-features = ["accounts", "migrations"]
+required-features = ["accounts", "migrations", "test-support"]
 
 [[test]]
 name = "mfa"
 path = "tests/mfa.rs"
-required-features = ["accounts", "mfa", "migrations"]
+required-features = ["accounts", "mfa", "migrations", "test-support"]
 
 [[test]]
 name = "flows"
@@ -430,7 +432,7 @@ required-features = ["accounts", "verification", "migrations", "test-support"]
 [[test]]
 name = "decision_events"
 path = "tests/decision_events.rs"
-required-features = ["accounts", "mfa", "verification", "migrations"]
+required-features = ["accounts", "mfa", "verification", "migrations", "test-support"]
 
 [[test]]
 name = "account_import"
