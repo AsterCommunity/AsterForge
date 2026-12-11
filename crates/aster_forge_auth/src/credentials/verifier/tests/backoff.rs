@@ -158,16 +158,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(16)),
         LoginBackoff::new(
             cache,
-            aster_forge_cache::GcraLimiter::new(
-                std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                    60,
-                    aster_forge_cache::CacheMetrics::disabled(),
-                )),
-                aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-                std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-            )
-            .await
-            .unwrap(),
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::default(),
             Arc::new(fixed(NOW)),
@@ -248,16 +239,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
         });
         let backoff = LoginBackoff::new(
             cache,
-            aster_forge_cache::GcraLimiter::new(
-                std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                    60,
-                    aster_forge_cache::CacheMetrics::disabled(),
-                )),
-                aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-                std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-            )
-            .await
-            .unwrap(),
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<3>(),

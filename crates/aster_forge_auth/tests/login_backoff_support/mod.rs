@@ -64,6 +64,20 @@ const fn backoff(retry_after_seconds: u64) -> LoginBackoffDecision {
 
 use LoginBackoffDecision::Allowed;
 
+/// A memory GCRA limiter for the attempt buckets, which these scenarios never empty.
+pub async fn limiter() -> aster_forge_cache::GcraLimiter {
+    aster_forge_cache::GcraLimiter::new(
+        Arc::new(aster_forge_cache::MemoryCache::new(
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+        )),
+        aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .unwrap()
+}
+
 async fn backoff_at(
     cache: &Arc<dyn CacheBackend>,
     namespace: &ReverseDns,
@@ -71,16 +85,7 @@ async fn backoff_at(
 ) -> LoginBackoff {
     LoginBackoff::new(
         Arc::clone(cache),
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter().await,
         namespace.clone(),
         LoginBackoffPolicy::default(),
         Arc::new(clock.clone()),

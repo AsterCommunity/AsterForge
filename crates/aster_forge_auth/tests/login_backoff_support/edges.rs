@@ -69,16 +69,7 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns)
     .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter().await,
         namespace.clone(),
         policy,
         Arc::new(clock.clone()),
@@ -236,16 +227,7 @@ pub async fn a_late_deadline_write_never_loses_the_count(
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter().await,
         namespace.clone(),
         LoginBackoffPolicy::default(),
         Arc::new(clock.clone()),
@@ -332,16 +314,7 @@ pub async fn cancelled_failure_counts_without_a_backoff(
     });
     let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter().await,
         namespace.clone(),
         LoginBackoffPolicy::default(),
         Arc::new(clock_at(START)),
@@ -389,16 +362,7 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
     .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter().await,
         namespace.clone(),
         policy,
         Arc::new(clock.clone()),
@@ -445,16 +409,7 @@ pub async fn longest_accepted_durations_still_back_off(
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter().await,
         namespace.clone(),
         policy,
         Arc::new(clock.clone()),

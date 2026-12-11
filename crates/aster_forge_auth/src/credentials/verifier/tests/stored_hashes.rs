@@ -212,16 +212,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<2>(), policy(8)),
         LoginBackoff::new(
             cache,
-            aster_forge_cache::GcraLimiter::new(
-                std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                    60,
-                    aster_forge_cache::CacheMetrics::disabled(),
-                )),
-                aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-                std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-            )
-            .await
-            .unwrap(),
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<3>(),
@@ -314,16 +305,7 @@ async fn an_unparsable_identifier_touches_no_bucket() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8)),
         LoginBackoff::new(
             cache,
-            aster_forge_cache::GcraLimiter::new(
-                std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                    60,
-                    aster_forge_cache::CacheMetrics::disabled(),
-                )),
-                aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-                std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-            )
-            .await
-            .unwrap(),
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<1>(),

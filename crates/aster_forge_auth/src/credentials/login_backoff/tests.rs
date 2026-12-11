@@ -383,6 +383,20 @@ fn unparsable_identifiers_cannot_reach_a_key() {
 /// Values the backoff did not write (another writer sharing the namespace, a truncated value)
 /// are ignored: a foreign deadline is no backoff, foreign neighbour counters count nothing, and
 /// a counter the cache cannot increment fails open instead of guessing.
+/// A memory GCRA limiter for the attempt buckets, which these tests never take from.
+async fn limiter() -> aster_forge_cache::GcraLimiter {
+    aster_forge_cache::GcraLimiter::new(
+        Arc::new(aster_forge_cache::MemoryCache::new(
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+        )),
+        aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
 async fn foreign_values_are_ignored() {
     let now = 1_800_000_000_u64;
@@ -394,16 +408,7 @@ async fn foreign_values_are_ignored() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
-        limiter: aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter: limiter().await,
         namespace: ReverseDns::new("com.example.ns"),
         clock: Arc::clone(&clock),
     };
@@ -474,16 +479,7 @@ async fn key_debug_and_cache_keys_hide_identifier_and_source() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
-        limiter: aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        limiter: limiter().await,
         namespace: ReverseDns::new("com.example.ns"),
         clock: Arc::new(aster_forge_utils::time::SystemClock),
     };
