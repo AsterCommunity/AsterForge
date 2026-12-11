@@ -1,6 +1,6 @@
 //! `lock_for_admin` and `lock_deleted`: who acts on whom, and the lock a purge takes.
 
-use aster_forge_auth::accounts::DeletedLock;
+use aster_forge_auth::accounts::{AdminActor, DeletedLock};
 use aster_forge_auth::sessions::{Actor, AdminLock};
 #[cfg(feature = "database-container-tests")]
 pub(super) use waits::{
@@ -20,7 +20,7 @@ use super::*;
 pub(super) enum Admin {
     Held {
         target: Account,
-        actor: Option<AccountId>,
+        actor: AdminActor,
         witness: AccountId,
     },
     SignInAgain,
@@ -50,7 +50,7 @@ pub(super) async fn administer_with(
             match store.lock_for_admin(auth, by, target, recency).await? {
                 AdminLock::Held(held) => Admin::Held {
                     target: held.target().clone(),
-                    actor: held.actor().account(),
+                    actor: held.actor(),
                     witness: held.auth().account(),
                 },
                 AdminLock::SignInAgain => Admin::SignInAgain,
@@ -81,15 +81,15 @@ pub(super) async fn an_administrator_is_judged_and_the_target_held(backend: Back
     };
     assert_eq!(
         administer(&db, &store, &by_alice, bob.id()).await,
-        held(&bob, Some(alice.id()))
+        held(&bob, AdminActor::Account(alice.id()))
     );
     assert_eq!(
         administer(&db, &store, &Actor::Offline, bob.id()).await,
-        held(&bob, None)
+        held(&bob, AdminActor::Offline)
     );
     assert_eq!(
         administer(&db, &store, &by_alice, alice.id()).await,
-        held(&alice, Some(alice.id())),
+        held(&alice, AdminActor::Account(alice.id())),
         "oneself, locked once"
     );
     let unknown = AccountId::new(bob.id().get() + 100);
@@ -254,7 +254,7 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
         acting.await.expect("task"),
         Admin::Held {
             target: alice.clone(),
-            actor: Some(bob.id()),
+            actor: AdminActor::Account(bob.id()),
             witness: alice.id(),
         }
     );
@@ -358,7 +358,10 @@ pub(super) async fn an_administrator_may_need_a_recent_sign_in(backend: Backend)
     );
     assert!(matches!(
         administer_with(&db, &store, &Actor::Offline, bob.id(), Recency::Recent).await,
-        Admin::Held { actor: None, .. }
+        Admin::Held {
+            actor: AdminActor::Offline,
+            ..
+        }
     ));
     close(database, db).await;
 }

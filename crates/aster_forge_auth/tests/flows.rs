@@ -161,7 +161,7 @@ struct Record {
     /// `may_administer_in` refuses renames.
     refuse_rename: std::sync::atomic::AtomicBool,
     /// What `may_administer_in` was asked: the actor and the action.
-    admin_asked: Mutex<Vec<(Option<AccountId>, AdminAction)>>,
+    admin_asked: Mutex<Vec<(AdminActor, AdminAction)>>,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.

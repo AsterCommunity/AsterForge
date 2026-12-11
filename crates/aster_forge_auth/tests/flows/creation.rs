@@ -352,7 +352,7 @@ async fn the_product_decides_who_may_create(backend: Backend) {
     assert_eq!(find(&world, "carol").await, None);
     assert_eq!(
         *world.hooks.0.admin_asked.lock().expect("asked"),
-        [(Some(AccountId::new(9)), AdminAction::Create)],
+        [(AdminActor::Account(AccountId::new(9)), AdminAction::Create)],
         "asked once, with the actor"
     );
     assert_eq!(

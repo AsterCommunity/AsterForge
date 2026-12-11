@@ -206,7 +206,7 @@ impl AccountHooks for Hooks {
             .admin_asked
             .lock()
             .expect("asked")
-            .push((actor.account(), action));
+            .push((actor, action));
         let refused = self.0.refuse_admin.load(Ordering::SeqCst)
             || (matches!(
                 request,
