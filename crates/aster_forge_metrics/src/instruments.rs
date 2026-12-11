@@ -368,8 +368,7 @@ impl MetricHandle {
             .collect::<MetricResult<_>>()?;
         #[expect(
             clippy::map_err_ignore,
-            reason = "a label that is no integer is `InvalidLabels` without its value (R1), and \
-                      `try_update` fails with the unchanged count, not a cause"
+            reason = "`try_update` fails with the unchanged count, not a cause"
         )]
         self.inner
             .series_count
