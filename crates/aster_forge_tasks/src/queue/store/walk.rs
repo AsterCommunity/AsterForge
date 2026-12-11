@@ -1,14 +1,6 @@
 //! The one walk over candidate rows that claims and retention share: keyset pages of ids, each
 //! row locked with `SKIP LOCKED` and decoded on its own.
 
-#![cfg_attr(
-    not(all(test, feature = "migrations")),
-    expect(
-        dead_code,
-        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
-    )
-)]
-
 use std::collections::VecDeque;
 
 use aster_forge_db::is_row_decode_failure;

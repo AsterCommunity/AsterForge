@@ -228,10 +228,6 @@ pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> 
 /// can leave that row out instead of failing (`aster_forge_tasks` sets such a task aside).
 /// Connection, statement, lock and constraint errors are not.
 #[must_use]
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "`DbErr` and `sqlx::Error` are `#[non_exhaustive]` (and `sqlx::Error` has feature-gated variants); only the decode failures listed classify"
-)]
 pub fn is_row_decode_failure(error: &sea_orm::DbErr) -> bool {
     match error {
         sea_orm::DbErr::Type(_) | sea_orm::DbErr::TryIntoErr { .. } => true,

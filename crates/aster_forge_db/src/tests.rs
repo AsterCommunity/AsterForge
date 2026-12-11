@@ -602,6 +602,8 @@ async fn a_statement_the_server_refused_is_rolled_back() {
     assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
 }
 
+/// A row value the driver cannot read is told from a failed statement or connection.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
 #[test]
 fn row_decode_failures_are_told_from_statement_failures() {
     use sea_orm::{DbErr, RuntimeErr};
