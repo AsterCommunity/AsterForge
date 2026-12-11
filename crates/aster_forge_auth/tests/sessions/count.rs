@@ -27,18 +27,24 @@ async fn revoke(
 
 /// How many of `browsers` (access tokens) and `bearers` (launcher tokens) `sessions` accepts.
 async fn accepted(sessions: &Sessions, browsers: &[String], bearers: &[String]) -> (u64, u64) {
-    let mut accepted = (0, 0);
+    let mut live = Vec::new();
     for token in browsers {
-        if sessions.live(token).await.expect("live").is_some() {
-            accepted.0 += 1;
-        }
+        live.push(sessions.live(token).await.expect("live").is_some());
     }
+    let mut bearer = Vec::new();
     for token in bearers {
-        if sessions.bearer(token).await.expect("bearer").is_some() {
-            accepted.1 += 1;
-        }
+        bearer.push(sessions.bearer(token).await.expect("bearer").is_some());
     }
-    accepted
+    let count = |accepted: Vec<bool>| {
+        <u64 as TryFrom<usize>>::try_from(accepted.into_iter().filter(|accepted| *accepted).count())
+            .expect("count")
+    };
+    (count(live), count(bearer))
+}
+
+/// `lifetime` before [`T0`]: a session issued then ends at `T0`.
+fn before_t0(lifetime: TokenLifetime) -> i64 {
+    T0.checked_sub(lifetime.get::<i64>()).expect("in range")
 }
 
 /// Both counts at `now`: browser, bearer.
@@ -71,9 +77,9 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
     bearers.push(bearer_session(&db, &alice, T0, KEEP).await.1);
 
     // Ending exactly at T0. Its access token has expired by then, so `live` can't be asked.
-    let _ending = live_session(&db, &alice, T0 - LIFETIMES.refresh.get::<i64>()).await;
+    let _ending = live_session(&db, &alice, before_t0(LIFETIMES.refresh)).await;
     bearers.push(
-        bearer_session(&db, &alice, T0 - BEARER_LIFETIME.get::<i64>(), KEEP)
+        bearer_session(&db, &alice, before_t0(BEARER_LIFETIME), KEEP)
             .await
             .1,
     );
