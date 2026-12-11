@@ -28,9 +28,9 @@ fn reject(rejection: RateLimitRejection) -> Response {
         .insert("retry-after", wait.to_string().parse().unwrap());
     response
 }
-fn ip_app(enabled: bool, burst: u32, trusted: &[&str]) -> Router {
+fn ip_app(enforcement: RateLimitEnforcement, burst: u32, trusted: &[&str]) -> Router {
     let config = IpRateLimitConfig::new(
-        enabled,
+        enforcement,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -61,7 +61,7 @@ fn request(peer: Option<&str>, forwarded: &str) -> HttpRequest<Body> {
 
 #[tokio::test]
 async fn ip_limits_isolate_clients_and_preserve_custom_429_retry_after() {
-    let router = ip_app(true, 1, &["10.0.0.0/8"]);
+    let router = ip_app(RateLimitEnforcement::Enforced, 1, &["10.0.0.0/8"]);
     assert_eq!(
         router
             .clone()
@@ -100,7 +100,7 @@ async fn ip_limits_isolate_clients_and_preserve_custom_429_retry_after() {
 #[tokio::test]
 async fn untrusted_and_missing_peers_cannot_rotate_forwarded_headers_to_bypass_limits() {
     for peer in [Some("198.51.100.1:1234"), None] {
-        let router = ip_app(true, 1, &["127.0.0.1"]);
+        let router = ip_app(RateLimitEnforcement::Enforced, 1, &["127.0.0.1"]);
         assert_eq!(
             router
                 .clone()
@@ -147,7 +147,7 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
     )
     .unwrap();
     let config = IpRateLimitConfig::new(
-        true,
+        RateLimitEnforcement::Enforced,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -189,7 +189,7 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
 #[tokio::test]
 async fn disabled_ip_limit_never_extracts_the_peer() {
     let config = IpRateLimitConfig::new(
-        false,
+        RateLimitEnforcement::Disabled,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -220,7 +220,7 @@ async fn disabled_ip_limit_never_extracts_the_peer() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_requests_share_exactly_one_burst_across_router_clones() {
-    let router = ip_app(true, 4, &[]);
+    let router = ip_app(RateLimitEnforcement::Enforced, 4, &[]);
     let mut jobs = Vec::new();
     for _ in 0..32 {
         let router = router.clone();
@@ -243,9 +243,9 @@ async fn concurrent_requests_share_exactly_one_burst_across_router_clones() {
     assert_eq!(allowed, 4);
 }
 
-fn keyed_app(enabled: bool) -> Router {
+fn keyed_app(enforcement: RateLimitEnforcement) -> Router {
     let limiter = NormalizedStringRateLimiter::new(
-        enabled,
+        enforcement,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -275,7 +275,7 @@ fn keyed_app(enabled: bool) -> Router {
 }
 #[tokio::test]
 async fn string_keys_are_normalized_isolated_and_product_extraction_errors_are_retained() {
-    let router = keyed_app(true);
+    let router = keyed_app(RateLimitEnforcement::Enforced);
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     for (key, expected) in [
         ("User@Example.com", StatusCode::OK),
@@ -327,7 +327,7 @@ async fn string_keys_are_normalized_isolated_and_product_extraction_errors_are_r
 }
 #[tokio::test]
 async fn disabled_keyed_limit_bypasses_product_key_extraction() {
-    let router = keyed_app(false);
+    let router = keyed_app(RateLimitEnforcement::Disabled);
     for _ in 0..3 {
         assert_eq!(
             router
@@ -347,7 +347,7 @@ fn fake_ip_config(
 ) -> (FakeRelativeClock, IpRateLimitConfig<FakeRelativeClock>) {
     let clock = FakeRelativeClock::default();
     let config = IpRateLimitConfig::with_clock(
-        true,
+        RateLimitEnforcement::Enforced,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -500,7 +500,7 @@ async fn concurrent_requests_run_at_most_one_sweep_per_interval() {
 async fn keyed_limit_sweeps_expired_keys_without_a_product_call() {
     let clock = FakeRelativeClock::default();
     let limiter = NormalizedStringRateLimiter::with_clock(
-        true,
+        RateLimitEnforcement::Enforced,
         &crate::rate_limit::memory_limiter(),
         crate::rate_limit::test_tier(
             aster_forge_cache::GcraLimitConfig::new(

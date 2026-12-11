@@ -1,5 +1,6 @@
 //! Explicit instance ownership, atomic schema registration and bounded collection.
 
+use crate::instruments::ProviderShared;
 use crate::{
     MetricConfigProblem, MetricDescriptor, MetricError, MetricHandle, MetricKind, MetricResult,
 };
@@ -364,11 +365,13 @@ impl MetricsProvider {
                 MetricHandle::new(
                     *descriptor,
                     &self.inner.meter,
-                    self.inner.enabled,
-                    self.inner.closed.clone(),
-                    self.inner.limits.clone(),
-                    self.inner.series_count.clone(),
-                    self.inner.observation_failures.clone(),
+                    ProviderShared {
+                        enabled: self.inner.enabled,
+                        closed: self.inner.closed.clone(),
+                        limits: self.inner.limits.clone(),
+                        series_count: self.inner.series_count.clone(),
+                        failures: self.inner.observation_failures.clone(),
+                    },
                 )
             })
             .collect();

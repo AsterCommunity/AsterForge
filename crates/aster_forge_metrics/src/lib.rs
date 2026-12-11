@@ -100,7 +100,7 @@ pub trait MetricsRecorder: Send + Sync {
         route: &str,
         status: u16,
         duration_seconds: f64,
-        cancelled: bool,
+        failure: StreamFailure,
     ) {
         self.record_http_request(method, scheme, route, status, duration_seconds);
     }
@@ -109,7 +109,7 @@ pub trait MetricsRecorder: Send + Sync {
     fn http_active(&self, method: &str, scheme: &str, delta: i64) {}
 
     /// Publishes actual role readiness from the same result as the ready endpoint.
-    fn role_readiness(&self, ready: bool) {}
+    fn role_readiness(&self, readiness: RoleReadiness) {}
 
     /// Adjusts actual in-process task handler executions, independent of persistence.
     fn task_handler_active(&self, kind: &'static str, delta: i64) {}
@@ -232,9 +232,9 @@ impl HttpRequestGuard {
     }
     /// Records a body transport failure while preserving any committed status.
     pub fn fail(&mut self) {
-        self.finish_failure(false);
+        self.finish_failure(StreamFailure::Transport);
     }
-    fn finish_failure(&mut self, cancelled: bool) {
+    fn finish_failure(&mut self, failure: StreamFailure) {
         if !self.finished {
             self.finished = true;
             self.recorder.http_active(self.method, self.scheme, -1);
@@ -244,15 +244,35 @@ impl HttpRequestGuard {
                 &self.route,
                 self.status,
                 self.started.elapsed().as_secs_f64(),
-                cancelled,
+                failure,
             );
         }
     }
 }
 impl Drop for HttpRequestGuard {
     fn drop(&mut self) {
-        self.finish_failure(true);
+        self.finish_failure(StreamFailure::Cancelled);
     }
+}
+
+/// How a response stream ended without completing
+/// ([`MetricsRecorder::record_http_stream_failure`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamFailure {
+    /// The client went away, or the handler's future was dropped.
+    Cancelled,
+    /// Writing the body failed.
+    Transport,
+}
+
+/// Whether the service role is ready, from the same result as the ready endpoint
+/// ([`MetricsRecorder::role_readiness`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoleReadiness {
+    /// The ready endpoint answers ready.
+    Ready,
+    /// The ready endpoint answers not ready.
+    NotReady,
 }
 
 /// Metrics recorder that ignores every event.
