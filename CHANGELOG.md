@@ -2172,6 +2172,23 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
 
+- **An administrator can waive a due password change (breaking, #720)** —
+  `AdminChange::RequirePasswordChange` becomes `AdminChange::PasswordChange(PasswordChangeDue)`,
+  with `PasswordChangeDue::{Required, Waived}`, so a product maps its `must_change_password:
+  Option<bool>` field to one change. `Required` is the old change. `Waived` (47, unconditional)
+  clears a due change and moves the session version, so every session ends and the next sign-in
+  is not restricted to the change (a due access review still restricts it); the password stays.
+  With no change due it is `NothingToDo`. Right after `TemporaryPassword`, in the same batch or a
+  later one, the temporary password stays valid and signs in without the change restriction; in
+  one batch on a due review, the temporary password also ends the review, so the account signs
+  in unrestricted. That is intended (47); a product that doesn't want it refuses the waiver in
+  `may_administer_in` when `access_review_due()`. The waiver is audited `AdminAction::WaivePasswordChange`
+  (`admin_password_change_waived`; `AdminAction::ALL` has 12), and `may_administer_in` decides it
+  like any change. `Write::RequirePasswordChange { to }` becomes `Write::PasswordDue { to }`
+  (both directions). Product adoption: `RequirePasswordChange` →
+  `PasswordChange(PasswordChangeDue::Required)`; Yggdrasil drops its
+  `auth.password_change_waiver_unsupported` stopgap.
+
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.
   `define_config_registry!` declares the marker and lists the groups,

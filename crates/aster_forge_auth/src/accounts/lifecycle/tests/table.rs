@@ -195,7 +195,7 @@ fn administered<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Row<'a>> {
         }
     }
     events.push((
-        "Administer: RequirePasswordChange, declined by the product (any declined change is \
+        "Administer: PasswordChange(Required), declined by the product (any declined change is \
          refused the same way, audited as itself)"
             .to_owned(),
         Event::Administer(AdminBatch::new(&changes[..1])),
@@ -311,7 +311,7 @@ fn decided(state: State, event: &Event<'_>, answers: Answers) -> String {
 
 fn describe(change: &AdminChange<'_>) -> String {
     match change {
-        AdminChange::RequirePasswordChange => "RequirePasswordChange".to_owned(),
+        AdminChange::PasswordChange(due) => format!("PasswordChange({due:?})"),
         AdminChange::TemporaryPassword(_, ways) => format!("TemporaryPassword({ways:?})"),
         AdminChange::Status(status) => format!("Status({status:?})"),
         AdminChange::EndSessions => "EndSessions".to_owned(),

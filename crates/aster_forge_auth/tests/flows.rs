@@ -31,7 +31,7 @@ mod account_support;
 mod database_support;
 
 use aster_forge_auth::accounts::lifecycle::{
-    AccountEvent, AdminAction, AdminChange, ExpiredRegistration, Permission,
+    AccountEvent, AdminAction, AdminChange, ExpiredRegistration, PasswordChangeDue, Permission,
 };
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -805,6 +805,8 @@ async fn sqlite_flows() {
     worker::the_worker_drains_on_shutdown().await;
     contract(Backend::Sqlite).await;
     creation::cases(Backend::Sqlite).await;
+    admin::an_administrator_waives_a_password_change(Backend::Sqlite).await;
+    admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
@@ -868,6 +870,8 @@ async fn postgres_flows() {
         Backend::Postgres,
     ))
     .await;
+    admin::an_administrator_waives_a_password_change(Backend::Postgres).await;
+    admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Postgres).await;
     Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::Postgres))
         .await;
     Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::Postgres))
@@ -919,6 +923,8 @@ async fn mysql_flows() {
         Backend::MySql,
     ))
     .await;
+    admin::an_administrator_waives_a_password_change(Backend::MySql).await;
+    admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::MySql).await;
     Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::MySql))
         .await;
     Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::MySql))

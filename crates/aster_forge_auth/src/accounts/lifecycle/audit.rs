@@ -5,8 +5,10 @@
 pub enum AdminAction {
     /// The account's creation (`AccountFlows::create_account_in`).
     Create,
-    /// `AdminChange::RequirePasswordChange`.
+    /// `AdminChange::PasswordChange(PasswordChangeDue::Required)`.
     RequirePasswordChange,
+    /// `AdminChange::PasswordChange(PasswordChangeDue::Waived)`.
+    WaivePasswordChange,
     /// `AdminChange::TemporaryPassword`.
     TemporaryPassword,
     /// `AdminChange::Status` to active.
@@ -36,6 +38,7 @@ impl AdminAction {
         match self {
             Self::Create => "admin_created",
             Self::RequirePasswordChange => "admin_password_change_required",
+            Self::WaivePasswordChange => "admin_password_change_waived",
             Self::TemporaryPassword => "admin_temporary_password_set",
             Self::Enable => "admin_enabled",
             Self::Disable => "admin_disabled",
@@ -55,6 +58,7 @@ impl AdminAction {
         match self {
             Self::Create => "admin_created_refused",
             Self::RequirePasswordChange => "admin_password_change_required_refused",
+            Self::WaivePasswordChange => "admin_password_change_waived_refused",
             Self::TemporaryPassword => "admin_temporary_password_set_refused",
             Self::Enable => "admin_enabled_refused",
             Self::Disable => "admin_disabled_refused",
@@ -69,9 +73,10 @@ impl AdminAction {
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Create,
         Self::RequirePasswordChange,
+        Self::WaivePasswordChange,
         Self::TemporaryPassword,
         Self::Enable,
         Self::Disable,
