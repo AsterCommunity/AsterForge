@@ -234,13 +234,14 @@ impl AccountStore {
     /// The witness stays at `Open`, `NoAccount` for the creation's claim and insert
     /// (`AccountStore::create_row`), which therefore run with this one account locked. The new
     /// account's id is not compared with the actor's: it is usually higher, but a lagging
-    /// `PostgreSQL` sequence or the insert's retry with new keys can make it lower. The order of
-    /// the two does not matter: the new row is this transaction's own insert, which no other
-    /// transaction held before, and after it the creation locks no other account, so the two are
-    /// never two waits another transaction could take the other way round. The claim's wait for
-    /// the name's hold under this lock is the one wait that can close a cycle
-    /// (`AccountFlows::delete_unactivated` holds an expired hold and waits for its account), and
-    /// the database breaks it with a retryable error.
+    /// `PostgreSQL` sequence or the insert's retry with new keys can make it lower. That order does
+    /// not matter: the new row is this transaction's own insert, which no other transaction can
+    /// hold before it commits, so the creation never waits for it. What the creation does wait for
+    /// under this lock is outside the lock order: the new name's hold, and after a refused insert
+    /// a shared lock on the account that has the name or the address, which may have a lower id
+    /// and be held by a transaction that waits for this one (`lock_for_admin` over both, say).
+    /// The database breaks such a cycle and one side fails with a retryable error ("Waits outside
+    /// the order" on [`AuthTxn`]).
     #[cfg(feature = "flows")]
     pub(crate) async fn lock_actor_in(
         &self,

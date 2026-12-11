@@ -81,8 +81,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
     // The account flows, the one way accounts are created.
     let (flows, hasher) = product::flows(&ready, &db, no_second.clone(), source).await?;
 
-    // The command line creates the first administrator (a route passes `Actor::Session` and asks
-    // for a recent sign-in); the product writes its profile row with `created.auth()` in it.
+    // The command line creates the first administrator: it has no sign-in, so `Recency::Any` (a
+    // route passes `Actor::Session` and `Recent`). The product writes its profile row in it.
     let username = UsernamePolicy::ASCII_4_TO_16.parse("alice")?;
     let email = NormalizedEmail::parse("alice@example.com")?;
     let password = hasher.hash_password("correct horse").await?;
@@ -95,7 +95,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             must_change_password: false,
         };
         let Created::Held(created) = flows
-            .create_account_in(auth, &Actor::Offline, new, Recency::Recent, &request)
+            .create_account_in(auth, &Actor::Offline, new, Recency::Any, &request)
             .await?
         else {
             return Err("taken".into());

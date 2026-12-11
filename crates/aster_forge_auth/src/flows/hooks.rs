@@ -382,9 +382,10 @@ impl FlowAudit<'_> {
         self.account
     }
 
-    /// The administrator who made the change, for [`AccountEvent::Administered`] and
-    /// [`AccountEvent::AdministrationRefused`]; `None` for the server's command line
-    /// (`Actor::Offline`) and for every other event, which the account's owner (or nobody) caused.
+    /// The administrator who made the change, for [`AccountEvent::Administered`],
+    /// [`AccountEvent::AdministrationRefused`] and [`AccountEvent::CreatedByAdministrator`];
+    /// `None` for the server's command line (`Actor::Offline`) and for every other event, which
+    /// the account's owner (or nobody) caused.
     #[must_use]
     pub const fn actor(&self) -> Option<AccountId> {
         self.actor

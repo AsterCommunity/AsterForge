@@ -18,10 +18,11 @@ use sea_orm::DatabaseConnection;
 /// The stages of the global lock order, in order, and who holds the account.
 pub mod stage {
     /// A transaction that has not locked anything yet. Anonymous flows (a password reset
-    /// requested for an address, say) advance from here without an account. One flow stays here
-    /// with an account locked: an administrator's creation (`AccountFlows::create_account_in`,
-    /// feature `flows`) locks the acting administrator's account, then claims and inserts the new
-    /// one from this stage.
+    /// requested for an address, say) advance from here without an account. Two creations stay
+    /// here with an account locked (feature `flows`): an administrator's
+    /// (`AccountFlows::create_account_in`), which locks the acting administrator's account first,
+    /// and the external sign-in's, which tries its next name after a taken one. See "Waits
+    /// outside the order" on [`AuthTxn`](super::AuthTxn).
     #[derive(Debug)]
     pub struct Open;
     /// The product holds the lock on the account's row.
@@ -302,6 +303,33 @@ impl Precedes<Identity> for Provider {}
 /// .await;
 /// # }
 /// ```
+///
+/// # Waits outside the order
+///
+/// The order covers the locks a store takes on purpose. These paths, holding an account's lock,
+/// also wait for a username's hold or for another account's row, which the order does not place:
+///
+/// - an administrator's creation (`AccountFlows::create_account_in` with `Actor::Session`):
+///   holding the administrator's account, it claims the new name's hold, and when the insert is
+///   refused it reads the account that has the name or the address with a shared lock (on
+///   `MySQL` the refused insert itself locks that row);
+/// - the external sign-in's creation (the callback's and the mail step's): after a taken name it
+///   keeps what that try locked (the name's claim, or the shared lock on the account that has
+///   it) and claims its next candidate;
+/// - an administrator's rename (`AdminChange::Rename`): holding the target and the actor, it
+///   claims the new name's hold and reads the account that has the name with a shared lock;
+/// - a new address (an email change's confirmation, `AdminChange::Email`): holding the account,
+///   it reads the account that has the address with a shared lock.
+///
+/// Each can wait in a cycle with a transaction that keeps the order: one that locks a lower id,
+/// then this account (`AccountStore::lock_for_admin`), or the registration upkeep
+/// (`AccountFlows::delete_unactivated`), which holds an expired hold and waits for the account of
+/// its name. The database breaks the cycle (`PostgreSQL` after its deadlock timeout, `MySQL` at
+/// once; `SQLite`'s `BEGIN IMMEDIATE` runs one writer at a time, so there is none there), and the
+/// side it picks fails with a retryable error (`DbError::is_retryable`, through
+/// `AccountStoreError::is_retryable` or `FlowError::is_retryable`): run the transaction again.
+/// The upkeep retries a release within its deadline and leaves the rest to its next run. These
+/// are the only such waits: a new one is added to this list.
 #[derive(Debug)]
 #[must_use = "a witness does nothing until a store method or `transaction()` uses it"]
 pub struct AuthTxn<'t, S, H = AccountHeld> {

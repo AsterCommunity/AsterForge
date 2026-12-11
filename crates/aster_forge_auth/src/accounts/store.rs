@@ -148,12 +148,15 @@ impl AccountStore {
     /// The first account created here also records that an account existed
     /// ([`Self::any_ever_in`]), in the same transaction.
     ///
-    /// `auth` is at `Open`, `NoAccount`: no lock of the account flows' order is taken yet, with one
-    /// exception the witness does not record. An administrator's creation
+    /// `auth` is at `Open`, `NoAccount`: no lock of the account flows' order is taken yet, with two
+    /// exceptions the witness does not record. An administrator's creation
     /// (`AccountFlows::create_account_in`) locks the acting administrator's account and session
-    /// first (`lock_actor_in`, which leaves the witness here), so its claim can wait with an
-    /// account locked: the one creation that can meet `AccountFlows::delete_unactivated` in a
-    /// cycle the database breaks (see there).
+    /// first (`lock_actor_in`, which leaves the witness here), and the external sign-in tries its
+    /// next name in the transaction a taken one left, which keeps that try's claim or its shared
+    /// lock on the account that has the name. Their claim, and their shared read after a refused
+    /// insert, then wait with an account locked: waits outside the lock order, which the database
+    /// breaks with a retryable error when they close a cycle (see "Waits outside the order" on
+    /// [`AuthTxn`]).
     ///
     /// One creation per transaction: a refusal consumes the witness, and the transaction still
     /// holds the claim and the row of the account that has the name or address. Only the

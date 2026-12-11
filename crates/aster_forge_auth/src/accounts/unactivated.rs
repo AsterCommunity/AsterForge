@@ -67,9 +67,10 @@ impl AccountStore {
     /// (`SKIP LOCKED`), judges it under the lock (still as read, expired by the clock read after
     /// the lock), then finds the live account of its name, if any, by a plain read. The hold's lock
     /// comes before the account's, as in `create_row`, which claims the name before it inserts the
-    /// account. An administrator's creation and rename claim a name while holding an account, the
-    /// other way round: on that name the database breaks the cycle with a retryable deadlock
-    /// (`AccountFlows::delete_unactivated`). `None` leaves the hold for a later run.
+    /// account. The paths that claim a name while holding an account do it the other way round
+    /// ("Waits outside the order" on [`AuthTxn`]): on that name the database breaks the cycle
+    /// with a retryable deadlock (`AccountFlows::delete_unactivated`). `None` leaves the hold for
+    /// a later run.
     pub(crate) async fn lock_expired_hold(
         &self,
         auth: &AuthTxn<'_, Open, NoAccount>,

@@ -43,12 +43,13 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// transaction. One creation per transaction: after a taken name or address, end the
     /// transaction promptly.
     ///
-    /// With [`Actor::Session`] the claim of the name waits with the administrator's account
-    /// locked. When that name is the administrator's own and its registration's hold has expired
-    /// but is not released yet, the claim can meet [`Self::delete_unactivated`] releasing it,
-    /// which holds the hold and waits for the account: the database breaks that cycle, and the
-    /// side it picks fails with a retryable error ([`FlowError::is_retryable`]); retry the
-    /// creation (the name is taken either way).
+    /// With [`Actor::Session`] the claim of the name, and after a refused insert the shared read
+    /// of the account that has the name or the address, wait with the administrator's account
+    /// locked: outside the lock order ("Waits outside the order" on [`AuthTxn`]). They can meet
+    /// [`Self::delete_unactivated`] releasing the administrator's own expired name, or a
+    /// transaction that locked the other account and waits for the administrator's
+    /// (`AccountStore::lock_for_admin` over both); the database breaks the cycle, and the side it
+    /// picks fails with a retryable error ([`FlowError::is_retryable`]): retry the creation.
     ///
     /// The store's creation is crate-private:
     ///
