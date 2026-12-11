@@ -2,14 +2,21 @@
 
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, DbErr};
 
+use crate::legacy::name::ColumnName;
+
 use super::sql::quote;
 use super::{LegacyImport, LegacyImportError};
 
-/// The most bytes the Forge table stores in `column`, a column copied from the legacy table. A
-/// legacy table may hold longer values (a `PostgreSQL` or `SQLite` `text` has no `MySQL` cap):
+/// The most bytes the Forge table stores in `column`, a column the import copies or derives in
+/// SQL ([`super::DerivedValue::Column`], [`super::DerivedValue::PrefixedText`]), measured as the
+/// import writes it. A legacy table may hold longer values (a `PostgreSQL` or `SQLite` `text` has no `MySQL` cap):
 /// the import refuses them before anything changes ([`LegacyImportError::TooLong`]), naming each
-/// row by its `named_by` column, so the operator shortens them instead of the copy truncating or
-/// the Forge store refusing them later.
+/// row by its `named_by` column (also copied or derived), so the operator shortens them instead of
+/// the copy truncating or the Forge store refusing them later. A limit naming a column the import
+/// does not map is refused ([`LegacyImportError::UnmappedByteLimit`]); one on an optional column
+/// the legacy table lacks has nothing to measure.
+///
+/// Used by `aster_forge_config::system::legacy::import()` for the config value.
 #[derive(Clone, Copy, Debug)]
 pub struct ByteLimit {
     /// The copied column.
@@ -26,12 +33,39 @@ pub struct OversizedValue {
     /// The row's [`ByteLimit::named_by`] value, as text.
     pub row: String,
     /// The value's length in bytes.
-    pub bytes: u64,
+    pub bytes: usize,
 }
 
 impl LegacyImport {
+    /// Refuses a [`ByteLimit`] naming a column this import neither copies nor derives in SQL
+    /// (optional columns count as copied, present or not).
+    pub(super) fn check_limits_mapped(
+        &self,
+        backend: DatabaseBackend,
+    ) -> Result<(), LegacyImportError> {
+        let copied = |column: &str| {
+            let column = ColumnName::compared(backend, column);
+            self.columns
+                .iter()
+                .chain(self.optional_columns)
+                .any(|mapped| ColumnName::compared(backend, mapped) == column)
+        };
+        for limit in self.limits {
+            for column in [limit.column, limit.named_by] {
+                if !copied(column) && self.derived_in_sql(backend, column).is_none() {
+                    return Err(LegacyImportError::UnmappedByteLimit {
+                        legacy_table: self.legacy_table.clone(),
+                        column,
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Refuses legacy values over their [`ByteLimit`], listing every one per column, ordered by
-    /// the naming column.
+    /// the naming column. Each value is measured as the copy writes it (a derived column as
+    /// derived); a limit on an optional column absent from `columns` (the copied ones) is skipped.
     #[expect(
         clippy::wildcard_enum_match_arm,
         reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
@@ -44,10 +78,21 @@ impl LegacyImport {
         &self,
         db: &C,
         backend: DatabaseBackend,
+        columns: &[&'static str],
     ) -> Result<(), LegacyImportError> {
-        for limit in self.limits {
-            let value = format!("s.{}", quote(backend, limit.column));
-            let named = format!("s.{}", quote(backend, limit.named_by));
+        let available = |column: &str| {
+            self.derived_in_sql(backend, column).is_some()
+                || columns.iter().any(|copied| {
+                    ColumnName::compared(backend, copied) == ColumnName::compared(backend, column)
+                })
+        };
+        for limit in self
+            .limits
+            .iter()
+            .filter(|limit| available(limit.column) && available(limit.named_by))
+        {
+            let value = self.source_value(backend, limit.column);
+            let named = self.source_value(backend, limit.named_by);
             let (bytes, name) = match backend {
                 DatabaseBackend::Postgres => (
                     format!("CAST(octet_length({value}) AS BIGINT)"),
@@ -75,7 +120,7 @@ impl LegacyImport {
                     let bytes: i64 = row.try_get_by_index(1)?;
                     Ok(OversizedValue {
                         row: row.try_get_by_index(0)?,
-                        bytes: u64::try_from(bytes)
+                        bytes: usize::try_from(bytes)
                             .map_err(|_| DbErr::Custom(format!("negative length {bytes}")))?,
                     })
                 })

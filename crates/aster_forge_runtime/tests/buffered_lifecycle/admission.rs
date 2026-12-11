@@ -217,7 +217,7 @@ async fn an_unknown_commit_of_a_sink_that_is_not_idempotent_is_never_written_aga
     assert!(snapshot.batch_failure.is_some());
     assert_eq!((snapshot.batch_retry, snapshot.persisted), (None, 0));
     let report = writer.stop(deadline()).await;
-    assert!(!report.deadline_elapsed);
+    assert_eq!(report.drain, DrainDeadline::Met);
     assert_eq!(report.snapshot.queued, 2);
     assert_eq!(writer.unconfirmed(), [10, 11]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -341,4 +341,74 @@ async fn a_slow_direct_attempt_returns_after_the_wait_and_is_retried() {
     let report = writer.stop(minute()).await.snapshot;
     assert_eq!(report.persisted, 2);
     assert_eq!(*seen.lock().unwrap(), vec![vec![2], vec![2], vec![1]]);
+}
+
+/// Polls `future` once, so a record call is admitted without waiting for its write.
+async fn admit<F: std::future::Future>(
+    future: std::pin::Pin<&mut F>,
+) -> std::task::Poll<F::Output> {
+    let mut future = future;
+    std::future::poll_fn(|context| std::task::Poll::Ready(future.as_mut().poll(context))).await
+}
+
+/// When both lanes are ready, the worker alternates them, starting with the overflow lane, so a
+/// flood of overflow records cannot starve a queued batch (and the reverse).
+#[tokio::test(start_paused = true)]
+async fn ready_lanes_alternate_starting_with_the_direct_lane() {
+    let gate = Arc::new(Semaphore::new(0));
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let (sink_gate, sink_written) = (gate.clone(), written.clone());
+    let writer = Writer::new(
+        config(2, 1),
+        OverflowPolicy::DirectWrite,
+        SinkReplay::NotIdempotent,
+        None,
+        move |batch| {
+            sink_written.lock().unwrap().push(batch);
+            let gate = sink_gate.clone();
+            async move {
+                gate.acquire().await.unwrap().forget();
+                Ok(())
+            }
+        },
+    );
+    writer.start().await.unwrap();
+    writer.record(1).await.unwrap();
+    writer.record(2).await.unwrap();
+    // The queue is full: 3 takes the overflow lane, admitted before the worker first runs.
+    let mut third = std::pin::pin!(writer.record(3));
+    assert!(admit(third.as_mut()).await.is_pending());
+    settle().await;
+    assert_eq!(
+        *written.lock().unwrap(),
+        vec![vec![3]],
+        "both ready: direct first"
+    );
+
+    gate.add_permits(1);
+    settle().await;
+    assert_eq!(
+        *written.lock().unwrap(),
+        vec![vec![3], vec![1]],
+        "only the batch is ready"
+    );
+    // While the batch writes, 4 takes the freed overflow lane.
+    let mut fourth = std::pin::pin!(writer.record(4));
+    assert!(admit(fourth.as_mut()).await.is_pending());
+
+    gate.add_permits(1);
+    settle().await;
+    assert_eq!(
+        *written.lock().unwrap(),
+        vec![vec![3], vec![1], vec![4]],
+        "both ready after a batch: direct"
+    );
+    gate.add_permits(2);
+    settle().await;
+    assert_eq!(
+        *written.lock().unwrap(),
+        vec![vec![3], vec![1], vec![4], vec![2]]
+    );
+    gate.add_permits(4);
+    assert_eq!(writer.stop(deadline()).await.snapshot.persisted, 4);
 }

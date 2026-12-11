@@ -79,7 +79,10 @@ async fn streaming_response_is_counted_at_eof_or_drop_and_probes_are_excluded() 
     assert_eq!(metrics.active_requests(), 1);
     drop(response);
     assert_eq!(metrics.records().len(), 1);
-    assert_eq!(metrics.stream_failures(), vec![true]);
+    assert_eq!(
+        metrics.stream_failures(),
+        vec![aster_forge_metrics::StreamFailure::Cancelled]
+    );
     assert_eq!(metrics.active_requests(), 0);
     assert_eq!(metrics.records()[0].route, "/stream/{id}");
     let response = actix_test::call_service(
@@ -90,7 +93,10 @@ async fn streaming_response_is_counted_at_eof_or_drop_and_probes_are_excluded() 
     assert_eq!(metrics.records().len(), 1);
     assert_eq!(actix_test::read_body(response).await, "done");
     assert_eq!(metrics.records().len(), 2);
-    assert_eq!(metrics.stream_failures(), vec![true]);
+    assert_eq!(
+        metrics.stream_failures(),
+        vec![aster_forge_metrics::StreamFailure::Cancelled]
+    );
     assert_eq!(metrics.active_requests(), 0);
     let response = actix_test::call_service(
         &app,

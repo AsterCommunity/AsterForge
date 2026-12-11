@@ -135,7 +135,7 @@ fn product_builder_without_a_proxy_override_keeps_system_proxies() {
 
 #[tokio::test]
 async fn http_status_attributes_are_integers_for_completed_and_failed_streams() {
-    use crate::{InfrastructureMetricsRecorder, MetricsRecorder};
+    use crate::{InfrastructureMetricsRecorder, MetricsRecorder, StreamFailure::*};
     use opentelemetry_proto::tonic::{common::v1::any_value::Value, metrics::v1::metric::Data};
     let (endpoint, received) = receiver("200 OK", Vec::new());
     let (builder, _) = MetricsProvider::builder()
@@ -151,8 +151,8 @@ async fn http_status_attributes_are_integers_for_completed_and_failed_streams() 
     let provider = builder.build().unwrap();
     let recorder = InfrastructureMetricsRecorder::new(provider.clone()).unwrap();
     recorder.record_http_request("GET", "https", "/completed", 200, 0.125);
-    recorder.record_http_stream_failure("GET", "https", "/failed", 206, 0.25, false);
-    recorder.record_http_stream_failure("GET", "http", "", 0, 0.5, true);
+    recorder.record_http_stream_failure("GET", "https", "/failed", 206, 0.25, Transport);
+    recorder.record_http_stream_failure("GET", "http", "", 0, 0.5, Cancelled);
     provider.force_flush(Duration::from_secs(2)).await.unwrap();
     let bytes = received.join().unwrap();
     assert!(matches!(

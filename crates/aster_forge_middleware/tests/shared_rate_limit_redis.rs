@@ -93,7 +93,13 @@ fn reject(rejection: RateLimitRejection) -> axum::response::Response {
 }
 
 fn router(limiter: &GcraLimiter, tier: RateLimitTier) -> Router {
-    let config = IpRateLimitConfig::new(true, limiter, tier, TrustedProxies::default(), reject);
+    let config = IpRateLimitConfig::new(
+        aster_forge_middleware::rate_limit::RateLimitEnforcement::Enforced,
+        limiter,
+        tier,
+        TrustedProxies::default(),
+        reject,
+    );
     Router::new()
         .route("/", get(|| async { "called" }))
         .layer(middleware::from_fn_with_state(config, ip_rate_limit))

@@ -403,7 +403,7 @@ async fn ip_rate_limits_key_and_reject_alike() {
     .await;
     let record = Arc::clone(&seen_axum);
     let axum_config = crate::rate_limit::axum::IpRateLimitConfig::new(
-        true,
+        crate::rate_limit::RateLimitEnforcement::Enforced,
         &crate::rate_limit::memory_limiter(),
         one_per_minute(),
         trusted(),

@@ -7,6 +7,7 @@ use std::sync::Arc;
 use aster_forge_db::ExecuteSql as _;
 
 use crate::database_support::{Backend, NoProduct, lock};
+use aster_forge_auth::accounts::test_support::create_account;
 use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount,
 };
@@ -137,10 +138,11 @@ impl Made {
 /// Creates an account in its own transaction.
 pub async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccount<'_>) -> Made {
     with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, AccountStoreError>(match store.create(auth, new).await? {
+        Ok::<_, AccountStoreError>(match create_account(store, auth, new).await? {
             Created::Held(held) => Made::New(held.account().clone()),
             Created::UsernameTaken => Made::UsernameTaken,
             Created::EmailTaken(_) => Made::EmailTaken,
+            Created::SignInAgain => unreachable!("the test support judges no actor"),
         })
     })
     .await

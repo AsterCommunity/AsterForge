@@ -7,7 +7,10 @@ use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Ho
 use super::effect::{Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Event, NameAfterDeletion, Need, SessionOrigin};
-use super::state::{AccessReview, DeletedName, Live, Standing, State, Window};
+use super::state::{
+    AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window,
+};
+use crate::accounts::{AccountStatus, NewAccount};
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a
 /// refusal (and the audits it writes), or the fact it still needs, with the event's slot for the
@@ -16,6 +19,8 @@ use super::state::{AccessReview, DeletedName, Live, Standing, State, Window};
 /// transition to the executor, which alone writes.
 pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> {
     match (state, event) {
+        (State::Absent, Event::Create(new)) => create(new),
+        (State::Live(_) | State::Deleted(_), Event::Create(_)) => refused(Reason::AccountExists),
         (State::Live(live), Event::Administer(batch)) => admin::administer(live, batch),
         (State::Live(_), Event::Delete { name, allowed }) => match *allowed {
             None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
@@ -112,6 +117,32 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         )
         | (State::Absent | State::Live(_), Event::ReleaseName { .. }) => refused(Reason::NoAccount),
     }
+}
+
+/// An administrator's creation: an active account whose address is assumed (an administrator
+/// can waive the proof of an address, not supply it), with the password it was given, a change
+/// of it due when the administrator asks. Nothing is pending and no session exists to end.
+fn create<'a>(new: &'a NewAccount<'a>) -> Decision<'static, 'a> {
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            status: AccountStatus::Active,
+            standing: Standing::Assumed,
+            password: if new.must_change_password {
+                Password::Temporary
+            } else {
+                Password::Set
+            },
+            email_change: EmailChange::None,
+            access_review: AccessReview::Done,
+        }),
+        effects: Effects {
+            writes: vec![Write::Create {
+                must_change_password: new.must_change_password,
+            }],
+            audits: vec![Audit::of(AccountEvent::CreatedByAdministrator)],
+            ..Effects::default()
+        },
+    })
 }
 
 /// The upkeep's removal of an expired hold: the account the hold's name names, judged under the

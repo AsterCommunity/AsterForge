@@ -24,11 +24,11 @@
 
 use aster_forge_db_migration::legacy::{ByteLimit, LegacyImport};
 use sea_orm_migration::sea_orm::DatabaseBackend;
-
-use crate::system::SYSTEM_CONFIG_VALUE_MAX_BYTES;
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
 };
+
+use crate::system::SYSTEM_CONFIG_VALUE_MAX_BYTES;
 
 /// Shared system configuration table name.
 pub const SYSTEM_CONFIG_TABLE: &str = "system_config";

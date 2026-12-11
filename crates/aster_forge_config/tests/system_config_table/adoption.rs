@@ -945,13 +945,16 @@ async fn oversized_legacy_values_are_refused(db: &DatabaseConnection) {
         }]
     );
     let message = error.to_string();
-    for part in [
-        "key 'smtp_password' is 70000 bytes",
-        "65535 bytes",
-        "shorten",
-    ] {
-        assert!(message.contains(part), "{message}");
-    }
+    assert_eq!(
+        message,
+        "system_config.value holds values longer than the 65535 bytes aster_forge_system_config \
+         stores (key 'smtp_password' is 70000 bytes); shorten them in system_config and run the \
+         migration again"
+    );
+    assert!(
+        !message.contains("vvvv"),
+        "the value never reaches the message"
+    );
     assert_eq!(legacy_snapshot(db).await, before, "nothing changed");
     assert_eq!(count(db, TABLE).await, 0);
     db.execute_sql(&format!(

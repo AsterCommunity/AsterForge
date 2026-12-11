@@ -7,6 +7,7 @@
 //! measured there, each flow is at or below what it took before the lifecycle (master).
 
 use aster_forge_auth::accounts::lifecycle::{AdminChange, NameAfterDeletion};
+use aster_forge_auth::accounts::{Created, NewAccount};
 use aster_forge_auth::flows::{AccessReviewFinish, AccountDeletion, FlowError, NameRelease};
 use aster_forge_auth::sessions::{AccessReviewProof, Actor, AdminLock, DeletedAdminLock, Recency};
 
@@ -21,6 +22,8 @@ const DELETE: usize = 7700;
 /// `release_deleted_name_in`: 6872 bytes reached on 1.95.0 (stable 1.100: 6744; master there:
 /// 6768).
 const RELEASE: usize = 6900;
+/// `create_account_in` (#709): 7528 bytes reached on 1.95.0.
+const CREATE: usize = 7600;
 /// `finish_access_review` (#689): 3992 bytes reached on 1.95.0 (stable 1.100: 3504; new). It
 /// runs its own transaction, each attempt boxed (as `change_password`), so this is what a
 /// product's handler nests.
@@ -81,15 +84,40 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     })
     .await
     .expect("released");
+    // Before the creation: it seeds account 2, which the creation would otherwise take.
     let finish = finish_review_size(&world, &flows).await;
+    let (username, email) = (
+        UsernamePolicy::ASCII_4_TO_16
+            .parse("carol")
+            .expect("username"),
+        NormalizedEmail::parse("carol@example.com").expect("address"),
+    );
+    let password = hasher().hash_password("pw").await.expect("hash");
+    let create = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let new = NewAccount {
+            username: &username,
+            email: &email,
+            password: &password,
+            must_change_password: false,
+        };
+        let creation = flows.create_account_in(auth, &Actor::Offline, new, Recency::Any, &"admin");
+        let size = std::mem::size_of_val(&creation);
+        let Created::Held(_) = creation.await? else {
+            panic!("created");
+        };
+        Ok::<_, FlowError<HookFailed>>(size)
+    })
+    .await
+    .expect("created");
     assert!(
         administer <= ADMINISTER
             && delete <= DELETE
             && release <= RELEASE
+            && create <= CREATE
             && finish <= FINISH_REVIEW,
         "administer_in {administer} bytes (budget {ADMINISTER}), delete_account_in {delete} \
-         ({DELETE}), release_deleted_name_in {release} ({RELEASE}), finish_access_review \
-         {finish} ({FINISH_REVIEW})"
+         ({DELETE}), release_deleted_name_in {release} ({RELEASE}), create_account_in {create} \
+         ({CREATE}), finish_access_review {finish} ({FINISH_REVIEW})"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;

@@ -19,7 +19,7 @@ use sea_orm::{
 use crate::system::CustomValue;
 use crate::system::registry::{ConfigSeedRecord, StoreRegistry};
 use crate::{
-    ConfigCoreError,
+    ConfigCoreError, ConfigValueProblem,
     system::{
         CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigVisibility,
         StorageValue, SystemConfigEntry,
@@ -43,7 +43,10 @@ pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
 
 /// The longest value a config row stores, in bytes: what a `MySQL` `text` holds (`PostgreSQL` and
 /// `SQLite` hold more, and every backend refuses past it alike). A longer value is refused with
-/// [`SystemConfigStoreError::ValueTooLarge`] before it is written.
+/// [`SystemConfigStoreError::ValueTooLarge`] before it is written; a registry default over it is
+/// [`SystemConfigStoreError::InvalidRegistry`]. The one exception: a stored value already over it
+/// (a legacy row on `PostgreSQL` or `SQLite`) that [`SystemConfigStore::rewrite_value_in`] leaves
+/// unchanged is no write and no error. The legacy `system_config` import refuses such a row.
 pub const SYSTEM_CONFIG_VALUE_MAX_BYTES: usize = 65_535;
 
 /// Errors returned by [`SystemConfigStore`]. Match on the variant; the display text is for logs.
@@ -610,18 +613,30 @@ impl SystemConfigStore {
     ///
     /// # Errors
     ///
-    /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not
-    /// normalize and [`SystemConfigStoreError::ValueTooLarge`] when a default is over
-    /// [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (both before the transaction: nothing is written), and
-    /// [`SystemConfigStoreError::Database`] when a statement fails.
+    /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not normalize
+    /// or one is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (its source is
+    /// [`ConfigValueProblem::TooLarge`] for that key: a registry mistake, not a caller's value),
+    /// before the transaction: nothing is written; [`SystemConfigStoreError::Database`] when a
+    /// statement fails.
     pub async fn ensure_defaults(&self) -> Result<SeedReport> {
         let (clock, config) = (&self.clock, self.config);
         let seeds = config
             .registry
             .default_seed_records()
             .map_err(SystemConfigStoreError::InvalidRegistry)?;
-        for seed in &seeds {
-            check_value_size(&seed.key, &seed.value)?;
+        // A default over the cap is the registry's mistake, not a caller's value.
+        if let Some(seed) = seeds
+            .iter()
+            .find(|seed| seed.value.len() > SYSTEM_CONFIG_VALUE_MAX_BYTES)
+        {
+            return Err(SystemConfigStoreError::InvalidRegistry(
+                ConfigCoreError::invalid_value_of(
+                    &seed.key,
+                    ConfigValueProblem::TooLarge {
+                        max_bytes: SYSTEM_CONFIG_VALUE_MAX_BYTES,
+                    },
+                ),
+            ));
         }
         let (report, deleted_keys) = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, clock, config, seeds).await

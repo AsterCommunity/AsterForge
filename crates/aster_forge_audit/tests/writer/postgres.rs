@@ -99,7 +99,7 @@ async fn postgres_blocked_drain(db: &DatabaseConnection) {
     let report = writer
         .stop(Instant::now() + Duration::from_millis(100))
         .await;
-    assert!(report.deadline_elapsed);
+    assert_eq!(report.drain, aster_forge_runtime::DrainDeadline::Elapsed);
     assert_eq!(report.snapshot.state, BufferedWriterState::Stopped);
     assert_eq!(report.snapshot.queued, 1);
     assert_eq!(

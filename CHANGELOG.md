@@ -74,6 +74,10 @@ Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
 cutover: stop old instances before the new one migrates. (#139)
 
+The `system_config` adoption stops on a legacy value over 65,535 bytes (possible only on
+`PostgreSQL` and `SQLite`): the error names the key, its length and the cap; shorten it in
+`system_config` and run the migrations again (#713).
+
 ### Added
 
 - **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
@@ -135,7 +139,9 @@ cutover: stop old instances before the new one migrates. (#139)
   (`SystemConfigStoreError::ValueTooLarge`), so every backend refuses it alike; the legacy
   `system_config` import refuses one the same way (below). `aster_forge_db_migration`:
   `LegacyImport::byte_limits(&[ByteLimit { column, max_bytes, named_by }])` refuses legacy values
-  longer than the Forge column stores before anything changes
+  longer than the Forge column stores (measured as the copy writes them, derived columns
+  included; a limit naming an unmapped column is `LegacyImportError::UnmappedByteLimit`) before
+  anything changes
   (`LegacyImportError::TooLong`, listing each row's `named_by` value and length as
   `OversizedValue`s), so an import never cuts a value.
 - **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
@@ -2115,17 +2121,26 @@ cutover: stop old instances before the new one migrates. (#139)
   #713)** — `SystemConfigStoreError` gains `ValueTooLarge { key, max_bytes }` (no
   `#[non_exhaustive]`: products keep their exhaustive matches and map it to a validation error).
   `upsert_in`/`upsert`, `rewrite_value_in` (only a rewrite that changes the value; a stored value
-  it leaves unchanged passes whatever its length), `ensure_defaults` (before its transaction) and
-  `ensure_system_value_if_missing` refuse a value over `SYSTEM_CONFIG_VALUE_MAX_BYTES` before it
+  it leaves unchanged passes whatever its length) and `ensure_system_value_if_missing` refuse a value over `SYSTEM_CONFIG_VALUE_MAX_BYTES` before it
   is written. `MySQL` already refused it in strict mode; on `PostgreSQL` and `SQLite` a longer
   value was stored before. The legacy `system_config` import fails on such a value, naming its key,
   its length and the cap: shorten it in `system_config` and run the migration again.
-  `LegacyImportError` gains `TooLong`. `aster_forge_mail`: a payload over 1 MiB
+  A registry default over the cap is the registry's mistake: `ensure_defaults` returns
+  `InvalidRegistry` with `ConfigValueProblem::TooLarge` (a new variant), not `ValueTooLarge`.
+  `LegacyImportError` gains `TooLong` and `UnmappedByteLimit`. `aster_forge_mail`: a payload over 1 MiB
   (`MAIL_OUTBOX_PAYLOAD_MAX_BYTES`) is refused as `MailOutboxField::Payload` /
   `MailOutboxFieldProblem::TooLong`.
 - **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::
   truncate_error` cuts through `aster_forge_utils::text::FreeText`, which also replaces NUL;
   external auth's provider snapshots replace NUL the same way.
+- **Metrics and middleware flags are enums (breaking, #687)** — `MetricsRecorder` takes
+  `record_http_stream_failure(.., failure: StreamFailure::{Cancelled, Transport})` instead of
+  `cancelled: bool`, and `role_readiness(RoleReadiness::{Ready, NotReady})` instead of `ready: bool`
+  (both at `aster_forge_metrics`'s root). `aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth::authorize`
+  returns `ScrapeAccess::{Allowed, Refused}`, and `NormalizedStringRateLimiter::{new, with_clock}`
+  and `rate_limit::axum::IpRateLimitConfig::{new, with_clock}` take
+  `rate_limit::RateLimitEnforcement::{Enforced, Disabled}` instead of `enabled: bool` (the
+  product maps its TOML toggle once).
 - **Database flags are enums (breaking, #687)** — `aster_forge_db::DbError::PastDeadline` carries
   `cut: DeadlineCut::{Statement, Commit}` instead of `commit_in_flight: bool`.
   `DbQueryMetric::outcome: DbQueryOutcome::{Succeeded, Failed}` replaces `failed: bool`, in the
@@ -2136,6 +2151,11 @@ cutover: stop old instances before the new one migrates. (#139)
   instead of two bools. `DbHandles::sqlite_read_write_split()` is `is_sqlite_read_write_split()`.
   Behind `test-support`, `aster_forge_db::testing::interleave::InterleaveError::TaskTimeout`
   carries `future: AbortedFuture::{Dropped, NotDropped}` instead of `dropped: bool`.
+- **Buffered writer reports are enums (breaking, #687)** — `aster_forge_runtime::BufferStopReport`
+  carries `drain: DrainDeadline::{Met, Elapsed}` instead of `deadline_elapsed: bool`, and
+  `BufferedWriterSnapshot` carries `direct_commit: CommitRisk::{Clear, MayHaveCommitted}` instead of
+  `direct_may_have_committed: bool`. `aster_forge_audit::AuditWriterPhaseError::DrainIncomplete`
+  carries the same `drain: DrainDeadline`.
 - **Existence and conditional-match answers are enums in `aster_forge_utils` and
   `aster_forge_webdav` (breaking, #687)** — `aster_forge_utils::http_validators` gains
   `Existence::{Exists, Missing}`, `EtagMatch::{Matched, NotMatched}` and
@@ -2187,6 +2207,23 @@ cutover: stop old instances before the new one migrates. (#139)
   `NewAccount` loses `standing` (`AccountStore::create` makes an assumed account: an
   administrator's, an invitation's); `TakenAddress` keeps only the witness;
   `FlowError::NotAwaitingActivation` is removed.
+
+- **An administrator creates an account only through a flow (breaking, #709)** —
+  `AccountStore::create` is removed from the public API; `AccountFlows::create_account_in(auth,
+  &Actor, NewAccount { username, email, password, must_change_password }, Recency, &context) ->
+  Created` is the one way an administrator (`Actor::Session`) or the server's command line
+  (`Actor::Offline`) creates an account. It refuses with `FlowError::Disabled` while password
+  sign-in is off (as `register_in`), judges the actor's session under its lock with the recency
+  the product asks for, as `lock_for_admin` does (`Created::SignInAgain`, new), decides
+  `Event::Create` through `lifecycle::next` from `State::Absent` (`Write::Create`,
+  `Reason::AccountExists`), and audits `AccountEvent::CreatedByAdministrator` (`admin_created`;
+  it has no refusal event, and `AdminAction` is unchanged). `Created::Held` carries the new
+  account at the last stage of the lock order (`NewlyCreated` gains a stage parameter, default
+  `Account`). Who may create accounts stays the product's route guard; there is no hook. Tests
+  without the account flows create accounts through `accounts::test_support::create_account`
+  (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
+  `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
+  password the administrator knows, as a temporary password does) and answer `SignInAgain`.
 
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.

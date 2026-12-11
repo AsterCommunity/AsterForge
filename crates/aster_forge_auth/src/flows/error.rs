@@ -37,6 +37,7 @@ pub enum RequestRefused {
 /// | Call | Variants |
 /// |---|---|
 /// | `register_in` | `Disabled`, `Accounts` |
+/// | `create_account_in` | `Disabled`, `Accounts`, `Audit`, `DeliveryKey`, `KeyTaken`, `Hook` |
 /// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
 /// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
 /// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Outbox`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `Hook` |
@@ -90,8 +91,9 @@ pub enum FlowError<E> {
     /// is written (the transaction rolls back).
     #[error("the account lifecycle decided something this flow can't carry out")]
     LifecycleMismatch,
-    /// The policy does not take the flow: registering while password sign-in is off. The
-    /// product offers no local registration then.
+    /// The policy does not take the flow: registering, or an administrator's creation of an
+    /// account (`create_account_in`), while password sign-in is off. The product offers no local
+    /// registration or creation then.
     #[error("the flow is switched off")]
     Disabled,
 }

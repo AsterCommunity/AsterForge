@@ -104,8 +104,9 @@ pub(in crate::accounts) async fn delete(txn: &impl InTransaction, username: &str
     Ok(())
 }
 
-/// Deletes up to `limit` of the placeholders every `create` leaves (rows that hold nothing), in
-/// batches of at most 256 rows, each its own transaction, and returns how many it deleted.
+/// Deletes up to `limit` of the placeholders every `AccountStore::create_row` leaves (rows that
+/// hold nothing), in batches of at most 256 rows, each its own transaction, and returns how many
+/// it deleted.
 ///
 /// A batch reads its candidates without a lock, then, in its transaction, locks those no one
 /// holds in key order (one primary-key lookup each, `SKIP LOCKED`), and deletes by primary key
