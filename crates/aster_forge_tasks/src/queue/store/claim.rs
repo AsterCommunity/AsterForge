@@ -179,4 +179,3 @@ fn available(request: &LaneClaim<'_>, held: u64) -> u32 {
     let held = u32::try_from(held).unwrap_or(u32::MAX);
     request.local.min(cluster.get().saturating_sub(held))
 }
-

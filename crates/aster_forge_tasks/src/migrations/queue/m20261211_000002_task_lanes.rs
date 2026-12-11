@@ -10,12 +10,8 @@ use super::names;
 /// The entry's persistent name, recorded as `com.astercosm.forge.tasks/<NAME>`.
 pub(in crate::migrations) const NAME: &str = "m20261211_000002_task_lanes";
 
-pub(in crate::migrations) const ENTRY: CreateForgeTable = CreateForgeTable::new(
-    NAME,
-    ForgeTableName::new(names::LANES_TABLE),
-    create,
-    &[],
-);
+pub(in crate::migrations) const ENTRY: CreateForgeTable =
+    CreateForgeTable::new(NAME, ForgeTableName::new(names::LANES_TABLE), create, &[]);
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
     Table::create()

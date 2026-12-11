@@ -30,33 +30,81 @@ const LEGACY: LegacyTaskTable = LegacyTaskTable {
 async fn create_legacy(db: &DatabaseConnection, without: Option<&str>) {
     let backend = db.get_database_backend();
     let text = |name: &'static str| ColumnDef::new(Alias::new(name)).text().null().to_owned();
-    let big = |name: &'static str| ColumnDef::new(Alias::new(name)).big_integer().null().to_owned();
+    let big = |name: &'static str| {
+        ColumnDef::new(Alias::new(name))
+            .big_integer()
+            .null()
+            .to_owned()
+    };
     let columns = [
-        ColumnDef::new(Alias::new("id")).big_integer().not_null().auto_increment().primary_key().to_owned(),
-        ColumnDef::new(Alias::new("kind")).string_len(64).not_null().to_owned(),
-        ColumnDef::new(Alias::new("status")).string_len(32).not_null().to_owned(),
+        ColumnDef::new(Alias::new("id"))
+            .big_integer()
+            .not_null()
+            .auto_increment()
+            .primary_key()
+            .to_owned(),
+        ColumnDef::new(Alias::new("kind"))
+            .string_len(64)
+            .not_null()
+            .to_owned(),
+        ColumnDef::new(Alias::new("status"))
+            .string_len(32)
+            .not_null()
+            .to_owned(),
         big("creator_user_id"),
         big("team_id"),
-        ColumnDef::new(Alias::new("display_name")).string_len(255).not_null().to_owned(),
-        ColumnDef::new(Alias::new("dedupe_key")).string_len(191).null().to_owned(),
-        ColumnDef::new(Alias::new("payload_json")).text().not_null().to_owned(),
+        ColumnDef::new(Alias::new("display_name"))
+            .string_len(255)
+            .not_null()
+            .to_owned(),
+        ColumnDef::new(Alias::new("dedupe_key"))
+            .string_len(191)
+            .null()
+            .to_owned(),
+        ColumnDef::new(Alias::new("payload_json"))
+            .text()
+            .not_null()
+            .to_owned(),
         text("result_json"),
         text("runtime_json"),
         text("steps_json"),
-        ColumnDef::new(Alias::new("progress_current")).big_integer().not_null().to_owned(),
-        ColumnDef::new(Alias::new("progress_total")).big_integer().not_null().to_owned(),
-        ColumnDef::new(Alias::new("status_text")).string_len(255).null().to_owned(),
-        ColumnDef::new(Alias::new("attempt_count")).integer().not_null().to_owned(),
-        ColumnDef::new(Alias::new("max_attempts")).integer().not_null().to_owned(),
+        ColumnDef::new(Alias::new("progress_current"))
+            .big_integer()
+            .not_null()
+            .to_owned(),
+        ColumnDef::new(Alias::new("progress_total"))
+            .big_integer()
+            .not_null()
+            .to_owned(),
+        ColumnDef::new(Alias::new("status_text"))
+            .string_len(255)
+            .null()
+            .to_owned(),
+        ColumnDef::new(Alias::new("attempt_count"))
+            .integer()
+            .not_null()
+            .to_owned(),
+        ColumnDef::new(Alias::new("max_attempts"))
+            .integer()
+            .not_null()
+            .to_owned(),
         timestamp(backend, "next_run_at").not_null().to_owned(),
-        ColumnDef::new(Alias::new("processing_token")).big_integer().not_null().to_owned(),
-        timestamp(backend, "processing_started_at").null().to_owned(),
+        ColumnDef::new(Alias::new("processing_token"))
+            .big_integer()
+            .not_null()
+            .to_owned(),
+        timestamp(backend, "processing_started_at")
+            .null()
+            .to_owned(),
         timestamp(backend, "last_heartbeat_at").null().to_owned(),
         timestamp(backend, "lease_expires_at").null().to_owned(),
         timestamp(backend, "started_at").null().to_owned(),
         timestamp(backend, "finished_at").null().to_owned(),
         text("last_error"),
-        ColumnDef::new(Alias::new("failure_can_retry")).boolean().null().to_owned(),
+        ColumnDef::new(Alias::new("failure_can_retry"))
+            .boolean()
+            .null()
+            .to_owned(),
         timestamp(backend, "expires_at").not_null().to_owned(),
         timestamp(backend, "created_at").not_null().to_owned(),
         timestamp(backend, "updated_at").not_null().to_owned(),
@@ -88,14 +136,39 @@ struct Legacy {
 async fn insert_legacy(db: &DatabaseConnection, row: &Legacy) {
     let insert = Query::insert()
         .into_table(Alias::new("background_tasks"))
-        .columns([
-            "id", "kind", "status", "creator_user_id", "team_id", "display_name", "dedupe_key",
-            "payload_json", "result_json", "runtime_json", "steps_json", "progress_current",
-            "progress_total", "status_text", "attempt_count", "max_attempts", "next_run_at",
-            "processing_token", "processing_started_at", "last_heartbeat_at", "lease_expires_at",
-            "started_at", "finished_at", "last_error", "failure_can_retry", "expires_at",
-            "created_at", "updated_at",
-        ].map(Alias::new))
+        .columns(
+            [
+                "id",
+                "kind",
+                "status",
+                "creator_user_id",
+                "team_id",
+                "display_name",
+                "dedupe_key",
+                "payload_json",
+                "result_json",
+                "runtime_json",
+                "steps_json",
+                "progress_current",
+                "progress_total",
+                "status_text",
+                "attempt_count",
+                "max_attempts",
+                "next_run_at",
+                "processing_token",
+                "processing_started_at",
+                "last_heartbeat_at",
+                "lease_expires_at",
+                "started_at",
+                "finished_at",
+                "last_error",
+                "failure_can_retry",
+                "expires_at",
+                "created_at",
+                "updated_at",
+            ]
+            .map(Alias::new),
+        )
         .values_panic([
             row.id.into(),
             row.kind.into(),
@@ -158,26 +231,63 @@ async fn tasks_keep_their_ids_states_and_history(backend: Backend) {
     create_legacy(&tasks.db, None).await;
     let rows = [
         legacy(5, "pending"),
-        Legacy { team: Some(9), lease: Some(at(60)), ..legacy(6, "processing") },
-        Legacy { creator: None, ..legacy(7, "processing") },
-        Legacy { can_retry: Some(true), ..legacy(8, "failed") },
+        Legacy {
+            team: Some(9),
+            lease: Some(at(60)),
+            ..legacy(6, "processing")
+        },
+        Legacy {
+            creator: None,
+            ..legacy(7, "processing")
+        },
+        Legacy {
+            can_retry: Some(true),
+            ..legacy(8, "failed")
+        },
         legacy(9, "failed"),
-        Legacy { lease: Some(at(-10)), finished: Some(at(-15)), ..legacy(10, "succeeded") },
-        Legacy { kind: "system_runtime", finished: Some(at(-15)), ..legacy(11, "succeeded") },
-        Legacy { finished: Some(at(-15)), can_retry: Some(true), ..legacy(12, "retry") },
-        Legacy { lease: Some(at(30)), ..legacy(13, "canceling") },
+        Legacy {
+            lease: Some(at(-10)),
+            finished: Some(at(-15)),
+            ..legacy(10, "succeeded")
+        },
+        Legacy {
+            kind: "system_runtime",
+            finished: Some(at(-15)),
+            ..legacy(11, "succeeded")
+        },
+        Legacy {
+            finished: Some(at(-15)),
+            can_retry: Some(true),
+            ..legacy(12, "retry")
+        },
+        Legacy {
+            lease: Some(at(30)),
+            ..legacy(13, "canceling")
+        },
     ];
     for row in &rows {
         insert_legacy(&tasks.db, row).await;
     }
     assert_eq!(
         import_tasks(&manager, &LEGACY).await.expect("import"),
-        LegacyImportOutcome::Imported { inserted: 8, already_present: 0 }
+        LegacyImportOutcome::Imported {
+            inserted: 8,
+            already_present: 0
+        }
     );
-    assert!(manager.has_table("background_tasks").await.expect("has table"), "the product drops it");
+    assert!(
+        manager
+            .has_table("background_tasks")
+            .await
+            .expect("has table"),
+        "the product drops it"
+    );
     assert_eq!(
         import_tasks(&manager, &LEGACY).await.expect("rerun"),
-        LegacyImportOutcome::Imported { inserted: 0, already_present: 8 }
+        LegacyImportOutcome::Imported {
+            inserted: 0,
+            already_present: 8
+        }
     );
 
     let pending = tasks.row(5).await;
@@ -197,43 +307,108 @@ async fn tasks_keep_their_ids_states_and_history(backend: Backend) {
     assert_eq!(pending.started_at, Some(at(-40)));
     assert_eq!(pending.last_error.as_deref(), Some("boom"));
     assert_eq!((pending.error_code, pending.claimed_by), (None, None));
-    assert_eq!(tasks.row(6).await.subject.as_deref(), Some("team:9"), "the team wins");
+    assert_eq!(
+        tasks.row(6).await.subject.as_deref(),
+        Some("team:9"),
+        "the team wins"
+    );
     assert_eq!(tasks.row(7).await.subject, None);
 
     let state = |id| {
         let store = &tasks.store;
-        async move { store.find(&NAMESPACE, id).await.expect("find").expect("imported").state }
+        async move {
+            store
+                .find(&NAMESPACE, id)
+                .await
+                .expect("find")
+                .expect("imported")
+                .state
+        }
     };
     assert_eq!(state(5).await.phase, TaskPhase::Pending { due: at(-50) });
-    assert_eq!(state(6).await.phase, TaskPhase::Processing { lease_expires_at: at(60) });
+    assert_eq!(
+        state(6).await.phase,
+        TaskPhase::Processing {
+            lease_expires_at: at(60)
+        }
+    );
     assert_eq!(state(6).await.token, ProcessingToken::new(3));
     assert_eq!(
         state(7).await.phase,
-        TaskPhase::Processing { lease_expires_at: DateTime::UNIX_EPOCH },
+        TaskPhase::Processing {
+            lease_expires_at: DateTime::UNIX_EPOCH
+        },
         "a held task without a lease is reclaimable at once"
     );
     assert_eq!(
         state(8).await.phase,
-        TaskPhase::Failed { finished_at: at(-20), retry: TaskFailureRetry::Manual },
+        TaskPhase::Failed {
+            finished_at: at(-20),
+            retry: TaskFailureRetry::Manual
+        },
         "no finish time: it finished when last written"
     );
     assert_eq!(tasks.row(8).await.finished_at, Some(at(-20)));
-    assert_eq!(state(9).await.phase, TaskPhase::Failed { finished_at: at(-20), retry: TaskFailureRetry::Never });
-    assert_eq!(state(10).await.phase, TaskPhase::Succeeded { finished_at: at(-15) });
-    assert_eq!(tasks.row(10).await.lease_expires_at, None, "only a held task keeps its lease");
-    assert!(tasks.store.find(&NAMESPACE, 11).await.expect("find").is_none(), "the run history stays behind");
+    assert_eq!(
+        state(9).await.phase,
+        TaskPhase::Failed {
+            finished_at: at(-20),
+            retry: TaskFailureRetry::Never
+        }
+    );
+    assert_eq!(
+        state(10).await.phase,
+        TaskPhase::Succeeded {
+            finished_at: at(-15)
+        }
+    );
+    assert_eq!(
+        tasks.row(10).await.lease_expires_at,
+        None,
+        "only a held task keeps its lease"
+    );
+    assert!(
+        tasks
+            .store
+            .find(&NAMESPACE, 11)
+            .await
+            .expect("find")
+            .is_none(),
+        "the run history stays behind"
+    );
     let retry = tasks.row(12).await;
-    assert_eq!((retry.finished_at, retry.failure_retry), (None, None), "an unfinished task has neither");
-    assert_eq!(state(13).await.phase, TaskPhase::Canceling { lease_expires_at: at(30) });
+    assert_eq!(
+        (retry.finished_at, retry.failure_retry),
+        (None, None),
+        "an unfinished task has neither"
+    );
+    assert_eq!(
+        state(13).await.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(30)
+        }
+    );
 
     // The store takes over: due and lease-less tasks are claimed (the leased ones are not yet).
-    let claimed = tasks.at(at(0)).claim(&lane(&["archive"], 10, None)).await.expect("claim");
+    let claimed = tasks
+        .at(at(0))
+        .claim(&lane(&["archive"], 10, None))
+        .await
+        .expect("claim");
     let mut ids: Vec<i64> = claimed.iter().map(|task| task.row.id).collect();
     ids.sort_unstable();
     assert_eq!(ids, [5, 7, 12]);
-    assert!(claimed.iter().all(|task| task.state.token == ProcessingToken::new(4)));
+    assert!(
+        claimed
+            .iter()
+            .all(|task| task.state.token == ProcessingToken::new(4))
+    );
     let fresh = tasks.enqueue(at(1), task("archive")).await;
-    assert!(fresh.row.id > 13, "new ids follow the imported ones: {}", fresh.row.id);
+    assert!(
+        fresh.row.id > 13,
+        "new ids follow the imported ones: {}",
+        fresh.row.id
+    );
     tasks.close().await;
 }
 
@@ -250,10 +425,16 @@ async fn a_missing_or_misnamed_table_is_reported(backend: Backend) {
     );
     let error = import_tasks(
         &manager,
-        &LegacyTaskTable { table: "ASTER_FORGE_tasks", ..LEGACY },
+        &LegacyTaskTable {
+            table: "ASTER_FORGE_tasks",
+            ..LEGACY
+        },
     )
     .await
     .expect_err("a Forge table");
-    assert!(matches!(error, LegacyImportError::ForgeTable { .. }), "{error:?}");
+    assert!(
+        matches!(error, LegacyImportError::ForgeTable { .. }),
+        "{error:?}"
+    );
     tasks.close().await;
 }

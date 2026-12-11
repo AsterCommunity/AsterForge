@@ -74,9 +74,8 @@ impl TaskStore {
             query = query.filter(Column::Subject.eq(subject));
         }
         if !filter.statuses.is_empty() {
-            query = query.filter(
-                Column::Status.is_in(filter.statuses.iter().copied().map(status_str)),
-            );
+            query =
+                query.filter(Column::Status.is_in(filter.statuses.iter().copied().map(status_str)));
         }
         if let Some(before) = before {
             query = query.filter(Column::Id.lt(before));

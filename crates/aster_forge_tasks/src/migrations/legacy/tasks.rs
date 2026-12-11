@@ -8,7 +8,9 @@
 //! product's own migration copies its ownership columns into its side table, re-points its
 //! foreign keys to `aster_forge_tasks.id`, and drops it.
 
-use aster_forge_db_migration::legacy::{LegacyImportError, LegacyImportOutcome, insert_keeping_ids};
+use aster_forge_db_migration::legacy::{
+    LegacyImportError, LegacyImportOutcome, insert_keeping_ids,
+};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::SchemaManager;
 use sea_orm_migration::sea_orm::sea_query::{
@@ -322,7 +324,10 @@ fn copy(table: &LegacyTaskTable, backend: DatabaseBackend) -> Result<InsertState
             .into(),
     );
     take(names::LAST_HEARTBEAT_AT, source("last_heartbeat_at"));
-    take(names::PROCESSING_STARTED_AT, source("processing_started_at"));
+    take(
+        names::PROCESSING_STARTED_AT,
+        source("processing_started_at"),
+    );
     take(names::CLAIMED_BY, none());
     take(names::STARTED_AT, source("started_at"));
     take(
@@ -373,7 +378,10 @@ fn subject(table: &LegacyTaskTable, backend: DatabaseBackend) -> Expr {
             DatabaseBackend::Postgres => "($1 || CAST($2 AS TEXT))",
             _ => "(? || CAST(? AS TEXT))",
         };
-        Expr::cust_with_exprs(template, [Expr::val(subject.prefix), source(subject.column)])
+        Expr::cust_with_exprs(
+            template,
+            [Expr::val(subject.prefix), source(subject.column)],
+        )
     });
     match table.subject {
         [] => Expr::value(Option::<String>::None),

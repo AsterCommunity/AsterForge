@@ -20,19 +20,41 @@ async fn claims_take_due_tasks_oldest_first(backend: Backend) {
     let third = tasks.enqueue(at(3), task("render")).await;
     let first = tasks.enqueue(at(1), task("render")).await;
     let second = tasks.enqueue(at(2), task("render")).await;
-    let none = tasks.at(at(0)).claim(&lane(&["render"], 5, None)).await.expect("claim");
+    let none = tasks
+        .at(at(0))
+        .claim(&lane(&["render"], 5, None))
+        .await
+        .expect("claim");
     assert!(none.is_empty(), "nothing is due yet: {none:?}");
-    let claimed = tasks.at(at(10)).claim(&lane(&["render"], 2, None)).await.expect("claim");
+    let claimed = tasks
+        .at(at(10))
+        .claim(&lane(&["render"], 2, None))
+        .await
+        .expect("claim");
     let ids: Vec<i64> = claimed.iter().map(|task| task.row.id).collect();
     assert_eq!(ids, [first.row.id, second.row.id]);
     for task in &claimed {
         assert_eq!(tasks.row(task.row.id).await, task.row);
     }
-    let rest = tasks.at(at(10)).claim(&lane(&["render"], 5, None)).await.expect("claim");
-    assert_eq!(rest.iter().map(|task| task.row.id).collect::<Vec<_>>(), [third.row.id]);
-    let empty = tasks.at(at(10)).claim(&lane(&["render"], 0, None)).await.expect("claim");
+    let rest = tasks
+        .at(at(10))
+        .claim(&lane(&["render"], 5, None))
+        .await
+        .expect("claim");
+    assert_eq!(
+        rest.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [third.row.id]
+    );
+    let empty = tasks
+        .at(at(10))
+        .claim(&lane(&["render"], 0, None))
+        .await
+        .expect("claim");
     assert!(empty.is_empty());
-    let lanes = lane_entity::Entity::find().all(&tasks.db).await.expect("lanes");
+    let lanes = lane_entity::Entity::find()
+        .all(&tasks.db)
+        .await
+        .expect("lanes");
     assert_eq!(
         lanes,
         [lane_entity::Model {
@@ -50,11 +72,23 @@ async fn the_cluster_quota_counts_live_leases(backend: Backend) {
     for second in 0..4 {
         tasks.enqueue(at(second), task("render")).await;
     }
-    let held = tasks.at(at(10)).claim(&lane(&["render"], 1, Some(2))).await.expect("claim");
+    let held = tasks
+        .at(at(10))
+        .claim(&lane(&["render"], 1, Some(2)))
+        .await
+        .expect("claim");
     assert_eq!(held.len(), 1, "the local workers bound it");
-    let more = tasks.at(at(11)).claim(&lane(&["render"], 5, Some(2))).await.expect("claim");
+    let more = tasks
+        .at(at(11))
+        .claim(&lane(&["render"], 5, Some(2)))
+        .await
+        .expect("claim");
     assert_eq!(more.len(), 1, "one held, quota two: one more");
-    let full = tasks.at(at(12)).claim(&lane(&["render"], 5, Some(2))).await.expect("claim");
+    let full = tasks
+        .at(at(12))
+        .claim(&lane(&["render"], 5, Some(2)))
+        .await
+        .expect("claim");
     assert!(full.is_empty(), "the quota is full: {full:?}");
     // A held task being canceled still counts.
     let canceled = tasks
@@ -63,10 +97,18 @@ async fn the_cluster_quota_counts_live_leases(backend: Backend) {
         .await
         .expect("cancel");
     assert!(matches!(canceled, Applied::Written { .. }));
-    let still_full = tasks.at(at(12)).claim(&lane(&["render"], 5, Some(2))).await.expect("claim");
+    let still_full = tasks
+        .at(at(12))
+        .claim(&lane(&["render"], 5, Some(2)))
+        .await
+        .expect("claim");
     assert!(still_full.is_empty(), "{still_full:?}");
     // Both leases end at 70 and 71: from 71 on, neither counts and both are reclaimable.
-    let after = tasks.at(at(71)).claim(&lane(&["render"], 5, Some(2))).await.expect("claim");
+    let after = tasks
+        .at(at(71))
+        .claim(&lane(&["render"], 5, Some(2)))
+        .await
+        .expect("claim");
     assert_eq!(after.len(), 2, "{after:?}");
     tasks.close().await;
 }
@@ -76,16 +118,37 @@ async fn the_cluster_quota_counts_live_leases(backend: Backend) {
 async fn an_ended_lease_is_reclaimed(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queued = tasks.enqueue(at(0), task("render")).await;
-    let first = tasks.at(at(1)).claim(&lane(&["render"], 1, None)).await.expect("claim");
+    let first = tasks
+        .at(at(1))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
     assert_eq!(first.len(), 1);
-    let leased = tasks.at(at(60)).claim(&lane(&["render"], 1, None)).await.expect("claim");
+    let leased = tasks
+        .at(at(60))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
     assert!(leased.is_empty(), "the lease ends at 61: {leased:?}");
-    let again = tasks.at(at(61)).claim(&lane(&["render"], 1, None)).await.expect("claim");
+    let again = tasks
+        .at(at(61))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].row.id, queued.row.id);
     assert_eq!(again[0].state.token, ProcessingToken::new(2));
-    assert_eq!(again[0].state.phase, TaskPhase::Processing { lease_expires_at: at(121) });
-    assert_eq!(again[0].row.started_at, Some(at(1)), "the first start stays");
+    assert_eq!(
+        again[0].state.phase,
+        TaskPhase::Processing {
+            lease_expires_at: at(121)
+        }
+    );
+    assert_eq!(
+        again[0].row.started_at,
+        Some(at(1)),
+        "the first start stays"
+    );
     assert_eq!(again[0].row.processing_started_at, Some(at(61)));
     tasks.close().await;
 }
@@ -97,7 +160,9 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
     tasks.enqueue(at(0), task("thumbnail")).await;
     let store = tasks.at(at(0));
     aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
-        store.enqueue_in(txn, &OTHER_NAMESPACE, task("render")).await
+        store
+            .enqueue_in(txn, &OTHER_NAMESPACE, task("render"))
+            .await
     })
     .await
     .expect("enqueue");
@@ -107,9 +172,20 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
         .apply(&NAMESPACE, canceled.row.id, &TaskChange::RequestCancel)
         .await
         .expect("cancel");
-    let claimed = tasks.at(at(1)).claim(&lane(&["render"], 10, None)).await.expect("claim");
-    assert_eq!(claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(), [mine.row.id]);
-    let no_kinds = tasks.at(at(1)).claim(&lane(&[], 10, None)).await.expect("claim");
+    let claimed = tasks
+        .at(at(1))
+        .claim(&lane(&["render"], 10, None))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [mine.row.id]
+    );
+    let no_kinds = tasks
+        .at(at(1))
+        .claim(&lane(&[], 10, None))
+        .await
+        .expect("claim");
     assert!(no_kinds.is_empty());
     tasks.close().await;
 }

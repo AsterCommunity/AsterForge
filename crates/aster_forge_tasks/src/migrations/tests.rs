@@ -37,10 +37,18 @@ fn the_entity_uses_the_migration_names() {
     );
     let tasks = TableSpec::of::<task_entity::Entity>();
     assert_eq!(tasks.table(), task_names::TABLE);
-    assert_eq!(tasks.columns(), task_names::COLUMNS, "task columns, in table order");
+    assert_eq!(
+        tasks.columns(),
+        task_names::COLUMNS,
+        "task columns, in table order"
+    );
     let lanes = TableSpec::of::<lane_entity::Entity>();
     assert_eq!(lanes.table(), task_names::LANES_TABLE);
-    assert_eq!(lanes.columns(), task_names::LANE_COLUMNS, "lane columns, in table order");
+    assert_eq!(
+        lanes.columns(),
+        task_names::LANE_COLUMNS,
+        "lane columns, in table order"
+    );
 }
 
 /// The task entity's widths are the entry's: the validation and cutting the store does fit
@@ -53,7 +61,10 @@ fn the_task_columns_are_the_store_limits() {
         ColumnType::String(StringLen::N(width)) => *width,
         other => panic!("{column:?} is {other:?}"),
     };
-    assert_eq!(width(task_entity::Column::Namespace), task_names::NAMESPACE_WIDTH);
+    assert_eq!(
+        width(task_entity::Column::Namespace),
+        task_names::NAMESPACE_WIDTH
+    );
     assert_eq!(
         <usize as TryFrom<u32>>::try_from(task_names::NAMESPACE_WIDTH).expect("width"),
         aster_forge_utils::reverse_dns::REVERSE_DNS_MAX_LEN
@@ -62,14 +73,28 @@ fn the_task_columns_are_the_store_limits() {
     assert_eq!(width(task_entity::Column::Target), task_names::KEY_WIDTH);
     assert_eq!(width(task_entity::Column::DedupeKey), task_names::KEY_WIDTH);
     assert_eq!(width(task_entity::Column::Subject), task_names::KEY_WIDTH);
-    assert_eq!(width(task_entity::Column::DisplayName), task_names::DISPLAY_NAME_WIDTH);
-    assert_eq!(width(task_entity::Column::StatusText), task_names::STATUS_TEXT_WIDTH);
-    assert_eq!(width(task_entity::Column::ErrorCode), task_names::ERROR_CODE_WIDTH);
-    assert_eq!(width(task_entity::Column::ClaimedBy), task_names::CLAIMED_BY_WIDTH);
+    assert_eq!(
+        width(task_entity::Column::DisplayName),
+        task_names::DISPLAY_NAME_WIDTH
+    );
+    assert_eq!(
+        width(task_entity::Column::StatusText),
+        task_names::STATUS_TEXT_WIDTH
+    );
+    assert_eq!(
+        width(task_entity::Column::ErrorCode),
+        task_names::ERROR_CODE_WIDTH
+    );
     assert_eq!(
         width(task_entity::Column::ClaimedBy),
-        <u32 as TryFrom<usize>>::try_from(aster_forge_utils::id::RuntimeId::generate().as_str().len())
-            .expect("width")
+        task_names::CLAIMED_BY_WIDTH
+    );
+    assert_eq!(
+        width(task_entity::Column::ClaimedBy),
+        <u32 as TryFrom<usize>>::try_from(
+            aster_forge_utils::id::RuntimeId::generate().as_str().len()
+        )
+        .expect("width")
     );
 }
 
@@ -144,7 +169,10 @@ fn the_set_is_the_tasks_domain_with_its_entries() {
         crate::DOMAIN,
         "both stores share the domain"
     );
-    assert_eq!(m20261211_000001_tasks::ENTRY.name(), "m20261211_000001_tasks");
+    assert_eq!(
+        m20261211_000001_tasks::ENTRY.name(),
+        "m20261211_000001_tasks"
+    );
     assert_eq!(m20261211_000001_tasks::ENTRY.table(), task_names::TABLE);
     assert_eq!(
         m20261211_000002_task_lanes::ENTRY.name(),

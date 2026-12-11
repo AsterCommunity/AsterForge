@@ -25,19 +25,42 @@ pub(super) async fn contract(backend: Backend) {
     another_namespace_is_missing(backend).await;
 }
 
-async fn written(tasks: &Tasks, now: DateTime<Utc>, id: i64, change: &TaskChange<'_>) -> (StoredTask, TaskEffects) {
-    match tasks.at(now).apply(&NAMESPACE, id, change).await.expect("apply") {
+async fn written(
+    tasks: &Tasks,
+    now: DateTime<Utc>,
+    id: i64,
+    change: &TaskChange<'_>,
+) -> (StoredTask, TaskEffects) {
+    match tasks
+        .at(now)
+        .apply(&NAMESPACE, id, change)
+        .await
+        .expect("apply")
+    {
         Applied::Written { task, effects } => {
-            assert_eq!(tasks.row(id).await, task.row, "the returned row is the stored one");
+            assert_eq!(
+                tasks.row(id).await,
+                task.row,
+                "the returned row is the stored one"
+            );
             (task, effects)
         }
         other => panic!("{change:?}: {other:?}"),
     }
 }
 
-async fn refused(tasks: &Tasks, now: DateTime<Utc>, id: i64, change: &TaskChange<'_>) -> TaskRefusal {
+async fn refused(
+    tasks: &Tasks,
+    now: DateTime<Utc>,
+    id: i64,
+    change: &TaskChange<'_>,
+) -> TaskRefusal {
     let before = tasks.row(id).await;
-    let applied = tasks.at(now).apply(&NAMESPACE, id, change).await.expect("apply");
+    let applied = tasks
+        .at(now)
+        .apply(&NAMESPACE, id, change)
+        .await
+        .expect("apply");
     assert_eq!(tasks.row(id).await, before, "a refusal writes nothing");
     match applied {
         Applied::Refused { task, refusal } => {
@@ -68,8 +91,22 @@ async fn a_worker_renews_records_progress_and_succeeds(backend: Backend) {
     assert_eq!(tasks.row(queued.row.id).await, claimed.row);
     let token = claimed.state.token;
 
-    let (beat, effects) = written(&tasks, at(20), queued.row.id, &TaskChange::Heartbeat { token, lease_ttl: LEASE }).await;
-    assert_eq!(beat.state.phase, TaskPhase::Processing { lease_expires_at: at(80) });
+    let (beat, effects) = written(
+        &tasks,
+        at(20),
+        queued.row.id,
+        &TaskChange::Heartbeat {
+            token,
+            lease_ttl: LEASE,
+        },
+    )
+    .await;
+    assert_eq!(
+        beat.state.phase,
+        TaskPhase::Processing {
+            lease_expires_at: at(80)
+        }
+    );
     assert_eq!(beat.row.last_heartbeat_at, Some(at(20)));
     assert_eq!(effects.lease, TaskLeaseEffect::Renewed);
 
@@ -85,29 +122,83 @@ async fn a_worker_renews_records_progress_and_succeeds(backend: Backend) {
         &tasks,
         at(30),
         queued.row.id,
-        &TaskChange::Progress { token, lease_ttl: LEASE, progress: &progress },
+        &TaskChange::Progress {
+            token,
+            lease_ttl: LEASE,
+            progress: &progress,
+        },
     )
     .await;
-    assert_eq!(moved.state.phase, TaskPhase::Processing { lease_expires_at: at(90) });
-    assert_eq!((moved.row.progress_current, moved.row.progress_total), (3, 9));
-    assert_eq!(moved.row.status_text.as_deref().map(|text| text.chars().count()), Some(255));
+    assert_eq!(
+        moved.state.phase,
+        TaskPhase::Processing {
+            lease_expires_at: at(90)
+        }
+    );
+    assert_eq!(
+        (moved.row.progress_current, moved.row.progress_total),
+        (3, 9)
+    );
+    assert_eq!(
+        moved
+            .row
+            .status_text
+            .as_deref()
+            .map(|text| text.chars().count()),
+        Some(255)
+    );
     assert_eq!(moved.row.steps_json, progress.steps_json);
     assert_eq!(moved.row.state_json, progress.state_json);
     assert_eq!(moved.row.display_name, "Renamed");
 
     // Progress without new steps, state or name keeps them.
-    let quiet = ProgressWrite { current: 4, total: 9, ..ProgressWrite::default() };
-    let (kept, _) = written(&tasks, at(31), queued.row.id, &TaskChange::Progress { token, lease_ttl: LEASE, progress: &quiet }).await;
+    let quiet = ProgressWrite {
+        current: 4,
+        total: 9,
+        ..ProgressWrite::default()
+    };
+    let (kept, _) = written(
+        &tasks,
+        at(31),
+        queued.row.id,
+        &TaskChange::Progress {
+            token,
+            lease_ttl: LEASE,
+            progress: &quiet,
+        },
+    )
+    .await;
     assert_eq!(kept.row.steps_json, progress.steps_json);
     assert_eq!(kept.row.state_json, progress.state_json);
     assert_eq!(kept.row.display_name, "Renamed");
     assert_eq!(kept.row.status_text, None);
 
-    let (done, effects) = written(&tasks, at(40), queued.row.id, &TaskChange::Succeed { token, output_json: r#"{"ok":true}"# }).await;
-    assert_eq!(done.state.phase, TaskPhase::Succeeded { finished_at: at(40) });
+    let (done, effects) = written(
+        &tasks,
+        at(40),
+        queued.row.id,
+        &TaskChange::Succeed {
+            token,
+            output_json: r#"{"ok":true}"#,
+        },
+    )
+    .await;
+    assert_eq!(
+        done.state.phase,
+        TaskPhase::Succeeded {
+            finished_at: at(40)
+        }
+    );
     assert_eq!(done.row.result_json.as_deref(), Some(r#"{"ok":true}"#));
     assert_eq!(done.row.lease_expires_at, None);
-    assert_eq!(effects, TaskEffects { lease: TaskLeaseEffect::Ended, wake: TaskWake::Nobody, end: Some(TaskEnd::Succeeded) });
+    assert_eq!(
+        effects,
+        TaskEffects {
+            lease: TaskLeaseEffect::Ended,
+            wake: TaskWake::Nobody,
+            end: Some(TaskEnd::Succeeded)
+        }
+    );
     assert_eq!(done.state.attempts, 0, "a success counts no failure");
     tasks.close().await;
 }
@@ -124,14 +215,21 @@ async fn failures_retry_within_the_budget_then_fail(backend: Backend) {
         class: TaskRetryClass::Auto,
         max_attempts: budget,
         retry_delay: Duration::from_secs(15),
-        failure: FailureWrite { code: &long_code, message: "network down" },
+        failure: FailureWrite {
+            code: &long_code,
+            message: "network down",
+        },
     };
     let first = claim_one(&tasks, at(1), "render").await;
     let (retry, effects) = written(&tasks, at(2), queued.row.id, &fail(first.state.token)).await;
     assert_eq!(retry.state.phase, TaskPhase::Retry { due: at(17) });
     assert_eq!(retry.state.attempts, 1);
     assert_eq!(retry.row.next_run_at, at(17));
-    assert_eq!(retry.row.error_code.as_deref().map(str::len), Some(64), "the code is cut to its column");
+    assert_eq!(
+        retry.row.error_code.as_deref().map(str::len),
+        Some(64),
+        "the code is cut to its column"
+    );
     assert_eq!(retry.row.last_error.as_deref(), Some("network down"));
     assert_eq!(effects.wake, TaskWake::Consumers);
     assert_eq!(effects.end, None);
@@ -147,7 +245,10 @@ async fn failures_retry_within_the_budget_then_fail(backend: Backend) {
     let (failed, effects) = written(&tasks, at(18), queued.row.id, &fail(second.state.token)).await;
     assert_eq!(
         failed.state.phase,
-        TaskPhase::Failed { finished_at: at(18), retry: TaskFailureRetry::Manual }
+        TaskPhase::Failed {
+            finished_at: at(18),
+            retry: TaskFailureRetry::Manual
+        }
     );
     assert_eq!(failed.state.attempts, 2);
     assert_eq!(failed.row.failure_retry.as_deref(), Some("manual"));
@@ -178,11 +279,20 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
                 class,
                 max_attempts: NonZeroU32::new(5).expect("five"),
                 retry_delay: Duration::ZERO,
-                failure: FailureWrite { code: "bad", message: "bad input" },
+                failure: FailureWrite {
+                    code: "bad",
+                    message: "bad input",
+                },
             },
         )
         .await;
-        assert_eq!(failed.state.phase, TaskPhase::Failed { finished_at: at(2), retry });
+        assert_eq!(
+            failed.state.phase,
+            TaskPhase::Failed {
+                finished_at: at(2),
+                retry
+            }
+        );
         if retry == TaskFailureRetry::Never {
             assert_eq!(
                 refused(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await,
@@ -190,16 +300,41 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
             );
             continue;
         }
-        let (again, effects) = written(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await;
+        let (again, effects) =
+            written(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await;
         assert_eq!(again.state.phase, TaskPhase::Pending { due: at(3) });
         assert_eq!(again.state.attempts, 0);
-        assert_eq!(again.state.token, claimed.state.token, "only a claim changes the token");
-        assert_eq!((again.row.error_code, again.row.last_error, again.row.finished_at, again.row.failure_retry), (None, None, None, None));
+        assert_eq!(
+            again.state.token, claimed.state.token,
+            "only a claim changes the token"
+        );
+        assert_eq!(
+            (
+                again.row.error_code,
+                again.row.last_error,
+                again.row.finished_at,
+                again.row.failure_retry
+            ),
+            (None, None, None, None)
+        );
         assert_eq!(effects.wake, TaskWake::Consumers);
         let reclaimed = claim_one(&tasks, at(4), "render").await;
         assert_eq!(reclaimed.row.id, queued.row.id);
-        assert_eq!(reclaimed.row.started_at, Some(at(1)), "the first start stays");
-        written(&tasks, at(5), queued.row.id, &TaskChange::Succeed { token: reclaimed.state.token, output_json: "{}" }).await;
+        assert_eq!(
+            reclaimed.row.started_at,
+            Some(at(1)),
+            "the first start stays"
+        );
+        written(
+            &tasks,
+            at(5),
+            queued.row.id,
+            &TaskChange::Succeed {
+                token: reclaimed.state.token,
+                output_json: "{}",
+            },
+        )
+        .await;
     }
     tasks.close().await;
 }
@@ -209,12 +344,30 @@ async fn a_release_requeues_without_an_attempt(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queued = tasks.enqueue(at(0), task("render")).await;
     let claimed = claim_one(&tasks, at(1), "render").await;
-    let (released, effects) = written(&tasks, at(2), queued.row.id, &TaskChange::Release { token: claimed.state.token }).await;
+    let (released, effects) = written(
+        &tasks,
+        at(2),
+        queued.row.id,
+        &TaskChange::Release {
+            token: claimed.state.token,
+        },
+    )
+    .await;
     assert_eq!(released.state.phase, TaskPhase::Retry { due: at(2) });
     assert_eq!(released.state.attempts, 0);
     assert_eq!(released.row.lease_expires_at, None);
-    assert_eq!(effects, TaskEffects { lease: TaskLeaseEffect::Ended, wake: TaskWake::Consumers, end: None });
-    assert_eq!(claim_one(&tasks, at(2), "render").await.state.token, ProcessingToken::new(2));
+    assert_eq!(
+        effects,
+        TaskEffects {
+            lease: TaskLeaseEffect::Ended,
+            wake: TaskWake::Consumers,
+            end: None
+        }
+    );
+    assert_eq!(
+        claim_one(&tasks, at(2), "render").await.state.token,
+        ProcessingToken::new(2)
+    );
     tasks.close().await;
 }
 
@@ -223,30 +376,57 @@ async fn a_release_requeues_without_an_attempt(backend: Backend) {
 async fn cancellation_is_never_lost(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queued = tasks.enqueue(at(0), task("render")).await;
-    let (canceled, effects) = written(&tasks, at(1), queued.row.id, &TaskChange::RequestCancel).await;
-    assert_eq!(canceled.state.phase, TaskPhase::Canceled { finished_at: at(1) });
+    let (canceled, effects) =
+        written(&tasks, at(1), queued.row.id, &TaskChange::RequestCancel).await;
+    assert_eq!(
+        canceled.state.phase,
+        TaskPhase::Canceled { finished_at: at(1) }
+    );
     assert_eq!(effects.end, Some(TaskEnd::Canceled));
-    assert_eq!(refused(&tasks, at(2), queued.row.id, &TaskChange::RequestCancel).await, TaskRefusal::AlreadyRequested);
+    assert_eq!(
+        refused(&tasks, at(2), queued.row.id, &TaskChange::RequestCancel).await,
+        TaskRefusal::AlreadyRequested
+    );
 
     let held = tasks.enqueue(at(0), task("render")).await;
     let claimed = claim_one(&tasks, at(1), "render").await;
     let token = claimed.state.token;
-    let (canceling, effects) = written(&tasks, at(2), held.row.id, &TaskChange::RequestCancel).await;
-    assert_eq!(canceling.state.phase, TaskPhase::Canceling { lease_expires_at: at(61) }, "the lease stays");
+    let (canceling, effects) =
+        written(&tasks, at(2), held.row.id, &TaskChange::RequestCancel).await;
+    assert_eq!(
+        canceling.state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(61)
+        },
+        "the lease stays"
+    );
     assert_eq!(effects.end, None);
     for change in [
-        TaskChange::Heartbeat { token, lease_ttl: LEASE },
-        TaskChange::Succeed { token, output_json: "{}" },
+        TaskChange::Heartbeat {
+            token,
+            lease_ttl: LEASE,
+        },
+        TaskChange::Succeed {
+            token,
+            output_json: "{}",
+        },
         TaskChange::Release { token },
         TaskChange::Fail {
             token,
             class: TaskRetryClass::Auto,
             max_attempts: NonZeroU32::MAX,
             retry_delay: Duration::ZERO,
-            failure: FailureWrite { code: "x", message: "x" },
+            failure: FailureWrite {
+                code: "x",
+                message: "x",
+            },
         },
     ] {
-        assert_eq!(refused(&tasks, at(3), held.row.id, &change).await, TaskRefusal::CancellationRequested, "{change:?}");
+        assert_eq!(
+            refused(&tasks, at(3), held.row.id, &change).await,
+            TaskRefusal::CancellationRequested,
+            "{change:?}"
+        );
     }
     assert_eq!(
         refused(&tasks, at(3), held.row.id, &TaskChange::RequestCancel).await,
@@ -254,9 +434,20 @@ async fn cancellation_is_never_lost(backend: Backend) {
     );
     // The worker vanished: another consumer reclaims the task after the lease, still canceling.
     let reclaimed = claim_one(&tasks, at(62), "render").await;
-    assert_eq!(reclaimed.state.phase, TaskPhase::Canceling { lease_expires_at: at(122) });
     assert_eq!(
-        refused(&tasks, at(63), held.row.id, &TaskChange::AcknowledgeCancel { token }).await,
+        reclaimed.state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(122)
+        }
+    );
+    assert_eq!(
+        refused(
+            &tasks,
+            at(63),
+            held.row.id,
+            &TaskChange::AcknowledgeCancel { token }
+        )
+        .await,
         TaskRefusal::Stale,
         "the first worker's claim ended"
     );
@@ -264,10 +455,17 @@ async fn cancellation_is_never_lost(backend: Backend) {
         &tasks,
         at(63),
         held.row.id,
-        &TaskChange::AcknowledgeCancel { token: reclaimed.state.token },
+        &TaskChange::AcknowledgeCancel {
+            token: reclaimed.state.token,
+        },
     )
     .await;
-    assert_eq!(acknowledged.state.phase, TaskPhase::Canceled { finished_at: at(63) });
+    assert_eq!(
+        acknowledged.state.phase,
+        TaskPhase::Canceled {
+            finished_at: at(63)
+        }
+    );
     assert_eq!(effects.end, Some(TaskEnd::Canceled));
     tasks.close().await;
 }
@@ -281,15 +479,33 @@ async fn a_stale_token_changes_nothing(backend: Backend) {
     assert_eq!(second.state.token, first.state.token.next().expect("next"));
     let stale = first.state.token;
     for change in [
-        TaskChange::Heartbeat { token: stale, lease_ttl: LEASE },
-        TaskChange::Succeed { token: stale, output_json: "{}" },
+        TaskChange::Heartbeat {
+            token: stale,
+            lease_ttl: LEASE,
+        },
+        TaskChange::Succeed {
+            token: stale,
+            output_json: "{}",
+        },
         TaskChange::Release { token: stale },
         TaskChange::AcknowledgeCancel { token: stale },
     ] {
-        assert_eq!(refused(&tasks, at(101), queued.row.id, &change).await, TaskRefusal::Stale, "{change:?}");
+        assert_eq!(
+            refused(&tasks, at(101), queued.row.id, &change).await,
+            TaskRefusal::Stale,
+            "{change:?}"
+        );
     }
     assert_eq!(
-        refused(&tasks, at(101), queued.row.id, &TaskChange::AcknowledgeCancel { token: second.state.token }).await,
+        refused(
+            &tasks,
+            at(101),
+            queued.row.id,
+            &TaskChange::AcknowledgeCancel {
+                token: second.state.token
+            }
+        )
+        .await,
         TaskRefusal::NotRequested
     );
     tasks.close().await;
@@ -312,11 +528,20 @@ async fn the_fence_holds_only_for_the_current_claim(backend: Backend) {
         }
     };
     assert_eq!(fence(claimed.state.token).await, Ok(()));
-    assert_eq!(fence(ProcessingToken::new(0)).await, Err(TaskRefusal::Stale));
+    assert_eq!(
+        fence(ProcessingToken::new(0)).await,
+        Err(TaskRefusal::Stale)
+    );
     written(&tasks, at(2), queued.row.id, &TaskChange::RequestCancel).await;
-    assert_eq!(fence(claimed.state.token).await, Err(TaskRefusal::CancellationRequested));
+    assert_eq!(
+        fence(claimed.state.token).await,
+        Err(TaskRefusal::CancellationRequested)
+    );
     let missing = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
-        tasks.store.fence_in(txn, &OTHER_NAMESPACE, queued.row.id, claimed.state.token).await
+        tasks
+            .store
+            .fence_in(txn, &OTHER_NAMESPACE, queued.row.id, claimed.state.token)
+            .await
     })
     .await
     .expect("fence");
@@ -350,4 +575,3 @@ pub(super) fn lane<'a>(kinds: &'a [&'a str], local: u32, cluster: Option<u32>) -
         lease_ttl: LEASE,
     }
 }
-

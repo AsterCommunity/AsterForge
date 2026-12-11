@@ -58,7 +58,8 @@ impl StoredTask {
             },
             TaskLifecycleState::Canceled => TaskPhase::Canceled { finished_at },
         };
-        let attempts = u32::try_from(row.attempt_count).map_err(|_negative| corrupt("attempt_count"))?;
+        let attempts =
+            u32::try_from(row.attempt_count).map_err(|_negative| corrupt("attempt_count"))?;
         let state = TaskState {
             phase,
             token: ProcessingToken::new(row.processing_token),
@@ -111,7 +112,10 @@ pub(crate) fn state_columns(state: &TaskState, now: DateTime<Utc>) -> Vec<(Colum
             Expr::value(status_str(state.phase.status())),
         ),
         (Column::ProcessingToken, Expr::value(state.token.get())),
-        (Column::AttemptCount, Expr::value(attempt_column(state.attempts))),
+        (
+            Column::AttemptCount,
+            Expr::value(attempt_column(state.attempts)),
+        ),
         (Column::LeaseExpiresAt, lease),
         (Column::FinishedAt, finished),
         (Column::FailureRetry, Expr::value(retry)),

@@ -40,12 +40,26 @@ async fn two_claims_share_one_cluster_quota(backend: Backend) {
     let first = scenario.spawn("first", async move {
         first.claim(&lane(&["render"], 5, Some(1))).await
     });
-    let paused = locked.reached().await.expect("the first claim holds the lane");
-    let second = other.claim(&lane(&["render"], 5, Some(1)));
+    let paused = locked
+        .reached()
+        .await
+        .expect("the first claim holds the lane");
+    let request = lane(&["render"], 5, Some(1));
+    let second = other.claim(&request);
     tokio::pin!(second);
-    wait_for_lock_waiter(&tasks.db, &[session], &mut second, "the second claim waits for the lane").await;
+    wait_for_lock_waiter(
+        &tasks.db,
+        &[session],
+        &mut second,
+        "the second claim waits for the lane",
+    )
+    .await;
     paused.release();
-    let first = first.join().await.expect("first task").expect("first claim");
+    let first = first
+        .join()
+        .await
+        .expect("first task")
+        .expect("first claim");
     assert_eq!(first.len(), 1, "{first:?}");
     let second = second.await.expect("second claim");
     assert!(second.is_empty(), "the quota is held: {second:?}");
@@ -67,16 +81,28 @@ async fn a_heartbeat_waiting_for_a_cancellation_is_refused(backend: Backend) {
     let canceler = tasks.at(at(4)).clone();
     let id = queued.row.id;
     let cancel = scenario.spawn("cancel", async move {
-        canceler.apply(&NAMESPACE, id, &TaskChange::RequestCancel).await
+        canceler
+            .apply(&NAMESPACE, id, &TaskChange::RequestCancel)
+            .await
     });
-    let paused = locked.reached().await.expect("the cancellation holds the row");
+    let paused = locked
+        .reached()
+        .await
+        .expect("the cancellation holds the row");
     let change = TaskChange::Heartbeat {
         token: claimed.state.token,
         lease_ttl: LeaseTtl::secs::<60>(),
     };
-    let heartbeat = other.apply(&NAMESPACE, id, &change);
+    let namespace = NAMESPACE;
+    let heartbeat = other.apply(&namespace, id, &change);
     tokio::pin!(heartbeat);
-    wait_for_lock_waiter(&tasks.db, &[session], &mut heartbeat, "the heartbeat waits for the row").await;
+    wait_for_lock_waiter(
+        &tasks.db,
+        &[session],
+        &mut heartbeat,
+        "the heartbeat waits for the row",
+    )
+    .await;
     paused.release();
     let canceled = cancel.join().await.expect("cancel task").expect("cancel");
     assert!(
@@ -85,7 +111,13 @@ async fn a_heartbeat_waiting_for_a_cancellation_is_refused(backend: Backend) {
     );
     let refused = heartbeat.await.expect("heartbeat");
     assert!(
-        matches!(refused, Applied::Refused { refusal: TaskRefusal::CancellationRequested, .. }),
+        matches!(
+            refused,
+            Applied::Refused {
+                refusal: TaskRefusal::CancellationRequested,
+                ..
+            }
+        ),
         "{refused:?}"
     );
     other_db.close().await.expect("close");

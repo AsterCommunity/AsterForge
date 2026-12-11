@@ -17,43 +17,124 @@ pub(super) async fn contract(backend: Backend) {
 /// A listing is newest first, filtered by kind, subject and status, and pages by id.
 async fn listings_filter_and_page(backend: Backend) {
     let tasks = Tasks::open(backend).await;
-    let a = tasks.enqueue(at(0), NewTaskRow { subject: Some("user:1"), ..task("render") }).await;
-    let b = tasks.enqueue(at(0), NewTaskRow { subject: Some("user:2"), ..task("render") }).await;
-    let c = tasks.enqueue(at(0), NewTaskRow { subject: Some("user:1"), ..task("thumbnail") }).await;
+    let a = tasks
+        .enqueue(
+            at(0),
+            NewTaskRow {
+                subject: Some("user:1"),
+                ..task("render")
+            },
+        )
+        .await;
+    let b = tasks
+        .enqueue(
+            at(0),
+            NewTaskRow {
+                subject: Some("user:2"),
+                ..task("render")
+            },
+        )
+        .await;
+    let c = tasks
+        .enqueue(
+            at(0),
+            NewTaskRow {
+                subject: Some("user:1"),
+                ..task("thumbnail")
+            },
+        )
+        .await;
     tasks
         .at(at(1))
         .apply(&NAMESPACE, b.row.id, &TaskChange::RequestCancel)
         .await
         .expect("cancel");
-    let ids = |listed: Vec<StoredTask>| listed.into_iter().map(|task| task.row.id).collect::<Vec<_>>();
+    let ids = |listed: Vec<StoredTask>| {
+        listed
+            .into_iter()
+            .map(|task| task.row.id)
+            .collect::<Vec<_>>()
+    };
     let list = |filter: TaskListFilter<'static>, before: Option<i64>, limit: u64| {
         let store = &tasks.store;
-        async move { store.list(&NAMESPACE, &filter, before, limit).await.expect("list") }
+        async move {
+            store
+                .list(&NAMESPACE, &filter, before, limit)
+                .await
+                .expect("list")
+        }
     };
-    assert_eq!(ids(list(TaskListFilter::default(), None, 10).await), [c.row.id, b.row.id, a.row.id]);
-    assert_eq!(ids(list(TaskListFilter::default(), None, 2).await), [c.row.id, b.row.id]);
-    assert_eq!(ids(list(TaskListFilter::default(), Some(b.row.id), 2).await), [a.row.id]);
     assert_eq!(
-        ids(list(TaskListFilter { kind: Some("render"), ..TaskListFilter::default() }, None, 10).await),
+        ids(list(TaskListFilter::default(), None, 10).await),
+        [c.row.id, b.row.id, a.row.id]
+    );
+    assert_eq!(
+        ids(list(TaskListFilter::default(), None, 2).await),
+        [c.row.id, b.row.id]
+    );
+    assert_eq!(
+        ids(list(TaskListFilter::default(), Some(b.row.id), 2).await),
+        [a.row.id]
+    );
+    assert_eq!(
+        ids(list(
+            TaskListFilter {
+                kind: Some("render"),
+                ..TaskListFilter::default()
+            },
+            None,
+            10
+        )
+        .await),
         [b.row.id, a.row.id]
     );
     assert_eq!(
-        ids(list(TaskListFilter { subject: Some("user:1"), ..TaskListFilter::default() }, None, 10).await),
+        ids(list(
+            TaskListFilter {
+                subject: Some("user:1"),
+                ..TaskListFilter::default()
+            },
+            None,
+            10
+        )
+        .await),
         [c.row.id, a.row.id]
     );
     assert_eq!(
         ids(list(
-            TaskListFilter { statuses: &[TaskLifecycleState::Canceled], ..TaskListFilter::default() },
+            TaskListFilter {
+                statuses: &[TaskLifecycleState::Canceled],
+                ..TaskListFilter::default()
+            },
             None,
             10
         )
         .await),
         [b.row.id]
     );
-    let other = tasks.store.list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, 10).await.expect("list");
+    let other = tasks
+        .store
+        .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, 10)
+        .await
+        .expect("list");
     assert!(other.is_empty());
-    assert_eq!(tasks.store.find(&NAMESPACE, a.row.id).await.expect("find").map(|task| task.row), Some(a.row.clone()));
-    assert_eq!(tasks.store.find(&OTHER_NAMESPACE, a.row.id).await.expect("find"), None);
+    assert_eq!(
+        tasks
+            .store
+            .find(&NAMESPACE, a.row.id)
+            .await
+            .expect("find")
+            .map(|task| task.row),
+        Some(a.row.clone())
+    );
+    assert_eq!(
+        tasks
+            .store
+            .find(&OTHER_NAMESPACE, a.row.id)
+            .await
+            .expect("find"),
+        None
+    );
     tasks.close().await;
 }
 
@@ -71,13 +152,24 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         ))
         .await
         .expect("corrupt");
-    let error = tasks.store.find(&NAMESPACE, broken.row.id).await.expect_err("corrupt");
+    let error = tasks
+        .store
+        .find(&NAMESPACE, broken.row.id)
+        .await
+        .expect_err("corrupt");
     assert!(
         matches!(error, TaskStoreError::CorruptRow { id, column: "attempt_count" } if id == broken.row.id),
         "{error:?}"
     );
-    let claimed = tasks.at(at(5)).claim(&lane(&["render"], 2, None)).await.expect("claim");
-    assert_eq!(claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(), [healthy.row.id]);
+    let claimed = tasks
+        .at(at(5))
+        .claim(&lane(&["render"], 2, None))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [healthy.row.id]
+    );
     tasks
         .db
         .execute_sql(&format!(
@@ -86,7 +178,20 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         ))
         .await
         .expect("corrupt");
-    let error = tasks.store.find(&NAMESPACE, healthy.row.id).await.expect_err("corrupt");
-    assert!(matches!(error, TaskStoreError::CorruptRow { column: "status", .. }), "{error:?}");
+    let error = tasks
+        .store
+        .find(&NAMESPACE, healthy.row.id)
+        .await
+        .expect_err("corrupt");
+    assert!(
+        matches!(
+            error,
+            TaskStoreError::CorruptRow {
+                column: "status",
+                ..
+            }
+        ),
+        "{error:?}"
+    );
     tasks.close().await;
 }

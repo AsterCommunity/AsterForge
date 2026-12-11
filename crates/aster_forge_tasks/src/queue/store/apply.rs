@@ -27,8 +27,7 @@ use super::entity::task::{
 use super::row::{StoredTask, state_columns, written};
 use super::{Result, TaskStore, TaskStoreError, bounded, database};
 use crate::{
-    LeaseTtl, ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass,
-    TaskTransition,
+    LeaseTtl, ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition,
 };
 
 /// What a worker's progress writes besides renewing its lease.
