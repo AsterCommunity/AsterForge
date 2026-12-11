@@ -48,9 +48,9 @@ mod startup;
 
 pub use buffered::{
     BufferFlushError, BufferStopReport, BufferedBatchConfig, BufferedWriterEvent,
-    BufferedWriterRetry, BufferedWriterSnapshot, BufferedWriterState, DIRECT_WAIT,
-    ManagedBatchWriter, OverflowPolicy, RecordAdmission, RecordError, RecordRefusals, SinkReplay,
-    WriteFailure, WriteFailureCause, WriteFailureClass,
+    BufferedWriterRetry, BufferedWriterSnapshot, BufferedWriterState, CommitRisk, DIRECT_WAIT,
+    DrainDeadline, ManagedBatchWriter, OverflowPolicy, RecordAdmission, RecordError,
+    RecordRefusals, SinkReplay, WriteFailure, WriteFailureCause, WriteFailureClass,
 };
 pub use component::{
     Registration, RuntimeComponentBuilder, RuntimeComponentBundle, RuntimeComponentDescriptor,

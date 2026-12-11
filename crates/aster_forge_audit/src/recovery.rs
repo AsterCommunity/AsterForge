@@ -8,7 +8,7 @@ mod publish;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use aster_forge_runtime::BufferedWriterState;
+use aster_forge_runtime::{BufferedWriterState, CommitRisk};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
@@ -77,15 +77,29 @@ impl From<AuditRecord> for AuditRecoveryRecord {
     }
 }
 
+/// Whether a writer lane's last attempt failed.
+#[derive(Clone, Copy)]
+enum Lane {
+    Failed,
+    Clean,
+}
+
+impl Lane {
+    const fn of<T>(failure: Option<&T>) -> Self {
+        match failure {
+            Some(_) => Self::Failed,
+            None => Self::Clean,
+        }
+    }
+}
+
 /// What a lane's failed attempts may have left in the database: `UnknownCommit` once any of them
-/// may have committed, whatever the last one says.
-fn failure_class(failed: bool, may_have_committed: bool) -> Option<String> {
-    let class = if may_have_committed {
-        "UnknownCommit"
-    } else if failed {
-        "NotCommitted"
-    } else {
-        return None;
+/// may have committed, whatever the last one (`failure`, if any) says.
+fn failure_class(failed: Lane, commit: CommitRisk) -> Option<String> {
+    let class = match (commit, failed) {
+        (CommitRisk::MayHaveCommitted, _) => "UnknownCommit",
+        (CommitRisk::Clear, Lane::Failed) => "NotCommitted",
+        (CommitRisk::Clear, Lane::Clean) => return None,
     };
     Some(class.to_owned())
 }
@@ -123,12 +137,16 @@ pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Resul
             .batch_failure_records
             .max(snapshot.batch_may_have_committed),
         batch_failure_class: failure_class(
-            snapshot.batch_failure.is_some(),
-            snapshot.batch_may_have_committed > 0,
+            Lane::of(snapshot.batch_failure.as_ref()),
+            if snapshot.batch_may_have_committed > 0 {
+                CommitRisk::MayHaveCommitted
+            } else {
+                CommitRisk::Clear
+            },
         ),
         direct_failure_class: failure_class(
-            snapshot.direct_failure.is_some(),
-            snapshot.direct_may_have_committed,
+            Lane::of(snapshot.direct_failure.as_ref()),
+            snapshot.direct_commit,
         ),
         records: records.into_iter().map(Into::into).collect(),
     };

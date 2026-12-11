@@ -2040,6 +2040,11 @@ cutover: stop old instances before the new one migrates. (#139)
   instead of two bools. `DbHandles::sqlite_read_write_split()` is `is_sqlite_read_write_split()`.
   Behind `test-support`, `aster_forge_db::testing::interleave::InterleaveError::TaskTimeout`
   carries `future: AbortedFuture::{Dropped, NotDropped}` instead of `dropped: bool`.
+- **Buffered writer reports are enums (breaking, #687)** — `aster_forge_runtime::BufferStopReport`
+  carries `drain: DrainDeadline::{Met, Elapsed}` instead of `deadline_elapsed: bool`, and
+  `BufferedWriterSnapshot` carries `direct_commit: CommitRisk::{Clear, MayHaveCommitted}` instead of
+  `direct_may_have_committed: bool`. `aster_forge_audit::AuditWriterPhaseError::DrainIncomplete`
+  carries the same `drain: DrainDeadline`.
 - **Existence and conditional-match answers are enums in `aster_forge_utils` and
   `aster_forge_webdav` (breaking, #687)** — `aster_forge_utils::http_validators` gains
   `Existence::{Exists, Missing}`, `EtagMatch::{Matched, NotMatched}` and

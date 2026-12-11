@@ -302,14 +302,33 @@ pub struct BufferedWriterSnapshot<E> {
     /// As `batch_held_for`.
     pub direct_held_for: Option<Duration>,
     /// Whether some attempt may have committed the overflow record.
-    pub direct_may_have_committed: bool,
+    pub direct_commit: CommitRisk,
+}
+
+/// Whether a failed write may have committed: a sink attempt whose outcome is unknown
+/// ([`WriteFailureClass::UnknownCommit`]) leaves its records possibly in the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitRisk {
+    /// No attempt may have committed (or none failed).
+    Clear,
+    /// Some attempt may have committed, whatever the last failure says.
+    MayHaveCommitted,
+}
+
+/// Whether a stop's drain ran out of its budget ([`BufferStopReport::drain`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrainDeadline {
+    /// The drain ended before its deadline.
+    Met,
+    /// The deadline passed before the drain ended.
+    Elapsed,
 }
 
 /// Drain result. Once returned, the worker is joined and database dependencies may close.
 #[derive(Debug)]
 pub struct BufferStopReport<E> {
     /// Whether this stop caller exhausted its drain budget.
-    pub deadline_elapsed: bool,
+    pub drain: DrainDeadline,
     /// Final state after joining the worker; remaining records have no confirmed durability.
     pub snapshot: BufferedWriterSnapshot<E>,
 }
@@ -481,7 +500,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                 record: Admitted::now(item),
                 reply: Some(send),
                 failure: None,
-                may_have_committed: false,
+                commit: CommitRisk::Clear,
             });
             receive
         };
@@ -614,7 +633,11 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
             state.lifecycle = BufferedWriterState::Stopped;
         }
         BufferStopReport {
-            deadline_elapsed: matches!(result, Err(BufferFlushError::Deadline)),
+            drain: if matches!(result, Err(BufferFlushError::Deadline)) {
+                DrainDeadline::Elapsed
+            } else {
+                DrainDeadline::Met
+            },
             snapshot: self.snapshot(),
         }
     }
@@ -643,7 +666,10 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
             direct_failure: direct.map(|lane| lane.failure.clone()),
             direct_retry: direct.and_then(|lane| lane.retry),
             direct_held_for: direct.map(|lane| lane.since.elapsed()),
-            direct_may_have_committed: state.direct.as_ref().is_some_and(|d| d.may_have_committed),
+            direct_commit: state
+                .direct
+                .as_ref()
+                .map_or(CommitRisk::Clear, |direct| direct.commit),
         }
     }
 

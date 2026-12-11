@@ -8,7 +8,8 @@ use tokio::time::Instant;
 use super::retry::{BatchLimit, LaneFailure, Turn};
 use super::worker::Lane;
 use super::{
-    BufferedBatchConfig, BufferedWriterState, RecordAdmission, RecordRefusals, WriteFailure,
+    BufferedBatchConfig, BufferedWriterState, CommitRisk, RecordAdmission, RecordRefusals,
+    WriteFailure,
 };
 
 /// A record and when it was admitted.
@@ -30,7 +31,7 @@ pub(super) struct Direct<T, E> {
     pub(super) record: Admitted<T>,
     pub(super) reply: Option<oneshot::Sender<Result<RecordAdmission, WriteFailure<E>>>>,
     pub(super) failure: Option<LaneFailure<E>>,
-    pub(super) may_have_committed: bool,
+    pub(super) commit: CommitRisk,
 }
 
 pub(super) struct State<T, E> {
