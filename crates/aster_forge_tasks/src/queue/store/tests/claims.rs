@@ -9,6 +9,7 @@ use super::executor::lane;
 use super::*;
 use crate::queue::store::apply::{Applied, TaskChange};
 use crate::queue::store::entity::lane as lane_entity;
+use crate::queue::store::query::TaskListFilter;
 use crate::{ProcessingToken, TaskPhase};
 
 pub(super) async fn contract(backend: Backend) {
@@ -17,7 +18,7 @@ pub(super) async fn contract(backend: Backend) {
     an_ended_lease_is_reclaimed(backend).await;
     claims_stay_in_their_namespace_and_kinds(backend).await;
     an_idle_poll_writes_nothing(backend).await;
-    many_set_aside_tasks_never_starve_the_lane(backend).await;
+    undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend).await;
 }
 
 /// Only due tasks, the oldest due first, at most the free local workers; the lane's row is
@@ -258,47 +259,61 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
     tasks.close().await;
 }
 
-/// More undecodable due tasks than a claim passes over (300) ahead of a healthy one: the first
-/// claim sets them all aside and claims the healthy task, and a later claim leaves them out
-/// without reading them again.
-async fn many_set_aside_tasks_never_starve_the_lane(backend: Backend) {
-    use aster_forge_db::ExecuteSql as _;
+/// Undecodable due tasks, more than a statement binds on `SQLite` (32,766), all ahead of a healthy
+/// one: the claim takes the healthy task in its first page, since no candidate query names or
+/// excludes ids; a purge and a listing work as well.
+async fn undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend: Backend) {
+    use crate::queue::store::entity::task::{ActiveModel, Entity};
+    use sea_orm::{ActiveValue, EntityTrait as _};
 
+    const UNDECODABLE: usize = 33_000;
     let tasks = Tasks::open(backend).await;
-    for _ in 0..300 {
-        tasks.enqueue(at(0), task("render")).await;
+    let template = tasks.enqueue(at(0), task("render")).await.row;
+    let mut corrupt = template.clone();
+    corrupt.attempt_count = -1;
+    let mut written = 0;
+    while written < UNDECODABLE {
+        let batch = (UNDECODABLE - written).min(1_000);
+        let rows = (0..batch).map(|_| {
+            let mut row: ActiveModel = corrupt.clone().into();
+            row.id = ActiveValue::NotSet;
+            row
+        });
+        Entity::insert_many(rows)
+            .exec(&tasks.db)
+            .await
+            .expect("corrupt rows");
+        written += batch;
     }
     let healthy = tasks.enqueue(at(1), task("render")).await;
-    tasks
-        .db
-        .execute_sql(&format!(
-            "UPDATE aster_forge_tasks SET attempt_count = -1 WHERE id < {}",
-            healthy.row.id
-        ))
-        .await
-        .expect("corrupt");
     let claimed = tasks
         .at(at(5))
-        .claim(&lane(&["render"], 1, Some(1)))
+        .claim(&lane(&["render"], 2, Some(2)))
         .await
         .expect("claim");
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
-        [healthy.row.id]
+        [template.id, healthy.row.id]
     );
-    assert_eq!(tasks.store.set_aside_rows().len(), 300);
-    let next = tasks.enqueue(at(6), task("render")).await;
-    let later = tasks
-        .at(at(70))
-        .claim(&lane(&["render"], 2, None))
+    let purged = tasks
+        .at(at(5))
+        .purge_finished(&NAMESPACE, std::time::Duration::ZERO, 10)
         .await
-        .expect("claim");
-    let mut ids: Vec<i64> = later.iter().map(|task| task.row.id).collect();
-    ids.sort_unstable();
+        .expect("purge");
+    assert_eq!(purged, 0);
     assert_eq!(
-        ids,
-        [healthy.row.id, next.row.id],
-        "the reclaimed and the new task; the set-aside ones stay out"
+        tasks
+            .store
+            .undecodable
+            .load(std::sync::atomic::Ordering::Relaxed),
+        u64::try_from(UNDECODABLE).expect("count"),
+        "the purge's reconcile counts them"
     );
+    let page = tasks
+        .store
+        .list(&NAMESPACE, &TaskListFilter::default(), None, 5)
+        .await
+        .expect("list");
+    assert_eq!(page.tasks.len() + page.undecodable.len(), 5);
     tasks.close().await;
 }

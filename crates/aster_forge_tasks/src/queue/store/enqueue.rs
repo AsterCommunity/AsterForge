@@ -20,7 +20,7 @@ use super::entity::task::{ActiveModel, Column, DISPLAY_NAME_WIDTH, Entity, KEY_W
 use super::row::{StoredTask, status_str};
 use super::{
     Result, TaskField, TaskFieldProblem, TaskStore, TaskStoreError, check_json, database,
-    short_text,
+    operator_text,
 };
 use crate::queue::ensure::decide_ensured_task;
 use crate::{EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, TaskState};
@@ -80,7 +80,7 @@ impl NewTaskRow<'_> {
             namespace: namespace.as_str().to_owned(),
             kind: self.kind.to_owned(),
             status: status_str(TaskLifecycleState::Pending).to_owned(),
-            display_name: short_text(self.display_name, DISPLAY_NAME_WIDTH),
+            display_name: operator_text(self.display_name, DISPLAY_NAME_WIDTH),
             target: self.target.map(str::to_owned),
             dedupe_key: self.dedupe_key.map(str::to_owned),
             subject: self.subject.map(str::to_owned),

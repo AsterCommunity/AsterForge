@@ -25,7 +25,7 @@ use sea_orm::{
 
 use super::apply::{Applied, write_transition};
 use super::entity::{lane, task};
-use super::row::{StoredTask, status_str};
+use super::row::{StoredTask, decodable, status_str};
 use super::{Result, TaskStore, TaskStoreError, database};
 use crate::{LeaseTtl, TaskEvent, TaskLifecycleState};
 
@@ -46,14 +46,13 @@ pub(crate) struct LaneClaim<'a> {
     pub(crate) lease_ttl: LeaseTtl,
 }
 
-/// The most tasks one claim passes over because another transaction holds them before it stops
-/// looking: a lane full of held rows ends the claim instead of scanning the whole table. Rows set
-/// aside are not counted: they are left out of the candidates.
+/// The most tasks one claim or purge passes over because another transaction holds them before it
+/// stops looking: a lane full of held rows ends the claim instead of scanning the whole table.
 pub(super) const MAX_PASSED_OVER: usize = 256;
 
-/// Candidates read per statement: a claim that passes over some reads the next ones without a
-/// statement per row.
-const CANDIDATE_BATCH: usize = 32;
+/// Candidates read per statement, at least: a claim that passes over some reads the next page
+/// after the last one it read (keyset order), never a list of ids.
+pub(super) const CANDIDATE_PAGE: usize = 32;
 
 /// What one claim transaction found.
 enum LaneClaimed {
@@ -77,11 +76,12 @@ impl TaskStore {
     /// claim runs again: on `MySQL` a locking read of a missing key takes a gap lock, and two
     /// first claims inserting the row in that same transaction would deadlock.
     ///
-    /// A task another transaction holds (a heartbeat, a product's cancellation or fence) is
-    /// passed over without taking a slot (at most 256 per claim); a task that does not decode is
-    /// set aside (logged at WARN once) and left out of every later claim and purge of this
-    /// store, so a row written outside the store never starves the lane. It is admitted again
-    /// when a read ([`Self::find`], [`Self::list`]) finds it decoding, or by a new process.
+    /// The candidates are read in pages in `(next_run_at, id)` order, each page after the last row
+    /// of the one before (keyset), so passing over a task binds nothing. Only rows the store can
+    /// decode are candidates ([`decodable`]): a row written outside the store is never in the
+    /// way, and once repaired in place the next claim takes it. A task another transaction holds
+    /// (a heartbeat, a product's cancellation or fence) is passed over without taking a slot, at
+    /// most 256 per claim.
     ///
     /// # Errors
     ///
@@ -90,17 +90,15 @@ impl TaskStore {
         if request.local == 0 || request.kinds.is_empty() {
             return Ok(Vec::new());
         }
-        // The second pass finds the row the first one's ensure created; a lane deleted in
-        // between claims nothing this time.
-        for _ in 0..2 {
-            match self.claim_in_lane(request).await? {
-                LaneClaimed::Tasks(tasks) => return Ok(tasks),
-                LaneClaimed::LaneMissing => {
-                    self.ensure_lane(request.namespace, request.lane).await?;
-                }
-            }
+        if let LaneClaimed::Tasks(tasks) = self.claim_in_lane(request).await? {
+            return Ok(tasks);
         }
-        Ok(Vec::new())
+        self.ensure_lane(request.namespace, request.lane).await?;
+        // A lane deleted again in between claims nothing this time.
+        Ok(match self.claim_in_lane(request).await? {
+            LaneClaimed::Tasks(tasks) => tasks,
+            LaneClaimed::LaneMissing => Vec::new(),
+        })
     }
 
     /// Creates the row of `lane` unless it exists, in a short transaction of its own: at a
@@ -159,20 +157,33 @@ impl TaskStore {
             .await
             .map_err(database)?;
         let available = usize::try_from(available(request, held)).unwrap_or(usize::MAX);
-        let mut set_aside = self.set_aside_ids();
-        let mut passed_over: Vec<i64> = Vec::new();
+        let mut after: Option<(DateTime<Utc>, i64)> = None;
+        let mut passed_over: usize = 0;
         let mut claimed = Vec::new();
-        while claimed.len() < available && passed_over.len() < MAX_PASSED_OVER {
+        while claimed.len() < available && passed_over < MAX_PASSED_OVER {
             let wanted = available.saturating_sub(claimed.len());
-            let candidates: Vec<i64> = task::Entity::find()
+            let mut page = task::Entity::find()
                 .select_only()
+                .column(task::Column::NextRunAt)
                 .column(task::Column::Id)
                 .filter(of_lane(request))
                 .filter(claimable(now))
-                .filter(task::Column::Id.is_not_in(set_aside.iter().chain(&passed_over).copied()))
+                .filter(decodable());
+            if let Some((next_run_at, id)) = after {
+                page = page.filter(
+                    Condition::any()
+                        .add(task::Column::NextRunAt.gt(next_run_at))
+                        .add(
+                            Condition::all()
+                                .add(task::Column::NextRunAt.eq(next_run_at))
+                                .add(task::Column::Id.gt(id)),
+                        ),
+                );
+            }
+            let candidates: Vec<(DateTime<Utc>, i64)> = page
                 .order_by_asc(task::Column::NextRunAt)
                 .order_by_asc(task::Column::Id)
-                .limit(u64::try_from(wanted.max(CANDIDATE_BATCH)).unwrap_or(u64::MAX))
+                .limit(u64::try_from(wanted.max(CANDIDATE_PAGE)).unwrap_or(u64::MAX))
                 .into_tuple()
                 .all(txn)
                 .await
@@ -180,25 +191,24 @@ impl TaskStore {
             if candidates.is_empty() {
                 break;
             }
-            for id in candidates {
+            for (next_run_at, id) in candidates {
                 if claimed.len() >= available {
                     break;
                 }
-                match self
+                after = Some((next_run_at, id));
+                if !self
                     .claim_one(txn, id, request.lease_ttl, now, &mut claimed)
                     .await?
                 {
-                    Candidate::Claimed => {}
-                    Candidate::Held => passed_over.push(id),
-                    Candidate::SetAside => set_aside.push(id),
+                    passed_over = passed_over.saturating_add(1);
                 }
             }
         }
         Ok(LaneClaimed::Tasks(claimed))
     }
 
-    /// Claims the candidate `id` into `claimed` if no other transaction holds it, it decodes, and
-    /// the lifecycle still finds it claimable.
+    /// Claims the candidate `id` into `claimed` if no other transaction holds it and the
+    /// lifecycle still finds it claimable; whether it did.
     async fn claim_one(
         &self,
         txn: &impl InTransaction,
@@ -206,20 +216,17 @@ impl TaskStore {
         lease_ttl: LeaseTtl,
         now: DateTime<Utc>,
         claimed: &mut Vec<StoredTask>,
-    ) -> Result<Candidate> {
+    ) -> Result<bool> {
         let LockedOne::Found(row) = task::Entity::find_by_id(id)
             .one_for_update_skip_locked(txn)
             .await
             .map_err(database)?
         else {
-            return Ok(Candidate::Held);
+            return Ok(false);
         };
-        let task = match StoredTask::decode(row.into_row()) {
-            Ok(task) => task,
-            Err(corrupt) => {
-                self.set_aside(corrupt);
-                return Ok(Candidate::SetAside);
-            }
+        // A candidate is `decodable`; a row changed between the page and its lock may not be.
+        let Ok(task) = StoredTask::decode(row.into_row()) else {
+            return Ok(false);
         };
         let claim = TaskEvent::Claim { lease_ttl };
         let instance = self.instance.as_str();
@@ -247,21 +254,11 @@ impl TaskStore {
         Ok(match applied {
             Applied::Written { task, .. } => {
                 claimed.push(task);
-                Candidate::Claimed
+                true
             }
-            Applied::Refused { .. } | Applied::Purged | Applied::Missing => Candidate::Held,
+            Applied::Refused { .. } | Applied::Purged | Applied::Missing => false,
         })
     }
-}
-
-/// What a claim did with one candidate.
-enum Candidate {
-    /// Claimed (pushed to the claim's tasks).
-    Claimed,
-    /// Another transaction holds it, or it is no longer claimable: passed over this time.
-    Held,
-    /// It does not decode: set aside.
-    SetAside,
 }
 
 /// The lane's tasks: its namespace and kinds.

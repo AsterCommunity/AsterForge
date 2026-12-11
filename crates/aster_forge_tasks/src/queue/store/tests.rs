@@ -205,3 +205,42 @@ async fn postgres_task_store() {
 async fn mysql_task_store() {
     contract(Backend::MySql).await;
 }
+
+/// The store needs a `max_allowed_packet` of 16 MiB on `MySQL` (one write carries up to three
+/// JSON values of 4 MiB): a server with 8 MiB refuses to connect it, naming both sizes. A
+/// container of its own, so the global setting reaches no other test.
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_refuses_a_packet_below_16_mib() {
+    use aster_forge_db::ExecuteSql as _;
+    use aster_forge_db::schema::PacketTooSmall;
+
+    let suite = aster_forge_test::suite::TestContainerSuite::new("aster-forge-tasks-packet");
+    let database = TestDatabase::mysql(&suite, "task_packet").await;
+    let setup = database.connect().await;
+    setup
+        .execute_sql("SET GLOBAL max_allowed_packet = 8388608")
+        .await
+        .expect("a smaller packet");
+    setup.close().await.expect("close");
+    // A new pool reads the new global setting.
+    let db = database.connect().await;
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(crate::migrations()),
+        &MigrationLockOptions::new("aster-forge-tasks-packet-test"),
+        aster_forge_db::clock::Clock::new(Arc::new(ManualClock::new(at(0)))),
+    )
+    .await
+    .expect("the tasks migrations run");
+    let error = TaskStore::connect(&ready, instance()).expect_err("too small a packet");
+    assert_eq!(
+        error.packet_too_small(),
+        Some(PacketTooSmall {
+            max_allowed_packet: 8_388_608,
+            minimum: 16 * 1024 * 1024,
+        })
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

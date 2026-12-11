@@ -13,11 +13,12 @@ use crate::TaskLifecycleState;
 use crate::queue::store::TaskStoreError;
 use crate::queue::store::apply::TaskChange;
 use crate::queue::store::query::TaskListFilter;
-use crate::queue::store::row::SetAsideTask;
+use crate::queue::store::row::UndecodableTask;
 
 pub(super) async fn contract(backend: Backend) {
     listings_filter_and_page(backend).await;
-    a_row_written_outside_the_store_is_set_aside(backend).await;
+    a_row_written_outside_the_store_is_left_out(backend).await;
+    the_decodable_condition_matches_the_decoding(backend).await;
 }
 
 /// A listing is newest first, filtered by kind, subject and status, and pages by id.
@@ -146,10 +147,10 @@ async fn listings_filter_and_page(backend: Backend) {
     tasks.close().await;
 }
 
-/// A status or attempt count no Forge version writes fails the read of that task; a claim passes
-/// over it without spending a slot and leaves it out from then on, a listing reports it and lists
-/// the rest, and a repaired task that a read found decoding is claimed again.
-async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
+/// A status or attempt count no Forge version writes fails the read of that task; a claim never
+/// selects it, so it takes no slot, a listing reports it and lists the rest, and once repaired in
+/// place the next claim takes it, with no read in between.
+async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let broken = tasks.enqueue(at(0), task("render")).await;
     let healthy = tasks.enqueue(at(1), task("render")).await;
@@ -198,8 +199,8 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         [healthy.row.id]
     );
     assert_eq!(
-        listing.set_aside,
-        [SetAsideTask {
+        listing.undecodable,
+        [UndecodableTask {
             id: broken.row.id,
             column: "attempt_count"
         }]
@@ -221,18 +222,13 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         .await
         .expect("list");
     assert!(second.tasks.is_empty(), "{second:?}");
-    assert_eq!(second.set_aside.len(), 1, "the corrupt task is on its page");
     assert_eq!(
-        tasks
-            .store
-            .set_aside_rows()
-            .iter()
-            .copied()
-            .collect::<Vec<_>>(),
-        [broken.row.id],
-        "remembered, so it is logged once"
+        second.undecodable.len(),
+        1,
+        "the corrupt task is on its page"
     );
-    // Repaired, a read admits it again, and it is claimable.
+
+    // Repaired in place, the next claim takes it: nothing reads it first.
     tasks
         .db
         .execute_sql(&format!(
@@ -241,29 +237,15 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         ))
         .await
         .expect("repair");
-    // Set aside, it stays out of the claims until a read finds it decoding again.
-    let still_out = tasks
-        .at(at(7))
-        .claim(&lane(&["render"], 1, None))
-        .await
-        .expect("claim");
-    assert!(still_out.is_empty(), "{still_out:?}");
-    tasks
-        .store
-        .find(&NAMESPACE, broken.row.id)
-        .await
-        .expect("find")
-        .expect("the repaired task");
     let repaired = tasks
-        .at(at(7))
-        .claim(&lane(&["render"], 1, None))
+        .at(at(70))
+        .claim(&lane(&["render"], 1, Some(2)))
         .await
         .expect("claim");
     assert_eq!(
         repaired.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [broken.row.id]
     );
-    assert!(tasks.store.set_aside_rows().is_empty());
     tasks
         .db
         .execute_sql(&format!(
@@ -287,5 +269,55 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         ),
         "{error:?}"
     );
+    tasks.close().await;
+}
+
+/// The claims' and purges' SQL condition selects exactly the rows `StoredTask::decode` accepts,
+/// for every way a row written outside the store can be wrong (and the ways it may differ and
+/// still decode).
+async fn the_decodable_condition_matches_the_decoding(backend: Backend) {
+    use crate::queue::store::entity::task::{Column, Entity};
+    use crate::queue::store::row::decodable;
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+
+    let tasks = Tasks::open(backend).await;
+    let cases = [
+        ("status = 'paused'", false),
+        ("attempt_count = -1", false),
+        ("status = 'failed', failure_retry = 'maybe'", false),
+        ("status = 'failed', failure_retry = NULL", true),
+        ("status = 'failed', failure_retry = 'manual'", true),
+        ("status = 'canceled', failure_retry = 'maybe'", true),
+        ("processing_token = -5", true),
+        ("lease_expires_at = NULL, status = 'processing'", true),
+    ];
+    for (change, decodes) in cases {
+        let queued = tasks.enqueue(at(0), task("render")).await;
+        let id = queued.row.id;
+        tasks
+            .db
+            .execute_sql(&format!(
+                "UPDATE aster_forge_tasks SET {change} WHERE id = {id}"
+            ))
+            .await
+            .expect("change");
+        let row = Entity::find_by_id(id)
+            .one(&tasks.db)
+            .await
+            .expect("read")
+            .expect("row");
+        assert_eq!(StoredTask::decode(row).is_ok(), decodes, "{change}");
+        let selected = Entity::find()
+            .filter(Column::Id.eq(id))
+            .filter(decodable())
+            .one(&tasks.db)
+            .await
+            .expect("read")
+            .is_some();
+        assert_eq!(
+            selected, decodes,
+            "{change}: the condition agrees with the decoding"
+        );
+    }
     tasks.close().await;
 }

@@ -12,8 +12,10 @@ pub(crate) const DISPLAY_NAME_WIDTH: u32 = 512;
 pub(crate) const STATUS_TEXT_WIDTH: u32 = 255;
 /// The widest error code.
 pub(crate) const ERROR_CODE_WIDTH: u32 = 64;
-/// The longest failure message, in bytes: what a `MySQL` `text` column holds (65,535 bytes);
-/// `PostgreSQL` and `SQLite` hold more, and every backend keeps the same cut.
+/// The longest failure message the store keeps, in bytes: operator text, cut there at a
+/// character (`FreeText::bytes`). The column is a large text (`mediumtext` on `MySQL`), so the
+/// cut is the store's choice of how much of a message is worth keeping, the same on every
+/// backend.
 pub(crate) const LAST_ERROR_MAX_BYTES: usize = 65_535;
 /// The largest JSON value (payload, result, saved state, steps) a task stores, in bytes. The
 /// columns are `mediumtext` on `MySQL` (16 MiB); the limit leaves room for a write that carries

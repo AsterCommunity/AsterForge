@@ -10,8 +10,8 @@
 //! Lock order: a lane row before task rows (a claim), a task row before the product rows its
 //! transaction touches.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
@@ -33,8 +33,6 @@ pub(crate) mod enqueue;
 pub(crate) mod entity;
 pub(crate) mod query;
 pub(crate) mod row;
-
-use row::SetAsideTask;
 
 /// A value of a task request that [`TaskStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -124,7 +122,7 @@ pub enum TaskStoreError {
     #[error("a task row was written, then setting its times failed")]
     AfterInsert(#[source] StampError),
     /// A stored task holds a value no Forge version writes in `column` (written outside the
-    /// store). The task is set aside: a claim skips it, and nothing changes it.
+    /// store). Claims and purges never select it; a listing reports it beside the other tasks.
     #[error("task {id} holds an invalid {column}")]
     CorruptRow {
         /// The task.
@@ -185,9 +183,10 @@ pub struct TaskStore {
     clock: Clock,
     /// This process's runtime instance, written to `claimed_by` by every claim.
     instance: RuntimeId,
-    /// The tasks this store (and its clones) found undecodable and set aside: each is logged at
-    /// WARN when it is first set aside and at INFO when it decodes again, not on every poll.
-    set_aside: Arc<Mutex<BTreeSet<i64>>>,
+    /// How many tasks of the namespace the last purge found undecodable: the count is logged at
+    /// WARN when it changes to a positive one and at INFO when it drops to zero, never on every
+    /// run (shared by clones).
+    undecodable: Arc<AtomicU64>,
 }
 
 /// Built with `TaskStore::connect(&ready, instance)`: `instance` is the process's runtime id,
@@ -212,54 +211,36 @@ impl ForgeStore for TaskStore {
             db,
             clock,
             instance,
-            set_aside: Arc::default(),
+            undecodable: Arc::default(),
         }
     }
 }
 
 impl TaskStore {
-    /// The tasks set aside so far.
-    fn set_aside_rows(&self) -> MutexGuard<'_, BTreeSet<i64>> {
-        self.set_aside
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// Sets `task` aside because it does not decode: a claim, a purge or a listing passes over
-    /// it. Logged at WARN the first time only.
-    fn set_aside(&self, task: SetAsideTask) {
-        let first = self.set_aside_rows().insert(task.id);
-        if first {
-            aster_forge_logging::warn!(
-                task_id = task.id,
-                column = task.column,
-                "a task that does not decode is set aside"
-            );
+    /// Records how many tasks of the namespace do not decode, from a purge's count, and logs the
+    /// change: WARN when tasks are undecodable (a new count), INFO when none is any more. Claims
+    /// and purges never select them ([`row::decodable`]); a repaired row is selected again at
+    /// once.
+    fn record_undecodable(&self, namespace: &ReverseDns, count: u64) {
+        let before = self.undecodable.swap(count, Ordering::Relaxed);
+        if count == before {
+            return;
         }
-    }
-
-    /// The tasks set aside now, for a claim or a purge to leave out of its candidates.
-    fn set_aside_ids(&self) -> Vec<i64> {
-        self.set_aside_rows().iter().copied().collect()
-    }
-
-    /// Forgets the set-aside tasks that are no longer stored (`stored` is those that are).
-    fn forget_removed(&self, stored: &BTreeSet<i64>) {
-        self.set_aside_rows().retain(|id| stored.contains(id));
-    }
-
-    /// The task `id` decodes: if it was set aside, it is no longer (logged at INFO).
-    fn readmit(&self, id: i64) {
-        let was_set_aside = self.set_aside_rows().remove(&id);
-        if was_set_aside {
-            aster_forge_logging::info!(task_id = id, "a task set aside decodes again");
+        if count > 0 {
+            aster_forge_logging::warn!(
+                namespace = %namespace,
+                tasks = count,
+                "tasks that do not decode are left out of claims and retention; repair or delete them"
+            );
+        } else {
+            aster_forge_logging::info!(namespace = %namespace, "every task decodes again");
         }
     }
 }
 
 /// Operator text for a column of `width` characters ([`FreeText::chars`]: NUL replaced, cut at a
 /// character).
-fn short_text(text: &str, width: u32) -> String {
+fn operator_text(text: &str, width: u32) -> String {
     FreeText::chars(text, usize::try_from(width).unwrap_or(usize::MAX)).into_string()
 }
 

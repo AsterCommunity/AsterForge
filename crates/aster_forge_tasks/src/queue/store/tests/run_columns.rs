@@ -23,6 +23,7 @@ pub(super) async fn contract(backend: Backend) {
     a_manual_retry_starts_the_run_over(backend).await;
     text_and_json_fit_every_backend(backend).await;
     json_over_the_limit_is_refused_before_the_write(backend).await;
+    a_refused_change_takes_no_lock(backend).await;
     a_reclaim_clears_the_last_workers_text(backend).await;
 }
 
@@ -442,11 +443,155 @@ async fn json_over_the_limit_is_refused_before_the_write(backend: Backend) {
         .await
         .expect_err("too large");
     assert!(too_large(&error, TaskField::Steps), "{error:?}");
+    let state = ProgressWrite {
+        state_json: Some(over.clone()),
+        ..ProgressWrite::default()
+    };
+    let error = tasks
+        .at(at(2))
+        .apply(
+            &NAMESPACE,
+            claimed.row.id,
+            &TaskChange::Progress {
+                token: claimed.state.token,
+                lease_ttl: LEASE,
+                progress: &state,
+            },
+        )
+        .await
+        .expect_err("too large");
+    assert!(too_large(&error, TaskField::State), "{error:?}");
+    let error = tasks
+        .at(at(2))
+        .apply(
+            &NAMESPACE,
+            claimed.row.id,
+            &fail(
+                claimed.state.token,
+                TaskRetryClass::Manual,
+                FailureWrite {
+                    code: "x",
+                    message: "x",
+                    steps_json: Some(&over),
+                },
+            ),
+        )
+        .await
+        .expect_err("too large");
+    assert!(too_large(&error, TaskField::Steps), "fail steps: {error:?}");
     assert_eq!(
         tasks.row(claimed.row.id).await,
         before,
         "nothing was written"
     );
+    write(
+        &tasks,
+        at(3),
+        claimed.row.id,
+        &fail(
+            claimed.state.token,
+            TaskRetryClass::Manual,
+            FailureWrite {
+                code: "x",
+                message: "x",
+                steps_json: None,
+            },
+        ),
+    )
+    .await;
+    let failed = tasks.row(claimed.row.id).await;
+    let error = tasks
+        .at(at(4))
+        .apply(
+            &NAMESPACE,
+            claimed.row.id,
+            &TaskChange::ManualRetry {
+                steps_json: Some(&over),
+            },
+        )
+        .await
+        .expect_err("too large");
+    assert!(
+        too_large(&error, TaskField::Steps),
+        "retry steps: {error:?}"
+    );
+    assert_eq!(
+        tasks.row(claimed.row.id).await,
+        failed,
+        "nothing was written"
+    );
+    let store = tasks.at(at(5));
+    let error = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
+        store
+            .enqueue_in(
+                txn,
+                &NAMESPACE,
+                NewTaskRow {
+                    steps_json: Some(over.clone()),
+                    ..task("render")
+                },
+            )
+            .await
+    })
+    .await
+    .expect_err("too large");
+    assert!(
+        too_large(&error, TaskField::Steps),
+        "enqueue steps: {error:?}"
+    );
+    let error = tasks
+        .store
+        .ensure(
+            &NAMESPACE,
+            NewTaskRow {
+                target: Some("t"),
+                payload_json: over.clone(),
+                ..task("render")
+            },
+        )
+        .await
+        .expect_err("too large");
+    assert!(
+        too_large(&error, TaskField::Payload),
+        "ensure payload: {error:?}"
+    );
+    tasks.close().await;
+}
+
+/// A refused change is refused before its transaction begins: on `SQLite`, while another
+/// connection holds the writer lock, the refusal comes at once instead of after the lock's wait.
+async fn a_refused_change_takes_no_lock(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+    use sea_orm::{ConnectOptions, Database};
+
+    if !matches!(backend, Backend::Sqlite) {
+        return;
+    }
+    let tasks = Tasks::open(backend).await;
+    tasks.enqueue(at(0), task("render")).await;
+    let claimed = claim_one(&tasks, at(1), "render").await;
+    let mut options = ConnectOptions::new(tasks.database.url());
+    options.max_connections(1).min_connections(1);
+    let holder = Database::connect(options).await.expect("second connection");
+    holder
+        .execute_sql("BEGIN IMMEDIATE")
+        .await
+        .expect("the writer lock");
+    let over = "x".repeat(4 * 1024 * 1024 + 1);
+    let change = TaskChange::Succeed {
+        token: claimed.state.token,
+        output_json: &over,
+        progress: &ProgressWrite::default(),
+    };
+    let refused = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        tasks.at(at(2)).apply(&NAMESPACE, claimed.row.id, &change),
+    )
+    .await
+    .expect("refused without waiting for the writer lock");
+    assert!(refused.is_err(), "{refused:?}");
+    holder.execute_sql("ROLLBACK").await.expect("release");
+    holder.close().await.expect("close");
     tasks.close().await;
 }
 

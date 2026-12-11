@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
+use sea_orm::{ColumnTrait as _, Condition};
 
 use super::TaskStoreError;
 use super::entity::task::{Column, Model};
@@ -28,10 +29,10 @@ impl StoredTask {
     ///
     /// # Errors
     ///
-    /// The [`SetAsideTask`] of a status no Forge version writes, a negative attempt count or an
+    /// The [`UndecodableTask`] of a status no Forge version writes, a negative attempt count or an
     /// unknown retry decision: a value written outside the store.
-    pub(crate) fn decode(row: Model) -> std::result::Result<Self, SetAsideTask> {
-        let corrupt = |column: &'static str| SetAsideTask { id: row.id, column };
+    pub(crate) fn decode(row: Model) -> std::result::Result<Self, UndecodableTask> {
+        let corrupt = |column: &'static str| UndecodableTask { id: row.id, column };
         let lease = row.lease_expires_at.unwrap_or(DateTime::UNIX_EPOCH);
         let finished_at = row.finished_at.unwrap_or(row.updated_at);
         let phase = match parse_status(&row.status).ok_or_else(|| corrupt("status"))? {
@@ -69,24 +70,45 @@ impl StoredTask {
     }
 }
 
-/// A task whose `column` holds a value no Forge version writes (written outside the store): a
-/// claim, a purge and a listing pass over it; a read of it alone fails with
-/// [`TaskStoreError::CorruptRow`].
+/// A task whose `column` holds a value no Forge version writes (written outside the store). Claims
+/// and purges never select it ([`decodable`]); a listing reports it beside the tasks; a read of
+/// it alone fails with [`TaskStoreError::CorruptRow`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SetAsideTask {
+pub(crate) struct UndecodableTask {
     /// The task.
     pub(crate) id: i64,
     /// The column.
     pub(crate) column: &'static str,
 }
 
-impl From<SetAsideTask> for TaskStoreError {
-    fn from(task: SetAsideTask) -> Self {
+impl From<UndecodableTask> for TaskStoreError {
+    fn from(task: UndecodableTask) -> Self {
         Self::CorruptRow {
             id: task.id,
             column: task.column,
         }
     }
+}
+
+/// The rows [`StoredTask::decode`] accepts, as a SQL condition: a status some Forge version writes,
+/// an attempt count that is not negative, and a failed task's retry decision `manual`, `never` or
+/// none. Claims and purges select only these, so a row written outside the store is never in
+/// their way (no list of excluded ids, no slot spent on it), and a row repaired in place is
+/// selected again by the next claim or purge. A test keeps it in step with [`StoredTask::decode`].
+pub(crate) fn decodable() -> Condition {
+    let failed = status_str(TaskLifecycleState::Failed);
+    Condition::all()
+        .add(Column::Status.is_in(TaskLifecycleState::ALL.map(status_str)))
+        .add(Column::AttemptCount.gte(0))
+        .add(
+            Condition::any()
+                .add(Column::Status.ne(failed))
+                .add(Column::FailureRetry.is_null())
+                .add(Column::FailureRetry.is_in([
+                    TaskFailureRetry::Manual.as_str(),
+                    TaskFailureRetry::Never.as_str(),
+                ])),
+        )
 }
 
 /// The stored wire value of `status`: the values both products' tables already hold.

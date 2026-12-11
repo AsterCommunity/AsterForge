@@ -88,8 +88,10 @@ cutover: stop old instances before the new one migrates. (#139)
   in one statement by id, without reading it back. Only the lane's claim builds a `Claim`: it
   locks the lane's row (an idle poll writes nothing),
   counts the lane's live leases against its cluster quota and takes due tasks with
-  `SKIP LOCKED`, passing over rows another transaction holds without spending a slot; rows that do
-  not decode are set aside and left out of later claims and purges. A missing lane row is created
+  `SKIP LOCKED`, reading candidates in keyset pages and passing over rows another transaction holds
+  without spending a slot; claims and purges select only rows the store can decode, so a row
+  written outside the store is never in the way and is selected again once repaired, and each
+  purge logs when the namespace's count of such rows changes. A missing lane row is created
   in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
   claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
   free text goes through `aster_forge_db::text::FreeText`; the JSON and message columns are

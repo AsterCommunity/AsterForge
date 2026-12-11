@@ -14,13 +14,13 @@ use crate::queue::store::query::TaskListFilter;
 
 pub(super) async fn contract(backend: Backend) {
     retention_removes_only_old_finished_tasks(backend).await;
-    set_aside_tasks_take_no_place_in_the_purge(backend).await;
+    undecodable_tasks_take_no_place_in_the_purge(backend).await;
 }
 
-/// Undecodable finished tasks older than the healthy ones take no place in `limit`: the purge
-/// sets them aside and deletes healthy tasks up to the limit. A set-aside task deleted by hand is
-/// forgotten by the next purge.
-async fn set_aside_tasks_take_no_place_in_the_purge(backend: Backend) {
+/// Undecodable finished tasks older than the healthy ones take no place in `limit`: the purge never
+/// selects them and deletes healthy tasks up to the limit. Its reconcile counts them, and a row
+/// repaired in place is purged by the next run with no read in between.
+async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
     use aster_forge_db::ExecuteSql as _;
 
     let tasks = Tasks::open(backend).await;
@@ -69,30 +69,42 @@ async fn set_aside_tasks_take_no_place_in_the_purge(backend: Backend) {
                 .is_none()
         );
     }
-    assert_eq!(tasks.store.set_aside_rows().len(), 3);
+    let undecodable = || {
+        tasks
+            .store
+            .undecodable
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(undecodable(), 3, "the reconcile counts them");
     tasks
         .db
         .execute_sql(&format!(
-            "DELETE FROM aster_forge_tasks WHERE id = {}",
+            "UPDATE aster_forge_tasks SET attempt_count = 0 WHERE id = {}",
             corrupt[0]
+        ))
+        .await
+        .expect("repair");
+    let purged = tasks
+        .at(at(1_000))
+        .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
+        .await
+        .expect("purge");
+    assert_eq!(purged, 1, "the repaired task is purged at once");
+    assert_eq!(undecodable(), 2);
+    tasks
+        .db
+        .execute_sql(&format!(
+            "DELETE FROM aster_forge_tasks WHERE id IN ({}, {})",
+            corrupt[1], corrupt[2]
         ))
         .await
         .expect("delete");
     tasks
         .at(at(1_000))
-        .purge_finished(&NAMESPACE, Duration::from_secs(1), 2)
+        .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
         .await
         .expect("purge");
-    assert_eq!(
-        tasks
-            .store
-            .set_aside_rows()
-            .iter()
-            .copied()
-            .collect::<Vec<_>>(),
-        corrupt[1..],
-        "a task no longer stored is forgotten"
-    );
+    assert_eq!(undecodable(), 0, "none is left");
     tasks.close().await;
 }
 

@@ -30,7 +30,7 @@ use super::entity::task::{
     STATUS_TEXT_WIDTH,
 };
 use super::row::{StoredTask, state_columns, written};
-use super::{Result, TaskField, TaskStore, TaskStoreError, check_json, database, short_text};
+use super::{Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text};
 use crate::{ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition};
 
 /// What a worker's progress writes besides renewing its lease, and what a success writes as the
@@ -155,7 +155,8 @@ impl TaskChange<'_> {
         }
     }
 
-    /// Refuses JSON larger than a task stores, before the database is touched.
+    /// Refuses JSON larger than a task stores: [`TaskStore::apply`] calls it before it begins its
+    /// transaction, [`TaskStore::apply_in`] before its first statement in the caller's.
     fn validate(&self) -> Result<()> {
         let progress = |progress: &ProgressWrite| {
             check_json(TaskField::Steps, progress.steps_json.as_deref())?;
@@ -206,7 +207,7 @@ impl TaskChange<'_> {
                 columns.run_ended();
                 columns.status_text(None);
                 columns.error(
-                    Some(short_text(failure.code, ERROR_CODE_WIDTH)),
+                    Some(operator_text(failure.code, ERROR_CODE_WIDTH)),
                     Some(FreeText::bytes(failure.message, LAST_ERROR_MAX_BYTES).into_string()),
                 );
                 if let Some(steps) = failure.steps_json {
@@ -298,7 +299,7 @@ impl Columns<'_> {
             progress
                 .text
                 .as_deref()
-                .map(|text| short_text(text, STATUS_TEXT_WIDTH)),
+                .map(|text| operator_text(text, STATUS_TEXT_WIDTH)),
         );
         if let Some(steps) = &progress.steps_json {
             self.steps(steps);
@@ -309,7 +310,7 @@ impl Columns<'_> {
                 .push((Column::StateJson, Expr::value(Some(state.as_str()))));
         }
         if let Some(name) = &progress.display_name {
-            let name = short_text(name, DISPLAY_NAME_WIDTH);
+            let name = operator_text(name, DISPLAY_NAME_WIDTH);
             self.set
                 .push((Column::DisplayName, Expr::value(name.as_str())));
             self.row.display_name = name;
@@ -409,6 +410,8 @@ impl TaskStore {
         id: i64,
         change: &TaskChange<'_>,
     ) -> Result<Applied> {
+        // Before `BEGIN`: a refused change takes no lock (on `SQLite`, not the writer lock).
+        change.validate()?;
         with_transaction_retrying(
             &self.db,
             &RetryConfig::deadlock(),
