@@ -513,11 +513,12 @@ fn decode_sync_root_identity(bytes: &[u8]) -> Result<CloudScope> {
         #[expect(
             clippy::map_err_ignore,
             reason = "the identity comes from the platform: the reason names the rule it broke, \
-                      and `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+                      and `TryFromIntError` says only that the length does not fit"
         )]
-        *length = usize::try_from(u32::from_le_bytes(*raw)).map_err(|_| {
+        let field_len = usize::try_from(u32::from_le_bytes(*raw)).map_err(|_| {
             invalid_sync_root_identity("identity field length cannot be represented")
         })?;
+        *length = field_len;
         rest = tail;
     }
     let expected_len = lengths.iter().try_fold(HEADER_LEN, |total, length| {
@@ -538,14 +539,14 @@ fn decode_sync_root_identity(bytes: &[u8]) -> Result<CloudScope> {
     #[expect(
         clippy::map_err_ignore,
         reason = "the identity comes from the platform: the reason names the rule it broke, and \
-                  `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+                  `Utf8Error` says only where the bytes stop being UTF-8"
     )]
     let namespace = std::str::from_utf8(namespace)
         .map_err(|_| invalid_sync_root_identity("identity field is not UTF-8"))?;
     #[expect(
         clippy::map_err_ignore,
         reason = "the identity comes from the platform: the reason names the rule it broke, and \
-                  `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+                  `Utf8Error` says only where the bytes stop being UTF-8"
     )]
     let root = std::str::from_utf8(root)
         .map_err(|_| invalid_sync_root_identity("identity field is not UTF-8"))?;

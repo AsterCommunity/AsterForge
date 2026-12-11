@@ -156,10 +156,11 @@ fn decode_bytes(bytes: &[u8]) -> Result<CloudItemKey> {
         #[expect(
             clippy::map_err_ignore,
             reason = "the identity comes from the platform: the reason names the rule it broke, \
-                      and `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+                      and `TryFromIntError` says only that the length does not fit"
         )]
-        *length = usize::try_from(u32::from_le_bytes(*raw))
+        let field_len = usize::try_from(u32::from_le_bytes(*raw))
             .map_err(|_| invalid("identity field length cannot be represented"))?;
+        *length = field_len;
         rest = tail;
     }
 
@@ -180,7 +181,7 @@ fn decode_bytes(bytes: &[u8]) -> Result<CloudItemKey> {
         #[expect(
             clippy::map_err_ignore,
             reason = "the identity comes from the platform: the reason names the rule it broke, \
-                      and `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+                      and `Utf8Error` says only where the bytes stop being UTF-8"
         )]
         let value =
             std::str::from_utf8(field).map_err(|_| invalid("identity field is not UTF-8"))?;
