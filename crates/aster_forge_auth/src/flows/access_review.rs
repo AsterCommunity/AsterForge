@@ -67,9 +67,10 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// A store's or a hook's error, and `DbError::PastDeadline` past the policy's delivery
-    /// deadline. Nothing was written, unless the error says the commit's outcome is unknown
-    /// (`DbErrorKind::OutcomeUnknown`): then the review may have finished, and this session's
-    /// old pair no longer works.
+    /// deadline. Nothing was written, unless the error's kind is `DbErrorKind::OutcomeUnknown`
+    /// (a `PastDeadline` that cut the `COMMIT` short among them): then the review may have
+    /// finished and this session's old pair may no longer work, so ask the user to sign in
+    /// again.
     pub async fn finish_access_review(
         &self,
         sessions: &Sessions,

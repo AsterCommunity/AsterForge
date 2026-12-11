@@ -671,7 +671,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **限制按账号重算**：还要改密码（`must_change_password`）时新会话是 `MustChangePassword`，改完密码（`change_password`）才不受限；否则不受限。
 - **完整会话也能造 `AccessReviewProof`**：没有到期的复查时回答 `NothingToDo`。复查到期和不受限的会话不会同时存在：重置让会话版本加一，之后签发的会话都受复查限制。
 - **同一个会话结束两次**：第二次用的证明还是旧版本，锁下发现版本已变，回答 `SignInAgain`（新的一对是第一次回答里的那一对）；用新的一对再调用回答 `NothingToDo`。并发的两次只有一次 `Finished`。
-- **出错**：store 或 hook 出错、超过投递时限（`DbError::PastDeadline`），什么都没写；提交结果未知（`DbErrorKind::OutcomeUnknown`）时复查可能已经结束，旧的一对可能已经失效。
+- **出错**：store 或 hook 出错、在提交之前超过投递时限（`DbError::PastDeadline`，`commit_in_flight` 为假），什么都没写；错误的 `kind()` 是 `DbErrorKind::OutcomeUnknown`（包括截止时间打断了正在执行的 `COMMIT`）时复查可能已经结束，旧的一对可能已经失效，让用户重新登录。
 
 ### 管理员操作（`flows`）
 
