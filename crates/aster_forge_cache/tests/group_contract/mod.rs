@@ -318,7 +318,8 @@ pub async fn reads_after_an_invalidation_are_never_older(
                         );
                     } else {
                         let loaded = source.load(Ordering::SeqCst);
-                        cache.fill(lookup.fill, &loaded, LONG_TTL).await;
+                        // A fill an invalidation voided stores nothing; the next read loads again.
+                        let _stored = cache.fill(lookup.fill, &loaded, LONG_TTL).await;
                     }
                     reads += 1;
                     tokio::task::yield_now().await;
