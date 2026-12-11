@@ -26,6 +26,9 @@ pub(crate) struct Model {
     pub(crate) created_at: DateTimeUtc,
     /// When it ends.
     pub(crate) expires_at: DateTimeUtc,
+    /// Whether the first factor was a password reset's (`SessionOrigin::PasswordReset`).
+    #[sea_orm(default_value = false)]
+    pub(crate) opened_by_reset: bool,
 }
 
 /// No relations.

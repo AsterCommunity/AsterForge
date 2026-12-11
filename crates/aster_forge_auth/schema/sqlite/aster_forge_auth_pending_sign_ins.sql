@@ -14,6 +14,7 @@ table def "account_id" "integer" NOT NULL
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "expires_at" "timestamp_with_timezone_text" NOT NULL
 table def "id" "varchar" ( 64 ) NOT NULL PRIMARY KEY
+table def "opened_by_reset" "boolean" NOT NULL DEFAULT FALSE
 table def "session_version" "integer" NOT NULL
 table def "token_hash" "varchar" ( 64 ) NOT NULL
 table def FOREIGN KEY ( "account_id" ) REFERENCES "aster_forge_auth_accounts" ( "id" ) ON DELETE RESTRICT

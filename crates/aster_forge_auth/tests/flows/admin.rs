@@ -136,7 +136,7 @@ pub(super) async fn administer(
     administer_as(world, flows, &Actor::Offline, target, change).await
 }
 
-async fn administer_as(
+pub(super) async fn administer_as(
     world: &World,
     flows: &AccountFlows<Hooks>,
     actor: &Actor<'_>,
