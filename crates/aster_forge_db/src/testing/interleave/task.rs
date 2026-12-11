@@ -2,7 +2,7 @@
 //! [`ScenarioTask`], a spawned task the test joins or aborts.
 
 use super::shared::Shared;
-use super::{InterleaveError, TaskSpawn};
+use super::{AbortedFuture, InterleaveError, TaskSpawn};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::task::JoinHandle;
@@ -108,9 +108,10 @@ impl<T> ScenarioTask<T> {
     ///   the scenario timeout. The error lists the paused tasks, which usually
     ///   shows what it waited for. The task is then aborted, and `join` waits
     ///   up to the timeout again for the abort to drop its future. The error's
-    ///   `dropped` field says whether that happened; only then are the
+    ///   `future` field says whether that happened; only then are the
     ///   resources the task held released. A task stuck in a poll that does
-    ///   not yield (blocking code) cannot be dropped and reports `false`, and
+    ///   not yield (blocking code) cannot be dropped and reports
+    ///   [`AbortedFuture::NotDropped`](super::AbortedFuture::NotDropped), and
     ///   so does a local task whose `LocalSet` is not running: join a
     ///   [`Scenario::spawn_local`](super::Scenario::spawn_local) task inside its `LocalSet`.
     /// - [`InterleaveError::TaskPanicked`] when the task panicked (the panic hook printed the
@@ -135,15 +136,20 @@ impl<T> ScenarioTask<T> {
                 self.abort();
                 // An abort takes effect when the task next yields; wait for
                 // that, bounded, and report whether it happened.
-                let dropped = tokio::time::timeout(self.registration.timeout, &mut self.handle)
+                let future = if tokio::time::timeout(self.registration.timeout, &mut self.handle)
                     .await
-                    .is_ok();
+                    .is_ok()
+                {
+                    AbortedFuture::Dropped
+                } else {
+                    AbortedFuture::NotDropped
+                };
                 Err(InterleaveError::TaskTimeout {
                     task: self.registration.label.to_string(),
                     timeout: self.registration.timeout,
                     paused,
                     spawned: self.registration.spawned,
-                    dropped,
+                    future,
                 })
             }
         }

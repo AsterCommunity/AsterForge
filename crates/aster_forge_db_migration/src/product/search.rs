@@ -91,7 +91,7 @@ async fn require_fts5_trigram(manager: &SchemaManager<'_>) -> Result<(), DbErr> 
         .ok_or_else(|| DbErr::Migration("the SQLite FTS5 probe returned no row".to_owned()))?;
     let fts5: i64 = row.try_get_by_index(0)?;
     let version: String = row.try_get_by_index(1)?;
-    fts5_refusal(fts5 != 0, &version).map_or(Ok(()), |refusal| Err(DbErr::Migration(refusal)))
+    fts5_refusal(fts5, &version).map_or(Ok(()), |refusal| Err(DbErr::Migration(refusal)))
 }
 
 /// Refuses another backend by type, before the probe or any statement: the probe's functions and
@@ -110,9 +110,10 @@ fn require_sqlite(backend: sea_orm_migration::sea_orm::DatabaseBackend) -> Resul
     }
 }
 
-/// What a `SQLite` with FTS5 compiled in or not, at `version`, lacks for [`create_sqlite_fts`],
-/// or `None` when it has everything.
-fn fts5_refusal(fts5: bool, version: &str) -> Option<String> {
+/// What a `SQLite` at `version` whose `sqlite_compileoption_used('ENABLE_FTS5')` is `fts5` (`1`
+/// with FTS5 compiled in, `0` without) lacks for [`create_sqlite_fts`], or `None` when it has
+/// everything.
+fn fts5_refusal(fts5: i64, version: &str) -> Option<String> {
     let mut numbers = version.split('.').map(|part| part.parse::<u32>().ok());
     let parsed = match (numbers.next(), numbers.next(), numbers.next()) {
         (Some(Some(major)), Some(Some(minor)), patch) => {
@@ -121,7 +122,7 @@ fn fts5_refusal(fts5: bool, version: &str) -> Option<String> {
         _ => None,
     };
     let trigram = parsed.is_some_and(|parsed| parsed >= SQLITE_TRIGRAM_MINIMUM);
-    match (fts5, trigram) {
+    match (fts5 != 0, trigram) {
         (true, true) => None,
         (false, _) => Some(format!(
             "SQLite search needs FTS5, and this SQLite ({version}) was built without it \

@@ -36,24 +36,32 @@ struct Entry {
     scope_at: usize,
 }
 
+/// Whether a pass reads the stored key column too: the fill does (its plan collects the keys
+/// that differ), the check does not (the column may not exist yet).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StoredKeys {
+    Read,
+    Skipped,
+}
+
 /// What the rows of one table add up to. Keeps per row only its key, id and scope values, about
 /// `32 + 8 × scope` bytes, never its name: the names of the rows in a group are read afterwards.
 #[derive(Debug)]
 pub(super) struct TablePlan {
     scope_len: usize,
-    writes_wanted: bool,
+    stored_keys: StoredKeys,
     scopes: Vec<i64>,
     entries: Vec<Entry>,
     writes: Vec<KeyWrite>,
 }
 
 impl TablePlan {
-    /// A plan for rows with `scope_len` scope values; with `writes_wanted`, it also collects the
-    /// keys that differ from the stored ones.
-    pub(super) const fn new(scope_len: usize, writes_wanted: bool) -> Self {
+    /// A plan for rows with `scope_len` scope values; with [`StoredKeys::Read`], it also collects
+    /// the keys that differ from the stored ones.
+    pub(super) const fn new(scope_len: usize, stored_keys: StoredKeys) -> Self {
         Self {
             scope_len,
-            writes_wanted,
+            stored_keys,
             scopes: Vec::new(),
             entries: Vec::new(),
             writes: Vec::new(),
@@ -75,7 +83,9 @@ impl TablePlan {
             });
         }
         let stored = row.key.as_deref();
-        if self.writes_wanted && stored != key.as_ref().map(|key| key.as_bytes().as_slice()) {
+        if self.stored_keys == StoredKeys::Read
+            && stored != key.as_ref().map(|key| key.as_bytes().as_slice())
+        {
             self.writes.push(KeyWrite { id: row.id, key });
         }
     }

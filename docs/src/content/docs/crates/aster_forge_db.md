@@ -97,7 +97,7 @@ Cargo 的 feature 合并会把这些测试钩子带进发布产物，所以 `ast
 - `DatabaseConfig`、`DatabaseConfigInput`（URL 类型是 `aster_forge_utils::url::CredentialedUrl`）
 - `DbHandles`
 - `DbMetricsRecorder`、`SharedDbMetricsRecorder`
-- `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`）和 `DbPoolMetric`
+- `DbQueryMetric`（`DbMetricBackend`、`DbQueryKind`、`DbQueryOutcome::{Succeeded, Failed}`）和 `DbPoolMetric`
 
 典型接入：
 
@@ -345,7 +345,7 @@ store 自己从数据库的返回推断出的冲突（插入时键被占、随�
 | --- | --- | --- | --- |
 | `Driver(DriverError)` | 驱动失败；`Display` 透传 `DriverError` | `Connect` 阶段（没拿到连接，语句没发出）是 `Unavailable`；`Operation` 阶段只有确知什么也没应用时才是 `RolledBack`（服务器自己返回的数据库错误，例如约束、死锁、`statement_timeout`、`KILL QUERY`，但不含结束会话的那几个码；sea-orm 报零行；sea-orm 在发送前拒绝），其余（IO、TLS、协议错误、驱动 worker 崩溃、`RETURNING` 写入后行解码失败、会话被结束）都是 `OutcomeUnknown`；`BEGIN`/`ROLLBACK`/已知没发出的 `COMMIT` 失败是 `RolledBack`；关池失败是 `OutcomeUnknown`（它对之前的工作不提供任何证据） | `Connect` 阶段，或分类为瞬时锁冲突时为真 |
 | `CommitOutcomeUnknown(DriverError)` | commit 失败且无证据证明已回滚，可能已提交 | `OutcomeUnknown` | 否 |
-| `PastDeadline { deadline, commit_in_flight }` | 事务超过 `RetryConfig::within` 的截止时间 | `commit_in_flight` 时 `OutcomeUnknown`，否则 `RolledBack` | 否 |
+| `PastDeadline { deadline, cut }` | 事务超过 `RetryConfig::within` 的截止时间 | `cut: DeadlineCut::Commit` 时 `OutcomeUnknown`，`DeadlineCut::Statement` 时 `RolledBack` | 否 |
 | `Inferred { kind, what }` | store 推断出的冲突（例如 MySQL 上 `ensure_locked` 的占位行撞了别的唯一键） | `RolledBack` | `kind` 是瞬时锁冲突时为真 |
 
 `DbErrorKind`：`Unavailable`（语句没到服务器：连接失败、取连接超时、池已关闭、取连接时的检查失败；总可以重跑）、
@@ -565,7 +565,7 @@ let file = transaction::with_transaction_retrying(
 返回 `DbError::PastDeadline` 且不再重试；期限之后这次尝试一律不提交，即使回调吞掉了被取消语句的错误或在库外等待后返回 `Ok`，也回滚；只是在客户端丢弃 future 不会取消服务器上的语句，锁会一直留到它
 自己结束。每个带期限的事务在 BEGIN 后多一次往返，读会话号（`pg_backend_pid()`、`CONNECTION_ID()`）；取消时
 运行器还持有这个连接，所以取消不会落到已经还回池里的连接。取消（含建连接）和之后的回滚共用 5 秒宽限，取消没送到时在客户端
-丢弃兜底，这不会释放服务器上的锁，要等语句自己结束（改写 `KILL` 的连接代理如 ProxySQL 会落到这里；PgBouncer 会转发取消）。期限落在 COMMIT 上时 `commit_in_flight` 为 true，结果未知。SQLite 没有取消：期限一到就丢弃，
+丢弃兜底，这不会释放服务器上的锁，要等语句自己结束（改写 `KILL` 的连接代理如 ProxySQL 会落到这里；PgBouncer 会转发取消）。期限落在 COMMIT 上时 `cut` 是 `DeadlineCut::Commit`，结果未知。SQLite 没有取消：期限一到就丢弃，
 正在执行的语句在连接的 busy timeout 内结束；等写锁的 SQLite 事务不持有别人在等的锁。
 
 每次取消都要新开一个连接，所以服务器要留余量：在所有进程连接池上限之和之上，再留出同时可能被截断的带期限事务那么多的连接名额。没有余量时取消拿不到名额（WARN 写明 no free server connection slot，PostgreSQL `53300`、MySQL `1040`），退回到客户端丢弃，锁要等语句自己结束才释放。

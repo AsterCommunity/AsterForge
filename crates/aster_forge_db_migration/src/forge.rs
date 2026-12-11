@@ -41,7 +41,7 @@ pub use product_history::{
     inspect_product_history,
 };
 use requirements::run_order;
-pub use sqlite_step::{ForeignKeyViolation, ForeignKeyViolations};
+pub use sqlite_step::{ForeignKeyEnforcement, ForeignKeyViolation, ForeignKeyViolations};
 
 /// History table of the Forge migrations, next to the product's `seaql_migrations`.
 pub const FORGE_MIGRATION_TABLE: &str = "aster_forge_migrations";

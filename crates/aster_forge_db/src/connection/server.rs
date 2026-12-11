@@ -102,14 +102,15 @@ const MYSQL_SERVER_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
      information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED)";
 
 /// The refusal of a server behind a `mysql://` URL whose `VERSION()` is `version` (`None` when it
-/// returned no value) and that has the Aria storage engine or not, or `None` for a supported one.
-pub(super) fn mysql_refusal(version: Option<&str>, aria: bool) -> Option<ServerProblem> {
+/// returned no value) and that has `aria_engines` Aria storage engines (`0` or `1`), or `None` for a
+/// supported one.
+pub(super) fn mysql_refusal(version: Option<&str>, aria_engines: i64) -> Option<ServerProblem> {
     // MariaDB's VERSION() carries `-MariaDB` after the version
     // (https://mariadb.com/kb/en/version/), and its numbers (10.x, 11.x) would pass the MySQL
     // minimum. A server started with `--version=…` drops the suffix, so the Aria engine, which
     // every MariaDB has (it holds MariaDB's own internal temporary tables) and MySQL lacks, is
     // the second signal (https://mariadb.com/kb/en/aria/).
-    if aria || version.is_some_and(|version| version.contains("-MariaDB")) {
+    if aria_engines > 0 || version.is_some_and(|version| version.contains("-MariaDB")) {
         return Some(ServerProblem::Unsupported {
             server: UnsupportedServer::MariaDb,
             minimum: MYSQL_MINIMUM,
@@ -157,7 +158,7 @@ pub(super) async fn check(db: &DatabaseConnection) -> Result<(), DbOpenError> {
         ),
         None => (None, 0),
     };
-    mysql_refusal(version.as_deref(), aria > 0)
+    mysql_refusal(version.as_deref(), aria)
         .map_or(Ok(()), |problem| Err(DbOpenError::Server(problem)))
 }
 

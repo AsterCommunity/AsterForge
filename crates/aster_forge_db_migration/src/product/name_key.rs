@@ -8,6 +8,7 @@ use sea_orm_migration::prelude::{Expr, SchemaManager};
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
 use crate::product::plain_identifier::is_plain_identifier;
+use plan::StoredKeys;
 
 mod error;
 mod plan;
@@ -238,7 +239,7 @@ impl NameKeyColumns {
     /// [`NameKeyColumnsError::IdNotUnique`] and [`NameKeyColumnsError::Refused`] from the rows;
     /// [`NameKeyColumnsError::Database`] when a statement fails.
     pub async fn check(&self, manager: &SchemaManager<'_>) -> Result<(), NameKeyColumnsError> {
-        self.prepare(manager, false).await?;
+        self.prepare(manager, StoredKeys::Skipped).await?;
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
         let mut collisions = Vec::new();
@@ -259,7 +260,7 @@ impl NameKeyColumns {
         &self,
         manager: &SchemaManager<'_>,
     ) -> Result<NameKeyFill, NameKeyColumnsError> {
-        self.prepare(manager, true).await?;
+        self.prepare(manager, StoredKeys::Read).await?;
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
         let written_rows = with_transaction(db, async |txn| {
@@ -299,12 +300,12 @@ impl NameKeyColumns {
         Ok(NameKeyFill { written_rows })
     }
 
-    /// The names, then the catalog: every table, its id and name columns, and with `key` its key
-    /// column.
+    /// The names, then the catalog: every table, its id and name columns, and with
+    /// [`StoredKeys::Read`] its key column.
     async fn prepare(
         &self,
         manager: &SchemaManager<'_>,
-        key: bool,
+        stored_keys: StoredKeys,
     ) -> Result<(), NameKeyColumnsError> {
         self.check_names()?;
         for table in &self.tables {
@@ -313,7 +314,7 @@ impl NameKeyColumns {
             }
             let columns = [table.id, table.name]
                 .into_iter()
-                .chain(key.then_some(table.key));
+                .chain((stored_keys == StoredKeys::Read).then_some(table.key));
             for column in columns {
                 if !manager.has_column(table.table, column).await? {
                     return Err(NameKeyColumnsError::ColumnMissing {

@@ -1,7 +1,8 @@
 //! `DatabaseConfig::opener().metrics(..).open()` and `DbWriter::attach_reader`: query metrics reach
 //! `aster_forge_db`'s own recorder trait, with no metrics backend involved.
 use aster_forge_db::{
-    DatabaseConfig, DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, ExecuteSql as _,
+    DatabaseConfig, DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, DbQueryOutcome,
+    ExecuteSql as _,
 };
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::{ConnectionTrait, Statement};
@@ -14,12 +15,12 @@ struct Capture {
 }
 
 impl Capture {
-    fn kinds(&self) -> Vec<(DbMetricBackend, DbQueryKind, bool)> {
+    fn kinds(&self) -> Vec<(DbMetricBackend, DbQueryKind, DbQueryOutcome)> {
         self.queries
             .lock()
             .unwrap()
             .iter()
-            .map(|metric| (metric.backend, metric.kind, metric.failed))
+            .map(|metric| (metric.backend, metric.kind, metric.outcome))
             .collect()
     }
 
@@ -80,12 +81,12 @@ async fn with_metrics_every_query_is_recorded_with_backend_kind_and_outcome() {
     assert_eq!(
         capture.kinds(),
         vec![
-            (SQLITE, DbQueryKind::Ddl, false),
-            (SQLITE, DbQueryKind::Insert, false),
-            (SQLITE, DbQueryKind::Update, false),
-            (SQLITE, DbQueryKind::Select, false),
-            (SQLITE, DbQueryKind::Delete, false),
-            (SQLITE, DbQueryKind::Select, true),
+            (SQLITE, DbQueryKind::Ddl, DbQueryOutcome::Succeeded),
+            (SQLITE, DbQueryKind::Insert, DbQueryOutcome::Succeeded),
+            (SQLITE, DbQueryKind::Update, DbQueryOutcome::Succeeded),
+            (SQLITE, DbQueryKind::Select, DbQueryOutcome::Succeeded),
+            (SQLITE, DbQueryKind::Delete, DbQueryOutcome::Succeeded),
+            (SQLITE, DbQueryKind::Select, DbQueryOutcome::Failed),
         ]
     );
     db.close().await.unwrap();
@@ -169,9 +170,9 @@ async fn the_attached_reader_records_through_the_writers_recorder() {
     assert_eq!(
         capture.kinds(),
         vec![
-            (SQLITE, DbQueryKind::Select, false),
-            (SQLITE, DbQueryKind::Insert, true),
-            (SQLITE, DbQueryKind::Insert, false),
+            (SQLITE, DbQueryKind::Select, DbQueryOutcome::Succeeded),
+            (SQLITE, DbQueryKind::Insert, DbQueryOutcome::Failed),
+            (SQLITE, DbQueryKind::Insert, DbQueryOutcome::Succeeded),
         ]
     );
     db.close().await.unwrap();

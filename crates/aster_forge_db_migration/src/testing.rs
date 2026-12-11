@@ -168,7 +168,7 @@ pub async fn assert_schema_equals_entities(
             for column in &index.columns {
                 create.col(Alias::new(*column));
             }
-            if index.unique {
+            if index.uniqueness == expected::Uniqueness::Unique {
                 create.unique();
             }
             expected

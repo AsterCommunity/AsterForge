@@ -3,7 +3,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::sea_orm::{DbBackend, DbErr};
 
 use super::*;
-use crate::forge::{ForeignKeyViolation, ForgeMigrationsAssemblyError};
+use crate::forge::{ForeignKeyEnforcement, ForeignKeyViolation, ForgeMigrationsAssemblyError};
 
 fn driver() -> DriverError {
     DriverError::new(
@@ -73,8 +73,7 @@ fn every_variant_has_its_documented_kind() {
         (ForgeMigrationsError::SqliteForeignKeys(driver()), Failed),
         (
             ForgeMigrationsError::SqliteForeignKeyState {
-                requested: true,
-                actual: false,
+                requested: ForeignKeyEnforcement::On,
             },
             Failed,
         ),

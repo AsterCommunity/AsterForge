@@ -1,5 +1,6 @@
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
+use super::sql::Nulls;
 use super::{DerivedColumn, DerivedValue, LegacyImport, LegacyImportError};
 
 const CASE_INSENSITIVE: [DatabaseBackend; 2] = [DatabaseBackend::Sqlite, DatabaseBackend::MySql];
@@ -71,7 +72,9 @@ fn derived_lookups_follow_the_backend_case_rules() {
             "{backend:?}"
         );
         assert!(
-            import.derived_match(backend, "THING_KEY", false).is_some(),
+            import
+                .derived_match(backend, "THING_KEY", Nulls::Distinct)
+                .is_some(),
             "{backend:?}"
         );
         assert!(
@@ -85,7 +88,11 @@ fn derived_lookups_follow_the_backend_case_rules() {
     assert!(import.derived_in_sql(backend, "Thing_Key").is_none());
     assert_eq!(import.source_value(backend, "id"), r#"s."old_id""#);
     assert_eq!(import.source_value(backend, "ID"), r#"s."ID""#);
-    assert!(import.derived_match(backend, "THING_KEY", false).is_none());
+    assert!(
+        import
+            .derived_match(backend, "THING_KEY", Nulls::Distinct)
+            .is_none()
+    );
 }
 
 #[test]

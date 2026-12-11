@@ -39,10 +39,28 @@ pub struct EntityTable {
     checks: Vec<Check>,
 }
 
+/// Whether an index or a column's constraint is unique.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Uniqueness {
+    Unique,
+    NotUnique,
+}
+
+impl Uniqueness {
+    /// The uniqueness of a column `spec` (sea-query keeps it as a flag).
+    const fn of(spec: &ColumnSpec) -> Self {
+        if spec.unique {
+            Self::Unique
+        } else {
+            Self::NotUnique
+        }
+    }
+}
+
 /// A named index a migration creates.
 pub(super) struct DeclaredIndex {
     pub(super) name: &'static str,
-    pub(super) unique: bool,
+    pub(super) uniqueness: Uniqueness,
     pub(super) columns: Vec<&'static str>,
 }
 
@@ -61,12 +79,12 @@ impl EntityTable {
 
     /// Declares a non-unique index `name` on `columns`, in order.
     pub fn index(self, name: &'static str, columns: &[&'static str]) -> Self {
-        self.declare(name, false, columns)
+        self.declare(name, Uniqueness::NotUnique, columns)
     }
 
     /// Declares a unique index `name` on `columns`, in order.
     pub fn unique_index(self, name: &'static str, columns: &[&'static str]) -> Self {
-        self.declare(name, true, columns)
+        self.declare(name, Uniqueness::Unique, columns)
     }
 
     /// Declares that the migration creates `column` with [`crate::ddl::binary_key`]: compared and
@@ -92,10 +110,15 @@ impl EntityTable {
         self
     }
 
-    fn declare(mut self, name: &'static str, unique: bool, columns: &[&'static str]) -> Self {
+    fn declare(
+        mut self,
+        name: &'static str,
+        uniqueness: Uniqueness,
+        columns: &[&'static str],
+    ) -> Self {
         self.indexes.push(DeclaredIndex {
             name,
-            unique,
+            uniqueness,
             columns: columns.to_vec(),
         });
         self
@@ -118,7 +141,7 @@ impl EntityTable {
                 &column.get_column_name(),
                 column.get_column_type().cloned(),
                 spec,
-                spec.unique,
+                Uniqueness::of(spec),
             )
         });
         assert_eq!(
@@ -190,17 +213,16 @@ impl EntityTable {
             };
             kind = Some(crate::ddl::binary_key_type(backend, length));
         }
-        let unique = column.get_column_spec().unique;
-        if unique {
+        if Uniqueness::of(column.get_column_spec()) == Uniqueness::Unique {
             assert!(
-                self.indexes
-                    .iter()
-                    .any(|index| index.unique && index.columns == [name.as_str()]),
+                self.indexes.iter().any(|index| {
+                    index.uniqueness == Uniqueness::Unique && index.columns == [name.as_str()]
+                }),
                 "{table}: the entity makes {name} unique; declare the migration's index with \
                  unique_index(<name>, &[\"{name}\"])"
             );
         }
-        with_spec(&name, kind, column.get_column_spec(), false)
+        with_spec(&name, kind, column.get_column_spec(), Uniqueness::NotUnique)
     }
 }
 
@@ -242,9 +264,14 @@ fn rebuild(
     statement
 }
 
-/// A column named `name` of `kind` with `spec`; `unique` decides whether its unique constraint is
-/// kept. Every field of [`ColumnSpec`] is handled: a field sea-query adds fails to compile here.
-fn with_spec(name: &str, kind: Option<ColumnType>, spec: &ColumnSpec, unique: bool) -> ColumnDef {
+/// A column named `name` of `kind` with `spec`; `uniqueness` decides whether its unique constraint
+/// is kept. Every field of [`ColumnSpec`] is handled: a field sea-query adds fails to compile here.
+fn with_spec(
+    name: &str,
+    kind: Option<ColumnType>,
+    spec: &ColumnSpec,
+    uniqueness: Uniqueness,
+) -> ColumnDef {
     let ColumnSpec {
         nullable,
         default,
@@ -276,7 +303,7 @@ fn with_spec(name: &str, kind: Option<ColumnType>, spec: &ColumnSpec, unique: bo
     if auto_increment {
         column.auto_increment();
     }
-    if unique {
+    if uniqueness == Uniqueness::Unique {
         column.unique_key();
     }
     if primary_key {

@@ -64,16 +64,27 @@ pub async fn assert_schema_snapshot(
     sets: impl IntoIterator<Item = ForgeMigrationSet>,
     directory: &Path,
 ) {
-    let update = std::env::var(UPDATE_VARIABLE).is_ok_and(|value| value == "1");
+    let mode = if std::env::var(UPDATE_VARIABLE).is_ok_and(|value| value == "1") {
+        SnapshotMode::Update
+    } else {
+        SnapshotMode::Check
+    };
     check(
         current,
         released,
         &required,
         &sets.into_iter().collect::<Vec<_>>(),
         directory,
-        update,
+        mode,
     )
     .await;
+}
+
+/// Whether the check compares the snapshots or writes them ([`UPDATE_VARIABLE`]` = 1`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapshotMode {
+    Check,
+    Update,
 }
 
 async fn check(
@@ -82,7 +93,7 @@ async fn check(
     required: &ForgeMigrations,
     sets: &[ForgeMigrationSet],
     directory: &Path,
-    update: bool,
+    mode: SnapshotMode,
 ) {
     let backend = current.get_database_backend();
     assert_eq!(
@@ -111,7 +122,7 @@ async fn check(
             released,
             set,
             &backend_directory,
-            update,
+            mode,
             &mut failures,
         )
         .await;
@@ -172,7 +183,7 @@ async fn check_set(
     released: &DatabaseConnection,
     set: &ForgeMigrationSet,
     backend_directory: &Path,
-    update: bool,
+    mode: SnapshotMode,
     failures: &mut Vec<String>,
 ) {
     let domain = set.domain().to_string();
@@ -217,7 +228,7 @@ async fn check_set(
             current: current_capture,
             released: released_capture,
         };
-        failures.extend(table.compare(snapshot, update));
+        failures.extend(table.compare(snapshot, mode));
     }
 }
 
@@ -259,9 +270,9 @@ struct Table<'a> {
 }
 
 impl Table<'_> {
-    /// Compares the table with its `snapshot`, or writes the snapshot when `update`; the failure,
-    /// if any.
-    fn compare(self, snapshot: Option<Snapshot>, update: bool) -> Option<String> {
+    /// Compares the table with its `snapshot`, or writes the snapshot with
+    /// [`SnapshotMode::Update`]; the failure, if any.
+    fn compare(self, snapshot: Option<Snapshot>, mode: SnapshotMode) -> Option<String> {
         let path = self.path.display();
         let recorded_released = snapshot
             .as_ref()
@@ -289,8 +300,8 @@ impl Table<'_> {
                 ));
             }
         };
-        let Some(snapshot) = snapshot.filter(|_| !update) else {
-            if update {
+        let Some(snapshot) = snapshot.filter(|_| mode == SnapshotMode::Check) else {
+            if mode == SnapshotMode::Update {
                 write(
                     &self.path,
                     self.entries,

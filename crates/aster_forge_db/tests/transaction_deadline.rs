@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
-use aster_forge_db::{DatabaseErrorKind, DbError, ExecuteSql as _};
+use aster_forge_db::{DatabaseErrorKind, DbError, DeadlineCut, ExecuteSql as _};
 use aster_forge_test::mysql::MysqlTestContainer;
 use aster_forge_test::postgres::PostgresTestContainer;
 use aster_forge_test::suite::TestContainerSuite;
@@ -80,7 +80,7 @@ async fn cut_account(db: &DatabaseConnection, account: i64, wait: &'static str, 
             result,
             Err(DbError::PastDeadline {
                 deadline: DEADLINE,
-                commit_in_flight: false,
+                cut: DeadlineCut::Statement,
             })
         ),
         "{result:?}"
@@ -298,14 +298,14 @@ async fn sqlite_a_cut_transaction_holds_nothing() {
 fn a_cancelled_statement_is_query_cancelled_and_not_retried() {
     let error = DbError::PastDeadline {
         deadline: DEADLINE,
-        commit_in_flight: false,
+        cut: DeadlineCut::Statement,
     };
     assert!(!error.is_retryable());
     assert_eq!(error.kind(), aster_forge_db::DbErrorKind::RolledBack);
     assert_eq!(
         DbError::PastDeadline {
             deadline: DEADLINE,
-            commit_in_flight: true,
+            cut: DeadlineCut::Commit,
         }
         .kind(),
         aster_forge_db::DbErrorKind::OutcomeUnknown

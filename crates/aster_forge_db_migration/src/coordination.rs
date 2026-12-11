@@ -61,7 +61,7 @@ pub enum MigrationLockError {
     #[error("the migration lock session failed")]
     Database(#[source] DriverError),
     /// The migration callback failed. Inside the transactional run (`SQLite`, and `PostgreSQL`
-    /// unless [`MigrationLockOptions::with_postgres_transaction`] disabled it) it was rolled back.
+    /// unless [`MigrationLockOptions::without_postgres_transaction`] turned it off) it was rolled back.
     #[error("the migration failed")]
     Migration(#[source] DriverError),
 }
@@ -169,12 +169,12 @@ impl MigrationLockOptions {
         self
     }
 
-    /// Controls the `PostgreSQL` callback transaction (default: true).
-    /// Disable for migrators containing `CREATE INDEX CONCURRENTLY` or independently
-    /// committed backfills. The dedicated session still owns the migration lock.
+    /// Runs the `PostgreSQL` callback outside a transaction (by default it runs in one), for
+    /// migrators containing `CREATE INDEX CONCURRENTLY` or independently committed backfills.
+    /// The dedicated session still owns the migration lock.
     #[must_use]
-    pub const fn with_postgres_transaction(mut self, enabled: bool) -> Self {
-        self.postgres_transaction = enabled;
+    pub const fn without_postgres_transaction(mut self) -> Self {
+        self.postgres_transaction = false;
         self
     }
 

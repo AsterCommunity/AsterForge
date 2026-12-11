@@ -11,7 +11,7 @@ use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult, 
 
 use aster_forge_db::transaction::InTransaction;
 
-use super::plan::{KeyWrite, StoredRow, TablePlan};
+use super::plan::{KeyWrite, StoredKeys, StoredRow, TablePlan};
 use super::{NameKeyColumnsError, NameKeyTable};
 
 /// Rows read per statement: bounds what one page holds in memory, names included.
@@ -30,8 +30,11 @@ enum Pass {
 }
 
 impl Pass {
-    const fn key(self) -> bool {
-        matches!(self, Self::Fill)
+    const fn stored_keys(self) -> StoredKeys {
+        match self {
+            Self::Check => StoredKeys::Skipped,
+            Self::Fill => StoredKeys::Read,
+        }
     }
 
     fn lock(self, backend: DatabaseBackend) -> bool {
@@ -66,14 +69,14 @@ impl NameKeyTable {
         backend: DatabaseBackend,
         pass: Pass,
     ) -> Result<TablePlan, NameKeyColumnsError> {
-        let (key, lock) = (pass.key(), pass.lock(backend));
+        let (stored_keys, lock) = (pass.stored_keys(), pass.lock(backend));
         if let Some(id) = self.duplicate_id(db, backend).await? {
             return Err(NameKeyColumnsError::IdNotUnique {
                 table: self.table,
                 id,
             });
         }
-        let mut plan = TablePlan::new(self.scope.len(), key);
+        let mut plan = TablePlan::new(self.scope.len(), stored_keys);
         let mut after = None;
         loop {
             let mut select = Query::select();
@@ -83,7 +86,7 @@ impl NameKeyTable {
             for expression in &self.scope {
                 select.expr(integer(backend, expression.clone()));
             }
-            if key {
+            if stored_keys == StoredKeys::Read {
                 select.column(Alias::new(self.key));
             }
             select.from(Alias::new(self.table));
@@ -102,7 +105,7 @@ impl NameKeyTable {
             }
             let rows = db.query_all_raw(backend.build(&select)).await?;
             for row in &rows {
-                let row = self.stored_row(row, key)?;
+                let row = self.stored_row(row, stored_keys)?;
                 plan.add(&row);
                 after = Some(row.id);
             }
@@ -112,7 +115,11 @@ impl NameKeyTable {
         }
     }
 
-    fn stored_row(&self, row: &QueryResult, key: bool) -> Result<StoredRow, NameKeyColumnsError> {
+    fn stored_row(
+        &self,
+        row: &QueryResult,
+        stored_keys: StoredKeys,
+    ) -> Result<StoredRow, NameKeyColumnsError> {
         let scope_end = self.scope.len().saturating_add(2);
         Ok(StoredRow {
             id: row.try_get_by_index::<i64>(0)?,
@@ -120,7 +127,7 @@ impl NameKeyTable {
             scope: (2..scope_end)
                 .map(|index| row.try_get_by_index::<Option<i64>>(index))
                 .collect::<Result<_, _>>()?,
-            key: if key {
+            key: if stored_keys == StoredKeys::Read {
                 row.try_get_by_index::<Option<Vec<u8>>>(scope_end)?
             } else {
                 None

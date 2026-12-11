@@ -2028,6 +2028,15 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Database flags are enums (breaking, #687)** — `aster_forge_db::DbError::PastDeadline` carries
+  `cut: DeadlineCut::{Statement, Commit}` instead of `commit_in_flight: bool`.
+  `DbQueryMetric::outcome: DbQueryOutcome::{Succeeded, Failed}` replaces `failed: bool`, in the
+  field and in `DbQueryMetric::new`. In `aster_forge_db_migration`,
+  `MigrationLockOptions::with_postgres_transaction(bool)` is `without_postgres_transaction()` (the
+  callback transaction stays the default), and `ForgeMigrationsError::SqliteForeignKeyState`
+  carries `requested: ForeignKeyEnforcement::{On, Off}` (the connection reports the other one)
+  instead of two bools.
+
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
   `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so

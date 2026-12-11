@@ -1,6 +1,6 @@
 //! The scenario API: ordering, release, timeouts, scoping and task failures.
 
-use super::super::{InterleaveError, PausedTask, Scenario, TaskSpawn};
+use super::super::{AbortedFuture, InterleaveError, PausedTask, Scenario, TaskSpawn};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -502,7 +502,7 @@ async fn join_times_out_naming_the_task_and_where_it_waits() {
     let a = scenario.spawn("a", step_through(Log::default(), "1", "2"));
     let paused = step.reached().await.expect("a pauses");
     let error = a.join().await.expect_err("a cannot finish while paused");
-    // `join` reported `dropped: true`, so the aborted future is gone.
+    // `join` reported `AbortedFuture::Dropped`, so the aborted future is gone.
     assert_eq!(scenario.shared.lock().tasks.len(), 0);
     assert_eq!(scenario.shared.lock().paused.len(), 0);
 
@@ -517,7 +517,7 @@ async fn join_times_out_naming_the_task_and_where_it_waits() {
                 hit: 1,
             }],
             spawned: TaskSpawn::Runtime,
-            dropped: true,
+            future: AbortedFuture::Dropped,
         }
     );
     assert_eq!(
@@ -548,7 +548,7 @@ async fn join_reports_a_task_that_does_not_yield_to_the_abort() {
             timeout: SHORT,
             paused: Vec::new(),
             spawned: TaskSpawn::Runtime,
-            dropped: false,
+            future: AbortedFuture::NotDropped,
         }
     );
     assert_eq!(
