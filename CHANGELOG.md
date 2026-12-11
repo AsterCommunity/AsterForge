@@ -64,6 +64,10 @@ Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
 cutover: stop old instances before the new one migrates. (#139)
 
+The `system_config` adoption stops on a legacy value over 65,535 bytes (possible only on
+`PostgreSQL` and `SQLite`): the error names the key, its length and the cap; shorten it in
+`system_config` and run the migrations again (#713).
+
 ### Added
 
 - **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
@@ -82,7 +86,9 @@ cutover: stop old instances before the new one migrates. (#139)
   (`SystemConfigStoreError::ValueTooLarge`), so every backend refuses it alike; the legacy
   `system_config` import refuses one the same way (below). `aster_forge_db_migration`:
   `LegacyImport::byte_limits(&[ByteLimit { column, max_bytes, named_by }])` refuses legacy values
-  longer than the Forge column stores before anything changes
+  longer than the Forge column stores (measured as the copy writes them, derived columns
+  included; a limit naming an unmapped column is `LegacyImportError::UnmappedByteLimit`) before
+  anything changes
   (`LegacyImportError::TooLong`, listing each row's `named_by` value and length as
   `OversizedValue`s), so an import never cuts a value.
 - **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
@@ -2062,12 +2068,13 @@ cutover: stop old instances before the new one migrates. (#139)
   #713)** — `SystemConfigStoreError` gains `ValueTooLarge { key, max_bytes }` (no
   `#[non_exhaustive]`: products keep their exhaustive matches and map it to a validation error).
   `upsert_in`/`upsert`, `rewrite_value_in` (only a rewrite that changes the value; a stored value
-  it leaves unchanged passes whatever its length), `ensure_defaults` (before its transaction) and
-  `ensure_system_value_if_missing` refuse a value over `SYSTEM_CONFIG_VALUE_MAX_BYTES` before it
+  it leaves unchanged passes whatever its length) and `ensure_system_value_if_missing` refuse a value over `SYSTEM_CONFIG_VALUE_MAX_BYTES` before it
   is written. `MySQL` already refused it in strict mode; on `PostgreSQL` and `SQLite` a longer
   value was stored before. The legacy `system_config` import fails on such a value, naming its key,
   its length and the cap: shorten it in `system_config` and run the migration again.
-  `LegacyImportError` gains `TooLong`. `aster_forge_mail`: a payload over 1 MiB
+  A registry default over the cap is the registry's mistake: `ensure_defaults` returns
+  `InvalidRegistry` with `ConfigValueProblem::TooLarge` (a new variant), not `ValueTooLarge`.
+  `LegacyImportError` gains `TooLong` and `UnmappedByteLimit`. `aster_forge_mail`: a payload over 1 MiB
   (`MAIL_OUTBOX_PAYLOAD_MAX_BYTES`) is refused as `MailOutboxField::Payload` /
   `MailOutboxFieldProblem::TooLong`.
 - **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::

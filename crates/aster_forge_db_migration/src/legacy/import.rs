@@ -254,11 +254,12 @@ impl LegacyImport {
         }
         let db = manager.get_connection();
         let backend = manager.get_database_backend();
+        self.check_limits_mapped(backend)?;
         let columns = self.mapped_columns(db, backend).await?;
         self.check_duplicate_keys(db, backend).await?;
         self.check_conflicts(db, backend, &columns).await?;
         self.check_parents(manager, db, backend).await?;
-        self.check_byte_limits(db, backend).await?;
+        self.check_byte_limits(db, backend, &columns).await?;
 
         let transaction = db.begin().await?;
         let total = self

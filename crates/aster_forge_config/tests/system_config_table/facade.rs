@@ -469,8 +469,8 @@ fn refused_as_too_large(error: &SystemConfigStoreError, expected: &str) -> bool 
 }
 
 /// Every write path besides the upsert stops at the cap, on every backend: a rewrite to a longer
-/// value leaves the row unchanged, a registry default over the cap is refused before the seeding
-/// transaction (the table stays empty), and a product's seed over it inserts nothing. A stored
+/// value leaves the row unchanged, a registry default over the cap is refused as the registry's
+/// mistake (`InvalidRegistry`) before the seeding transaction (the table stays empty), and a product's seed over it inserts nothing. A stored
 /// value already over the cap (a legacy row; `PostgreSQL` and `SQLite` hold one) that the rewrite
 /// leaves unchanged is no rewrite and no error, so startup normalization never fails on it.
 pub(super) async fn every_write_path_stops_at_the_cap(backend: Backend) {
@@ -480,7 +480,17 @@ pub(super) async fn every_write_path_stops_at_the_cap(backend: Backend) {
         .ensure_defaults()
         .await
         .expect_err("a default over the cap");
-    assert!(refused_as_too_large(&error, "oversized"), "{error:?}");
+    // A registry mistake, not a caller's value: never the `ValueTooLarge` products map to a 400.
+    assert!(
+        matches!(
+            &error,
+            SystemConfigStoreError::InvalidRegistry(ConfigCoreError::InvalidValue {
+                key,
+                problem: ConfigValueProblem::TooLarge { max_bytes: 65_535 },
+            }) if key == "oversized"
+        ),
+        "{error:?}"
+    );
     assert_eq!(oversized.list_all().await.expect("list"), Vec::new());
 
     let store = migrated(&db, SEED_CONFIG).await;
