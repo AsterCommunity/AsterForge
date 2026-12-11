@@ -18,7 +18,10 @@ use super::{
 };
 
 /// The largest page [`AuditLogStore::find_with_filters_cursor`] returns.
-const LIST_LIMIT_MAX: u64 = 200;
+const LIST_LIMIT_MAX: NonZeroU64 = match NonZeroU64::new(200) {
+    Some(limit) => limit,
+    None => NonZeroU64::MIN,
+};
 /// The largest page [`AuditLogStore::find_created_between`] returns.
 const SCAN_LIMIT_MAX: u64 = 1000;
 /// The range scan's order: oldest first.
@@ -216,7 +219,7 @@ impl AuditLogStore {
         }
         let condition = query.filter.condition();
         let limit =
-            NonZeroU64::new(query.limit.clamp(1, LIST_LIMIT_MAX)).unwrap_or(NonZeroU64::MIN);
+            NonZeroU64::new(query.limit).map_or(NonZeroU64::MIN, |limit| limit.min(LIST_LIMIT_MAX));
         let count = Entity::find().filter(condition.clone());
         let page =
             keyset(condition, query.order, query.cursor).limit(limit.get().saturating_add(1));

@@ -41,7 +41,10 @@ use rows::{custom_row, seed_row, system_row};
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.config");
 
 /// The most rows one [`SystemConfigStore::list_page`] returns.
-pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
+pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: NonZeroU64 = match NonZeroU64::new(100) {
+    Some(limit) => limit,
+    None => NonZeroU64::MIN,
+};
 
 /// The longest value a config row stores, in bytes: what a `MySQL` `text` holds (`PostgreSQL` and
 /// `SQLite` hold more, and every backend refuses past it alike). A longer value is refused with
@@ -385,8 +388,9 @@ impl SystemConfigStore {
         limit: u64,
         cursor: Option<&IdCursor>,
     ) -> Result<CursorPage<SystemConfigEntry, IdCursor>> {
-        let limit = NonZeroU64::new(limit.clamp(1, SYSTEM_CONFIG_PAGE_MAX_LIMIT))
-            .unwrap_or(NonZeroU64::MIN);
+        let limit = NonZeroU64::new(limit).map_or(NonZeroU64::MIN, |limit| {
+            limit.min(SYSTEM_CONFIG_PAGE_MAX_LIMIT)
+        });
         let mut page = Entity::find().order_by_asc(Column::Id);
         if let Some(cursor) = cursor {
             page = page.filter(Column::Id.gt(cursor.id));

@@ -31,19 +31,17 @@ pub struct UpdatedAtCursorQuery {
     pub after_id: Option<i64>,
 }
 
-/// One page of a cursor listing: what a store returns and what an API serializes.
-///
-/// A store reads `total` and `items` in one snapshot, so they describe the same committed state,
-/// and builds the page with [`Self::from_overfetch`]. A product maps the items (and the cursor,
-/// when its API names positions differently) and serializes the result.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+/// One page of a cursor listing.
+// This doc comment is the OpenAPI description of every `CursorPage_*` schema, so it stays one
+// API-facing sentence; the store-side contract is on `from_overfetch`.
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
 pub struct CursorPage<T, C> {
     /// Items in the current page.
     pub items: Vec<T>,
     /// Total number of items matching the query, whatever the cursor.
     pub total: u64,
-    /// Effective page size: the requested one after the store's clamp.
+    /// Effective page size: the requested size after the server's clamp.
     pub limit: u64,
     /// Cursor that can be sent back to fetch the next page.
     // Inline, whatever `C` is: an envelope renders the page without its generic arguments, and a
@@ -69,6 +67,10 @@ impl<T, C> CursorPage<T, C> {
     /// means another page follows, so the items are cut to `limit` and `next_cursor` is
     /// `cursor_of` the last item kept.
     ///
+    /// This is how a store builds the page it returns: it reads `total` and the rows in one
+    /// snapshot, so they describe the same committed state. A product maps the items (and the
+    /// cursor, when its API names positions differently) and serializes the result.
+    ///
     /// `limit` is non-zero because the next position is the last item kept: a page of nothing
     /// could not say where the next one starts. Total by type: an item count beyond `u64::MAX`
     /// compares as `u64::MAX`, and a `limit` beyond `usize::MAX` cuts nothing.
@@ -93,16 +95,10 @@ impl<T, C> CursorPage<T, C> {
             next_cursor,
         }
     }
-
-    /// Whether another page follows.
-    #[must_use]
-    pub const fn has_more(&self) -> bool {
-        self.next_cursor.is_some()
-    }
 }
 
 /// Numeric id cursor for resources sorted by id.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
 pub struct IdCursor {
     /// Cursor id.
@@ -365,10 +361,9 @@ mod tests {
             let limit = NonZeroU64::new(limit).unwrap();
             let page = CursorPage::from_overfetch(items, u64::MAX, limit, |last: &i32| *last * 10);
             assert_eq!(
-                page,
-                CursorPage::new(expected, u64::MAX, limit.get(), next.map(|last| last * 10))
+                (page.items, page.total, page.limit, page.next_cursor),
+                (expected, u64::MAX, limit.get(), next.map(|last| last * 10))
             );
-            assert_eq!(page.has_more(), page.next_cursor.is_some());
         }
     }
     #[test]

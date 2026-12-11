@@ -140,17 +140,18 @@ let document = ApiDoc::openapi();
 一个 store 的写法（#728）：在一个只读快照里先 count、再多取一条，然后交给 `from_overfetch`：
 
 ```rust
-let limit = NonZeroU64::new(requested.clamp(1, MAX)).unwrap_or(NonZeroU64::MIN);
+// MAX: NonZeroU64，这个列表的上限。
+let limit = NonZeroU64::new(requested).map_or(NonZeroU64::MIN, |limit| limit.min(MAX));
 aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
     // 同一过滤条件下的总数，和这一页在同一个快照里，不是 `rows.len()`。
     let total = query.clone().count(snapshot).await?;
-    let rows = query.limit(limit.get() + 1).all(snapshot).await?;
+    let rows = query.limit(limit.get().saturating_add(1)).all(snapshot).await?;
     Ok(CursorPage::from_overfetch(rows, total, limit, |last| IdCursor { id: last.id }))
 })
 .await
 ```
 
-`CursorPage::from_overfetch(items, total, limit, cursor_of)` 不会失败：多于 `limit` 条时截到 `limit` 条，`next_cursor` 是 `cursor_of(最后一条)`；否则 `next_cursor` 为 `None`。`has_more()` 就是 `next_cursor.is_some()`。`limit` 是 `NonZeroU64`：下一页从这一页最后一条之后开始，空页说不出下一页在哪。长度和 `limit` 的整数转换都是饱和的。
+`CursorPage::from_overfetch(items, total, limit, cursor_of)` 不会失败：多于 `limit` 条时截到 `limit` 条，`next_cursor` 是 `cursor_of(最后一条)`；否则 `next_cursor` 为 `None`（最后一页）。`limit` 是 `NonZeroU64`：下一页从这一页最后一条之后开始，空页说不出下一页在哪。长度和 `limit` 的整数转换都是饱和的。
 
 产品侧仍然负责：
 

@@ -180,14 +180,14 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
         let page = store.list_page(2, cursor.as_ref()).await.expect("page");
         assert_eq!(page.total, 5);
         assert_eq!(
-            (page.items.len(), page.has_more()),
+            (page.items.len(), page.next_cursor.is_some()),
             (expected_len, expected_more),
             "page {index}"
         );
-        if let Some(next) = page.next_cursor {
+        if let Some(next) = &page.next_cursor {
             assert_eq!(Some(next.id), page.items.last().map(|entry| entry.id));
             assert!(
-                cursor.is_none_or(|previous| next.id > previous.id),
+                cursor.as_ref().is_none_or(|previous| next.id > previous.id),
                 "page {index}: the cursor moves forward ({cursor:?} -> {next:?})"
             );
         }
@@ -214,7 +214,7 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
             .await
             .expect("row");
     }
-    assert_eq!(SYSTEM_CONFIG_PAGE_MAX_LIMIT, 100);
+    assert_eq!(SYSTEM_CONFIG_PAGE_MAX_LIMIT.get(), 100);
     for (limit, expected) in [
         (0, 1),
         (1, 1),
@@ -231,7 +231,7 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
             "limit {limit}"
         );
         assert_eq!(page.total, 102);
-        assert!(page.has_more(), "limit {limit}");
+        assert!(page.next_cursor.is_some(), "limit {limit}");
     }
     let first = store.list_page(u64::MAX, None).await.expect("first page");
     let rest = store
@@ -239,7 +239,7 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
         .await
         .expect("rest");
     assert_eq!(rest.items.len(), 2);
-    assert!(!rest.has_more());
+    assert!(rest.next_cursor.is_none());
     let mut all = first.items;
     all.extend(rest.items);
     assert_eq!(all, store.list_all().await.expect("list"));
@@ -581,7 +581,10 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
         "the page predates it too"
     );
     assert_eq!(page.items.len(), before);
-    assert!(!page.has_more(), "the next cursor agrees with the total");
+    assert!(
+        page.next_cursor.is_none(),
+        "the next cursor agrees with the total"
+    );
     let after = store.list_page(100, None).await.expect("after");
     assert_eq!(after.total, total + 1, "afterwards both see the row");
     assert_eq!(

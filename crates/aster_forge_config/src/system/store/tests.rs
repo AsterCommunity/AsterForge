@@ -9,7 +9,6 @@
 
 use std::collections::HashMap;
 
-use aster_forge_api::IdCursor;
 use aster_forge_db::ExecuteSql as _;
 use chrono::{TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
@@ -477,13 +476,16 @@ async fn pages_follow_the_id_cursor() {
     assert_eq!(all.len(), 2);
     let first = store.list_page(1, None).await.expect("first page");
     assert_eq!(first.total, 2);
-    assert_eq!(first.next_cursor, Some(IdCursor { id: all[0].id }));
+    assert_eq!(
+        first.next_cursor.as_ref().map(|cursor| cursor.id),
+        Some(all[0].id)
+    );
     assert_eq!(first.items, all[..1]);
     let second = store
         .list_page(1, first.next_cursor.as_ref())
         .await
         .expect("second page");
-    assert!(!second.has_more());
+    assert!(second.next_cursor.is_none());
     assert_eq!(second.items, all[1..]);
     let clamped = store.list_page(0, None).await.expect("zero is one");
     assert_eq!(clamped.limit, 1);
