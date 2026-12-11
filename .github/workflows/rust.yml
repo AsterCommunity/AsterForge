@@ -66,8 +66,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - name: Sync manually versioned local dependencies
         uses: ./.github/actions/sync-forge-dependencies
+      # The doctest error-code canary (test_crate_test_plan.py, #678) runs rustdoc on the
+      # workspace's rust-version; keep this in step with Cargo.toml (a test checks it).
+      - name: Install the MSRV toolchain for the doctest canary
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Test the CI scripts
+        env:
+          # Plain `cargo` (metadata, lockfiles) uses the installed MSRV, not an auto-installed
+          # toolchain from rust-toolchain.toml; tests name `+stable` or `+<msrv>` themselves.
+          RUSTUP_TOOLCHAIN: 1.95.0
         run: uv run --locked pytest
       - name: Resolve PR merge base
         if: github.event_name == 'pull_request'

@@ -138,7 +138,7 @@ impl<R> ConfigValueLookup<R> for SyncConfigSnapshot<R> {
 /// ```compile_fail,E0451
 /// let config =
 ///     aster_forge_config::system::SyncRuntimeConfig::<()>::load_at_startup(Vec::new()).into_config();
-/// let loaded = aster_forge_config::system::Loaded { config };
+/// let loaded = aster_forge_config::system::Loaded { config, ..todo!() };
 /// ```
 #[derive(Debug)]
 pub struct Loaded<R> {

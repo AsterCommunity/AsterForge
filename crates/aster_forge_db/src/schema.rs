@@ -101,7 +101,7 @@ impl TableSpec {
 ///
 /// ```compile_fail,E0451
 /// fn forge(db: sea_orm::DatabaseConnection) -> aster_forge_db::schema::ForgeReady {
-///     aster_forge_db::schema::ForgeReady { db, tables: Vec::new() }
+///     aster_forge_db::schema::ForgeReady { db, tables: Vec::new(), ..todo!() }
 /// }
 /// ```
 #[derive(Clone, Debug)]
@@ -189,7 +189,7 @@ impl ForgeReady {
 ///
 /// ```compile_fail,E0451
 /// fn forge(db: sea_orm::DatabaseConnection) -> aster_forge_db::schema::Verified<()> {
-///     aster_forge_db::schema::Verified { db, store: std::marker::PhantomData }
+///     aster_forge_db::schema::Verified { db, store: std::marker::PhantomData, ..todo!() }
 /// }
 /// ```
 pub struct Verified<S> {

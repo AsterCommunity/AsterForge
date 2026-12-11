@@ -270,7 +270,7 @@ pub enum DeletedLock<'t> {
 ///     account: DeletedAccount,
 ///     at: chrono::DateTime<chrono::Utc>,
 /// ) {
-/// let _ = DeletedHeld { auth, account, locked_at: at };
+/// let _ = DeletedHeld { auth, account, locked_at: at, ..todo!() };
 /// # }
 /// ```
 #[derive(Debug)]
