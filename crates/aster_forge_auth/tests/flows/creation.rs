@@ -240,7 +240,7 @@ pub(super) async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
     .await;
     assert!(matches!(refused, Err(FlowError::Disabled)), "{refused:?}");
     assert_eq!(rows(&world).await, (0, 0), "nothing written");
-    assert!(world.audits().await.is_empty());
+    assert_eq!(world.audits().await, []);
     assert!(!world.accounts.any_ever_in(&world.db).await.expect("read"));
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -296,7 +296,7 @@ pub(super) async fn a_refused_creation_writes_no_account(backend: Backend) {
         None,
         "rolled back with its audit"
     );
-    assert!(admin_audits(&world).await.is_empty());
+    assert_eq!(admin_audits(&world).await, []);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

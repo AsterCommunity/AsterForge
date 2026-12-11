@@ -1,6 +1,6 @@
 //! The example product's part of the account flows: its `AccountHooks`. It keeps no rows of its
-//! own (a real product locks and reads its profile row in `lock_profile_in`), mails nothing, and
-//! writes the audit entries the flows name.
+//! own (a real product locks and reads its profile row in `lock_profile_in`, as an `async fn`),
+//! mails nothing, and writes the audit entries the flows name; its hooks answer at once.
 
 use std::error::Error;
 use std::sync::Arc;
@@ -52,22 +52,22 @@ impl AccountHooks for Product {
     type Profile = ();
     type Context = Request;
 
-    async fn lock_profile_in(
+    fn lock_profile_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
-    ) -> Result<Option<()>, NoMail> {
-        Ok(Some(()))
+    ) -> impl Future<Output = Result<Option<()>, NoMail>> + Send {
+        std::future::ready(Ok(Some(())))
     }
 
-    async fn admits_in(
+    fn admits_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
         _profile: &(),
         _flow: MailFlow,
-    ) -> Result<bool, NoMail> {
-        Ok(false)
+    ) -> impl Future<Output = Result<bool, NoMail>> + Send {
+        std::future::ready(Ok(false))
     }
 
     fn flow_mail(
@@ -97,93 +97,93 @@ impl AccountHooks for Product {
         }))
     }
 
-    async fn remove_unactivated_in(
+    fn remove_unactivated_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
-    ) -> Result<ExpiredRegistration, NoMail> {
-        Ok(ExpiredRegistration::Remove)
+    ) -> impl Future<Output = Result<ExpiredRegistration, NoMail>> + Send {
+        std::future::ready(Ok(ExpiredRegistration::Remove))
     }
 
-    async fn remove_credentials_in(
+    fn remove_credentials_in(
         &self,
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
-    ) -> Result<(), NoMail> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), NoMail>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn account_deleted_in(
+    fn account_deleted_in(
         &self,
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
-    ) -> Result<(), NoMail> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), NoMail>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn admits_new_address_in(
+    fn admits_new_address_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
         _address: &NormalizedEmail,
-    ) -> Result<bool, NoMail> {
-        Ok(true)
+    ) -> impl Future<Output = Result<bool, NoMail>> + Send {
+        std::future::ready(Ok(true))
     }
 
-    async fn account_recovered_in(
+    fn account_recovered_in(
         &self,
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
         _credentials_removed: bool,
-    ) -> Result<(), NoMail> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), NoMail>> + Send {
+        std::future::ready(Ok(()))
     }
 
     #[cfg(feature = "mfa")]
-    async fn email_code_factor_in(
+    fn email_code_factor_in(
         &self,
         _txn: &AuthTxn<'_, aster_forge_auth::stage::Flow>,
         _account: &Account,
-    ) -> Result<bool, NoMail> {
-        Ok(false)
+    ) -> impl Future<Output = Result<bool, NoMail>> + Send {
+        std::future::ready(Ok(false))
     }
 
-    async fn account_created_in(
+    fn account_created_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
         _display_name: Option<&str>,
         _context: &Request,
-    ) -> Result<(), NoMail> {
-        Ok(())
+    ) -> impl Future<Output = Result<(), NoMail>> + Send {
+        std::future::ready(Ok(()))
     }
 
-    async fn may_delete_in(
+    fn may_delete_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &Account,
-    ) -> Result<Permission, NoMail> {
-        Ok(Permission::Allowed)
+    ) -> impl Future<Output = Result<Permission, NoMail>> + Send {
+        std::future::ready(Ok(Permission::Allowed))
     }
 
-    async fn may_release_name_in(
+    fn may_release_name_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &DeletedAccount,
-    ) -> Result<Permission, NoMail> {
-        Ok(Permission::Allowed)
+    ) -> impl Future<Output = Result<Permission, NoMail>> + Send {
+        std::future::ready(Ok(Permission::Allowed))
     }
 
-    async fn may_administer_in(
+    fn may_administer_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &Account,
         _change: &AdminChange<'_>,
-    ) -> Result<Permission, NoMail> {
-        Ok(Permission::Allowed)
+    ) -> impl Future<Output = Result<Permission, NoMail>> + Send {
+        std::future::ready(Ok(Permission::Allowed))
     }
 
     fn is_retryable(&self, _error: &NoMail) -> bool {
