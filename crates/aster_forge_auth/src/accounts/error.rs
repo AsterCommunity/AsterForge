@@ -48,7 +48,7 @@ pub enum AccountStoreError {
     /// rolls back. `StampError::Database` may be retryable.
     #[error("the new account's times could not be set")]
     AfterInsert(#[source] StampError),
-    /// The username row `create` claimed was not there to hold: nothing was held. Return it, so
+    /// The username row a creation claimed was not there to hold: nothing was held. Return it, so
     /// the transaction rolls back.
     #[error("the claimed username could not be held")]
     ClaimLost,

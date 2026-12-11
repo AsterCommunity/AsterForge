@@ -637,6 +637,13 @@ async fn contract(backend: Backend) {
     Box::pin(admin::a_rename_claims_the_name(backend)).await;
     Box::pin(admin::the_product_decides_and_the_actor_is_audited(backend)).await;
     Box::pin(admin::an_over_long_temporary_password_is_refused(backend)).await;
+    Box::pin(creation::the_command_line_creates_an_assumed_account(
+        backend,
+    ))
+    .await;
+    Box::pin(creation::the_administrator_is_judged_and_audited(backend)).await;
+    Box::pin(creation::password_sign_in_off_refuses_a_creation(backend)).await;
+    Box::pin(creation::a_refused_creation_writes_no_account(backend)).await;
     Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
     Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
     Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
@@ -872,6 +879,8 @@ mod activation;
 mod admin;
 #[path = "flows/admin_batch.rs"]
 mod admin_batch;
+#[path = "flows/creation.rs"]
+mod creation;
 #[path = "flows/deletion.rs"]
 mod deletion;
 #[path = "flows/deletion_tables.rs"]

@@ -66,7 +66,7 @@ impl AccountStore {
     /// The first statements of a hold's release: locks the hold unless another transaction holds
     /// it (`SKIP LOCKED`), judges it under the lock (still as read, expired by the clock read
     /// after the lock), then finds the live account of its name, if any, by a plain read. The
-    /// hold's lock comes before the account's, as in `create`, which claims the name before it
+    /// hold's lock comes before the account's, as in `create_row`, which claims the name before it
     /// inserts the account. `None` leaves the hold for a later run.
     pub(crate) async fn lock_expired_hold(
         &self,

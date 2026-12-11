@@ -89,11 +89,11 @@ pub use list::{
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
 #[cfg(any(feature = "flows", feature = "test-support"))]
 pub(crate) use model::NewRow;
 #[cfg(feature = "flows")]
 pub(crate) use model::RowStanding;
+pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
 #[cfg(any(feature = "flows", feature = "test-support"))]
 pub(crate) use store::CreatedRow;
 pub use store::{ACCOUNTS_DOMAIN, AccountStore};

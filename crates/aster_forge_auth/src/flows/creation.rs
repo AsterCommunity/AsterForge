@@ -94,7 +94,10 @@ impl<H: AccountHooks> AccountFlows<H> {
                 inner.execute_in(created.into_held(), actor, transition, Some(context))
             };
             match rest.await? {
-                Executed::Kept { held, mailed: false } => Ok(Created::Held(NewlyCreated::new(held))),
+                Executed::Kept {
+                    held,
+                    mailed: false,
+                } => Ok(Created::Held(NewlyCreated::new(held))),
                 Executed::Kept { mailed: true, .. }
                 | Executed::Deleted(_)
                 | Executed::Removed

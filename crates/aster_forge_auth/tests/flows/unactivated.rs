@@ -5,6 +5,7 @@
 
 use std::num::NonZeroU32;
 
+use aster_forge_auth::accounts::test_support::create_account;
 use aster_forge_auth::accounts::{Created, NewAccount};
 use aster_forge_auth::credentials::PasswordHash;
 use aster_forge_auth::flows::{Activation, Removed};
@@ -535,17 +536,17 @@ async fn claimed_only(accounts: &AccountStore, db: &DatabaseConnection, name: &s
     let email = NormalizedEmail::parse("alice@example.com").expect("address");
     let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let created = accounts
-            .create(
-                auth,
-                NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &hash,
-                    must_change_password: false,
-                },
-            )
-            .await?;
+        let created = create_account(
+            &accounts,
+            auth,
+            NewAccount {
+                username: &username,
+                email: &email,
+                password: &hash,
+                must_change_password: false,
+            },
+        )
+        .await?;
         assert!(
             matches!(created, Created::EmailTaken(_)),
             "alice's address is taken"
@@ -742,17 +743,17 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
                 .expect("username");
             let email = NormalizedEmail::parse("alice@example.com").expect("address");
             with_transaction(&AuthConnection::new(&racing), async |auth| {
-                let created = racing_accounts
-                    .create(
-                        auth,
-                        NewAccount {
-                            username: &username,
-                            email: &email,
-                            password: &hash,
-                            must_change_password: false,
-                        },
-                    )
-                    .await?;
+                let created = create_account(
+                    &racing_accounts,
+                    auth,
+                    NewAccount {
+                        username: &username,
+                        email: &email,
+                        password: &hash,
+                        must_change_password: false,
+                    },
+                )
+                .await?;
                 assert!(matches!(created, Created::EmailTaken(_)));
                 claimed.notify_one();
                 release.notified().await;

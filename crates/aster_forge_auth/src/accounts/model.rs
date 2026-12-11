@@ -98,10 +98,10 @@ impl From<RowStanding> for EmailStanding {
     }
 }
 
-/// A new account for [`AccountStore::create`](super::AccountStore::create), created assumed: an
-/// administrator's, or an invitation's. A registration goes through `AccountFlows::register_in`
-/// (feature `flows`), which also chooses whether it awaits activation. The store generates its id
-/// and public id. `Debug` hides the address and the hash.
+/// A new account an administrator or the server's command line creates, assumed
+/// (`AccountFlows::create_account_in`, feature `flows`). A registration goes through
+/// `AccountFlows::register_in`, which also chooses whether it awaits activation. The store
+/// generates its id and public id. `Debug` hides the address and the hash.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NewAccount<'a> {
     /// The username, unique among all accounts that ever existed.
@@ -114,7 +114,7 @@ pub struct NewAccount<'a> {
     pub must_change_password: bool,
 }
 
-/// The row `AccountStore` inserts: a product's [`NewAccount`], a registration (the account
+/// The row `AccountStore` inserts: an administrator's [`NewAccount`], a registration (the account
 /// flows), or an account a provider vouched for, which has no password (the external sign-in).
 #[derive(Clone, Copy)]
 pub(crate) struct NewRow<'a> {
@@ -231,7 +231,7 @@ impl Account {
         self.created_at
     }
 
-    /// The end of a registration's window, set by `AccountStore::create` for an account created
+    /// The end of a registration's window, set by `AccountStore::create_row` for an account created
     /// awaiting activation: from then on, if it is still awaiting activation, the account may be
     /// removed. Nothing removes it at that moment: the next run of the product's periodic
     /// `AccountFlows::delete_unactivated` after it does, unless the product's hook keeps it.

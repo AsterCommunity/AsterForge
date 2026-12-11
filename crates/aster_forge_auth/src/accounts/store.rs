@@ -12,9 +12,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
 use super::first_account;
-use super::held::{
-    AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress,
-};
+use super::held::{AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress};
 use super::holds::{self, Claim};
 #[cfg(feature = "flows")]
 use super::lifecycle::Password;
@@ -230,7 +228,7 @@ impl AccountStore {
     /// Holds the username a registration with a taken address claimed, in its transaction, until
     /// `until`: the end of the registration window from the claim that [`Self::create_row`]
     /// computed and gave back, the same end as the window and the hold of an account a
-    /// registration with a free address creates. `create`
+    /// registration with a free address creates. A creation
     /// answers [`Created::UsernameTaken`] for the name until `AccountFlows::delete_unactivated`
     /// deletes the hold once it expired, the one way either registration's name is freed. One
     /// update of the row the claim locked.
@@ -521,7 +519,7 @@ impl AccountStore {
 
     /// Whether an account was ever created or imported here, whatever became of it. First-run
     /// setup asks this, under the product's own setup lock. It reads a row written in the
-    /// transaction of the first account's `create` or import and never deleted, not the account
+    /// transaction of the first account's creation or import and never deleted, not the account
     /// rows: counting live accounts would offer the setup again once every account is deleted, and
     /// counting rows would once the last account, one that never activated, is removed
     /// (`AccountFlows::delete_unactivated`).

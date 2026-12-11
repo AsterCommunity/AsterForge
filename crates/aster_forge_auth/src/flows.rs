@@ -104,6 +104,10 @@
 //! | [`AdminChange::RemoveSecondFactor`] | the second factors ([`SecondFactors`]) | every session | "second factor removed" |
 //! | [`AdminChange::Rename`] | the username, claimed as a registration claims it | nothing | none |
 //!
+//! An administrator, or the server's command line, creates an account with
+//! [`AccountFlows::create_account_in`]: refused while password sign-in is off, the actor judged
+//! under its lock, audited. Who may create accounts is the product's route guard.
+//!
 //! ```ignore
 //! let stores = FlowStores::connect(
 //!     &ready,

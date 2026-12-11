@@ -7,7 +7,9 @@ use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Ho
 use super::effect::{Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Event, NameAfterDeletion, Need};
-use super::state::{AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window};
+use super::state::{
+    AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window,
+};
 use crate::accounts::{AccountStatus, NewAccount};
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a

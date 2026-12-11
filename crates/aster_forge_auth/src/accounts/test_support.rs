@@ -8,7 +8,9 @@ use crate::stage::{NoAccount, Open};
 
 /// Creates `new` in `auth`'s transaction through the store's one writer, as
 /// `AccountFlows::create_account_in` does, without its actor, policy or audit: for tests only.
-/// A product, and its tests, create accounts through the account flows.
+/// A product, and its tests, create accounts through the account flows. It judges no actor, so
+/// it never answers [`Created::SignInAgain`]; the account comes back at the last stage of the
+/// lock order, as the flow returns it.
 ///
 /// # Errors
 ///
@@ -19,9 +21,9 @@ pub async fn create_account<'t>(
     new: NewAccount<'_>,
 ) -> Result<Created<'t>> {
     Ok(match store.create_row(auth, NewRow::from(new)).await? {
-        CreatedRow::Held(created) => Created::Held(super::NewlyCreated::new(
-            created.into_held().advance(),
-        )),
+        CreatedRow::Held(created) => {
+            Created::Held(super::NewlyCreated::new(created.into_held().advance()))
+        }
         CreatedRow::UsernameTaken(_) => Created::UsernameTaken,
         CreatedRow::EmailTaken { taken, .. } => Created::EmailTaken(taken),
     })
