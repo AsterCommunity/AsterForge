@@ -10,7 +10,9 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
-use super::error::{AccountStoreError, Result};
+#[cfg(any(doc, feature = "flows"))]
+use super::error::AccountStoreError;
+use super::error::Result;
 use super::first_account;
 use super::held::{
     AccountLock, Created, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress,
