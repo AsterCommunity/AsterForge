@@ -729,22 +729,6 @@ async fn connect_refuses_a_ready_without_the_audit_tables() {
 /// The address flows' part of the contract: the email change and email codes. Called beside
 /// [`contract`], not from it: one more level of nested polls overflows the test thread's stack
 /// on `MySQL` in a debug build.
-/// The invitations (#683). Called beside [`contract`], as [`email_contract`] is.
-async fn invitation_contract(backend: Backend) {
-    Box::pin(invitations::an_accepted_invitation_proves_the_address(
-        backend,
-    ))
-    .await;
-    Box::pin(invitations::a_new_invitation_supersedes_and_a_revocation_ends(backend)).await;
-    Box::pin(invitations::taken_expired_and_allowance(backend)).await;
-    Box::pin(invitations::a_taken_name_keeps_the_invitation(backend)).await;
-    Box::pin(invitations::password_sign_in_off_refuses_invitations(
-        backend,
-    ))
-    .await;
-    Box::pin(invitations::the_list_pages_newest_first(backend)).await;
-}
-
 async fn email_contract(backend: Backend) {
     Box::pin(email_change::a_change_is_confirmed_in_the_accounts_session(
         backend,
@@ -825,7 +809,7 @@ async fn sqlite_flows() {
     admin::an_administrator_waives_a_password_change(Backend::Sqlite).await;
     admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
-    invitation_contract(Backend::Sqlite).await;
+    invitations::contract(Backend::Sqlite).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
@@ -845,7 +829,7 @@ async fn postgres_flows() {
     contract(Backend::Postgres).await;
     creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
-    invitation_contract(Backend::Postgres).await;
+    invitations::contract(Backend::Postgres).await;
     access_review_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
@@ -905,7 +889,7 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
     creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
-    invitation_contract(Backend::MySql).await;
+    invitations::contract(Backend::MySql).await;
     access_review_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;

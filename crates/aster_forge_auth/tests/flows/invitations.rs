@@ -597,3 +597,13 @@ pub(super) async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Ba
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// The invitations (#683), on every backend, beside the flows' other contracts.
+pub(super) async fn contract(backend: Backend) {
+    Box::pin(an_accepted_invitation_proves_the_address(backend)).await;
+    Box::pin(a_new_invitation_supersedes_and_a_revocation_ends(backend)).await;
+    Box::pin(taken_expired_and_allowance(backend)).await;
+    Box::pin(a_taken_name_keeps_the_invitation(backend)).await;
+    Box::pin(password_sign_in_off_refuses_invitations(backend)).await;
+    Box::pin(the_list_pages_newest_first(backend)).await;
+}

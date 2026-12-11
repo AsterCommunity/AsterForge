@@ -70,6 +70,23 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **Invitations as a Forge account flow (`aster_forge_auth`, feature `flows`, #683)** — an
+  administrator invites an address, Forge mails the link, and accepting it creates the account with
+  the address proven: the mail is the only way the link leaves Forge (47's option A: no invitation
+  URL). `AccountFlows::issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue`,
+  `revoke_invitation_in(auth, &by, id) -> InvitationRevoke`, `find_invitation(token) ->
+  Option<FoundInvitation>` and `accept_invitation_in(auth, found, &username, &password, ctx) ->
+  InvitationAcceptance`; `AccountStore::invitation_page_in(conn, limit, cursor) -> InvitationPage
+  { items, total, next_cursor }`. The invitation is a row of the new table
+  `aster_forge_auth_invitations` (entry `com.astercosm.forge.auth.accounts/m20261212_000001_invitations`),
+  its own lifecycle (`accounts::lifecycle::invitation`, pure `next`); the account an acceptance
+  creates is the account lifecycle's `Event::AcceptInvitation` (`Write::Create`, then the new
+  `Write::Prove`, audited `AccountEvent::CreatedThroughInvitation`). `FlowPolicy::with_invitation_lifetime`
+  (default `DEFAULT_INVITATION_LIFETIME`, seven days); one invitation mail a minute and five a day
+  per address. Breaking for products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`,
+  `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
+  `AccountStoreError::CorruptInvitation`. Who may invite stays the product route's rule until
+  `AdminRequest::Invite` (#721).
 - **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
   `aster_forge_utils`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
   `ddl::large_text(backend, column)` / `ddl::large_text_type(backend)` (`mediumtext` on `MySQL`,
