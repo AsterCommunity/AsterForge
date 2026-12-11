@@ -21,6 +21,7 @@ pub(super) async fn contract(backend: Backend) {
     undecodable_tasks_ahead_never_starve_the_lane(backend).await;
     exhausted_tokens_ahead_do_not_stop_the_claim(backend).await;
     a_lease_in_the_far_future_holds_no_cluster_slot(backend).await;
+    a_quarantined_task_holds_no_cluster_slot(backend).await;
 }
 
 /// Only due tasks, the oldest due first, at most the free local workers; the lane's row is
@@ -371,5 +372,39 @@ async fn a_lease_in_the_far_future_holds_no_cluster_slot(backend: Backend) {
         [healthy.row.id]
     );
     assert!(tasks.quarantined(stuck.row.id).await);
+    tasks.close().await;
+}
+
+/// A held task with a live lease that is quarantined (its row set aside) holds no slot of a
+/// cluster quota of one: the next due task is claimed.
+async fn a_quarantined_task_holds_no_cluster_slot(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+
+    let tasks = Tasks::open(backend).await;
+    tasks.enqueue(at(0), task("render")).await;
+    let held = tasks
+        .at(at(1))
+        .claim(&lane(&["render"], 1, Some(1)))
+        .await
+        .expect("claim");
+    let held = held.first().expect("held").row.id;
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET quarantined_at = updated_at WHERE id = {held}"
+        ))
+        .await
+        .expect("quarantine");
+    let next = tasks.enqueue(at(2), task("render")).await;
+    let claimed = tasks
+        .at(at(3))
+        .claim(&lane(&["render"], 1, Some(1)))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [next.row.id],
+        "the quarantined task's live lease counts for nothing"
+    );
     tasks.close().await;
 }

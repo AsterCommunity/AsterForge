@@ -103,20 +103,24 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `SKIP LOCKED`, walking candidate ids in keyset pages (compared in SQL, nothing decoded to page)
   and decoding each locked row on its own: a row another transaction holds or one the lifecycle
   refuses is passed over without spending a slot, at most 256 per claim or purge. A row that does
-  not decode (a value the lifecycle does not know, or one the driver cannot read at all: an `int`
-  past `i32::MAX` or a date-only text on `SQLite`, a zero date on `MySQL`, `infinity` or a year
-  past `chrono`'s range on `PostgreSQL`) is **quarantined**: its own nullable `quarantined_at`
-  column is set by id (nothing else needs to decode), claims and purges skip it from then on, and
-  each purge rechecks up to 256 quarantined rows and clears the mark of each that decodes again,
-  so a row repaired in place is claimed after the next purge. `apply`, `apply_in` and `fence_in`
-  quarantine such a row too and return `CorruptRow`. The candidate condition (`row::decodable`,
-  token not exhausted) only keeps known-bad rows out of the way. A finished row without
-  `finished_at` does not decode (retention could never select it). `find` returns `CorruptRow`
-  and `list` (at most `TASK_LIST_MAX_LIMIT`, 100, per page) reports such rows beside the page.
-  Each purge counts its namespace's set-aside tasks (quarantined, undecodable, token exhausted)
-  and logs WARN when the total appears or grows, INFO when it reaches zero, per namespace; a
-  failed recheck or count after the purge committed is a WARN, and the purge still returns its
-  count. A missing lane row is created
+  not decode (a value the lifecycle does not know, an exhausted token on a queued or held row, a
+  lease past the longest lease after the row's last write, or a value the driver cannot read at
+  all: an `int` past `i32::MAX` or a date-only text on `SQLite`, a zero date on `MySQL`,
+  `infinity` or a year past `chrono`'s range on `PostgreSQL`) is **quarantined**: its own
+  nullable `quarantined_at` column is set by id (nothing else needs to decode), claims and purges
+  skip it from then on, and each purge rechecks up to 256 quarantined rows and clears the mark of
+  each that decodes again, so a row repaired in place is claimed after the next purge. Correctness
+  rests on the quarantine alone; no SQL condition tries to predict decoding. The cluster quota
+  counts neither quarantined rows nor leases past the longest lease from now. `apply`, `apply_in`
+  and `fence_in` return `CorruptRow` for such a row and write nothing. `find` returns
+  `CorruptRow`, and `list` (one statement per page, at most `TASK_LIST_LIMIT_CEILING`, 1000, an
+  overflow ceiling below which products keep their own limit) reports such rows beside the page.
+  A claim or purge that quarantines rows logs one WARN; each purge counts its namespace's
+  quarantined rows, WARN for rows this process has not reported, INFO when none is left; a failed
+  recheck or count after the purge committed is a WARN, and the purge still returns its count.
+  Every namespace's purge has to run periodically, whatever its retention, to readmit repaired
+  rows. Bad rows no claim or purge meets (a finished row without `finished_at`, a due time in the
+  far future, an unknown status) are not quarantined or counted; they show only in `list`. A missing lane row is created
   in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
   claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
   free text goes through `aster_forge_utils::text::FreeText`; the JSON and message columns are
