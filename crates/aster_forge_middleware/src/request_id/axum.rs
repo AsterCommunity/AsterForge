@@ -41,6 +41,7 @@ pub async fn request_id(request: Request, next: Next) -> Response {
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::*;
     use axum::{

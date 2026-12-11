@@ -12,12 +12,12 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = bool>,
 {
-    let deadline = Instant::now() + timeout;
+    let started = Instant::now();
     loop {
         if check().await {
             return true;
         }
-        if Instant::now() >= deadline {
+        if started.elapsed() >= timeout {
             return false;
         }
         tokio::time::sleep(interval).await;

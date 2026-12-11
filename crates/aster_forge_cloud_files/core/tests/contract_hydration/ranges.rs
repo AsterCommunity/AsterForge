@@ -1,4 +1,5 @@
 //! Range boundaries at and beyond end of file, and composing ranges from existing work.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

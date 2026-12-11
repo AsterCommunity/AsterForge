@@ -1,4 +1,11 @@
 //! Real HTTP tests for Actix middleware composition around rate-limit responses.
+#![cfg_attr(
+    feature = "actix",
+    expect(
+        clippy::let_underscore_must_use,
+        reason = "test code: a panic fails the test"
+    )
+)]
 #![cfg(feature = "actix")]
 
 use actix_web::{App, HttpResponse, HttpServer, web};

@@ -9,7 +9,7 @@
 use crate::suite::TestContainerSuite;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fs::File;
 #[cfg(not(unix))]
 use std::fs::OpenOptions;
@@ -44,8 +44,8 @@ impl TestResource {
 #[serde(from = "StateFile", into = "StateFile")]
 pub struct SharedContainerState {
     pids: Vec<u32>,
-    resources_by_pid: HashMap<u32, Vec<TestResource>>,
-    execution_id_by_pid: HashMap<u32, String>,
+    resources_by_pid: BTreeMap<u32, Vec<TestResource>>,
+    execution_id_by_pid: BTreeMap<u32, String>,
     shared_resources: Vec<String>,
     endpoint: Option<SharedContainerEndpoint>,
 }
@@ -61,11 +61,11 @@ struct StateFile {
     #[serde(default)]
     pids: Vec<u32>,
     #[serde(default)]
-    resources_by_pid: HashMap<u32, Vec<String>>,
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    users_by_pid: HashMap<u32, Vec<String>>,
+    resources_by_pid: BTreeMap<u32, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    users_by_pid: BTreeMap<u32, Vec<String>>,
     #[serde(default)]
-    execution_id_by_pid: HashMap<u32, String>,
+    execution_id_by_pid: BTreeMap<u32, String>,
     #[serde(default)]
     shared_resources: Vec<String>,
     #[serde(default)]
@@ -74,7 +74,7 @@ struct StateFile {
 
 impl From<StateFile> for SharedContainerState {
     fn from(file: StateFile) -> Self {
-        let mut resources_by_pid = HashMap::<u32, Vec<TestResource>>::new();
+        let mut resources_by_pid = BTreeMap::<u32, Vec<TestResource>>::new();
         for (pid, names) in file.resources_by_pid {
             resources_by_pid
                 .entry(pid)
@@ -99,8 +99,8 @@ impl From<StateFile> for SharedContainerState {
 
 impl From<SharedContainerState> for StateFile {
     fn from(state: SharedContainerState) -> Self {
-        let mut resources_by_pid = HashMap::<u32, Vec<String>>::new();
-        let mut users_by_pid = HashMap::<u32, Vec<String>>::new();
+        let mut resources_by_pid = BTreeMap::<u32, Vec<String>>::new();
+        let mut users_by_pid = BTreeMap::<u32, Vec<String>>::new();
         for (pid, resources) in state.resources_by_pid {
             for resource in resources {
                 let (by_pid, name) = match resource {
@@ -566,6 +566,7 @@ fn platform_process_is_running(pid: u32) -> bool {
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::{
         ContainerLease, ContainerStateLock, SharedContainerEndpoint, SharedContainerState,

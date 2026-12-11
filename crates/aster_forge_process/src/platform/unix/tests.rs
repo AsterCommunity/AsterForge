@@ -2,6 +2,10 @@
 //!
 //! The PID conversion and the `start_kill` error mapping are pure and also run under Miri. The
 //! group probe and reaping call the kernel, so those tests spawn real children and stay native.
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 use crate::tests::ready;

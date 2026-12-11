@@ -82,6 +82,11 @@ pub fn normalize_s3_endpoint_and_bucket(
     if endpoint.contains('#') {
         return Err(invalid(S3EndpointProblem::HasFragment));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the failure is mapped to a Forge problem enum (R4); `InvalidUri` names \
+                  nothing a caller acts on"
+    )]
     let uri: Uri = endpoint
         .parse()
         .map_err(|_| invalid(S3EndpointProblem::NotUri))?;

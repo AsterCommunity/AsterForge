@@ -589,11 +589,7 @@ where
             content.size(),
         );
         let response = self.inner.backend.read_content(&request).await?;
-        request.validate_response(&response).map_err(|_| {
-            LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "write hydration violated the requested revision or complete-file extent",
-            }
-        })?;
+        request.validate_response(&response)?;
         let (_, _, bytes, _) = response.into_parts();
         Ok((
             crate::LinuxWriteOpenRequest::new(
@@ -634,9 +630,7 @@ where
             .await
             .map_err(|error| match error {
                 ContentReadError::Backend(error) => LinuxCloudFilesError::Backend(error),
-                ContentReadError::Contract(_) => LinuxCloudFilesError::InvalidBackendResponse {
-                    reason: "content response violated the requested revision or range",
-                },
+                ContentReadError::Contract(error) => LinuxCloudFilesError::Core(error),
             })
     }
 

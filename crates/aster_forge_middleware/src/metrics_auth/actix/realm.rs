@@ -72,13 +72,12 @@ const fn validate(realm: &[u8]) -> Result<(), RealmProblem> {
     if realm.is_empty() {
         return Err(RealmProblem::Empty);
     }
-    let mut index = 0;
-    while index < realm.len() {
-        let byte = realm[index];
-        if !matches!(byte, b' '..=b'~') || byte == b'"' || byte == b'\\' {
+    let mut rest = realm;
+    while let [byte, tail @ ..] = rest {
+        if !matches!(*byte, b' '..=b'~') || *byte == b'"' || *byte == b'\\' {
             return Err(RealmProblem::NotPrintableAscii);
         }
-        index += 1;
+        rest = tail;
     }
     Ok(())
 }

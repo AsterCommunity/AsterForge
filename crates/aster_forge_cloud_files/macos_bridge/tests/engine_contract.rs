@@ -1,13 +1,19 @@
 //! macOS bridge engine contract coverage for item and enumeration reads.
+#![expect(
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::{num::NonZeroU64, sync::Arc};
 
 use aster_forge_cloud_files_core::{
     BackendResult, ChangeCursor, ChangePage, CloudBackendError, CloudBackendErrorKind,
     CloudContentBackend, CloudContentMetadata, CloudFilesBackend, CloudFilesCapabilities,
-    CloudItem, CloudItemId, CloudItemKey, CloudItemPage, CloudMetadataBackend, CloudNamespaceId,
-    CloudRootId, CloudScope, ContentReadRequest, ContentReadResponse, ContentRevision,
-    MetadataRevision, PageCursor,
+    CloudFilesCoreError, CloudItem, CloudItemId, CloudItemKey, CloudItemPage, CloudMetadataBackend,
+    CloudNamespaceId, CloudRootId, CloudScope, ContentReadRequest, ContentReadResponse,
+    ContentRevision, MetadataRevision, PageCursor,
 };
 use aster_forge_cloud_files_macos_bridge::{
     FILE_PROVIDER_ROOT_CONTAINER_IDENTIFIER, MacosBridgeError, MacosEnumerationPage,
@@ -517,9 +523,9 @@ async fn content_fetch_rejects_every_invalid_chunk_extent_and_propagates_backend
                     NonZeroU64::new(64).expect("chunk size should be non-zero"),
                 )
                 .await,
-            Err(MacosBridgeError::InvalidBackendResponse {
-                reason: "content response violated the requested revision or chunk extent"
-            })
+            Err(MacosBridgeError::Core(
+                CloudFilesCoreError::InvalidContentResponse { .. }
+            ))
         ));
     }
 
@@ -642,9 +648,9 @@ async fn wrong_identity_parent_and_content_revision_are_rejected() {
                 NonZeroU64::new(64).expect("chunk size should be non-zero"),
             )
             .await,
-        Err(MacosBridgeError::InvalidBackendResponse {
-            reason: "content response violated the requested revision or chunk extent"
-        })
+        Err(MacosBridgeError::Core(
+            CloudFilesCoreError::InvalidContentResponse { .. }
+        ))
     ));
 }
 

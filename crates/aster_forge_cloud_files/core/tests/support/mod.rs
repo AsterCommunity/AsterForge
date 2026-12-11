@@ -1,3 +1,8 @@
+#![expect(
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 // Each integration-test crate imports the same fixture module but exercises a different subset.
 #![expect(
     dead_code,

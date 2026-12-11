@@ -66,7 +66,7 @@ impl CacheMetricsRecorder for CacheClientMetrics {
                     RedisCircuitReason::Timeout => "timeout",
                     // `RedisCircuitReason` is non-exhaustive: a future reason counts as an
                     // outage until it gets its own label.
-                    _ => "unavailable",
+                    RedisCircuitReason::Unavailable | _ => "unavailable",
                 };
                 metrics.circuit_transitions.inc(&["opened", reason], 1);
             }

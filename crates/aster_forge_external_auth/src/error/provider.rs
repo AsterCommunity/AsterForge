@@ -291,7 +291,15 @@ impl ProviderProblem {
                 error_code,
                 Some(OAuth2ErrorCode::ServerError | OAuth2ErrorCode::TemporarilyUnavailable)
             ),
-            _ => false,
+            Self::Misconfigured { .. }
+            | Self::InvalidResponse
+            | Self::MissingField { .. }
+            | Self::UnsupportedTokenType
+            | Self::InvalidClaim { .. }
+            | Self::IssuerMismatch
+            | Self::UntrustedIssuer
+            | Self::ClientIdMismatch
+            | Self::IdTokenRejected => false,
         }
     }
 
@@ -341,7 +349,16 @@ impl ProviderProblem {
         match self {
             Self::Status { status, .. } | Self::RateLimited { status } => Some(status),
             Self::Misconfigured { status, .. } => status,
-            _ => None,
+            Self::Request
+            | Self::Refused { .. }
+            | Self::InvalidResponse
+            | Self::MissingField { .. }
+            | Self::UnsupportedTokenType
+            | Self::InvalidClaim { .. }
+            | Self::IssuerMismatch
+            | Self::UntrustedIssuer
+            | Self::ClientIdMismatch
+            | Self::IdTokenRejected => None,
         }
     }
 
@@ -350,7 +367,18 @@ impl ProviderProblem {
     pub(crate) const fn provider_code(self) -> Option<&'static str> {
         match self {
             Self::Misconfigured { code, .. } => code,
-            _ => None,
+            Self::Request
+            | Self::Status { .. }
+            | Self::Refused { .. }
+            | Self::RateLimited { .. }
+            | Self::InvalidResponse
+            | Self::MissingField { .. }
+            | Self::UnsupportedTokenType
+            | Self::InvalidClaim { .. }
+            | Self::IssuerMismatch
+            | Self::UntrustedIssuer
+            | Self::ClientIdMismatch
+            | Self::IdTokenRejected => None,
         }
     }
 
@@ -359,7 +387,17 @@ impl ProviderProblem {
     pub(crate) const fn oauth2_error_code(self) -> Option<OAuth2ErrorCode> {
         match self {
             Self::Status { error_code, .. } | Self::Refused { error_code } => error_code,
-            _ => None,
+            Self::Request
+            | Self::Misconfigured { .. }
+            | Self::RateLimited { .. }
+            | Self::InvalidResponse
+            | Self::MissingField { .. }
+            | Self::UnsupportedTokenType
+            | Self::InvalidClaim { .. }
+            | Self::IssuerMismatch
+            | Self::UntrustedIssuer
+            | Self::ClientIdMismatch
+            | Self::IdTokenRejected => None,
         }
     }
 }

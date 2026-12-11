@@ -1,4 +1,5 @@
 //! Spans: fields, deferred records, nesting and futures.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use std::future::Future;
 use std::pin::pin;

@@ -190,6 +190,11 @@ fn handle_preflight(
         return;
     };
     let Ok(lease) = context.session.begin_callback(snapshot.info().generation()) else {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to go; \
+                      CFAPI times the operation out"
+        )]
         let _ = complete_preflight(
             &snapshot,
             WindowsFetchDataFailure::ProviderTerminated,
@@ -273,11 +278,21 @@ fn handle_fetch_data(
             } else {
                 STATUS_CLOUD_FILE_UNSUCCESSFUL
             };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to \
+                          go; CFAPI times the operation out"
+            )]
             let _ = fail_fetch_snapshot(&snapshot, status);
             return;
         }
         Err(_) => {
             context.session.record_invalid_snapshot();
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to \
+                          go; CFAPI times the operation out"
+            )]
             let _ = fail_fetch_snapshot(&snapshot, STATUS_CLOUD_FILE_INVALID_REQUEST);
             return;
         }
@@ -313,6 +328,11 @@ fn handle_cancel_fetch_data(
     // Cancellation matching is bounded, lock-local work and must not depend on the observation
     // channel having capacity. The worker owns all remote/backend cancellation effects through the
     // core cancellation handle registered for its waiter.
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a CANCEL_FETCH_DATA callback returns nothing: an unmatched cancellation leaves \
+                  the fetch to its own completion or watchdog"
+    )]
     let _ = context.waiters.cancel(&snapshot);
     let Ok(lease) = context.session.begin_callback(snapshot.info().generation()) else {
         context.session.record_closing_rejection();

@@ -1,4 +1,5 @@
 //! Cache eviction and recovery boundary contracts across ranges, revisions, and operation leases.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 mod support;
 

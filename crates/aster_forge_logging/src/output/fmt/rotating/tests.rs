@@ -1,6 +1,7 @@
 //! The rotating file: names identical to tracing-appender's, rotation at boundaries, a failed open
 //! that keeps the open file, a clock stepped back, and retention around the exact open file.
 
+use std::num::NonZeroU64;
 use std::path::Path;
 
 use super::{RotatingFile, next_boundary, now_seconds, open_append};
@@ -118,12 +119,14 @@ fn names_match_tracing_appenders_rolling_files() {
 /// Boundaries are the next multiple of the period, so a write exactly at one rotates.
 #[test]
 fn boundaries_are_period_multiples() {
-    assert_eq!(next_boundary(0, 86_400), 86_400);
-    assert_eq!(next_boundary(86_399, 86_400), 86_400);
-    assert_eq!(next_boundary(86_400, 86_400), 172_800);
-    assert_eq!(next_boundary(7_199, 3_600), 7_200);
-    assert_eq!(next_boundary(u64::MAX, 3_600), u64::MAX);
-    assert_eq!(next_boundary(T0, 86_400), NEXT_DAY);
+    const HOUR: NonZeroU64 = NonZeroU64::new(3_600).unwrap();
+    const DAY: NonZeroU64 = NonZeroU64::new(86_400).unwrap();
+    assert_eq!(next_boundary(0, DAY), 86_400);
+    assert_eq!(next_boundary(86_399, DAY), 86_400);
+    assert_eq!(next_boundary(86_400, DAY), 172_800);
+    assert_eq!(next_boundary(7_199, HOUR), 7_200);
+    assert_eq!(next_boundary(u64::MAX, HOUR), u64::MAX);
+    assert_eq!(next_boundary(T0, DAY), NEXT_DAY);
 }
 
 /// A rotation opens the next period's file and keeps exactly `keep` files: the open one and the

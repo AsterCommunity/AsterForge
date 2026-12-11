@@ -1,5 +1,10 @@
 //! The `OAuth2` and OIDC drivers classify the same failed provider reply the same way (#462), and
 //! the OIDC driver accepts only a verified ID token from a 200 JSON reply.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::future_not_send,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::collections::HashMap;
 use std::sync::Arc;

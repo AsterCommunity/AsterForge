@@ -49,7 +49,17 @@ impl RedisDriverError {
                     | redis::ServerErrorKind::MasterDown
                     | redis::ServerErrorKind::ReadOnly
             ),
-            _ => false,
+            redis::ErrorKind::Parse
+            | redis::ErrorKind::AuthenticationFailed
+            | redis::ErrorKind::UnexpectedReturnType
+            | redis::ErrorKind::InvalidClientConfig
+            | redis::ErrorKind::Client
+            | redis::ErrorKind::Extension
+            | redis::ErrorKind::MasterNameNotFoundBySentinel
+            | redis::ErrorKind::NoValidReplicasFoundBySentinel
+            | redis::ErrorKind::EmptySentinelList
+            | redis::ErrorKind::RESP3NotSupported
+            | _ => false,
         }
     }
 

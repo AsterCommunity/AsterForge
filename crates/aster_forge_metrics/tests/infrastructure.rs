@@ -1,5 +1,9 @@
 //! Contract tests for shared infrastructure metrics: HTTP outcomes, database attributes, shared
 //! events, readiness pools, and diagnostic health reporting over the Prometheus exporter.
+#![cfg_attr(
+    feature = "backend-prometheus",
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
 #![cfg(feature = "backend-prometheus")]
 #[cfg(feature = "db")]
 use aster_forge_db::{

@@ -2066,6 +2066,15 @@ cutover: stop old instances before the new one migrates. (#139)
   `credentials::NewPasswordHash` is compiled with `accounts`; `FlowError::LifecycleMismatch` is
   new (a decision a flow can't carry out: a Forge bug, the transaction rolls back).
 
+- **Cloud-files adapters keep the core contract error (breaking, #688)** —
+  `LinuxCloudFilesError` and `MacosBridgeError` gain a `Core(CloudFilesCoreError)` variant (as
+  `WindowsCloudFilesError` has). A content response for another revision or extent
+  (`ContentReadRequest::validate_response`, on reads through `ContentReadError::Contract` and on
+  write hydration alike), a chunk range that `ByteRange::new` refuses and a stored mutation intent
+  that fails `validate_for_persistence` now return `Core(..)` with the core error that names the
+  broken rule, instead of `InvalidBackendResponse` with a fixed reason.
+  Both classify as before (`LinuxErrorCode::Io`, `MacosErrorCode::Internal`).
+
 - **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
   #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`
   and the chained setters; `safety_margin` unset is one fifth of the TTL (no zero sentinel).

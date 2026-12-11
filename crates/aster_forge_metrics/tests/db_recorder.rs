@@ -1,5 +1,9 @@
 //! The `db` feature: `DbClientMetrics` implements `aster_forge_db`'s recorder trait and records
 //! the `db.client.*` instruments on its own provider registration.
+#![cfg_attr(
+    all(feature = "db", feature = "backend-prometheus"),
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
 #![cfg(feature = "db")]
 use aster_forge_db::DbMetricsRecorder;
 #[cfg(feature = "backend-prometheus")]

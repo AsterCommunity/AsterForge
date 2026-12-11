@@ -1,4 +1,9 @@
 //! Linux engine contract coverage for inode scoping, name boundaries, and revision-bound reads.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 
 mod support;
 

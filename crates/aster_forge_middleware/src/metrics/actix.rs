@@ -122,7 +122,9 @@ where
                         }
                         let remaining = match body.size() {
                             actix_web::body::BodySize::Sized(length) => Some(length),
-                            _ => None,
+                            actix_web::body::BodySize::None | actix_web::body::BodySize::Stream => {
+                                None
+                            }
                         };
                         ObservedBody {
                             inner: Box::pin(body),

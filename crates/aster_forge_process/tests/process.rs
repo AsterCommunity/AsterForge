@@ -1,5 +1,11 @@
 //! Boundary tests use a real child process so pipe, deadline and tree ownership
 //! behavior cannot be hidden behind mocks.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 #![cfg_attr(
     unix,
     expect(

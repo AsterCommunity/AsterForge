@@ -1,4 +1,5 @@
 //! The capture itself: text rendering, isolation and futures.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::CapturedLogs;
 use crate::Level;

@@ -227,9 +227,14 @@ impl ContentUploadRecord {
             ContentUploadState::MetadataReconciled | ContentUploadState::Completed => {
                 Ok(ContentUploadRecordTransition::AlreadyApplied)
             }
-            _ => Err(CloudFilesCoreError::invalid_content_upload(
-                "upload metadata reconciliation requires a known remote outcome",
-            )),
+            ContentUploadState::IntentPersisted
+            | ContentUploadState::Uploading
+            | ContentUploadState::RemoteCommitting
+            | ContentUploadState::RemoteOutcomeUnknown => {
+                Err(CloudFilesCoreError::invalid_content_upload(
+                    "upload metadata reconciliation requires a known remote outcome",
+                ))
+            }
         }
     }
 
@@ -245,9 +250,15 @@ impl ContentUploadRecord {
                 Ok(ContentUploadRecordTransition::Applied)
             }
             ContentUploadState::Completed => Ok(ContentUploadRecordTransition::AlreadyApplied),
-            _ => Err(CloudFilesCoreError::invalid_content_upload(
-                "upload completion requires metadata reconciliation",
-            )),
+            ContentUploadState::IntentPersisted
+            | ContentUploadState::Uploading
+            | ContentUploadState::RemoteCommitting
+            | ContentUploadState::RemoteOutcomeUnknown
+            | ContentUploadState::RemoteOutcomeKnown => {
+                Err(CloudFilesCoreError::invalid_content_upload(
+                    "upload completion requires metadata reconciliation",
+                ))
+            }
         }
     }
 }

@@ -170,6 +170,11 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
     }
 
     /// Takes one attempt for `key`: `Err` with the retry delay when the request must get a 429.
+    #[expect(
+        clippy::future_not_send,
+        reason = "generic over the clock `C`: the future is `Send` exactly when `C` is `Send + \
+                  Sync`, as every real clock is"
+    )]
     pub(crate) async fn check(&self, key: &K) -> Result<(), RateLimitRejection> {
         match &self.mode {
             Mode::Process(limiter) => {
@@ -186,6 +191,11 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
         }
     }
 
+    #[expect(
+        clippy::future_not_send,
+        reason = "generic over the clock `C`: the future is `Send` exactly when `C` is `Send + \
+                  Sync`, as every real clock is"
+    )]
     async fn check_shared(
         &self,
         limiter: &GcraLimiter,

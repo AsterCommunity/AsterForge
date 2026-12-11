@@ -79,10 +79,17 @@ impl HmacSha256Key {
             .then(|| Self::padded(secret))
     }
 
-    /// `secret` (at most one block) zero-padded to the block.
+    /// `secret` zero-padded to the block. Both callers bound it to at most one block (`new`
+    /// checks the length, `derive` has a 32-byte subkey).
     fn padded(secret: &[u8]) -> Self {
+        debug_assert!(
+            secret.len() <= BLOCK_BYTES,
+            "an HMAC-SHA-256 key is at most one block"
+        );
         let mut block = Zeroizing::new([0_u8; BLOCK_BYTES]);
-        block[..secret.len()].copy_from_slice(secret);
+        for (slot, byte) in block.iter_mut().zip(secret) {
+            *slot = *byte;
+        }
         Self(Arc::new(block))
     }
 

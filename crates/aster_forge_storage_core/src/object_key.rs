@@ -29,8 +29,10 @@ pub fn normalize_relative_key(value: &str) -> Result<String> {
             }
             segment
                 if segments.is_empty()
-                    && segment.as_bytes().get(1) == Some(&b':')
-                    && segment.as_bytes()[0].is_ascii_alphabetic() =>
+                    && matches!(
+                        segment.as_bytes(),
+                        [drive, b':', ..] if drive.is_ascii_alphabetic()
+                    ) =>
             {
                 return Err(StorageCoreError::InvalidObjectKey(
                     ObjectKeyProblem::DrivePrefix,

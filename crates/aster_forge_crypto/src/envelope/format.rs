@@ -37,12 +37,27 @@ pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
         return Err(CryptoError::UnsupportedSecretEnvelopeVersion);
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed envelope reports no detail: no oracle for an attacker probing \
+                  envelopes"
+    )]
     let nonce = URL_SAFE_NO_PAD
         .decode(nonce)
         .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed envelope reports no detail: no oracle for an attacker probing \
+                  envelopes"
+    )]
     let nonce: [u8; NONCE_LEN] = nonce
         .try_into()
         .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed envelope reports no detail: no oracle for an attacker probing \
+                  envelopes"
+    )]
     let ciphertext = URL_SAFE_NO_PAD
         .decode(ciphertext)
         .map_err(|_| CryptoError::InvalidSecretEnvelope)?;

@@ -8,6 +8,11 @@
 //! misses the callsite. No callsite carries a test hook (#490): the capture registers its peers
 //! when it is built and re-asks every callsite before each capture call. Each test runs in a
 //! fresh child process, where no dispatcher exists yet.
+#![expect(
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::future::Future as _;
 use std::sync::atomic::{AtomicBool, Ordering};

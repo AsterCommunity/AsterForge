@@ -1,3 +1,9 @@
+#![expect(
+    clippy::let_underscore_must_use,
+    clippy::map_err_ignore,
+    clippy::significant_drop_in_scrutinee,
+    reason = "test code: a panic fails the test"
+)]
 use std::sync::{
     Arc, Mutex, MutexGuard,
     atomic::{AtomicUsize, Ordering},
