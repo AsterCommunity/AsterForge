@@ -98,7 +98,7 @@ impl MutationRunner {
                     let status = store
                         .begin_remote_apply(operation_id, execution_generation)
                         .await?;
-                    if observe_mutation_transition(status, &record, operation_id, store, false)
+                    if observe_transition(status, &record, operation_id, store, Stall::Refused)
                         .await?
                         .is_none()
                     {
@@ -113,7 +113,7 @@ impl MutationRunner {
                         .record_remote_outcome(operation_id, execution_generation, outcome)
                         .await?;
                     let Some(current) =
-                        observe_mutation_transition(status, &record, operation_id, store, false)
+                        observe_transition(status, &record, operation_id, store, Stall::Refused)
                             .await?
                     else {
                         return Ok(MutationRunOutcome::Fenced);
@@ -129,9 +129,13 @@ impl MutationRunner {
                     let status = store
                         .record_remote_outcome(operation_id, execution_generation, outcome)
                         .await?;
+                    let stall = if pending {
+                        Stall::Expected
+                    } else {
+                        Stall::Refused
+                    };
                     let Some(current) =
-                        observe_mutation_transition(status, &record, operation_id, store, pending)
-                            .await?
+                        observe_transition(status, &record, operation_id, store, stall).await?
                     else {
                         return Ok(MutationRunOutcome::Fenced);
                     };
@@ -144,7 +148,7 @@ impl MutationRunner {
                     let status = store
                         .mark_platform_reconciled(operation_id, execution_generation)
                         .await?;
-                    if observe_mutation_transition(status, &record, operation_id, store, false)
+                    if observe_transition(status, &record, operation_id, store, Stall::Refused)
                         .await?
                         .is_none()
                     {
@@ -156,7 +160,7 @@ impl MutationRunner {
                     let status = store
                         .complete_mutation(operation_id, execution_generation)
                         .await?;
-                    if observe_mutation_transition(status, &record, operation_id, store, false)
+                    if observe_transition(status, &record, operation_id, store, Stall::Refused)
                         .await?
                         .is_none()
                     {
@@ -297,12 +301,21 @@ fn required_existing_item<'a>(
     Ok(item)
 }
 
-async fn observe_mutation_transition(
+/// What an unchanged record still awaiting its remote outcome means when the store reports the
+/// write already applied: expected after a reconcile that again found the outcome unknown, a broken
+/// transition otherwise.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stall {
+    Expected,
+    Refused,
+}
+
+async fn observe_transition(
     status: StoreWriteStatus,
     previous: &MutationRecord,
     operation_id: &OperationId,
     store: &dyn MutationJournalStore,
-    allow_stable_unknown: bool,
+    stall: Stall,
 ) -> MutationRunResult<Option<MutationRecord>> {
     let current = store
         .load_mutation(operation_id)
@@ -314,7 +327,7 @@ async fn observe_mutation_transition(
     if status == StoreWriteStatus::Fenced {
         return Ok(None);
     }
-    if allow_stable_unknown
+    if stall == Stall::Expected
         && status == StoreWriteStatus::AlreadyApplied
         && current.state() == MutationState::RemoteOutcomeUnknown
     {

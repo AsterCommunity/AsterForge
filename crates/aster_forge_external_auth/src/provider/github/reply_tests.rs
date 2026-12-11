@@ -133,7 +133,10 @@ async fn a_github_sign_in_reads_the_verified_primary_email() {
     let profile = profile.unwrap();
     assert_eq!(profile.subject, "42");
     assert_eq!(profile.email.as_deref(), Some("octocat@example.com"));
-    assert!(profile.email_verified);
+    assert_eq!(
+        profile.email_verification,
+        crate::flow::EmailVerification::Verified
+    );
 }
 
 /// GitHub's 403 with `x-ratelimit-remaining: 0` or `retry-after` is a rate limit at every step;

@@ -4,6 +4,7 @@
 //! second call to the user emails API. This driver applies GitHub's fixed endpoints and maps the
 //! verified primary email into the normalized external-auth profile.
 
+use crate::flow::EmailVerification;
 use async_trait::async_trait;
 use reqwest::header;
 use serde::Deserialize;
@@ -189,7 +190,12 @@ async fn exchange_github(
     let userinfo = fetch_userinfo(&http_client, provider, &token, github_problem).await?;
     let mut profile = profile_from_userinfo(provider, &userinfo)?;
     profile.email = fetch_verified_primary_email(&http_client, provider, &token).await?;
-    profile.email_verified = profile.email.is_some();
+    // The primary address GitHub marks verified, or none.
+    profile.email_verification = if profile.email.is_some() {
+        EmailVerification::Verified
+    } else {
+        EmailVerification::Unverified
+    };
     Ok(profile)
 }
 

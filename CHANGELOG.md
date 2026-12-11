@@ -2055,6 +2055,43 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
+  carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
+  covering the callback and every later step that checks the cookie (the mail step, its link and
+  the link page, up to 60 minutes after the callback), 70 minutes. `expires_at` was only the login
+  flow's 10 minutes, so a cookie set to it failed every mail link opened later. `ExternalFlows`
+  and `ExternalStores` implement `Debug` (the parts' names only, for any hooks).
+  `ExternalIdentityStore::list_for_account(account, limit: u64, cursor: Option<&IdentityCursor>)`
+  returns `IdentityPage { items, total, next_cursor }`, the total read in the same snapshot as the
+  page (was `(account, after, limit: NonZeroU32)` and `{ items, next }`); `MAX_IDENTITY_PAGE` is a
+  `u64`. `AccountStore::page_deleted_in` takes `cursor: Option<&DeletedCursor>`. The auth and audit
+  store lists are now `{ items, [unreadable], total, next_cursor }` with `limit: u64` and
+  `cursor: Option<&C>`; `AccountStore::page_in` alone counts nothing (`count_in`, #504). A shared
+  page type and the config store's list follow in #728.
+- **External sign-in, config and panic flags are enums (breaking, #687)** —
+  `aster_forge_external_auth::flow::ExternalAuthProfile::email_verified: bool` is
+  `email_verification: EmailVerification::{Verified, Unverified}`; `normalize_issuer_url_input`
+  and `normalize_manual_endpoint_input` take `provider::normalize::EndpointRequirement::{Required,
+  Optional, Unsupported}` instead of `required` / `supported` bools (the endpoint's two bools had
+  three meaningful states); `ExternalAuthProviderDescriptor::requirement(ProviderEndpoint)` gives
+  that value from a descriptor, so a product passes it straight through. `normalize_issuer_url_input`
+  now refuses an issuer under `Unsupported` (`NotSupported`); before, it took any issuer it was
+  given. `ExternalAuthProviderRegistry::register` refuses a descriptor that requires a manual
+  endpoint while `manual_endpoint_configuration_supported` is false, with the new
+  `ExternalAuthError::DriverRequiresUnsupportedEndpoint { kind, endpoint }`: no administrator could
+  save such a provider. `aster_forge_config::system::SystemConfigStore::rewrite_value_in`
+  returns `ValueRewrite::{Rewritten, AlreadyStored, Declined, NoRow}` instead of whether it wrote;
+  `config_value_audit_string` takes `ConfigSensitivity` (now available without `store`) instead of
+  `is_sensitive: bool`, and `SystemConfigEntry::sensitivity()` reads a row's. The persisted
+  `is_sensitive` and `requires_restart` fields of `SystemConfigEntry` and `ConfigSeedRecord` stay
+  `bool`: they mirror table columns. `aster_forge_panic::PublicDiagnostic::report_written: bool` is
+  `report: PrivateReport::{Written, Unavailable}`. In `aster_forge_cloud_files_core`,
+  `ContentRangeSet::insert` and `ContentStorageEntry::{record_provider_range,
+  observe_platform_materialization, set_pinned, acquire_lease, release_lease}` return
+  `StoreWriteStatus` (`Applied` or `AlreadyApplied`) instead of whether they changed anything,
+  and `set_pinned` and `ContentStorageStore::set_content_pinned` take `ContentPin::{Pinned,
+  Unpinned}`. `ChangeBatch::new` and `RecoveryPage::new` take `PageContinuation::{More, Last}`
+  instead of `has_more: bool`, and `ChangeBatch::into_parts` returns it; `has_more()` stays.
 - **`json_text_column_for_final_schema` is large text, and `nullable_json_text_column_for_backfill`
   is gone (breaking, `aster_forge_db_migration`, #713)** — the final-schema helper creates
   `mediumtext` on `MySQL` (16 MiB) instead of `text` (64 KiB, whose strict mode fails a longer

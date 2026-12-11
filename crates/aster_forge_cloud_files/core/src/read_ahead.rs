@@ -18,7 +18,7 @@ use crate::{
 
 mod cache;
 
-use cache::{ChunkFuture, SharedCache};
+use cache::{ChunkFuture, ChunkUse, SharedCache};
 
 /// Why a [`ContentReader`] read failed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -374,7 +374,7 @@ impl ContentReader {
         for index in first..=last {
             let key = (self.id, index);
             let chunk_start = index.saturating_mul(chunk);
-            let part = if let Some(future) = cache.touch(key, true) {
+            let part = if let Some(future) = cache.touch(key, ChunkUse::Needed) {
                 (chunk_start, future)
             } else if buffering && cache.make_room(self.chunk_len(index), self.cache.limit, plan) {
                 // The whole chunk, kept for the next reads.
@@ -394,7 +394,7 @@ impl ContentReader {
         }
         for index in last.saturating_add(1)..=last.saturating_add(ahead).min(last_chunk) {
             let key = (self.id, index);
-            if cache.touch(key, false).is_some() {
+            if cache.touch(key, ChunkUse::ReadAhead).is_some() {
                 continue;
             }
             let bytes = self.chunk_len(index);

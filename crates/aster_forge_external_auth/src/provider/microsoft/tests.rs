@@ -38,7 +38,7 @@ fn microsoft_profile_overrides_force_email_unverified() {
         identity_namespace: format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
         subject: "subject".to_string(),
         email: Some("user@example.com".to_string()),
-        email_verified: true,
+        email_verification: crate::flow::EmailVerification::Verified,
         display_name: Some("User".to_string()),
         preferred_username: None,
         tenant: None,
@@ -47,7 +47,10 @@ fn microsoft_profile_overrides_force_email_unverified() {
 
     apply_microsoft_profile_overrides(&mut profile);
 
-    assert!(!profile.email_verified);
+    assert_eq!(
+        profile.email_verification,
+        crate::flow::EmailVerification::Unverified
+    );
     assert_eq!(profile.email.as_deref(), Some("user@example.com"));
 }
 

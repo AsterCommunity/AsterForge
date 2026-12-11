@@ -126,17 +126,21 @@ async fn rewrites_keep_the_last_editor() {
         .await
         .expect("rewrite")
     };
-    assert!(rewrite(ARRAY_KEY, Some(r#"["a","b"]"#)).await);
+    assert_eq!(
+        rewrite(ARRAY_KEY, Some(r#"["a","b"]"#)).await,
+        ValueRewrite::Rewritten
+    );
     let rewritten = store.find(ARRAY_KEY).await.expect("find").expect("row");
     assert_eq!(rewritten.value, r#"["a","b"]"#);
     assert_eq!(rewritten.updated_at, edited.updated_at);
     assert_eq!(rewritten.updated_by, Some(9));
-    assert!(
-        !rewrite(ARRAY_KEY, Some(r#"["a","b"]"#)).await,
+    assert_eq!(
+        rewrite(ARRAY_KEY, Some(r#"["a","b"]"#)).await,
+        ValueRewrite::AlreadyStored,
         "the same value is not a write"
     );
-    assert!(!rewrite(ARRAY_KEY, None).await, "no rewrite");
-    assert!(!rewrite(PRIMARY_KEY, Some("[]")).await, "no row");
+    assert_eq!(rewrite(ARRAY_KEY, None).await, ValueRewrite::Declined);
+    assert_eq!(rewrite(PRIMARY_KEY, Some("[]")).await, ValueRewrite::NoRow);
 }
 
 /// A rewrite the store's registry refuses is an error that names the key, and writes nothing
@@ -302,10 +306,14 @@ async fn a_rewrite_is_checked_against_the_rows_of_its_transaction() {
         })
         .await
     };
-    assert!(rewrite("true").await.expect("plain is on"));
+    assert_eq!(
+        rewrite("true").await.expect("plain is on"),
+        ValueRewrite::Rewritten
+    );
     set_plain(&store, "off").await;
-    assert!(
+    assert_eq!(
         rewrite("false").await.expect("false needs nothing"),
+        ValueRewrite::Rewritten,
         "false is always taken"
     );
     assert!(

@@ -4,7 +4,7 @@ use std::{collections::HashMap, fmt};
 
 use crate::{
     ByteRange, CloudFilesCoreError, CloudItemKey, ContentRevision, LocalContentGeneration,
-    LocalContentSnapshot, Result,
+    LocalContentSnapshot, Result, StoreWriteStatus,
 };
 
 mod eviction;
@@ -23,6 +23,15 @@ pub enum ContentStorageMode {
     ProviderManaged,
     /// Platform and provider own distinct physical content layers.
     Hybrid,
+}
+
+/// Whether content is pinned against eviction ([`ContentStorageEntry::set_pinned`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContentPin {
+    /// Kept local: eviction skips it.
+    Pinned,
+    /// Evictable.
+    Unpinned,
 }
 
 /// Revision-bound identity of one logical cache entry.
@@ -74,19 +83,21 @@ impl ContentRangeSet {
         &self.ranges
     }
 
-    /// Inserts one range and merges all overlapping or adjacent ranges.
+    /// Inserts one range and merges all overlapping or adjacent ranges. Returns `Applied` when the
+    /// coverage grew and `AlreadyApplied` when it already held the range, never
+    /// [`StoreWriteStatus::Fenced`]: a range set has no fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    pub fn insert(&mut self, range: ByteRange, total_size: u64) -> Result<bool> {
+    pub fn insert(&mut self, range: ByteRange, total_size: u64) -> Result<StoreWriteStatus> {
         if range.end_exclusive() > total_size {
             return Err(CloudFilesCoreError::invalid_content_storage(
                 "cached range exceeds the content size",
             ));
         }
         if self.covers(range) {
-            return Ok(false);
+            return Ok(StoreWriteStatus::AlreadyApplied);
         }
 
         let split = || {
@@ -120,7 +131,7 @@ impl ContentRangeSet {
             ));
         }
         self.ranges = merged;
-        Ok(true)
+        Ok(StoreWriteStatus::Applied)
     }
 
     /// Returns whether every byte in one range is cached.
@@ -521,12 +532,13 @@ impl ContentStorageEntry {
         self.eviction_reserved
     }
 
-    /// Records provider-owned cached bytes. Platform-managed mode rejects this operation.
+    /// Records provider-owned cached bytes. Platform-managed mode rejects this operation. Returns `Applied` or `AlreadyApplied`, never [`StoreWriteStatus::Fenced`]: an entry has no
+    /// fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    pub fn record_provider_range(&mut self, range: ByteRange) -> Result<bool> {
+    pub fn record_provider_range(&mut self, range: ByteRange) -> Result<StoreWriteStatus> {
         let Some(ranges) = self.provider_ranges.as_mut() else {
             return Err(CloudFilesCoreError::invalid_content_storage(
                 "platform-managed content has no provider cache ranges",
@@ -535,7 +547,8 @@ impl ContentStorageEntry {
         ranges.insert(range, self.total_size)
     }
 
-    /// Updates platform-observed materialization. Provider-managed mode has no such owned state.
+    /// Updates platform-observed materialization. Provider-managed mode has no such owned state. Returns `Applied` or `AlreadyApplied`, never [`StoreWriteStatus::Fenced`]: an entry has no
+    /// fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
@@ -543,33 +556,37 @@ impl ContentStorageEntry {
     pub fn observe_platform_materialization(
         &mut self,
         state: PlatformMaterializationState,
-    ) -> Result<bool> {
+    ) -> Result<StoreWriteStatus> {
         let Some(current) = self.platform_materialization.as_mut() else {
             return Err(CloudFilesCoreError::invalid_content_storage(
                 "provider-managed content has no platform materialization state",
             ));
         };
         if *current == state {
-            return Ok(false);
+            return Ok(StoreWriteStatus::AlreadyApplied);
         }
         *current = state;
-        Ok(true)
+        Ok(StoreWriteStatus::Applied)
     }
 
-    /// Updates the product/native pin guard and reports a late blocker transition.
+    /// Updates the product/native pin guard and reports whether it changed (never
+    /// [`StoreWriteStatus::Fenced`]: an entry has no fence).
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    pub fn set_pinned(&mut self, pinned: bool) -> Result<bool> {
+    pub fn set_pinned(&mut self, pin: ContentPin) -> Result<StoreWriteStatus> {
+        let pinned = pin == ContentPin::Pinned;
         if pinned && self.eviction_reserved {
             return Err(CloudFilesCoreError::invalid_content_storage(
                 "content cannot become pinned during eviction",
             ));
         }
-        let changed = self.pinned != pinned;
+        if self.pinned == pinned {
+            return Ok(StoreWriteStatus::AlreadyApplied);
+        }
         self.pinned = pinned;
-        Ok(changed)
+        Ok(StoreWriteStatus::Applied)
     }
 
     /// Records an immutable dirty snapshot and fences older local generations.
@@ -631,7 +648,8 @@ impl ContentStorageEntry {
         Ok(DirtyContentTransition::Applied)
     }
 
-    /// Acquires one idempotently identified runtime lease.
+    /// Acquires one idempotently identified runtime lease. Returns `Applied` or `AlreadyApplied`,
+    /// never [`StoreWriteStatus::Fenced`]: an entry has no fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
@@ -640,7 +658,7 @@ impl ContentStorageEntry {
         &mut self,
         lease_id: ContentLeaseId,
         kind: ContentLeaseKind,
-    ) -> Result<bool> {
+    ) -> Result<StoreWriteStatus> {
         if self.eviction_reserved {
             return Err(CloudFilesCoreError::invalid_content_storage(
                 "content lease cannot start during eviction",
@@ -648,7 +666,7 @@ impl ContentStorageEntry {
         }
         if let Some(existing) = self.leases.get(&lease_id) {
             if *existing == kind {
-                return Ok(false);
+                return Ok(StoreWriteStatus::AlreadyApplied);
             }
             return Err(CloudFilesCoreError::invalid_content_storage(
                 "content lease id already has another kind",
@@ -656,20 +674,21 @@ impl ContentStorageEntry {
         }
         self.lease_counts.increment(kind)?;
         self.leases.insert(lease_id, kind);
-        Ok(true)
+        Ok(StoreWriteStatus::Applied)
     }
 
-    /// Releases one runtime lease.
+    /// Releases one runtime lease. Returns `Applied` or `AlreadyApplied`, never [`StoreWriteStatus::Fenced`]: an entry has no
+    /// fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    pub fn release_lease(&mut self, lease_id: &ContentLeaseId) -> Result<bool> {
+    pub fn release_lease(&mut self, lease_id: &ContentLeaseId) -> Result<StoreWriteStatus> {
         let Some(kind) = self.leases.remove(lease_id) else {
-            return Ok(false);
+            return Ok(StoreWriteStatus::AlreadyApplied);
         };
         self.lease_counts.decrement(kind)?;
-        Ok(true)
+        Ok(StoreWriteStatus::Applied)
     }
 
     /// Reserves one provider-cache write against concurrent eviction.

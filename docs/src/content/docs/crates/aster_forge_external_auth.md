@@ -89,14 +89,16 @@ aster_forge_external_auth = {
 - `normalize::normalize_scopes_with_default(value, default_scopes, protocol)`
 - `normalize::normalize_scopes(value, protocol)`
 - `normalize::normalize_icon_url_input(value, max_len)`
-- `normalize::normalize_issuer_url_input(value, required, max_len)`
-- `normalize::normalize_manual_endpoint_input(value, field, required, supported, max_len)`
+- `normalize::normalize_issuer_url_input(value, requirement, max_len)`
+- `normalize::normalize_manual_endpoint_input(value, field, requirement, max_len)`
 - `normalize::normalize_allowed_domains(value)`
 - `normalize::parse_allowed_domains(raw)`
 - `normalize::email_domain_allowed(raw, email)`
 - `state`、flow token 和浏览器绑定 proof 只存摘要：`aster_forge_crypto::TokenHash::of(..)`（#437；原来的 `normalize::{TokenHash, state_hash, token_hash}` 已删除，见下文「Secret 摘要」）
 - `normalize::normalize_return_path(value, max_len)`（拒绝非 `/` 开头、`//` 开头、反斜杠和任何控制字符，防止 redirect/log 注入）
 - `normalize::normalize_flow_token(value, max_len)`
+
+`requirement` 是 `normalize::EndpointRequirement::{Required, Optional, Unsupported}`，直接取 `descriptor.requirement(ProviderEndpoint::Token)` 这类调用的结果：provider 描述符按自己的 `*_url_required` 和 `manual_endpoint_configuration_supported` 给出答案，产品不用自己组合这两个标志。issuer 永远不会是 `Unsupported`。
 
 错误层（#307）：
 
@@ -156,11 +158,11 @@ fn runtime_provider_config(
 
 ## Profile 信任语义
 
-`ExternalAuthProfile.email_verified` 的最终值由 provider driver 决定，不是 id token 原始声明的透传：
+`ExternalAuthProfile.email_verification`（`EmailVerification::{Verified, Unverified}`）的最终值由 provider driver 决定，不是 id token 原始声明的透传：
 
-- **GitHub**：只有 emails API 返回的 verified primary email 才把 `email_verified` 置 `true`。
-- **QQ**：永远是 `false`（QQ 不提供邮箱语义）。
-- **Microsoft**：永远是 `false`。多租户 Entra（`common`/`organizations`）下，任何租户管理员都能通过
+- **GitHub**：只有 emails API 返回的 verified primary email 才置 `Verified`。
+- **QQ**：永远是 `Unverified`（QQ 不提供邮箱语义）。
+- **Microsoft**：永远是 `Unverified`。多租户 Entra（`common`/`organizations`）下，任何租户管理员都能通过
   claims-mapping policy 控制自己租户签发的 `email`/`email_verified` 声明，该标志不代表邮箱所有权；
   driver 在提取 profile 后强制覆盖，即使 token 带着 `email_verified: true` 也不会穿透。
 - **Google / 通用 OIDC**：采用 id token 标准 `email_verified` 声明（descriptor 的

@@ -55,7 +55,16 @@ pub struct PublicDiagnostic {
     /// UTC RFC3339 timestamp (or a product-provided timestamp).
     pub timestamp: String,
     /// Whether the private report writer succeeded.
-    pub report_written: bool,
+    pub report: PrivateReport,
+}
+
+/// Whether the private crash report was written ([`PublicDiagnostic::report`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PrivateReport {
+    /// The report writer stored it.
+    Written,
+    /// The writer failed or is busy: the public output's fallback applies.
+    Unavailable,
 }
 
 /// Public output policy. A custom sink receives no developer report.
@@ -231,13 +240,17 @@ pub fn install_panic_hook(config: PanicHookConfig) -> InstallOutcome {
             let diagnostic = PublicDiagnostic {
                 app_name: context.locatable.app_name.clone(),
                 timestamp: context.locatable.timestamp.clone(),
-                report_written: writer.write_report(&report).is_ok(),
+                report: if writer.write_report(&report).is_ok() {
+                    PrivateReport::Written
+                } else {
+                    PrivateReport::Unavailable
+                },
             };
             match &config.output {
                 PanicOutput::Human(fallback) => {
                     let mut notice = human_notice(&diagnostic);
                     notice.push('\n');
-                    if !diagnostic.report_written {
+                    if diagnostic.report == PrivateReport::Unavailable {
                         match fallback {
                             StderrFallback::Summary => {}
                             StderrFallback::Locatable => notice.push_str(
@@ -312,10 +325,9 @@ fn human_notice(diagnostic: &PublicDiagnostic) -> String {
     format!(
         "{} encountered an unexpected internal error. Private diagnostic report: {}. Timestamp: {}",
         diagnostic.app_name,
-        if diagnostic.report_written {
-            "written"
-        } else {
-            "unavailable"
+        match diagnostic.report {
+            PrivateReport::Written => "written",
+            PrivateReport::Unavailable => "unavailable",
         },
         diagnostic.timestamp
     )

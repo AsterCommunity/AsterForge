@@ -112,7 +112,7 @@ async fn deleted_and_labels_set_aside(
         .await
         .expect("a deleted page with a broken row");
     let more = store
-        .page_deleted_in(db, 1, deleted.next_cursor)
+        .page_deleted_in(db, 1, deleted.next_cursor.as_ref())
         .await
         .expect("the next deleted page");
     assert_eq!(

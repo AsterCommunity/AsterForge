@@ -132,7 +132,7 @@ fn work_identity_and_alignment_overflow_are_contract_failures() {
             request.read(),
             0,
             1,
-            true,
+            WorkSpan::Whole,
         ),
         Err(HydrationError::Contract(
             CloudFilesCoreError::InvalidContentResponse { .. }
@@ -238,7 +238,7 @@ fn release_work_is_idempotent_and_tolerates_missing_internal_indexes() {
             content,
             start: 0,
             end: 4,
-            whole: true,
+            span: WorkSpan::Whole,
             future: futures::future::ready(Err(HydrationError::Cancelled))
                 .boxed()
                 .shared(),

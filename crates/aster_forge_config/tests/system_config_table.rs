@@ -48,7 +48,7 @@ use aster_forge_config::{
         SYSTEM_CONFIG_PAGE_MAX_LIMIT, SYSTEM_CONFIG_VALUE_MAX_BYTES, SeedReport, Seeded,
         StorageValue, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
         SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
-        SystemConfigStoreError, SystemConfigUpsert, migrations,
+        SystemConfigStoreError, SystemConfigUpsert, ValueRewrite, migrations,
     },
 };
 use aster_forge_db::DbError;

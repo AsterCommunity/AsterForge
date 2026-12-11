@@ -8,7 +8,7 @@ use std::future::Future;
 
 use aster_forge_config::system::{
     ConfigSensitivity, ConfigSource, SeedReport, SystemConfigStore, SystemConfigStoreConfig,
-    SystemConfigUpsert,
+    SystemConfigUpsert, ValueRewrite,
 };
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
@@ -250,7 +250,7 @@ async fn a_rewrite_decides_on_the_locked_row(backend: Backend) {
         },
     )
     .await;
-    assert!(rewritten.expect("the rewrite ran"));
+    assert_eq!(rewritten.expect("the rewrite ran"), ValueRewrite::Rewritten);
     written.expect("the upsert follows");
     let row = store.find(KEY).await.expect("find").expect("row");
     assert_eq!((row.value.as_str(), row.updated_by), ("new", Some(7)));
