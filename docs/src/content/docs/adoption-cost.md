@@ -114,4 +114,4 @@ Forge 这一侧的成本是每个 crate 的公开面。改动某个 crate 公开
 uv run --locked scripts/ci/public-api-count.py <crate> --base origin/master
 ```
 
-的输出表格。它从 rustdoc 的 JSON 输出（使用 crate 的产品 feature，不含测试专用 feature）统计有公开路径的条目（struct、enum、类型别名、trait、函数、常量、枚举变体）、公开类型上的公开固有方法与关联常量、公开 trait 的条目，并按顶层模块拆分。base 在临时 worktree 中构建；需要 nightly 工具链。
+的输出表格。它从 rustdoc 的 JSON 输出（使用 crate 的产品 feature，不含测试专用 feature）统计有公开路径的条目（struct、enum、类型别名、trait、函数、常量、枚举变体）、公开类型上的公开固有方法与关联常量、公开 trait 的条目，并按顶层模块拆分。base 在临时 worktree 中构建；需要 nightly 工具链。CI 里只做报告的 `Public API Count` job 会把每个改动 crate 的同一张表写进 job summary。

@@ -114,4 +114,4 @@ The Forge side of the cost is the public surface of each crate. A PR that change
 uv run --locked scripts/ci/public-api-count.py <crate> --base origin/master
 ```
 
-It counts the items with a public path (structs, enums, type aliases, traits, functions, constants, variants), the public inherent methods and associated constants of the public types, and the items of the public traits, by top-level module, from rustdoc's JSON output with the crate's product features (test-only features left out). The base is built in a temporary worktree; it needs a nightly toolchain.
+It counts the items with a public path (structs, enums, type aliases, traits, functions, constants, variants), the public inherent methods and associated constants of the public types, and the items of the public traits, by top-level module, from rustdoc's JSON output with the crate's product features (test-only features left out). The base is built in a temporary worktree; it needs a nightly toolchain. CI's report-only `Public API Count` job writes the same table to its summary for each crate a pull request changes.

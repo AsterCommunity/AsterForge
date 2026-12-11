@@ -1,0 +1,57 @@
+name: Public API Count
+
+# Report-only (#691): for each crate whose src/ the pull request changes, the change of its public
+# surface (scripts/ci/public-api-count.py --base <merge base>) goes to the job summary. Not
+# listed in .github/aster-automation.json, so PR Gate does not wait for it, and it never fails
+# the run. rustdoc's JSON format changes between nightlies, so the toolchain is pinned.
+on:
+  pull_request:
+    branches: [master]
+    paths:
+      - 'crates/**/src/**'
+      - 'scripts/ci/public-api-count.py'
+      - '.github/workflows/public-api.yml'
+
+concurrency:
+  group: public-api-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  NIGHTLY: nightly-2026-04-12
+  # Every cargo call, the script's `cargo metadata` included, uses the pinned nightly instead of
+  # installing rust-toolchain.toml's channel too.
+  RUSTUP_TOOLCHAIN: nightly-2026-04-12
+
+jobs:
+  count:
+    name: Public API count (#691)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          # The merge base and the temporary base worktree need the history.
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Count the changed crates' public API
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          base=$(git merge-base "$BASE_SHA" HEAD)
+          metadata=$(cargo "+$NIGHTLY" metadata --locked --no-deps --format-version 1)
+          git diff --name-only "$base" HEAD -- 'crates/**/src/**' | sed -E 's#/src/.*##' | sort -u |
+            while read -r dir; do
+              crate=$(jq -r --arg manifest "$PWD/$dir/Cargo.toml" \
+                '.packages[] | select(.manifest_path == $manifest) | .name' <<<"$metadata")
+              [ -n "$crate" ] || continue
+              uv run --locked scripts/ci/public-api-count.py "$crate" --base "$base" --toolchain "$NIGHTLY" \
+                >> "$GITHUB_STEP_SUMMARY" || echo "public-api-count failed for $crate" >> "$GITHUB_STEP_SUMMARY"
+              echo >> "$GITHUB_STEP_SUMMARY"
+            done
