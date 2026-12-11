@@ -226,16 +226,32 @@ pub struct MetricHandle {
     inner: Arc<HandleInner>,
 }
 
+/// Whether a gauge update replaces the value or adds to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GaugeUpdate {
+    Set,
+    Add,
+}
+
+/// What every handle of one provider shares: its switch, its closed flag, its limits and its
+/// counters.
+pub(crate) struct ProviderShared {
+    pub(crate) enabled: bool,
+    pub(crate) closed: Arc<AtomicBool>,
+    pub(crate) limits: MetricsLimits,
+    pub(crate) series_count: Arc<AtomicUsize>,
+    pub(crate) failures: Arc<AtomicU64>,
+}
+
 impl MetricHandle {
-    pub(crate) fn new(
-        descriptor: MetricDescriptor,
-        meter: &Meter,
-        enabled: bool,
-        closed: Arc<AtomicBool>,
-        limits: MetricsLimits,
-        series_count: Arc<AtomicUsize>,
-        failures: Arc<AtomicU64>,
-    ) -> Self {
+    pub(crate) fn new(descriptor: MetricDescriptor, meter: &Meter, shared: ProviderShared) -> Self {
+        let ProviderShared {
+            enabled,
+            closed,
+            limits,
+            series_count,
+            failures,
+        } = shared;
         let name = metric_name(&descriptor);
         let snapshots: Arc<Mutex<HashMap<Vec<String>, Arc<Series>>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -472,8 +488,16 @@ impl ProductUpDownCounter {
         Ok(())
     }
 }
+/// Whether a snapshot instrument publishes a cumulative total, which never goes below zero or
+/// back, or a level that moves either way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotKind {
+    Cumulative,
+    Level,
+}
+
 macro_rules! snapshot {
-    ($ty:ident, $monotonic:expr) => {
+    ($ty:ident, $kind:expr) => {
         impl $ty {
             /// Publishes one snapshot without returning validation failures; rejected
             /// observations are counted as provider failures instead.
@@ -486,12 +510,13 @@ macro_rules! snapshot {
                 if !self.handle.active()? {
                     return Ok(());
                 }
-                if !value.is_finite() || ($monotonic && value < 0.0) {
+                let cumulative = $kind == SnapshotKind::Cumulative;
+                if !value.is_finite() || (cumulative && value < 0.0) {
                     return Err(MetricError::InvalidValue);
                 }
                 let series = self.handle.series(labels)?;
                 let mut current = series.gauge.lock();
-                if $monotonic && value < *current {
+                if cumulative && value < *current {
                     return Err(MetricError::InvalidValue);
                 }
                 *current = value;
@@ -501,8 +526,8 @@ macro_rules! snapshot {
         }
     };
 }
-snapshot!(ProductSnapshotCounter, true);
-snapshot!(ProductSnapshotUpDownCounter, false);
+snapshot!(ProductSnapshotCounter, SnapshotKind::Cumulative);
+snapshot!(ProductSnapshotUpDownCounter, SnapshotKind::Level);
 
 impl ProductCounter {
     /// Records one addition without returning validation failures; rejected observations are
@@ -550,14 +575,14 @@ impl ProductGauge {
     /// # Errors
     /// Returns an error for closed providers, invalid labels, series limits or non-finite values.
     pub fn try_set(&self, labels: &[&str], value: f64) -> MetricResult<()> {
-        self.update(labels, value, false)
+        self.update(labels, value, GaugeUpdate::Set)
     }
     /// # Errors
     /// Returns an error for closed providers, invalid labels, series limits or non-finite results.
     pub fn try_add(&self, labels: &[&str], value: f64) -> MetricResult<()> {
-        self.update(labels, value, true)
+        self.update(labels, value, GaugeUpdate::Add)
     }
-    fn update(&self, labels: &[&str], value: f64, add: bool) -> MetricResult<()> {
+    fn update(&self, labels: &[&str], value: f64, update: GaugeUpdate) -> MetricResult<()> {
         if !self.handle.active()? {
             return Ok(());
         }
@@ -566,7 +591,10 @@ impl ProductGauge {
         }
         let series = self.handle.series(labels)?;
         let mut current = series.gauge.lock();
-        let next = if add { *current + value } else { value };
+        let next = match update {
+            GaugeUpdate::Add => *current + value,
+            GaugeUpdate::Set => value,
+        };
         if !next.is_finite() {
             return Err(MetricError::InvalidValue);
         }

@@ -98,7 +98,7 @@ fn retry_after_seconds_rounds_sub_second_waits_up_to_one() {
 #[tokio::test]
 async fn normalized_string_limiter_can_be_disabled() {
     let limiter = NormalizedStringRateLimiter::new(
-        false,
+        crate::rate_limit::RateLimitEnforcement::Disabled,
         &memory_limiter(),
         test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -412,7 +412,7 @@ fn tracked_keys_stay_bounded_while_distinct_keys_arrive_across_intervals() {
 async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
     let clock = FakeRelativeClock::default();
     let limiter = NormalizedStringRateLimiter::with_clock(
-        true,
+        crate::rate_limit::RateLimitEnforcement::Enforced,
         &memory_limiter(),
         test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -448,7 +448,7 @@ async fn normalized_limiter_sweeps_expired_keys_on_its_check_path() {
 async fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
     let clock = FakeRelativeClock::default();
     let limiter = NormalizedStringRateLimiter::with_clock(
-        true,
+        crate::rate_limit::RateLimitEnforcement::Enforced,
         &memory_limiter(),
         test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -476,7 +476,7 @@ async fn normalized_limiter_retain_recent_removes_expired_keys_on_demand() {
 #[tokio::test]
 async fn disabled_normalized_limiter_tracks_nothing() {
     let limiter = NormalizedStringRateLimiter::new(
-        false,
+        crate::rate_limit::RateLimitEnforcement::Disabled,
         &memory_limiter(),
         test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -498,7 +498,7 @@ async fn disabled_normalized_limiter_tracks_nothing() {
 #[tokio::test]
 async fn normalized_string_limiter_trims_and_lowercases_keys() {
     let limiter = NormalizedStringRateLimiter::new(
-        true,
+        crate::rate_limit::RateLimitEnforcement::Enforced,
         &memory_limiter(),
         test_tier(
             aster_forge_cache::GcraLimitConfig::new(
