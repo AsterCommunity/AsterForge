@@ -18,9 +18,7 @@ use aster_forge_db::clock::WaitBound;
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::with_read_snapshot;
 use chrono::{DateTime, Utc};
-use sea_orm::{
-    ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
-};
+use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _};
 use sea_orm::{QueryFilter as _, QueryOrder as _, QuerySelect as _};
 
 #[cfg(feature = "flows")]
@@ -29,6 +27,8 @@ use aster_forge_db::lock::LockingSelect as _;
 use aster_forge_db::transaction::InTransaction;
 #[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
+#[cfg(feature = "flows")]
+use sea_orm::ConnectionTrait;
 #[cfg(feature = "flows")]
 use sea_orm::Set;
 #[cfg(feature = "flows")]
@@ -264,12 +264,14 @@ impl AccountStore {
             .order_by_desc(Column::IssuedAt)
             .order_by_desc(Column::Id)
             .limit(limit.saturating_add(1));
-        let (total, mut rows) =
-            with_read_snapshot(&self.db, async |snapshot| -> Result<(u64, Vec<Model>)> {
+        let (total, mut rows) = with_read_snapshot(
+            self.connection(),
+            async |snapshot| -> Result<(u64, Vec<Model>)> {
                 let total = Entity::find().count(snapshot).await?;
                 Ok((total, page.all(snapshot).await?))
-            })
-            .await?;
+            },
+        )
+        .await?;
         let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
         let next_cursor = rows
