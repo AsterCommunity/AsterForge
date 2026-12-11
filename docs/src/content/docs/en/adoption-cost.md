@@ -107,3 +107,11 @@ Not measured yet. Drive's table is added after its beta.1 adoption.
 ## Keeping the measure current
 
 A Forge PR that changes a public API a product implements or names states which measure it changes (more hooks, fewer generics, a new required feature) and why. When the change lands in a measured product, its table is updated. The area reviews of [#506](https://github.com/AsterCommunity/AsterForge/issues/506) record each area's cost and aim to lower it.
+
+The Forge side of the cost is the public surface of each crate. A PR that changes a crate's public API pastes, under "Adoption cost (#691)" in its body, the table of
+
+```sh
+uv run --locked scripts/ci/public-api-count.py <crate> --base origin/master
+```
+
+It counts the items with a public path (structs, enums, type aliases, traits, functions, constants, variants), the public inherent methods and associated constants of the public types, and the items of the public traits, by top-level module, from rustdoc's JSON output with the crate's product features (test-only features left out). The base is built in a temporary worktree; it needs a nightly toolchain.
