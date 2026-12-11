@@ -268,17 +268,19 @@ async fn capture(
         match stream.read(&mut buffer).await {
             Ok(0) => break,
             Ok(size) => {
-                let keep = size.min(limit.saturating_sub(saved.bytes.len()));
                 // A reader that reports more bytes than the buffer holds broke `AsyncRead`.
-                let Some((kept, _)) = buffer.split_at_checked(keep) else {
+                let Some(read) = buffer.get(..size) else {
                     saved.read_error = Some(io::ErrorKind::InvalidData);
                     break;
                 };
+                // Up to the bytes left under the limit, or the whole read when it fits.
+                let remaining = limit.saturating_sub(saved.bytes.len());
+                let kept = read.get(..remaining).unwrap_or(read);
                 if !kept.is_empty() {
                     on_chunk(kind, kept);
                 }
                 saved.bytes.extend_from_slice(kept);
-                saved.truncated |= keep < size;
+                saved.truncated |= kept.len() < read.len();
             }
             Err(error) => {
                 saved.read_error = Some(error.kind());
