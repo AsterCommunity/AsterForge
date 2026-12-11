@@ -151,7 +151,7 @@ async fn the_attached_reader_records_through_the_writers_recorder() {
         .unwrap();
 
     let db = db.attach_reader().await.unwrap();
-    assert!(db.sqlite_read_write_split());
+    assert!(db.is_sqlite_read_write_split());
     capture.clear();
     db.reader()
         .execute_sql("SELECT id FROM items")
@@ -194,7 +194,7 @@ async fn attach_on_a_fresh_sqlite_file_after_the_migration_without_metrics() {
         .unwrap();
 
     let db = db.attach_reader().await.unwrap();
-    assert!(db.sqlite_read_write_split());
+    assert!(db.is_sqlite_read_write_split());
     let row = db
         .reader()
         .query_one_raw(Statement::from_string(
@@ -223,7 +223,7 @@ async fn attach_without_a_separate_reader_keeps_reading_through_the_writer() {
         .unwrap();
     let wrapped = aster_forge_db::DbHandles::single(opened.writer().clone());
     for db in [opened, wrapped] {
-        assert!(!db.sqlite_read_write_split());
+        assert!(!db.is_sqlite_read_write_split());
         // Reads and writes still share the writer, so the reader can write.
         db.reader()
             .execute_sql("CREATE TABLE IF NOT EXISTS t (id integer)")

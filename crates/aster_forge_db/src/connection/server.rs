@@ -101,7 +101,7 @@ impl std::fmt::Display for UnsupportedServer {
 const MYSQL_SERVER_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
      information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED)";
 
-/// Whether the server has the Aria storage engine, which every MariaDB has and MySQL lacks.
+/// Whether the server has the Aria storage engine, which every `MariaDB` has and `MySQL` lacks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AriaEngine {
     Present,
