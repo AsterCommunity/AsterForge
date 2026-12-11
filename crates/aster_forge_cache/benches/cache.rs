@@ -85,7 +85,7 @@ fn bench_memory_group_invalidation(c: &mut Criterion) {
             for index in 0..entries {
                 let leaf = index.to_string();
                 let lookup = cache.lookup_in_group(&cache_group, &leaf).await;
-                cache.fill_in_group(lookup.fill, vec![0x5a; 64], None).await;
+                let _stored = cache.fill_in_group(lookup.fill, vec![0x5a; 64], None).await;
             }
         });
         group.bench_with_input(BenchmarkId::new("entries", entries), &entries, |b, _| {

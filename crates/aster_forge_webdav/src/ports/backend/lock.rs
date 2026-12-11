@@ -1,6 +1,7 @@
 //! Locking: the lock state the product persists and the port Forge drives for LOCK and UNLOCK
 //! ([RFC 4918 §6](https://www.rfc-editor.org/rfc/rfc4918#section-6)).
 
+use aster_forge_utils::http_validators::Existence;
 use std::future::Future;
 use std::hash::Hash;
 use std::time::{Duration, SystemTime};
@@ -139,7 +140,7 @@ pub struct DavLockAcquireResult {
     /// Persisted lock state as created.
     pub lock: DavLock,
     /// Whether the locked resource already existed before the request.
-    pub resource_existed: bool,
+    pub resource_before: Existence,
 }
 
 /// A new lock on the request's own resource, which only [`crate::methods::lock::lock`] builds.
@@ -148,7 +149,7 @@ pub struct DavLockAcquireResult {
 /// work: in its transaction the backend resolves `target().path()` again, because since the
 /// pre-read the resource may have appeared, gone, or moved (a concurrent MOVE leaves an id-keyed
 /// resource at another path), and the lock is always recorded for the path.
-/// [`DavLockAcquireResult::resource_existed`] and a lock-null resource's parent come from that
+/// [`DavLockAcquireResult::resource_before`] and a lock-null resource's parent come from that
 /// in-transaction resolution, never from the pre-read target.
 #[derive(Debug)]
 pub struct DavLockAcquireRequest<'a, T> {

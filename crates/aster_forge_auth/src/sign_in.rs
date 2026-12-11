@@ -58,6 +58,7 @@ use aster_forge_db::schema::ForgeReady;
 use chrono::{DateTime, Utc};
 
 use crate::SessionId;
+use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, AccountStoreError, Held};
 use crate::{AuthTxn, Precedes, stage};
 use factors::Factors;
@@ -366,11 +367,12 @@ mod purpose {
 #[derive(Debug)]
 pub struct NewSession {
     factors: Factors,
+    origin: SessionOrigin,
 }
 
 impl NewSession {
-    const fn new(factors: Factors) -> Self {
-        Self { factors }
+    const fn new(factors: Factors, origin: SessionOrigin) -> Self {
+        Self { factors, origin }
     }
 }
 
@@ -397,7 +399,7 @@ impl purpose::Complete for NewSession {
         self,
         held: Held<'_, stage::Mfa>,
     ) -> impl Future<Output = Result<SignedIn<'_>, aster_forge_db::DbError>> + Send {
-        std::future::ready(Ok(SignedIn::new(held)))
+        std::future::ready(Ok(SignedIn::new(held, self.origin)))
     }
 
     #[cfg(feature = "mfa")]
@@ -409,6 +411,7 @@ impl purpose::Complete for NewSession {
             &held.auth().transaction(),
             held.account(),
             held.locked_at(),
+            self.origin,
         )
         .await
     }
@@ -423,11 +426,12 @@ impl purpose::Complete for NewSession {
 #[derive(Debug)]
 pub struct Continued {
     pending: String,
+    origin: SessionOrigin,
 }
 
 impl Continued {
-    const fn new(pending: String) -> Self {
-        Self { pending }
+    const fn new(pending: String, origin: SessionOrigin) -> Self {
+        Self { pending, origin }
     }
 }
 
@@ -461,7 +465,7 @@ impl purpose::Complete for Continued {
         held: Held<'_, stage::Mfa>,
     ) -> Result<SignedIn<'_>, aster_forge_db::DbError> {
         crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?;
-        Ok(SignedIn::new(held))
+        Ok(SignedIn::new(held, self.origin))
     }
 
     #[cfg(feature = "mfa")]

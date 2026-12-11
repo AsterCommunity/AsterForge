@@ -16,6 +16,7 @@ item `account_id` bigint NOT NULL
 item `created_at` datetime(6) NOT NULL
 item `expires_at` datetime(6) NOT NULL
 item `id` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `opened_by_reset` tinyint(1) NOT NULL DEFAULT '0'
 item `session_version` bigint NOT NULL
 item `token_hash` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 options ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci

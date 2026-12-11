@@ -48,7 +48,7 @@ pub(crate) fn evaluate(
     )]
     let origin = aster_forge_utils::url::normalize_origin_with_additional_schemes(
         origin,
-        false,
+        aster_forge_utils::url::OriginWildcard::Refused,
         &config.additional_origin_schemes,
     )
     .map_err(|_| {

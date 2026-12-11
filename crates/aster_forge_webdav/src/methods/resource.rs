@@ -1,5 +1,6 @@
 //! Resource mutation path rules and response composition.
 
+use aster_forge_utils::http_validators::Existence;
 use http::header::{CACHE_CONTROL, CONTENT_LOCATION, CONTENT_TYPE};
 use http::{HeaderValue, StatusCode};
 
@@ -375,7 +376,8 @@ pub fn validate_delete_target(
 ///
 /// Equal paths are 403 too (§9.9.4). A backend that ignores case or Unicode form may also resolve a
 /// *different* destination path to the source itself. Pass `None` as the `destination_kind` then,
-/// and `false` as [`destination_existed`](crate::methods::mutation::DavMutationRequest::destination_existed): apart
+/// and `Existence::Missing` as
+/// [`destination_before`](crate::methods::mutation::DavMutationRequest::destination_before): apart
 /// from the source, nothing is mapped there. That lets a MOVE rename the resource with either
 /// `Overwrite` value, and answers 201, because the new URL becomes the resource's. 204 would say
 /// that the URL was already mapped, which §10.6 does not let `Overwrite: F` replace. A COPY is
@@ -507,15 +509,19 @@ pub fn replace_relative_prefix(
     }
 }
 
-/// Builds the cache-safe 201/204 response selected by destination existence.
+/// Builds the cache-safe 201/204 response selected by whether the destination existed before.
 #[must_use]
-pub fn mutation_success_response(destination_existed: bool) -> DavResponse {
-    let status = if destination_existed {
-        StatusCode::NO_CONTENT
-    } else {
-        StatusCode::CREATED
-    };
-    no_store_empty_response(status)
+pub fn mutation_success_response(destination_before: Existence) -> DavResponse {
+    no_store_empty_response(created_or_replaced(destination_before))
+}
+
+/// 201 for a resource a write created, 204 for one it replaced (RFC 9110 §9.3.4, RFC 4918 §9.8.5
+/// and §9.9.4).
+pub(crate) const fn created_or_replaced(before: Existence) -> StatusCode {
+    match before {
+        Existence::Exists => StatusCode::NO_CONTENT,
+        Existence::Missing => StatusCode::CREATED,
+    }
 }
 
 /// Builds a 207 response for typed recursive mutation failures.

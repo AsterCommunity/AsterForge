@@ -238,7 +238,12 @@ impl CacheBackend for SignallingCache {
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
         self.inner.set_bytes(key, value, ttl_secs).await;
     }
-    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn set_bytes_if_absent(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> aster_forge_cache::SetIfAbsent {
         self.inner.set_bytes_if_absent(key, value, ttl_secs).await
     }
     async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
@@ -278,7 +283,7 @@ impl CacheBackend for SignallingCache {
         fill: aster_forge_cache::GroupFill,
         value: Vec<u8>,
         ttl_secs: Option<u64>,
-    ) -> bool {
+    ) -> aster_forge_cache::FillOutcome {
         self.inner.fill_in_group(fill, value, ttl_secs).await
     }
     async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {

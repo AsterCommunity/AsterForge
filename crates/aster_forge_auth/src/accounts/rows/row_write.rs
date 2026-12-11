@@ -27,10 +27,8 @@ pub(in crate::accounts) enum RowWrite<'a> {
     /// Another username.
     Rename(&'a str),
     /// The account changed its own password: its hash, no change due.
-    #[cfg(feature = "flows")]
     OwnPassword(&'a PasswordHash),
     /// The address an email change awaits confirmation for, or none.
-    #[cfg(feature = "flows")]
     PendingEmail(Option<&'a str>),
     /// Another address, nothing pending: proven by its mailbox (`proven_at`), or assumed (an
     /// administrator's change; an account awaiting activation keeps that standing).
@@ -73,7 +71,6 @@ pub(in crate::accounts) async fn write(
                 RowWrite::Rename(username) => {
                     update.col_expr(Column::Username, Expr::value(*username))
                 }
-                #[cfg(feature = "flows")]
                 RowWrite::PendingEmail(address) => update.col_expr(
                     Column::PendingEmail,
                     Expr::value(address.map(str::to_owned)),
@@ -99,7 +96,6 @@ pub(in crate::accounts) async fn write(
                             .col_expr(Column::EmailProvenAt, Expr::value(*proven_at))
                     }
                 }
-                #[cfg(feature = "flows")]
                 RowWrite::OwnPassword(hash) => update
                     .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
                     .col_expr(Column::MustChangePassword, Expr::value(false)),

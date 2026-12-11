@@ -73,8 +73,9 @@
 //!   it is back on, while live). Then the address is proven (an account awaiting activation
 //!   inside its window leaves it: the removal then leaves it alone), the session version moves,
 //!   and the access review is due: the account's next sessions are restricted to
-//!   `Restriction::ReviewAccess`, bearer sessions refused, until the product finishes the review
-//!   (`AccountStore::finish_access_review_in`). The link is consumed, and every other link and
+//!   `Restriction::ReviewAccess`, bearer sessions refused, until the owner finishes the review
+//!   in that session ([`AccountFlows::finish_access_review`]: the session goes on unrestricted,
+//!   every other one ends). The link is consumed, and every other link and
 //!   code of the account deleted: nothing issued before the reset (an email change awaiting
 //!   confirmation, say) works after it. Last, an unproven account loses what gives access
 //!   without a sign-in ([`AccountHooks::remove_credentials_in`]); second factors stay.
@@ -176,6 +177,16 @@
 //!     PasswordReset::PasswordTooLong => answer_password_too_long(),
 //!     PasswordReset::LinkNotValid => answer_link_not_valid(),
 //! }
+//!
+//! // POST /auth/access-review/finish, in the review session (after the review page's own
+//! // removals, each in its own request under the same kind of proof):
+//! let live = sessions.live(&access_token).await?.ok_or(unauthorized())?;
+//! let proof = AccessReviewProof::new(&live)?;
+//! match flows.finish_access_review(&sessions, &proof, lifetimes, &request_info).await? {
+//!     AccessReviewFinish::Finished(issued) => set_session_cookies(issued.into_tokens()),
+//!     AccessReviewFinish::NothingToDo => answer_nothing_to_do(), // the session goes on as it is
+//!     AccessReviewFinish::SignInAgain => answer_sign_in_again(),
+//! }
 //! ```
 
 use std::sync::{Arc, RwLock};
@@ -194,6 +205,7 @@ use crate::accounts::AccountStore;
 use crate::credentials::CredentialVerifier;
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
+mod access_review;
 mod activation;
 mod admin;
 mod deletion;
@@ -217,6 +229,7 @@ mod worker;
 pub use crate::shared::setting::{
     DeliveryDeadline, DeliveryDeadlineBounds, RegistrationWindow, RegistrationWindowBounds,
 };
+pub use access_review::AccessReviewFinish;
 pub use activation::Activation;
 pub use admin::{AdminOutcome, Administered};
 pub use deletion::{AccountDeletion, NameRelease};

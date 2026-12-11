@@ -84,10 +84,11 @@ fn generation_key(segments: &[&str]) -> Vec<u8> {
 
 async fn fill(cache: &dyn CacheBackend, group: &CacheGroup, leaf: &str, value: &[u8], ttl: u64) {
     let lookup = cache.lookup_in_group(group, leaf).await;
-    assert!(
+    assert_eq!(
         cache
             .fill_in_group(lookup.fill, value.to_vec(), Some(ttl))
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::Stored
     );
 }
 
@@ -113,10 +114,11 @@ async fn generations_outlive_their_entries() {
         let generation: Vec<u8> = conn.get(key).await.expect("GET");
         assert_eq!(generation.len(), 16);
     }
-    assert!(
+    assert_eq!(
         cache
             .fill_in_group(lookup.fill, b"long".to_vec(), Some(600))
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::Stored
     );
     for key in [&root_key, &child_key] {
         let ttl: i64 = conn.pttl(key).await.expect("PTTL");
@@ -314,10 +316,11 @@ async fn a_refused_generation_extension_publishes_nothing() {
     let group = CacheGroup::new("acl").child(unique("pexpire"));
     let lookup = cache.lookup_in_group(&group, "a").await;
     // 600 s outlives the 60 s generation, so the fill must extend it first.
-    assert!(
-        !restricted
+    assert_eq!(
+        restricted
             .fill_in_group(lookup.fill, b"unpublished".to_vec(), Some(600))
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(cache.lookup_in_group(&group, "a").await.value, None);
     restricted
@@ -329,10 +332,11 @@ async fn a_refused_generation_extension_publishes_nothing() {
     // above is the ACL's, not the second instance's. (The lookup cannot run on the restricted
     // instance: a miss keeps the generations live for the fill window with PEXPIRE.)
     let lookup = cache.lookup_in_group(&group, "b").await;
-    assert!(
+    assert_eq!(
         restricted
             .fill_in_group(lookup.fill, b"published".to_vec(), Some(5))
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::Stored
     );
     assert_eq!(
         cache.lookup_in_group(&group, "b").await.value,

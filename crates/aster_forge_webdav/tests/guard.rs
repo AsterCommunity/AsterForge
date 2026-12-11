@@ -1,5 +1,6 @@
 //! Contract tests for `If` header state evaluation and the parent-collection guard.
 
+use aster_forge_utils::http_validators::Existence;
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
@@ -263,7 +264,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
     let locks = TestLockSystem::default();
     let v1 = DavEntityTag::new("v1").expect("entity tag");
     let resource = DavConditionalResource {
-        exists: true,
+        existence: Existence::Exists,
         etag: Some(&v1),
         last_modified: Some(SystemTime::UNIX_EPOCH),
     };
@@ -307,7 +308,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
         DavMethod::Get,
         &HeaderMap::new(),
         DavConditionalResource {
-            exists: true,
+            existence: Existence::Exists,
             etag: None,
             last_modified: Some(SystemTime::UNIX_EPOCH - Duration::from_secs(1)),
         },
@@ -330,7 +331,7 @@ fn backend_conditional_entrypoint_covers_success_backend_and_representation_fail
         DavMethod::Get,
         &conditional_headers,
         DavConditionalResource {
-            exists: true,
+            existence: Existence::Exists,
             etag: None,
             last_modified: Some(SystemTime::UNIX_EPOCH - Duration::from_secs(1)),
         },

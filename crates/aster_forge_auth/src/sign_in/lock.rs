@@ -2,7 +2,10 @@
 //! token, and a confirmation in place, each under the account's lock.
 
 use crate::AuthTxn;
-use crate::accounts::{AccountStore, Result};
+use crate::accounts::lifecycle::{
+    self, Decision, Effects, Event, Live, Reason, SessionOrigin, State,
+};
+use crate::accounts::{AccountStore, AccountStoreError, Held, Result};
 use crate::sessions::proof::sealed::Proven as _;
 use crate::sessions::{PendingLookup, SessionProof, live_row};
 use crate::stage::{self, NoAccount, Open};
@@ -20,6 +23,11 @@ pub enum SignInLock<'t> {
     /// The account is gone, disabled or awaiting activation, or its sessions were ended
     /// after the factor passed. Nothing was written.
     Refused,
+    /// The account's access review, which a password reset made due, is not finished, and this
+    /// factor is not the reset's: until the review is finished the reset's session is the
+    /// account's only one. Nothing was written. Tell the user to finish the review in the session
+    /// they reset the password in, or to reset it again.
+    AccessReviewInProgress,
 }
 
 /// What [`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)
@@ -33,6 +41,25 @@ pub enum ContinuedLock<'t> {
     /// The token is unknown or used, the sign-in expired, the account's sessions were ended since
     /// the first factor passed, or it may no longer sign in: sign in again. Nothing was written.
     SignInAgain,
+}
+
+/// Why a sign-in started `origin`'s way does not go on for the account `held` locks (`None`: it
+/// goes on): the account lifecycle's [`Event::SignIn`], decided under the lock.
+///
+/// # Errors
+///
+/// [`AccountStoreError::LifecycleMismatch`] when the lifecycle asks for a fact or writes
+/// something: a sign-in asks for none and writes nothing before its second factor.
+fn refusal_of<S>(held: &Held<'_, S>, origin: SessionOrigin) -> Result<Option<Reason>> {
+    let state = State::Live(Live::of(held.account(), held.locked_at()));
+    let mut event = Event::SignIn { origin };
+    match lifecycle::next(state, &mut event) {
+        Decision::Next(transition) if transition.effects == Effects::default() => Ok(None),
+        Decision::Refused(refusal) if refusal.audits.is_empty() => Ok(Some(refusal.reason)),
+        Decision::Next(_) | Decision::Refused(_) | Decision::Need(_) => {
+            Err(AccountStoreError::LifecycleMismatch)
+        }
+    }
 }
 
 /// What [`AccountStore::reverify`](crate::accounts::AccountStore::reverify) decided.
@@ -51,15 +78,19 @@ pub enum ReverifyLock<'t> {
 impl AccountStore {
     /// Locks the account a first factor passed for, to sign it in in this transaction. It is
     /// [`SignInLock::Refused`] when the account may not sign in, or its session version moved
-    /// since the factor passed; otherwise [`SignInLock::Pending`], which signs nobody in until the
-    /// second-factor step completes it in this transaction ([`PendingSignIn`]).
+    /// since the factor passed; [`SignInLock::AccessReviewInProgress`] when the account's access
+    /// review is due and the factor is not the password reset's (a password, a passkey, an
+    /// external provider), decided by the account lifecycle ([`Event::SignIn`]); otherwise
+    /// [`SignInLock::Pending`], which signs nobody in until the second-factor step completes it in
+    /// this transaction ([`PendingSignIn`]).
     ///
     /// A product that answers "activate your account first" reads
     /// [`Account::standing`](crate::accounts::Account::standing) before this.
     ///
     /// # Errors
     ///
-    /// As [`Self::lock`].
+    /// As [`Self::lock`], and [`AccountStoreError::LifecycleMismatch`] when the lifecycle's
+    /// decision is not one a sign-in can take.
     pub async fn lock_first_factor<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -70,9 +101,34 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => {
-                    SignInLock::Pending(PendingSignIn::new(held, NewSession::new(by.factors)))
-                }
+                Some(held) => match refusal_of(&held, by.origin)? {
+                    None => SignInLock::Pending(PendingSignIn::new(
+                        held,
+                        NewSession::new(by.factors, by.origin),
+                    )),
+                    Some(Reason::AccessReviewInProgress) => {
+                        aster_forge_logging::debug!(
+                            reason = "access_review_in_progress",
+                            "sign-in refused"
+                        );
+                        SignInLock::AccessReviewInProgress
+                    }
+                    Some(Reason::MayNotSignIn) => SignInLock::Refused,
+                    // Reasons a sign-in never gets: the lock's and the lifecycle's rules apart.
+                    Some(
+                        Reason::ConflictingChanges
+                        | Reason::ProductRefused
+                        | Reason::NothingToDo
+                        | Reason::UsernameTaken
+                        | Reason::EmailTaken
+                        | Reason::AwaitsActivation
+                        | Reason::NotForThisAccount
+                        | Reason::AlreadyReleased
+                        | Reason::Skipped
+                        | Reason::Kept
+                        | Reason::NoAccount,
+                    ) => return Err(AccountStoreError::LifecycleMismatch),
+                },
                 None => SignInLock::Refused,
             },
         )
@@ -103,7 +159,12 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::lock`].
+    /// As [`Self::lock`], and [`AccountStoreError::LifecycleMismatch`] when the lifecycle
+    /// refuses the row for a reason a pending sign-in never meets: one the password reset did
+    /// not start while the account's access review is due ([`Event::SignIn`]). No such row
+    /// exists (a first factor other than the reset's is refused then, and the reset moved the
+    /// session version past every earlier row): a Forge bug. Nothing is written: return the
+    /// error so the transaction rolls back, and the row expires.
     pub async fn continue_sign_in<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -132,9 +193,40 @@ impl AccountStore {
             crate::sessions::pending::delete(&txn, &row.id).await?;
             return Ok(ContinuedLock::SignInAgain);
         }
+        let origin = if row.opened_by_reset {
+            SessionOrigin::PasswordReset
+        } else {
+            SessionOrigin::SignIn
+        };
+        if let Some(reason) = refusal_of(&held, origin)? {
+            return match reason {
+                Reason::MayNotSignIn => {
+                    // It can never complete: gone now, as above.
+                    crate::sessions::pending::delete(&txn, &row.id).await?;
+                    Ok(ContinuedLock::SignInAgain)
+                }
+                // A pending row the reset did not start while the review is due. None exists: a
+                // first factor other than the reset's is refused then, and the reset moved the
+                // version past every earlier row. A Forge bug: nothing is written (the caller's
+                // transaction rolls back on the error), and the row expires. The others are
+                // reasons a sign-in never gets.
+                Reason::AccessReviewInProgress
+                | Reason::ConflictingChanges
+                | Reason::ProductRefused
+                | Reason::NothingToDo
+                | Reason::UsernameTaken
+                | Reason::EmailTaken
+                | Reason::AwaitsActivation
+                | Reason::NotForThisAccount
+                | Reason::AlreadyReleased
+                | Reason::Skipped
+                | Reason::Kept
+                | Reason::NoAccount => Err(AccountStoreError::LifecycleMismatch),
+            };
+        }
         Ok(ContinuedLock::Pending(PendingSignIn::new(
             held,
-            Continued::new(row.id),
+            Continued::new(row.id, origin),
         )))
     }
 
