@@ -238,7 +238,10 @@ async fn disabled_auth_is_a_passthrough_that_still_forces_no_store() {
         Some("Basic !!"),
         Some("Basic Og=="),
     ] {
-        assert!(auth.authorize(&request_with(header_value)).await);
+        assert_eq!(
+            auth.authorize(&request_with(header_value)).await,
+            ScrapeAccess::Allowed
+        );
         let mut request = actix_test::TestRequest::get().uri("/metrics");
         if let Some(value) = header_value {
             request = request.insert_header((header::AUTHORIZATION, value));
@@ -345,19 +348,20 @@ async fn caps_hold_end_to_end_for_a_credential_at_the_limits() {
     let user = "u".repeat(MAX_USERNAME_LEN);
     let password = "p".repeat(MAX_PASSWORD_LEN);
     let auth = MetricsBasicAuth::new(config_for(&user, &password), REALM);
-    assert!(
+    assert_eq!(
         auth.authorize(&request_with(Some(&basic(&user, &password))))
-            .await
+            .await,
+        ScrapeAccess::Allowed
     );
-    assert!(
-        !auth
-            .authorize(&request_with(Some(&basic(&user, &format!("{password}p")))))
-            .await
+    assert_eq!(
+        auth.authorize(&request_with(Some(&basic(&user, &format!("{password}p")))))
+            .await,
+        ScrapeAccess::Refused
     );
-    assert!(
-        !auth
-            .authorize(&request_with(Some(&basic(&format!("{user}u"), &password))))
-            .await
+    assert_eq!(
+        auth.authorize(&request_with(Some(&basic(&format!("{user}u"), &password))))
+            .await,
+        ScrapeAccess::Refused
     );
 }
 
@@ -366,14 +370,14 @@ async fn rotation_requires_a_new_snapshot() {
     let first = auth();
     let old = request_with(Some(&basic(USER, PASSWORD)));
     let new = request_with(Some(&basic(USER, "rotated-password")));
-    assert!(first.authorize(&old).await);
-    assert!(!first.authorize(&new).await);
+    assert_eq!(first.authorize(&old).await, ScrapeAccess::Allowed);
+    assert_eq!(first.authorize(&new).await, ScrapeAccess::Refused);
 
     let rotated = MetricsBasicAuth::new(config_for(USER, "rotated-password"), REALM);
-    assert!(!rotated.authorize(&old).await);
-    assert!(rotated.authorize(&new).await);
+    assert_eq!(rotated.authorize(&old).await, ScrapeAccess::Refused);
+    assert_eq!(rotated.authorize(&new).await, ScrapeAccess::Allowed);
     // The earlier instance keeps its own snapshot.
-    assert!(first.authorize(&old).await);
+    assert_eq!(first.authorize(&old).await, ScrapeAccess::Allowed);
 }
 
 #[actix_web::test]
@@ -386,10 +390,10 @@ async fn malformed_stored_hash_fails_closed() {
         },
         REALM,
     );
-    assert!(
-        !auth
-            .authorize(&request_with(Some(&basic(USER, PASSWORD))))
-            .await
+    assert_eq!(
+        auth.authorize(&request_with(Some(&basic(USER, PASSWORD))))
+            .await,
+        ScrapeAccess::Refused
     );
 }
 
@@ -493,7 +497,7 @@ fn saturated_budget_fails_closed_with_a_warning_and_checks_the_password_before_t
             let saturated =
                 tokio::time::timeout(std::time::Duration::from_secs(5), auth.authorize(&valid))
                     .await;
-            assert_eq!(saturated, Ok(false));
+            assert_eq!(saturated, Ok(ScrapeAccess::Refused));
             assert!(logs.text().contains("password budget is saturated"));
             // Capacity, not a fault: DEBUG, never WARN.
             let events = logs.events();
@@ -504,7 +508,7 @@ fn saturated_budget_fails_closed_with_a_warning_and_checks_the_password_before_t
                         && event.field("reason") == Some("password_budget_saturated"))
             );
             // Every worker's clone of the registered `Data` shares the saturated budget.
-            assert!(!auth.clone().authorize(&valid).await);
+            assert_eq!(auth.clone().authorize(&valid).await, ScrapeAccess::Refused);
 
             // The middleware answers the same empty challenge while saturated.
             let calls = Rc::new(Cell::new(0));
@@ -525,7 +529,7 @@ fn saturated_budget_fails_closed_with_a_warning_and_checks_the_password_before_t
             blocker.await.unwrap();
             let recovered = tokio::time::timeout(std::time::Duration::from_secs(10), async {
                 loop {
-                    if auth.authorize(&valid).await {
+                    if auth.authorize(&valid).await == ScrapeAccess::Allowed {
                         break;
                     }
                     tokio::task::yield_now().await;

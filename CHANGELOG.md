@@ -2080,6 +2080,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::
   truncate_error` cuts through `aster_forge_utils::text::FreeText`, which also replaces NUL;
   external auth's provider snapshots replace NUL the same way.
+- **Metrics and middleware flags are enums (breaking, #687)** — `MetricsRecorder` takes
+  `record_http_stream_failure(.., failure: StreamFailure::{Cancelled, Transport})` instead of
+  `cancelled: bool`, and `role_readiness(RoleReadiness::{Ready, NotReady})` instead of `ready: bool`
+  (both at `aster_forge_metrics`'s root). `aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth::authorize`
+  returns `ScrapeAccess::{Allowed, Refused}`, and `NormalizedStringRateLimiter::{new, with_clock}`
+  and `rate_limit::axum::IpRateLimitConfig::{new, with_clock}` take
+  `rate_limit::RateLimitEnforcement::{Enforced, Disabled}` instead of `enabled: bool` (the
+  product maps its TOML toggle once).
 - **Database flags are enums (breaking, #687)** — `aster_forge_db::DbError::PastDeadline` carries
   `cut: DeadlineCut::{Statement, Commit}` instead of `commit_in_flight: bool`.
   `DbQueryMetric::outcome: DbQueryOutcome::{Succeeded, Failed}` replaces `failed: bool`, in the
