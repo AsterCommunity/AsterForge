@@ -22,6 +22,7 @@ use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use super::{
     ConfigAudience, ConfigSensitivity, SeedReport, Seeded, SystemConfigPageRequest,
     SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
+    ValueRewrite,
 };
 use crate::system::{
     CheckedValue, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,
@@ -769,11 +770,12 @@ fn entries_present_and_redact() {
         sensitive.clone().present(|_| panic!("not parsed")).value,
         ConfigValue::redacted()
     );
+    let sensitivity = sensitive.sensitivity();
     assert_eq!(
         config_value_audit_string(
             sensitive.value_type,
             sensitive.value,
-            sensitive.is_sensitive,
+            sensitivity,
             |_| panic!("not parsed"),
         ),
         ConfigValue::REDACTED

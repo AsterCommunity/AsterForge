@@ -217,6 +217,17 @@ pub fn normalize_icon_url_input(value: Option<String>, max_len: usize) -> Result
     Ok(Some(trimmed.to_string()))
 }
 
+/// Whether a provider kind takes an endpoint or issuer field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndpointRequirement {
+    /// The field must be set.
+    Required,
+    /// The field may be set.
+    Optional,
+    /// The provider kind has no such field: a value is refused.
+    Unsupported,
+}
+
 /// Normalizes an issuer URL.
 ///
 /// # Errors
@@ -224,15 +235,21 @@ pub fn normalize_icon_url_input(value: Option<String>, max_len: usize) -> Result
 /// Returns [`ExternalAuthError`] when the provider input violates its format, length, or protocol contract.
 pub fn normalize_issuer_url_input(
     value: Option<String>,
-    required: bool,
+    requirement: EndpointRequirement,
     max_len: usize,
 ) -> Result<Option<String>> {
     let Some(issuer) = normalize_optional_url(value, "issuer_url", max_len)? else {
-        if required {
+        if requirement == EndpointRequirement::Required {
             return Err(ExternalAuthError::invalid("issuer_url", Problem::Empty));
         }
         return Ok(None);
     };
+    if requirement == EndpointRequirement::Unsupported {
+        return Err(ExternalAuthError::invalid(
+            "issuer_url",
+            Problem::NotSupported,
+        ));
+    }
     let parsed = parse_external_auth_url(&issuer, "issuer_url")?;
     if parsed.query().is_some() {
         return Err(ExternalAuthError::invalid("issuer_url", Problem::HasQuery));
@@ -248,18 +265,20 @@ pub fn normalize_issuer_url_input(
 pub fn normalize_manual_endpoint_input(
     value: Option<String>,
     field: &'static str,
-    required: bool,
-    supported: bool,
+    requirement: EndpointRequirement,
     max_len: usize,
 ) -> Result<Option<String>> {
     let endpoint = normalize_optional_url(value, field, max_len)?;
-    if endpoint.is_some() && !supported {
-        return Err(ExternalAuthError::invalid(field, Problem::NotSupported));
+    match (&endpoint, requirement) {
+        (Some(_), EndpointRequirement::Unsupported) => {
+            Err(ExternalAuthError::invalid(field, Problem::NotSupported))
+        }
+        (None, EndpointRequirement::Required) => {
+            Err(ExternalAuthError::invalid(field, Problem::Empty))
+        }
+        (Some(_), EndpointRequirement::Required | EndpointRequirement::Optional)
+        | (None, EndpointRequirement::Optional | EndpointRequirement::Unsupported) => Ok(endpoint),
     }
-    if endpoint.is_none() && required {
-        return Err(ExternalAuthError::invalid(field, Problem::Empty));
-    }
-    Ok(endpoint)
 }
 
 /// Normalizes an allow-list of email domains into a stable JSON string.

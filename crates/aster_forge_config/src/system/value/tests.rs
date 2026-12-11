@@ -1,7 +1,7 @@
 use super::{
-    ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
-    parse_single_string_enum_selection, parse_string_enum_set_selection, present_config_value,
-    string_array, validate_storage_value,
+    ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,
+    config_value_audit_string, parse_single_string_enum_selection, parse_string_enum_set_selection,
+    present_config_value, string_array, validate_storage_value,
 };
 use crate::ConfigValueProblem;
 
@@ -100,7 +100,7 @@ fn config_value_presentation_redacts_and_falls_back_lossily() {
     let value = present_config_value(
         ConfigValueType::StringArray,
         "not json".to_string(),
-        false,
+        ConfigSensitivity::NotSensitive,
         |_| saw_error = true,
     );
     assert!(saw_error);
@@ -109,7 +109,7 @@ fn config_value_presentation_redacts_and_falls_back_lossily() {
     let value = present_config_value(
         ConfigValueType::StringArray,
         r#"["secret"]"#.to_string(),
-        true,
+        ConfigSensitivity::Sensitive,
         |_| unreachable!("redacted values should not parse storage"),
     );
     assert_eq!(
@@ -123,22 +123,24 @@ fn config_value_audit_string_redacts_and_serializes_lossily() {
     let audit = config_value_audit_string(
         ConfigValueType::StringArray,
         r#"["b","a"]"#.to_string(),
-        false,
+        ConfigSensitivity::NotSensitive,
         |_| unreachable!("valid storage should not report errors"),
     );
     assert_eq!(audit, r#"["b","a"]"#);
 
-    let audit =
-        config_value_audit_string(ConfigValueType::String, "secret".to_string(), true, |_| {
-            unreachable!("redacted values should not parse storage")
-        });
+    let audit = config_value_audit_string(
+        ConfigValueType::String,
+        "secret".to_string(),
+        ConfigSensitivity::Sensitive,
+        |_| unreachable!("redacted values should not parse storage"),
+    );
     assert_eq!(audit, ConfigValue::REDACTED);
 
     let mut saw_error = false;
     let audit = config_value_audit_string(
         ConfigValueType::StringArray,
         "not json".to_string(),
-        false,
+        ConfigSensitivity::NotSensitive,
         |_| saw_error = true,
     );
     assert!(saw_error);

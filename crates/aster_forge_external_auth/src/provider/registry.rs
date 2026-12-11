@@ -5,6 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::driver::{
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
+    ProviderEndpoint,
 };
 use super::kind::ExternalAuthProviderKind;
 #[cfg(feature = "github")]
@@ -85,7 +86,8 @@ impl ExternalAuthProviderRegistry {
     /// # Errors
     ///
     /// Returns [`ExternalAuthError::DriverDescriptorMismatch`] when the driver's descriptor names
-    /// another kind; the registry is unchanged.
+    /// another kind, and [`ExternalAuthError::DriverRequiresUnsupportedEndpoint`] when it
+    /// requires a manual endpoint while taking none; the registry is unchanged.
     pub fn register<D>(&mut self, driver: D) -> Result<()>
     where
         D: ExternalAuthProviderDriver + 'static,
@@ -196,13 +198,30 @@ impl ExternalAuthProviderRegistry {
         kind: ExternalAuthProviderKind,
         descriptor: &ExternalAuthProviderDescriptor,
     ) -> Result<()> {
-        if descriptor.kind == kind {
-            return Ok(());
+        if descriptor.kind != kind {
+            return Err(ExternalAuthError::DriverDescriptorMismatch {
+                kind,
+                described: descriptor.kind,
+            });
         }
-        Err(ExternalAuthError::DriverDescriptorMismatch {
-            kind,
-            described: descriptor.kind,
-        })
+        if !descriptor.manual_endpoint_configuration_supported {
+            for (endpoint, required) in [
+                (
+                    ProviderEndpoint::Authorization,
+                    descriptor.authorization_url_required,
+                ),
+                (ProviderEndpoint::Token, descriptor.token_url_required),
+                (ProviderEndpoint::Userinfo, descriptor.userinfo_url_required),
+            ] {
+                if required {
+                    return Err(ExternalAuthError::DriverRequiresUnsupportedEndpoint {
+                        kind,
+                        endpoint,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     #[cfg(any(

@@ -4,7 +4,6 @@
 //! texts.
 
 use aster_forge_db::ExecuteSql as _;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use crate::stage::{Identity, NoAccount};
@@ -24,8 +23,8 @@ use crate::external::store::{
     IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
 };
 use crate::external::testing::{
-    Backend, NoProduct, SecondsClock, accounts_of, hold, lock, racing_connections, seed_accounts,
-    stores,
+    Backend, NoProduct, SecondsClock, accounts_of, hold, independent_connections, lock,
+    racing_connections, seed_accounts, stores,
 };
 use aster_forge_db::testing::clock::LockAwareClock;
 use aster_forge_external_auth::ExternalAuthFieldProblem;
@@ -220,12 +219,9 @@ async fn link_and_sign_in_round_trip(backend: Backend) {
         find(&store, (ISSUER, "alice-sub")).await,
         Some(identity.clone())
     );
-    let page = store
-        .list_for_account(ALICE, None, NonZeroU32::new(10).expect("limit"))
-        .await
-        .expect("list");
+    let page = store.list_for_account(ALICE, 10, None).await.expect("list");
     assert_eq!(page.items, vec![identity.clone()]);
-    assert_eq!(page.next, None);
+    assert_eq!((page.total, page.next_cursor), (1, None));
 
     clock.set(T0 + 60);
     let SignIn::Recorded(signed) = sign_in(
@@ -319,7 +315,7 @@ use keys::{identity_keys_are_exact, key_lengths_are_limited};
 mod pages;
 use pages::{
     an_oversized_page_is_clamped, database_errors_hide_driver_text, deletes_replace_the_cascades,
-    pages_are_stable,
+    pages_are_stable, the_total_and_the_page_share_one_snapshot,
 };
 
 async fn contract(backend: Backend) {
@@ -339,6 +335,7 @@ async fn contract(backend: Backend) {
     a_link_rolls_back_with_the_transaction(backend).await;
     pages_are_stable(backend).await;
     an_oversized_page_is_clamped(backend).await;
+    the_total_and_the_page_share_one_snapshot(backend).await;
     deletes_replace_the_cascades(backend).await;
     database_errors_hide_driver_text(backend).await;
 }

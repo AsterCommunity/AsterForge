@@ -2,7 +2,7 @@
 //! part of the judgement, from the profile a driver built and what the product's provider row
 //! says about addresses.
 
-use super::ExternalAuthProfile;
+use super::{EmailVerification, ExternalAuthProfile};
 use crate::provider::{ExternalAuthProviderKind, MicrosoftTenantId};
 
 /// How much a sign-in's claims vouch for the address they report.
@@ -40,7 +40,7 @@ impl ExternalAuthProfile {
     /// its domain after the last `@`), through a provider with `authority`.
     #[must_use]
     pub fn evidence(&self, authority: Authority<'_>, email: &str) -> Evidence {
-        let reports_verified = self.email_verified
+        let reports_verified = self.email_verification == EmailVerification::Verified
             && !matches!(
                 authority.kind,
                 ExternalAuthProviderKind::Microsoft | ExternalAuthProviderKind::Qq
