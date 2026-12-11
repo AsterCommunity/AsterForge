@@ -156,6 +156,52 @@ async fn old_pairs_are_dead(sessions: &Sessions, old: &[&AuthTokenPair], carried
     );
 }
 
+/// What follows a finish in the review session (41): its new refresh token rotates and stays
+/// unrestricted, one audit entry and no mail were written (`audited_before` entries before), and
+/// finishing again from the new pair finds nothing to do and writes nothing.
+async fn after_the_finish(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    sessions: &Sessions,
+    carried: &AuthTokenPair,
+    audited_before: usize,
+) {
+    let Refresh::Rotated(rotated) = refresh(sessions, carried).await else {
+        panic!("the new refresh token works");
+    };
+    let rotated = rotated.into_tokens();
+    assert_eq!(
+        restriction_of(sessions, &rotated.access_token).await,
+        Some(Restriction::None),
+        "a refresh keeps it unrestricted"
+    );
+    let audits = world.audits().await;
+    assert_eq!(audits.len(), audited_before + 1, "one audit entry");
+    assert_eq!(finished(&audits, 41), 1);
+    assert_eq!(
+        notices(world, "password_changed").await,
+        1,
+        "the reset's notice only"
+    );
+
+    assert!(matches!(
+        finish_by(
+            flows,
+            sessions,
+            &review_proof(sessions, &rotated.access_token).await
+        )
+        .await,
+        AccessReviewFinish::NothingToDo
+    ));
+    assert_eq!(find_account(world, 41).await.session_version().value(), 3);
+    assert_eq!(
+        restriction_of(sessions, &rotated.access_token).await,
+        Some(Restriction::None),
+        "the session goes on as it was"
+    );
+    assert_eq!(finished(&world.audits().await, 41), 1, "audited once");
+}
+
 /// The promise of the reset's documentation: reset, sign in (restricted to the review), finish,
 /// and the session goes on unrestricted at a new version, with a new pair. The old pair, its
 /// refresh token included, no longer works; another review session of the account ends; a
@@ -231,40 +277,7 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
         "the reset's version, then the finish's"
     );
     old_pairs_are_dead(&sessions, &[&review, &other], &carried).await;
-    let Refresh::Rotated(rotated) = refresh(&sessions, &carried).await else {
-        panic!("the new refresh token works");
-    };
-    let rotated = rotated.into_tokens();
-    assert_eq!(
-        restriction_of(&sessions, &rotated.access_token).await,
-        Some(Restriction::None),
-        "a refresh keeps it unrestricted"
-    );
-    let audits = world.audits().await;
-    assert_eq!(audits.len(), audited_before + 1, "one audit entry");
-    assert_eq!(finished(&audits, 41), 1);
-    assert_eq!(
-        notices(&world, "password_changed").await,
-        1,
-        "the reset's notice only"
-    );
-
-    assert!(matches!(
-        finish_by(
-            &flows,
-            &sessions,
-            &review_proof(&sessions, &rotated.access_token).await
-        )
-        .await,
-        AccessReviewFinish::NothingToDo
-    ));
-    assert_eq!(find_account(&world, 41).await.session_version().value(), 3);
-    assert_eq!(
-        restriction_of(&sessions, &rotated.access_token).await,
-        Some(Restriction::None),
-        "the session goes on as it was"
-    );
-    assert_eq!(finished(&world.audits().await, 41), 1, "audited once");
+    after_the_finish(&world, &flows, &sessions, &carried, audited_before).await;
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
