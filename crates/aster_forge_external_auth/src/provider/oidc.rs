@@ -494,11 +494,6 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         .map(|value| super::truncate_to_utf8_boundary(&value, OIDC_SNAPSHOT_MAX_LEN))
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the email's validation error holds the claim's value, which never reaches an error \
-              (R1)"
-)]
 pub(super) fn profile_from_id_token(
     claims: &openidconnect::core::CoreIdTokenClaims,
 ) -> Result<ExternalAuthProfile> {
@@ -518,6 +513,11 @@ pub(super) fn profile_from_id_token(
         .map(|email| email.as_str().trim().to_string())
         .filter(|email| !email.is_empty());
     if let Some(email) = email.as_deref() {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the email's validation error holds the claim's value, which never reaches an \
+                      error (R1)"
+        )]
         aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 

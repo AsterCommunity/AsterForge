@@ -406,11 +406,6 @@ pub(super) async fn fetch_userinfo(
     super::logged_step(provider.provider_kind, ProviderStep::Userinfo, result)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the email's validation error holds the claim's value, which never reaches an error \
-              (R1)"
-)]
 pub(super) fn profile_from_userinfo(
     provider: &ExternalAuthProviderConfig,
     userinfo: &Value,
@@ -431,6 +426,11 @@ pub(super) fn profile_from_userinfo(
         .map(|email| email.trim().to_string())
         .filter(|email| !email.is_empty());
     if let Some(email) = email.as_deref() {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the email's validation error holds the claim's value, which never reaches an \
+                      error (R1)"
+        )]
         aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 

@@ -604,10 +604,6 @@ impl WindowsFetchDataTransfer {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
-    )]
     pub fn from_response(
         snapshot: &WindowsFetchDataSnapshot,
         revision: &ContentRevision,
@@ -628,11 +624,21 @@ impl WindowsFetchDataTransfer {
                 "hydrated response size does not match callback file size",
             ));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryFromIntError` says only that the value does not fit, which the error \
+                      says"
+        )]
         let offset = i64::try_from(offset)
             .map_err(|_| invalid_transfer("transfer offset exceeds signed CFAPI boundary"))?;
         if bytes.is_empty() {
             return Err(invalid_transfer("successful transfer must contain bytes"));
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryFromIntError` says only that the value does not fit, which the error \
+                      says"
+        )]
         let length = i64::try_from(bytes.len())
             .map_err(|_| invalid_transfer("transfer length exceeds signed CFAPI boundary"))?;
         Ok(Self {

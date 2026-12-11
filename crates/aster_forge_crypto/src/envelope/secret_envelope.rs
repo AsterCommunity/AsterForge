@@ -74,27 +74,30 @@ pub fn decrypt_secret(
         .map_err(|_| CryptoError::SecretEnvelopeAuthentication)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "HKDF's `InvalidLength` and the cipher's `InvalidLength` say only that a length was \
-              wrong, which the variant already says, and key material never reaches an error"
-)]
 fn cipher(master_key: &[u8], context: &[u8]) -> Result<Aes256Gcm> {
     if context.is_empty() {
         return Err(CryptoError::InvalidSecretEnvelopePolicy);
     }
     let hkdf = Hkdf::<Sha256>::new(None, master_key);
     let mut key = [0_u8; KEY_LEN];
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "HKDF's `InvalidLength` and the cipher's `InvalidLength` say only that a length \
+                  was wrong, which the variant already says, and key material never reaches an \
+                  error"
+    )]
     hkdf.expand(context, &mut key)
         .map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)?;
-    Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the cipher's `InvalidLength` says only that the key length was wrong, which the \
+                  variant says; key material never reaches an error"
+    )]
+    let cipher =
+        Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)?;
+    Ok(cipher)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a wrong nonce length and `aead::Error` (opaque on purpose) carry nothing beyond the \
-              variant"
-)]
 fn encrypt_secret_with_nonce(
     master_key: &[u8],
     context: &[u8],
@@ -102,12 +105,27 @@ fn encrypt_secret_with_nonce(
     plaintext: &[u8],
     nonce: &[u8],
 ) -> Result<String> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a wrong nonce length and `aead::Error` (opaque on purpose) carry nothing beyond \
+                  the variant"
+    )]
     let nonce: [u8; NONCE_LEN] = nonce
         .try_into()
         .map_err(|_| CryptoError::InvalidSecretEnvelopePolicy)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a wrong nonce length and `aead::Error` (opaque on purpose) carry nothing beyond \
+                  the variant"
+    )]
     let nonce = AesNonce::try_from(nonce.as_slice())
         .map_err(|_| CryptoError::InvalidSecretEnvelopePolicy)?;
     let cipher = cipher(master_key, context)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a wrong nonce length and `aead::Error` (opaque on purpose) carry nothing beyond \
+                  the variant"
+    )]
     let ciphertext = cipher
         .encrypt(
             &nonce,

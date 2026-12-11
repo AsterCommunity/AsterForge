@@ -94,19 +94,20 @@ impl PasswordHashWorkFactor {
         self.output_length
     }
 
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the problem names the rejection, and argon2's error type stays out of the \
-                  public API (R4)"
-    )]
     fn params(self) -> Result<Params> {
-        Params::new(
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the problem names the rejection, and argon2's error type stays out of the \
+                      public API (R4)"
+        )]
+        let params = Params::new(
             self.memory_kib,
             self.iterations,
             self.parallelism,
             Some(self.output_length),
         )
-        .map_err(|_| policy_error("work_factor", PasswordHashPolicyProblem::Argon2Rejected))
+        .map_err(|_| policy_error("work_factor", PasswordHashPolicyProblem::Argon2Rejected))?;
+        Ok(params)
     }
 }
 

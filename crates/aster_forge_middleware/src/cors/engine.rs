@@ -17,11 +17,6 @@ pub(crate) enum CorsDecision {
     Actual(String),
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "http's `ToStrError` is opaque, and the origin parser's error adds nothing a caller \
-              branches on; the request's value never reaches the error (R1)"
-)]
 pub(crate) fn evaluate(
     method: &str,
     headers: &HeaderMap,
@@ -35,12 +30,22 @@ pub(crate) fn evaluate(
     if !policy.enforces_requests() {
         return Ok(CorsDecision::Pass);
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "http's `ToStrError` is opaque, and the origin parser's error adds nothing a \
+                  caller branches on; the request's value never reaches the error (R1)"
+    )]
     let origin = origin.to_str().map_err(|_| {
         CorsMiddlewareError::new(
             CorsMiddlewareErrorKind::InvalidRequest,
             "invalid Origin header",
         )
     })?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "http's `ToStrError` is opaque, and the origin parser's error adds nothing a \
+                  caller branches on; the request's value never reaches the error (R1)"
+    )]
     let origin = aster_forge_utils::url::normalize_origin_with_additional_schemes(
         origin,
         false,
@@ -82,11 +87,6 @@ fn rejected(reason: CorsRejection) -> CorsDecision {
     aster_forge_logging::debug!(reason = reason.as_str(), "CORS refused the request");
     CorsDecision::Reject(reason)
 }
-#[expect(
-    clippy::map_err_ignore,
-    reason = "http's header errors are opaque: they say only that a name or value is invalid, \
-              which the error says"
-)]
 fn requested_headers_are_allowed(
     headers: &HeaderMap,
     config: &CorsSettings,
@@ -95,6 +95,11 @@ fn requested_headers_are_allowed(
         return Ok(true);
     };
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "http's header errors are opaque: they say only that a name or value is invalid, \
+                  which the error says"
+    )]
     let request_headers = request_headers.to_str().map_err(|_| {
         CorsMiddlewareError::new(
             CorsMiddlewareErrorKind::InvalidRequest,
@@ -229,14 +234,14 @@ pub(crate) fn apply_rejection_headers(headers: &mut HeaderMap) -> Result<(), Cor
     Ok(())
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "http's header errors are opaque: they say only that a name or value is invalid, \
-              which the error says"
-)]
 fn ensure_vary(headers: &mut HeaderMap, value: &str) -> Result<(), CorsMiddlewareError> {
     let mut values = std::collections::BTreeMap::new();
     for existing in headers.get_all(header::VARY) {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "http's header errors are opaque: they say only that a name or value is \
+                      invalid, which the error says"
+        )]
         let existing = existing.to_str().map_err(|_| {
             CorsMiddlewareError::new(
                 CorsMiddlewareErrorKind::InvalidResponse,
@@ -267,16 +272,17 @@ fn ensure_vary(headers: &mut HeaderMap, value: &str) -> Result<(), CorsMiddlewar
     Ok(())
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "http's header errors are opaque: they say only that a name or value is invalid, \
-              which the error says"
-)]
 fn header_value(
     value: &str,
     error_message: &'static str,
 ) -> Result<HeaderValue, CorsMiddlewareError> {
-    HeaderValue::from_str(value).map_err(|_| {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "http's `InvalidHeaderValue` is opaque: it says only that the value is invalid, \
+                  which the error says"
+    )]
+    let value = HeaderValue::from_str(value).map_err(|_| {
         CorsMiddlewareError::new(CorsMiddlewareErrorKind::InvalidResponse, error_message)
-    })
+    })?;
+    Ok(value)
 }

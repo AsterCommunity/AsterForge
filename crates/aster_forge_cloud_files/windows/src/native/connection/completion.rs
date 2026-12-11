@@ -71,10 +71,6 @@ pub(super) fn fail_preflight_request(
     }
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
-)]
 pub(crate) fn complete_preflight(
     snapshot: &WindowsPreflightSnapshot,
     failure: WindowsFetchDataFailure,
@@ -92,6 +88,10 @@ pub(crate) fn complete_preflight(
         WindowsPreflightSnapshot::Rename { .. } => PreflightKind::Rename,
     };
     let info = snapshot.info();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     let validation_range = match snapshot {
         WindowsPreflightSnapshot::ValidateData { range, .. } => Some((
             i64::try_from(range.offset())
@@ -185,10 +185,6 @@ pub(crate) fn report_fetch_progress(
     .map_err(Into::into)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
-)]
 pub(crate) fn restart_fetch_hydration(
     snapshot: &WindowsFetchDataSnapshot,
     replacement: &WindowsRestartHydration,
@@ -196,6 +192,10 @@ pub(crate) fn restart_fetch_hydration(
     let info = snapshot.info();
     let metadata = replacement.metadata().map(native_fs_metadata);
     let identity = replacement.identity();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     let identity_length = match identity {
         Some(identity) => u32::try_from(identity.len()).map_err(|_| {
             WindowsCloudFilesError::FileIdentityTooLarge {

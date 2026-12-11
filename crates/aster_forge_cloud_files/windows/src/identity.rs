@@ -25,10 +25,6 @@ impl WindowsFileIdentity {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
-    )]
     pub fn encode(key: &CloudItemKey) -> Result<Self> {
         let fields = [
             key.scope().namespace_id().as_str().as_bytes(),
@@ -54,6 +50,11 @@ impl WindowsFileIdentity {
         encoded.extend_from_slice(MAGIC);
         encoded.push(FORMAT_VERSION);
         for field in fields {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "`TryFromIntError` says only that the value does not fit, which the error \
+                          says"
+            )]
             let len = u32::try_from(field.len()).map_err(|_| {
                 WindowsCloudFilesError::FileIdentityTooLarge {
                     actual: field.len(),
@@ -133,11 +134,6 @@ fn validate_size(actual: usize) -> Result<()> {
     Ok(())
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the identity comes from the platform: the reason names the rule it broke, and \
-              `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
-)]
 fn decode_bytes(bytes: &[u8]) -> Result<CloudItemKey> {
     let truncated = || invalid("identity envelope is truncated");
     if bytes.len() < HEADER_LEN {
@@ -157,6 +153,11 @@ fn decode_bytes(bytes: &[u8]) -> Result<CloudItemKey> {
         let (raw, tail) = rest
             .split_first_chunk::<4>()
             .ok_or_else(|| invalid("identity length table is truncated"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the identity comes from the platform: the reason names the rule it broke, \
+                      and `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+        )]
         *length = usize::try_from(u32::from_le_bytes(*raw))
             .map_err(|_| invalid("identity field length cannot be represented"))?;
         rest = tail;
@@ -176,6 +177,11 @@ fn decode_bytes(bytes: &[u8]) -> Result<CloudItemKey> {
         let (field, tail) = rest
             .split_at_checked(length)
             .ok_or_else(|| invalid("identity field lengths do not match the envelope"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the identity comes from the platform: the reason names the rule it broke, \
+                      and `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+        )]
         let value =
             std::str::from_utf8(field).map_err(|_| invalid("identity field is not UTF-8"))?;
         fields.push(value.to_owned());

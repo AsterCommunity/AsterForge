@@ -33,12 +33,12 @@ impl MacosFileProviderItemVersion {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the constant is a valid revision, so the error is unreachable and carries \
-                  nothing"
-    )]
     pub fn directory(metadata: MetadataRevision) -> Result<Self> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the constant is a valid revision, so the error is unreachable and carries \
+                      nothing"
+        )]
         let content = ContentRevision::from_slice(DIRECTORY_CONTENT_VERSION).map_err(|_| {
             MacosBridgeError::InvalidItemVersion {
                 reason: "directory content version could not be represented",

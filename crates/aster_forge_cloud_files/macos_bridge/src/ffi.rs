@@ -116,16 +116,16 @@ impl MacosFfiResult {
 
 /// Creates one accepting extension session generation.
 #[unsafe(no_mangle)]
-#[expect(
-    clippy::map_err_ignore,
-    reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it is not \
-              kept"
-)]
 pub extern "C" fn aster_forge_cloud_files_macos_session_create(
     generation: u64,
 ) -> MacosFfiSessionResult {
     let result =
         std::panic::catch_unwind(AssertUnwindSafe(|| {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind \
+                          it is not kept"
+            )]
             let generation = aster_forge_cloud_files_core::SessionGeneration::new(generation)
                 .map_err(|_| MacosBridgeError::InvalidFfiInput {
                     reason: "extension session generation must be non-zero",
@@ -154,11 +154,6 @@ pub extern "C" fn aster_forge_cloud_files_macos_session_create(
 ///
 /// `session` must be a live unreleased handle returned by this library.
 #[unsafe(no_mangle)]
-#[expect(
-    clippy::map_err_ignore,
-    reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it is not \
-              kept"
-)]
 pub unsafe extern "C" fn aster_forge_cloud_files_macos_session_begin_request(
     session: MacosFfiSessionHandle,
     generation: u64,
@@ -167,6 +162,11 @@ pub unsafe extern "C" fn aster_forge_cloud_files_macos_session_begin_request(
         std::panic::catch_unwind(AssertUnwindSafe(|| {
             // SAFETY: required by this exported function's handle contract.
             let session = unsafe { MacosExtensionSession::clone_from_ffi_handle(session.raw) }?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind \
+                          it is not kept"
+            )]
             let generation = aster_forge_cloud_files_core::SessionGeneration::new(generation)
                 .map_err(|_| MacosBridgeError::InvalidFfiInput {
                     reason: "request generation must be non-zero",
@@ -259,11 +259,6 @@ pub unsafe extern "C" fn aster_forge_cloud_files_macos_session_release(
 /// Every non-null pointer must reference its declared readable byte length for this call. The
 /// referenced memory must not be mutated concurrently.
 #[unsafe(no_mangle)]
-#[expect(
-    clippy::map_err_ignore,
-    reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it is not \
-              kept"
-)]
 pub unsafe extern "C" fn aster_forge_cloud_files_macos_identifier_encode(
     namespace_ptr: *const u8,
     namespace_len: usize,
@@ -285,13 +280,28 @@ pub unsafe extern "C" fn aster_forge_cloud_files_macos_identifier_encode(
                 reason: "FFI identity fields must not contain NUL",
             });
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it \
+                      is not kept"
+        )]
         let namespace =
             CloudNamespaceId::new(namespace).map_err(|_| MacosBridgeError::InvalidFfiInput {
                 reason: "FFI namespace must not be empty",
             })?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it \
+                      is not kept"
+        )]
         let root = CloudRootId::new(root).map_err(|_| MacosBridgeError::InvalidFfiInput {
             reason: "FFI root must not be empty",
         })?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it \
+                      is not kept"
+        )]
         let item = CloudItemId::new(item).map_err(|_| MacosBridgeError::InvalidFfiInput {
             reason: "FFI item must not be empty",
         })?;
@@ -387,11 +397,6 @@ fn ffi_code(operation: impl FnOnce() -> Result<()>) -> MacosErrorCode {
     }
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it is not \
-              kept"
-)]
 unsafe fn read_utf8(pointer: *const u8, length: usize, maximum_length: usize) -> Result<String> {
     if length == 0 {
         return Err(MacosBridgeError::InvalidFfiInput {
@@ -411,6 +416,11 @@ unsafe fn read_utf8(pointer: *const u8, length: usize, maximum_length: usize) ->
     // SAFETY: the C caller promises `pointer` references `length` readable bytes for this call.
     // The slice is copied into an owned `String` before the function returns.
     let bytes = unsafe { std::slice::from_raw_parts(pointer, length) };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "an FFI failure crosses to Swift as a fixed reason; the Rust error behind it is \
+                  not kept"
+    )]
     let text = std::str::from_utf8(bytes).map_err(|_| MacosBridgeError::InvalidFfiInput {
         reason: "FFI string is not valid UTF-8",
     })?;

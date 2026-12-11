@@ -71,13 +71,13 @@ impl OtlpMetricsConfig {
     /// # Errors
     /// Returns a redacted error for invalid endpoints, headers, timeouts or size limits, and
     /// [`MetricError::Tls`] for an `https` endpoint when `aster_forge_http` has no TLS backend.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the problem enum classifies the refusal, and the configured value never reaches \
-                  the error (R1)"
-    )]
     pub fn validate(&self) -> MetricResult<()> {
         const ENDPOINT: &str = "observability.otlp_metrics.endpoint";
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the problem enum classifies the refusal, and the configured value never \
+                      reaches the error (R1)"
+        )]
         let url = reqwest::Url::parse(&self.endpoint)
             .map_err(|_| MetricError::config(ENDPOINT, MetricConfigProblem::NotUrl))?;
         if !matches!(url.scheme(), "http" | "https") {
@@ -137,6 +137,11 @@ impl OtlpMetricsConfig {
             ));
         }
         for (key, value) in &self.headers {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the problem enum classifies the refusal, and the configured value never \
+                          reaches the error (R1)"
+            )]
             let name = reqwest::header::HeaderName::from_bytes(key.as_bytes()).map_err(|_| {
                 MetricError::config(
                     "observability.otlp_metrics.headers",
@@ -247,14 +252,14 @@ impl HttpExporter {
         .connect_timeout(config.timeout)
     }
 
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "a thread's panic payload cannot become a source, and `MetricError` keeps no \
-                  third-party error (R4)"
-    )]
     fn new(config: OtlpMetricsConfig, diagnostics: OtlpExportDiagnostics) -> MetricResult<Self> {
         let builder = Self::http_builder(&config);
         // reqwest's blocking client must be built outside an async runtime.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a thread's panic payload cannot become a source, and the client builder's \
+                      error is reqwest's, which `MetricError` never keeps (R4)"
+        )]
         let client = std::thread::spawn(move || builder.build_blocking())
             .join()
             .map_err(|_| MetricError::Initialization)?
@@ -267,11 +272,6 @@ impl HttpExporter {
         })
     }
 
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "reqwest's error can carry the endpoint URL, which never reaches an error (R4); \
-                  `record` counts and edge-logs the failure"
-    )]
     fn send(&self, metrics: &ResourceMetrics) -> MetricResult<()> {
         use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
         for scope in metrics.scope_metrics() {
@@ -296,6 +296,11 @@ impl HttpExporter {
         for (key, value) in &self.config.headers {
             builder = builder.header(key, value);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "reqwest's error can carry the endpoint URL, which never reaches an error \
+                      (R4); `record` counts and edge-logs the failure"
+        )]
         let response = builder
             .body(request.encode_to_vec())
             .send()
@@ -304,6 +309,11 @@ impl HttpExporter {
             return Err(MetricError::Export);
         }
         let mut bytes = Vec::new();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the body read fails with reqwest's error inside an `io::Error`, which can \
+                      carry the endpoint URL (R4); `record` counts and edge-logs the failure"
+        )]
         response
             .take((self.config.max_response_bytes as u64).saturating_add(1))
             .read_to_end(&mut bytes)
@@ -311,6 +321,11 @@ impl HttpExporter {
         if bytes.len() > self.config.max_response_bytes {
             return Err(MetricError::Export);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "prost's `DecodeError` describes the collector's reply bytes, which never go \
+                      into an error; `record` counts and edge-logs the failure"
+        )]
         let response = ExportMetricsServiceResponse::decode(bytes.as_slice())
             .map_err(|_| MetricError::Export)?;
         if response.partial_success.is_some_and(|partial| {
@@ -370,10 +385,6 @@ impl HttpExporter {
 }
 
 impl PushMetricExporter for HttpExporter {
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the SDK's error takes only a message; `record` has already recorded the failure"
-    )]
     fn export(
         &self,
         metrics: &ResourceMetrics,
@@ -384,9 +395,14 @@ impl PushMetricExporter for HttpExporter {
         // retried with the next cumulative snapshot.
         let result = self.send(metrics);
         self.record(result.as_ref());
-        std::future::ready(
-            result.map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into())),
-        )
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error takes only a message; `record` has already recorded the \
+                      failure"
+        )]
+        let result =
+            result.map_err(|_| OTelSdkError::InternalFailure("OTLP metrics export failed".into()));
+        std::future::ready(result)
     }
     fn force_flush(&self) -> OTelSdkResult {
         Ok(())

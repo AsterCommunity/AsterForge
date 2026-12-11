@@ -25,10 +25,6 @@ pub(crate) const TAG_LEN: usize = 16;
 /// parts, a nonce that is not 12 bytes of unpadded URL-safe base64, a ciphertext shorter than the
 /// 16-byte tag) and
 /// [`CryptoError::UnsupportedSecretEnvelopeVersion`] for another version.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed envelope reports no detail: no oracle for an attacker probing envelopes"
-)]
 pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
     let mut parts = envelope.split(':');
     let version = parts.next().ok_or(CryptoError::InvalidSecretEnvelope)?;
@@ -41,12 +37,27 @@ pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
         return Err(CryptoError::UnsupportedSecretEnvelopeVersion);
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed envelope reports no detail: no oracle for an attacker probing \
+                  envelopes"
+    )]
     let nonce = URL_SAFE_NO_PAD
         .decode(nonce)
         .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed envelope reports no detail: no oracle for an attacker probing \
+                  envelopes"
+    )]
     let nonce: [u8; NONCE_LEN] = nonce
         .try_into()
         .map_err(|_| CryptoError::InvalidSecretEnvelope)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed envelope reports no detail: no oracle for an attacker probing \
+                  envelopes"
+    )]
     let ciphertext = URL_SAFE_NO_PAD
         .decode(ciphertext)
         .map_err(|_| CryptoError::InvalidSecretEnvelope)?;

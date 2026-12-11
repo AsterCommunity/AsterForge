@@ -254,11 +254,6 @@ impl Outputs {
 /// Installs `tracing-log` as the global `log` logger, so `log`-only crates reach the same
 /// filter and outputs; with [`LogTarget::Installed`], checks the product's logger is there
 /// instead. Runs before the subscriber is installed, so a failure leaves no subscriber behind.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`SetLoggerError` says only that a logger is installed already, which the variant \
-              says"
-)]
 fn install_log_bridge(
     #[cfg_attr(
         not(feature = "log"),
@@ -279,10 +274,16 @@ fn install_log_bridge(
             Err(_) => Ok(()),
         };
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`SetLoggerError` says only that a logger is installed already, which the variant \
+                  says"
+    )]
     tracing_log::LogTracer::builder()
         .with_max_level(max_level.to_log())
         .init()
-        .map_err(|_| LoggingInitError::LogLoggerInstalled)
+        .map_err(|_| LoggingInitError::LogLoggerInstalled)?;
+    Ok(())
 }
 
 #[cfg(test)]

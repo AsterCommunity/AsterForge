@@ -89,11 +89,6 @@ impl MacosFileProviderIdentifier {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "an identifier is untrusted input from the File Provider: the reason names the \
-                  rule it broke, and the decoder's error is not kept"
-    )]
     pub fn parse(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
         if value.len() > MAX_FILE_PROVIDER_IDENTIFIER_BYTES {
@@ -125,12 +120,22 @@ impl MacosFileProviderIdentifier {
             if field.is_empty() {
                 return Err(invalid("identifier field must not be empty"));
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "an identifier is untrusted input from the File Provider: the reason \
+                          names the rule it broke, and the decoder's error is not kept"
+            )]
             let bytes = URL_SAFE_NO_PAD
                 .decode(field)
                 .map_err(|_| invalid("identifier field is not canonical base64url"))?;
             if bytes.len() > MAX_IDENTITY_FIELD_BYTES {
                 return Err(invalid("identifier field exceeds the accepted byte length"));
             }
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "an identifier is untrusted input from the File Provider: the reason \
+                          names the rule it broke, and the decoder's error is not kept"
+            )]
             let text = String::from_utf8(bytes)
                 .map_err(|_| invalid("identifier field is not valid UTF-8"))?;
             if URL_SAFE_NO_PAD.encode(text.as_bytes()) != field {
@@ -148,10 +153,25 @@ impl MacosFileProviderIdentifier {
         let item = decoded
             .next()
             .ok_or_else(|| invalid("identifier item is missing"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an identifier is untrusted input from the File Provider: the reason names \
+                      the rule it broke, and the decoder's error is not kept"
+        )]
         let namespace = CloudNamespaceId::new(namespace)
             .map_err(|_| invalid("identifier namespace must not be empty"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an identifier is untrusted input from the File Provider: the reason names \
+                      the rule it broke, and the decoder's error is not kept"
+        )]
         let root =
             CloudRootId::new(root).map_err(|_| invalid("identifier root must not be empty"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an identifier is untrusted input from the File Provider: the reason names \
+                      the rule it broke, and the decoder's error is not kept"
+        )]
         let item =
             CloudItemId::new(item).map_err(|_| invalid("identifier item must not be empty"))?;
         let key = CloudItemKey::new(CloudScope::new(namespace, root), item);

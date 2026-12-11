@@ -471,11 +471,6 @@ fn header_name_error(_: &InvalidHeaderName) -> CsrfError {
 ///
 /// # Errors
 /// Returns a classified error for malformed or oversized input.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
-              nothing a caller branches on, and the request's value never reaches the error (R1)"
-)]
 pub(crate) fn request_origin(scheme: &str, host: &str) -> Result<String> {
     ensure_value_len(
         scheme,
@@ -489,21 +484,30 @@ pub(crate) fn request_origin(scheme: &str, host: &str) -> Result<String> {
         "request host is too long",
         CsrfErrorKind::RequestHostInvalid,
     )?;
-    normalize_origin(
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
+                  nothing a caller branches on, and the request's value never reaches the error \
+                  (R1)"
+    )]
+    let origin = normalize_origin(
         &format!("{scheme}://{host}"),
         CsrfErrorKind::RequestHostInvalid,
     )
-    .map_err(|_| CsrfError::new(CsrfErrorKind::RequestHostInvalid, "invalid request host"))
+    .map_err(|_| CsrfError::new(CsrfErrorKind::RequestHostInvalid, "invalid request host"))?;
+    Ok(origin)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
-              nothing a caller branches on, and the request's value never reaches the error (R1)"
-)]
 fn normalize_origin(origin: &str, kind: CsrfErrorKind) -> Result<String> {
-    aster_forge_utils::url::normalize_origin(origin, false)
-        .map_err(|_| CsrfError::new(kind, "invalid origin"))
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
+                  nothing a caller branches on, and the request's value never reaches the error \
+                  (R1)"
+    )]
+    let origin = aster_forge_utils::url::normalize_origin(origin, false)
+        .map_err(|_| CsrfError::new(kind, "invalid origin"))?;
+    Ok(origin)
 }
 
 fn origin_is_trusted(origin: &str, request_origin: &str, public_site_origins: &[String]) -> bool {
@@ -539,11 +543,6 @@ fn ensure_value_len(
     Ok(())
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
-              nothing a caller branches on, and the request's value never reaches the error (R1)"
-)]
 fn origin_from_url(url: &str) -> Result<String> {
     let (scheme, rest) = url.split_once("://").ok_or_else(|| {
         CsrfError::new(
@@ -568,7 +567,13 @@ fn origin_from_url(url: &str) -> Result<String> {
         CsrfErrorKind::RequestRefererInvalid,
     )?;
 
-    normalize_origin(
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
+                  nothing a caller branches on, and the request's value never reaches the error \
+                  (R1)"
+    )]
+    let origin = normalize_origin(
         &format!("{}://{}", scheme.to_ascii_lowercase(), authority),
         CsrfErrorKind::RequestRefererInvalid,
     )
@@ -577,7 +582,8 @@ fn origin_from_url(url: &str) -> Result<String> {
             CsrfErrorKind::RequestRefererInvalid,
             "invalid Referer header",
         )
-    })
+    })?;
+    Ok(origin)
 }
 
 /// Compares decoded double-submit values in constant time for equal-length tokens.

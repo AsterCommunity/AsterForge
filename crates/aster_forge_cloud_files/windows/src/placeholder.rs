@@ -36,10 +36,6 @@ impl WindowsPlaceholderMetadata {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
-    )]
     pub fn from_item(item: &CloudItem, times: WindowsFileTimes) -> Result<Self> {
         let (file_size, file_attributes) = match item.kind() {
             CloudItemKind::File => {
@@ -48,6 +44,11 @@ impl WindowsPlaceholderMetadata {
                         .ok_or(WindowsCloudFilesError::InvalidPlaceholderMetadata {
                             reason: "file item is missing content metadata",
                         })?;
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "`TryFromIntError` says only that the value does not fit, which the \
+                              error says"
+                )]
                 let file_size = i64::try_from(content.size()).map_err(|_| {
                     WindowsCloudFilesError::FileSizeTooLarge {
                         size: content.size(),

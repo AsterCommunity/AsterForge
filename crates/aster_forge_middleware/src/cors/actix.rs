@@ -256,19 +256,24 @@ where
 }
 
 // Actix uses http 0.2; the shared engine and Axum use http 1.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "http's header errors are opaque: they say only that a name or value is invalid, \
-              which the error says"
-)]
 fn to_http_headers(
     headers: &HeaderMap,
     kind: CorsMiddlewareErrorKind,
 ) -> Result<http::HeaderMap, CorsMiddlewareError> {
     let mut result = http::HeaderMap::new();
     for (name, value) in headers {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "http's header errors are opaque: they say only that a name or value is \
+                      invalid, which the error says"
+        )]
         let name = http::HeaderName::from_bytes(name.as_str().as_bytes())
             .map_err(|_| CorsMiddlewareError::new(kind, "invalid header name"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "http's header errors are opaque: they say only that a name or value is \
+                      invalid, which the error says"
+        )]
         let value = http::HeaderValue::from_bytes(value.as_bytes())
             .map_err(|_| CorsMiddlewareError::new(kind, "invalid header value"))?;
         result.append(name, value);
@@ -276,23 +281,28 @@ fn to_http_headers(
     Ok(result)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "http's header errors are opaque: they say only that a name or value is invalid, \
-              which the error says"
-)]
 fn replace_headers(
     headers: &mut HeaderMap,
     values: &http::HeaderMap,
 ) -> Result<(), CorsMiddlewareError> {
     let mut result = HeaderMap::new();
     for (name, value) in values {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "http's header errors are opaque: they say only that a name or value is \
+                      invalid, which the error says"
+        )]
         let name = header::HeaderName::from_bytes(name.as_str().as_bytes()).map_err(|_| {
             CorsMiddlewareError::new(
                 CorsMiddlewareErrorKind::InvalidResponse,
                 "invalid header name",
             )
         })?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "http's header errors are opaque: they say only that a name or value is \
+                      invalid, which the error says"
+        )]
         let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| {
             CorsMiddlewareError::new(
                 CorsMiddlewareErrorKind::InvalidResponse,

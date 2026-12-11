@@ -257,11 +257,6 @@ fn github_emails_url(provider: &ExternalAuthProviderConfig) -> Result<String> {
     Ok(parsed.to_string())
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the email's validation error holds the claim's value, which never reaches an error \
-              (R1)"
-)]
 fn select_verified_primary_email(emails: Vec<GitHubEmail>) -> Result<Option<String>> {
     let Some(email) = emails
         .into_iter()
@@ -271,6 +266,11 @@ fn select_verified_primary_email(emails: Vec<GitHubEmail>) -> Result<Option<Stri
     else {
         return Ok(None);
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the email's validation error holds the claim's value, which never reaches an \
+                  error (R1)"
+    )]
     aster_forge_validation::email::validate_email(&email).map_err(|_| {
         ExternalAuthError::provider(
             ProviderStep::Emails,

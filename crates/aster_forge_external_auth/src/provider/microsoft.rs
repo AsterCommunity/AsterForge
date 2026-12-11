@@ -521,11 +521,6 @@ fn append_well_known_openid_configuration(mut issuer: reqwest::Url) -> Result<re
     Ok(issuer)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the issuer is provider input: the problem classifies the refusal, and the parser's \
-              error is not kept"
-)]
 fn validate_microsoft_discovery_issuer(
     configured_issuer: &str,
     discovery_issuer: &str,
@@ -550,8 +545,14 @@ fn validate_microsoft_discovery_issuer(
     if discovery_issuer == expected_template {
         return Ok(());
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "any refusal of the token-issuer rules is an issuer mismatch at discovery; the \
+                  finer refusal is not kept"
+    )]
     validate_microsoft_token_issuer(configured_issuer, discovery_issuer, ProviderStep::Discovery)
-        .map_err(|_| rejected_discovery_issuer(ProviderProblem::IssuerMismatch))
+        .map_err(|_| rejected_discovery_issuer(ProviderProblem::IssuerMismatch))?;
+    Ok(())
 }
 
 /// The discovery document's issuer is not the configured one.
@@ -629,11 +630,6 @@ fn microsoft_tenant_from_issuer_string(value: &str) -> Result<String> {
 /// `common`, `organizations`, and `consumers` may receive tokens issued by a
 /// concrete tenant under `login.microsoftonline.com`, constrained by each
 /// alias' account-type semantics.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the issuer is provider input: the problem classifies the refusal, and the parser's \
-              error is not kept"
-)]
 fn validate_microsoft_token_issuer(
     configured_issuer: &str,
     token_issuer: &str,
@@ -645,6 +641,11 @@ fn validate_microsoft_token_issuer(
     let configured = parse_issuer_url(configured_issuer)?;
     let invalid_issuer =
         || ExternalAuthError::provider(step, ProviderProblem::InvalidClaim { claim: "issuer" });
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the issuer is provider input: the problem classifies the refusal, and the \
+                  parser's error is not kept"
+    )]
     let token = reqwest::Url::parse(token_issuer).map_err(|_| invalid_issuer())?;
     if configured.scheme() == "http" && configured.host_str().is_some_and(is_loopback_host) {
         return Err(ExternalAuthError::provider(
@@ -662,6 +663,11 @@ fn validate_microsoft_token_issuer(
         ));
     }
     let configured_tenant = microsoft_tenant_from_issuer_url(&configured)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the issuer is provider input: the problem classifies the refusal, and the \
+                  parser's error is not kept"
+    )]
     let token_tenant = microsoft_tenant_from_issuer_url(&token).map_err(|_| invalid_issuer())?;
     if is_microsoft_token_tenant_allowed_for_configured_tenant(&configured_tenant, &token_tenant) {
         return Ok(());
