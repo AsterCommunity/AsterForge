@@ -66,7 +66,7 @@ pub struct ApiErrorInfo<D = ()> {
 /// ```
 ///
 /// Callers cannot bypass state validation with a struct literal:
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use aster_forge_api::response::ApiResponse;
 /// let response = ApiResponse::<(), u8> {
 ///     code: 0, msg: String::new(), data: Some(()), error: None,

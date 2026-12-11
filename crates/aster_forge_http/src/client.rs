@@ -48,19 +48,19 @@ pub trait HttpObserver: Send + Sync {
 /// except for the one boundary it proves (stable rustdoc does not check error codes): no
 /// conversion from a `reqwest::Client`,
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// let client: aster_forge_http::HttpClient = reqwest::Client::new().into();
 /// ```
 ///
 /// the builder's constructor is crate-private,
 ///
-/// ```compile_fail
+/// ```compile_fail,E0624
 /// let client = aster_forge_http::HttpClient::built(reqwest::Client::new(), None);
 /// ```
 ///
 /// and the fields are private.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// let client = aster_forge_http::HttpClient {
 ///     client: reqwest::Client::new(),
 ///     observer: None,

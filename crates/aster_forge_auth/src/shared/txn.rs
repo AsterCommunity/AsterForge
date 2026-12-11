@@ -284,6 +284,21 @@ impl Precedes<Identity> for Provider {}
 /// drop(kept);
 /// # }
 /// ```
+///
+/// Kept inside the callback, it compiles (the twin of the doctest above, so only the escape fails it):
+///
+/// ```
+/// # use aster_forge_auth::{AuthConnection, AuthTxn, stage::{NoAccount, Open}};
+/// # use aster_forge_db::transaction::with_transaction;
+/// # async fn inside(db: &sea_orm::DatabaseConnection) {
+/// let _ = with_transaction(&AuthConnection::new(db), async |auth| {
+///     let kept: Option<AuthTxn<'_, Open, NoAccount>> = Some(auth);
+///     drop(kept);
+///     Ok::<_, aster_forge_db::DbError>(())
+/// })
+/// .await;
+/// # }
+/// ```
 #[derive(Debug)]
 #[must_use = "a witness does nothing until a store method or `transaction()` uses it"]
 pub struct AuthTxn<'t, S, H = AccountHeld> {

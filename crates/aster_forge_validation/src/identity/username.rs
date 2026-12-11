@@ -45,7 +45,7 @@ impl UsernamePolicy {
     ///
     /// An invalid policy in a `const` fails compilation:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// use aster_forge_validation::identity::username::UsernamePolicy;
     /// const BAD: UsernamePolicy = UsernamePolicy::new(4, 16, "é");
     /// ```
