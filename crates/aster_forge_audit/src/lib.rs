@@ -112,6 +112,6 @@ pub use recovery::{AuditRecoveryError, preserve_unconfirmed, recovered};
 pub use store::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreate, AuditLogCreateOutcome,
     AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogFilter,
-    AuditLogOrder, AuditLogPage, AuditLogQuery, AuditLogQueryError, AuditLogSortKey,
-    AuditLogSortValue, AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN,
+    AuditLogOrder, AuditLogQuery, AuditLogQueryError, AuditLogSortKey, AuditLogSortValue,
+    AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN,
 };
