@@ -630,9 +630,7 @@ where
             .await
             .map_err(|error| match error {
                 ContentReadError::Backend(error) => LinuxCloudFilesError::Backend(error),
-                ContentReadError::Contract(_) => LinuxCloudFilesError::InvalidBackendResponse {
-                    reason: "content response violated the requested revision or range",
-                },
+                ContentReadError::Contract(error) => LinuxCloudFilesError::Core(error),
             })
     }
 

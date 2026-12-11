@@ -2065,9 +2065,10 @@ cutover: stop old instances before the new one migrates. (#139)
 - **Cloud-files adapters keep the core contract error (breaking, #688)** —
   `LinuxCloudFilesError` and `MacosBridgeError` gain a `Core(CloudFilesCoreError)` variant (as
   `WindowsCloudFilesError` has). A content response for another revision or extent
-  (`ContentReadRequest::validate_response`), a chunk range that `ByteRange::new` refuses and a
-  stored mutation intent that fails `validate_for_persistence` now return `Core(..)` with the
-  core error that names the broken rule, instead of `InvalidBackendResponse` with a fixed reason.
+  (`ContentReadRequest::validate_response`, on reads through `ContentReadError::Contract` and on
+  write hydration alike), a chunk range that `ByteRange::new` refuses and a stored mutation intent
+  that fails `validate_for_persistence` now return `Core(..)` with the core error that names the
+  broken rule, instead of `InvalidBackendResponse` with a fixed reason.
   Both classify as before (`LinuxErrorCode::Io`, `MacosErrorCode::Internal`).
 
 - **One way to configure a lease; the lease and schedule stores are the database stores (breaking,

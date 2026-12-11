@@ -10,9 +10,9 @@ use std::{sync::Arc, time::Duration};
 use aster_forge_cloud_files_core::{
     BackendResult, ChangeCursor, ChangePage, CloudBackendError, CloudBackendErrorKind,
     CloudContentBackend, CloudContentMetadata, CloudFilesBackend, CloudFilesCapabilities,
-    CloudItem, CloudItemId, CloudItemKey, CloudItemPage, CloudMetadataBackend, CloudNamespaceId,
-    CloudRootId, CloudScope, ContentReadRequest, ContentReadResponse, ContentRevision,
-    MetadataRevision, PageCursor,
+    CloudFilesCoreError, CloudItem, CloudItemId, CloudItemKey, CloudItemPage, CloudMetadataBackend,
+    CloudNamespaceId, CloudRootId, CloudScope, ContentReadRequest, ContentReadResponse,
+    ContentRevision, MetadataRevision, PageCursor,
 };
 use aster_forge_cloud_files_linux::{
     LINUX_ROOT_INODE, LinuxAttributePolicy, LinuxCloudFilesError, LinuxInode, LinuxInodeGeneration,
@@ -286,8 +286,8 @@ async fn content_revision_substitution_is_rejected_after_open_fence() {
                 4
             )
             .await,
-        Err(LinuxCloudFilesError::InvalidBackendResponse {
-            reason: "content response violated the requested revision or range"
-        })
+        Err(LinuxCloudFilesError::Core(
+            CloudFilesCoreError::InvalidContentResponse { .. }
+        ))
     ));
 }
