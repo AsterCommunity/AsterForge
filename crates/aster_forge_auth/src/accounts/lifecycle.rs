@@ -41,6 +41,7 @@ pub use effect::{
 pub use event::{
     AddressCheck, AdminBatch, AdminChange, Ask, Event, ExpiredRegistration, Holder,
     NameAfterDeletion, NameClaim, Need, OtherWaysIn, Permission, SecondFactorsRemoval,
+    SessionOrigin,
 };
 pub use next::next;
 pub(crate) use state::restriction;

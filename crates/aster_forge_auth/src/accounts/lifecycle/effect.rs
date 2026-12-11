@@ -74,6 +74,9 @@ pub enum Reason {
     /// The account may not sign in (disabled, or awaiting activation): an event its owner makes
     /// in a session ([`super::Event::FinishAccessReview`]) has no session to go on.
     MayNotSignIn,
+    /// The access review is asked to finish in a session the password reset did not open
+    /// ([`super::SessionOrigin::SignIn`]): only the reset's session may finish it.
+    NotTheResetSession,
 }
 
 /// What a transition writes, in the lock order: each field at its stage, in the order the

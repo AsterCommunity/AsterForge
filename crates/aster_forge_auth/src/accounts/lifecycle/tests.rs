@@ -134,7 +134,12 @@ fn batches<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Vec<AdminChange<'a>>> {
 /// Every event without a batch, each fact unknown.
 fn events<'a>() -> Vec<Event<'a>> {
     let mut events = vec![
-        Event::FinishAccessReview,
+        Event::FinishAccessReview {
+            session: SessionOrigin::PasswordReset,
+        },
+        Event::FinishAccessReview {
+            session: SessionOrigin::SignIn,
+        },
         Event::ReleaseName { allowed: None },
     ];
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
@@ -274,7 +279,7 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::RemoveUnactivated { .. } | Event::FinishAccessReview => Vec::new(),
+        Event::RemoveUnactivated { .. } | Event::FinishAccessReview { .. } => Vec::new(),
     }
 }
 
@@ -344,10 +349,16 @@ fn transition_invariants(
         );
     }
     // Only an event the owner makes in a session carries that session over: the end of the
-    // access review; and it always does, so its other sessions, restricted to it, end.
+    // access review in the session the reset opened; and it always does, so its other sessions,
+    // restricted to it, end. No other session finishes the review.
     assert_eq!(
         effects.sessions == Some(Sessions::CarryOver),
-        matches!(event, Event::FinishAccessReview),
+        matches!(
+            event,
+            Event::FinishAccessReview {
+                session: SessionOrigin::PasswordReset
+            }
+        ),
         "{}",
         context()
     );

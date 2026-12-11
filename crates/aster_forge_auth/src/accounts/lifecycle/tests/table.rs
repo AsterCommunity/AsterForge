@@ -253,11 +253,13 @@ fn upkeep<'a>() -> Vec<Row<'a>> {
             },
         ));
     }
-    events.push((
-        "FinishAccessReview".to_owned(),
-        Event::FinishAccessReview,
-        Answers::default(),
-    ));
+    for session in [SessionOrigin::PasswordReset, SessionOrigin::SignIn] {
+        events.push((
+            format!("FinishAccessReview (in a session opened by {session:?})"),
+            Event::FinishAccessReview { session },
+            Answers::default(),
+        ));
+    }
     events
 }
 

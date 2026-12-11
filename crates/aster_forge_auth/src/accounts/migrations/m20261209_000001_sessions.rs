@@ -75,13 +75,20 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(timestamp(backend, names::SESSION_CURRENT_ACCESS_EXPIRES_AT).null())
         .col(binary_key(backend, names::SESSION_PREVIOUS_REFRESH_JTI, 128).null())
         .col(timestamp(backend, names::SESSION_ROTATED_AT).null())
+        // Whether a password reset's first factor opened it: only such a session finishes the
+        // access review.
+        .col(
+            ColumnDef::new(Alias::new(names::SESSION_OPENED_BY_RESET))
+                .boolean()
+                .not_null(),
+        )
         .check(kind_check())
         .to_owned()
 }
 
 /// The two kinds' columns, kept apart by the database: a browser session has its current pair and
-/// no token hash; a bearer session has a token hash, no pair, no previous refresh id, and no
-/// restriction.
+/// no token hash; a bearer session has a token hash, no pair, no previous refresh id, no
+/// restriction, and was not opened by a password reset.
 pub(crate) fn kind_check() -> Check {
     let column = |name: &str| Expr::col(Alias::new(name));
     let browser = column(names::SESSION_KIND)
@@ -97,6 +104,7 @@ pub(crate) fn kind_check() -> Check {
         .and(column(names::SESSION_CURRENT_ISSUED_AT).is_null())
         .and(column(names::SESSION_CURRENT_ACCESS_EXPIRES_AT).is_null())
         .and(column(names::SESSION_PREVIOUS_REFRESH_JTI).is_null())
-        .and(column(names::SESSION_RESTRICTION).eq("none"));
+        .and(column(names::SESSION_RESTRICTION).eq("none"))
+        .and(column(names::SESSION_OPENED_BY_RESET).eq(false));
     Check::named(Alias::new(names::SESSIONS_KIND_CHECK), browser.or(bearer))
 }

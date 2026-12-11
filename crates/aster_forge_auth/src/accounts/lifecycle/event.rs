@@ -37,9 +37,26 @@ pub enum Event<'a> {
         /// The product's `remove_unactivated_in`.
         remove: Option<ExpiredRegistration>,
     },
-    /// The account's owner finishes the access review in its review session
-    /// (`AccountFlows::finish_access_review`).
-    FinishAccessReview,
+    /// The account's owner finishes the access review in a session
+    /// (`AccountFlows::finish_access_review`): only the session the password reset opened may.
+    FinishAccessReview {
+        /// How the session it is asked in was opened, as its row says under the account's lock.
+        session: SessionOrigin,
+    },
+}
+
+/// How a browser session was opened, kept on its row (and on a sign-in waiting for its second
+/// factor): by a sign-in, or by the first factor a password reset gave
+/// (`ResetDone::first_factor`). Only the latter may finish the access review that reset made
+/// due ([`Event::FinishAccessReview`]): a session someone opened in the review window another
+/// way (a passkey, a linked login) can't end it. A second reset moves the session version, so
+/// the sessions an earlier reset opened end with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SessionOrigin {
+    /// A sign-in: a password, a passkey, an external provider.
+    SignIn,
+    /// The first factor of a password reset.
+    PasswordReset,
 }
 
 /// A product's answer to whether a change may be made (`AccountHooks::may_administer_in`,

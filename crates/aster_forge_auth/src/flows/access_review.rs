@@ -26,6 +26,12 @@ pub enum AccessReviewFinish {
     /// No review is due (finished before, or never made due): nothing was written, and the
     /// session goes on with the pair it has.
     NothingToDo,
+    /// A review is due, but this session was not opened by the password reset that made it due
+    /// (a passkey or a linked login signed in during the review): only the reset's session
+    /// finishes the review. Nothing was written: this session stays restricted, and the reset's
+    /// session is untouched. Tell the user to finish from the session they reset in, or to reset
+    /// again (a new reset's session then finishes it).
+    NotTheResetSession,
     /// The session ended, the account may no longer sign in, or its sessions were ended since
     /// the proof was made (a finish of the same review that came first among them: its pair is
     /// the one that works now). Nothing was written: sign in again.
@@ -39,6 +45,7 @@ impl AccessReviewFinish {
         match self {
             Self::Finished(_) => "finished",
             Self::NothingToDo => "nothing_to_do",
+            Self::NotTheResetSession => "not_the_reset_session",
             Self::SignInAgain => "sign_in_again",
         }
     }
@@ -53,8 +60,9 @@ enum Mailed {
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// The account's owner finishes the access review a password reset made due (#689), the one
-    /// way to: in the review session (a session restricted to `Restriction::ReviewAccess`;
-    /// `proof` is made per request from it, `AccessReviewProof::new`), after the product's review
+    /// way to: in the session the reset opened (signed in with `ResetDone::first_factor`, and so
+    /// restricted to `Restriction::ReviewAccess`; `proof` is made per request from it,
+    /// `AccessReviewProof::new`), after the product's review
     /// page let them remove what they don't recognize, each removal in its own request under the
     /// same proof. One transaction under the account's lock (`lock_session` with
     /// `Recency::Any`: the session is live and still at the version its proof names, else
@@ -62,6 +70,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// (`Event::FinishAccessReview`):
     ///
     /// - no review due: [`AccessReviewFinish::NothingToDo`], nothing written;
+    /// - a session the reset did not open (a passkey or linked login signed in during the review,
+    ///   `HeldSession::origin`): [`AccessReviewFinish::NotTheResetSession`], nothing written, so
+    ///   such a session can't end the reset's;
     /// - otherwise the review is cleared; the session version moves, ending every other session
     ///   of the account (each restricted to the review too) and every first factor waiting for
     ///   its second; this session is carried over to the new version with a new pair living
@@ -140,11 +151,17 @@ impl<H: AccountHooks> Inner<H> {
             return Ok((AccessReviewFinish::SignInAgain, Mailed::No));
         };
         let state = State::Live(Live::of(held.held().account(), held.held().locked_at()));
-        let transition = match lifecycle::next(state, &mut Event::FinishAccessReview) {
+        let mut event = Event::FinishAccessReview {
+            session: held.origin(),
+        };
+        let transition = match lifecycle::next(state, &mut event) {
             Decision::Next(transition) => transition,
             Decision::Refused(refusal) if refusal.audits.is_empty() => {
                 return match refusal.reason {
                     Reason::NothingToDo => Ok((AccessReviewFinish::NothingToDo, Mailed::No)),
+                    Reason::NotTheResetSession => {
+                        Ok((AccessReviewFinish::NotTheResetSession, Mailed::No))
+                    }
                     // `lock_session` found the session live, so the account may sign in; a
                     // refusal here would be the lock's and the lifecycle's rules apart.
                     Reason::MayNotSignIn => Ok((AccessReviewFinish::SignInAgain, Mailed::No)),

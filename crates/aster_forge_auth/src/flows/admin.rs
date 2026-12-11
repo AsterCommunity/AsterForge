@@ -240,7 +240,8 @@ fn outcome_of<'a, E>(
         | Reason::Skipped
         | Reason::Kept
         | Reason::NoAccount
-        | Reason::MayNotSignIn => {
+        | Reason::MayNotSignIn
+        | Reason::NotTheResetSession => {
             return Err(FlowError::LifecycleMismatch);
         }
     };

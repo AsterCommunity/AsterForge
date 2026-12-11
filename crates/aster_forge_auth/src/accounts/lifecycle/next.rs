@@ -6,7 +6,7 @@ use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
 use super::effect::{Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
-use super::event::{Event, NameAfterDeletion, Need};
+use super::event::{Event, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{AccessReview, DeletedName, Live, Standing, State, Window};
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a
@@ -58,11 +58,17 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (state, Event::RemoveUnactivated { holder, remove }) => {
             remove_unactivated(state, *holder, remove)
         }
-        (State::Live(live), Event::FinishAccessReview) => {
+        (State::Live(live), Event::FinishAccessReview { session }) => {
             if !live.may_sign_in() {
                 // No session of the account is live: none to carry over.
                 refused(Reason::MayNotSignIn)
-            } else if live.access_review == AccessReview::Due {
+            } else if live.access_review == AccessReview::Done {
+                refused(Reason::NothingToDo)
+            } else if *session != SessionOrigin::PasswordReset {
+                // A session opened another way in the review window (a passkey, a linked login)
+                // neither finishes the review nor ends the reset's session.
+                refused(Reason::NotTheResetSession)
+            } else {
                 Decision::Next(Transition {
                     state: State::Live(Live {
                         access_review: AccessReview::Done,
@@ -77,13 +83,11 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                         ..Effects::default()
                     },
                 })
-            } else {
-                refused(Reason::NothingToDo)
             }
         }
         (
             State::Absent | State::Deleted(_),
-            Event::Administer(_) | Event::Delete { .. } | Event::FinishAccessReview,
+            Event::Administer(_) | Event::Delete { .. } | Event::FinishAccessReview { .. },
         )
         | (State::Absent | State::Live(_), Event::ReleaseName { .. }) => refused(Reason::NoAccount),
     }

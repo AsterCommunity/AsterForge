@@ -48,6 +48,9 @@ pub(crate) struct Model {
     pub(crate) previous_refresh_jti: Option<String>,
     /// When the last rotation happened.
     pub(crate) rotated_at: Option<DateTimeUtc>,
+    /// Whether a password reset's first factor opened it (`SessionOrigin::PasswordReset`); never
+    /// a bearer session.
+    pub(crate) opened_by_reset: bool,
 }
 
 /// No relations.

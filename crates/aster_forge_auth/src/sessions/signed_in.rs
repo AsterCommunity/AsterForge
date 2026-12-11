@@ -1,6 +1,7 @@
 //! [`SignedIn`]: the permit to issue a session, which only the sign-in's second-factor step makes.
 
 use crate::accounts::Held;
+use crate::accounts::lifecycle::SessionOrigin;
 use crate::stage;
 
 /// A completed sign-in: the first factor and, where the account needs one, the second passed
@@ -17,12 +18,21 @@ use crate::stage;
 #[must_use = "issue the session in this transaction"]
 pub struct SignedIn<'t> {
     held: Held<'t, stage::Mfa>,
+    origin: SessionOrigin,
 }
 
 impl<'t> SignedIn<'t> {
-    /// The permit for `held`: only the sign-in's second-factor step makes one.
-    pub(crate) const fn new(held: Held<'t, stage::Mfa>) -> Self {
-        Self { held }
+    /// The permit for `held`, opened as `origin` says (the first factor's): only the sign-in's
+    /// second-factor step makes one.
+    pub(crate) const fn new(held: Held<'t, stage::Mfa>, origin: SessionOrigin) -> Self {
+        Self { held, origin }
+    }
+
+    /// How the session it issues is opened: by a sign-in, or by a password reset's first factor
+    /// (that session alone may finish the access review).
+    #[must_use]
+    pub const fn origin(&self) -> SessionOrigin {
+        self.origin
     }
 
     /// The account's lock, at the `Mfa` stage, for the session's insert.

@@ -2,6 +2,7 @@
 //! token, and a confirmation in place, each under the account's lock.
 
 use crate::AuthTxn;
+use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{AccountStore, Result};
 use crate::sessions::proof::sealed::Proven as _;
 use crate::sessions::{PendingLookup, SessionProof, live_row};
@@ -70,9 +71,10 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => {
-                    SignInLock::Pending(PendingSignIn::new(held, NewSession::new(by.factors)))
-                }
+                Some(held) => SignInLock::Pending(PendingSignIn::new(
+                    held,
+                    NewSession::new(by.factors, by.origin),
+                )),
                 None => SignInLock::Refused,
             },
         )
@@ -132,9 +134,14 @@ impl AccountStore {
             crate::sessions::pending::delete(&txn, &row.id).await?;
             return Ok(ContinuedLock::SignInAgain);
         }
+        let origin = if row.opened_by_reset {
+            SessionOrigin::PasswordReset
+        } else {
+            SessionOrigin::SignIn
+        };
         Ok(ContinuedLock::Pending(PendingSignIn::new(
             held,
-            Continued::new(row.id),
+            Continued::new(row.id, origin),
         )))
     }
 
