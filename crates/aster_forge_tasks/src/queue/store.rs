@@ -144,6 +144,16 @@ fn database(error: sea_orm::DbErr) -> TaskStoreError {
 ///     aster_forge_tasks::TaskStore::new(db)
 /// }
 /// ```
+///
+/// Nothing outside Forge applies a lifecycle event by id: the executor is the crate's, and a claim
+/// is not even one of its changes (only the lane's claim, under the lane's lock and quota, builds
+/// a `Claim`), so no caller can claim a task past its lane:
+///
+/// ```compile_fail,E0624
+/// async fn claim_past_the_lane(store: &aster_forge_tasks::TaskStore) {
+///     let _ = store.apply(todo!(), todo!(), todo!()).await;
+/// }
+/// ```
 #[derive(Clone, Debug)]
 pub struct TaskStore {
     db: DatabaseConnection,
