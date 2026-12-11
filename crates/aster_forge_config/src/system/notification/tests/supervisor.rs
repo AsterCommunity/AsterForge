@@ -1,4 +1,5 @@
 //! The reload supervisor: subscribe failures, reconnects, backoff and shutdown.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

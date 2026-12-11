@@ -1,4 +1,5 @@
 //! Creating a missing file from the product's template.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

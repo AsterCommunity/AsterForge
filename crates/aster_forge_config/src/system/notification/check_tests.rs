@@ -1,5 +1,10 @@
 //! The periodic check of the stored configuration: lost notifications, what counts as a change,
 //! failures, and what it costs. Time is paused, so every wait is exact.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::tests::{
     ScriptedConfigNotifier, SubscribeStep, TEST_NAMESPACE, TestReloadObserver, rid, runtime,

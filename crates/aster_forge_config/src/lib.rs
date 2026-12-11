@@ -517,18 +517,18 @@ const fn assert_key_absent<R>(key: &str, declarations: &[system::ConfigDeclarati
 }
 
 const fn const_str_eq(left: &str, right: &str) -> bool {
-    let left_bytes = left.as_bytes();
-    let right_bytes = right.as_bytes();
-    if left_bytes.len() != right_bytes.len() {
-        return false;
-    }
-
-    let mut index = 0;
-    while index < left_bytes.len() {
-        if left_bytes[index] != right_bytes[index] {
-            return false;
+    let mut left = left.as_bytes();
+    let mut right = right.as_bytes();
+    loop {
+        match (left, right) {
+            ([], []) => return true,
+            ([left_byte, left_rest @ ..], [right_byte, right_rest @ ..])
+                if *left_byte == *right_byte =>
+            {
+                left = left_rest;
+                right = right_rest;
+            }
+            _ => return false,
         }
-        index += 1;
     }
-    true
 }

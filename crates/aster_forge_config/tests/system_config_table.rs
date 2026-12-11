@@ -19,6 +19,10 @@
 //!   commit leaves the table, the snapshot, the audit and the notifications unchanged.
 //! - **Adoption** of the legacy `system_config` table (`adoption`).
 //! - **Schema snapshot** of the released entries.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_db::ExecuteSql as _;
 #[path = "system_config_table/adoption.rs"]

@@ -253,6 +253,10 @@ impl FromStr for StringList {
 
 impl Display for StringList {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`fmt::Error` carries no source; serializing a list of strings does not fail"
+        )]
         let json = serde_json::to_string(&self.0).map_err(|_| fmt::Error)?;
         formatter.write_str(&json)
     }

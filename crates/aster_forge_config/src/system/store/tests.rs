@@ -1,6 +1,11 @@
 //! Store tests on `SQLite`, over the table the domain's migrations create. The startup contract,
 //! the lock contention, the interleavings and the facade on every backend are in
 //! `tests/system_config_table.rs`.
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::collections::HashMap;
 

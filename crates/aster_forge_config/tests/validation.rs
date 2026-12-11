@@ -1,4 +1,8 @@
 //! Compile-time and runtime checks for the configuration validation contract.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::cell::Cell;
 use std::error::Error as _;
