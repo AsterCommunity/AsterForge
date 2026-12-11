@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
 
+mod group;
 mod storage_value;
 
+pub use group::ConfigGroup;
 pub use storage_value::{CheckedValue, CustomValue, StorageValue};
 
 use crate::system::setting::StoredSetting;
@@ -137,7 +139,7 @@ pub type ConfigDependencyValidator<R> =
     fn(lookup: &dyn ConfigValueLookup<R>, key: &str, normalized_value: &str) -> Result<()>;
 
 /// The registry entry of one setting, which
-/// [`define_config_registry!`](crate::define_config_registry) builds from the setting's
+/// [`define_config_group!`](crate::define_config_group) builds from the setting's
 /// declaration: its key, value type, default and write check come from the key's type, so they
 /// cannot disagree with how the setting is read. The rest is metadata, set with the
 /// declaration's builder methods ([`ConfigDeclaration`]); by default a setting is private,
@@ -147,7 +149,10 @@ pub type ConfigDependencyValidator<R> =
 /// # use aster_forge_config::system::ConfigVisibility;
 /// # use aster_forge_utils::setting::Switch;
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product>;
+///     static REGISTRY: ConfigRegistry<Product> = [Auth];
+/// }
+/// aster_forge_config::define_config_group! {
+///     group Auth: ConfigGroup<Product>;
 ///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false))
 ///         .i18n("signup_open_label", "signup_open_desc")
 ///         .in_category("auth")
@@ -268,7 +273,7 @@ impl ConfigDefinition {
     }
 }
 
-/// A setting's declaration in [`define_config_registry!`](crate::define_config_registry): its
+/// A setting's declaration in [`define_config_group!`](crate::define_config_group): its
 /// [`ConfigDefinition`] and its cross-field check, which reads the other settings of the registry
 /// `R`. Made from the declared key; the macro's builder calls (`.in_category("site")`, ...) are
 /// these methods.
@@ -406,12 +411,9 @@ pub struct ConfigSeedRecord {
 
 /// Which registry made a [`CheckedValue`] (#522): the [`TypeId`](core::any::TypeId) of the
 /// marker type `R` of a [`ConfigRegistry<R>`], which each
-/// [`define_config_registry!`](crate::define_config_registry) invocation declares. Only the
-/// declaration can make a marker (its field is private to the module the macro generates), and a
-/// registry is built
-/// only with a marker value, so no other registry can carry the id, even one built over the same
-/// definitions; and there is no way to make one from text or to read one out. Compared by value,
-/// never by address.
+/// [`define_config_registry!`](crate::define_config_registry) invocation declares, so no other
+/// registry carries the id, even one over the same definitions; there is no way to make one from
+/// text or to read one out. Compared by value, never by address.
 ///
 /// ```compile_fail,E0423
 /// // No constructor: an id cannot be made, so it cannot be copied from another registry.
@@ -421,24 +423,13 @@ pub struct ConfigSeedRecord {
 pub struct RegistryId(core::any::TypeId);
 
 /// Static registry of product configuration definitions, of the registry marker type `R`. Built
-/// only by [`define_config_registry!`](crate::define_config_registry), which declares `R` and the
-/// registry's keys ([`ConfigKey<T, R>`](crate::system::ConfigKey)), checks the keys at compile
-/// time and gives the registry its [`RegistryId`].
-///
-/// No code but the registry's declaration can build a registry of its marker, so none can build
-/// one with another registry's id, not even in the module that declares it:
-///
-/// ```compile_fail,E0423
-/// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product>;
-/// }
-/// static FORGED: aster_forge_config::system::ConfigRegistry<Product> =
-///     aster_forge_config::system::ConfigRegistry::__from_macro(&Product(()), &[]);
-/// # fn main() {}
-/// ```
+/// by [`define_config_registry!`](crate::define_config_registry), which declares `R`, lists the
+/// groups that declare the registry's keys ([`define_config_group!`](crate::define_config_group)),
+/// checks the keys at compile time and gives the registry its [`RegistryId`].
 pub struct ConfigRegistry<R: 'static> {
     id: RegistryId,
-    declarations: &'static [ConfigDeclaration<R>],
+    groups: &'static [&'static [ConfigDeclaration<R>]],
+    len: usize,
 }
 
 impl<R: 'static> std::fmt::Debug for ConfigRegistry<R> {
@@ -446,25 +437,68 @@ impl<R: 'static> std::fmt::Debug for ConfigRegistry<R> {
         formatter
             .debug_struct("ConfigRegistry")
             .field("id", &self.id)
-            .field("declarations", &self.declarations)
+            .field("groups", &self.groups)
+            .field("len", &self.len)
             .finish()
     }
 }
 
 impl<R: 'static> ConfigRegistry<R> {
-    /// The registry [`define_config_registry!`](crate::define_config_registry) builds, its id
-    /// the `TypeId` of its marker `R`. Public only because exported macros expand in the caller's
-    /// crate; call the macro. It takes a marker value, which only the macro's output can make, so
-    /// no other code builds a registry with another registry's id.
+    /// The registry [`define_config_registry!`](crate::define_config_registry) builds over the
+    /// declarations of the groups it lists, its id the `TypeId` of its marker `R`. Public only
+    /// because exported macros expand in the caller's crate; call the macro.
     #[doc(hidden)]
     #[must_use]
-    pub const fn __from_macro(_marker: &R, declarations: &'static [ConfigDeclaration<R>]) -> Self {
+    pub const fn __from_macro(groups: &'static [&'static [ConfigDeclaration<R>]]) -> Self {
+        let mut len = 0_usize;
+        let mut rest = groups;
+        while let [group, others @ ..] = rest {
+            len = len.saturating_add(group.len());
+            rest = others;
+        }
         Self {
             id: RegistryId(core::any::TypeId::of::<R>()),
-            declarations,
+            groups,
+            len,
+        }
+    }
+
+    /// Every declaration, group by group, in declaration order.
+    fn declarations(&self) -> Declarations<R> {
+        Declarations {
+            groups: self.groups.iter(),
+            current: [].iter(),
+            remaining: self.len,
         }
     }
 }
+
+/// Every declaration of a registry, group by group: an exact-size walk over its groups' slices.
+struct Declarations<R: 'static> {
+    groups: std::slice::Iter<'static, &'static [ConfigDeclaration<R>]>,
+    current: std::slice::Iter<'static, ConfigDeclaration<R>>,
+    remaining: usize,
+}
+
+impl<R: 'static> Iterator for Declarations<R> {
+    type Item = &'static ConfigDeclaration<R>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if let Some(declaration) = self.current.next() {
+                self.remaining = self.remaining.saturating_sub(1);
+                return Some(declaration);
+            }
+            self.current = self.groups.next()?.iter();
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.remaining, Some(self.remaining))
+    }
+}
+
+impl<R: 'static> ExactSizeIterator for Declarations<R> {}
 
 impl<R: 'static> ConfigRegistry<R> {
     /// This registry's id, which every [`CheckedValue`] it makes carries.
@@ -485,11 +519,11 @@ impl<R: 'static> ConfigRegistry<R> {
         }
     }
 
-    /// Every registered definition, in declaration order.
+    /// Every registered definition: group by group in the order the registry lists them, each
+    /// group's in declaration order.
     #[must_use = "an iterator does nothing unless consumed"]
     pub fn definitions(&self) -> impl ExactSizeIterator<Item = &'static ConfigDefinition> {
-        self.declarations
-            .iter()
+        self.declarations()
             .map(|declaration| &declaration.definition)
     }
 
@@ -519,8 +553,7 @@ impl<R: 'static> ConfigRegistry<R> {
 
     /// The index and the declaration of `key`.
     fn position(&self, key: &str) -> Option<(usize, &'static ConfigDeclaration<R>)> {
-        self.declarations
-            .iter()
+        self.declarations()
             .enumerate()
             .find(|(_, declaration)| declaration.definition.key == key)
     }
@@ -718,9 +751,9 @@ impl<R: 'static> ConfigRegistry<R> {
 
     /// Builds default seed rows from the registry.
     ///
-    /// Defaults are normalized in registry order. If a dependency validator
-    /// consults another config key, that dependency should appear earlier in the
-    /// registry.
+    /// Defaults are normalized in registry order ([`Self::definitions`]). If a dependency
+    /// validator consults another config key, that dependency should appear earlier in the
+    /// registry: in an earlier group, or earlier in the same group.
     ///
     /// # Errors
     ///
@@ -728,7 +761,7 @@ impl<R: 'static> ConfigRegistry<R> {
     /// or dependency validation.
     pub fn default_seed_records(&self) -> Result<Vec<ConfigSeedRecord>> {
         let mut seeded = BTreeMap::<String, String>::new();
-        let mut rows = Vec::with_capacity(self.declarations.len());
+        let mut rows = Vec::with_capacity(self.len);
 
         for definition in self.definitions() {
             let raw = definition.default_storage();
@@ -784,8 +817,8 @@ impl<R: 'static> StoreRegistry for ConfigRegistry<R> {
     }
 
     fn definition_at(&self, index: usize) -> Option<&'static ConfigDefinition> {
-        self.declarations
-            .get(index)
+        self.declarations()
+            .nth(index)
             .map(|declaration| &declaration.definition)
     }
 

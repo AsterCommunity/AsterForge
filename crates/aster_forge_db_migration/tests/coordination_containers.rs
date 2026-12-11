@@ -1,6 +1,12 @@
 //! Migration-lock coordination contracts against real `MySQL` and Postgres containers:
 //! same-namespace serialization, release on callback error, timeout behavior, the lock-wait
 //! events (on `SQLite` too), and idempotent index helpers.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 use aster_forge_db::ExecuteSql as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};

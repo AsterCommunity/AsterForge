@@ -1,5 +1,7 @@
 //! Worker panics outside the sink, yielding, and flush scopes.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 #[derive(Debug)]

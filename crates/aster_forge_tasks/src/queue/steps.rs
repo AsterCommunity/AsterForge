@@ -232,6 +232,7 @@ pub fn mark_active_step_failed(
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::{
         TaskStepInfo, TaskStepSpec, TaskStepStatus, initial_task_steps_from_specs,

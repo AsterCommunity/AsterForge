@@ -24,7 +24,10 @@ impl Bounds for RetentionDays {
 impl CountBounds for RetentionDays {}
 
 crate::define_config_registry! {
-    static REGISTRY: ConfigRegistry<Registry>;
+    static REGISTRY: ConfigRegistry<Registry> = [Settings];
+}
+crate::define_config_group! {
+    group Settings: ConfigGroup<Registry>;
     const RETENTION: Bounded<RetentionDays> = ("retention_days", Bounded::new::<7>);
     const SIGNUP: Switch = ("signup_open", || Switch::from(false));
     const STRICT: bool = ("strict", || true);
@@ -329,7 +332,10 @@ fn config_key_debug_shows_only_the_key() {
 }
 
 crate::define_config_registry! {
-    static FORGE_TEXT: ConfigRegistry<ForgeText>;
+    static FORGE_TEXT: ConfigRegistry<ForgeText> = [ForgeTextSettings];
+}
+crate::define_config_group! {
+    group ForgeTextSettings: ConfigGroup<ForgeText>;
     const GRAVATAR: aster_forge_utils::avatar::GravatarBaseUrl =
         ("gravatar_base_url", aster_forge_utils::avatar::GravatarBaseUrl::default);
     const SITE: aster_forge_utils::url::PublicSiteOrigins =
@@ -393,7 +399,10 @@ fn forge_text_settings_check_and_store_their_canonical_form() {
 }
 
 crate::define_config_registry! {
-    static VALIDATION_TEXT: ConfigRegistry<ValidationText>;
+    static VALIDATION_TEXT: ConfigRegistry<ValidationText> = [ValidationTextSettings];
+}
+crate::define_config_group! {
+    group ValidationTextSettings: ConfigGroup<ValidationText>;
     const TITLE_TEXT: DisplayText<Title> = ("branding_title", DisplayText::default);
     const FAVICON: PublicAssetUrl<Title> = ("branding_favicon_url", PublicAssetUrl::default);
     const ALLOW: EmailPolicyList = ("auth_local_email_allowlist", EmailPolicyList::default);
@@ -552,7 +561,10 @@ impl SettingValue for PreviewEngine {
 }
 
 crate::define_config_registry! {
-    static ENGINE_REGISTRY: ConfigRegistry<EngineRegistry>;
+    static ENGINE_REGISTRY: ConfigRegistry<EngineRegistry> = [EngineSettings];
+}
+crate::define_config_group! {
+    group EngineSettings: ConfigGroup<EngineRegistry>;
     const ENGINE: PreviewEngine = ("texture_preview_engine", || PreviewEngine::Skin3d);
 }
 

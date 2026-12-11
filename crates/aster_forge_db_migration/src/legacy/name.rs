@@ -41,6 +41,10 @@ enum NameRule {
 }
 
 impl NameRule {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: MySQL and SQLite take the conservative arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     const fn of(backend: DatabaseBackend) -> Self {
         match backend {
             DatabaseBackend::Postgres => Self::Exact,

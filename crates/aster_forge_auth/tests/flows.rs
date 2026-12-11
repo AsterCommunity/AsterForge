@@ -598,8 +598,11 @@ async fn contract(backend: Backend) {
     losses::forge_owns_the_key_and_the_recipient(backend).await;
     losses::a_second_reset_supersedes_the_unsent_first(backend).await;
     losses::a_delivered_mail_wakes_the_outbox_consumer(backend).await;
-    registration::registration_mails_the_link_after_the_commit(backend).await;
-    registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
+    Box::pin(registration::registration_mails_the_link_after_the_commit(
+        backend,
+    ))
+    .await;
+    Box::pin(registration::a_stopped_worker_still_registers_and_a_resend_mails(backend)).await;
     Box::pin(registration::an_assumed_registration_mails_and_holds_nothing(backend)).await;
     Box::pin(registration::an_assumed_registration_signs_in_with_its_first_factor(backend)).await;
     Box::pin(registration::password_sign_in_off_refuses_every_registration(backend)).await;
@@ -607,8 +610,8 @@ async fn contract(backend: Backend) {
         backend,
     ))
     .await;
-    registration::a_taken_address_answers_as_a_free_one(backend).await;
-    registration::taken_address_notices_have_their_own_allowance(backend).await;
+    Box::pin(registration::a_taken_address_answers_as_a_free_one(backend)).await;
+    Box::pin(registration::taken_address_notices_have_their_own_allowance(backend)).await;
     Box::pin(holds::a_hold_answers_as_an_account_would(backend)).await;
     activation::the_activation_needs_the_password(backend).await;
     activation::the_activation_clears_the_allowance(backend).await;

@@ -4,6 +4,11 @@
 
 // The SQLite case needs `sqlite`, the container cases `database-container-tests` (#293).
 #![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_db::bind_limit::max_bind_parameters;
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, Value};

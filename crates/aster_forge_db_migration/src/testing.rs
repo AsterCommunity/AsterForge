@@ -35,6 +35,10 @@
 //! `tests/fixtures/schema_cases/` (or, for the entity declarations, in `tests/schema_cases.rs`),
 //! and its fix turns that case green. The cases are the check's regression suite: each
 //! deliberately wrong DDL must capture differently, each equal shape the same.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 #![cfg_attr(
     not(test),
     expect(

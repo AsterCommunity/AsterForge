@@ -100,7 +100,7 @@ impl AuditLogCreate {
 ///
 /// ```compile_fail,E0451
 /// fn backdated(request: aster_forge_audit::AuditLogCreate) -> aster_forge_audit::AuditRecord {
-///     aster_forge_audit::AuditRecord { request, created_at: chrono::DateTime::UNIX_EPOCH }
+///     aster_forge_audit::AuditRecord { request, created_at: chrono::DateTime::UNIX_EPOCH, ..todo!() }
 /// }
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]

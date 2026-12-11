@@ -2,6 +2,8 @@
 //! frames the phase's events and Forge's lines about it; a required phase's failure is logged
 //! once, at ERROR, where it is folded into the startup report.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::time::Duration;
 
 use crate::{RuntimeComponentRegistry, StartupPhaseFailurePolicy};

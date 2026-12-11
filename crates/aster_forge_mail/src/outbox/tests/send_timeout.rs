@@ -1,6 +1,8 @@
 //! The send timeout is the sender's (#239): it bounds each delivery, and the takeover window
 //! derives from it.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

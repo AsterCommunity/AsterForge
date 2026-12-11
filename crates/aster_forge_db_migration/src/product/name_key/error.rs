@@ -98,7 +98,17 @@ impl From<NameKeyColumnsError> for DbErr {
             NameKeyColumnsError::Database(
                 DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
             ) => driver.into_driver(),
-            other => Self::Migration(other.report()),
+            other @ (NameKeyColumnsError::InvalidName { .. }
+            | NameKeyColumnsError::NoTables
+            | NameKeyColumnsError::DuplicateTable { .. }
+            | NameKeyColumnsError::DuplicateColumn { .. }
+            | NameKeyColumnsError::TableMissing { .. }
+            | NameKeyColumnsError::ColumnMissing { .. }
+            | NameKeyColumnsError::IdNotUnique { .. }
+            | NameKeyColumnsError::Refused { .. }
+            | NameKeyColumnsError::Database(
+                DbError::PastDeadline { .. } | DbError::Inferred { .. },
+            )) => Self::Migration(other.report()),
         }
     }
 }

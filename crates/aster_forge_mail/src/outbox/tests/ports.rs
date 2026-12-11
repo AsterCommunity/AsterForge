@@ -1,6 +1,8 @@
 //! The engine's tests drive it with closures: a fixed dispatcher clock and a [`ClaimPorts`]
 //! adapter over the old callback set.
 
+#![expect(clippy::future_not_send, reason = "test code: a panic fails the test")]
+
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;

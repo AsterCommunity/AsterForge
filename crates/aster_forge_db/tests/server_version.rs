@@ -3,6 +3,10 @@
 //! nothing on any server, so all are reusable containers of this suite.
 
 #![cfg(feature = "database-container-tests")]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::time::{Duration, Instant};
 

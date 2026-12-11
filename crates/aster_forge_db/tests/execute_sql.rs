@@ -5,6 +5,10 @@
 
 // The SQLite cases need `sqlite`, the container cases `database-container-tests` (#293).
 #![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
+#![cfg_attr(
+    feature = "sqlite",
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
 
 use aster_forge_db::transaction::{begin_write, commit};
 use aster_forge_db::{

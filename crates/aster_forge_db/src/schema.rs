@@ -101,7 +101,7 @@ impl TableSpec {
 ///
 /// ```compile_fail,E0451
 /// fn forge(db: sea_orm::DatabaseConnection) -> aster_forge_db::schema::ForgeReady {
-///     aster_forge_db::schema::ForgeReady { db, tables: Vec::new() }
+///     aster_forge_db::schema::ForgeReady { db, tables: Vec::new(), ..todo!() }
 /// }
 /// ```
 #[derive(Clone, Debug)]
@@ -189,7 +189,7 @@ impl ForgeReady {
 ///
 /// ```compile_fail,E0451
 /// fn forge(db: sea_orm::DatabaseConnection) -> aster_forge_db::schema::Verified<()> {
-///     aster_forge_db::schema::Verified { db, store: std::marker::PhantomData }
+///     aster_forge_db::schema::Verified { db, store: std::marker::PhantomData, ..todo!() }
 /// }
 /// ```
 pub struct Verified<S> {
@@ -688,8 +688,10 @@ impl<'db> SchemaPreflight<'db> {
     /// column of every store, or the catalog failure.
     pub async fn run(self) -> Result<ForgeReady, SchemaPreflightError> {
         for (index, store) in self.stores.iter().enumerate() {
-            if self.stores[..index]
+            if self
+                .stores
                 .iter()
+                .take(index)
                 .any(|earlier| earlier.id == store.id)
             {
                 return Err(SchemaPreflightError::DuplicateStore(store.name));

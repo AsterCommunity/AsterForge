@@ -5,6 +5,10 @@
 //! deferred constraints, and `fail_commit` refuses it (`tests/transaction_backends.rs`).
 
 #![cfg(feature = "database-container-tests")]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::sync::{Arc, Mutex, OnceLock};
 

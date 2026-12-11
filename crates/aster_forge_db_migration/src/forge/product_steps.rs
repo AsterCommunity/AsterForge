@@ -73,7 +73,7 @@ fn until(
     };
     let count = match stop {
         ProductMigrationStop::Before(_) => position,
-        ProductMigrationStop::Through(_) => position + 1,
+        ProductMigrationStop::Through(_) => position.saturating_add(1),
     };
     // A product has far fewer than `u32::MAX` migrations.
     (Some(u32::try_from(count).unwrap_or(u32::MAX)), count)

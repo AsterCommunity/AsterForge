@@ -7,10 +7,12 @@
 //! rejecting control characters, and validating asset URL strings that are safe
 //! to place into generated frontend HTML.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
+use crate::text::{has_control, has_whitespace, is_trimmed};
 use crate::{ValidationError, ValidationErrorKind};
 
 /// The limit and the name of a text setting, as a marker type: `impl TextBounds for BrandingTitle
@@ -42,9 +44,69 @@ pub trait TextBounds: 'static {
 /// let title: DisplayText<BrandingTitle> = "  Aster  ".parse()?;
 /// assert_eq!(title.as_str(), "Aster");
 /// assert!("a\u{7}b".parse::<DisplayText<BrandingTitle>>().is_err());
+///
+/// // A built-in default, checked when it is compiled:
+/// const DEFAULT_TITLE: DisplayText<BrandingTitle> = DisplayText::from_static("Aster");
+/// assert_eq!(DEFAULT_TITLE.as_str(), "Aster");
 /// # Ok::<(), aster_forge_validation::ValidationError>(())
 /// ```
-pub struct DisplayText<B: TextBounds>(String, PhantomData<fn() -> B>);
+pub struct DisplayText<B: TextBounds>(Cow<'static, str>, PhantomData<fn() -> B>);
+
+impl<B: TextBounds> DisplayText<B> {
+    /// `text` as it is stored: a constant, without copying it. Takes exactly the texts
+    /// [`FromStr`] stores unchanged: trimmed, at most `B::MAX_BYTES` bytes, without control
+    /// characters. In a `const` item (or a `const { }` block) a text that breaks the rule does
+    /// not compile, so a built-in default needs no runtime check:
+    ///
+    /// ```compile_fail,E0080
+    /// use aster_forge_validation::display::{DisplayText, TextBounds};
+    /// enum Title {}
+    /// impl TextBounds for Title {
+    ///     const MAX_BYTES: usize = 8;
+    ///     const NAME: &'static str = "title";
+    /// }
+    /// const TITLE: DisplayText<Title> = DisplayText::from_static("far too long");
+    /// # fn main() { let _ = TITLE; }
+    /// ```
+    ///
+    /// (a text within the bound compiles:)
+    ///
+    /// ```
+    /// use aster_forge_validation::display::{DisplayText, TextBounds};
+    /// enum Title {}
+    /// impl TextBounds for Title {
+    ///     const MAX_BYTES: usize = 8;
+    ///     const NAME: &'static str = "title";
+    /// }
+    /// const TITLE: DisplayText<Title> = DisplayText::from_static("short");
+    /// # fn main() { let _ = TITLE; }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When `text` breaks the rule: evaluated in a constant, a compile error. A text known only at
+    /// run time is parsed ([`FromStr`]) instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
+    #[must_use]
+    pub const fn from_static(text: &'static str) -> Self {
+        assert!(
+            is_trimmed(text),
+            "DisplayText::from_static: the text must be trimmed (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
+        assert!(
+            text.len() <= B::MAX_BYTES,
+            "DisplayText::from_static: the text exceeds its byte bound (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
+        assert!(
+            !has_control(text),
+            "DisplayText::from_static: the text contains a control character (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
+        Self(Cow::Borrowed(text), PhantomData)
+    }
+}
 
 impl<B: TextBounds> FromStr for DisplayText<B> {
     type Err = ValidationError;
@@ -63,12 +125,13 @@ impl<B: TextBounds> FromStr for DisplayText<B> {
                 format!("{} cannot contain control characters", B::NAME),
             ));
         }
-        Ok(Self(text.to_owned(), PhantomData))
+        Ok(Self(Cow::Owned(text.to_owned()), PhantomData))
     }
 }
 
 /// A public frontend asset URL (a favicon, a wordmark): trimmed, at most `B::MAX_BYTES` bytes,
-/// without whitespace, and either a root-relative path or an absolute `http(s)` URL
+/// without whitespace, and either a path starting with `/` (root-relative, or protocol-relative
+/// `//host/...`, which loads from that host like an absolute URL) or an absolute `http(s)` URL
 /// ([`is_public_asset_url`]). Empty is a value of its own, which a product may read as "use the
 /// default".
 ///
@@ -87,9 +150,72 @@ impl<B: TextBounds> FromStr for DisplayText<B> {
 /// let url: PublicAssetUrl<FaviconUrl> = " /assets/icon.svg?v=1 ".parse()?;
 /// assert_eq!(url.as_str(), "/assets/icon.svg?v=1");
 /// assert!("javascript:alert(1)".parse::<PublicAssetUrl<FaviconUrl>>().is_err());
+///
+/// // A built-in default, checked when it is compiled:
+/// const DEFAULT_FAVICON: PublicAssetUrl<FaviconUrl> = PublicAssetUrl::from_static("/favicon.svg");
+/// assert_eq!(DEFAULT_FAVICON.as_str(), "/favicon.svg");
 /// # Ok::<(), aster_forge_validation::ValidationError>(())
 /// ```
-pub struct PublicAssetUrl<B: TextBounds>(String, PhantomData<fn() -> B>);
+pub struct PublicAssetUrl<B: TextBounds>(Cow<'static, str>, PhantomData<fn() -> B>);
+
+impl<B: TextBounds> PublicAssetUrl<B> {
+    /// `url` as it is stored: a constant, without copying it. Takes exactly the URLs [`FromStr`]
+    /// stores unchanged: empty, or at most `B::MAX_BYTES` bytes without whitespace and either a
+    /// path starting with `/` (root-relative or protocol-relative) or an absolute `http(s)` URL
+    /// ([`is_public_asset_url`]). In a `const`
+    /// item (or a `const { }` block) a URL that breaks the rule does not compile:
+    ///
+    /// ```compile_fail,E0080
+    /// use aster_forge_validation::display::{PublicAssetUrl, TextBounds};
+    /// enum Icon {}
+    /// impl TextBounds for Icon {
+    ///     const MAX_BYTES: usize = 64;
+    ///     const NAME: &'static str = "icon";
+    /// }
+    /// const ICON: PublicAssetUrl<Icon> = PublicAssetUrl::from_static("javascript:alert(1)");
+    /// # fn main() { let _ = ICON; }
+    /// ```
+    ///
+    /// (a root-relative path compiles:)
+    ///
+    /// ```
+    /// use aster_forge_validation::display::{PublicAssetUrl, TextBounds};
+    /// enum Icon {}
+    /// impl TextBounds for Icon {
+    ///     const MAX_BYTES: usize = 64;
+    ///     const NAME: &'static str = "icon";
+    /// }
+    /// const ICON: PublicAssetUrl<Icon> = PublicAssetUrl::from_static("/alert.svg");
+    /// # fn main() { let _ = ICON; }
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// When `url` breaks the rule: evaluated in a constant, a compile error. A URL known only at
+    /// run time is parsed ([`FromStr`]) instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
+    #[must_use]
+    pub const fn from_static(url: &'static str) -> Self {
+        if !url.is_empty() {
+            assert!(
+                url.len() <= B::MAX_BYTES,
+                "PublicAssetUrl::from_static: the URL exceeds its byte bound (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+            );
+            assert!(
+                !has_whitespace(url),
+                "PublicAssetUrl::from_static: the URL contains whitespace (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+            );
+            assert!(
+                is_public_asset_url(url),
+                "PublicAssetUrl::from_static: the URL must be an absolute http(s) URL, a root-relative path or a protocol-relative //host/... URL (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+            );
+        }
+        Self(Cow::Borrowed(url), PhantomData)
+    }
+}
 
 impl<B: TextBounds> FromStr for PublicAssetUrl<B> {
     type Err = ValidationError;
@@ -101,7 +227,7 @@ impl<B: TextBounds> FromStr for PublicAssetUrl<B> {
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let url = value.trim();
         if url.is_empty() {
-            return Ok(Self(String::new(), PhantomData));
+            return Ok(Self::default());
         }
         check_length::<B>(url)?;
         if url.chars().any(char::is_whitespace) {
@@ -116,12 +242,12 @@ impl<B: TextBounds> FromStr for PublicAssetUrl<B> {
                 ValidationErrorKind::Malformed,
                 B::NAME,
                 format!(
-                    "{} must be an absolute http(s) URL or a root-relative path",
+                    "{} must be an absolute http(s) URL, a root-relative path or a protocol-relative //host/... URL",
                     B::NAME
                 ),
             ));
         }
-        Ok(Self(url.to_owned(), PhantomData))
+        Ok(Self(Cow::Owned(url.to_owned()), PhantomData))
     }
 }
 
@@ -156,7 +282,7 @@ macro_rules! bounded_text {
 
         impl<B: TextBounds> Default for $name<B> {
             fn default() -> Self {
-                Self(String::new(), PhantomData)
+                Self(Cow::Borrowed(""), PhantomData)
             }
         }
 
@@ -194,11 +320,28 @@ macro_rules! bounded_text {
 bounded_text!(DisplayText);
 bounded_text!(PublicAssetUrl);
 
-/// Whether a value is a root-relative path or an absolute `http(s)` URL, the shape
-/// [`PublicAssetUrl`] accepts.
+/// Whether a value starts with `/` (a root-relative path, or a protocol-relative `//host/...`
+/// URL) or is an absolute `http(s)` URL, the shape [`PublicAssetUrl`] accepts.
 #[must_use]
-pub fn is_public_asset_url(value: &str) -> bool {
-    value.starts_with('/') || value.starts_with("https://") || value.starts_with("http://")
+pub const fn is_public_asset_url(value: &str) -> bool {
+    starts_with(value, "/") || starts_with(value, "https://") || starts_with(value, "http://")
+}
+
+/// `str::starts_with`, in `const`.
+const fn starts_with(text: &str, prefix: &str) -> bool {
+    let text = text.as_bytes();
+    let prefix = prefix.as_bytes();
+    if prefix.len() > text.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < prefix.len() {
+        if text[index] != prefix[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 #[cfg(test)]

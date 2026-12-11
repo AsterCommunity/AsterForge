@@ -53,7 +53,7 @@ impl AddForgeColumns {
     ///
     /// When an index is unique: a compile error in a `const` item.
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// use aster_forge_db_migration::{AddForgeColumns, AddedColumn, ForgeIndex, ForgeTableName};
     /// use sea_orm_migration::sea_orm::DatabaseBackend;
     ///
@@ -75,13 +75,13 @@ impl AddForgeColumns {
         columns: fn(DatabaseBackend) -> Vec<AddedColumn>,
         indexes: &'static [ForgeIndex],
     ) -> Self {
-        let mut index = 0;
-        while index < indexes.len() {
+        let mut rest = indexes;
+        while let [index, tail @ ..] = rest {
             assert!(
-                !indexes[index].is_unique(),
+                !index.is_unique(),
                 "an AddForgeColumns index is never unique"
             );
-            index += 1;
+            rest = tail;
         }
         Self {
             name,
@@ -129,7 +129,7 @@ impl AddForgeColumns {
 /// or `NOT NULL` with a constant default an old writer's insert falls back to. No constructor
 /// makes a column unique, a primary key or auto-increment:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use aster_forge_db_migration::AddedColumn;
 /// use sea_orm_migration::prelude::ColumnType;
 ///

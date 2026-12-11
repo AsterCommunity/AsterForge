@@ -269,7 +269,11 @@ impl From<ScheduledTaskImportError> for DbErr {
             ScheduledTaskImportError::Database(error) => Self::Migration(format!(
                 "renaming the legacy scheduled task namespaces failed: {error}"
             )),
-            other => Self::Migration(other.to_string()),
+            other @ (ScheduledTaskImportError::AmbiguousRename { .. }
+            | ScheduledTaskImportError::RenameTooLong { .. }
+            | ScheduledTaskImportError::UnmappedNamespaces { .. }
+            | ScheduledTaskImportError::InvalidTaskName { .. }
+            | ScheduledTaskImportError::Collisions { .. }) => Self::Migration(other.to_string()),
         }
     }
 }
@@ -343,8 +347,10 @@ impl ScheduledTaskImport {
 
     fn check_renames(&self) -> Result<(), ScheduledTaskImportError> {
         for (index, rename) in self.renames.iter().enumerate() {
-            let listed_twice = self.renames[..index]
+            let listed_twice = self
+                .renames
                 .iter()
+                .take(index)
                 .any(|earlier| earlier.legacy == rename.legacy);
             let is_a_target = self
                 .renames
@@ -518,6 +524,10 @@ fn scheduled_task_updated_at() -> Alias {
     Alias::new(SCHEDULED_TASK_UPDATED_AT_COLUMN)
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 fn utc_datetime_column(backend: DatabaseBackend, column: Alias) -> ColumnDef {
     let mut definition = ColumnDef::new(column);
     match backend {

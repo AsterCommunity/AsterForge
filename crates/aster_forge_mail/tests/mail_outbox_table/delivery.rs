@@ -1,5 +1,11 @@
 //! Dispatch marks rows sent or retried, message ids and product template codes.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// One dispatch pass: the delivered row is marked sent with its payload cleared, the failing one

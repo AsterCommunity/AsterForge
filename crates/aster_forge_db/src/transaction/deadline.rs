@@ -64,6 +64,10 @@ async fn first<T: sea_orm::TryGetable>(
 
 /// A failed connect for a cancel: no free server slot, or another failure.
 #[cfg(any(feature = "postgres", feature = "mysql"))]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`sqlx::Error` is `#[non_exhaustive]` with feature-gated variants; only a database error can refuse for want of a server slot"
+)]
 fn connect_error(error: sea_orm::sqlx::Error) -> CancelError {
     let no_slot = match &error {
         sea_orm::sqlx::Error::Database(database) => {

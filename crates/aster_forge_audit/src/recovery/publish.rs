@@ -32,7 +32,7 @@ pub(crate) fn write_private(path: &Path, payload: &[u8]) -> io::Result<PathBuf> 
         let name = match component {
             Component::RootDir | Component::CurDir => continue,
             Component::Normal(name) => name,
-            _ => {
+            Component::Prefix(_) | Component::ParentDir => {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "unsafe audit recovery path",
@@ -103,6 +103,10 @@ pub(crate) fn write_private(path: &Path, payload: &[u8]) -> io::Result<PathBuf> 
         Ok(path.join(&name))
     })();
     if result.is_err() {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a best-effort removal after a failed write: the write's error is what is returned"
+        )]
         let _ = fs::unlinkat(&directory, temporary.as_str(), AtFlags::empty());
     }
     result

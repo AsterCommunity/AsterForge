@@ -1,5 +1,12 @@
 //! Batches: retries, conflicts, bind-parameter limits and failed chunks.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A replay retried after its response was lost creates nothing new, even with the records

@@ -274,6 +274,7 @@ async fn wait_for_signal_impl() -> Result<TerminationSignal, RuntimeSignalError>
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::{
         ShutdownPhaseReport, ShutdownPhaseStatus, ShutdownReport, TerminationSignal,

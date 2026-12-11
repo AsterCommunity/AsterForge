@@ -103,6 +103,10 @@ impl RedisEventBus {
     /// # Errors
     ///
     /// [`RedisEventBusError::NegativeDatabase`] when the client selects a negative database.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion error says only that the number is negative, which `NegativeDatabase` states"
+    )]
     pub fn from_client(
         client: redis::Client,
         topic: ReverseDns,

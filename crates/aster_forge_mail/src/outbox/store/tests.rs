@@ -2,6 +2,12 @@
 //! and dispatching, which the public API reaches only through `dispatch_due`. The startup contract
 //! and the facade run on every backend in `tests/mail_outbox_table.rs`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 
 use aster_forge_db::DbError;

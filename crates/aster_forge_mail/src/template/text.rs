@@ -81,8 +81,10 @@ fn parse_tag(tag: &str) -> Option<ParsedTag> {
         return None;
     }
 
-    let is_closing = trimmed.starts_with('/');
-    let content = if is_closing { &trimmed[1..] } else { trimmed };
+    let (is_closing, content) = match trimmed.strip_prefix('/') {
+        Some(content) => (true, content),
+        None => (false, trimmed),
+    };
     let is_self_closing = content.ends_with('/');
     let name = content
         .trim_end_matches('/')
@@ -97,15 +99,37 @@ fn parse_tag(tag: &str) -> Option<ParsedTag> {
     })
 }
 
+/// An element whose text the plain-text rendering drops.
+#[derive(Clone, Copy)]
+enum IgnoredTag {
+    Head,
+    Script,
+    Style,
+    Title,
+}
+
 #[derive(Default)]
 struct IgnoredTags {
-    stack: Vec<usize>,
-    positions: [Vec<usize>; 4],
+    stack: Vec<IgnoredTag>,
+    head: Vec<usize>,
+    script: Vec<usize>,
+    style: Vec<usize>,
+    title: Vec<usize>,
 }
 
 impl IgnoredTags {
     fn is_empty(&self) -> bool {
         self.stack.is_empty()
+    }
+
+    /// The stack depths at which the open `tag` elements start, innermost last.
+    const fn positions(&mut self, tag: IgnoredTag) -> &mut Vec<usize> {
+        match tag {
+            IgnoredTag::Head => &mut self.head,
+            IgnoredTag::Script => &mut self.script,
+            IgnoredTag::Style => &mut self.style,
+            IgnoredTag::Title => &mut self.title,
+        }
     }
 }
 
@@ -113,24 +137,25 @@ fn update_ignored_tags(ignored_tags: &mut IgnoredTags, tag: &ParsedTag) {
     if tag.is_self_closing {
         return;
     }
-    let index = match tag.name.as_str() {
-        "head" => 0,
-        "script" => 1,
-        "style" => 2,
-        "title" => 3,
+    let ignored = match tag.name.as_str() {
+        "head" => IgnoredTag::Head,
+        "script" => IgnoredTag::Script,
+        "style" => IgnoredTag::Style,
+        "title" => IgnoredTag::Title,
         _ => return,
     };
     if tag.is_closing {
-        if let Some(position) = ignored_tags.positions[index].last().copied() {
+        if let Some(position) = ignored_tags.positions(ignored).last().copied() {
             while ignored_tags.stack.len() > position {
                 if let Some(popped) = ignored_tags.stack.pop() {
-                    ignored_tags.positions[popped].pop();
+                    ignored_tags.positions(popped).pop();
                 }
             }
         }
     } else {
-        ignored_tags.positions[index].push(ignored_tags.stack.len());
-        ignored_tags.stack.push(index);
+        let depth = ignored_tags.stack.len();
+        ignored_tags.positions(ignored).push(depth);
+        ignored_tags.stack.push(ignored);
     }
 }
 

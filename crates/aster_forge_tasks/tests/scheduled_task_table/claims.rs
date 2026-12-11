@@ -1,5 +1,10 @@
 //! Round trips, claim renewal, completion and expiry, and catalog limits.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// Ensure, claim, renew, release, claim again, complete: each step through the trait, each fence

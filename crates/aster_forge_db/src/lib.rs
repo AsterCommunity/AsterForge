@@ -171,6 +171,13 @@ pub const fn backend_name(backend: sea_orm::DatabaseBackend) -> &'static str {
 /// Only the backends this build compiles (features `sqlite`, `postgres`, `mysql`) produce errors
 /// to classify; a build without any classifies nothing.
 #[must_use]
+#[cfg_attr(
+    any(feature = "sqlite", feature = "postgres", feature = "mysql"),
+    expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DbErr`, `sqlx::Error` and `sqlx::error::ErrorKind` are `#[non_exhaustive]` (and `sqlx::Error` has feature-gated variants); only the cases listed classify"
+    )
+)]
 pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> {
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     {
