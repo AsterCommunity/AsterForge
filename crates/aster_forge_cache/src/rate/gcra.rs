@@ -354,6 +354,14 @@ mod store {
     /// A bucket is live iff its TAT is later than `now`; at or after its TAT it equals an empty
     /// bucket, so dropping it changes nothing. `by_tat` orders buckets by expiry, so the earliest
     /// one is known without a scan; it holds exactly one entry per bucket.
+    /// Whether [`Buckets::make_room`] made room for one more bucket.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Room {
+        Made,
+        /// Every bucket is still live.
+        AllLive,
+    }
+
     #[derive(Default)]
     struct Buckets {
         tats: HashMap<Arc<str>, u64>,
@@ -375,8 +383,7 @@ mod store {
         }
 
         /// Makes room for one more bucket by dropping expired ones from the front of the index.
-        /// `false` when every bucket is still live.
-        fn make_room(&mut self, now: u64, capacity: usize) -> bool {
+        fn make_room(&mut self, now: u64, capacity: usize) -> Room {
             while self.tats.len() >= capacity {
                 match self.by_tat.first() {
                     Some((tat, _)) if *tat <= now => {
@@ -384,10 +391,10 @@ mod store {
                             self.tats.remove(&key);
                         }
                     }
-                    _ => return false,
+                    _ => return Room::AllLive,
                 }
             }
-            true
+            Room::Made
         }
     }
 
@@ -432,7 +439,7 @@ mod store {
                 return Ok(step.decision);
             };
             let present = buckets.tats.contains_key(key);
-            if !present && !buckets.make_room(now, self.capacity.get()) {
+            if !present && buckets.make_room(now, self.capacity.get()) == Room::AllLive {
                 // The edge moves under the bucket lock, in the order the map changed; the log
                 // and the metrics come after it is released.
                 let starts_run = self.full.failed();

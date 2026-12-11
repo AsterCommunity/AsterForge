@@ -7,11 +7,12 @@
 //! are logged and fall back for that single operation without degrading the backend.
 //! Cache groups have their own rules (see `groups`).
 
+use crate::backend::Lookup;
 use crate::{
     CacheBackend, CacheBackendFailurePolicy, CacheError, CacheEvent, CacheGroup, CacheMetrics,
-    GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource,
+    FillOutcome, GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource,
     GcraStartupError, GroupFill, GroupLookup, MAX_COUNTER_VALUE, RedisCircuitReason,
-    RedisEvictionPolicy, Result, backend::memory::MemoryCache,
+    RedisEvictionPolicy, Result, SetIfAbsent, backend::memory::MemoryCache,
 };
 use aster_forge_redis::RedisDriverError;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
@@ -62,10 +63,10 @@ fn gcra_redis_key(key: &str) -> Vec<u8> {
 
 /// A read Redis answered: hit or miss, at TRACE only, never the key. A read the local fallback
 /// answered is traced by it, with `source = "local_fallback"`.
-fn trace_lookup(operation: RedisOperation, hit: bool) {
+fn trace_lookup(operation: RedisOperation, lookup: Lookup) {
     aster_forge_logging::trace!(
         operation = operation.as_str(),
-        hit,
+        hit = lookup == Lookup::Hit,
         source = "redis",
         "cache lookup"
     );
@@ -181,7 +182,7 @@ where
         key: &str,
         value: Vec<u8>,
         ttl_secs: Option<u64>,
-    ) -> bool {
+    ) -> SetIfAbsent {
         self.local.set_bytes_if_absent(key, value, ttl_secs).await
     }
 
@@ -395,7 +396,7 @@ where
             // shadow left by a previous outage is redundant at best and stale at worst,
             // and keeping it would resurrect never-persisted data during the next outage.
             Some(value) => {
-                trace_lookup(RedisOperation::Get, value.is_some());
+                trace_lookup(RedisOperation::Get, Lookup::of(value.as_ref()));
                 self.delete_local(key).await;
                 value
             }
@@ -410,7 +411,7 @@ where
             .ok()
         {
             Some(value) => {
-                trace_lookup(RedisOperation::Take, value.is_some());
+                trace_lookup(RedisOperation::Take, Lookup::of(value.as_ref()));
                 self.delete_local(key).await;
                 value
             }
@@ -442,7 +443,12 @@ where
         }
     }
 
-    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn set_bytes_if_absent(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> SetIfAbsent {
         let ttl = ttl_secs.unwrap_or(self.default_ttl);
         if ttl == 0 {
             // A zero-TTL insert expires immediately, so the outcome only depends on
@@ -452,9 +458,13 @@ where
                 .await
                 .ok()
             {
-                Some(existing) => {
+                Some(Some(_)) => {
                     self.delete_local(key).await;
-                    existing.is_none()
+                    SetIfAbsent::NotClaimed
+                }
+                Some(None) => {
+                    self.delete_local(key).await;
+                    SetIfAbsent::Claimed
                 }
                 None => self.set_local_bytes_if_absent(key, value, Some(0)).await,
             };
@@ -469,11 +479,11 @@ where
         {
             Some(Some(_)) => {
                 self.delete_local(key).await;
-                true
+                SetIfAbsent::Claimed
             }
             Some(None) => {
                 self.delete_local(key).await;
-                false
+                SetIfAbsent::NotClaimed
             }
             None => self.set_local_bytes_if_absent(key, value, ttl_secs).await,
         }
@@ -732,7 +742,12 @@ impl CacheBackend for RedisCache {
         self.inner.set_bytes(key, value, ttl_secs).await;
     }
 
-    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn set_bytes_if_absent(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> SetIfAbsent {
         self.inner.set_bytes_if_absent(key, value, ttl_secs).await
     }
 
@@ -772,7 +787,12 @@ impl CacheBackend for RedisCache {
         self.inner.lookup_in_group(group, leaf).await
     }
 
-    async fn fill_in_group(&self, fill: GroupFill, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn fill_in_group(
+        &self,
+        fill: GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> FillOutcome {
         self.inner.fill_in_group(fill, value, ttl_secs).await
     }
 

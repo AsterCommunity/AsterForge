@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::CacheGroup;
+use crate::FillOutcome;
 use crate::backend::redis::RedisOperation;
 use crate::backend::redis::pending::PENDING_DELETES_CAP;
 
@@ -13,10 +14,11 @@ async fn fill<R: RedisClient>(
     value: &[u8],
 ) {
     let lookup = cache.lookup_in_group(group, leaf).await;
-    assert!(
+    assert_eq!(
         cache
             .fill_in_group(lookup.fill, value.to_vec(), Some(60))
-            .await
+            .await,
+        FillOutcome::Stored
     );
 }
 
@@ -66,10 +68,11 @@ async fn fallback_groups_do_not_outlive_the_outage() {
 
     expire_cooldown(&cache);
     cache.health_check().await.expect("redis is back");
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(pending.fill, b"late".to_vec(), Some(60))
             .await,
+        FillOutcome::NotStored,
         "a fallback fill from before the recovery is void"
     );
     assert_eq!(read(&cache, &group, "x").await, None, "Redis never had it");
@@ -89,10 +92,10 @@ async fn an_unconfirmed_invalidation_lands_before_the_next_redis_read() {
     let group = CacheGroup::new("kept");
     fill(&cache, &group, "x", b"old").await;
 
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     cache.invalidate_group(&group).await;
     assert!(!cache.pending.is_empty());
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     // The circuit is open: the fallback answers, and it never had the value.
     assert_eq!(read(&cache, &group, "x").await, None);
 
@@ -118,10 +121,11 @@ async fn a_refused_delete_keeps_groups_off_redis_until_it_lands() {
     cache.delete_in_group(&group, &["x"]).await;
     let lookup = cache.lookup_in_group(&group, "x").await;
     assert_eq!(lookup.value, None, "not the value the delete should remove");
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(lookup.fill, b"x".to_vec(), Some(60))
-            .await
+            .await,
+        FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "y").await, None);
     assert!(cache.redis_unavailable_for().is_none(), "no outage");
@@ -136,15 +140,16 @@ async fn a_refused_delete_keeps_groups_off_redis_until_it_lands() {
 async fn a_command_error_is_an_uncached_miss() {
     let (cache, redis) = cache_with_fake_redis(60);
     let group = CacheGroup::new("command");
-    redis.set_fail_command_errors(true);
+    redis.set_fail_command_errors(Faults::Injected);
     let lookup = cache.lookup_in_group(&group, "x").await;
     assert_eq!(lookup.value, None);
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(lookup.fill, b"x".to_vec(), Some(60))
-            .await
+            .await,
+        FillOutcome::NotStored
     );
-    redis.set_fail_command_errors(false);
+    redis.set_fail_command_errors(Faults::Cleared);
     assert_eq!(read(&cache, &group, "x").await, None);
     assert!(cache.redis_unavailable_for().is_none());
 }
@@ -181,22 +186,25 @@ async fn foreign_and_detached_fills_store_nothing() {
     let group = CacheGroup::new("foreign");
     let memory = MemoryCache::new(60, crate::CacheMetrics::disabled());
     let local = memory.lookup_in_group(&group, "x").await;
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(local.fill, b"x".to_vec(), Some(60))
-            .await
+            .await,
+        FillOutcome::NotStored
     );
     let detached = crate::GroupLookup::uncached();
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(detached.fill, b"x".to_vec(), Some(60))
-            .await
+            .await,
+        FillOutcome::NotStored
     );
     let remote = cache.lookup_in_group(&group, "x").await;
-    assert!(
-        !memory
+    assert_eq!(
+        memory
             .fill_in_group(remote.fill, b"x".to_vec(), Some(60))
-            .await
+            .await,
+        FillOutcome::NotStored
     );
     assert_eq!(redis.group_fill_call_count(), 0);
 }
@@ -216,7 +224,7 @@ async fn a_fallback_lookup_that_straddles_a_recovery_stores_nothing() {
     let group = CacheGroup::new("straddle");
     // An outage whose cooldown has passed: the next operation probes Redis.
     expire_cooldown(&*cache);
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let weak = Arc::downgrade(&cache);
     *redis.group_lookup_hook.lock().unwrap() = Some(Box::new(move || {
         // Another operation's success closes the circuit while this lookup is in flight.
@@ -227,10 +235,11 @@ async fn a_fallback_lookup_that_straddles_a_recovery_stores_nothing() {
 
     let lookup = cache.lookup_in_group(&group, "x").await;
     assert_eq!(lookup.value, None);
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(lookup.fill, b"from-the-outage".to_vec(), Some(60))
             .await,
+        FillOutcome::NotStored,
         "the recovery voided the lookup"
     );
     *redis.group_lookup_hook.lock().unwrap() = None;

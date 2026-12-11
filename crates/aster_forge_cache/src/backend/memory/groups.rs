@@ -11,6 +11,7 @@
 //! process lives, and a restart loses every entry with them. A slot's tag starts with the store's
 //! epoch, which [`GroupStore::clear`] advances: nothing written before a clear is visible after it.
 
+use crate::FillOutcome;
 use crate::group::{CacheGroup, FILL_WINDOW, FillGuard, GroupFill, GroupLookup, MemoryFill};
 use moka::future::Cache;
 use moka::ops::compute::Op;
@@ -240,12 +241,12 @@ impl GroupStore {
         fill: GroupFill,
         value: Vec<u8>,
         ttl_secs: Option<u64>,
-    ) -> bool {
+    ) -> FillOutcome {
         let FillGuard::Memory(fill) = fill.0 else {
-            return false;
+            return FillOutcome::NotStored;
         };
         if fill.store != self.id || fill.tag.first() != Some(&self.epoch()) {
-            return false;
+            return FillOutcome::NotStored;
         }
         for (level, expected) in fill.levels.iter().zip(fill.tag.iter().skip(1)) {
             let current = self
@@ -255,7 +256,7 @@ impl GroupStore {
                 .filter(live)
                 .map(|generation| generation.value);
             if current != Some(*expected) {
-                return false;
+                return FillOutcome::NotStored;
             }
         }
         let ttl = Duration::from_secs(ttl_secs.unwrap_or(self.default_ttl));
@@ -287,14 +288,14 @@ impl GroupStore {
             })
             .await;
         let Some(expires_at) = stored else {
-            return false;
+            return FillOutcome::NotStored;
         };
         // Generations outlive every entry tagged with them, so a hot group is never dropped
         // under its live entries.
         for (level, generation) in fill.levels.iter().zip(fill.tag.iter().skip(1)) {
             self.extend(level, *generation, expires_at).await;
         }
-        true
+        FillOutcome::Stored
     }
 
     pub(crate) async fn delete(&self, group: &CacheGroup, leaves: &[&str]) {

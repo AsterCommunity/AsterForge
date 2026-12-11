@@ -158,7 +158,7 @@ eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `Red
 - `get_bytes`
 - `take_bytes`
 - `set_bytes`
-- `set_bytes_if_absent`
+- `set_bytes_if_absent`：返回 `SetIfAbsent::Claimed`（本次调用写入并占有了这个 key）或 `SetIfAbsent::NotClaimed`（没有占有、什么都没写：已有存活值、同一个 key 的另一次写入正在进行，或本地 reservation 集合已满——memory backend 和 Redis backend 的本地 fallback 都有）。它是 fail closed 的：拿不准自己是不是第一个写入者时一律 `NotClaimed`，nonce、防重放、槽位占用不会执行两次。TTL 为 `0` 的 `Claimed` 什么都不保留。`SetIfAbsent` 和 `FillOutcome` 都是 `#[must_use]`
 - `increment`
 - `check_gcra_support` / `gcra_acquire`（只经 `GcraLimiter` 调用）
 - `delete`
@@ -173,6 +173,8 @@ eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `Red
 - `get<T>`
 - `set<T>`
 - `take<T>`
+- `lookup<T>`：读取缓存组里的条目（`CacheBackend::lookup_in_group`），反序列化失败当作未命中
+- `fill<T>`：用 `lookup` 给出的 `GroupFill` 写回，返回 `FillOutcome::{Stored, NotStored}`；值无法序列化时也是 `NotStored`
 
 JSON 反序列化失败时返回 `None`，不会抛出产品错误。对关键业务状态不要只靠这个静默行为，产品侧应该有兜底或重建逻辑。
 
@@ -302,7 +304,8 @@ let access = match lookup.value {
     Some(access) => access,
     None => {
         let access = load_from_database(team_id, user_id).await?;
-        cache.fill(lookup.fill, &access, Some(60)).await;
+        // `NotStored` 只意味着下一次读取会再回源，读穿不需要处理它。
+        let _stored = cache.fill(lookup.fill, &access, Some(60)).await;
         access
     }
 };
@@ -319,7 +322,7 @@ cache.delete_in_group(&team_access(team_id), &[&user_id.to_string()]).await; // 
 - **fill 是 compare-and-set**。`lookup_in_group` 返回值和一个 `GroupFill`：未命中时留下一个标记（约一分钟），并发未命中共享同一个标记，第一个 fill 成功。`fill_in_group` 只在 lookup 之后既没有失效这个条目的任何一层组、也没有 `delete_in_group` 这个条目、也没有别的 fill 写过时才写入。因此"lookup 之后读数据源"的值，不可能在变更的失效之后被写回（读后回填竞争）。命中时的 fill 也一样，可以用来刷新。
 - 保证：**`invalidate_group` 返回之后开始的 lookup，永远看不到它之前 fill 的值**，两种 backend 都成立（`tests/group_contract` 的线性一致性测试）。
 - 段按长度前缀编码，`"a:b"/"c"` 和 `"a"/"b:c"` 是不同的组；组与字节 API 的 key 互不可见。`CacheGroup` 的 `Debug` 只显示根和深度，不显示子段。
-- `fill_in_group` 的 TTL 语义同 `set_bytes`：`None` 用默认 TTL，`Some(0)` 删除条目并返回 `false`。另一种 backend 或另一个 memory 存储发出的 fill（以及 `GroupLookup::uncached()` 的 fill）什么都不写；Redis 发出的 fill 可以由连到同一个 Redis 的任何实例使用。
+- `fill_in_group` 的 TTL 语义同 `set_bytes`：`None` 用默认 TTL，`Some(0)` 删除条目并返回 `FillOutcome::NotStored`（写入成功才是 `FillOutcome::Stored`）。另一种 backend 或另一个 memory 存储发出的 fill（以及 `GroupLookup::uncached()` 的 fill）什么都不写；Redis 发出的 fill 可以由连到同一个 Redis 的任何实例使用。
 
 Redis 的特殊情况：
 
@@ -333,7 +336,7 @@ memory backend 进程重启时所有条目一起消失，不存在旧值。组�
 ## TTL 契约
 
 - `ttl_secs: None` 使用 backend 构造时的默认 TTL。
-- `ttl_secs: Some(0)` 表示立即过期。`set_bytes` 等价于删除该 key（Redis 会拒绝 `SETEX 0`，backend 统一归一化为这个语义而不是发出非法命令）；`set_bytes_if_absent` 只报告 key 当前是否有存活值，无论结果如何都不会留下值。
+- `ttl_secs: Some(0)` 表示立即过期。`set_bytes` 等价于删除该 key（Redis 会拒绝 `SETEX 0`，backend 统一归一化为这个语义而不是发出非法命令）；`set_bytes_if_absent` 只报告 key 当前是否有存活值（`Claimed` 表示没有），无论结果如何都不会留下值。
 - per-entry TTL 是精确的：memory backend 通过 moka 的 per-entry `Expiry` 以每个值的绝对过期时间判定，比默认 TTL 更长的条目不会被提前驱逐，`default_ttl = 0` 也不会让整个缓存变成只写不存——与 Redis SETEX 的语义一致。
 - insert-if-absent 的本地 reservation 与被保护值同寿命：值过期后 key 立即可被重新 reserve 插入（零 TTL 值的 reservation 也随之立即失效，因为谁"赢得"一个立即过期的值本就不可观测）。reservation 由 RAII guard 持有：reserve 后输给并发插入的调用方在 drop 时自动释放 reservation，不会在值被 TTL 驱逐后假性阻塞后续插入。
 - memory 和 Redis backend 对这些边界的行为一致，单元测试和真实 Redis 容器测试共同锁定契约。
