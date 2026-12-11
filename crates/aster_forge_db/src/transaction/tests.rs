@@ -634,3 +634,45 @@ async fn retry_rollback_failure_retains_callback_error_and_attempt_identity() {
     assert!(text.contains("reason=budget_spent"), "{text}");
     assert!(!text.contains("secret-retry-canary"), "{text}");
 }
+
+/// `with_transaction` and `with_transaction_effects` are `Send` futures when the source, the
+/// callback, its values and the effects are, so a product can run them inside `tokio::spawn`
+/// (#688), which does not compile otherwise.
+#[tokio::test]
+async fn transactions_run_inside_a_spawned_task() {
+    struct NoEffects;
+    impl super::TransactionEffects for NoEffects {
+        async fn finish(self, _outcome: super::TransactionOutcome) {}
+    }
+
+    let db = sqlite_db().await;
+    let plain = db.clone();
+    let value = tokio::spawn(async move {
+        with_transaction(&plain, async |txn| {
+            txn.execute_sql("SELECT 1;").await.map_err(DbError::from)?;
+            Ok::<_, DbError>(1_u8)
+        })
+        .await
+    })
+    .await
+    .expect("the task")
+    .expect("the transaction");
+    assert_eq!(value, 1);
+
+    let with_effects = db.clone();
+    let value = tokio::spawn(async move {
+        super::with_transaction_effects(
+            &with_effects,
+            NoEffects,
+            async |txn, _effects: &mut NoEffects| {
+                txn.execute_sql("SELECT 1;").await.map_err(DbError::from)?;
+                Ok::<_, DbError>(2_u8)
+            },
+        )
+        .await
+    })
+    .await
+    .expect("the task")
+    .expect("the transaction");
+    assert_eq!(value, 2);
+}

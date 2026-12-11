@@ -935,24 +935,22 @@ async fn sqlite_and_single_handles_have_no_dedicated_connection() {
 }
 
 /// Opening the writer and attaching the reader are `Send` futures, so a product can open its
-/// database inside a task a multi-threaded runtime spawns (#688). Compile-time: the functions
-/// below do not compile when either future holds a `!Send` value across an await.
-#[test]
-fn opening_a_database_is_a_send_future() {
-    fn open(opener: super::DatabaseOpen) -> impl Send {
-        opener.open()
+/// database inside a task a multi-threaded runtime spawns (#688): both run in `tokio::spawn`,
+/// which does not compile for a future that holds a `!Send` value across an await.
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn a_database_opens_inside_a_spawned_task() {
+    let opener = DatabaseConfig {
+        url: "sqlite::memory:".into(),
+        pool_size: 1,
+        retry_count: 0,
     }
-    fn attach_reader(writer: super::DbWriter) -> impl Send {
-        writer.attach_reader()
-    }
-    fn is_send<T: Send>(_: &T) {}
-    is_send(&open(
-        DatabaseConfig {
-            url: "sqlite::memory:".into(),
-            pool_size: 1,
-            retry_count: 0,
-        }
-        .opener(),
-    ));
-    is_send(&(attach_reader as fn(super::DbWriter) -> _));
+    .opener();
+    let handles = tokio::spawn(async move {
+        let writer = opener.open().await.expect("open");
+        writer.attach_reader().await.expect("attach the reader")
+    })
+    .await
+    .expect("the task");
+    handles.close().await.expect("close");
 }
