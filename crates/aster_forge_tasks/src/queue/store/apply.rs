@@ -30,7 +30,9 @@ use super::entity::task::{
     STATUS_TEXT_WIDTH,
 };
 use super::row::{StoredTask, state_columns, written};
-use super::{Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text};
+use super::{
+    Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text, reading,
+};
 use crate::{ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition};
 
 /// What a worker's progress writes besides renewing its lease, and what a success writes as the
@@ -385,7 +387,7 @@ impl TaskStore {
             .filter(Column::Namespace.eq(namespace.as_str()))
             .one_for_update(txn)
             .await
-            .map_err(database)?
+            .map_err(reading(id))?
         else {
             return Ok(Applied::Missing);
         };
@@ -441,7 +443,7 @@ impl TaskStore {
             .filter(Column::Namespace.eq(namespace.as_str()))
             .one_for_update(txn)
             .await
-            .map_err(database)?
+            .map_err(reading(id))?
         else {
             return Ok(TaskFence::Refused(TaskRefusal::Stale));
         };

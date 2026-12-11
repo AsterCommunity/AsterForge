@@ -168,7 +168,7 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         .await
         .expect_err("corrupt");
     assert!(
-        matches!(error, TaskStoreError::CorruptRow { id, column: "attempt_count" } if id == broken.row.id),
+        matches!(error, TaskStoreError::CorruptRow { id, column: Some("attempt_count") } if id == broken.row.id),
         "{error:?}"
     );
     // One worker, a quota of one: the undecodable oldest task takes neither, every poll.
@@ -202,7 +202,7 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         listing.undecodable,
         [UndecodableTask {
             id: broken.row.id,
-            column: "attempt_count"
+            column: Some("attempt_count")
         }]
     );
     assert_eq!(listing.next_before, None, "the page was not full");
@@ -263,7 +263,7 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         matches!(
             error,
             TaskStoreError::CorruptRow {
-                column: "status",
+                column: Some("status"),
                 ..
             }
         ),
@@ -272,25 +272,71 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     tasks.close().await;
 }
 
-/// The claims' and purges' SQL condition selects exactly the rows `StoredTask::decode` accepts,
-/// for every way a row written outside the store can be wrong (and the ways it may differ and
-/// still decode).
+/// The claims' and purges' SQL condition selects exactly the rows the store reads and decodes,
+/// for every known way a row written outside the store can be wrong (and the ways it may differ
+/// and still decode): values the lifecycle refuses, values the driver cannot read at all (per
+/// backend), and status spellings `MySQL`'s collation would equate. The condition is read with
+/// the id alone, so it never decodes the row it judges.
 async fn the_decodable_condition_matches_the_decoding(backend: Backend) {
     use crate::queue::store::entity::task::{Column, Entity};
     use crate::queue::store::row::decodable;
-    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+    use sea_orm::{
+        ColumnTrait as _, DatabaseBackend, EntityTrait as _, QueryFilter as _, QuerySelect as _,
+    };
 
     let tasks = Tasks::open(backend).await;
-    let cases = [
-        ("status = 'paused'", false),
-        ("attempt_count = -1", false),
-        ("status = 'failed', failure_retry = 'maybe'", false),
-        ("status = 'failed', failure_retry = NULL", true),
-        ("status = 'failed', failure_retry = 'manual'", true),
-        ("status = 'canceled', failure_retry = 'maybe'", true),
-        ("processing_token = -5", true),
-        ("lease_expires_at = NULL, status = 'processing'", true),
+    let finished = "finished_at = created_at";
+    let mut cases = vec![
+        ("status = 'paused'".to_owned(), false),
+        ("status = 'Pending'".to_owned(), false),
+        ("status = 'pending '".to_owned(), false),
+        ("attempt_count = -1".to_owned(), false),
+        ("attempt_count = 2147483647".to_owned(), true),
+        (
+            format!("status = 'failed', failure_retry = 'maybe', {finished}"),
+            false,
+        ),
+        (
+            format!("status = 'failed', failure_retry = 'Manual', {finished}"),
+            false,
+        ),
+        (
+            format!("status = 'failed', failure_retry = NULL, {finished}"),
+            true,
+        ),
+        (
+            format!("status = 'failed', failure_retry = 'manual', {finished}"),
+            true,
+        ),
+        (
+            format!("status = 'canceled', failure_retry = 'maybe', {finished}"),
+            true,
+        ),
+        ("status = 'succeeded'".to_owned(), false),
+        ("processing_token = -5".to_owned(), true),
+        (
+            "lease_expires_at = NULL, status = 'processing'".to_owned(),
+            true,
+        ),
     ];
+    let unreadable: &[&str] = match tasks.db.get_database_backend() {
+        DatabaseBackend::Sqlite => &[
+            "attempt_count = 2147483648",
+            "next_run_at = 'not a time'",
+            "status = 'processing', lease_expires_at = 'not a time'",
+        ],
+        DatabaseBackend::Postgres => &[
+            "next_run_at = '-infinity'",
+            "status = 'canceled', finished_at = 'infinity'",
+        ],
+        _ => &[],
+    };
+    cases.extend(
+        unreadable
+            .iter()
+            .map(|change| ((*change).to_owned(), false)),
+    );
+    let backend = tasks.db.get_database_backend();
     for (change, decodes) in cases {
         let queued = tasks.enqueue(at(0), task("render")).await;
         let id = queued.row.id;
@@ -301,23 +347,33 @@ async fn the_decodable_condition_matches_the_decoding(backend: Backend) {
             ))
             .await
             .expect("change");
-        let row = Entity::find_by_id(id)
-            .one(&tasks.db)
-            .await
-            .expect("read")
-            .expect("row");
-        assert_eq!(StoredTask::decode(row).is_ok(), decodes, "{change}");
-        let selected = Entity::find()
+        let read = tasks.store.find(&NAMESPACE, id).await;
+        assert!(
+            matches!(
+                (&read, decodes),
+                (Ok(Some(_)), true) | (Err(TaskStoreError::CorruptRow { .. }), false)
+            ),
+            "{change}: {read:?}"
+        );
+        let selected: Option<i64> = Entity::find()
+            .select_only()
+            .column(Column::Id)
             .filter(Column::Id.eq(id))
-            .filter(decodable())
+            .filter(decodable(backend))
+            .into_tuple()
             .one(&tasks.db)
             .await
-            .expect("read")
-            .is_some();
+            .expect("read");
         assert_eq!(
-            selected, decodes,
+            selected.is_some(),
+            decodes,
             "{change}: the condition agrees with the decoding"
         );
+        tasks
+            .db
+            .execute_sql(&format!("DELETE FROM aster_forge_tasks WHERE id = {id}"))
+            .await
+            .expect("clean");
     }
     tasks.close().await;
 }

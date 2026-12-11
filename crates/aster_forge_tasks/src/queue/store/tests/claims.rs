@@ -18,7 +18,7 @@ pub(super) async fn contract(backend: Backend) {
     an_ended_lease_is_reclaimed(backend).await;
     claims_stay_in_their_namespace_and_kinds(backend).await;
     an_idle_poll_writes_nothing(backend).await;
-    undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend).await;
+    undecodable_tasks_ahead_never_starve_the_lane(backend).await;
     refused_candidates_ahead_do_not_stop_the_claim(backend).await;
 }
 
@@ -260,14 +260,14 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
     tasks.close().await;
 }
 
-/// Undecodable due tasks, more than a statement binds on `SQLite` (32,766), all ahead of a healthy
-/// one: the claim takes the healthy task in its first page, since no candidate query names or
-/// excludes ids; a purge and a listing work as well.
-async fn undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend: Backend) {
+/// Undecodable due tasks, more than a claim passes over (300), all ahead of a healthy one: the
+/// candidate condition keeps them out of the way, so the claim takes the healthy task; a purge
+/// counts them and a listing works as well.
+async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
     use crate::queue::store::entity::task::{ActiveModel, Entity};
     use sea_orm::{ActiveValue, EntityTrait as _};
 
-    const UNDECODABLE: usize = 33_000;
+    const UNDECODABLE: usize = 300;
     let tasks = Tasks::open(backend).await;
     let template = tasks.enqueue(at(0), task("render")).await.row;
     let mut corrupt = template.clone();
@@ -303,10 +303,7 @@ async fn undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend: Ba
         .expect("purge");
     assert_eq!(purged, 0);
     assert_eq!(
-        tasks
-            .store
-            .undecodable
-            .load(std::sync::atomic::Ordering::Relaxed),
+        tasks.undecodable(&NAMESPACE),
         u64::try_from(UNDECODABLE).expect("count"),
         "the purge's reconcile counts them"
     );
@@ -319,14 +316,14 @@ async fn undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend: Ba
     tasks.close().await;
 }
 
-/// Due tasks the lifecycle refuses to claim (their token column is exhausted), more than a page of
-/// candidates, ahead of a healthy one: each page goes on after the last row of the one before, so
-/// the claim reaches the healthy task instead of reading the first page again.
+/// Due tasks whose token is exhausted (the lifecycle refuses their claim), more than a claim
+/// passes over (300), ahead of a healthy one: the candidate condition leaves them out, so the
+/// claim reaches the healthy task.
 async fn refused_candidates_ahead_do_not_stop_the_claim(backend: Backend) {
     use aster_forge_db::ExecuteSql as _;
 
     let tasks = Tasks::open(backend).await;
-    for _ in 0..40 {
+    for _ in 0..300 {
         tasks.enqueue(at(0), task("render")).await;
     }
     let healthy = tasks.enqueue(at(1), task("render")).await;

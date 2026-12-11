@@ -9,6 +9,7 @@
 //! - **Claims** (`claims`): due order, the local and cluster quotas, reclaims, namespaces and
 //!   kinds.
 //! - **Retention** (`purge`), **reads** (`reads`) and the **legacy import** (`import`).
+//! - **The candidate walk** (`walk`) without its SQL condition: unreadable rows passed over.
 //! - **Races** (`races`, `PostgreSQL` and `MySQL`): two claims under one cluster quota, and a
 //!   heartbeat against a cancellation, ordered by the row and lane locks.
 
@@ -45,6 +46,7 @@ mod purge;
 mod races;
 mod reads;
 mod run_columns;
+mod walk;
 
 /// The namespace the tests queue in.
 const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.forge.test");
@@ -122,6 +124,17 @@ impl Tasks {
         &self.store
     }
 
+    /// How many undecodable tasks of `namespace` the last purge of it counted.
+    fn undecodable(&self, namespace: &ReverseDns) -> u64 {
+        self.store
+            .undecodable
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(namespace)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// The stored row of task `id`.
     async fn row(&self, id: i64) -> Model {
         Entity::find_by_id(id)
@@ -187,6 +200,7 @@ async fn contract(backend: Backend) {
     reads::contract(backend).await;
     run_columns::contract(backend).await;
     import::contract(backend).await;
+    walk::contract(backend).await;
 }
 
 #[tokio::test]

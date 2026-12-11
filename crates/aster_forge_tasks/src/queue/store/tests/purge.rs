@@ -9,10 +9,13 @@ use std::time::Duration;
 
 use super::enqueue::claim_one;
 use super::*;
+use crate::queue::store::TaskStoreError;
 use crate::queue::store::apply::{Applied, ProgressWrite, TaskChange};
 use crate::queue::store::query::TaskListFilter;
 
 pub(super) async fn contract(backend: Backend) {
+    a_finished_task_without_a_finish_time_is_counted(backend).await;
+    each_namespace_keeps_its_own_count(backend).await;
     retention_removes_only_old_finished_tasks(backend).await;
     undecodable_tasks_take_no_place_in_the_purge(backend).await;
     many_undecodable_tasks_never_stop_the_purge(backend).await;
@@ -70,12 +73,7 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
                 .is_none()
         );
     }
-    let undecodable = || {
-        tasks
-            .store
-            .undecodable
-            .load(std::sync::atomic::Ordering::Relaxed)
-    };
+    let undecodable = || tasks.undecodable(&NAMESPACE);
     assert_eq!(undecodable(), 3, "the reconcile counts them");
     tasks
         .db
@@ -269,5 +267,93 @@ async fn many_undecodable_tasks_never_stop_the_purge(backend: Backend) {
             .is_none(),
         "the healthy task was purged"
     );
+    tasks.close().await;
+}
+
+/// A finished task without a finish time (written outside the store; the import fills it) does
+/// not decode: retention could never select it, so the reconcile counts it, a read of it fails,
+/// and the purge goes on with the rest.
+async fn a_finished_task_without_a_finish_time_is_counted(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+
+    let tasks = Tasks::open(backend).await;
+    let broken = tasks.enqueue(at(0), task("render")).await;
+    let healthy = tasks.enqueue(at(0), task("render")).await;
+    for id in [broken.row.id, healthy.row.id] {
+        tasks
+            .at(at(10))
+            .apply(&NAMESPACE, id, &TaskChange::RequestCancel)
+            .await
+            .expect("cancel");
+    }
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET finished_at = NULL WHERE id = {}",
+            broken.row.id
+        ))
+        .await
+        .expect("corrupt");
+    let error = tasks
+        .store
+        .find(&NAMESPACE, broken.row.id)
+        .await
+        .expect_err("corrupt");
+    assert!(
+        matches!(
+            error,
+            TaskStoreError::CorruptRow {
+                column: Some("finished_at"),
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    let purged = tasks
+        .at(at(1_000))
+        .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
+        .await
+        .expect("purge");
+    assert_eq!(purged, 1, "the healthy task");
+    assert_eq!(tasks.undecodable(&NAMESPACE), 1, "the reconcile counts it");
+    tasks.close().await;
+}
+
+/// Each namespace's count is its own: a namespace with undecodable tasks and one without, purged
+/// in turn, log once each and keep their counts, instead of flipping one shared count.
+async fn each_namespace_keeps_its_own_count(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+
+    let tasks = Tasks::open(backend).await;
+    let broken = tasks.enqueue(at(0), task("render")).await;
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET attempt_count = -1 WHERE id = {}",
+            broken.row.id
+        ))
+        .await
+        .expect("corrupt");
+    let purge = |namespace: ReverseDns| {
+        let store = tasks.at(at(1_000));
+        async move {
+            store
+                .purge_finished(&namespace, Duration::from_secs(1), 10)
+                .await
+                .expect("purge")
+        }
+    };
+    purge(NAMESPACE).await;
+    purge(OTHER_NAMESPACE).await;
+    assert_eq!(tasks.undecodable(&NAMESPACE), 1);
+    assert_eq!(tasks.undecodable(&OTHER_NAMESPACE), 0);
+    for namespace in [&NAMESPACE, &OTHER_NAMESPACE] {
+        assert!(
+            !tasks
+                .store
+                .record_undecodable(namespace, tasks.undecodable(namespace)),
+            "{namespace}: an unchanged count logs nothing"
+        );
+    }
     tasks.close().await;
 }

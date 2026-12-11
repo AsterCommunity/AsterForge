@@ -76,6 +76,11 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
+  could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)
+  rather than a failed statement or connection, so a store reading rows one at a time can set
+  such a row aside instead of failing (`aster_forge_tasks`' claims, purges and reads do).
+
 - **The task lifecycle as one explicit state machine, in a Forge-owned table (`aster_forge_tasks`,
   #695)** — `TaskState::next(&event, now)` is the only transition function of a queued task
   (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `ProcessingToken`,
@@ -90,10 +95,17 @@ cutover: stop old instances before the new one migrates. (#139)
   in one statement by id, without reading it back. Only the lane's claim builds a `Claim`: it
   locks the lane's row (an idle poll writes nothing),
   counts the lane's live leases against its cluster quota and takes due tasks with
-  `SKIP LOCKED`, reading candidates in keyset pages and passing over rows another transaction holds
-  without spending a slot; claims and purges select only rows the store can decode, so a row
-  written outside the store is never in the way and is selected again once repaired, and each
-  purge logs when the namespace's count of such rows changes. A missing lane row is created
+  `SKIP LOCKED`, walking candidate ids in keyset pages (compared in SQL, nothing decoded to page)
+  and decoding each locked row on its own: a row another transaction holds, one the lifecycle
+  refuses, and one that does not decode (a value the lifecycle does not know, or one the driver
+  cannot read at all: an `int` past `i32::MAX` on `SQLite`, `-infinity` on `PostgreSQL`) are
+  passed over without spending a slot, at most 256 per claim or purge. The candidate condition
+  (`row::decodable`, token not exhausted) only keeps such rows out of the way; a row repaired in
+  place is selected again by the next claim or purge. A finished row without `finished_at` does
+  not decode (retention could never select it). `find` returns `CorruptRow` for any of them and
+  `list` reports them beside the page. Each purge logs when its namespace's count of such rows
+  changes (counted per namespace; a failed count after the purge committed is a WARN, the purge
+  still returns its count). A missing lane row is created
   in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
   claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
   free text goes through `aster_forge_utils::text::FreeText`; the JSON and message columns are

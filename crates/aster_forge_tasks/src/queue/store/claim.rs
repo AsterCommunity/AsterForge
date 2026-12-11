@@ -20,12 +20,12 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _, QueryFilter as _,
-    QueryOrder as _, QuerySelect as _,
 };
 
 use super::apply::{Applied, write_transition};
 use super::entity::{lane, task};
 use super::row::{StoredTask, decodable, status_str};
+use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
 use crate::{LeaseTtl, TaskEvent, TaskLifecycleState};
 
@@ -45,14 +45,6 @@ pub(crate) struct LaneClaim<'a> {
     /// The lease each claim takes.
     pub(crate) lease_ttl: LeaseTtl,
 }
-
-/// The most tasks one claim or purge passes over because another transaction holds them before it
-/// stops looking: a lane full of held rows ends the claim instead of scanning the whole table.
-pub(super) const MAX_PASSED_OVER: usize = 256;
-
-/// Candidates read per statement, at least: a claim that passes over some reads the next page
-/// after the last one it read (keyset order), never a list of ids.
-pub(super) const CANDIDATE_PAGE: usize = 32;
 
 /// What one claim transaction found.
 enum LaneClaimed {
@@ -76,12 +68,12 @@ impl TaskStore {
     /// claim runs again: on `MySQL` a locking read of a missing key takes a gap lock, and two
     /// first claims inserting the row in that same transaction would deadlock.
     ///
-    /// The candidates are read in pages in `(next_run_at, id)` order, each page after the last row
-    /// of the one before (keyset), so passing over a task binds nothing. Only rows the store can
-    /// decode are candidates ([`decodable`]): a row written outside the store is never in the
-    /// way, and once repaired in place the next claim takes it. A task another transaction holds
-    /// (a heartbeat, a product's cancellation or fence) is passed over without taking a slot, at
-    /// most 256 per claim.
+    /// The candidates are walked in `(next_run_at, id)` order ([`Candidates`]): a task another
+    /// transaction holds (a heartbeat, a product's cancellation or fence), one the lifecycle
+    /// refuses, or one that does not decode (written outside the store) is passed over without
+    /// taking a slot, at most 256 per claim, and the claim goes on. The page's condition keeps
+    /// undecodable and token-exhausted rows out of the way ([`decodable`], [`claimable`]); once
+    /// repaired in place, the next claim takes such a row.
     ///
     /// # Errors
     ///
@@ -157,77 +149,47 @@ impl TaskStore {
             .await
             .map_err(database)?;
         let available = usize::try_from(available(request, held)).unwrap_or(usize::MAX);
-        let mut after: Option<(DateTime<Utc>, i64)> = None;
-        let mut passed_over: usize = 0;
+        let mut candidates = Candidates::new(
+            Condition::all()
+                .add(of_lane(request))
+                .add(claimable(now))
+                .add(decodable(txn.get_database_backend())),
+            task::Column::NextRunAt,
+        );
         let mut claimed = Vec::new();
-        while claimed.len() < available && passed_over < MAX_PASSED_OVER {
+        while claimed.len() < available {
             let wanted = available.saturating_sub(claimed.len());
-            let mut page = task::Entity::find()
-                .select_only()
-                .column(task::Column::NextRunAt)
-                .column(task::Column::Id)
-                .filter(of_lane(request))
-                .filter(claimable(now))
-                .filter(decodable());
-            if let Some((next_run_at, id)) = after {
-                page = page.filter(
-                    Condition::any()
-                        .add(task::Column::NextRunAt.gt(next_run_at))
-                        .add(
-                            Condition::all()
-                                .add(task::Column::NextRunAt.eq(next_run_at))
-                                .add(task::Column::Id.gt(id)),
-                        ),
-                );
-            }
-            let candidates: Vec<(DateTime<Utc>, i64)> = page
-                .order_by_asc(task::Column::NextRunAt)
-                .order_by_asc(task::Column::Id)
-                .limit(u64::try_from(wanted.max(CANDIDATE_PAGE)).unwrap_or(u64::MAX))
-                .into_tuple()
-                .all(txn)
-                .await
-                .map_err(database)?;
-            if candidates.is_empty() {
+            let Some(task) = candidates.next(txn, wanted).await? else {
                 break;
+            };
+            if !self
+                .claim_one(txn, task, request.lease_ttl, now, &mut claimed)
+                .await?
+            {
+                candidates.pass_over();
             }
-            for (next_run_at, id) in candidates {
-                if claimed.len() >= available {
-                    break;
-                }
-                after = Some((next_run_at, id));
-                if !self
-                    .claim_one(txn, id, request.lease_ttl, now, &mut claimed)
-                    .await?
-                {
-                    passed_over = passed_over.saturating_add(1);
-                }
-            }
+        }
+        if !candidates.undecodable().is_empty() {
+            aster_forge_logging::debug!(
+                namespace = %request.namespace,
+                lane = request.lane,
+                tasks = candidates.undecodable().len(),
+                "a claim passed over tasks that do not decode"
+            );
         }
         Ok(LaneClaimed::Tasks(claimed))
     }
 
-    /// Claims the candidate `id` into `claimed` if no other transaction holds it and the
-    /// lifecycle still finds it claimable; whether it did.
+    /// Claims the locked candidate `task` into `claimed` if the lifecycle still finds it
+    /// claimable; whether it did.
     async fn claim_one(
         &self,
         txn: &impl InTransaction,
-        id: i64,
+        task: StoredTask,
         lease_ttl: LeaseTtl,
         now: DateTime<Utc>,
         claimed: &mut Vec<StoredTask>,
     ) -> Result<bool> {
-        let LockedOne::Found(row) = task::Entity::find_by_id(id)
-            .one_for_update_skip_locked(txn)
-            .await
-            .map_err(database)?
-        else {
-            return Ok(false);
-        };
-        // A candidate is `decodable`; a row changed between the page and its lock may not be.
-        let Ok(task) = StoredTask::decode(row.into_row()) else {
-            return Ok(false);
-        };
         let claim = TaskEvent::Claim { lease_ttl };
         let instance = self.instance.as_str();
         let applied = write_transition(txn, task, &claim, now, |row| {
@@ -278,9 +240,10 @@ fn held_statuses() -> [&'static str; 2] {
 
 /// The tasks a claim at `now` may take, as [`TaskState::next`](crate::TaskState::next) decides a
 /// `Claim`: queued and due, or held under a lease that ended (an imported held task without a
-/// lease counts as ended).
+/// lease counts as ended), with a token left to take (`TokenExhausted` otherwise: a row at
+/// `i64::MAX` would be refused on every poll).
 fn claimable(now: DateTime<Utc>) -> Condition {
-    Condition::any()
+    let due = Condition::any()
         .add(
             Condition::all()
                 .add(task::Column::Status.is_in([
@@ -297,7 +260,10 @@ fn claimable(now: DateTime<Utc>) -> Condition {
                         .add(task::Column::LeaseExpiresAt.lte(now))
                         .add(task::Column::LeaseExpiresAt.is_null()),
                 ),
-        )
+        );
+    Condition::all()
+        .add(due)
+        .add(task::Column::ProcessingToken.lt(i64::MAX))
 }
 
 /// How many tasks this claim may take: the free local workers, and no more than the cluster

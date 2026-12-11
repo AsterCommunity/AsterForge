@@ -2,11 +2,11 @@
 //! failure columns into a [`TaskState`], and the one encoding of a [`TaskState`] into them.
 
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{Expr, SimpleExpr};
-use sea_orm::{ColumnTrait as _, Condition};
+use sea_orm::sea_query::{Alias, Expr, ExprTrait as _, Func, SimpleExpr};
+use sea_orm::{Condition, DatabaseBackend};
 
 use super::TaskStoreError;
-use super::entity::task::{Column, Model};
+use super::entity::task::{Column, Entity, Model};
 use crate::{ProcessingToken, TaskFailureRetry, TaskLifecycleState, TaskPhase, TaskState};
 
 /// A task row as read, with the lifecycle state its columns hold.
@@ -23,18 +23,21 @@ impl StoredTask {
     ///
     /// A `processing` or `canceling` row without a lease is one imported from a product table
     /// whose worker stopped before the adoption's hard cutover: its lease counts as ended (the
-    /// Unix epoch), so a consumer reclaims it at once. A finished row without a finish time
-    /// finished when it was last written (`updated_at`), and a failed row without a retry
-    /// decision allows none.
+    /// Unix epoch), so a consumer reclaims it at once. A failed row without a retry decision
+    /// allows none.
     ///
     /// # Errors
     ///
-    /// The [`UndecodableTask`] of a status no Forge version writes, a negative attempt count or an
-    /// unknown retry decision: a value written outside the store.
+    /// The [`UndecodableTask`] of a status no Forge version writes, an attempt count outside
+    /// `0..=i32::MAX`, an unknown retry decision or a finished row without a finish time (the
+    /// import fills it; retention could never select the row): a value written outside the store.
     pub(crate) fn decode(row: Model) -> std::result::Result<Self, UndecodableTask> {
-        let corrupt = |column: &'static str| UndecodableTask { id: row.id, column };
+        let corrupt = |column: &'static str| UndecodableTask {
+            id: row.id,
+            column: Some(column),
+        };
         let lease = row.lease_expires_at.unwrap_or(DateTime::UNIX_EPOCH);
-        let finished_at = row.finished_at.unwrap_or(row.updated_at);
+        let finished = || row.finished_at.ok_or_else(|| corrupt("finished_at"));
         let phase = match parse_status(&row.status).ok_or_else(|| corrupt("status"))? {
             TaskLifecycleState::Pending => TaskPhase::Pending {
                 due: row.next_run_at,
@@ -48,16 +51,20 @@ impl StoredTask {
             TaskLifecycleState::Canceling => TaskPhase::Canceling {
                 lease_expires_at: lease,
             },
-            TaskLifecycleState::Succeeded => TaskPhase::Succeeded { finished_at },
+            TaskLifecycleState::Succeeded => TaskPhase::Succeeded {
+                finished_at: finished()?,
+            },
             TaskLifecycleState::Failed => TaskPhase::Failed {
-                finished_at,
+                finished_at: finished()?,
                 retry: match row.failure_retry.as_deref() {
                     Some("manual") => TaskFailureRetry::Manual,
                     Some("never") | None => TaskFailureRetry::Never,
                     Some(_) => return Err(corrupt("failure_retry")),
                 },
             },
-            TaskLifecycleState::Canceled => TaskPhase::Canceled { finished_at },
+            TaskLifecycleState::Canceled => TaskPhase::Canceled {
+                finished_at: finished()?,
+            },
         };
         let attempts =
             u32::try_from(row.attempt_count).map_err(|_negative| corrupt("attempt_count"))?;
@@ -70,15 +77,24 @@ impl StoredTask {
     }
 }
 
-/// A task whose `column` holds a value no Forge version writes (written outside the store). Claims
-/// and purges never select it ([`decodable`]); a listing reports it beside the tasks; a read of
-/// it alone fails with [`TaskStoreError::CorruptRow`].
+/// A task holding a value no Forge version writes (written outside the store): a value its
+/// lifecycle does not know (`column` names it), or one the driver cannot read into the column's
+/// type at all (an `int` past `i32::MAX` in `SQLite`, a time it cannot parse, `PostgreSQL`'s
+/// `infinity`; `column` is `None`). Claims and purges pass over it; a listing reports it beside
+/// the tasks; a read of it alone fails with [`TaskStoreError::CorruptRow`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UndecodableTask {
     /// The task.
     pub(crate) id: i64,
-    /// The column.
-    pub(crate) column: &'static str,
+    /// The column, when the lifecycle refused its value.
+    pub(crate) column: Option<&'static str>,
+}
+
+impl UndecodableTask {
+    /// The task `id`, whose row the driver could not read ([`aster_forge_db::is_row_decode_failure`]).
+    pub(crate) const fn unreadable(id: i64) -> Self {
+        Self { id, column: None }
+    }
 }
 
 impl From<UndecodableTask> for TaskStoreError {
@@ -90,25 +106,97 @@ impl From<UndecodableTask> for TaskStoreError {
     }
 }
 
-/// The rows [`StoredTask::decode`] accepts, as a SQL condition: a status some Forge version writes,
-/// an attempt count that is not negative, and a failed task's retry decision `manual`, `never` or
-/// none. Claims and purges select only these, so a row written outside the store is never in
-/// their way (no list of excluded ids, no slot spent on it), and a row repaired in place is
-/// selected again by the next claim or purge. A test keeps it in step with [`StoredTask::decode`].
-pub(crate) fn decodable() -> Condition {
+/// The rows the store can read and [`StoredTask::decode`] accepts, as far as SQL can tell, on
+/// `backend`: a status some Forge version writes and a retry decision `manual`, `never` or none,
+/// compared byte for byte (`MySQL`'s default collation ignores case and is `NO PAD`); an attempt
+/// count in `0..=i32::MAX`; a finished task with a finish time; and times the driver reads
+/// (`PostgreSQL`: finite; `SQLite`: text `julianday` parses).
+///
+/// Claims, purges and the purge's count of undecodable tasks filter with it, so a row written
+/// outside the store rarely reaches them. It is only that: correctness does not depend on it.
+/// Every row a claim or purge locks is decoded again, and one that does not decode, for a reason
+/// this condition misses or a change since the page was read, is passed over and counted
+/// ([`super::walk::Candidates`]). A test keeps it in step with the decoding for the known cases.
+pub(crate) fn decodable(backend: DatabaseBackend) -> Condition {
     let failed = status_str(TaskLifecycleState::Failed);
-    Condition::all()
-        .add(Column::Status.is_in(TaskLifecycleState::ALL.map(status_str)))
-        .add(Column::AttemptCount.gte(0))
+    let terminal = [
+        TaskLifecycleState::Succeeded,
+        TaskLifecycleState::Failed,
+        TaskLifecycleState::Canceled,
+    ]
+    .map(status_str);
+    let mut condition = Condition::all()
+        .add(exact(backend, Column::Status).is_in(TaskLifecycleState::ALL.map(status_str)))
+        .add(column(Column::AttemptCount).gte(0))
+        .add(column(Column::AttemptCount).lte(i32::MAX))
         .add(
             Condition::any()
-                .add(Column::Status.ne(failed))
-                .add(Column::FailureRetry.is_null())
-                .add(Column::FailureRetry.is_in([
+                .add(column(Column::Status).ne(failed))
+                .add(column(Column::FailureRetry).is_null())
+                .add(exact(backend, Column::FailureRetry).is_in([
                     TaskFailureRetry::Manual.as_str(),
                     TaskFailureRetry::Never.as_str(),
                 ])),
         )
+        .add(
+            Condition::any()
+                .add(column(Column::Status).is_not_in(terminal))
+                .add(column(Column::FinishedAt).is_not_null()),
+        );
+    for time in [Column::NextRunAt, Column::CreatedAt, Column::UpdatedAt] {
+        if let Some(readable) = readable_time(backend, time) {
+            condition = condition.add(readable);
+        }
+    }
+    for time in [
+        Column::LeaseExpiresAt,
+        Column::LastHeartbeatAt,
+        Column::ProcessingStartedAt,
+        Column::StartedAt,
+        Column::FinishedAt,
+    ] {
+        if let Some(readable) = readable_time(backend, time) {
+            condition = condition.add(Condition::any().add(column(time).is_null()).add(readable));
+        }
+    }
+    condition
+}
+
+/// `column` of the task table.
+fn column(column: Column) -> Expr {
+    Expr::col((Entity, column))
+}
+
+/// `column` compared byte for byte: as `BINARY` on `MySQL`, whose default collation ignores case
+/// and trailing spaces in no comparison; as stored elsewhere.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named compare as stored"
+)]
+fn exact(backend: DatabaseBackend, name: Column) -> Expr {
+    match backend {
+        DatabaseBackend::MySql => Expr::expr(Func::cast_as(column(name), Alias::new("BINARY"))),
+        _ => column(name),
+    }
+}
+
+/// A condition true when the time in `column` is one the driver reads on `backend`, where SQL can
+/// tell: finite on `PostgreSQL`, a time `SQLite`'s `julianday` parses. `None` on `MySQL`, whose
+/// `datetime(6)` holds only readable times.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named need no check"
+)]
+fn readable_time(backend: DatabaseBackend, time: Column) -> Option<SimpleExpr> {
+    match backend {
+        DatabaseBackend::Postgres => {
+            Some(Func::cust(Alias::new("isfinite")).arg(column(time)).into())
+        }
+        DatabaseBackend::Sqlite => {
+            Some(Expr::expr(Func::cust(Alias::new("julianday")).arg(column(time))).is_not_null())
+        }
+        _ => None,
+    }
 }
 
 /// The stored wire value of `status`: the values both products' tables already hold.

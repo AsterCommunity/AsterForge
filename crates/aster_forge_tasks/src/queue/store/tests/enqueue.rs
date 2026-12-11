@@ -166,7 +166,7 @@ async fn an_enqueue_rolled_back_leaves_nothing(backend: Backend) {
             store.enqueue_in(txn, &NAMESPACE, task("render")).await?;
             Err(TaskStoreError::CorruptRow {
                 id: 0,
-                column: "the product's own failure",
+                column: Some("the product's own failure"),
             })
         })
         .await;

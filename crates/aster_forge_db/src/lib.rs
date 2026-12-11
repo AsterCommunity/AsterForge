@@ -221,6 +221,29 @@ pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> 
     }
 }
 
+/// Whether `error` is a value of a row the statement returned that does not decode into its Rust
+/// type: out of the type's range (an `int` past `i32::MAX` in a `SQLite` column), a time the
+/// driver cannot parse, `PostgreSQL`'s `infinity`. The statement ran and the connection is fine;
+/// the row holds something the application never wrote. A caller that reads rows one at a time
+/// can leave that row out instead of failing (`aster_forge_tasks` sets such a task aside).
+/// Connection, statement, lock and constraint errors are not.
+#[must_use]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DbErr` and `sqlx::Error` are `#[non_exhaustive]` (and `sqlx::Error` has feature-gated variants); only the decode failures listed classify"
+)]
+pub fn is_row_decode_failure(error: &sea_orm::DbErr) -> bool {
+    match error {
+        sea_orm::DbErr::Type(_) | sea_orm::DbErr::TryIntoErr { .. } => true,
+        #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+        sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(error)) => matches!(
+            error.as_ref(),
+            sea_orm::sqlx::Error::ColumnDecode { .. } | sea_orm::sqlx::Error::Decode(_)
+        ),
+        _ => false,
+    }
+}
+
 /// The native codes of a driver database error, for the compiled backends: the one place that
 /// downcasts to each backend's error type ([`database_error_kind`] and [`DriverError`]'s code).
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]

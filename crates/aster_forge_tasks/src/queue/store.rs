@@ -10,8 +10,8 @@
 //! Lock order: a lane row before task rows (a claim), a task row before the product rows its
 //! transaction touches.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
@@ -33,6 +33,7 @@ pub(crate) mod enqueue;
 pub(crate) mod entity;
 pub(crate) mod query;
 pub(crate) mod row;
+mod walk;
 
 /// A value of a task request that [`TaskStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -121,14 +122,16 @@ pub enum TaskStoreError {
     /// times (the Unix epoch), so it is due at once and epoch-dated.
     #[error("a task row was written, then setting its times failed")]
     AfterInsert(#[source] StampError),
-    /// A stored task holds a value no Forge version writes in `column` (written outside the
-    /// store). Claims and purges never select it; a listing reports it beside the other tasks.
-    #[error("task {id} holds an invalid {column}")]
+    /// A stored task holds a value no Forge version writes (written outside the store): in
+    /// `column`, or one the driver cannot read into its column's type (`None`: an `int` past
+    /// `i32::MAX` in `SQLite`, a time it cannot parse, `PostgreSQL`'s `infinity`). Claims and
+    /// purges pass over it; a listing reports it beside the other tasks.
+    #[error("task {id} holds a value no Forge version writes")]
     CorruptRow {
         /// The task.
         id: i64,
-        /// The column.
-        column: &'static str,
+        /// The column, when the lifecycle refused its value.
+        column: Option<&'static str>,
     },
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
@@ -149,6 +152,19 @@ type Result<T> = std::result::Result<T, TaskStoreError>;
 /// A driver error, classified by `DbError`.
 fn database(error: sea_orm::DbErr) -> TaskStoreError {
     TaskStoreError::Database(DbError::from(error))
+}
+
+/// A driver error reading the task `id`: [`TaskStoreError::CorruptRow`] when the driver could not
+/// read a value of the row ([`aster_forge_db::is_row_decode_failure`]), the classified
+/// [`TaskStoreError::Database`] otherwise.
+fn reading(id: i64) -> impl FnOnce(sea_orm::DbErr) -> TaskStoreError {
+    move |error| {
+        if aster_forge_db::is_row_decode_failure(&error) {
+            row::UndecodableTask::unreadable(id).into()
+        } else {
+            database(error)
+        }
+    }
 }
 
 /// The task queue store over `aster_forge_tasks` and `aster_forge_task_lanes`.
@@ -183,10 +199,11 @@ pub struct TaskStore {
     clock: Clock,
     /// This process's runtime instance, written to `claimed_by` by every claim.
     instance: RuntimeId,
-    /// How many tasks of the namespace the last purge found undecodable: the count is logged at
-    /// WARN when it changes to a positive one and at INFO when it drops to zero, never on every
-    /// run (shared by clones).
-    undecodable: Arc<AtomicU64>,
+    /// How many tasks of each namespace the last purge of it found undecodable: a namespace's
+    /// count is logged at WARN when it changes to a positive one and at INFO when it drops to
+    /// zero, never on every run, and never because another namespace's differs (shared by
+    /// clones).
+    undecodable: Arc<Mutex<HashMap<ReverseDns, u64>>>,
 }
 
 /// Built with `TaskStore::connect(&ready, instance)`: `instance` is the process's runtime id,
@@ -217,14 +234,19 @@ impl ForgeStore for TaskStore {
 }
 
 impl TaskStore {
-    /// Records how many tasks of the namespace do not decode, from a purge's count, and logs the
-    /// change: WARN when tasks are undecodable (a new count), INFO when none is any more. Claims
-    /// and purges never select them ([`row::decodable`]); a repaired row is selected again at
-    /// once.
-    fn record_undecodable(&self, namespace: &ReverseDns, count: u64) {
-        let before = self.undecodable.swap(count, Ordering::Relaxed);
+    /// Records how many tasks of `namespace` do not decode, from a purge's count, and logs a
+    /// change of that namespace's count: WARN when tasks are undecodable (a new count), INFO when
+    /// none is any more. Returns whether it logged. Claims and purges pass them over; a repaired
+    /// row is selected again at once.
+    fn record_undecodable(&self, namespace: &ReverseDns, count: u64) -> bool {
+        let before = self
+            .undecodable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(namespace.clone(), count)
+            .unwrap_or(0);
         if count == before {
-            return;
+            return false;
         }
         if count > 0 {
             aster_forge_logging::warn!(
@@ -235,6 +257,7 @@ impl TaskStore {
         } else {
             aster_forge_logging::info!(namespace = %namespace, "every task decodes again");
         }
+        true
     }
 }
 
