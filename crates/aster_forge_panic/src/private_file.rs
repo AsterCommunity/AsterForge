@@ -197,46 +197,48 @@ mod tests {
         assert_eq!(std::fs::read_to_string(target).unwrap(), "original");
         assert!(PrivateReportWriter::try_new("/dev/null").is_err());
     }
-}
 
-#[cfg(all(test, target_os = "linux"))]
-#[test]
-fn unwritable_directory_fails_without_panic() {
-    use std::os::unix::fs::PermissionsExt;
-    if rustix::process::geteuid().is_root() {
-        return;
+    #[test]
+    fn unwritable_directory_fails_without_panic() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let dir = aster_forge_test::temp::TestTempDir::new("panic-unwritable");
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let writer = PrivateReportWriter::new(root.join("crash.log"));
+        let result = writer.write_report("secret");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(result.is_err());
+        assert!(!root.join("crash.log").exists());
     }
-    let dir = aster_forge_test::temp::TestTempDir::new("panic-unwritable");
-    let root = dir.path().canonicalize().unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let writer = PrivateReportWriter::new(root.join("crash.log"));
-    let result = writer.write_report("secret");
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(result.is_err());
-    assert!(!root.join("crash.log").exists());
 }
 
-/// Unsupported platforms must reject even safe-looking files before mutation.
 #[cfg(all(test, not(target_os = "linux")))]
-#[test]
-fn unsupported_acl_platform_does_not_open_or_create() {
-    let directory = aster_forge_test::temp::TestTempDir::new("panic-unsupported-acl");
-    let existing = directory.join("existing");
-    std::fs::write(&existing, "original").unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o600)).unwrap();
+mod unsupported_platform_tests {
+    use super::*;
+
+    /// Unsupported platforms must reject even safe-looking files before mutation.
+    #[test]
+    fn unsupported_acl_platform_does_not_open_or_create() {
+        let directory = aster_forge_test::temp::TestTempDir::new("panic-unsupported-acl");
+        let existing = directory.join("existing");
+        std::fs::write(&existing, "original").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        for path in [existing.clone(), directory.join("nested/new")] {
+            let error = open_private(&path).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            assert!(
+                PrivateReportWriter::new(&path)
+                    .write_report("secret")
+                    .is_err()
+            );
+        }
+        assert_eq!(std::fs::read_to_string(existing).unwrap(), "original");
+        assert!(!directory.join("nested").exists());
     }
-    for path in [existing.clone(), directory.join("nested/new")] {
-        let error = open_private(&path).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-        assert!(
-            PrivateReportWriter::new(&path)
-                .write_report("secret")
-                .is_err()
-        );
-    }
-    assert_eq!(std::fs::read_to_string(existing).unwrap(), "original");
-    assert!(!directory.join("nested").exists());
 }

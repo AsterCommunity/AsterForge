@@ -34,7 +34,7 @@ async fn acquire_as(
 ) -> GcraSource {
     cache
         .gcra_acquire(
-            &crate::GcraReady::for_tests(eviction),
+            &crate::rate::limiter::tests::gcra_ready(eviction),
             "acct:7f3a9c",
             gcra_limit(Duration::from_secs(1), 5),
             &manual_clock(GCRA_T0),
@@ -146,7 +146,7 @@ async fn a_redis_that_comes_back_fit_takes_over_gcra_without_a_restart() {
     expire_cooldown(&cache);
     assert_eq!(acquire(&cache).await, GcraSource::LocalFallback);
     assert!(
-        cache.redis_unavailable_for().is_some(),
+        redis_unavailable_for(&cache).is_some(),
         "the probe reopened the circuit"
     );
     assert_eq!(redis.gcra_call_count(), 0);
@@ -198,7 +198,7 @@ async fn a_redis_that_comes_back_unfit_keeps_gcra_on_the_fallback_until_fixed() 
     let first = logs.capture_future(acquire(&cache)).await;
     assert_eq!(first, GcraSource::LocalFallback);
     // Redis answered: the circuit is closed, only GCRA stays on the fallback.
-    assert_eq!(cache.redis_unavailable_for(), None);
+    assert_eq!(redis_unavailable_for(&cache), None);
     // Within the recheck cooldown nothing is checked again.
     let second = logs.capture_future(acquire(&cache)).await;
     assert_eq!(second, GcraSource::LocalFallback);

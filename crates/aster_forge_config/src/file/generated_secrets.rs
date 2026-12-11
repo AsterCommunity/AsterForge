@@ -48,9 +48,6 @@ use crate::file::write::{self, ConfigFileError, NoHooks, Rewrite, RewriteHooks, 
 #[cfg(unix)]
 mod file_access;
 
-#[cfg(all(test, unix))]
-use file_access::{FileAccess, OpenReason};
-
 /// Why [`ensure_generated_secrets`] failed. Never contains values or file content.
 #[derive(Debug, thiserror::Error)]
 pub enum GeneratedSecretsError {

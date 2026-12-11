@@ -268,14 +268,6 @@ pub(crate) fn now_micros(now: DateTime<Utc>) -> Option<u64> {
         .filter(|micros| *micros <= MAX_GCRA_NOW_MICROS)
 }
 
-/// Parses a stored TAT: a canonical decimal integer (no sign, no leading zero) up to
-/// [`MAX_GCRA_TAT_MICROS`].
-/// Only tests read TATs back from bytes; the Redis script parses its own.
-#[cfg(all(test, feature = "memory"))]
-pub(crate) fn parse_tat(bytes: &[u8]) -> Option<u64> {
-    crate::parse_counter(bytes).filter(|tat| *tat <= MAX_GCRA_TAT_MICROS)
-}
-
 #[cfg(feature = "memory")]
 /// One GCRA step: the decision, and the new TAT to store when admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -476,19 +468,28 @@ mod store {
             }
             Ok(step.decision)
         }
+    }
 
-        #[cfg(test)]
-        pub(crate) fn lock_is_held_for_tests(&self) -> bool {
-            matches!(
-                self.inner.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            )
-        }
+    /// What the GCRA tests read back from a store: they need its private buckets and lock.
+    #[cfg(test)]
+    mod tests {
+        use super::GcraStore;
 
-        #[cfg(test)]
-        pub(crate) fn len_for_tests(&self) -> (usize, usize) {
-            let buckets = self.lock();
-            (buckets.tats.len(), buckets.by_tat.len())
+        impl GcraStore {
+            /// Whether the bucket lock is held right now (by the acquisition that reads the
+            /// clock, in the test that checks the clock is read under it).
+            pub(crate) fn lock_is_held(&self) -> bool {
+                matches!(
+                    self.inner.try_lock(),
+                    Err(std::sync::TryLockError::WouldBlock)
+                )
+            }
+
+            /// How many buckets the map and the TAT index hold; they always agree.
+            pub(crate) fn bucket_counts(&self) -> (usize, usize) {
+                let buckets = self.lock();
+                (buckets.tats.len(), buckets.by_tat.len())
+            }
         }
     }
 }
