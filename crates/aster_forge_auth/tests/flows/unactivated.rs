@@ -5,7 +5,7 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
+use aster_forge_auth::accounts::{Created, NewAccount};
 use aster_forge_auth::credentials::PasswordHash;
 use aster_forge_auth::flows::{Activation, Removed};
 use aster_forge_db::testing::interleave::Scenario;
@@ -18,7 +18,7 @@ use super::*;
 /// The username hold table.
 const HOLDS: &str = "aster_forge_auth_username_holds";
 
-fn limit() -> NonZeroU32 {
+pub(super) fn limit() -> NonZeroU32 {
     NonZeroU32::new(100).expect("limit")
 }
 
@@ -528,8 +528,8 @@ async fn seed_hold(world: &World, name: &str, until: DateTime<Utc>) {
         .expect("a hold");
 }
 
-/// A registration with `email` taken whose product commits without holding the name: the claim's
-/// placeholder stays, holding nothing.
+/// An administrator's create with alice's address, committed: the claim's placeholder stays,
+/// holding nothing (only a registration awaiting activation holds the name).
 async fn claimed_only(accounts: &AccountStore, db: &DatabaseConnection, name: &str) {
     let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
     let email = NormalizedEmail::parse("alice@example.com").expect("address");
@@ -542,7 +542,6 @@ async fn claimed_only(accounts: &AccountStore, db: &DatabaseConnection, name: &s
                     username: &username,
                     email: &email,
                     password: &hash,
-                    standing: NewStanding::AwaitingActivation,
                     must_change_password: false,
                 },
             )
@@ -728,11 +727,8 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
         .await
         .pop()
         .expect("racing");
-    let racing_accounts = AccountStore::connect(
-        &ready_on(&racing, &world.clock).await,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("accounts");
+    let racing_accounts =
+        AccountStore::connect(&ready_on(&racing, &world.clock).await, ()).expect("accounts");
     let (claimed, release) = (
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
@@ -753,7 +749,6 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
                             username: &username,
                             email: &email,
                             password: &hash,
-                            standing: NewStanding::AwaitingActivation,
                             must_change_password: false,
                         },
                     )

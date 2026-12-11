@@ -4,7 +4,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
-use crate::shared::setting::DeliveryDeadline;
+use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
 use crate::verification::{Allowance, CodePolicy, Lifetime, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
@@ -110,9 +110,13 @@ pub enum PasswordSignIn {
     Disabled,
 }
 
-/// The account flows' policy: whether password sign-in is on, the mail of each flow, and how a
-/// submitted identifier is parsed. Change it at run time with
-/// [`super::AccountFlows::set_policy`].
+/// The account flows' policy: whether password sign-in is on, the mail of each flow, how a
+/// submitted identifier is parsed, and how long a registration waits for its activation. Change
+/// it at run time with [`super::AccountFlows::set_policy`]: every part applies from the next
+/// request (a registration, a delivery) on, while what was stored when a link was issued or an
+/// account registered (the link's expiry, [`registration_expires_at`]) stays as it was.
+///
+/// [`registration_expires_at`]: crate::accounts::Account::registration_expires_at
 #[derive(Clone, Debug)]
 pub struct FlowPolicy {
     usernames: UsernamePolicy,
@@ -127,10 +131,14 @@ pub struct FlowPolicy {
     email_codes: EmailCodePolicy,
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
+    registration_window: RegistrationWindow,
 }
 
 /// The delivery deadline of a [`FlowPolicy`] that does not set one: 10 seconds.
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
+
+/// The registration window of a [`FlowPolicy`] that does not set one: one day.
+pub const DEFAULT_REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::secs::<86_400>();
 
 impl FlowPolicy {
     /// A policy of these parts. `email_change`'s allowances count for the account and for the
@@ -157,7 +165,23 @@ impl FlowPolicy {
             email_codes,
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
+            registration_window: DEFAULT_REGISTRATION_WINDOW,
         }
+    }
+
+    /// This policy with another registration window ([`DEFAULT_REGISTRATION_WINDOW`]
+    /// otherwise): how long an account a registration creates awaiting activation waits for it
+    /// (`AccountFlows::delete_unactivated` removes it after), and how long the name of a
+    /// registration with a taken address is held. A registration takes the window of the policy
+    /// at its moment; a later change leaves the end it was given.
+    #[must_use]
+    pub fn with_registration_window(mut self, window: RegistrationWindow) -> Self {
+        self.registration_window = window;
+        self
+    }
+
+    pub(super) const fn registration_window(&self) -> RegistrationWindow {
+        self.registration_window
     }
 
     /// This policy with another delivery deadline: how long one delivery's transaction may take,

@@ -5,7 +5,7 @@ use crate::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::accounts::{Account, AccountStore, DeletedAccount, EmailStanding, RegistrationWindow};
+use crate::accounts::{Account, AccountStore, DeletedAccount, EmailStanding};
 use crate::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
@@ -382,8 +382,7 @@ async fn world_with(
         .await
         .expect("sequence");
     }
-    let accounts =
-        AccountStore::connect(&ready, RegistrationWindow::secs::<3600>()).expect("account store");
+    let accounts = AccountStore::connect(&ready, ()).expect("account store");
     let product = Product::default();
     *product.0.policy.lock().expect("policy") = Some(open_policy());
     let flows = flows_on(&db, &ready, &product, usernames, token_clock).await;
@@ -409,7 +408,6 @@ async fn flows_on(
     let master = MasterKey::generate();
     let stores = FlowStores::connect(
         &token_ready,
-        RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master),
         CooldownKey::derive(&master),
         aster_forge_utils::id::RuntimeId::generate(),

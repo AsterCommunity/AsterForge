@@ -11,7 +11,7 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
 use crate::AuthTxn;
-use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, NewStanding};
+use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, RowStanding};
 use crate::stage::{NoAccount, Open};
 use crate::verification::LinkSecret;
 use chrono::{DateTime, Utc};
@@ -74,13 +74,13 @@ impl<H: AccountHooks> AccountFlows<H> {
             username: new.username,
             email: new.email,
             password: None,
-            standing: NewStanding::Assumed,
+            standing: RowStanding::Assumed,
             must_change_password: false,
         };
         let mut held = match inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => created.into_held(),
             CreatedRow::UsernameTaken(auth) => return Ok(ProviderCreated::UsernameTaken(auth)),
-            CreatedRow::EmailTaken(taken) => {
+            CreatedRow::EmailTaken { taken, .. } => {
                 return Ok(ProviderCreated::EmailTaken(taken.into_auth()));
             }
         };

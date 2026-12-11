@@ -1,14 +1,77 @@
-//! Registration's part of the flows: what the registration transaction writes, and the one mail
-//! it queues after the commit, the same for a free address and a taken one.
+//! Registration: [`AccountFlows::register_in`], the one way a registration creates its account,
+//! and the one mail it queues after the commit, the same for a free address and a taken one.
 
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
+use aster_forge_validation::identity::username::Username;
 
 use super::AccountFlows;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, MailFlow};
+use super::policy::PasswordSignIn;
 use super::queue::Target;
-use crate::accounts::{AccountStatus, EmailStanding, NewlyCreated, TakenAddress};
+use crate::AuthTxn;
+use crate::accounts::lifecycle::Live;
+use crate::accounts::{AccountStore, CreatedRow, NewRow, NewlyCreated, RowStanding};
+use crate::credentials::PasswordHash;
+use crate::stage::{NoAccount, Open};
+
+/// The standing a registration creates its account with: an address is proven by its owner,
+/// never by the code that creates the account. An account someone else creates
+/// (`AccountStore::create`: an administrator, an invitation) is assumed.
+///
+/// ```compile_fail,E0599
+/// let _ = aster_forge_auth::flows::NewStanding::Proven;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NewStanding {
+    /// The account waits for its activation mail and cannot sign in before; its registration
+    /// window is the policy's at the registration ([`super::FlowPolicy::with_registration_window`]).
+    AwaitingActivation,
+    /// The account can sign in at once (activation is off, or the instance's first account).
+    Assumed,
+}
+
+/// A registration for [`AccountFlows::register_in`]. The store generates the account's id and
+/// public id. `Debug` hides the address and the hash.
+#[derive(Clone, Copy, Debug)]
+pub struct NewRegistration<'a> {
+    /// The username, unique among all accounts that ever existed.
+    pub username: &'a Username,
+    /// The address, unique among live accounts.
+    pub email: &'a NormalizedEmail,
+    /// The hash of the password the registrant chose.
+    pub password: &'a PasswordHash,
+    /// Whether the account waits for activation.
+    pub standing: NewStanding,
+}
+
+/// What [`AccountFlows::register_in`] did.
+#[derive(Debug)]
+#[must_use]
+pub enum Registration<'t> {
+    /// The new account, locked: write the product's own rows of it with `created.auth()`.
+    /// Awaiting activation, `mail` is its activation mail: answer "check your mail" and queue it
+    /// after the commit ([`AccountFlows::queue_registration_mail`]). Without, the account may sign
+    /// in at once.
+    Created {
+        /// The new account.
+        created: NewlyCreated<'t>,
+        /// Its activation mail, when it awaits activation.
+        mail: Option<RegistrationMail>,
+    },
+    /// Awaiting activation, and a live account has the address: the name is held as a
+    /// registration with a free address holds it, and the notice to the address's owner is
+    /// named. Answer it exactly as [`Self::Created`] with a mail ("check your mail"), and queue
+    /// the notice after the commit.
+    AddressTaken(RegistrationMail),
+    /// Assumed, and a live account has the address: nothing but the name's claim was written.
+    /// Answer "already in use" (without activation the address is not hidden).
+    EmailTaken,
+    /// An account, live or deleted, has the username, or a registration holds it. Nothing but
+    /// the claim's placeholder was written.
+    UsernameTaken,
+}
 
 /// The mail a registration queues once its transaction committed: the new account's activation
 /// mail, or the notice to the owner of the address it tried. Both answer alike ("check your
@@ -29,43 +92,25 @@ impl std::fmt::Debug for RegistrationMail {
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
-    /// The activation mail of an account the registration transaction just created awaiting
-    /// activation ([`Created::Held`](crate::accounts::Created::Held)): nothing is written, and
-    /// the mail is queued after the commit. Only `AccountStore::create` gives a
-    /// [`NewlyCreated`], so an older account cannot be given one.
+    /// Registers `new` in the product's transaction (`auth`, before any other statement but the
+    /// product's own earlier locks), the one way a registration creates its account: it claims
+    /// the username and inserts the account exactly as `AccountStore::create` does, with the
+    /// standing the product chose. Awaiting activation, the account gets the policy's
+    /// registration window as it is now ([`super::FlowPolicy::with_registration_window`]): it
+    /// ends one window after the claim ([`registration_expires_at`]), and the name is held until
+    /// the same end. A registration with a taken address awaiting activation holds the name
+    /// until the same end too (one write, where a registration with a free address writes its
+    /// account), so registering the name again answers "username taken" in both cases until
+    /// `delete_unactivated` frees it.
     ///
-    /// # Errors
+    /// One `register_in` per transaction, as `create`: end the transaction promptly after a
+    /// taken name or address, and try another candidate in a new one. Run it under the
+    /// policy's delivery deadline: with a taken address, the insert reads the owner's account
+    /// with a shared lock until this transaction ends, which the removal of an account past its
+    /// window waits for.
     ///
-    /// [`FlowError::Disabled`] while password sign-in is off: there is no local registration
-    /// then (activating takes the password, D1). [`FlowError::NotAwaitingActivation`] for an
-    /// account created otherwise (activation off): there is nothing to mail.
-    pub fn activation_mail(
-        &self,
-        created: &NewlyCreated<'_>,
-    ) -> Result<RegistrationMail, FlowError<H::Error>> {
-        if !self.inner.policy().takes(MailFlow::Activation) {
-            return Err(FlowError::Disabled);
-        }
-        let account = created.account();
-        if account.status() != AccountStatus::Active
-            || !matches!(account.standing(), EmailStanding::AwaitingActivation)
-        {
-            return Err(FlowError::NotAwaitingActivation);
-        }
-        Ok(RegistrationMail {
-            flow: MailFlow::Activation,
-            target: Target::Account(account.id()),
-        })
-    }
-
-    /// Holds the username of a registration whose address a live account has
-    /// ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)), in its transaction, for
-    /// the store's registration window (the one way to hold it):
-    /// one write, where a registration with a free address writes its account. Registering the name again answers "username taken" in both cases
-    /// until the hold expires. Answer it as registered, and queue the notice to the address's
-    /// owner after the commit.
-    ///
-    /// The one way to hold the name: the account store's own hold is crate-private.
+    /// The one way to hold a registration's name and to name its activation mail: the account
+    /// store's hold is crate-private.
     ///
     /// ```compile_fail
     /// let _ = aster_forge_auth::accounts::AccountStore::hold_in;
@@ -73,20 +118,57 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// # Errors
     ///
-    /// [`FlowError::Disabled`] while password sign-in is off, before anything is written (answer
-    /// "already in use" then: without activation the address is not hidden);
-    /// [`FlowError::Accounts`] when the write failed. Return it, so the transaction rolls back.
-    pub async fn hold_taken_address_in(
+    /// [`FlowError::Disabled`] while password sign-in is off, before anything is written: there
+    /// is no local registration then (activating takes the password, D1).
+    /// [`FlowError::Accounts`] when the claim, the insert or the hold failed. Return it, so the
+    /// transaction rolls back.
+    ///
+    /// [`registration_expires_at`]: crate::accounts::Account::registration_expires_at
+    pub async fn register_in<'t>(
         &self,
-        taken: TakenAddress<'_>,
-    ) -> Result<RegistrationMail, FlowError<H::Error>> {
-        if !self.inner.policy().takes(MailFlow::AddressTaken) {
+        auth: AuthTxn<'t, Open, NoAccount>,
+        new: NewRegistration<'_>,
+    ) -> Result<Registration<'t>, FlowError<H::Error>> {
+        let policy = self.inner.policy();
+        if policy.password_sign_in() == PasswordSignIn::Disabled {
             return Err(FlowError::Disabled);
         }
-        let email: NormalizedEmail = self.inner.accounts.hold_in(taken).await?;
-        Ok(RegistrationMail {
-            flow: MailFlow::AddressTaken,
-            target: Target::Login(LoginIdentifier::Email(email)),
+        let standing = match new.standing {
+            NewStanding::AwaitingActivation => {
+                RowStanding::AwaitingActivation(policy.registration_window())
+            }
+            NewStanding::Assumed => RowStanding::Assumed,
+        };
+        let row = NewRow {
+            username: new.username,
+            email: new.email,
+            password: Some(new.password),
+            standing,
+            must_change_password: false,
+        };
+        Ok(match self.inner.accounts.create_row(auth, row).await? {
+            CreatedRow::Held(created) => {
+                let account = created.account();
+                let mail = (!Live::of(account, created.locked_at()).may_sign_in()).then(|| {
+                    RegistrationMail {
+                        flow: MailFlow::Activation,
+                        target: Target::Account(account.id()),
+                    }
+                });
+                Registration::Created { created, mail }
+            }
+            CreatedRow::UsernameTaken(_) => Registration::UsernameTaken,
+            CreatedRow::EmailTaken { taken, claimed_at } => match standing {
+                RowStanding::AwaitingActivation(window) => {
+                    let until = crate::accounts::registration_end(claimed_at, window)?;
+                    AccountStore::hold_in(&taken, new.username.as_str(), until).await?;
+                    Registration::AddressTaken(RegistrationMail {
+                        flow: MailFlow::AddressTaken,
+                        target: Target::Login(LoginIdentifier::Email(new.email.clone())),
+                    })
+                }
+                RowStanding::Assumed => Registration::EmailTaken,
+            },
         })
     }
 

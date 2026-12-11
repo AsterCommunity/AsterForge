@@ -1,7 +1,5 @@
 //! [`Held`]: the lock-order witness together with the account row it locked.
 
-#[cfg(feature = "flows")]
-use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
 use super::model::{Account, DeletedAccount};
@@ -91,28 +89,18 @@ pub enum Created<'t> {
     /// An account, live or deleted, has the username, or a registration holds it. Nothing but
     /// the claim's placeholder was written.
     UsernameTaken,
-    /// A live account has the address. Nothing but the claim's placeholder was written. With
-    /// activation on, answer as registered and hold the name
-    /// (`AccountFlows::hold_taken_address_in` (feature `flows`)); without it, answer "already in use" and drop it.
+    /// A live account has the address. Nothing but the claim's placeholder was written: answer
+    /// "already in use" (an administrator sees the address anyway).
     EmailTaken(TakenAddress<'t>),
 }
 
-/// A registration whose address a live account has, in the creating transaction, which claimed
-/// its username: only [`AccountStore::create`](super::AccountStore::create) gives one.
-/// `AccountFlows::hold_taken_address_in` (feature `flows`) holds the name with it, so registering
-/// the name again answers "username taken" as it would after a registration with a free address.
-/// `Debug` hides the name and the address.
-#[must_use = "the name is claimed until the transaction ends; hold it, or answer \"already in use\""]
+/// A creation whose address a live account has, in the creating transaction, which claimed its
+/// username: only [`AccountStore::create`](super::AccountStore::create) gives one. A
+/// registration's taken address is `AccountFlows::register_in`'s (feature `flows`), which holds
+/// the name instead.
+#[must_use = "the name is claimed until the transaction ends; answer \"already in use\""]
 pub struct TakenAddress<'t> {
     pub(super) auth: AuthTxn<'t, stage::Open, stage::NoAccount>,
-    #[cfg(feature = "flows")]
-    pub(super) username: String,
-    #[cfg(feature = "flows")]
-    pub(super) email: NormalizedEmail,
-    /// The end of the registration window from the claim: until when the account flows hold the
-    /// name.
-    #[cfg(feature = "flows")]
-    pub(super) held_until: DateTime<Utc>,
 }
 
 impl<'t> TakenAddress<'t> {

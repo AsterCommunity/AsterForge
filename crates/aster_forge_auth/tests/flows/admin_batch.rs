@@ -243,11 +243,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
     let first = connections.pop().expect("first");
     let flows_on = async |conn: &DatabaseConnection| {
         let ready = ready_on(conn, &world.clock).await;
-        let accounts = AccountStore::connect(
-            &ready,
-            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-        )
-        .expect("accounts");
+        let accounts = AccountStore::connect(&ready, ()).expect("accounts");
         let (flows, _worker) = AccountFlows::new(
             flow_stores(&ready, conn),
             world.credentials.clone(),
