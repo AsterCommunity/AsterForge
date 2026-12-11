@@ -264,6 +264,11 @@ pub enum DavDirectoryReadError {
     /// Product page violated the validation contract.
     #[error(transparent)]
     InvalidPage(#[from] DavDirectoryPageValidationError),
+    /// A listed entry's name is no member name of the collection (empty, `.`, `..`, a path
+    /// separator, or not UTF-8). The collection fails like a backend failure: its members cannot
+    /// all be reached.
+    #[error("directory entry name is not a valid member name")]
+    InvalidChildName(#[source] crate::path::DavPathError),
 }
 
 /// Requests and validates the next directory page.

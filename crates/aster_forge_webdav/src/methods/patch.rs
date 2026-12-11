@@ -196,11 +196,6 @@ struct UpdateRange {
 
 /// Parses `Content-Type`, `Content-Length` and `X-Update-Range` as sabre/dav defines them, or the
 /// response for the first that fails.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` only \
-              say the value is malformed"
-)]
 fn parse_update_range(
     headers: &HeaderMap,
     snapshot: &DavCapabilitySnapshot,
@@ -225,6 +220,11 @@ fn parse_update_range(
     }
     let length = match headers.get(CONTENT_LENGTH).map(HeaderValue::to_str) {
         None => return Err(no_store_empty_response(StatusCode::LENGTH_REQUIRED)),
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` \
+                      only say the value is malformed"
+        )]
         Some(Ok(value)) => value
             .trim()
             .parse::<u64>()
@@ -235,6 +235,11 @@ fn parse_update_range(
     let (Some(value), None) = (values.next(), values.next()) else {
         return Err(bad_update_range("Invalid X-Update-Range header"));
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` only \
+                  say the value is malformed"
+    )]
     let value = value
         .to_str()
         .map_err(|_| bad_update_range("Invalid X-Update-Range header"))?
@@ -252,6 +257,11 @@ fn parse_update_range(
         .ok_or_else(|| bad_update_range("Invalid X-Update-Range header"))?;
     let unsatisfiable = || no_store_empty_response(StatusCode::RANGE_NOT_SATISFIABLE);
     let number = |digits: &str| {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` \
+                      only say the value is malformed"
+        )]
         digits
             .parse::<u64>()
             .map_err(|_| bad_update_range("Invalid X-Update-Range header"))

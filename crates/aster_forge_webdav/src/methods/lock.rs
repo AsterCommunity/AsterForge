@@ -302,8 +302,8 @@ fn plan_lock_request<T: DavTarget>(
             .map_or_else(Vec::new, submitted_lock_tokens);
         #[expect(
             clippy::map_err_ignore,
-            reason = "the error hands back the submitted tokens, and the 400 says only that \
-                      there was not exactly one"
+            reason = "the error hands back the submitted tokens, and the 400 says only that there \
+                      was not exactly one"
         )]
         let [token] = <[String; 1]>::try_from(tokens)
             .map_err(|_| DavProtocolError::bad_request("Invalid LOCK refresh token"))?;

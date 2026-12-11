@@ -254,12 +254,12 @@ fn parse_byte_range_spec(
     HttpByteRange::new(start, end, total_size).map(Some)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "every `ParseIntError` kind (empty, a non-digit, beyond `u64`) is `InvalidNumber`, \
-              and the error stays `Copy`"
-)]
 fn parse_bound(value: &str) -> Result<u64, HttpRangeError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "every `ParseIntError` kind (empty, a non-digit, beyond `u64`) is \
+                  `InvalidNumber`, and the error stays `Copy`"
+    )]
     value
         .parse::<u64>()
         .map_err(|_| HttpRangeError::InvalidNumber)

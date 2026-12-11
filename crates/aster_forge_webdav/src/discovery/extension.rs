@@ -116,13 +116,34 @@ impl DavExtensionPackage {
     #[must_use]
     #[expect(
         clippy::indexing_slicing,
-        reason = "`index` maps the 22 variants onto 0..=21 with an exhaustive match, and \
-                  `DESCRIPTORS` has 22 entries"
+        reason = "the const assertion below proves that every package's `index` names its own \
+                  entry of `DESCRIPTORS`"
     )]
     pub const fn descriptor(self) -> &'static DavExtensionDescriptor {
         &DESCRIPTORS[self.index() as usize]
     }
 }
+
+// `descriptor` indexes `DESCRIPTORS` with `index`: each package's index must name the descriptor
+// of that same package. `index` is an exhaustive match, so a new package fails here until its
+// descriptor is added at its index.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "const evaluation: an index out of range fails the build, after the bound check above \
+              it"
+)]
+const _: () = {
+    let mut rest: &[DavExtensionPackage] = &DavExtensionPackage::ALL;
+    while let [package, tail @ ..] = rest {
+        let index = package.index() as usize;
+        assert!(index < DESCRIPTORS.len(), "a package has no descriptor");
+        assert!(
+            DESCRIPTORS[index].package.index() == package.index(),
+            "a descriptor sits at another package's index"
+        );
+        rest = tail;
+    }
+};
 
 /// Allocation-free set of extension packages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

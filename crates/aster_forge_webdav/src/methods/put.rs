@@ -20,8 +20,8 @@ use crate::methods::resource::{
     enforce_parent_collection, parent_collection_error_response, resolve_parent,
 };
 use crate::ports::backend::{
-    DavBackendErrorKind, DavEntityTag, DavLockSystem, DavMetaData, DavRequestResource, DavTarget,
-    DavWriteHandle, DavWriteOptions, DavWriteSystem,
+    DavBackendError, DavBackendErrorKind, DavEntityTag, DavLockSystem, DavMetaData,
+    DavRequestResource, DavTarget, DavWriteHandle, DavWriteOptions, DavWriteSystem,
 };
 use crate::ports::credential::{DavPrincipal, resolve_mutation_credentials, submitted_credentials};
 use crate::wire::headers::DavTreeDepth;
@@ -225,14 +225,7 @@ where
             Err(error) => Err(Ok(error)),
         };
         if let Err(failure) = written {
-            // The write is abandoned whatever the abort reports: nothing was committed, and the
-            // handle's contract makes dropping it clean up too.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "nothing was committed, and the handle's contract makes dropping it \
-                          clean up what a failed abort left"
-            )]
-            let _ = handle.abort().await;
+            abandon(handle.abort()).await;
             return match failure {
                 Ok(error) => body_error_response(error),
                 Err(error) => backend_error_response(&error),
@@ -479,11 +472,6 @@ fn plan_put_write(
     Ok((DavPutWritePlan::Replace, DavWritePrecondition::Optional))
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is a fixed 400 message; the `headers` decode error only says \
-              the value is malformed"
-)]
 fn plan_partial_put(
     snapshot: &DavCapabilitySnapshot,
     headers: &HeaderMap,
@@ -501,6 +489,11 @@ fn plan_partial_put(
     if values.next().is_some() {
         return Err(DavProtocolError::bad_request("Invalid Content-Range header").into());
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is a fixed 400 message; the `headers` decode error only says \
+                  the value is malformed"
+    )]
     let content_range = ContentRange::decode(&mut std::iter::once(value))
         .map_err(|_| DavProtocolError::bad_request("Invalid Content-Range header"))?;
     let (first, last) = content_range
@@ -533,15 +526,15 @@ fn plan_partial_put(
     ))
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is a fixed 400 message; the `headers` decode error only says \
-              the value is malformed"
-)]
 fn request_content_length(headers: &HeaderMap) -> Result<Option<u64>, DavPutPlanError> {
     if !headers.contains_key(CONTENT_LENGTH) {
         return Ok(None);
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is a fixed 400 message; the `headers` decode error only says \
+                  the value is malformed"
+    )]
     let content_length = ContentLength::decode(&mut headers.get_all(CONTENT_LENGTH).iter())
         .map_err(|_| DavProtocolError::bad_request("Invalid Content-Length header"))?;
     Ok(Some(content_length.0))
@@ -552,11 +545,6 @@ fn request_content_length(headers: &HeaderMap) -> Result<Option<u64>, DavPutPlan
 /// # Errors
 ///
 /// Returns [`DavPutResponseError`] when the success response headers cannot be encoded.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`InvalidHeaderValue` only says the href is no header value, which the unit error \
-              states"
-)]
 pub(crate) fn put_success_response(
     plan: &DavPutPlan,
     prefix: &str,
@@ -566,6 +554,11 @@ pub(crate) fn put_success_response(
         return Ok(DavResponse::empty(StatusCode::NO_CONTENT));
     }
     let mut response = DavResponse::empty(StatusCode::CREATED);
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidHeaderValue` only says the href is no header value, which the unit error \
+                  states"
+    )]
     let location =
         HeaderValue::from_str(&href_for_dav_path(prefix, path)).map_err(|_| DavPutResponseError)?;
     response.headers.insert(CONTENT_LOCATION, location);
@@ -595,6 +588,17 @@ fn header_equals(headers: &HeaderMap, name: http::header::HeaderName, expected: 
 mod range;
 
 pub(crate) use range::{DavRangeStart, write_range};
+
+/// Waits for the abort of a write that is abandoned whatever the abort reports: nothing was
+/// committed, and a write handle's contract makes dropping it clean up what a failed abort left
+/// (`DavWriteHandle`, `DavRandomWriteHandle`).
+async fn abandon(abort: impl Future<Output = Result<(), DavBackendError>>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the write is abandoned whatever the abort reports; the handle's drop cleans up"
+    )]
+    let _ = abort.await;
+}
 
 #[cfg(test)]
 mod tests;

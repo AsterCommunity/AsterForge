@@ -15,8 +15,8 @@ use crate::{
 
 use super::executor::propagate_frame_failure;
 use super::{
-    Child, DavMutationExecutorLimits, DavMutationStop, DavMutationTargetRole, Frame, Work,
-    backend_failure,
+    Child, DavMutationExecutorLimits, DavMutationStop, DavMutationTargetRole, FrameId, Frames,
+    Work, backend_failure,
 };
 
 pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>(
@@ -58,16 +58,9 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
         for entry in page.entries {
             let is_collection = entry.metadata().is_dir();
             let name = bytes::Bytes::copy_from_slice(entry.name());
-            #[expect(
-                clippy::map_err_ignore,
-                reason = "`DavBackendError` holds a kind only: a listed child name that no \
-                          `DavPath` accepts is the backend's internal failure"
-            )]
-            let child_path = path.join_child(&name, is_collection).map_err(|_| {
-                DavDirectoryReadError::Backend(crate::ports::backend::DavBackendError::new(
-                    DavBackendErrorKind::Internal,
-                ))
-            })?;
+            let child_path = path
+                .join_child(&name, is_collection)
+                .map_err(DavDirectoryReadError::InvalidChildName)?;
             children.push(Child {
                 name,
                 key: bytes::Bytes::copy_from_slice(entry.stable_key()),
@@ -84,7 +77,7 @@ fn merge_transfer_children(
     source: &[Child],
     destination: &[Child],
     depth: usize,
-    frame: usize,
+    frame: FrameId,
 ) -> Result<Vec<Work>, DavPathError> {
     let mut work = Vec::with_capacity(source.len().saturating_add(destination.len()));
     let order = |left: &&Child, right: &&Child| {
@@ -146,8 +139,8 @@ pub(super) fn merge_transfer_children_or_stop(
     source: &[Child],
     destination: &[Child],
     depth: usize,
-    frame: usize,
-    frames: &mut [Frame],
+    frame: FrameId,
+    frames: &mut Frames,
     stop: &mut Option<DavMutationStop>,
 ) -> Option<Vec<Work>> {
     if let Ok(work) = merge_transfer_children(destination_root, source, destination, depth, frame) {
@@ -164,7 +157,7 @@ fn push_source_child(
     destination_root: &DavPath,
     child: &Child,
     depth: usize,
-    frame: usize,
+    frame: FrameId,
 ) -> Result<(), DavPathError> {
     let destination = destination_root.join_child(&child.name, child.is_collection)?;
     if child.is_collection {
@@ -191,7 +184,7 @@ fn push_matching_children(
     source: &Child,
     destination: &Child,
     depth: usize,
-    frame: usize,
+    frame: FrameId,
 ) -> Result<(), DavPathError> {
     let destination_path = destination_root.join_child(&source.name, source.is_collection)?;
     if source.is_collection {
@@ -220,7 +213,7 @@ fn push_matching_children(
     Ok(())
 }
 
-fn destination_delete_work(child: &Child, depth: usize, frame: usize) -> Work {
+fn destination_delete_work(child: &Child, depth: usize, frame: FrameId) -> Work {
     Work::DeleteNode {
         path: child.path.clone(),
         is_collection: child.is_collection,
@@ -233,28 +226,33 @@ fn destination_delete_work(child: &Child, depth: usize, frame: usize) -> Work {
 pub(super) fn record_directory_read_failure(
     error: DavDirectoryReadError,
     path: DavPath,
-    frame: usize,
-    frames: &mut [Frame],
+    frame: FrameId,
+    frames: &mut Frames,
     failures: &mut Vec<DavMutationFailure>,
     budget: &mut DavTraversalBudget,
     stop: &mut Option<DavMutationStop>,
 ) {
-    match error {
-        DavDirectoryReadError::Cancelled => *stop = Some(DavMutationStop::Cancelled),
+    let kind = match error {
+        DavDirectoryReadError::Cancelled => {
+            *stop = Some(DavMutationStop::Cancelled);
+            return;
+        }
         DavDirectoryReadError::PageLimitExceeded
         | DavDirectoryReadError::InvalidLimit
         | DavDirectoryReadError::InvalidPage(_) => {
             *stop = Some(DavMutationStop::InsufficientStorage);
+            return;
         }
-        DavDirectoryReadError::Backend(error) => {
-            Frame::mark_failed(frames, frame);
-            if let Err(error) = budget.record_failure() {
-                *stop = Some(stop_from_traversal(error));
-                return;
-            }
-            failures.push(backend_failure(path, error.kind));
-        }
+        DavDirectoryReadError::Backend(error) => error.kind,
+        // The backend listed a member that no path can name: the backend's internal failure.
+        DavDirectoryReadError::InvalidChildName(_) => DavBackendErrorKind::Internal,
+    };
+    frames.mark_failed(frame);
+    if let Err(error) = budget.record_failure() {
+        *stop = Some(stop_from_traversal(error));
+        return;
     }
+    failures.push(backend_failure(path, kind));
 }
 
 pub(super) fn stop_from_traversal(error: DavTraversalError) -> DavMutationStop {

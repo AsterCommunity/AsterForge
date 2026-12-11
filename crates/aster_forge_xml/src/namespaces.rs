@@ -89,9 +89,12 @@ impl NamespaceTable {
             known.id
         } else {
             let id = NamespaceId(self.next_id);
-            // A new id per binding, and bindings are capped at `max_bindings`, so this never
-            // saturates.
-            self.next_id = self.next_id.saturating_add(1);
+            // Ids are never reused: `close` drops bindings but not the ids they took, so the
+            // count spans the whole document and only the type bounds it.
+            self.next_id = self
+                .next_id
+                .checked_add(1)
+                .ok_or(XmlSafetyError::TooManyNamespaces)?;
             id
         };
         self.bindings.push(Binding {

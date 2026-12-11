@@ -205,7 +205,7 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
                             provider,
                             value,
                             selection,
-                            // Below `maximum_expansion_depth` (checked on entry), so this
+                            // At most `maximum_expansion_depth` (checked on entry), so this
                             // never saturates.
                             depth.saturating_add(1),
                             limits,

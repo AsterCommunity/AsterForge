@@ -77,16 +77,16 @@ pub fn request_head(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when the URI, the `Host` or the mount-relative target is invalid.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "an unparsable target is the fixed 400 message; `InvalidUri` only says the URI is \
-              invalid"
-)]
 pub fn request_target<'a>(
     request: &HttpRequest,
     mount_path: &'a str,
     origin: Option<&DavRequestOrigin>,
 ) -> Result<DavRequestTarget<'a>, DavProtocolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "an unparsable target is the fixed 400 message; `InvalidUri` only says the URI is \
+                  invalid"
+    )]
     let uri: Uri = request
         .uri()
         .to_string()
@@ -139,21 +139,12 @@ pub fn into_response(response: DavResponse) -> HttpResponse {
     }
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the response has started, so the client sees a broken body whatever the cause; the \
-              stream's error has no bound to carry it with"
-)]
 fn streaming_response<S, E>(builder: &mut actix_web::HttpResponseBuilder, stream: S) -> HttpResponse
 where
     S: Stream<Item = Result<Bytes, E>> + 'static,
-    E: 'static,
+    E: std::error::Error + Send + Sync + 'static,
 {
-    let stream = stream.map(|item| {
-        item.map_err(|_| {
-            actix_web::error::ErrorInternalServerError("WebDAV response stream failed")
-        })
-    });
+    let stream = stream.map(|item| item.map_err(actix_web::error::ErrorInternalServerError));
     builder.streaming(stream)
 }
 
@@ -161,7 +152,8 @@ where
 #[must_use]
 #[expect(
     clippy::needless_pass_by_value,
-    reason = "The owned error signature composes directly with Result::map_err at the Actix boundary."
+    reason = "The owned error signature composes directly with Result::map_err at the Actix \
+              boundary."
 )]
 pub fn protocol_error_response(error: DavProtocolError) -> HttpResponse {
     into_response(crate::wire::response::protocol_error_response(&error))
@@ -219,24 +211,25 @@ pub fn conditional_plan_error_response(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when a header name or value cannot be converted.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a header the `http` crate refuses is the fixed 400 message; its error only says the \
-              name or value is invalid"
-)]
 pub fn convert_header_map(source: &actix_header::HeaderMap) -> Result<HeaderMap, DavProtocolError> {
     let mut headers = HeaderMap::with_capacity(source.len());
     for (name, value) in source {
-        let name = HeaderName::from_bytes(name.as_str().as_bytes())
-            .map_err(|_| DavProtocolError::bad_request("Invalid request header"))?;
-        let value = HeaderValue::from_bytes(value.as_bytes())
-            .map_err(|_| DavProtocolError::bad_request("Invalid request header"))?;
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) else {
+            // The `http` crate's errors only say the name or value is invalid; the 400 is fixed.
+            return Err(DavProtocolError::bad_request("Invalid request header"));
+        };
         headers.append(name, value);
     }
     Ok(headers)
 }
 
 /// Rejects the first non-empty request body chunk without buffering the remaining payload.
+///
+/// A payload over the transport's limit is [`DavBodyError::BodyNotAllowed`]: that limit only
+/// trips on body data, and the method takes none, as the Axum adapter reports it.
 ///
 /// # Errors
 ///
@@ -248,7 +241,7 @@ pub fn convert_header_map(source: &actix_header::HeaderMap) -> Result<HeaderMap,
 )]
 pub async fn ensure_empty_body(payload: &mut actix_web::web::Payload) -> Result<(), DavBodyError> {
     while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|error| body_read_error(&error))?;
+        let chunk = chunk.map_err(|error| body_read_error(&error, DavBodyError::BodyNotAllowed))?;
         if !chunk.is_empty() {
             return Err(DavBodyError::BodyNotAllowed);
         }
@@ -272,7 +265,7 @@ pub async fn collect_bounded_body(
 ) -> Result<Vec<u8>, DavBodyError> {
     let mut body = Vec::with_capacity(maximum.min(4096));
     while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|error| body_read_error(&error))?;
+        let chunk = chunk.map_err(|error| body_read_error(&error, DavBodyError::BodyTooLarge))?;
         let next_len = body
             .len()
             .checked_add(chunk.len())
@@ -292,25 +285,33 @@ pub async fn collect_bounded_body(
 pub fn body_stream(
     payload: &mut actix_web::web::Payload,
 ) -> impl futures::Stream<Item = Result<bytes::Bytes, DavBodyError>> + '_ {
-    payload.map(|chunk| chunk.map_err(|error| body_read_error(&error)))
+    payload.map(|chunk| chunk.map_err(|error| body_read_error(&error, DavBodyError::BodyTooLarge)))
 }
 
-/// The body failure of a payload read: over the transport's payload limit is
-/// [`DavBodyError::BodyTooLarge`], as the Axum adapter reports a length limit, and every other
-/// failure is [`DavBodyError::ReadFailed`].
+/// The body failure of a payload read: over the transport's payload limit is `over_limit`
+/// (what the reader's policy makes of a body that is too long, as in the Axum adapter), and
+/// every other failure is [`DavBodyError::ReadFailed`].
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "`PayloadError` is `#[non_exhaustive]`, and its `Http2Payload` variant exists only \
               with actix-http's `http2` feature, so no list compiles in every build"
 )]
-fn body_read_error(error: &actix_web::error::PayloadError) -> DavBodyError {
+fn body_read_error(
+    error: &actix_web::error::PayloadError,
+    over_limit: DavBodyError,
+) -> DavBodyError {
     match error {
-        actix_web::error::PayloadError::Overflow => DavBodyError::BodyTooLarge,
+        actix_web::error::PayloadError::Overflow => over_limit,
         _ => DavBodyError::ReadFailed,
     }
 }
 
 /// Applies an already planned body policy while leaving streaming bodies untouched.
+///
+/// A payload over the transport's limit is [`DavBodyError::BodyTooLarge`], or
+/// [`DavBodyError::BodyNotAllowed`] under the `Empty` policy, because that limit only trips on
+/// body data; every other read error is [`DavBodyError::ReadFailed`]. The Axum adapter reports
+/// the same.
 ///
 /// # Errors
 ///

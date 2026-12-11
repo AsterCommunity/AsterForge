@@ -444,8 +444,8 @@ impl<W: Write> XmlStreamWriter<W> {
                 #[expect(
                     clippy::map_err_ignore,
                     reason = "the tag was just built from validated names and values; an \
-                              `AttrError` is only a position in that tag, nothing the caller \
-                              can act on beyond `InvalidAttribute`"
+                              `AttrError` is only a position in that tag, nothing the caller can \
+                              act on beyond `InvalidAttribute`"
                 )]
                 let attribute = attribute.map_err(|_| XmlDataProblem::InvalidAttribute)?;
                 let name = attribute.key.into_inner();

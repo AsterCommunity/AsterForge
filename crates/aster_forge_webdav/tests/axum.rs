@@ -421,3 +421,32 @@ async fn a_streamed_body_arrives_chunk_by_chunk() {
         .await;
     assert_eq!(impostor, [Err(DavBodyError::ReadFailed)]);
 }
+
+#[tokio::test]
+async fn a_failing_response_stream_keeps_its_typed_error_in_the_body_error() {
+    use aster_forge_webdav::ports::backend::{DavBackendError, DavBackendErrorKind};
+    use aster_forge_webdav::wire::response::{DavResponse, DavResponseBody};
+
+    let failure = DavBackendError::new(DavBackendErrorKind::Forbidden);
+    let mut response = DavResponse::empty(http::StatusCode::OK);
+    response.body =
+        DavResponseBody::Stream(Box::pin(futures::stream::iter([Err(failure.clone())])));
+    let response = aster_forge_webdav::transport::axum::into_response(response);
+    let error = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect_err("a failing stream ends the body with an error");
+    let mut source: Option<&(dyn Error + 'static)> = Some(&error);
+    let mut found = None;
+    while let Some(current) = source {
+        if let Some(io) = current.downcast_ref::<std::io::Error>() {
+            found = io
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<DavBackendError>());
+        }
+        if found.is_some() {
+            break;
+        }
+        source = current.source();
+    }
+    assert_eq!(found, Some(&failure));
+}

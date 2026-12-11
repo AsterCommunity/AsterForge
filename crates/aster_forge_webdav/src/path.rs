@@ -62,16 +62,16 @@ pub fn href_for_dav_path(prefix: &str, path: &DavPath) -> String {
 /// # Errors
 ///
 /// Returns [`DavPathError`] when the child name is invalid or escapes the parent path.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`Utf8Error` only says where the name stops being UTF-8; `InvalidEncoding` is the \
-              rule, and the error never carries the name"
-)]
 pub fn child_relative_path(
     parent: &str,
     name: &[u8],
     is_collection: bool,
 ) -> Result<String, DavPathError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`Utf8Error` only says where the name stops being UTF-8; `InvalidEncoding` is the \
+                  rule, and the error never carries the name"
+    )]
     let name = str::from_utf8(name).map_err(|_| DavPathError::InvalidEncoding)?;
     if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\']) {
         return Err(DavPathError::InvalidChildName);
@@ -148,8 +148,8 @@ impl DavPath {
         }
         #[expect(
             clippy::map_err_ignore,
-            reason = "`Utf8Error` only says where the path stops being UTF-8; `InvalidEncoding` \
-                      is the rule, and the error never carries the path"
+            reason = "`Utf8Error` only says where the path stops being UTF-8; `InvalidEncoding` is \
+                      the rule, and the error never carries the path"
         )]
         let decoded = percent_decode_str(&encoded)
             .decode_utf8()

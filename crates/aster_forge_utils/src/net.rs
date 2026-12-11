@@ -89,20 +89,25 @@ pub enum TrustedProxyError {
     },
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`AddrParseError` and `ipnet`'s parse error only say the text is not an address or \
-              network, which the variant states with its position"
-)]
 fn parse_entry(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError> {
     if entry.trim().is_empty() {
         return Err(TrustedProxyError::Empty { position });
     }
     if entry.contains('/') {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`AddrParseError` and `ipnet`'s parse error only say the text is not an \
+                      address or network, which the variant states with its position"
+        )]
         entry
             .parse::<IpNet>()
             .map_err(|_| TrustedProxyError::InvalidNetwork { position })
     } else {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`AddrParseError` and `ipnet`'s parse error only say the text is not an \
+                      address or network, which the variant states with its position"
+        )]
         entry
             .parse::<IpAddr>()
             .map(IpNet::from)

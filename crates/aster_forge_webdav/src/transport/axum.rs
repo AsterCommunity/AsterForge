@@ -58,16 +58,16 @@ pub fn request_head(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when the URI, the `Host` or the mount-relative target is invalid.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "an unparsable target is the fixed 400 message; `InvalidUri` only says the URI is \
-              invalid"
-)]
 pub fn request_target<'a>(
     request: &Request,
     mount_path: &'a str,
     origin: Option<&DavRequestOrigin>,
 ) -> Result<DavRequestTarget<'a>, DavProtocolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "an unparsable target is the fixed 400 message; `InvalidUri` only says the URI is \
+                  invalid"
+    )]
     let uri: Uri = request
         .uri()
         .to_string()
@@ -90,27 +90,21 @@ pub fn request_target<'a>(
 
 /// Converts a transport-neutral `WebDAV` response into an Axum response, streaming
 /// bytes and multistatus bodies through the Axum body writer.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the response has started, so the client sees a broken body whatever the cause; \
-              the stream errors are kind-only and the transport would not report them"
-)]
 pub fn into_response(response: DavResponse) -> Response {
     let mut builder = Response::builder().status(response.status);
     for (name, value) in &response.headers {
         builder = builder.header(name, value);
     }
-    let body =
-        match response.body {
-            DavResponseBody::Empty => Body::empty(),
-            DavResponseBody::Bytes(body) => Body::from(body),
-            DavResponseBody::Stream(stream) => Body::from_stream(stream.map(|item| {
-                item.map_err(|_| std::io::Error::other("WebDAV response stream failed"))
-            })),
-            DavResponseBody::MultiStatus(stream) => Body::from_stream(stream.map(|item| {
-                item.map_err(|_| std::io::Error::other("WebDAV response stream failed"))
-            })),
-        };
+    let body = match response.body {
+        DavResponseBody::Empty => Body::empty(),
+        DavResponseBody::Bytes(body) => Body::from(body),
+        DavResponseBody::Stream(stream) => {
+            Body::from_stream(stream.map(|item| item.map_err(std::io::Error::other)))
+        }
+        DavResponseBody::MultiStatus(stream) => {
+            Body::from_stream(stream.map(|item| item.map_err(std::io::Error::other)))
+        }
+    };
     builder.body(body).unwrap_or_else(|_| {
         (StatusCode::INTERNAL_SERVER_ERROR, "invalid WebDAV response").into_response()
     })
@@ -127,18 +121,16 @@ pub fn protocol_error_response(error: &DavProtocolError) -> Response {
 /// # Errors
 ///
 /// Returns a protocol error when a header cannot be represented.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a header the `http` crate refuses is the fixed 400 message; its error only says the \
-              name or value is invalid"
-)]
 pub fn convert_header_map(source: &HeaderMap) -> Result<HeaderMap, DavProtocolError> {
     let mut headers = HeaderMap::with_capacity(source.len());
     for (name, value) in source {
-        let name = HeaderName::from_bytes(name.as_str().as_bytes())
-            .map_err(|_| DavProtocolError::bad_request("Invalid request header"))?;
-        let value = HeaderValue::from_bytes(value.as_bytes())
-            .map_err(|_| DavProtocolError::bad_request("Invalid request header"))?;
+        let (Ok(name), Ok(value)) = (
+            HeaderName::from_bytes(name.as_str().as_bytes()),
+            HeaderValue::from_bytes(value.as_bytes()),
+        ) else {
+            // The `http` crate's errors only say the name or value is invalid; the 400 is fixed.
+            return Err(DavProtocolError::bad_request("Invalid request header"));
+        };
         headers.append(name, value);
     }
     Ok(headers)

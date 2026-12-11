@@ -477,13 +477,13 @@ enum Work {
         source: DavPath,
         destination: DavPath,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     TransferFile {
         source: DavPath,
         destination: DavPath,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     /// RFC 4918 §9.8.4 and §9.9.3: `Overwrite: T` deletes the destination `collection`, then
     /// the source file is transferred to `file`, the same member's non-collection path.
@@ -492,51 +492,75 @@ enum Work {
         collection: DavPath,
         file: DavPath,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     DeleteNode {
         path: DavPath,
         is_collection: bool,
         role: DavMutationTargetRole,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     FinalizeTransfer {
         source: DavPath,
-        frame: usize,
+        frame: FrameId,
     },
     FinalizeFileReplacement {
         source: DavPath,
         file: DavPath,
         depth: usize,
-        frame: usize,
+        frame: FrameId,
     },
     FinalizeDelete {
         path: DavPath,
         role: DavMutationTargetRole,
-        frame: usize,
+        frame: FrameId,
     },
 }
 
-/// One collection level of a recursive mutation. Frames are only appended, and a frame's id is
-/// its index, the length before its push, so every id in the work queue names a frame.
+/// One collection level of a recursive mutation.
 #[derive(Debug, Clone, Copy)]
 struct Frame {
-    parent: Option<usize>,
+    parent: Option<FrameId>,
     failed: bool,
 }
 
-impl Frame {
-    /// Whether frame `id` has failed.
-    fn failed(frames: &[Self], id: usize) -> bool {
-        frames.get(id).is_some_and(|frame| frame.failed)
+/// The id of a [`Frame`], made only by [`Frames::push`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FrameId(usize);
+
+/// The frames of one recursive mutation. They are only appended, and an id is only made by
+/// [`Self::push`], so every id the work queue holds names a frame of this arena.
+#[derive(Debug, Default)]
+struct Frames(Vec<Frame>);
+
+impl Frames {
+    /// Adds a frame below `parent` and returns its id.
+    fn push(&mut self, parent: Option<FrameId>) -> FrameId {
+        let id = FrameId(self.0.len());
+        self.0.push(Frame {
+            parent,
+            failed: false,
+        });
+        id
+    }
+
+    /// Whether frame `id` has failed. An id from another arena counts as failed, so a step
+    /// never runs on a state it cannot see.
+    fn failed(&self, id: FrameId) -> bool {
+        self.0.get(id.0).is_none_or(|frame| frame.failed)
     }
 
     /// Marks frame `id` failed.
-    fn mark_failed(frames: &mut [Self], id: usize) {
-        if let Some(frame) = frames.get_mut(id) {
+    fn mark_failed(&mut self, id: FrameId) {
+        if let Some(frame) = self.0.get_mut(id.0) {
             frame.failed = true;
         }
+    }
+
+    /// The parent of frame `id`.
+    fn parent(&self, id: FrameId) -> Option<FrameId> {
+        self.0.get(id.0).and_then(|frame| frame.parent)
     }
 }
 
@@ -640,10 +664,8 @@ mod tests {
             path: DavPath::new("/destination/item").unwrap(),
             is_collection: false,
         };
-        let mut frames = [Frame {
-            parent: None,
-            failed: false,
-        }];
+        let mut frames = Frames::default();
+        let frame = frames.push(None);
         let mut stop = None;
 
         let work = merge_transfer_children_or_stop(
@@ -651,7 +673,7 @@ mod tests {
             &[source],
             &[destination],
             1,
-            0,
+            frame,
             &mut frames,
             &mut stop,
         );

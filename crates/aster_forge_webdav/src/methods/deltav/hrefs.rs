@@ -61,12 +61,12 @@ pub(super) fn dav_hrefs(
     }
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`TryFromIntError` only says the position exceeds `usize`, which `InputTooLarge` \
-              states"
-)]
 fn position<R: BufRead>(reader: &XmlStreamReader<R>) -> Result<usize, XmlError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` only says the position exceeds `usize`, which `InputTooLarge` \
+                  states"
+    )]
     usize::try_from(reader.position()).map_err(|_| XmlSafetyError::InputTooLarge.into())
 }
 

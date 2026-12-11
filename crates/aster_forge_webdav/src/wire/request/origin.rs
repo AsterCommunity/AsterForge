@@ -125,10 +125,6 @@ fn effective_port(scheme: &str, authority: &Authority) -> Option<u16> {
 /// The origin of one request, as the [`DavRequestOrigin`] rules give it: `configured` when there
 /// is one, else the target's authority or the one `Host` header (`hosts`), with the target's
 /// scheme, else `https` when `secure`, else `http`.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a bad `Host` is the fixed 400 message; `InvalidUri` only says it is no authority"
-)]
 pub(crate) fn request_origin<'h>(
     configured: Option<&DavRequestOrigin>,
     uri: &Uri,
@@ -146,6 +142,11 @@ pub(crate) fn request_origin<'h>(
         if hosts.next().is_some() {
             return Err(invalid());
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a bad `Host` is the fixed 400 message; `InvalidUri` only says it is no \
+                      authority"
+        )]
         Authority::try_from(host).map_err(|_| invalid())?
     };
     if authority.as_str().contains('@') || authority.host().is_empty() {

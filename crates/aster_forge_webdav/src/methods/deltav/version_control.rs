@@ -46,14 +46,14 @@ pub enum DavVersionControlPlanError {
 /// # Errors
 ///
 /// Returns a typed failure when body grammar, method availability, or target facts reject it.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "for VERSION-CONTROL, `plan_versioning_method` fails only with `MethodNotAllowed`"
-)]
 pub fn plan_version_control_request(
     snapshot: &DavCapabilitySnapshot,
     body: &[u8],
 ) -> Result<DavVersionControlPlan, DavVersionControlPlanError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "for VERSION-CONTROL, `plan_versioning_method` fails only with `MethodNotAllowed`"
+    )]
     let DavVersioningMethodPlan::VersionControl(action) =
         plan_versioning_method(snapshot, DavMethod::VersionControl)
             .map_err(|_| DavVersionControlPlanError::MethodNotAllowed)?

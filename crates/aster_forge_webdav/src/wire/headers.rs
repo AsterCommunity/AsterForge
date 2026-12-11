@@ -199,15 +199,15 @@ pub fn parse_delete_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError
 
 /// Parses the `Depth` header (RFC 4918 §10.2), `None` when it is absent. Each method decides what
 /// an absent or a disallowed value means.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
-              errors only say the value is malformed"
-)]
 pub(crate) fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolError> {
     let Some(value) = headers.get("Depth") else {
         return Ok(None);
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let value = value
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid Depth header"))?;
@@ -263,15 +263,15 @@ impl TryFrom<Depth> for DavTreeDepth {
 /// # Errors
 ///
 /// Returns an error when the `WebDAV` header is malformed or its condition fails.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
-              errors only say the value is malformed"
-)]
 pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolError> {
     let Some(value) = headers.get("Overwrite") else {
         return Ok(DavOverwrite::Allowed);
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let value = value
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid Overwrite header"))?
@@ -290,22 +290,27 @@ pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolE
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when `Destination` is absent, malformed, or cross-origin.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
-              errors only say the value is malformed"
-)]
 pub fn destination_relative_path(
     headers: &HeaderMap,
     prefix: &str,
     origin: &DavRequestOrigin,
 ) -> Result<Destination, DavProtocolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let raw = headers
         .get("Destination")
         .ok_or_else(|| DavProtocolError::bad_request("Missing Destination header"))?
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid Destination header"))?
         .trim();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let uri: Uri = raw
         .parse()
         .map_err(|_| DavProtocolError::bad_request("Invalid Destination header"))?;
@@ -329,6 +334,11 @@ pub fn destination_relative_path(
     let relative = strip_mount_prefix(path, prefix).ok_or_else(|| {
         DavProtocolError::bad_request("Destination must stay under WebDAV prefix")
     })?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let path = DavPath::new(relative)
         .map_err(|_| DavProtocolError::bad_request("Invalid Destination header"))?;
     let relative = path.as_str().to_string();
@@ -340,15 +350,15 @@ pub fn destination_relative_path(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when a DAV `If` field has invalid syntax or target paths.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
-              errors only say the value is malformed"
-)]
 pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProtocolError> {
     let Some(value) = headers.get("If") else {
         return Ok(None);
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let raw = value
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))?;
@@ -406,7 +416,11 @@ pub async fn enforce_if_header<R: DavIfStateResolver>(
                     };
                     Some(&*states.push_mut((resource, state)))
                 };
-                entry.map_or(&unmapped, |(_, state)| state)
+                // `None` is impossible (see above); were it to happen, it is an internal
+                // failure, never a resource without state.
+                let (_, state) =
+                    entry.ok_or(DavBackendError::new(DavBackendErrorKind::Internal))?;
+                state
             }
             None => &unmapped,
         };
@@ -503,16 +517,16 @@ fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> boo
     })
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
-              errors only say the value is malformed"
-)]
 fn tagged_dav_path(
     prefix: &str,
     tagged_path: &str,
     origin: &DavRequestOrigin,
 ) -> Result<Option<DavPath>, DavProtocolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let uri: Uri = tagged_path
         .parse()
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))?;
@@ -532,6 +546,11 @@ fn tagged_dav_path(
     let Some(relative) = strip_mount_prefix(path, prefix) else {
         return Ok(None);
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     DavPath::new(relative)
         .map(Some)
         .map_err(|_| DavProtocolError::bad_request("Invalid If header"))
@@ -549,11 +568,6 @@ fn tagged_dav_path(
 /// [RFC 2616 §2.1](https://www.rfc-editor.org/rfc/rfc2616#section-2.1)
 /// ([RFC 4918 §2](https://www.rfc-editor.org/rfc/rfc4918#section-2)), where quoted literal text
 /// "is case-insensitive" unless stated otherwise: `second-60` and `INFINITE` are both valid.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
-              errors only say the value is malformed"
-)]
 pub(crate) fn parse_lock_timeout(
     headers: &HeaderMap,
     maximum: Duration,
@@ -561,6 +575,11 @@ pub(crate) fn parse_lock_timeout(
     let Some(value) = headers.get("Timeout") else {
         return Ok(maximum);
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let raw = value
         .to_str()
         .map_err(|_| DavProtocolError::bad_request("Invalid Timeout header"))?;
@@ -586,12 +605,12 @@ pub(crate) fn parse_lock_timeout(
 
 /// Parses the `Lock-Token` header of an UNLOCK, a Coded-URL
 /// ([RFC 4918 §10.5](https://www.rfc-editor.org/rfc/rfc4918#section-10.5)).
-#[expect(
-    clippy::map_err_ignore,
-    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
-              errors only say the value is malformed"
-)]
 pub(crate) fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, DavProtocolError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+                  errors only say the value is malformed"
+    )]
     let raw = headers
         .get("Lock-Token")
         .ok_or_else(|| DavProtocolError::bad_request("Missing Lock-Token header"))?

@@ -211,9 +211,9 @@ pub(super) const fn versioning_report(state: DavVersioningState, report: DavRepo
 
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "only the version-control package's properties reach this (`snapshot`); the arms \
-              name each one whose availability follows the versioning state, out of the 70 the \
-              catalog has"
+    reason = "only the version-control package's properties reach this (`snapshot`); the arms name \
+              each one whose availability follows the versioning state, and every other property \
+              of the catalog, and any added to it, is always available"
 )]
 pub(super) const fn versioning_live_property(
     state: DavVersioningState,
@@ -376,11 +376,12 @@ fn validate_search_grammars(grammars: &[DavSearchGrammar]) -> Result<(), DavCapa
     Ok(())
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`InvalidHeaderValue` only says the text is no header value, which the variant states"
-)]
 pub(super) fn header_value(value: &str) -> Result<HeaderValue, DavCapabilityPlanError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidHeaderValue` only says the text is no header value, which the variant \
+                  states"
+    )]
     HeaderValue::from_str(value).map_err(|_| DavCapabilityPlanError::InvalidHeaderRepresentation)
 }
 

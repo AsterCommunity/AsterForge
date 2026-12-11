@@ -87,11 +87,11 @@ pub fn try_format_entity_tag(value: &str) -> Result<Cow<'_, str>, HttpValidatorE
 /// # Errors
 ///
 /// Returns [`HttpValidatorError::InvalidHttpDate`] when `value` is not a valid HTTP date.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`httpdate::Error` only says the date is invalid, which the variant states"
-)]
 pub fn parse_http_date(value: &str) -> Result<SystemTime, HttpValidatorError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`httpdate::Error` only says the date is invalid, which the variant states"
+    )]
     httpdate::parse_http_date(value).map_err(|_| HttpValidatorError::InvalidHttpDate)
 }
 
@@ -318,24 +318,29 @@ fn parse_etag_list(raw: &[u8]) -> Result<ParsedEtagList, HttpValidatorError> {
     Ok(ParsedEtagList::Tags(tags))
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the `ETag` parse error only says the tag is invalid, which the variant states"
-)]
 fn parse_entity_tag(value: &str) -> Result<ETag, HttpValidatorError> {
     let rendered = try_format_entity_tag(value)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the `ETag` parse error only says the tag is invalid, which the variant states"
+    )]
     rendered
         .parse()
         .map_err(|_| HttpValidatorError::InvalidEtagList)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`InvalidHeaderValue` and the `ETag` decode error only say the tag is invalid, which \
-              the variant states"
-)]
 fn parse_entity_tag_bytes(value: &[u8]) -> Result<ETag, HttpValidatorError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidHeaderValue` and the `ETag` decode error only say the tag is invalid, \
+                  which the variant states"
+    )]
     let value = HeaderValue::from_bytes(value).map_err(|_| HttpValidatorError::InvalidEtagList)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidHeaderValue` and the `ETag` decode error only say the tag is invalid, \
+                  which the variant states"
+    )]
     ETag::decode(&mut std::iter::once(&value)).map_err(|_| HttpValidatorError::InvalidEtagList)
 }
 

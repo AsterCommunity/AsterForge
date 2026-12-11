@@ -190,6 +190,7 @@ fn recursive_copy_rejects_invalid_backend_child_names_before_mutation() {
         assert_eq!(outcome.stop, None);
         assert_eq!(outcome.failures.len(), 1);
         assert_eq!(outcome.failures[0].path().as_str(), "/source/");
+        assert_eq!(outcome.failures[0].status_code(), 500);
         let commands = port.commands();
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].step, DavMutationStepKind::PrepareCollection);

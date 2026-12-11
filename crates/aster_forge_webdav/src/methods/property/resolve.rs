@@ -244,7 +244,7 @@ pub(super) const BASE_LIVE_PROPERTIES: [DavLiveProperty; 10] = [
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "the arms name the properties the engine requires itself; every other property of the \
-              70-entry catalog, and any added to it, is an extension value the product supplies"
+              catalog, and any added to it, is an extension value the product supplies"
 )]
 fn add_requirement(
     snapshot: &DavCapabilitySnapshot,
@@ -388,7 +388,7 @@ enum NameSource {
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "the arms name the properties the engine names itself; every other property of the \
-              70-entry catalog, and any added to it, is an extension value the product supplies"
+              catalog, and any added to it, is an extension value the product supplies"
 )]
 fn name_source(snapshot: &DavCapabilitySnapshot, property: DavLiveProperty) -> NameSource {
     match property {
@@ -506,7 +506,7 @@ fn resolve_requested_property<V: DavLivePropertyValueSnapshot>(
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "the arms name the properties the engine renders itself; every other property of the \
-              70-entry catalog, and any added to it, is an extension value the product supplies"
+              catalog, and any added to it, is an extension value the product supplies"
 )]
 fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
     values: &V,
@@ -541,12 +541,7 @@ fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "the arms name the properties the engine renders itself; every other property of the \
-              70-entry catalog, and any added to it, is an extension value the product supplies"
-)]
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`InvalidHttpDate` is the only failure of `try_format_http_date`, which \
-              `InvalidRepresentation` names with the property"
+              catalog, and any added to it, is an extension value the product supplies"
 )]
 fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
     snapshot: &DavCapabilitySnapshot,
@@ -581,6 +576,11 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
         DavLiveProperty::GetLastModified => match metadata.last_modified {
             Some(value) => Some(dav_property_text_element(
                 requested,
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "`InvalidHttpDate` is the only failure of `try_format_http_date`, \
+                              which `InvalidRepresentation` names with the property"
+                )]
                 http_validators::try_format_http_date(value)
                     .map_err(|_| DavLivePropertyError::InvalidRepresentation { property })?,
             )),

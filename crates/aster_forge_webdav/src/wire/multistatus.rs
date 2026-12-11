@@ -537,14 +537,15 @@ fn write_propstat<W: Write>(
     Ok(writer.end_element()?)
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`InvalidStatusCode` only says the number is no status code, which the variant states"
-)]
 fn write_status<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     status: u16,
 ) -> Result<(), DavComposeError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidStatusCode` only says the number is no status code, which the variant \
+                  states"
+    )]
     let status = StatusCode::from_u16(status).map_err(|_| DavComposeError::InvalidStatusCode)?;
     let line = format!(
         "HTTP/1.1 {} {}",

@@ -179,7 +179,8 @@ impl<'a> DocumentBuilder<'a> {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "Element construction keeps namespace scopes, attributes, source spans, and arena links atomic."
+        reason = "Element construction keeps namespace scopes, attributes, source spans, and arena \
+                  links atomic."
     )]
     fn build_element(
         &mut self,
@@ -498,11 +499,6 @@ impl<'a> DocumentBuilder<'a> {
         Ok(id)
     }
 
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the conversions' `UtilsError` only restates that the value exceeds the arena's \
-                  index range, which `InputTooLarge` names"
-    )]
     fn source_value(&self, value: &str) -> Result<ValueRef, XmlError> {
         let source_start = self.source.as_ptr() as usize;
         let value_start = value.as_ptr() as usize;
@@ -510,8 +506,18 @@ impl<'a> DocumentBuilder<'a> {
             .checked_sub(source_start)
             .filter(|offset| offset.saturating_add(value.len()) <= self.source.len())
             .ok_or(XmlSyntaxError::new(XmlSyntaxProblem::OutsideSource))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the conversions' `UtilsError` only restates that the value exceeds the \
+                      arena's index range, which `InputTooLarge` names"
+        )]
         Ok(ValueRef::source(
             usize_to_u64(offset, "XML value offset").map_err(|_| XmlSafetyError::InputTooLarge)?,
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the conversions' `UtilsError` only restates that the value exceeds the \
+                          arena's index range, which `InputTooLarge` names"
+            )]
             usize_to_u32(value.len(), "XML value length")
                 .map_err(|_| XmlSafetyError::InputTooLarge)?,
         ))
@@ -546,12 +552,12 @@ impl<'a> DocumentBuilder<'a> {
     }
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "the conversion's `UtilsError` only restates that the arena is full, which \
-              `TooMany` names with the same label"
-)]
 fn arena_len(length: usize, label: &'static str) -> Result<u32, XmlError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the conversion's `UtilsError` only restates that the arena is full, which \
+                  `TooMany` names with the same label"
+    )]
     usize_to_u32(length, label)
         .map_err(|_| XmlSyntaxError::new(XmlSyntaxProblem::TooMany { what: label }).into())
 }

@@ -134,7 +134,8 @@ enum DavRangeSelection {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "Conditional precedence, range selection, and response headers form one RFC planning transaction."
+    reason = "Conditional precedence, range selection, and response headers form one RFC planning \
+              transaction."
 )]
 fn plan_response_shell(
     headers: &HeaderMap,
@@ -473,11 +474,6 @@ const fn ranges_are_close(
     }
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`fmt::Error` carries nothing, and writing to a `String` cannot fail; \
-              `TryFromIntError` only says the framing exceeds `u64`"
-)]
 fn build_multipart_plan(
     requested_range_count: usize,
     selected_length: u64,
@@ -506,7 +502,7 @@ fn build_multipart_plan(
         } else {
             write!(framing, "\r\n--{boundary}\r\n")
         }
-        .map_err(|_| DavDownloadPlanError::InvalidRepresentation)?;
+        .map_err(|std::fmt::Error| DavDownloadPlanError::InvalidRepresentation)?;
         write!(
             framing,
             "Content-Type: {content_type}\r\nContent-Range: bytes {}-{}/{}\r\n\r\n",
@@ -514,7 +510,7 @@ fn build_multipart_plan(
             range.end(),
             range.total_size()
         )
-        .map_err(|_| DavDownloadPlanError::InvalidRepresentation)?;
+        .map_err(|std::fmt::Error| DavDownloadPlanError::InvalidRepresentation)?;
         segments.push(DavMultipartSegmentPlan {
             range,
             frame_start,
@@ -523,8 +519,12 @@ fn build_multipart_plan(
     }
     let closing_start = framing.len();
     write!(framing, "\r\n--{boundary}--\r\n")
-        .map_err(|_| DavDownloadPlanError::InvalidRepresentation)?;
+        .map_err(|std::fmt::Error| DavDownloadPlanError::InvalidRepresentation)?;
     let framing = Bytes::from(framing);
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` only says the framing exceeds `u64`"
+    )]
     let framing_length =
         u64::try_from(framing.len()).map_err(|_| DavDownloadPlanError::InvalidRepresentation)?;
     let expected_length = selected_length
@@ -607,11 +607,11 @@ fn range_not_satisfiable_plan(
     }
 }
 
-#[expect(
-    clippy::map_err_ignore,
-    reason = "`InvalidHeaderValue` only says the text is no header value, which \
-              `InvalidRepresentation` states"
-)]
 fn header_value(value: &str) -> Result<HeaderValue, DavDownloadPlanError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidHeaderValue` only says the text is no header value, which \
+                  `InvalidRepresentation` states"
+    )]
     HeaderValue::from_str(value).map_err(|_| DavDownloadPlanError::InvalidRepresentation)
 }
