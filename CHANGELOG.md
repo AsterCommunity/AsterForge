@@ -75,8 +75,9 @@ cutover: stop old instances before the new one migrates. (#139)
   rows outlive revoked sessions. One statement on the connection the product passes (its reader,
   or a read snapshot shared with its other counts), without a lock: a snapshot for display. The
   session side of liveness now has one copy in SQL (`live_rows`, with `ended_rows` for the
-  cleanup) next to the row check, and the standings that may sign in are listed from one
-  exhaustive rule, so the count cannot drift from `live`; a test on SQLite, PostgreSQL and MySQL
+  cleanup) next to the row check, and the standings that may sign in are picked by one
+  exhaustive rule from a list generated with the enum itself, so the count cannot drift from
+  `live`; a test on SQLite, PostgreSQL and MySQL
   makes each clause alone keep a session out.
 
 - **`ForgeMigrations::tables` lists the Forge tables of a product (`aster_forge_db_migration`)** —

@@ -74,9 +74,9 @@ pub(crate) fn of_accounts_at_their_version() -> SimpleExpr {
         .filter(
             Column::EmailStanding.is_in(
                 StandingKind::ALL
-                    .into_iter()
+                    .iter()
                     .filter(|standing| standing.may_sign_in())
-                    .map(StandingKind::as_str),
+                    .map(|standing| standing.as_str()),
             ),
         )
         .into_query();

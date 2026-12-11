@@ -63,9 +63,9 @@ async fn counted(db: &DatabaseConnection, now: i64) -> (u64, u64) {
     )
 }
 
-/// One live session of each kind is counted, under its own kind, and so is a restricted browser
-/// session (an account that must change its password, which gets no bearer session): `live`
-/// accepts it. Besides them there is one of each kind that ended exactly at the count (and is
+/// One live session of each kind is counted, under its own kind, and so are the two restricted
+/// browser sessions (an account that must change its password, one whose access review is due;
+/// neither gets a bearer session): `live` accepts them. Besides them there is one of each kind that ended exactly at the count (and is
 /// counted a second before, when `bearer` accepts it too), one revoked, and one of each account
 /// that changed one thing: its version moved (without its rows revoked, which only raw SQL does,
 /// so the version alone decides), it was deleted, disabled, or is awaiting activation. Each case
@@ -100,6 +100,26 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
     let (restricted, request) = live_session(&db, &frank, T0).await;
     assert_eq!(request.restriction(), Restriction::MustChangePassword);
     browsers.push(restricted.access_token);
+    let grace = create_with(
+        &db,
+        &store,
+        "grace",
+        "grace@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET access_review_due = TRUE WHERE id = {}",
+            grace.id()
+        ),
+    )
+    .await;
+    let (reviewing, request) = live_session(&db, &grace, T0).await;
+    assert_eq!(request.restriction(), Restriction::ReviewAccess);
+    browsers.push(reviewing.access_token);
 
     // Ending exactly at T0. Its access token has expired by then, so `live` can't be asked.
     let _ending = live_session(&db, &alice, before_t0(LIFETIMES.refresh)).await;
@@ -142,10 +162,10 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
 
     assert_eq!(
         accepted(&sessions_at(&db, T0).await, &browsers, &bearers).await,
-        (2, 1),
-        "`live` accepts alice's and frank's restricted session, `bearer` alice's"
+        (3, 1),
+        "`live` accepts alice's session and the two restricted ones, `bearer` alice's"
     );
-    assert_eq!(counted(&db, T0).await, (2, 1), "counted as they accept");
+    assert_eq!(counted(&db, T0).await, (3, 1), "counted as they accept");
     let before = T0.checked_sub(1).expect("in range");
     assert_eq!(
         accepted(&sessions_at(&db, before).await, &[], &bearers)
@@ -156,7 +176,7 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
     );
     assert_eq!(
         counted(&db, before).await,
-        (3, 2),
+        (4, 2),
         "the sessions ending at T0 are live a second before, as `is_live` has it"
     );
     close(database, db).await;
