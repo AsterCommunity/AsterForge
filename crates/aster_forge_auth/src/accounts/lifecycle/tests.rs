@@ -151,7 +151,18 @@ fn batches<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Vec<AdminChange<'a>>> {
 /// Every event without a batch, each fact unknown.
 fn events<'a>() -> Vec<Event<'a>> {
     let mut events = vec![
-        Event::FinishAccessReview,
+        Event::FinishAccessReview {
+            session: SessionOrigin::PasswordReset,
+        },
+        Event::FinishAccessReview {
+            session: SessionOrigin::SignIn,
+        },
+        Event::SignIn {
+            origin: SessionOrigin::PasswordReset,
+        },
+        Event::SignIn {
+            origin: SessionOrigin::SignIn,
+        },
         Event::ReleaseName { allowed: None },
     ];
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
@@ -295,9 +306,10 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::Create(_) | Event::RemoveUnactivated { .. } | Event::FinishAccessReview => {
-            Vec::new()
-        }
+        Event::Create(_)
+        | Event::RemoveUnactivated { .. }
+        | Event::FinishAccessReview { .. }
+        | Event::SignIn { .. } => Vec::new(),
     }
 }
 
@@ -360,11 +372,9 @@ fn transition_invariants(
         creation_invariants(state, new, transition, context);
         return;
     }
-    if state == State::Absent {
-        assert!(!matches!(transition.state, State::Live(_)), "{}", context());
-    }
-    // No event makes a deleted account live, and only a deletion makes a live one deleted.
-    if let State::Deleted(_) = state {
+    // No other event makes an account live from none, none makes a deleted one live, and only a
+    // deletion makes a live one deleted.
+    if !matches!(state, State::Live(_)) {
         assert!(!matches!(transition.state, State::Live(_)), "{}", context());
     }
     if matches!(transition.state, State::Deleted(_)) && matches!(state, State::Live(_)) {
@@ -374,6 +384,28 @@ fn transition_invariants(
             "{}",
             context()
         );
+    }
+    // Only an event the owner makes in a session carries that session over: the end of the
+    // access review in the session the reset opened; and it always does, so its other sessions,
+    // restricted to it, end. No other session finishes the review.
+    assert_eq!(
+        effects.sessions == Some(Sessions::CarryOver),
+        matches!(
+            event,
+            Event::FinishAccessReview {
+                session: SessionOrigin::PasswordReset
+            }
+        ),
+        "{}",
+        context()
+    );
+    // A session goes on only for an account that may sign in, before and after: the lock found
+    // it live, and it must stay usable.
+    if effects.sessions == Some(Sessions::CarryOver) {
+        let (State::Live(before), State::Live(after)) = (state, transition.state) else {
+            panic!("a carry-over keeps a live account: {}", context());
+        };
+        assert!(before.may_sign_in() && after.may_sign_in(), "{}", context());
     }
     // The end matches the state after it.
     match effects.end {
@@ -445,7 +477,70 @@ fn transition_invariants(
         );
     }
     batch_invariants(event, effects, context);
+    review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// How an access review ends (47, #689): only the reset's session finishing it, or an
+/// administrator's temporary password (who vouches for the account); nothing makes one due
+/// here (a password reset does). Every other change that ends the sessions leaves it due, so
+/// the reset's session ends and the owner resets again.
+fn review_invariants(
+    before: Live,
+    after: Live,
+    event: &Event<'_>,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    let finished = effects.writes.contains(&Write::FinishAccessReview);
+    let by_owner = matches!(
+        event,
+        Event::FinishAccessReview {
+            session: SessionOrigin::PasswordReset
+        }
+    );
+    let by_temporary_password = batch_of(event)
+        .iter()
+        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)))
+        && effects
+            .writes
+            .iter()
+            .any(|write| matches!(write, Write::TemporaryPassword(_)));
+    assert_eq!(
+        finished,
+        before.access_review == AccessReview::Due && (by_owner || by_temporary_password),
+        "{}",
+        context()
+    );
+    assert_eq!(
+        after.access_review,
+        if finished {
+            AccessReview::Done
+        } else {
+            before.access_review
+        },
+        "{}",
+        context()
+    );
+    // The administrator's end of a review leaves the account to the temporary password: every
+    // session ends, and the next one is restricted to the password change.
+    if finished && !by_owner {
+        assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
+        assert_eq!(after.password, Password::Temporary, "{}", context());
+        assert_eq!(
+            after.restriction(),
+            Restriction::MustChangePassword,
+            "{}",
+            context()
+        );
+    }
+    // The audit names the end of the review once, whoever ended it.
+    let audited = effects
+        .audits
+        .iter()
+        .filter(|audit| audit.event == AccountEvent::AccessReviewFinished)
+        .count();
+    assert_eq!(audited, usize::from(finished), "{}", context());
 }
 
 /// A creation: from no account only, to one that may sign in with the password it was given,
@@ -489,16 +584,30 @@ fn creation_invariants(
 /// What a batch audits and mails.
 fn batch_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
     if let Event::Administer(_) = event {
-        // A batch audits each change it names at most once, each audit an administered change.
+        // A batch audits each change it names at most once, each audit an administered change,
+        // and beside them the end of the access review its temporary password ended, once.
         let mut seen = Vec::new();
+        let mut reviews_finished = 0_usize;
         for audit in &effects.audits {
-            let AccountEvent::Administered(action) = audit.event else {
-                panic!("a batch audits what it administered: {}", context());
+            let action = match audit.event {
+                AccountEvent::Administered(action) => action,
+                AccountEvent::AccessReviewFinished => {
+                    reviews_finished += 1;
+                    assert_eq!(audit.notice, None, "{}", context());
+                    continue;
+                }
+                _ => panic!("a batch audits what it administered: {}", context()),
             };
             assert!(!seen.contains(&action), "{}", context());
             seen.push(action);
         }
         assert!(!seen.is_empty(), "{}", context());
+        assert_eq!(
+            reviews_finished,
+            usize::from(effects.writes.contains(&Write::FinishAccessReview)),
+            "{}",
+            context()
+        );
         // The owner hears of every new password, every new address and every removed second
         // factor, once, and of nothing else.
         let notices = |notice: Notice| {
@@ -652,4 +761,45 @@ async fn a_batch_is_applied_in_the_canonical_order() {
             AdminAction::EndSessions,
         ]
     );
+}
+
+/// While the access review is due, only the reset's sign-in goes on (47, 2026-12-11): any other
+/// is refused with its own reason, so the reset's session stays the account's only one. A sign-in
+/// that goes on writes nothing; an account that may not sign in, or none, opens no session.
+#[test]
+fn only_the_resets_sign_in_goes_on_while_the_review_is_due() {
+    for state in states() {
+        for origin in [SessionOrigin::PasswordReset, SessionOrigin::SignIn] {
+            let mut event = Event::SignIn { origin };
+            let decision = next(state, &mut event);
+            let expected = match state {
+                State::Live(live) if !live.may_sign_in() => Some(Reason::MayNotSignIn),
+                State::Live(live)
+                    if live.access_review == AccessReview::Due
+                        && origin == SessionOrigin::SignIn =>
+                {
+                    Some(Reason::AccessReviewInProgress)
+                }
+                State::Live(_) => None,
+                State::Absent | State::Deleted(_) => Some(Reason::NoAccount),
+            };
+            match (decision, expected) {
+                (Decision::Next(transition), None) => {
+                    assert_eq!(transition.state, state, "{state:?} / {origin:?}");
+                    assert_eq!(
+                        transition.effects,
+                        Effects::default(),
+                        "{state:?} / {origin:?}"
+                    );
+                }
+                (Decision::Refused(refusal), Some(reason)) => {
+                    assert_eq!(refusal.reason, reason, "{state:?} / {origin:?}");
+                    assert!(refusal.audits.is_empty(), "{state:?} / {origin:?}");
+                }
+                (decision, expected) => {
+                    panic!("{state:?} / {origin:?}: {decision:?}, expected {expected:?}")
+                }
+            }
+        }
+    }
 }

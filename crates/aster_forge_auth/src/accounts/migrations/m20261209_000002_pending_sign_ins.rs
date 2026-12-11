@@ -61,5 +61,13 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         )
         .col(timestamp(backend, names::PENDING_CREATED_AT).not_null())
         .col(timestamp(backend, names::PENDING_EXPIRES_AT).not_null())
+        // Whether the first factor was a password reset's: the session it completes into is the
+        // reset's.
+        .col(
+            ColumnDef::new(Alias::new(names::PENDING_OPENED_BY_RESET))
+                .boolean()
+                .not_null()
+                .default(false),
+        )
         .to_owned()
 }

@@ -73,6 +73,18 @@ pub enum Reason {
     NoAccount,
     /// A creation ([`super::Event::Create`]) of an account that is there already.
     AccountExists,
+    /// The account may not sign in (disabled, or awaiting activation): a sign-in
+    /// ([`super::Event::SignIn`]) opens no session, and an event its owner makes in a session
+    /// ([`super::Event::FinishAccessReview`]) has no session to go on.
+    MayNotSignIn,
+    /// A sign-in other than the password reset's while the access review that reset made due
+    /// runs ([`super::Event::SignIn`]): until the review is finished, the reset's session is the
+    /// only one the account has. Finish the review in it, or reset the password again. Also the
+    /// answer to finishing the review ([`super::Event::FinishAccessReview`]) in a session the
+    /// reset did not open ([`super::SessionOrigin::SignIn`]): such a session cannot exist while
+    /// the review is due (that sign-in was refused, and the reset ended every earlier session),
+    /// so the flow takes it for a Forge bug (`FlowError::LifecycleMismatch`).
+    AccessReviewInProgress,
 }
 
 /// What a transition writes, in the lock order: each field at its stage, in the order the
@@ -81,8 +93,9 @@ pub enum Reason {
 pub struct Effects<'a> {
     /// The account's row, in order.
     pub writes: Vec<Write<'a>>,
-    /// The account's sessions end: deleted at the account stage, before the row's writes, or
-    /// ended (the version moves) after the second factors.
+    /// The account's sessions end: deleted at the account stage, before the row's writes;
+    /// ended but the one the event came in, which is carried over, at the account stage after
+    /// the row's writes; or ended (the version moves) after the second factors.
     pub sessions: Option<Sessions>,
     /// The account's second factors: kept, to remove, or already removed by the flow.
     pub second_factors: FactorRemoval,
@@ -172,6 +185,11 @@ pub enum AddressStanding {
 pub enum Sessions {
     /// Every session and every pending sign-in: the session version moves.
     Every,
+    /// Every other session and every pending sign-in: the session version moves, and the
+    /// session the event came in goes on at the new version with a new pair and the restriction
+    /// the account has after the row's writes. Only an event made in a session has it, and only
+    /// the executor that holds that session runs it.
+    CarryOver,
     /// Every session row and pending sign-in deleted (a deletion: the version stays).
     Delete,
 }

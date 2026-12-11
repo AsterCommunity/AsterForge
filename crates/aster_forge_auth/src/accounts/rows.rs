@@ -6,7 +6,9 @@
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked};
+#[cfg(feature = "flows")]
+use aster_forge_db::lock::KeyOrdered;
+use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 #[cfg(feature = "external")]
@@ -475,6 +477,7 @@ pub(super) async fn set_reset_password(
 }
 
 /// Clears the access review of an account the transaction holds, at `now`.
+#[cfg(feature = "flows")]
 pub(super) async fn clear_access_review(
     txn: &impl InTransaction,
     id: AccountId,
@@ -594,6 +597,7 @@ impl TryFrom<Model> for DeletedAccount {
 #[cfg(feature = "flows")]
 pub(in crate::accounts) mod flow_writes;
 mod list;
+#[cfg(feature = "flows")]
 pub(in crate::accounts) mod row_write;
 
 #[cfg(feature = "migrations")]

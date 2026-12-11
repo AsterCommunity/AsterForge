@@ -119,6 +119,12 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// 5. Each written change's notice and audit ([`AccountEvent::Administered`], with the
     ///    actor), each under its own key.
     ///
+    /// A temporary password also ends an access review a password reset made due (47, #689):
+    /// the administrator vouches for the account, audited as
+    /// [`AccountEvent::AccessReviewFinished`] too, with the actor. The account signs in with the
+    /// temporary password, restricted to the password change. Any other change that ends the
+    /// sessions leaves the review due and ends the reset's session: the owner resets again.
+    ///
     /// Returns the lock at the last stage, for the product's own writes in the same transaction.
     /// After the commit, notify the outbox consumer if [`Administered::mailed`].
     ///
@@ -240,7 +246,9 @@ fn outcome_of<'a, E>(
         | Reason::Skipped
         | Reason::Kept
         | Reason::NoAccount
-        | Reason::AccountExists => {
+        | Reason::AccountExists
+        | Reason::MayNotSignIn
+        | Reason::AccessReviewInProgress => {
             return Err(FlowError::LifecycleMismatch);
         }
     };

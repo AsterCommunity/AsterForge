@@ -202,7 +202,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 19] = [
+const EVENTS: [AccountEvent; 20] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -213,6 +213,7 @@ const EVENTS: [AccountEvent; 19] = [
     AccountEvent::CredentialsRemoved,
     AccountEvent::ResetRefused,
     AccountEvent::PasswordChanged,
+    AccountEvent::AccessReviewFinished,
     AccountEvent::EmailChangeRequested,
     AccountEvent::EmailChangeCancelled,
     AccountEvent::EmailChanged,
@@ -765,6 +766,33 @@ async fn email_contract(backend: Backend) {
     .await;
 }
 
+/// The access review's part of the contract (#689). Called beside [`contract`], not from it,
+/// as [`email_contract`] is: one more level of nested polls overflows the test thread's stack on
+/// `PostgreSQL` in a debug build.
+async fn access_review_contract(backend: Backend) {
+    Box::pin(access_review::a_finished_review_goes_on_unrestricted(
+        backend,
+    ))
+    .await;
+    Box::pin(access_review::a_due_password_change_keeps_its_restriction(
+        backend,
+    ))
+    .await;
+    Box::pin(access_review::no_review_due_writes_nothing(backend)).await;
+    Box::pin(access_review::a_proof_from_before_a_finish_signs_in_again(
+        backend,
+    ))
+    .await;
+    Box::pin(access_review::no_other_sign_in_while_the_review_is_due(
+        backend,
+    ))
+    .await;
+    Box::pin(access_review::a_sign_in_opened_otherwise_stays_so(backend)).await;
+    Box::pin(access_review::a_second_reset_moves_the_review_to_its_session(backend)).await;
+    Box::pin(access_review::a_reset_sign_in_waiting_for_its_code_stays_the_resets(backend)).await;
+    Box::pin(access_review::a_temporary_password_ends_the_review(backend)).await;
+}
+
 /// The flows' futures fit the stack budget (`flows/stack.rs`).
 #[tokio::test]
 async fn sqlite_stack_budget() {
@@ -778,6 +806,7 @@ async fn sqlite_flows() {
     contract(Backend::Sqlite).await;
     creation::cases(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
+    access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
     worker::a_full_queue_answers_alike_and_warns_once().await;
@@ -796,6 +825,7 @@ async fn postgres_flows() {
     contract(Backend::Postgres).await;
     creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
+    access_review_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::Postgres).await;
@@ -812,6 +842,10 @@ async fn postgres_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
     reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
+    Box::pin(access_review::two_finishes_of_one_review_finish_once(
+        Backend::Postgres,
+    ))
+    .await;
     Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
         Backend::Postgres,
     ))
@@ -846,6 +880,7 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
     creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
+    access_review_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
     activation::a_session_version_moved_meanwhile_refuses(Backend::MySql).await;
@@ -862,6 +897,10 @@ async fn mysql_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
     reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
+    Box::pin(access_review::two_finishes_of_one_review_finish_once(
+        Backend::MySql,
+    ))
+    .await;
     Box::pin(admin_batch::concurrent_renames_to_one_name_answer_taken(
         Backend::MySql,
     ))
@@ -886,6 +925,8 @@ async fn mysql_flows() {
         .await;
 }
 
+#[path = "flows/access_review.rs"]
+mod access_review;
 #[path = "flows/activation.rs"]
 mod activation;
 #[path = "flows/admin.rs"]

@@ -37,7 +37,10 @@ fn color() -> DavXmlElement {
 fn rfc4918_16_a_protected_property_is_403_with_cannot_modify_protected_property() {
     let snapshot = live_snapshot();
     let getetag = dav_property("getetag");
-    let plan = plan_atomic_proppatch([is_protected_live_property(&snapshot, &getetag), false]);
+    let plan = plan_atomic_proppatch([
+        live_property_protection(&snapshot, &getetag),
+        DavPropertyProtection::Writable,
+    ]);
     assert!(!plan.apply);
     let item = build_proppatch_item(
         "/documents/".to_owned(),

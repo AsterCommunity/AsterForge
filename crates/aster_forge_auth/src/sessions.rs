@@ -38,6 +38,7 @@ use sea_orm::{
 };
 
 use crate::accounts::entity::session as entity;
+use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, AccountStoreError, Held, Result};
 use crate::stage;
 use crate::tokens::PairClaims;
@@ -363,6 +364,7 @@ impl Sessions {
         signed_in: SignedIn<'t>,
         lifetimes: TokenLifetimes,
     ) -> Result<(Held<'t, stage::Mfa>, IssuedSession)> {
+        let origin = signed_in.origin();
         let held = signed_in.into_held();
         let now = whole_seconds(held.locked_at())?;
         let account = held.account();
@@ -413,6 +415,7 @@ impl Sessions {
             current_access_expires_at: Set(Some(access_expires_at)),
             previous_refresh_jti: Set(None),
             rotated_at: Set(None),
+            opened_by_reset: Set(origin == SessionOrigin::PasswordReset),
         })
         .exec_without_returning(&held.auth().transaction())
         .await?;

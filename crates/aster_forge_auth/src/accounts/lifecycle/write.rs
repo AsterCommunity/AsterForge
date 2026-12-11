@@ -1,6 +1,5 @@
 //! The executor's writes of an account's row: every [`Write`] the lifecycle decides, keeping the
-//! held account current. The account flows' executor calls it for each one; the account store's
-//! own events ([`super::Event::FinishAccessReview`]) too.
+//! held account current. The account flows' executor calls it for each one.
 
 use aster_forge_validation::email::NormalizedEmail;
 

@@ -10,13 +10,14 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
-use super::error::{AccountStoreError, Result};
+#[cfg(any(doc, feature = "flows"))]
+use super::error::AccountStoreError;
+use super::error::Result;
 use super::first_account;
 use super::held::{AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress};
 use super::holds::{self, Claim};
 #[cfg(feature = "flows")]
 use super::lifecycle::Password;
-use super::lifecycle::{self, Decision, Effects, Event, Live, State};
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
@@ -309,39 +310,6 @@ impl AccountStore {
         .await?;
         let account = held.account_mut();
         account.password = Password::Set;
-        Ok(())
-    }
-
-    /// Finishes the held account's access review, at any stage: its new sessions are no longer
-    /// restricted to `Restriction::ReviewAccess`. The product calls it in the transaction of its
-    /// review page's answer, holding the account through the review session
-    /// (`lock_session` with an `AccessReviewProof`), or at once when there is nothing to choose;
-    /// then it issues a normal session. Nothing happens to an account without a review due.
-    ///
-    /// # Errors
-    ///
-    /// [`AccountStoreError::Database`]; return it so the transaction rolls back.
-    pub async fn finish_access_review_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
-        let state = State::Live(Live::of(held.account(), held.locked_at()));
-        let transition = match lifecycle::next(state, &mut Event::FinishAccessReview) {
-            Decision::Next(transition) => transition,
-            Decision::Refused(_) => return Ok(()),
-            Decision::Need(_) => return Err(AccountStoreError::LifecycleMismatch),
-        };
-        // Only the row: this store has no other effect to write.
-        let writes = Effects {
-            writes: transition.effects.writes.clone(),
-            ..Effects::default()
-        };
-        if transition.effects != writes {
-            return Err(AccountStoreError::LifecycleMismatch);
-        }
-        for write in &transition.effects.writes {
-            self.write_in(held, write).await?;
-        }
-        if State::Live(Live::of(held.account(), held.locked_at())) != transition.state {
-            return Err(AccountStoreError::LifecycleMismatch);
-        }
         Ok(())
     }
 

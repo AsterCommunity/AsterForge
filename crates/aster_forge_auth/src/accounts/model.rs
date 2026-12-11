@@ -243,7 +243,8 @@ impl Account {
 
     /// Whether the account's access review is due: a password reset made it due, and its new
     /// sessions are restricted to `Restriction::ReviewAccess` (after a due password change)
-    /// until the product finishes the review (`AccountStore::finish_access_review_in`).
+    /// until the owner finishes the review in such a session
+    /// (`AccountFlows::finish_access_review`).
     #[must_use]
     pub const fn access_review_due(&self) -> bool {
         self.access_review_due

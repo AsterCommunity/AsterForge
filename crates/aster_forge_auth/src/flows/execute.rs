@@ -15,7 +15,9 @@ use crate::accounts::lifecycle::{
     State, Transition,
 };
 use crate::accounts::{AccountStore, AddressWrite, DeletedAccount, DeletedAdminHeld, Held};
+use crate::sessions::{HeldSession, IssuedSession, Sessions as SessionStore};
 use crate::stage::{Cooldown, Identity, Mfa, Token};
+use crate::tokens::TokenLifetimes;
 use crate::verification::VerificationSubject;
 use crate::{AccountId, AuthTxn};
 
@@ -55,7 +57,9 @@ impl<H: AccountHooks> Inner<H> {
     /// # Errors
     ///
     /// A store's or a hook's error; [`FlowError::LifecycleMismatch`] for an audit without a
-    /// context, or an account the writes left in another state than the decision's.
+    /// context, a session to carry over ([`Sessions::CarryOver`]: no session is held here, see
+    /// [`Self::execute_session_in`]), or an account the writes left in another state than the
+    /// decision's.
     #[expect(
         clippy::manual_async_fn,
         reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
@@ -69,6 +73,9 @@ impl<H: AccountHooks> Inner<H> {
     ) -> impl Future<Output = Result<Executed<'t>, FlowError<H::Error>>> + 'f {
         // A plain `fn` around an `async move` block, as `finish_in`.
         async move {
+            if transition.effects.sessions == Some(Sessions::CarryOver) {
+                return Err(FlowError::LifecycleMismatch);
+            }
             // The account stage in a block, so its locks and the address are gone from this future
             // before the rest's await.
             let rest = {
@@ -91,6 +98,71 @@ impl<H: AccountHooks> Inner<H> {
                 }
             };
             rest.await
+        }
+    }
+
+    /// Writes `run`, decided for an event the account's owner made in the session `held` holds:
+    /// as [`Self::execute_in`] with the owner acting (no actor), and at the account stage, after
+    /// the row's writes, the session carried over to a new version ([`Sessions::CarryOver`],
+    /// which `run` must have): a new pair living `lifetimes`, the restriction the account has
+    /// after the writes, every other session ended. Returns that session's new pair with what
+    /// the rest left.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::execute_in`]; [`FlowError::LifecycleMismatch`] also for a transition that
+    /// carries no session over or ends in no live account, for writes that leave the account
+    /// with another restriction than the decided state's (checked before the session takes it),
+    /// or one that removes the account.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub(super) fn execute_session_in<'f, 't: 'f>(
+        &'f self,
+        mut held: HeldSession<'t>,
+        sessions: &'f SessionStore,
+        lifetimes: TokenLifetimes,
+        transition: Transition<'f>,
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<(IssuedSession, Executed<'t>), FlowError<H::Error>>> + 'f {
+        // A plain `fn` around an `async move` block, as `finish_in`.
+        async move {
+            let State::Live(decided) = transition.state else {
+                return Err(FlowError::LifecycleMismatch);
+            };
+            if transition.effects.sessions != Some(Sessions::CarryOver) {
+                return Err(FlowError::LifecycleMismatch);
+            }
+            // The account stage in a block, as in `execute_in`.
+            let (issued, rest) = {
+                let former = held.held().account().email().to_owned();
+                self.write_account_in(held.held_mut(), &transition.effects)
+                    .await?;
+                // After the row's writes: the session takes the account's restriction now, which
+                // must be the decided state's (one rule, `Live::restriction`).
+                let lock = held.held();
+                if Live::of(lock.account(), lock.locked_at()).restriction() != decided.restriction()
+                {
+                    return Err(FlowError::LifecycleMismatch);
+                }
+                let issued = sessions.carry_over_in(&mut held, lifetimes).await?;
+                let mut mfa: Held<'t, Mfa> = held.into_held().advance();
+                if transition.effects.second_factors == FactorRemoval::Remove {
+                    self.remove_second_factors_in(&mut mfa).await?;
+                }
+                let reached = self
+                    .through_links_in(mfa, &transition.effects, transition.state)
+                    .await?;
+                let Reached::Identity(identity) = reached else {
+                    return Err(FlowError::LifecycleMismatch);
+                };
+                (
+                    issued,
+                    self.finish_in(identity, None, former, transition, Some(context)),
+                )
+            };
+            Ok((issued, rest.await?))
         }
     }
 

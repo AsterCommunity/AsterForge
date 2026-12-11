@@ -113,6 +113,13 @@ pub enum AccountEvent {
     /// session and the reset links ended. The owner acted: `FlowAudit::actor` is `None`, as for
     /// every event the owner causes, and the audit's account is who.
     PasswordChanged,
+    /// The access review a password reset made due ended. Either the account's owner finished
+    /// it (`AccountFlows::finish_access_review`): the session it was finished in goes on at a new
+    /// session version, restricted only by a password change still due, and every other session
+    /// ended; the owner acted, so `FlowAudit::actor` is `None`. Or an administrator set a
+    /// temporary password (`AdminChange::TemporaryPassword`, audited beside it): every session
+    /// ended, and `FlowAudit::actor` is the administrator.
+    AccessReviewFinished,
     /// An email change was asked for
     /// (`AccountFlows::request_email_change`): the
     /// link went to the new address, or the notice to its owner, or nothing (that address's
@@ -168,6 +175,7 @@ impl AccountEvent {
             Self::CredentialsRemoved => "credentials_removed",
             Self::ResetRefused => "reset_refused",
             Self::PasswordChanged => "password_changed",
+            Self::AccessReviewFinished => "access_review_finished",
             Self::EmailChangeRequested => "email_change_requested",
             Self::EmailChangeCancelled => "email_change_cancelled",
             Self::EmailChanged => "email_changed",

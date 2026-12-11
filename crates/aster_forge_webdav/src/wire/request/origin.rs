@@ -124,12 +124,12 @@ fn effective_port(scheme: &str, authority: &Authority) -> Option<u16> {
 #[cfg(any(feature = "actix", feature = "axum"))]
 /// The origin of one request, as the [`DavRequestOrigin`] rules give it: `configured` when there
 /// is one, else the target's authority or the one `Host` header (`hosts`), with the target's
-/// scheme, else `https` when `secure`, else `http`.
+/// scheme, else `listener_scheme`, the scheme of the connection the request came in on.
 pub(crate) fn request_origin<'h>(
     configured: Option<&DavRequestOrigin>,
     uri: &Uri,
     mut hosts: impl Iterator<Item = &'h [u8]>,
-    secure: bool,
+    listener_scheme: Scheme,
 ) -> Result<DavRequestOrigin, DavProtocolError> {
     if let Some(configured) = configured {
         return Ok(configured.clone());
@@ -155,8 +155,7 @@ pub(crate) fn request_origin<'h>(
     let scheme = match uri.scheme() {
         Some(scheme) if *scheme == Scheme::HTTP || *scheme == Scheme::HTTPS => scheme.clone(),
         Some(_) => return Err(DavProtocolError::bad_request("Invalid request URI")),
-        None if secure => Scheme::HTTPS,
-        None => Scheme::HTTP,
+        None => listener_scheme,
     };
     Ok(DavRequestOrigin { scheme, authority })
 }

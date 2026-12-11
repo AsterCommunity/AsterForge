@@ -79,6 +79,9 @@ pub(crate) const SESSION_ROTATED_AT: &str = "rotated_at";
 pub(crate) const SESSION_KIND: &str = "kind";
 /// A bearer session's token, hashed (SHA-256, hex).
 pub(crate) const SESSION_TOKEN_HASH: &str = "token_hash";
+/// Whether the first factor of a password reset opened the session (`SessionOrigin`): only such
+/// a session finishes the access review that reset made due.
+pub(crate) const SESSION_OPENED_BY_RESET: &str = "opened_by_reset";
 /// A session's rows by account, live ones first.
 pub(crate) const SESSIONS_ACCOUNT_INDEX: &str = "idx_aster_forge_auth_sessions_account";
 /// Sessions by expiry, for the cleanup.
@@ -104,6 +107,9 @@ pub(crate) const PENDING_SESSION_VERSION: &str = "session_version";
 pub(crate) const PENDING_CREATED_AT: &str = "created_at";
 /// When the pending sign-in ends.
 pub(crate) const PENDING_EXPIRES_AT: &str = "expires_at";
+/// Whether the first factor was a password reset's: the session it completes into is then the
+/// reset's.
+pub(crate) const PENDING_OPENED_BY_RESET: &str = "opened_by_reset";
 /// The unique index on the token hash.
 pub(crate) const PENDING_TOKEN_HASH_INDEX: &str =
     "idx_aster_forge_auth_pending_sign_ins_token_hash";
