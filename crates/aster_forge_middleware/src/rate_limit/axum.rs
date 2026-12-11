@@ -4,7 +4,9 @@
 //! cache selects: in process on a memory cache, where both limiters sweep their own expired
 //! buckets on the request path once per [`crate::rate_limit::sweep_interval`] (products
 //! do not schedule cleanup), or once across the deployment on a shared cache (Redis).
-use crate::rate_limit::{NormalizedStringRateLimiter, RateLimitRejection, RateLimitTier};
+use crate::rate_limit::{
+    NormalizedStringRateLimiter, RateLimitEnforcement, RateLimitRejection, RateLimitTier,
+};
 use crate::rate_limit::{RateLimitRefusal, TierLimiter};
 use aster_forge_cache::GcraLimiter;
 use aster_forge_utils::net::TrustedProxies;
@@ -22,7 +24,7 @@ type KeyResolver = dyn Fn(&Request) -> Result<String, Response> + Send + Sync;
 
 /// State for `from_fn_with_state(config, ip_rate_limit)`. Clones share the same quota buckets.
 pub struct IpRateLimitConfig<C: Clock = DefaultClock> {
-    enabled: bool,
+    enforcement: RateLimitEnforcement,
     trusted: TrustedProxies,
     limiter: Arc<TierLimiter<IpAddr, C>>,
     peer: Arc<PeerResolver>,
@@ -32,7 +34,7 @@ pub struct IpRateLimitConfig<C: Clock = DefaultClock> {
 impl<C: Clock> Clone for IpRateLimitConfig<C> {
     fn clone(&self) -> Self {
         Self {
-            enabled: self.enabled,
+            enforcement: self.enforcement,
             trusted: self.trusted.clone(),
             limiter: Arc::clone(&self.limiter),
             peer: Arc::clone(&self.peer),
@@ -49,7 +51,7 @@ impl IpRateLimitConfig<DefaultClock> {
     /// `trusted` is validated when it is parsed ([`TrustedProxies::parse`] or the configuration's
     /// deserialization), so an invalid entry refuses startup before any limiter exists.
     pub fn new<F>(
-        enabled: bool,
+        enforcement: RateLimitEnforcement,
         limiter: &GcraLimiter,
         tier: RateLimitTier,
         trusted: TrustedProxies,
@@ -59,7 +61,7 @@ impl IpRateLimitConfig<DefaultClock> {
         F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
     {
         Self::with_clock(
-            enabled,
+            enforcement,
             limiter,
             tier,
             trusted,
@@ -73,7 +75,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
     /// Builds the IP limiter with the in-process mode on an explicitly supplied clock, for
     /// deterministic tests or products with a deliberate custom clock source.
     pub fn with_clock<F>(
-        enabled: bool,
+        enforcement: RateLimitEnforcement,
         limiter: &GcraLimiter,
         tier: RateLimitTier,
         trusted: TrustedProxies,
@@ -84,7 +86,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
         F: Fn(RateLimitRejection) -> Response + Send + Sync + 'static,
     {
         Self {
-            enabled,
+            enforcement,
             trusted,
             limiter: Arc::new(TierLimiter::new(limiter, tier, clock)),
             peer: Arc::new(crate::client_ip::axum::direct_peer),
@@ -121,7 +123,7 @@ pub async fn ip_rate_limit<C: Clock + Send + Sync>(
     request: Request,
     next: Next,
 ) -> Response {
-    if config.enabled {
+    if config.enforcement == RateLimitEnforcement::Enforced {
         // A missing-peer key is a bucket key, never proof that a proxy sent these headers.
         let key = crate::client_ip::client_ip(
             (config.peer)(&request),

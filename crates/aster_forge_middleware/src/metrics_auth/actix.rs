@@ -81,6 +81,16 @@ const NO_STORE: &str = "no-store";
 /// Challenge used only when no [`MetricsBasicAuth`] is registered, so there is no product realm.
 const UNCONFIGURED_CHALLENGE: &str = "Basic realm=\"metrics\"";
 
+/// Whether a request may read metrics ([`MetricsBasicAuth::authorize`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a refused scrape is answered with 401"]
+pub enum ScrapeAccess {
+    /// Authentication is off, or the request carries the configured credentials.
+    Allowed,
+    /// The credentials are missing, malformed or wrong, or could not be verified now.
+    Refused,
+}
+
 /// Process-wide Basic authentication checker for the scrape route.
 ///
 /// Register one instance as `web::Data<MetricsBasicAuth>`; see the [module documentation](self)
@@ -133,7 +143,7 @@ impl MetricsBasicAuth {
         self.config.enabled
     }
 
-    /// Returns whether `request` may read metrics.
+    /// Whether `request` may read metrics.
     ///
     /// Disabled authentication authorizes every request without parsing its headers. Otherwise
     /// the request needs exactly one well-formed `Authorization: Basic` header whose password
@@ -144,12 +154,12 @@ impl MetricsBasicAuth {
         reason = "an actix handler step: `HttpRequest` is `!Send`, and actix runs each request on \
                   its own worker thread"
     )]
-    pub async fn authorize(&self, request: &HttpRequest) -> bool {
+    pub async fn authorize(&self, request: &HttpRequest) -> ScrapeAccess {
         if !self.config.enabled {
-            return true;
+            return ScrapeAccess::Allowed;
         }
         let Some(credentials) = BasicCredentials::parse(request.headers()) else {
-            return false;
+            return ScrapeAccess::Refused;
         };
         // Password first: a wrong username must cost the same Argon2 work as a wrong password.
         match self
@@ -162,7 +172,11 @@ impl MetricsBasicAuth {
                     credentials.username.as_bytes(),
                     self.config.username.as_bytes(),
                 );
-                verification.is_valid() && username_matches
+                if verification.is_valid() && username_matches {
+                    ScrapeAccess::Allowed
+                } else {
+                    ScrapeAccess::Refused
+                }
             }
             Err(PasswordWorkError::Busy) => {
                 // Capacity, not a fault: a scrape burst saturates the budget by design.
@@ -171,14 +185,14 @@ impl MetricsBasicAuth {
                     "metrics scrape rejected: basic-auth password budget is saturated; \
                      intermittent 401s during a burst are capacity, not a credential change"
                 );
-                false
+                ScrapeAccess::Refused
             }
             Err(error) => {
                 aster_forge_logging::warn!(
                     error = &error as &dyn std::error::Error,
                     "metrics scrape rejected: password verification failed"
                 );
-                false
+                ScrapeAccess::Refused
             }
         }
     }
@@ -314,7 +328,7 @@ where
                     )))
                     .map_into_right_body());
             };
-            if !auth.authorize(request.request()).await {
+            if auth.authorize(request.request()).await == ScrapeAccess::Refused {
                 return Ok(request
                     .into_response(auth.unauthorized())
                     .map_into_right_body());

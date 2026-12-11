@@ -3,7 +3,7 @@
     clippy::arithmetic_side_effects,
     reason = "test code: a panic fails the test"
 )]
-use aster_forge_metrics::{MetricsRecorder, SharedMetricsRecorder};
+use aster_forge_metrics::{MetricsRecorder, SharedMetricsRecorder, StreamFailure};
 use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct HttpMetricRecord {
@@ -16,7 +16,7 @@ pub(crate) struct HttpMetricRecord {
 pub(crate) struct RecordingMetrics {
     enabled: bool,
     records: Mutex<Vec<HttpMetricRecord>>,
-    stream_failures: Mutex<Vec<bool>>,
+    stream_failures: Mutex<Vec<StreamFailure>>,
     active_requests: Mutex<i64>,
 }
 
@@ -47,7 +47,7 @@ impl RecordingMetrics {
         self.records.lock().expect("metrics records lock").clone()
     }
 
-    pub(crate) fn stream_failures(&self) -> Vec<bool> {
+    pub(crate) fn stream_failures(&self) -> Vec<StreamFailure> {
         self.stream_failures
             .lock()
             .expect("metrics failures lock")
@@ -75,12 +75,12 @@ impl MetricsRecorder for RecordingMetrics {
         route: &str,
         status: u16,
         duration_seconds: f64,
-        cancelled: bool,
+        failure: StreamFailure,
     ) {
         self.stream_failures
             .lock()
             .expect("metrics failures lock")
-            .push(cancelled);
+            .push(failure);
         self.record_http_request(method, scheme, route, status, duration_seconds);
     }
 

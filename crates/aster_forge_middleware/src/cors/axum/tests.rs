@@ -11,11 +11,13 @@ use http::{HeaderValue, Request, StatusCode, header};
 use std::sync::{Arc, Mutex};
 use tower::ServiceExt;
 
-fn policy(origins: CorsAllowedOrigins, credentials: bool) -> RuntimeCorsPolicy {
+/// An enabled policy for `origins`, without credentials: a test that needs them sets
+/// `allow_credentials` (the configuration's own toggle) on the result.
+fn policy(origins: CorsAllowedOrigins) -> RuntimeCorsPolicy {
     RuntimeCorsPolicy {
         enabled: true,
         allowed_origins: origins,
-        allow_credentials: credentials,
+        allow_credentials: false,
         max_age_secs: 600,
     }
 }
@@ -37,10 +39,12 @@ fn config(policy: RuntimeCorsPolicy) -> RuntimeCorsConfig {
     .exposed_headers(["x-request-id", "content-length"])
 }
 fn listed() -> RuntimeCorsConfig {
-    config(policy(
-        CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
-        true,
-    ))
+    config(RuntimeCorsPolicy {
+        allow_credentials: true,
+        ..policy(CorsAllowedOrigins::List(vec![
+            "https://panel.example.com".into(),
+        ]))
+    })
 }
 fn app(config: RuntimeCorsConfig) -> Router {
     Router::new()
@@ -154,7 +158,10 @@ async fn preflight_and_actual_requests_deny_disallowed_origins_methods_or_header
 async fn actual_requests_reflect_credentials_or_use_wildcard_without_credentials() {
     for credentials in [false, true] {
         let response = send(
-            app(config(policy(CorsAllowedOrigins::Any, credentials))),
+            app(config(RuntimeCorsPolicy {
+                allow_credentials: credentials,
+                ..policy(CorsAllowedOrigins::Any)
+            })),
             request("GET", "https://panel.example.com"),
         )
         .await;
@@ -184,8 +191,8 @@ async fn actual_requests_reflect_credentials_or_use_wildcard_without_credentials
 #[tokio::test]
 async fn inactive_policy_absent_origin_and_exempt_path_pass_through_without_parsing() {
     for mut policy in [
-        policy(CorsAllowedOrigins::None, false),
-        policy(CorsAllowedOrigins::Any, false),
+        policy(CorsAllowedOrigins::None),
+        policy(CorsAllowedOrigins::Any),
     ] {
         if policy.allowed_origins == CorsAllowedOrigins::Any {
             policy.enabled = false;
@@ -215,10 +222,9 @@ async fn inactive_policy_absent_origin_and_exempt_path_pass_through_without_pars
 
 #[tokio::test]
 async fn runtime_policy_changes_take_effect_on_the_same_router() {
-    let current = Arc::new(Mutex::new(policy(
-        CorsAllowedOrigins::List(vec!["https://one.example.com".into()]),
-        false,
-    )));
+    let current = Arc::new(Mutex::new(policy(CorsAllowedOrigins::List(vec![
+        "https://one.example.com".into(),
+    ]))));
     let state = Arc::clone(&current);
     let config = RuntimeCorsConfig::new(
         move |_| Ok(Arc::new(state.lock().unwrap().clone())),
@@ -232,10 +238,9 @@ async fn runtime_policy_changes_take_effect_on_the_same_router() {
             .status(),
         StatusCode::OK
     );
-    *current.lock().unwrap() = policy(
-        CorsAllowedOrigins::List(vec!["https://two.example.com".into()]),
-        false,
-    );
+    *current.lock().unwrap() = policy(CorsAllowedOrigins::List(vec![
+        "https://two.example.com".into(),
+    ]));
     assert_eq!(
         send(router.clone(), request("GET", "https://one.example.com"))
             .await
@@ -252,10 +257,12 @@ async fn runtime_policy_changes_take_effect_on_the_same_router() {
 
 #[tokio::test]
 async fn additional_scheme_requires_an_exact_full_origin_match() {
-    let config = config(policy(
-        CorsAllowedOrigins::List(vec!["chrome-extension://first-extension".into()]),
-        true,
-    ))
+    let config = config(RuntimeCorsPolicy {
+        allow_credentials: true,
+        ..policy(CorsAllowedOrigins::List(vec![
+            "chrome-extension://first-extension".into(),
+        ]))
+    })
     .additional_origin_schemes(["chrome-extension"]);
     let router = app(config);
     assert_eq!(
@@ -423,10 +430,12 @@ async fn actual_response_cannot_reenable_credentials_via_handler_headers() {
                 )
             }))
             .layer(middleware::from_fn_with_state(
-                config(policy(
-                    CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
-                    credentials,
-                )),
+                config(RuntimeCorsPolicy {
+                    allow_credentials: credentials,
+                    ..policy(CorsAllowedOrigins::List(vec![
+                        "https://panel.example.com".into(),
+                    ]))
+                }),
                 runtime_cors,
             ));
         let response = send(router, request("GET", "https://panel.example.com")).await;
