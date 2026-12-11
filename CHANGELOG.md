@@ -2055,6 +2055,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Every local password attempt takes from the identifier's attempt bucket (breaking, #733)** —
+  `CredentialVerifier::verify` takes one attempt from a GCRA bucket keyed by the parsed identifier
+  alone (the backoff's canonical form or exact value, without the source), after the
+  identifier-and-source backoff admitted it and before any lookup or hash, so every local
+  password entry bounds guessing one account from many sources. An empty bucket answers the
+  existing `CredentialOutcome::Backoff { retry_after_seconds }` (429), recording nothing.
+  `LoginBackoff::new(cache, limiter, namespace, policy, clock)` takes the product's one
+  `GcraLimiter` (on the same cache) after the cache, and
+  `LoginBackoffPolicy::new(threshold, window, initial, max, account_limit)` takes the bucket as a
+  `GcraLimitConfig`; `LoginBackoffPolicy::default()` uses 5 attempts at once, then one every 2
+  seconds (AsterYggdrasil's former `authenticate` bucket). Products drop their own per-username
+  buckets in front of password entries (Ygg's `authenticate` part of `YggdrasilRateLimiter`).
+
 - **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
   carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
   covering the callback and every later step that checks the cookie (the mail step, its link and
