@@ -177,7 +177,8 @@ impl<H: AccountHooks> Inner<H> {
                     | Reason::AlreadyReleased
                     | Reason::Skipped
                     | Reason::Kept
-                    | Reason::NoAccount => Err(FlowError::LifecycleMismatch),
+                    | Reason::NoAccount
+                    | Reason::AccountExists => Err(FlowError::LifecycleMismatch),
                 };
             }
             Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),

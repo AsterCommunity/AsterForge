@@ -14,9 +14,7 @@ use sea_orm::{ConnectionTrait, DatabaseConnection};
 use super::error::AccountStoreError;
 use super::error::Result;
 use super::first_account;
-use super::held::{
-    AccountLock, Created, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress,
-};
+use super::held::{AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress};
 use super::holds::{self, Claim};
 #[cfg(feature = "flows")]
 use super::lifecycle::Password;
@@ -26,7 +24,7 @@ use super::list::{
 };
 #[cfg(feature = "flows")]
 use super::model::EmailStanding;
-use super::model::{Account, LoginAccount, NewAccount, NewRow, RowStanding};
+use super::model::{Account, LoginAccount, NewRow, RowStanding};
 use super::rows;
 use crate::credentials::PasswordHash;
 use crate::stage::{NoAccount, Open};
@@ -139,26 +137,44 @@ impl AccountStore {
         )
     }
 
-    /// Creates an active, assumed account and returns it locked: an administrator's, or an
-    /// invitation's. A registration goes through `AccountFlows::register_in` (feature `flows`),
-    /// which creates it the same way, awaiting activation when it chooses. First it claims the
-    /// username in the hold table (a placeholder row, locked: a concurrent `create` of the name
-    /// waits for this transaction), and a live hold answers [`Created::UsernameTaken`]; then it
-    /// inserts the account without reading first. With both the name and the address taken it
-    /// reports the username. When neither is taken but the insert was refused, a key the store
-    /// generated was (the id behind a lagging sequence, or the public id): it tries once more
-    /// with new ones. The first account created here also records that an account existed
+    /// Creates the account `new` describes and returns it locked: the one writer of every
+    /// creation, behind the flows that decide it (`AccountFlows::create_account_in` for an
+    /// administrator's, `AccountFlows::register_in` for a registration, the external sign-in for
+    /// an account a provider vouched for, and invitations). First it claims the username in the
+    /// hold table (a placeholder row, locked: a concurrent creation of the name waits for this
+    /// transaction), and a live hold answers [`CreatedRow::UsernameTaken`]; then it inserts the
+    /// account without reading first. With both the name and the address taken it reports the
+    /// username. When neither is taken but the insert was refused, a key the store generated was
+    /// (the id behind a lagging sequence, or the public id): it tries once more with new ones.
+    /// The first account created here also records that an account existed
     /// ([`Self::any_ever_in`]), in the same transaction.
     ///
-    /// One `create` per transaction: a refusal consumes the witness, and the transaction still
-    /// holds the claim and the row of the account that has the name or address. Only the
-    /// product's own SQL ([`TakenAddress::auth`]) can run in it after a taken address, nothing
-    /// after a taken name; end it promptly, and try another candidate in a new transaction.
+    /// `auth` is at `Open`, `NoAccount`: no lock of the account flows' order is taken yet, with two
+    /// exceptions the witness does not record. An administrator's creation
+    /// (`AccountFlows::create_account_in`) locks the acting administrator's account and session
+    /// first (`lock_actor_in`, which leaves the witness here), and the external sign-in tries its
+    /// next name in the transaction a taken one left, which keeps that try's claim or its shared
+    /// lock on the account that has the name. Their claim, and their shared read after a refused
+    /// insert, then wait with an account locked: waits outside the lock order, which the database
+    /// breaks with a retryable error when they close a cycle (see "Waits outside the order" on
+    /// [`AuthTxn`]).
     ///
-    /// `create` is the one place that tells whether a name is taken: it also sees the holds,
-    /// which no lookup does. A product offers no other "is this name free" check, and a future
-    /// rename or administrator's create of a name claims it the same way (a rename of an account
-    /// awaiting activation moves its hold too).
+    /// One creation per transaction: a refusal consumes the witness, and the transaction still
+    /// holds the claim and the row of the account that has the name or address. Only the
+    /// product's own SQL ([`TakenAddress::auth`]) can run in it after a taken address; end it
+    /// promptly, and try another candidate in a new transaction.
+    ///
+    /// It is the one place that tells whether a name is taken: it also sees the holds, which no
+    /// lookup does. A product offers no other "is this name free" check, and a rename claims a
+    /// name the same way (`claim_name_in`).
+    ///
+    /// A row awaiting activation ([`RowStanding::AwaitingActivation`]) gets a registration
+    /// window: it ends one window after the claim ([`Account::registration_expires_at`]), and the
+    /// claimed name is held until the same end, exactly as `AccountFlows::register_in` holds the
+    /// name of a registration with a taken address (the end [`CreatedRow::EmailTaken`] carries).
+    /// Both registrations then free their name in one way only: when
+    /// `AccountFlows::delete_unactivated` deletes that hold, in the transaction that removes the
+    /// account if it never activated.
     ///
     /// # Errors
     ///
@@ -168,28 +184,13 @@ impl AccountStore {
     /// row's times could not be set, and [`AccountStoreError::ClaimLost`] when the claimed name
     /// could not be held. Return every error, so the transaction rolls back (the claim's
     /// placeholder too).
-    pub async fn create<'t>(
-        &self,
-        auth: AuthTxn<'t, Open, NoAccount>,
-        new: NewAccount<'_>,
-    ) -> Result<Created<'t>> {
-        Ok(match self.create_row(auth, NewRow::from(new)).await? {
-            CreatedRow::Held(created) => Created::Held(created),
-            CreatedRow::UsernameTaken(_) => Created::UsernameTaken,
-            CreatedRow::EmailTaken { taken, .. } => Created::EmailTaken(taken),
-        })
-    }
-
-    /// [`Self::create`] for any row the crate writes: a product's account, a registration (the
-    /// account flows), or one a provider vouched for, without a password (the external sign-in).
-    ///
-    /// A row awaiting activation ([`RowStanding::AwaitingActivation`]) gets a registration
-    /// window: it ends one window after the claim ([`Account::registration_expires_at`]), and the
-    /// claimed name is held until the same end, exactly as `AccountFlows::register_in` holds the
-    /// name of a registration with a taken address (the end [`CreatedRow::EmailTaken`] carries). Both
-    /// registrations then free their name in one way only: when
-    /// `AccountFlows::delete_unactivated` deletes that hold, in the transaction that removes the
-    /// account if it never activated.
+    #[cfg_attr(
+        not(any(feature = "flows", feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "only the account flows and the test support create accounts"
+        )
+    )]
     pub(crate) async fn create_row<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -238,7 +239,7 @@ impl AccountStore {
     /// Holds the username a registration with a taken address claimed, in its transaction, until
     /// `until`: the end of the registration window from the claim that [`Self::create_row`]
     /// computed and gave back, the same end as the window and the hold of an account a
-    /// registration with a free address creates. `create`
+    /// registration with a free address creates. A creation
     /// answers [`Created::UsernameTaken`] for the name until `AccountFlows::delete_unactivated`
     /// deletes the hold once it expired, the one way either registration's name is freed. One
     /// update of the row the claim locked.
@@ -499,7 +500,7 @@ impl AccountStore {
 
     /// Whether an account was ever created or imported here, whatever became of it. First-run
     /// setup asks this, under the product's own setup lock. It reads a row written in the
-    /// transaction of the first account's `create` or import and never deleted, not the account
+    /// transaction of the first account's creation or import and never deleted, not the account
     /// rows: counting live accounts would offer the setup again once every account is deleted, and
     /// counting rows would once the last account, one that never activated, is removed
     /// (`AccountFlows::delete_unactivated`).
@@ -535,9 +536,16 @@ impl AccountStore {
     }
 }
 
-/// What [`AccountStore::create_row`] did: [`Created`], with the transaction back when the name is
-/// taken, so a caller can claim another in it.
+/// What [`AccountStore::create_row`] did, with the transaction back when the name is taken, so a
+/// caller can claim another in it.
 #[derive(Debug)]
+#[cfg_attr(
+    not(any(feature = "flows", feature = "test-support")),
+    expect(
+        dead_code,
+        reason = "only the account flows and the test support read a creation"
+    )
+)]
 pub(crate) enum CreatedRow<'t> {
     Held(NewlyCreated<'t>),
     UsernameTaken(

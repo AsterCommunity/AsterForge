@@ -11,7 +11,8 @@ use super::names;
 /// The entry's persistent name, recorded as `com.astercosm.forge.auth.accounts/<NAME>`.
 pub(crate) const NAME: &str = "m20261210_000002_first_account";
 
-/// The entry: the table, empty. The first account's `create` or import writes its row.
+/// The entry: the table, empty. The first account's creation (`AccountStore::create_row`) or
+/// import writes its row.
 pub(crate) const ENTRY: CreateForgeTable = CreateForgeTable::new(
     NAME,
     ForgeTableName::new(names::FIRST_ACCOUNT_TABLE),

@@ -174,9 +174,14 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// 2. The live account with the name, if any, is locked, waiting for a transaction that holds
     ///    it (an activation, a delivery, an administrator). Skipping it would let the account's
     ///    owner, a prober, delay the release of a free address's name past that of a taken one
-    ///    by holding the account; waiting releases both in the same run. None of those
-    ///    transactions takes a hold, so the order hold, then account (as in `create`) has no
-    ///    cycle. The whole release ends within the policy's
+    ///    by holding the account; waiting releases both in the same run. A few paths claim a
+    ///    name while holding an account (an administrator's creation and rename, the external
+    ///    sign-in's next name: "Waits outside the order" on [`AuthTxn`] lists them). When the
+    ///    name is that of an account they hold, they meet this release in a cycle, which the
+    ///    database breaks: the side it picks fails with a retryable deadlock. This release
+    ///    retries it within the deadline below. A retry that finds the hold held skips it;
+    ///    retries that run out end the run, as any error does: either way the hold stays, and the
+    ///    next run reads it again and releases it. The whole release ends within the policy's
     ///    [`DeliveryDeadline`](super::DeliveryDeadline): past it, the wait is cancelled on the
     ///    server and the run ends with `DbError::PastDeadline` (one WARN naming the stage), the
     ///    names after this one waiting for the next run. That ending must not depend on the
@@ -194,7 +199,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///    from the commit on.
     ///
     /// An account that never activated has never signed in (it cannot), so it has no session and
-    /// no second factor. Before the names, the run deletes the placeholders every `create` of an
+    /// no second factor. Before the names, the run deletes the placeholders every creation of an
     /// account without a window leaves (rows that hold nothing; `64 * limit` at most).
     ///
     /// A release whose product hook fails, or whose account row's delete the database refuses
@@ -370,9 +375,11 @@ impl<H: AccountHooks> Inner<H> {
                 .map_err(Abort::Failed)?;
             return Ok(Outcome::Released);
         };
-        // Waits for an activation, a delivery or an administrator that holds the account: none
-        // of them takes a hold, so the order hold -> account (as in `create`) has no cycle, and
-        // the name is released in this run, never later than a taken address's would be.
+        // Waits for an activation, a delivery or an administrator that holds the account, so the
+        // name is released in this run, never later than a taken address's would be. A path that
+        // claims this very name under that account's lock closes a cycle ("Waits outside the
+        // order" on `AuthTxn` lists them): the database breaks it, and a lost release retries or
+        // is left to the next run (see `delete_unactivated`).
         progress.reach(Stage::Account);
         let AccountLock::Held(locked) = self.accounts.lock(auth, id).await.map_err(accounts)?
         else {

@@ -82,7 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction, source).await?;
     let ip_config = IpRateLimitConfig::new(
-        true,
+        aster_forge_middleware::rate_limit::RateLimitEnforcement::Enforced,
         &limiter,
         RateLimitTier::new(
             ReverseDns::new("com.example.service.rate-limit.api"),

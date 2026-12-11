@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug, PartialEq)]
 enum Event {
     Active(String, String, i64),
-    Terminal(String, String, String, u16, Option<bool>),
+    Terminal(String, String, String, u16, Option<StreamFailure>),
 }
 
 #[derive(Default)]
@@ -19,7 +19,7 @@ impl Capture {
         route: &str,
         status: u16,
         seconds: f64,
-        failure: Option<bool>,
+        failure: Option<StreamFailure>,
     ) {
         assert!(seconds.is_finite() && seconds >= 0.0);
         self.0.lock().unwrap().push(Event::Terminal(
@@ -58,20 +58,20 @@ impl MetricsRecorder for Capture {
         route: &str,
         status: u16,
         seconds: f64,
-        cancelled: bool,
+        failure: StreamFailure,
     ) {
-        self.terminal(method, scheme, route, status, seconds, Some(cancelled));
+        self.terminal(method, scheme, route, status, seconds, Some(failure));
     }
 }
 
 #[test]
 fn completed_and_failed_guards_have_one_terminal_event_even_if_finished_repeatedly() {
-    for failure in [false, true] {
+    for failure in [None, Some(StreamFailure::Transport)] {
         let recorder = Arc::new(Capture::default());
         {
             let mut guard = HttpRequestGuard::new(recorder.clone(), "POST", "https");
             guard.response("/files/{id}".into(), 201);
-            if failure {
+            if failure.is_some() {
                 guard.fail();
             } else {
                 guard.finish();
@@ -89,7 +89,7 @@ fn completed_and_failed_guards_have_one_terminal_event_even_if_finished_repeated
                     "https".into(),
                     "/files/{id}".into(),
                     201,
-                    failure.then_some(false)
+                    failure
                 ),
             ]
         );
@@ -117,7 +117,7 @@ fn dropped_guards_preserve_known_response_and_omit_unknown_metadata() {
                     "http".into(),
                     route.into(),
                     status,
-                    Some(true)
+                    Some(StreamFailure::Cancelled)
                 ),
             ]
         );
@@ -170,10 +170,10 @@ fn noop_default_hooks_leave_no_provider_or_updater() {
     assert!(!recorder.enabled());
     assert!(recorder.provider().is_none());
     recorder.http_active("GET", "http", 1);
-    recorder.role_readiness(true);
+    recorder.role_readiness(RoleReadiness::Ready);
     recorder.task_handler_active("cleanup", 1);
     recorder.task_handler_finished("cleanup", "returned", 0.5);
-    recorder.record_http_stream_failure("GET", "http", "", 0, 0.0, true);
+    recorder.record_http_stream_failure("GET", "http", "", 0, 0.0, StreamFailure::Cancelled);
     drop(HttpRequestGuard::new(recorder.clone(), "GET", "http"));
     assert!(
         recorder

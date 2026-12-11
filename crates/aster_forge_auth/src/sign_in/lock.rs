@@ -126,7 +126,8 @@ impl AccountStore {
                         | Reason::AlreadyReleased
                         | Reason::Skipped
                         | Reason::Kept
-                        | Reason::NoAccount,
+                        | Reason::NoAccount
+                        | Reason::AccountExists,
                     ) => return Err(AccountStoreError::LifecycleMismatch),
                 },
                 None => SignInLock::Refused,
@@ -221,7 +222,8 @@ impl AccountStore {
                 | Reason::AlreadyReleased
                 | Reason::Skipped
                 | Reason::Kept
-                | Reason::NoAccount => Err(AccountStoreError::LifecycleMismatch),
+                | Reason::NoAccount
+                | Reason::AccountExists => Err(AccountStoreError::LifecycleMismatch),
             };
         }
         Ok(ContinuedLock::Pending(PendingSignIn::new(
