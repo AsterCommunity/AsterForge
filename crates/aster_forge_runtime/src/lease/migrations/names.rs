@@ -17,14 +17,3 @@ pub(crate) const CREATED_AT: &str = "created_at";
 pub(crate) const UPDATED_AT: &str = "updated_at";
 /// Runtime lease generation (fencing token) column name.
 pub(crate) const GENERATION: &str = "generation";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    ID,
-    OWNER_ID,
-    EXPIRES_AT,
-    LAST_RENEWED_AT,
-    CREATED_AT,
-    UPDATED_AT,
-    GENERATION,
-];

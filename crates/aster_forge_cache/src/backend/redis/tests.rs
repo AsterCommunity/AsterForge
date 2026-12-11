@@ -474,6 +474,21 @@ fn open_fallback_circuit<R: RedisClient>(cache: &RedisCacheInner<R>) {
     );
 }
 
+/// Closes the fallback circuit the way recovery does: an operation admitted once the cooldown
+/// has passed (the probe) succeeds.
+fn close_fallback_circuit<R: RedisClient>(cache: &RedisCacheInner<R>) {
+    let probe = cache
+        .availability
+        .admit(Instant::now() + REDIS_CACHE_FALLBACK_COOLDOWN)
+        .expect("after the cooldown the circuit admits a probe");
+    cache.availability.mark_success(probe);
+}
+
+/// How long the next operation still skips Redis; `None` when it may reach it.
+fn redis_unavailable_for<R: RedisClient>(cache: &RedisCacheInner<R>) -> Option<Duration> {
+    cache.availability.admit(Instant::now()).err()
+}
+
 // ----- GCRA -----
 
 const GCRA_T0: u64 = 1_800_000_000_000_000;

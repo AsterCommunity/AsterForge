@@ -47,7 +47,7 @@ async fn redis_miss_does_not_return_stale_local_value_when_redis_is_available() 
         .set_bytes("snapshot", b"stale-local".to_vec(), Some(60))
         .await;
     redis.set_fail_operations(Faults::Cleared);
-    cache.availability.mark_success(cache.availability.epoch());
+    close_fallback_circuit(&cache);
 
     assert_eq!(cache.get_bytes("snapshot").await, None);
     assert_eq!(redis.get_call_count(), 1);
@@ -62,7 +62,7 @@ async fn successful_redis_get_clears_local_shadow_so_it_cannot_resurrect() {
         .set_bytes("snapshot", b"local-only".to_vec(), Some(60))
         .await;
     redis.set_fail_operations(Faults::Cleared);
-    cache.availability.mark_success(cache.availability.epoch());
+    close_fallback_circuit(&cache);
 
     // Redis answers with a miss: the shadow must be deleted, not just bypassed.
     assert_eq!(cache.get_bytes("snapshot").await, None);
@@ -82,7 +82,7 @@ async fn successful_redis_hit_clears_divergent_local_shadow() {
         .set_bytes("profile", b"local-shadow".to_vec(), Some(60))
         .await;
     redis.set_fail_operations(Faults::Cleared);
-    cache.availability.mark_success(cache.availability.epoch());
+    close_fallback_circuit(&cache);
 
     assert_eq!(
         cache.get_bytes("profile").await,
@@ -98,7 +98,7 @@ async fn successful_redis_set_clears_local_fallback_shadow() {
     cache
         .set_bytes("profile", b"local-shadow".to_vec(), Some(60))
         .await;
-    cache.availability.mark_success(cache.availability.epoch());
+    close_fallback_circuit(&cache);
 
     cache
         .set_bytes("profile", b"redis-value".to_vec(), Some(60))
@@ -153,7 +153,7 @@ async fn take_bytes_falls_back_to_local_without_dropping_value_on_redis_failure(
     cache
         .set_bytes("challenge", b"local".to_vec(), Some(60))
         .await;
-    cache.availability.mark_success(cache.availability.epoch());
+    close_fallback_circuit(&cache);
     redis.set_fail_operations(Faults::Injected);
 
     assert_eq!(cache.take_bytes("challenge").await, Some(b"local".to_vec()));
@@ -284,7 +284,7 @@ async fn delete_many_removes_requested_redis_and_local_entries_in_one_batch() {
     cache
         .set_bytes("remove:local", b"local".to_vec(), Some(60))
         .await;
-    cache.availability.mark_success(cache.availability.epoch());
+    close_fallback_circuit(&cache);
 
     cache
         .delete_many(&[
@@ -349,7 +349,7 @@ async fn increment_counts_in_redis_and_clears_a_local_shadow() {
     assert_eq!(cache.increment("counter", 2, Some(60)).await, Some(3));
     assert_eq!(redis.increment_call_count(), 2);
     assert_eq!(cache.local.get_bytes("counter").await, None);
-    assert!(cache.redis_unavailable_for().is_none());
+    assert!(redis_unavailable_for(&cache).is_none());
 }
 
 #[tokio::test]
@@ -377,7 +377,7 @@ async fn increment_falls_back_locally_and_opens_the_circuit_when_redis_is_unreac
     redis.set_fail_operations(Faults::Injected);
 
     assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
-    assert!(cache.redis_unavailable_for().is_some());
+    assert!(redis_unavailable_for(&cache).is_some());
     assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(2));
     assert_eq!(
         redis.increment_call_count(),
@@ -393,7 +393,7 @@ async fn increment_command_error_falls_back_for_that_call_without_opening_the_ci
     redis.set_fail_command_errors(Faults::Injected);
 
     assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
-    assert!(cache.redis_unavailable_for().is_none());
+    assert!(redis_unavailable_for(&cache).is_none());
     assert_eq!(redis.increment_call_count(), 1);
 
     redis.set_fail_command_errors(Faults::Cleared);
@@ -408,7 +408,7 @@ async fn increment_rejected_by_redis_does_not_fall_back() {
     redis.insert("counter", b"not a number");
 
     assert_eq!(cache.increment("counter", 1, Some(60)).await, None);
-    assert!(cache.redis_unavailable_for().is_none());
+    assert!(redis_unavailable_for(&cache).is_none());
     assert_eq!(
         cache.local.get_bytes("counter").await,
         None,
@@ -455,7 +455,7 @@ async fn zero_ttl_set_deletes_key_instead_of_issuing_set_ex() {
     assert_eq!(redis.delete_call_count(), 1);
     assert!(!redis.contains_key("ephemeral"));
     assert!(
-        cache.availability.unavailable_for(Instant::now()).is_none(),
+        cache.availability.admit(Instant::now()).is_ok(),
         "zero-TTL set must not open the fallback circuit"
     );
     assert_eq!(cache.get_bytes("ephemeral").await, None);
@@ -572,7 +572,7 @@ async fn command_error_falls_back_for_single_operation_without_opening_circuit()
         "the failed operation still falls back locally"
     );
     assert!(
-        cache.availability.unavailable_for(Instant::now()).is_none(),
+        cache.availability.admit(Instant::now()).is_ok(),
         "command errors must not open the fallback circuit"
     );
 
@@ -595,7 +595,7 @@ async fn transient_server_error_opens_fallback_circuit() {
         .await;
 
     assert!(
-        cache.availability.unavailable_for(Instant::now()).is_some(),
+        cache.availability.admit(Instant::now()).is_err(),
         "I/O errors still open the fallback circuit"
     );
 }

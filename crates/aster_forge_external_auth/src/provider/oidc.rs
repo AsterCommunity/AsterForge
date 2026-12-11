@@ -549,29 +549,9 @@ pub(super) fn profile_from_id_token(
 )]
 mod injected_transport_tests {
     use super::*;
-    use crate::provider::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, serve_once};
-
-    fn loopback_provider(issuer: String) -> ExternalAuthProviderConfig {
-        let mut provider = crate::provider::tests_for_transport_config();
-        provider.issuer_url = Some(issuer);
-        provider.outbound_http_client = Some(
-            crate::provider::test_support::http_builder()
-                .no_proxy()
-                .build()
-                .unwrap(),
-        );
-        provider
-    }
-
-    fn discovery_problem(error: &ExternalAuthError) -> ProviderProblem {
-        match error {
-            ExternalAuthError::Provider(failure) => {
-                assert_eq!(failure.step(), ProviderStep::Discovery);
-                failure.problem()
-            }
-            other => panic!("expected a discovery failure: {other:?}"),
-        }
-    }
+    use crate::provider::test_support::{
+        INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, discovery_problem, loopback_provider, serve_once,
+    };
 
     /// A discovery body over the read limit is an invalid response; a body cut short is a
     /// request that did not complete. Both come from the one transport classification.
@@ -583,23 +563,6 @@ mod injected_transport_tests {
         ] {
             let provider = loopback_provider(serve_once(response).await);
             let error = discover_provider(&provider)
-                .await
-                .expect_err("discovery fails");
-            assert_eq!(discovery_problem(&error), expected, "{error:?}");
-        }
-    }
-
-    #[cfg(feature = "microsoft")]
-    #[tokio::test]
-    async fn microsoft_discovery_classifies_the_body_like_oidc() {
-        for (response, expected) in [
-            (OVERSIZED_RESPONSE, ProviderProblem::InvalidResponse),
-            (INTERRUPTED_RESPONSE, ProviderProblem::Request),
-        ] {
-            let mut provider =
-                loopback_provider(format!("{}/tenant/v2.0", serve_once(response).await));
-            provider.provider_kind = crate::provider::ExternalAuthProviderKind::Microsoft;
-            let error = super::super::microsoft::discover_for_tests(&provider)
                 .await
                 .expect_err("discovery fails");
             assert_eq!(discovery_problem(&error), expected, "{error:?}");

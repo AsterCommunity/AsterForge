@@ -78,23 +78,6 @@ fn now_is_whole_microseconds_within_range() {
 }
 
 #[test]
-fn stored_values_parse_only_canonical_integers_below_two_to_the_53() {
-    assert_eq!(parse_tat(b"0"), Some(0));
-    assert_eq!(parse_tat(b"9007199254740991"), Some(MAX_GCRA_TAT_MICROS));
-    for invalid in [
-        b"9007199254740992".as_slice(),
-        b"",
-        b"007",
-        b"-5",
-        b"1.5",
-        b" 5",
-        b"abc",
-    ] {
-        assert_eq!(parse_tat(invalid), None, "{invalid:?}");
-    }
-}
-
-#[test]
 fn keys_are_checked_against_the_cap_at_both_sides() {
     assert_eq!(check_key(&"k".repeat(MAX_GCRA_KEY_BYTES)), Ok(()));
     assert_eq!(check_key(""), Ok(()));
@@ -329,7 +312,7 @@ fn a_bucket_expires_exactly_at_its_tat() {
         store.acquire("b", limit, &clock),
         Ok(GcraDecision::Allowed { remaining: 0 })
     );
-    assert_eq!(store.len_for_tests(), (1, 1));
+    assert_eq!(store.bucket_counts(), (1, 1));
     // And `a`, now gone, starts fresh only when there is room again.
     clock.set(at_micros(T0 + 2_001));
     assert_eq!(
@@ -349,7 +332,7 @@ fn the_map_holds_exactly_its_capacity() {
             Ok(GcraDecision::Allowed { .. })
         ));
     }
-    assert_eq!(store.len_for_tests(), (3, 3));
+    assert_eq!(store.bucket_counts(), (3, 3));
     // cap + 1: refused, logged without the key, counted.
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let refused = logs.capture(|| store.acquire("secret-key-d", limit, &clock));
@@ -373,7 +356,7 @@ fn the_map_holds_exactly_its_capacity() {
         store.acquire("a", limit, &clock),
         Ok(GcraDecision::Limited { .. })
     ));
-    assert_eq!(store.len_for_tests(), (3, 3));
+    assert_eq!(store.bucket_counts(), (3, 3));
 }
 
 /// A client driving refusals with unique keys gets one WARN per run of refusals: the repeats are
@@ -451,7 +434,7 @@ fn a_full_map_frees_exactly_the_expired_slots_in_expiry_order() {
         store.acquire("c", limit(300, 1), &clock),
         Ok(GcraDecision::Limited { .. })
     ));
-    assert_eq!(store.len_for_tests(), (3, 3));
+    assert_eq!(store.bucket_counts(), (3, 3));
 }
 
 #[test]
@@ -469,7 +452,7 @@ fn over_long_keys_and_out_of_range_clocks_change_nothing() {
         store.acquire("x", limit, &late),
         Err(GcraError::ClockOutOfRange)
     );
-    assert_eq!(store.len_for_tests(), (1, 1));
+    assert_eq!(store.bucket_counts(), (1, 1));
 }
 
 /// The clock is read while the store's lock is held, never before the wait for it.
@@ -481,11 +464,7 @@ fn the_clock_is_read_after_the_lock_is_taken() {
     }
     impl TimeSource for ProbingClock {
         fn now(&self) -> DateTime<Utc> {
-            if self
-                .store
-                .get()
-                .is_some_and(|store| store.lock_is_held_for_tests())
-            {
+            if self.store.get().is_some_and(|store| store.lock_is_held()) {
                 self.read_under_lock.fetch_add(1, Ordering::SeqCst);
             }
             at_micros(T0)

@@ -128,7 +128,7 @@ async fn a_refused_delete_keeps_groups_off_redis_until_it_lands() {
         FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "y").await, None);
-    assert!(cache.redis_unavailable_for().is_none(), "no outage");
+    assert!(redis_unavailable_for(&cache).is_none(), "no outage");
 
     redis.refuse_deletes.store(false, Ordering::SeqCst);
     assert_eq!(read(&cache, &group, "y").await, Some(b"old".to_vec()));
@@ -151,7 +151,7 @@ async fn a_command_error_is_an_uncached_miss() {
     );
     redis.set_fail_command_errors(Faults::Cleared);
     assert_eq!(read(&cache, &group, "x").await, None);
-    assert!(cache.redis_unavailable_for().is_none());
+    assert!(redis_unavailable_for(&cache).is_none());
 }
 
 /// Past the bound, kept deletes collapse into their roots: counted and logged once, and when
@@ -229,7 +229,11 @@ async fn a_fallback_lookup_that_straddles_a_recovery_stores_nothing() {
     *redis.group_lookup_hook.lock().unwrap() = Some(Box::new(move || {
         // Another operation's success closes the circuit while this lookup is in flight.
         if let Some(cache) = weak.upgrade() {
-            cache.mark_redis_success(RedisOperation::Get, cache.availability.epoch());
+            let epoch = cache
+                .availability
+                .admit(Instant::now())
+                .expect("the probing circuit admits this operation too");
+            cache.mark_redis_success(RedisOperation::Get, epoch);
         }
     }));
 
@@ -244,6 +248,6 @@ async fn a_fallback_lookup_that_straddles_a_recovery_stores_nothing() {
     );
     *redis.group_lookup_hook.lock().unwrap() = None;
     // The failed probe reopened the circuit: this read is the fallback's, and it is empty.
-    assert!(cache.redis_unavailable_for().is_some());
+    assert!(redis_unavailable_for(&cache).is_some());
     assert_eq!(read(&*cache, &group, "x").await, None);
 }

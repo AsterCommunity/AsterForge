@@ -162,8 +162,6 @@ mod sealed {
             Some(self)
         }
     }
-    #[cfg(all(test, feature = "sqlite"))]
-    impl Sealed for super::tests::rollback_failure::Scripted {}
 }
 
 /// How a transaction boundary ended, as far as the client can know.
