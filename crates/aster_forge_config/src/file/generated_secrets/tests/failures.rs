@@ -1,4 +1,5 @@
 //! Directory sync failures, read-only files and the umask.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

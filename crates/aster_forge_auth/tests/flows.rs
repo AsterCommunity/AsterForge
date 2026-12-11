@@ -603,9 +603,13 @@ async fn contract(backend: Backend) {
     ))
     .await;
     Box::pin(registration::a_stopped_worker_still_registers_and_a_resend_mails(backend)).await;
-    registration::an_assumed_registration_mails_and_holds_nothing(backend).await;
-    registration::password_sign_in_off_refuses_every_registration(backend).await;
-    registration::the_registration_window_follows_the_policy(backend).await;
+    Box::pin(registration::an_assumed_registration_mails_and_holds_nothing(backend)).await;
+    Box::pin(registration::an_assumed_registration_signs_in_with_its_first_factor(backend)).await;
+    Box::pin(registration::password_sign_in_off_refuses_every_registration(backend)).await;
+    Box::pin(registration::the_registration_window_follows_the_policy(
+        backend,
+    ))
+    .await;
     Box::pin(registration::a_taken_address_answers_as_a_free_one(backend)).await;
     Box::pin(registration::taken_address_notices_have_their_own_allowance(backend)).await;
     Box::pin(holds::a_hold_answers_as_an_account_would(backend)).await;
@@ -748,6 +752,10 @@ async fn email_contract(backend: Backend) {
     ))
     .await;
     Box::pin(email_codes::codes_go_only_to_vouched_addresses(backend)).await;
+    Box::pin(email_codes::a_registration_factor_needs_the_second_factor(
+        backend,
+    ))
+    .await;
     Box::pin(email_codes::the_allowances_and_attempts_hold(backend)).await;
     Box::pin(email_codes::a_code_to_a_former_address_is_refused(backend)).await;
     Box::pin(email_codes::email_codes_answers_belong_to_their_sign_in(

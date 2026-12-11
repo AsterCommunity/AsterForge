@@ -4,6 +4,11 @@
 //! install, an upgrade with seeded rows (data equality), a rerun, pre-check failures that change
 //! nothing, a legacy table whose keys collide byte for byte, the import outcomes, and two starters
 //! at once.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_config::system::legacy;
 use aster_forge_db::ExecuteSql as _;

@@ -1,4 +1,5 @@
 //! Keeping an existing file that holds secrets private to the service user (Unix).
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 

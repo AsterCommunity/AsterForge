@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{ConfigCoreError, Result};
 
-use super::check::{ConfigCheck, PeriodicCheck};
+use super::check::{ConfigCheck, PeriodicCheck, due_after};
 use super::message::{
     ConfigReloadDecision, ConfigReloadMessage, ConfigReloadWorkerConfig,
     handle_config_reload_notification,
@@ -371,7 +371,7 @@ impl ConfigReloadRetry {
             let delay = policy
                 .reconnect_delay(self.attempt)
                 .max(Duration::from_millis(1));
-            self.deadline = Some(RetryInstant::now() + delay);
+            self.deadline = Some(due_after(delay));
         }
     }
 

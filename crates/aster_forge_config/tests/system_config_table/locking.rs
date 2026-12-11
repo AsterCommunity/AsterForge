@@ -1,4 +1,8 @@
 //! A second writer waits on the locked key and reads the committed value.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

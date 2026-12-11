@@ -1,4 +1,8 @@
 //! Round trips, seeding, pages, transactional writes and byte-wise keys through the facade.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

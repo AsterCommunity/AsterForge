@@ -2038,9 +2038,12 @@ cutover: stop old instances before the new one migrates. (#139)
   `AccountFlows::register_in(auth, NewRegistration { username, email, password, standing })` is
   the one way a registration creates its account and replaces `AccountStore::create` with
   `NewStanding::AwaitingActivation`, `AccountFlows::activation_mail` and
-  `AccountFlows::hold_taken_address_in`: it answers `Registration::Created { created, mail }`
-  (`mail` when the account awaits activation), `AddressTaken(notice)` (awaiting activation: the
-  name held), `EmailTaken` (assumed: not hidden) or `UsernameTaken`, and refuses with
+  `AccountFlows::hold_taken_address_in`: it answers `Registration::Created { created, then }`
+  (`then` is `AfterRegistration::Activation(mail)` for an account awaiting activation, or
+  `AfterRegistration::SignIn(first_factor)` for one that may sign in at once: the password it
+  registered with as a first factor, so the product signs it in without a second hash, #682; valid
+  only once the registration committed), `AddressTaken(notice)` (awaiting activation: the name
+  held), `EmailTaken` (assumed: not hidden) or `UsernameTaken`, and refuses with
   `FlowError::Disabled` while password sign-in is off. `NewStanding` moves to `flows`;
   `NewAccount` loses `standing` (`AccountStore::create` makes an assumed account: an
   administrator's, an invitation's); `TakenAddress` keeps only the witness;

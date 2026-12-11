@@ -185,7 +185,7 @@ impl crate::ValidatableConfig for ConfigSyncConfig {
                     endpoint if endpoint.is_blank() => {
                         Err(invalid("config_sync.endpoint", ENDPOINT_REQUIRED))
                     }
-                    _ => Ok(()),
+                    CredentialedUrl::Url(_) | CredentialedUrl::Credentials { .. } => Ok(()),
                 }
             }
         }
