@@ -86,16 +86,23 @@ impl<B: TextBounds> DisplayText<B> {
     ///
     /// When `text` breaks the rule: evaluated in a constant, a compile error. A text known only at
     /// run time is parsed ([`FromStr`]) instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
     #[must_use]
     pub const fn from_static(text: &'static str) -> Self {
-        assert!(is_trimmed(text), "a display text constant must be trimmed");
+        assert!(
+            is_trimmed(text),
+            "DisplayText::from_static: the text must be trimmed (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
         assert!(
             text.len() <= B::MAX_BYTES,
-            "a display text constant exceeds its bound"
+            "DisplayText::from_static: the text exceeds its byte bound (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
         assert!(
             !has_control(text),
-            "a display text constant cannot contain control characters"
+            "DisplayText::from_static: the text contains a control character (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
         Self(Cow::Borrowed(text), PhantomData)
     }
@@ -186,20 +193,24 @@ impl<B: TextBounds> PublicAssetUrl<B> {
     ///
     /// When `url` breaks the rule: evaluated in a constant, a compile error. A URL known only at
     /// run time is parsed ([`FromStr`]) instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
     #[must_use]
     pub const fn from_static(url: &'static str) -> Self {
         if !url.is_empty() {
             assert!(
                 url.len() <= B::MAX_BYTES,
-                "a public asset URL constant exceeds its bound"
+                "PublicAssetUrl::from_static: the URL exceeds its byte bound (build it in a `const` item or `const {{ }}` block to check it when compiling)"
             );
             assert!(
                 !has_whitespace(url),
-                "a public asset URL constant cannot contain whitespace"
+                "PublicAssetUrl::from_static: the URL contains whitespace (build it in a `const` item or `const {{ }}` block to check it when compiling)"
             );
             assert!(
                 is_public_asset_url(url),
-                "a public asset URL constant must be an absolute http(s) URL or a root-relative path"
+                "PublicAssetUrl::from_static: the URL must be an absolute http(s) URL, a root-relative path or a protocol-relative //host/... URL (build it in a `const` item or `const {{ }}` block to check it when compiling)"
             );
         }
         Self(Cow::Borrowed(url), PhantomData)
@@ -231,7 +242,7 @@ impl<B: TextBounds> FromStr for PublicAssetUrl<B> {
                 ValidationErrorKind::Malformed,
                 B::NAME,
                 format!(
-                    "{} must be an absolute http(s) URL or a root-relative path",
+                    "{} must be an absolute http(s) URL, a root-relative path or a protocol-relative //host/... URL",
                     B::NAME
                 ),
             ));

@@ -3674,8 +3674,8 @@ cutover: stop old instances before the new one migrates. (#139)
     `rewrite_value_in` now refuses a key the registry does not declare with
     `UnregisteredSystemKey`, before any statement (it used to rewrite a custom row too).
   - `ConfigRegistry::new` is gone: a registry is built only by `define_config_registry!`, which
-    gives it its new `RegistryId` (`ConfigRegistry::id`): the `TypeId` of a marker type private
-    to that invocation, so two registries never share one and no code can copy one. The macro also
+    gives it its new `RegistryId` (`ConfigRegistry::id`): the `TypeId` of the marker type that
+    invocation declares, so two registries never share one. The macro also
     takes a definitions slice: `define_config_registry! { pub static CONFIG_REGISTRY =
     ALL_CONFIGS; }`, with the same compile-time key checks.
   - Secrets: the new `SealedSecret` setting type (not set, or a well-formed secret envelope)

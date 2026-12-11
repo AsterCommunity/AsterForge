@@ -338,7 +338,7 @@ group 的头写成 `可见性 group 名字: ConfigGroup<Product>;`：宏声明�
 
 **key 绑定在自己的 registry 上（#613）**：`ConfigKey<T, R>::read` 只接收 `ConfigValueLookup<R>`，也就是同一个 registry 的缓存 `SyncRuntimeConfig<R>`、快照 `SyncConfigSnapshot<R>`，或者 `REGISTRY.lookup(...)` 包起来的测试数据。另一个 registry 用同一个存储 key、换一个类型声明的 key（`SHADOW: String = ("smtp_security", ..)`）读不了这个 registry 的缓存，编译不过（`compile_fail,E0277` doctest）。
 
-**宏挡住的是失误，不是故意绕过（47，2026-12-11）**：编译期拒绝的有：别的 registry 的 key（上面）；一个 group 内或跨 group 的重复 key、空 key 和只有空白的 key（`E0080`）；registry 没列出的 group（`ConfigGroup<R>` 没实现，`E0277`；不拦的话它的 key 永远只读到默认值）；key 按它声明的可见性可见，私有 key 在别处够不着（`E0603`）。`ConfigKey::new` 是 crate 私有，key 只能经 `define_config_group!` 声明。产品自己的代码故意调用 `#[doc(hidden)]` 的 `__` 函数或手写 `ConfigGroup` impl 不在威胁模型里，宏不防。
+**宏挡住的是失误，不是故意绕过（47，2026-12-11）**：编译期拒绝的有：别的 registry 的 key（上面）；一个 group 内或跨 group 的重复 key、空 key 和只有空白的 key（`E0080`）；registry 没列出的 group（`ConfigGroup<R>` 没实现，`E0277`；不拦的话它的 key 永远只读到默认值）；一个 group 被另一个 registry 列出（group 头里写的是哪个 registry 就只属于它，`E0308`）；key 按它声明的可见性可见，私有 key 在别处够不着（`E0603`）。`ConfigKey::new` 是 crate 私有，key 只能经 `define_config_group!` 声明。产品自己的代码故意调用 `#[doc(hidden)]` 的 `__` 函数或手写 `ConfigGroup` impl 不在威胁模型里，宏不防。
 
 要写出标记类型的只有两处，这是绑定本身决定的：跨字段校验（`fn(&dyn ConfigValueLookup<Product>, ..)`）和接收 key 的辅助函数（`fn f<T>(key: &ConfigKey<T, Product>)`）。store（`SystemConfigStore`）、同步 runtime（`ConfigSyncRuntime`、`ConfigCheck`）和 `DerivedConfig<D>` 都不带它；缓存和快照各用一个别名。
 
@@ -395,7 +395,7 @@ registry 只能用 `define_config_registry!` 构造（#522，没有公开的 `Co
 
 需要当前快照中其他 key 的约束放 `validated_with(dependency_validator)`：它在写入检查之后运行，收到规范化后的值和调用方提供的 `lookup`，拒绝时用 `ConfigCoreError::rejected_value(key, error)` 返回产品自己的错误。默认值 seed 依赖其他 key 时，被依赖 key 必须排在 registry 前面：更靠前的 group，或同一个 group 里更靠前。跨 group 读没有限制，校验函数读的是整个 registry 的值。
 
-内置默认值用常量构造，编译期检查：`FiniteF32::constant(11.5)`、`DisplayText::from_static("Aster")`、`PublicAssetUrl::from_static("/favicon.svg")`、`MailFromName::from_static(..)`、`MailTemplateSubject::from_static(..)`、`MailTemplateBody::from_static(..)`。写在 `const` 项（或 `const { }` 块）里，不合规则的值编译不过，不需要运行时解析和 `expect`。它们只接受 `FromStr` 原样存下的值（已去首尾空白等），在运行时调用时不合规则会 panic，所以运行时得到的文本用 `parse`。
+内置默认值用常量构造，编译期检查：`FiniteF32::constant(11.5)`、`DisplayText::from_static("Aster")`、`PublicAssetUrl::from_static("/favicon.svg")`、`MailFromName::from_static(..)`、`MailTemplateSubject::from_static(..)`、`MailTemplateBody::from_static(..)`。写在 `const` 项（或 `const { }` 块）里，不合规则的值编译不过，不需要运行时解析和 `expect`。它们只接受 `FromStr` 原样存下的值（已去首尾空白等），在运行时调用时不合规则会 panic（消息写明是哪个构造函数、哪条规则），所以运行时得到的文本用 `parse`。注意：只有在常量里求值才在编译期检查。写在 `const fn` 里的调用（比如 `const fn bundled_subject(self)` 的 `match self` 分支里返回 `from_static(..)`），这个函数在运行时被调用时就在运行时求值，不合规则会在启动时 panic，所以每个这样的调用都包一层 `const { }`（或者每个值写成一个 `const` 项）。
 
 ### 结构校验与完整校验
 

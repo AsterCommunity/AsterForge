@@ -130,12 +130,19 @@ impl MailFromName {
     ///
     /// When `name` breaks the rule: evaluated in a constant, a compile error. A name known only at
     /// run time is parsed ([`FromStr`]) instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
     #[must_use]
     pub const fn from_static(name: &'static str) -> Self {
-        assert!(is_trimmed(name), "a sender name constant must be trimmed");
+        assert!(
+            is_trimmed(name),
+            "MailFromName::from_static: the name must be trimmed (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
         assert!(
             name.len() <= MAIL_FROM_NAME_MAX_LEN,
-            "a sender name constant exceeds its bound"
+            "MailFromName::from_static: the name exceeds MAIL_FROM_NAME_MAX_LEN bytes (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
         Self(Cow::Borrowed(name))
     }
@@ -171,6 +178,32 @@ text_setting!(MailFromName, ConfigValueType::String);
 /// const RESET_SUBJECT: MailTemplateSubject = MailTemplateSubject::from_static("Reset your password");
 /// assert_eq!(RESET_SUBJECT.as_str(), "Reset your password");
 /// ```
+///
+/// A `const fn` that picks a subject at run time wraps each call in `const { }`, so every subject
+/// is still checked when it is compiled:
+///
+/// ```
+/// use aster_forge_mail::MailTemplateSubject;
+///
+/// enum Template {
+///     PasswordReset,
+///     Invitation,
+/// }
+///
+/// impl Template {
+///     const fn subject(&self) -> MailTemplateSubject {
+///         match self {
+///             // A bundled file ending in a newline is trimmed in the constant.
+///             Self::PasswordReset => const {
+///                 MailTemplateSubject::from_static("Reset your password\n".trim_ascii_end())
+///             },
+///             Self::Invitation => const { MailTemplateSubject::from_static("You are invited") },
+///         }
+///     }
+/// }
+/// assert_eq!(Template::PasswordReset.subject().as_str(), "Reset your password");
+/// assert_eq!(Template::Invitation.subject().as_str(), "You are invited");
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct MailTemplateSubject(Cow<'static, str>);
 
@@ -198,17 +231,27 @@ impl MailTemplateSubject {
     ///
     /// When `subject` breaks the rule: evaluated in a constant, a compile error. A subject known
     /// only at run time is parsed ([`FromStr`]) instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
     #[must_use]
     pub const fn from_static(subject: &'static str) -> Self {
-        assert!(!subject.is_empty(), "a subject constant cannot be empty");
-        assert!(is_trimmed(subject), "a subject constant must be trimmed");
+        assert!(
+            !subject.is_empty(),
+            "MailTemplateSubject::from_static: the subject is empty (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
+        assert!(
+            is_trimmed(subject),
+            "MailTemplateSubject::from_static: the subject must be trimmed (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
         assert!(
             !has_byte(subject, b'\r') && !has_byte(subject, b'\n'),
-            "a subject constant must be one line"
+            "MailTemplateSubject::from_static: the subject must be one line (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
         assert!(
             subject.len() <= MAIL_TEMPLATE_MAX_SUBJECT_LEN,
-            "a subject constant exceeds its bound"
+            "MailTemplateSubject::from_static: the subject exceeds MAIL_TEMPLATE_MAX_SUBJECT_LEN bytes (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
         Self(Cow::Borrowed(subject))
     }
@@ -276,16 +319,23 @@ impl MailTemplateBody {
     ///
     /// When `body` breaks the rule: evaluated in a constant, a compile error. A body known only at
     /// run time is parsed ([`FromStr`]) instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
     #[must_use]
     pub const fn from_static(body: &'static str) -> Self {
         assert!(
             !has_byte(body, b'\r'),
-            "a body constant stores its line breaks as \\n"
+            "MailTemplateBody::from_static: the body must use \\n line breaks, not \\r (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
-        assert!(!is_blank(body), "a body constant cannot be blank");
+        assert!(
+            !is_blank(body),
+            "MailTemplateBody::from_static: the body is blank (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
         assert!(
             body.len() <= MAIL_TEMPLATE_MAX_BODY_LEN,
-            "a body constant exceeds its bound"
+            "MailTemplateBody::from_static: the body exceeds MAIL_TEMPLATE_MAX_BODY_LEN bytes (build it in a `const` item or `const {{ }}` block to check it when compiling)"
         );
         Self(Cow::Borrowed(body))
     }

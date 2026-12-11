@@ -354,9 +354,16 @@ impl FiniteF32 {
     ///
     /// When `value` is not finite: evaluated in a constant, a compile error. A value known only
     /// at run time is converted ([`TryFrom<f32>`]) or parsed instead.
+    ///
+    /// A call inside a `const fn` is checked only when that function runs in a constant: called at
+    /// run time (a `match self` arm returning the value), it panics then, so wrap each such call
+    /// in `const { }`.
     #[must_use]
     pub const fn constant(value: f32) -> Self {
-        assert!(value.is_finite(), "a FiniteF32 constant must be finite");
+        assert!(
+            value.is_finite(),
+            "FiniteF32::constant: the value must be finite (build it in a `const` item or `const {{ }}` block to check it when compiling)"
+        );
         Self(value)
     }
 
