@@ -96,22 +96,25 @@ async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
     assert_eq!(cache.get_bytes("stored").await, Some(b"value".to_vec()));
     assert_eq!(cache.take_bytes("stored").await, Some(b"value".to_vec()));
     assert_eq!(cache.take_bytes("stored").await, None);
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("reservation", b"first".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .set_bytes_if_absent("reservation", b"second".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Present
     );
 
     cache.delete("reservation").await;
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("reservation", b"third".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
 }
 
@@ -139,10 +142,11 @@ async fn test_memory_cache_delete_and_delete_many_remove_entries_and_reservation
     cache
         .set_bytes("other:1", b"three".to_vec(), Some(60))
         .await;
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("folder:reserved", b"reserved".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
 
     cache
@@ -156,10 +160,11 @@ async fn test_memory_cache_delete_and_delete_many_remove_entries_and_reservation
     assert_eq!(cache.get_bytes("folder:1").await, None);
     assert_eq!(cache.get_bytes("folder:2").await, None);
     assert_eq!(cache.get_bytes("other:1").await, Some(b"three".to_vec()));
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("folder:reserved", b"new".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
 
     cache.delete("other:1").await;
@@ -184,7 +189,7 @@ async fn test_memory_cache_set_if_absent_is_atomic_for_concurrent_callers() {
         .await
         .into_iter()
         .map(|result| result.expect("cache reservation task should not panic"))
-        .filter(|value| *value)
+        .filter(|value| *value == aster_forge_cache::SetIfAbsent::Stored)
         .count();
 
     assert_eq!(inserted, 1);
@@ -198,16 +203,18 @@ async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
     cache.set_bytes("expired", b"value".to_vec(), Some(0)).await;
     assert_eq!(cache.get_bytes("expired").await, None);
 
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("zero-reservation", b"first".to_vec(), Some(0))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
     assert_eq!(cache.get_bytes("zero-reservation").await, None);
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("zero-reservation", b"second".to_vec(), Some(0))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
 }
 
@@ -264,15 +271,17 @@ async fn test_redis_cache_round_trips_against_real_redis_container() {
         .await;
     assert_eq!(cache.get_bytes(&bytes_key).await, Some(b"value".to_vec()));
 
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent(&nonce_key, b"first".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .set_bytes_if_absent(&nonce_key, b"second".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Present
     );
     assert_eq!(cache.get_bytes(&nonce_key).await, Some(b"first".to_vec()));
 
@@ -281,7 +290,10 @@ async fn test_redis_cache_round_trips_against_real_redis_container() {
     for (leaf, value) in [("1", "one"), ("2", "two")] {
         let lookup = cache.lookup::<String>(&folders, leaf).await;
         assert_eq!(lookup.value, None);
-        assert!(cache.fill(lookup.fill, &value, Some(60)).await);
+        assert_eq!(
+            cache.fill(lookup.fill, &value, Some(60)).await,
+            aster_forge_cache::FillOutcome::Stored
+        );
     }
     cache
         .set_bytes(&other_key, b"three".to_vec(), Some(60))
@@ -401,7 +413,12 @@ impl aster_forge_cache::CacheBackend for Forwarding {
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) {
         self.0.set_bytes(key, value, ttl_secs).await;
     }
-    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn set_bytes_if_absent(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> aster_forge_cache::SetIfAbsent {
         self.0.set_bytes_if_absent(key, value, ttl_secs).await
     }
     async fn increment(&self, key: &str, delta: u64, ttl_secs: Option<u64>) -> Option<u64> {
@@ -440,7 +457,7 @@ impl aster_forge_cache::CacheBackend for Forwarding {
         fill: aster_forge_cache::GroupFill,
         value: Vec<u8>,
         ttl_secs: Option<u64>,
-    ) -> bool {
+    ) -> aster_forge_cache::FillOutcome {
         self.0.fill_in_group(fill, value, ttl_secs).await
     }
     async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {
@@ -494,8 +511,8 @@ impl aster_forge_cache::CacheBackend for Noop {
         _key: &str,
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
-    ) -> bool {
-        false
+    ) -> aster_forge_cache::SetIfAbsent {
+        aster_forge_cache::SetIfAbsent::Present
     }
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
         None
@@ -529,8 +546,8 @@ impl aster_forge_cache::CacheBackend for Noop {
         _fill: aster_forge_cache::GroupFill,
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
-    ) -> bool {
-        false
+    ) -> aster_forge_cache::FillOutcome {
+        aster_forge_cache::FillOutcome::NotStored
     }
     async fn delete_in_group(&self, _group: &aster_forge_cache::CacheGroup, _leaves: &[&str]) {}
     async fn invalidate_group(&self, _group: &aster_forge_cache::CacheGroup) {}

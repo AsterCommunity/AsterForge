@@ -167,24 +167,27 @@ async fn zero_ttl_set_if_absent_reports_absence_without_retaining() {
     let (_container, cache) = redis_cache().await;
     let key = unique_key("zero-nx");
 
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent(&key, b"v".to_vec(), Some(0))
-            .await
+            .await,
+        aster_forge_cache::SetIfAbsent::Stored
     );
     assert_eq!(cache.get_bytes(&key).await, None);
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent(&key, b"v2".to_vec(), Some(0))
             .await,
+        aster_forge_cache::SetIfAbsent::Stored,
         "nothing is retained, so a second zero-TTL insert also succeeds"
     );
 
     cache.set_bytes(&key, b"live".to_vec(), Some(60)).await;
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .set_bytes_if_absent(&key, b"v".to_vec(), Some(0))
             .await,
+        aster_forge_cache::SetIfAbsent::Present,
         "an existing live value rejects the insert"
     );
     assert_eq!(cache.get_bytes(&key).await, Some(b"live".to_vec()));
@@ -608,10 +611,11 @@ async fn gcra_corrupt_state_and_invalidation_leave_buckets_alone() {
     );
     let group = aster_forge_cache::CacheGroup::new("gcra-neighbour").child(unique_key("group"));
     let lookup = cache.lookup_in_group(&group, "entry").await;
-    assert!(
+    assert_eq!(
         cache
             .fill_in_group(lookup.fill, b"x".to_vec(), Some(60))
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::Stored
     );
     cache.invalidate_group(&group).await;
     assert_eq!(

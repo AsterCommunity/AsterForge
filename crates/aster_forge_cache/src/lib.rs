@@ -33,7 +33,9 @@ mod rate;
 pub use backend::create_cache;
 #[cfg(feature = "memory")]
 pub use backend::memory::MemoryCache;
-pub use backend::{CacheBackend, CacheExt, CacheScope, MAX_COUNTER_VALUE, parse_counter};
+pub use backend::{
+    CacheBackend, CacheExt, CacheScope, FillOutcome, MAX_COUNTER_VALUE, SetIfAbsent, parse_counter,
+};
 
 pub use group::{CacheGroup, GroupFill, GroupLookup};
 #[cfg(feature = "runtime-component")]

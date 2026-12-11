@@ -56,8 +56,8 @@ impl CacheBackend for FakeCache {
         _key: &str,
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
-    ) -> bool {
-        false
+    ) -> crate::SetIfAbsent {
+        crate::SetIfAbsent::Present
     }
 
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
@@ -92,8 +92,8 @@ impl CacheBackend for FakeCache {
         _fill: crate::GroupFill,
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
-    ) -> bool {
-        false
+    ) -> crate::FillOutcome {
+        crate::FillOutcome::NotStored
     }
     async fn delete_in_group(&self, _group: &crate::CacheGroup, _leaves: &[&str]) {}
     async fn invalidate_group(&self, _group: &crate::CacheGroup) {}

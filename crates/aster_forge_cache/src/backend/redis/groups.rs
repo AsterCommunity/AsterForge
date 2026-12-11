@@ -14,7 +14,7 @@ use super::client::{GroupFillRequest, GroupLookupRequest};
 use super::pending::Snapshot;
 use super::{RedisCacheInner, RedisClient, RedisFailure, RedisOperation, trace_lookup};
 use crate::group::{FILL_WINDOW, FillGuard, RedisFill};
-use crate::{CacheBackend, CacheEvent, CacheGroup, GroupFill, GroupLookup};
+use crate::{CacheBackend, CacheEvent, CacheGroup, FillOutcome, GroupFill, GroupLookup};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 
 /// Prefix of every generation key.
@@ -120,7 +120,7 @@ where
                     return GroupLookup::uncached();
                 };
                 let value = parts.next();
-                trace_lookup(RedisOperation::GroupLookup, value.is_some());
+                trace_lookup(RedisOperation::GroupLookup, value.as_deref());
                 GroupLookup {
                     value,
                     fill: GroupFill(FillGuard::Redis(RedisFill {
@@ -144,7 +144,7 @@ where
         fill: GroupFill,
         value: Vec<u8>,
         ttl_secs: Option<u64>,
-    ) -> bool {
+    ) -> FillOutcome {
         let fill = match fill.0 {
             FillGuard::Redis(fill) => fill,
             // Issued by the local fallback during an outage: it lands there, unless Redis has
@@ -155,28 +155,34 @@ where
                     .fill_in_group(GroupFill(other), value, ttl_secs)
                     .await;
             }
-            FillGuard::Detached => return false,
+            FillGuard::Detached => return FillOutcome::NotStored,
         };
         if self.settle_pending().await.is_err() {
-            return false;
+            return FillOutcome::NotStored;
         }
         let ttl_secs = ttl_secs.unwrap_or(self.default_ttl);
         let levels: Vec<Vec<u8>> = fill.group.levels().map(generation_key).collect();
         let entry = entry_key(&fill.group, &fill.leaf);
         let new_version = random_version();
-        self.redis_operation(
-            RedisOperation::GroupFill,
-            self.redis.group_fill(GroupFillRequest {
-                levels: &levels,
-                entry: &entry,
-                version: &fill.version,
-                new_version: &new_version,
-                value: &value,
-                ttl_ms: ttl_secs.saturating_mul(1000),
-            }),
-        )
-        .await
-        .unwrap_or(false)
+        let stored = self
+            .redis_operation(
+                RedisOperation::GroupFill,
+                self.redis.group_fill(GroupFillRequest {
+                    levels: &levels,
+                    entry: &entry,
+                    version: &fill.version,
+                    new_version: &new_version,
+                    value: &value,
+                    ttl_ms: ttl_secs.saturating_mul(1000),
+                }),
+            )
+            .await
+            .unwrap_or(false);
+        if stored {
+            FillOutcome::Stored
+        } else {
+            FillOutcome::NotStored
+        }
     }
 
     pub(super) async fn delete_in_group(&self, group: &CacheGroup, leaves: &[&str]) {

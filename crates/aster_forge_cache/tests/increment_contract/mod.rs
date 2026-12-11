@@ -294,7 +294,8 @@ pub async fn set_if_absent_and_increment_are_linearizable(
         let counted = increment.await.unwrap();
         let stored = cache.get_bytes(&key).await;
         match (inserted, counted, stored.as_deref()) {
-            (true, Some(11), Some(b"11")) | (false, Some(1), Some(b"1")) => {}
+            (aster_forge_cache::SetIfAbsent::Stored, Some(11), Some(b"11"))
+            | (aster_forge_cache::SetIfAbsent::Present, Some(1), Some(b"1")) => {}
             outcome => panic!("round {round}: no sequential order explains {outcome:?}"),
         }
     }

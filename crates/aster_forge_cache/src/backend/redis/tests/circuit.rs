@@ -44,7 +44,7 @@ fn redis_availability_repeated_failures_only_report_transition_once() {
 async fn an_outage_reports_one_opening_and_one_closing() {
     use crate::{CacheEvent, RedisCircuitReason};
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     for _ in 0..3 {
         assert_eq!(cache.get_bytes("key").await, None);
     }
@@ -60,7 +60,7 @@ async fn an_outage_reports_one_opening_and_one_closing() {
     assert_eq!(cache.get_bytes("key").await, Some(b"v".to_vec()));
     assert_eq!(other_events(&recorder), []);
     // Redis is back: the next probe closes the circuit, once.
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     expire_cooldown(&cache);
     cache.set_bytes("key", b"w".to_vec(), Some(60)).await;
     cache.set_bytes("key", b"x".to_vec(), Some(60)).await;
@@ -72,10 +72,10 @@ async fn an_outage_reports_one_opening_and_one_closing() {
 #[tokio::test]
 async fn recovery_after_the_cooldown_is_reported() {
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let _ = cache.get_bytes("key").await;
     let _ = other_events(&recorder);
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     expire_cooldown(&cache);
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     logs.capture_future(cache.get_bytes("key")).await;
@@ -148,7 +148,7 @@ async fn a_timeout_opens_the_circuit_with_its_reason() {
 async fn command_errors_are_counted_per_operation_and_leave_the_circuit_closed() {
     use crate::CacheEvent;
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_command_errors(true);
+    redis.set_fail_command_errors(Faults::Injected);
     let _ = cache.get_bytes("key").await;
     let _ = cache.get_bytes("key").await;
     cache.set_bytes("key", b"v".to_vec(), Some(60)).await;
@@ -177,14 +177,14 @@ async fn command_errors_warn_once_per_operation_and_recover_at_info() {
     let (cache, redis, _recorder) = cache_with_recorder();
     let logs = CapturedLogs::new();
     logs.capture_future(async {
-        redis.set_fail_command_errors(true);
+        redis.set_fail_command_errors(Faults::Injected);
         for _ in 0..3 {
             let _ = cache.get_bytes("session:secret-key").await;
         }
         cache
             .set_bytes("session:secret-key", b"v".to_vec(), Some(60))
             .await;
-        redis.set_fail_command_errors(false);
+        redis.set_fail_command_errors(Faults::Cleared);
         let _ = cache.get_bytes("session:secret-key").await;
         let _ = cache.get_bytes("session:secret-key").await;
     })

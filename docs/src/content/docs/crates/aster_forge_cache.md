@@ -158,7 +158,7 @@ eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `Red
 - `get_bytes`
 - `take_bytes`
 - `set_bytes`
-- `set_bytes_if_absent`
+- `set_bytes_if_absent`：返回 `SetIfAbsent::Stored`（写入了）或 `SetIfAbsent::Present`（已有存活值，什么都没写）
 - `increment`
 - `check_gcra_support` / `gcra_acquire`（只经 `GcraLimiter` 调用）
 - `delete`
@@ -319,7 +319,7 @@ cache.delete_in_group(&team_access(team_id), &[&user_id.to_string()]).await; // 
 - **fill 是 compare-and-set**。`lookup_in_group` 返回值和一个 `GroupFill`：未命中时留下一个标记（约一分钟），并发未命中共享同一个标记，第一个 fill 成功。`fill_in_group` 只在 lookup 之后既没有失效这个条目的任何一层组、也没有 `delete_in_group` 这个条目、也没有别的 fill 写过时才写入。因此"lookup 之后读数据源"的值，不可能在变更的失效之后被写回（读后回填竞争）。命中时的 fill 也一样，可以用来刷新。
 - 保证：**`invalidate_group` 返回之后开始的 lookup，永远看不到它之前 fill 的值**，两种 backend 都成立（`tests/group_contract` 的线性一致性测试）。
 - 段按长度前缀编码，`"a:b"/"c"` 和 `"a"/"b:c"` 是不同的组；组与字节 API 的 key 互不可见。`CacheGroup` 的 `Debug` 只显示根和深度，不显示子段。
-- `fill_in_group` 的 TTL 语义同 `set_bytes`：`None` 用默认 TTL，`Some(0)` 删除条目并返回 `false`。另一种 backend 或另一个 memory 存储发出的 fill（以及 `GroupLookup::uncached()` 的 fill）什么都不写；Redis 发出的 fill 可以由连到同一个 Redis 的任何实例使用。
+- `fill_in_group` 的 TTL 语义同 `set_bytes`：`None` 用默认 TTL，`Some(0)` 删除条目并返回 `FillOutcome::NotStored`（写入成功才是 `FillOutcome::Stored`）。另一种 backend 或另一个 memory 存储发出的 fill（以及 `GroupLookup::uncached()` 的 fill）什么都不写；Redis 发出的 fill 可以由连到同一个 Redis 的任何实例使用。
 
 Redis 的特殊情况：
 

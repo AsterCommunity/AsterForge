@@ -1,4 +1,5 @@
 use super::*;
+use crate::SetIfAbsent;
 
 #[tokio::test]
 async fn fallback_set_and_get_round_trip_while_circuit_is_open() {
@@ -23,7 +24,7 @@ async fn fallback_set_and_get_round_trip_while_circuit_is_open() {
 #[tokio::test]
 async fn failed_redis_set_stores_value_in_local_fallback() {
     let (cache, redis) = cache_with_fake_redis(60);
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
 
     cache
         .set_bytes("session", b"fallback".to_vec(), Some(60))
@@ -45,7 +46,7 @@ async fn redis_miss_does_not_return_stale_local_value_when_redis_is_available() 
     cache
         .set_bytes("snapshot", b"stale-local".to_vec(), Some(60))
         .await;
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     cache.availability.mark_success(cache.availability.epoch());
 
     assert_eq!(cache.get_bytes("snapshot").await, None);
@@ -60,7 +61,7 @@ async fn successful_redis_get_clears_local_shadow_so_it_cannot_resurrect() {
     cache
         .set_bytes("snapshot", b"local-only".to_vec(), Some(60))
         .await;
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     cache.availability.mark_success(cache.availability.epoch());
 
     // Redis answers with a miss: the shadow must be deleted, not just bypassed.
@@ -80,7 +81,7 @@ async fn successful_redis_hit_clears_divergent_local_shadow() {
     cache
         .set_bytes("profile", b"local-shadow".to_vec(), Some(60))
         .await;
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     cache.availability.mark_success(cache.availability.epoch());
 
     assert_eq!(
@@ -153,7 +154,7 @@ async fn take_bytes_falls_back_to_local_without_dropping_value_on_redis_failure(
         .set_bytes("challenge", b"local".to_vec(), Some(60))
         .await;
     cache.availability.mark_success(cache.availability.epoch());
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
 
     assert_eq!(cache.take_bytes("challenge").await, Some(b"local".to_vec()));
     assert_eq!(cache.take_bytes("challenge").await, None);
@@ -165,15 +166,17 @@ async fn fallback_set_if_absent_stores_value_and_rejects_second_insert() {
     let (cache, redis) = cache_with_fake_redis(60);
     open_fallback_circuit(&cache);
 
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("nonce", b"first".to_vec(), Some(60))
-            .await
+            .await,
+        SetIfAbsent::Stored
     );
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .set_bytes_if_absent("nonce", b"second".to_vec(), Some(60))
-            .await
+            .await,
+        SetIfAbsent::Present
     );
 
     assert_eq!(cache.get_bytes("nonce").await, Some(b"first".to_vec()));
@@ -204,7 +207,7 @@ async fn fallback_set_if_absent_is_atomic_for_concurrent_callers() {
         .await
         .into_iter()
         .map(|result| result.expect("fallback reservation task should not panic"))
-        .filter(|inserted| *inserted)
+        .filter(|inserted| *inserted == SetIfAbsent::Stored)
         .count();
 
     assert_eq!(inserted, 1);
@@ -220,16 +223,18 @@ async fn fallback_entries_respect_zero_ttl_boundary() {
     cache.set_bytes("expired", b"value".to_vec(), Some(0)).await;
     assert_eq!(cache.get_bytes("expired").await, None);
 
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("zero-nonce", b"first".to_vec(), Some(0))
-            .await
+            .await,
+        SetIfAbsent::Stored
     );
     assert_eq!(cache.get_bytes("zero-nonce").await, None);
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("zero-nonce", b"second".to_vec(), Some(0))
-            .await
+            .await,
+        SetIfAbsent::Stored
     );
 }
 
@@ -369,7 +374,7 @@ async fn increment_counts_locally_while_the_circuit_is_open() {
 #[tokio::test]
 async fn increment_falls_back_locally_and_opens_the_circuit_when_redis_is_unreachable() {
     let (cache, redis) = cache_with_fake_redis(60);
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
 
     assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
     assert!(cache.redis_unavailable_for().is_some());
@@ -385,13 +390,13 @@ async fn increment_falls_back_locally_and_opens_the_circuit_when_redis_is_unreac
 #[tokio::test]
 async fn increment_command_error_falls_back_for_that_call_without_opening_the_circuit() {
     let (cache, redis) = cache_with_fake_redis(60);
-    redis.set_fail_command_errors(true);
+    redis.set_fail_command_errors(Faults::Injected);
 
     assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
     assert!(cache.redis_unavailable_for().is_none());
     assert_eq!(redis.increment_call_count(), 1);
 
-    redis.set_fail_command_errors(false);
+    redis.set_fail_command_errors(Faults::Cleared);
     // Redis answers again and is authoritative; the local shadow is dropped.
     assert_eq!(cache.increment("counter", 1, Some(60)).await, Some(1));
     assert_eq!(cache.local.get_bytes("counter").await, None);
@@ -465,10 +470,11 @@ async fn zero_ttl_set_deletes_key_instead_of_issuing_set_ex() {
 async fn zero_ttl_set_if_absent_reports_absence_without_storing() {
     let (cache, redis) = cache_with_fake_redis(60);
 
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("nonce", b"v".to_vec(), Some(0))
-            .await
+            .await,
+        SetIfAbsent::Stored
     );
     assert_eq!(
         redis.set_nx_call_count(),
@@ -477,18 +483,20 @@ async fn zero_ttl_set_if_absent_reports_absence_without_storing() {
     );
     assert!(!redis.contains_key("nonce"));
     assert_eq!(cache.get_bytes("nonce").await, None);
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("nonce", b"v2".to_vec(), Some(0))
             .await,
+        SetIfAbsent::Stored,
         "nothing is retained, so a second zero-TTL insert also succeeds"
     );
 
     redis.insert("live", b"real");
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .set_bytes_if_absent("live", b"v".to_vec(), Some(0))
             .await,
+        SetIfAbsent::Present,
         "an existing live value rejects the insert"
     );
     assert_eq!(cache.get_bytes("live").await, Some(b"real".to_vec()));
@@ -499,10 +507,11 @@ async fn zero_ttl_set_if_absent_with_open_circuit_uses_local_semantics() {
     let (cache, redis) = cache_with_fake_redis(60);
     open_fallback_circuit(&cache);
 
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("nonce", b"v".to_vec(), Some(0))
-            .await
+            .await,
+        SetIfAbsent::Stored
     );
     assert_eq!(
         redis.get_call_count(),
@@ -510,10 +519,11 @@ async fn zero_ttl_set_if_absent_with_open_circuit_uses_local_semantics() {
         "circuit-open existence check should skip Redis"
     );
     assert_eq!(cache.get_bytes("nonce").await, None);
-    assert!(
+    assert_eq!(
         cache
             .set_bytes_if_absent("nonce", b"v2".to_vec(), Some(0))
             .await,
+        SetIfAbsent::Stored,
         "local zero-TTL entries expire immediately and stay insertable"
     );
 }
@@ -549,7 +559,7 @@ async fn zero_default_ttl_treats_missing_ttl_as_immediate_expiry() {
 #[tokio::test]
 async fn command_error_falls_back_for_single_operation_without_opening_circuit() {
     let (cache, redis) = cache_with_fake_redis(60);
-    redis.set_fail_command_errors(true);
+    redis.set_fail_command_errors(Faults::Injected);
 
     cache
         .set_bytes("session", b"fallback".to_vec(), Some(60))
@@ -566,7 +576,7 @@ async fn command_error_falls_back_for_single_operation_without_opening_circuit()
         "command errors must not open the fallback circuit"
     );
 
-    redis.set_fail_command_errors(false);
+    redis.set_fail_command_errors(Faults::Cleared);
     redis.insert("session", b"redis-value");
     assert_eq!(
         cache.get_bytes("session").await,
@@ -578,7 +588,7 @@ async fn command_error_falls_back_for_single_operation_without_opening_circuit()
 #[tokio::test]
 async fn transient_server_error_opens_fallback_circuit() {
     let (cache, redis) = cache_with_fake_redis(60);
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
 
     cache
         .set_bytes("session", b"value".to_vec(), Some(60))
@@ -604,7 +614,7 @@ async fn a_runtime_disconnect_is_degraded_under_either_policy() {
         cache.failure_policy = policy;
         assert!(cache.health_check().await.is_ok(), "{policy:?}");
 
-        redis.set_fail_operations(true);
+        redis.set_fail_operations(Faults::Injected);
         for probe in [
             // The probe that finds Redis gone, then the open circuit's answer.
             cache.health_check().await,

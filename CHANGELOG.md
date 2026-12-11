@@ -2028,6 +2028,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Cache writes answer with enums (breaking, #687)** — `CacheBackend::set_bytes_if_absent`
+  returns `SetIfAbsent::{Stored, Present}`, and `CacheBackend::fill_in_group` and `CacheExt::fill`
+  return `FillOutcome::{Stored, NotStored}`, instead of `bool`; both enums are at
+  `aster_forge_cache`'s root. A product implementing `CacheBackend` (a wrapper that forwards)
+  changes the two return types.
+
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
   `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so

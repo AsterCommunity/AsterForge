@@ -7,8 +7,9 @@
 mod groups;
 
 use crate::{
-    CacheBackend, CacheGroup, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, GcraError, GcraFallback,
-    GcraLimit, GcraOutcome, GcraSource, GroupFill, GroupLookup, MAX_COUNTER_VALUE, Result,
+    CacheBackend, CacheGroup, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, FillOutcome, GcraError,
+    GcraFallback, GcraLimit, GcraOutcome, GcraSource, GroupFill, GroupLookup, MAX_COUNTER_VALUE,
+    Result, SetIfAbsent,
     backend::reservation::{ReservationGuard, ReservationSet},
     parse_counter,
     rate::gcra::GcraStore,
@@ -141,11 +142,12 @@ impl MemoryCache {
 
     /// A read this cache answered: hit or miss, at TRACE only, never the key. `source` is
     /// `"memory"` for the memory backend and `"local_fallback"` inside the Redis backend.
-    fn trace_lookup(&self, operation: &'static str, hit: bool) {
+    fn trace_lookup(&self, operation: &'static str, value: Option<&[u8]>) {
         let source = match self.gcra_role {
             GcraSource::Backend => "memory",
             GcraSource::LocalFallback => "local_fallback",
         };
+        let hit = value.is_some();
         aster_forge_logging::trace!(operation, hit, source, "cache lookup");
     }
 
@@ -173,7 +175,7 @@ impl MemoryCache {
         epoch: u64,
     ) -> GroupLookup {
         let lookup = self.groups.lookup(group, leaf, epoch).await;
-        self.trace_lookup("group_lookup", lookup.value.is_some());
+        self.trace_lookup("group_lookup", lookup.value.as_deref());
         lookup
     }
 
@@ -221,8 +223,8 @@ impl MemoryCache {
         value: Vec<u8>,
         ttl_secs: Option<u64>,
         guard: ReservationGuard<'_>,
-    ) -> bool {
-        let mut inserted = false;
+    ) -> SetIfAbsent {
+        let mut inserted = SetIfAbsent::Present;
         self.cache
             .entry(key.to_string())
             .and_compute_with(|entry| {
@@ -230,13 +232,13 @@ impl MemoryCache {
                 std::future::ready(if live {
                     Op::Nop
                 } else {
-                    inserted = true;
+                    inserted = SetIfAbsent::Stored;
                     // Built under the key lock, so waiting for it does not use up the TTL.
                     Op::Put(self.cache_value(value, ttl_secs))
                 })
             })
             .await;
-        if inserted {
+        if inserted == SetIfAbsent::Stored {
             // The value is published; the reservation now lives for its co-lifetime
             // with the value instead of ending with this call.
             guard.commit();
@@ -300,7 +302,7 @@ impl CacheBackend for MemoryCache {
             }
             true
         });
-        self.trace_lookup("get", value.is_some());
+        self.trace_lookup("get", value.as_ref().map(|value| value.bytes.as_slice()));
         Some(value?.bytes.to_vec())
     }
 
@@ -309,7 +311,7 @@ impl CacheBackend for MemoryCache {
             .remove_serialized(key)
             .await
             .filter(|value| !value.is_expired());
-        self.trace_lookup("take", value.is_some());
+        self.trace_lookup("take", value.as_ref().map(|value| value.bytes.as_slice()));
         let value = value?;
         Some(Arc::unwrap_or_clone(value.bytes))
     }
@@ -324,9 +326,14 @@ impl CacheBackend for MemoryCache {
             .await;
     }
 
-    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn set_bytes_if_absent(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> SetIfAbsent {
         let Some(guard) = self.reserve_absent(key, ttl_secs).await else {
-            return false;
+            return SetIfAbsent::Present;
         };
         self.publish_reserved(key, value, ttl_secs, guard).await
     }
@@ -404,11 +411,16 @@ impl CacheBackend for MemoryCache {
 
     async fn lookup_in_group(&self, group: &CacheGroup, leaf: &str) -> GroupLookup {
         let lookup = self.groups.lookup(group, leaf, self.groups.epoch()).await;
-        self.trace_lookup("group_lookup", lookup.value.is_some());
+        self.trace_lookup("group_lookup", lookup.value.as_deref());
         lookup
     }
 
-    async fn fill_in_group(&self, fill: GroupFill, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn fill_in_group(
+        &self,
+        fill: GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> FillOutcome {
         self.groups.fill(fill, value, ttl_secs).await
     }
 
