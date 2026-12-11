@@ -386,7 +386,13 @@ async fn a_claim_writes_only_its_own_row() {
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.state_version == 0));
     let second = rows.remove(1);
-    let (first, _) = claim(&store, rows.remove(0), now).await;
+    let first = store
+        .at(now)
+        .try_claim(rows.remove(0), claim_window())
+        .await
+        .expect("the claim should query")
+        .expect("the claim writes exactly its own row")
+        .row;
     assert_eq!(
         stored(&store, second.id).await,
         second,
