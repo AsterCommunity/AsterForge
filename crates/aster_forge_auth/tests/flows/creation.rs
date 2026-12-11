@@ -5,7 +5,7 @@
 use std::pin::Pin;
 
 use aster_forge_auth::accounts::{AccountStatus, Created, EmailStanding, NewAccount};
-use aster_forge_auth::flows::FlowError;
+use aster_forge_auth::flows::{AdminOutcome, FlowError};
 use aster_forge_auth::sessions::{Actor, Recency, SessionProof};
 
 use super::admin::{administer, sessions, sign_in};
@@ -209,7 +209,12 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
         "the administrator is the actor"
     );
     // The administrator's sessions end: its proof no longer creates.
-    let _ = administer(&world, &flows, 9, AdminChange::EndSessions).await;
+    assert_eq!(
+        administer(&world, &flows, 9, AdminChange::EndSessions)
+            .await
+            .0,
+        AdminOutcome::Done
+    );
     let before = rows(&world).await;
     let made = create(
         &world,
@@ -476,10 +481,10 @@ pub(super) async fn a_creation_meeting_the_release_of_its_name_is_retryable(back
     );
     let (flows, _worker) = world.flows();
     let again = flows.delete_unactivated(limit()).await.expect("upkeep");
-    let released = removed.map_or(0, |removed| removed.holds) + again.holds;
-    assert_eq!(
-        released, 1,
-        "released once, by this run or the next: {again:?}"
+    let first = removed.map_or(0, |removed| removed.holds);
+    assert!(
+        matches!((first, again.holds), (1, 0) | (0, 1)),
+        "released once, by this run or the next: {first}, {again:?}"
     );
     assert!(!held(&world, "user9").await, "the hold is gone");
     let user9 = find_account(&world, 9).await;
