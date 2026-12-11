@@ -377,6 +377,7 @@ label 低基数。
 
 - `MetricsBasicAuth`：进程级检查器，以 `web::Data<MetricsBasicAuth>` 注册到 app data。
 - `MetricsBasicAuthMiddleware`：挂到抓取 resource 上的 Actix `Transform`，与 `MetricsMiddleware` 读 recorder、`prometheus_resource` 读 provider 一样从 app data 取检查器。
+- `MetricsBasicAuth::authorize(&request)`：中间件内部用的同一次检查，返回 `#[must_use]` 的 `ScrapeAccess::{Allowed, Refused}`。产品自己拼抓取 handler 时才直接调用；挂中间件时不用。
 - `MetricsRealm`：challenge 里的 realm。`MetricsRealm::new` 是 `const fn`，只接受非空、可打印 ASCII 且不含 `"` 和 `\` 的字面量（能不经转义放进 HTTP quoted-string）；写在 `const` 里时非法 realm 编译失败。没有运行时解析入口：realm 总是产品字面量。
 - `MAX_AUTHORIZATION_HEADER_LEN`（8192）、`MAX_USERNAME_LEN`（256）、`MAX_PASSWORD_LEN`（4096），均按字节计，等于上限时接受。
 

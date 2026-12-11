@@ -170,7 +170,7 @@ fn noop_default_hooks_leave_no_provider_or_updater() {
     assert!(!recorder.enabled());
     assert!(recorder.provider().is_none());
     recorder.http_active("GET", "http", 1);
-    recorder.role_readiness(Readiness::Ready);
+    recorder.role_readiness(RoleReadiness::Ready);
     recorder.task_handler_active("cleanup", 1);
     recorder.task_handler_finished("cleanup", "returned", 0.5);
     recorder.record_http_stream_failure("GET", "http", "", 0, 0.0, StreamFailure::Cancelled);

@@ -1,5 +1,5 @@
 //! Shared infrastructure schema, instance recorder and one system sampler.
-use crate::{MetricResult, MetricsProvider, MetricsRecorder, Readiness, StreamFailure};
+use crate::{MetricResult, MetricsProvider, MetricsRecorder, RoleReadiness, StreamFailure};
 use aster_forge_logging::FailureEdge;
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -330,10 +330,10 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
             duration,
         );
     }
-    fn role_readiness(&self, readiness: Readiness) {
+    fn role_readiness(&self, readiness: RoleReadiness) {
         let value = match readiness {
-            Readiness::Ready => 1.0,
-            Readiness::NotReady => 0.0,
+            RoleReadiness::Ready => 1.0,
+            RoleReadiness::NotReady => 0.0,
         };
         self.metrics.role_ready.set(&[], value);
     }

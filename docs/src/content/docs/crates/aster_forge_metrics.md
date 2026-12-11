@@ -322,7 +322,7 @@ cargo run --release -p aster_forge_metrics --features backend-prometheus --examp
 
 HTTP recorder 增加显式 scheme 参数，全部内部调用方同步迁移，不保留转发 facade。Actix/Axum 在 body EOF/error/drop 完成计量，探针与 scrape 固定路径排除。未知 route/status 作为空属性并在导出时省略。with_profile(namespace, version) 显式选择产品 Resource schema。
 
-role_readiness(Readiness::{Ready, NotReady}) 来自产品 ready 端点同一结果；record_http_stream_failure 用 `StreamFailure::{Cancelled, Transport}` 区分客户端取消和传输错误；health diagnostics 0/1/2 独立。句柄以 `DbClientMetrics` 打开时，DbHandles::record_pool_metrics("main") 把原生 idle/used/max 交给它的 `record_db_pool`，应用唯一池身份与 writer/reader 角色组合名称，不执行 SQL。task_handler_active/finished 是本地 handler 执行事实，不保证持久业务成功。其他已确认任务状态转换另计。累计 CPU 合并模式来源于 sysinfo，不伪造 user/system 拆分。库不声明尚未实现的 outbound HTTP/RPC、完整 lease/recovery 遥测。
+role_readiness(RoleReadiness::{Ready, NotReady}) 来自产品 ready 端点同一结果；record_http_stream_failure 用 `StreamFailure::{Cancelled, Transport}` 区分客户端取消和传输错误；health diagnostics 0/1/2 独立。句柄以 `DbClientMetrics` 打开时，DbHandles::record_pool_metrics("main") 把原生 idle/used/max 交给它的 `record_db_pool`，应用唯一池身份与 writer/reader 角色组合名称，不执行 SQL。task_handler_active/finished 是本地 handler 执行事实，不保证持久业务成功。其他已确认任务状态转换另计。累计 CPU 合并模式来源于 sysinfo，不伪造 user/system 拆分。库不声明尚未实现的 outbound HTTP/RPC、完整 lease/recovery 遥测。
 
 ## OTLP 的 TLS 编译选择
 

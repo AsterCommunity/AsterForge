@@ -255,8 +255,8 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
 
     /// Whether checks are enabled. Disabled transport adapters bypass key extraction too.
     #[must_use]
-    pub fn enabled(&self) -> bool {
-        self.enforcement == RateLimitEnforcement::Enforced
+    pub const fn enabled(&self) -> bool {
+        matches!(self.enforcement, RateLimitEnforcement::Enforced)
     }
 
     /// Removes expired buckets immediately.

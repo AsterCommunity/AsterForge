@@ -309,7 +309,7 @@ async fn shared_events_preserve_counts_units_and_pending_is_an_absolute_gauge() 
 async fn readiness_pool_snapshots_and_local_task_handlers_have_independent_lifetimes() {
     let (provider, recorder) = setup();
     let db = DbClientMetrics::new(&provider).unwrap();
-    recorder.role_readiness(Readiness::NotReady);
+    recorder.role_readiness(RoleReadiness::NotReady);
     db_pool(&db, "writer", 2, 1, Some(8));
     db_pool(&db, "reader", 0, 0, None);
     recorder.task_handler_active("cleanup", 2);
@@ -329,7 +329,7 @@ async fn readiness_pool_snapshots_and_local_task_handlers_have_independent_lifet
             |line| line.starts_with("db_client_connection_max{") && line.contains("\"reader\"")
         )
     );
-    recorder.role_readiness(Readiness::Ready);
+    recorder.role_readiness(RoleReadiness::Ready);
     db_pool(&db, "writer", 1, 2, Some(8));
     recorder.task_handler_active("cleanup", -2);
     for result in ["returned", "error", "canceled"] {
@@ -392,7 +392,7 @@ async fn readiness_pool_snapshots_and_local_task_handlers_have_independent_lifet
 async fn diagnostic_health_states_do_not_override_endpoint_readiness() {
     use aster_forge_runtime::{HealthComponentReport, SystemHealthReport};
     let (provider, recorder) = setup();
-    recorder.role_readiness(Readiness::Ready);
+    recorder.role_readiness(RoleReadiness::Ready);
     for (component, label, value) in [
         (HealthComponentReport::healthy("db", "ok"), "healthy", 0.0),
         (

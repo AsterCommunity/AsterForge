@@ -2032,7 +2032,7 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **Metrics and middleware flags are enums (breaking, #687)** — `MetricsRecorder` takes
   `record_http_stream_failure(.., failure: StreamFailure::{Cancelled, Transport})` instead of
-  `cancelled: bool`, and `role_readiness(Readiness::{Ready, NotReady})` instead of `ready: bool`
+  `cancelled: bool`, and `role_readiness(RoleReadiness::{Ready, NotReady})` instead of `ready: bool`
   (both at `aster_forge_metrics`'s root). `aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth::authorize`
   returns `ScrapeAccess::{Allowed, Refused}`, and `NormalizedStringRateLimiter::{new, with_clock}`
   and `rate_limit::axum::IpRateLimitConfig::{new, with_clock}` take

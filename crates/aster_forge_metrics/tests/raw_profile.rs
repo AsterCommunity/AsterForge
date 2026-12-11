@@ -32,7 +32,7 @@ async fn actual_export_matches_reviewed_wire_contract_and_resource() {
     record_db_contract(&provider);
     #[cfg(feature = "cache")]
     record_cache_contract(&provider);
-    recorder.role_readiness(Readiness::Ready);
+    recorder.role_readiness(RoleReadiness::Ready);
     recorder.set_background_tasks_pending(3);
     recorder.set_background_tasks_oldest_age_seconds(2.5);
     recorder.record_task_lease_takeover("archive");

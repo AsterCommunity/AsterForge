@@ -109,7 +109,7 @@ pub trait MetricsRecorder: Send + Sync {
     fn http_active(&self, method: &str, scheme: &str, delta: i64) {}
 
     /// Publishes actual role readiness from the same result as the ready endpoint.
-    fn role_readiness(&self, readiness: Readiness) {}
+    fn role_readiness(&self, readiness: RoleReadiness) {}
 
     /// Adjusts actual in-process task handler executions, independent of persistence.
     fn task_handler_active(&self, kind: &'static str, delta: i64) {}
@@ -268,7 +268,7 @@ pub enum StreamFailure {
 /// Whether the service role is ready, from the same result as the ready endpoint
 /// ([`MetricsRecorder::role_readiness`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Readiness {
+pub enum RoleReadiness {
     /// The ready endpoint answers ready.
     Ready,
     /// The ready endpoint answers not ready.

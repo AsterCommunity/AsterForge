@@ -488,8 +488,16 @@ impl ProductUpDownCounter {
         Ok(())
     }
 }
+/// Whether a snapshot instrument publishes a cumulative total, which never goes below zero or
+/// back, or a level that moves either way.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SnapshotKind {
+    Cumulative,
+    Level,
+}
+
 macro_rules! snapshot {
-    ($ty:ident, $monotonic:expr) => {
+    ($ty:ident, $kind:expr) => {
         impl $ty {
             /// Publishes one snapshot without returning validation failures; rejected
             /// observations are counted as provider failures instead.
@@ -502,12 +510,13 @@ macro_rules! snapshot {
                 if !self.handle.active()? {
                     return Ok(());
                 }
-                if !value.is_finite() || ($monotonic && value < 0.0) {
+                let cumulative = $kind == SnapshotKind::Cumulative;
+                if !value.is_finite() || (cumulative && value < 0.0) {
                     return Err(MetricError::InvalidValue);
                 }
                 let series = self.handle.series(labels)?;
                 let mut current = series.gauge.lock();
-                if $monotonic && value < *current {
+                if cumulative && value < *current {
                     return Err(MetricError::InvalidValue);
                 }
                 *current = value;
@@ -517,8 +526,8 @@ macro_rules! snapshot {
         }
     };
 }
-snapshot!(ProductSnapshotCounter, true);
-snapshot!(ProductSnapshotUpDownCounter, false);
+snapshot!(ProductSnapshotCounter, SnapshotKind::Cumulative);
+snapshot!(ProductSnapshotUpDownCounter, SnapshotKind::Level);
 
 impl ProductCounter {
     /// Records one addition without returning validation failures; rejected observations are
