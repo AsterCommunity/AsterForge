@@ -374,9 +374,10 @@ async fn a_claim_writes_only_its_own_row() {
     let store = sqlite_store().await;
     let now = instant();
     for _ in 0..2 {
-        enqueue(store.at(now), create_request())
+        let _created = enqueue(store.at(now), create_request())
             .await
-            .expect("mail outbox row should insert");
+            .expect("mail outbox row should insert")
+            .created();
     }
     let mut rows = store
         .list_claimable(now, 10)
