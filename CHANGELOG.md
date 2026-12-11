@@ -37,7 +37,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
   it in a later adoption step; nothing is imported yet.
 - `com.astercosm.forge.auth.accounts/m20261209_000001_sessions` (the same set) —
   `aster_forge_auth_sessions`: every session of an account, keyed by its `sid`, with a foreign key
-  to the account table, and indexes by account and by expiry.
+  to the account table, and indexes by account and by expiry; `opened_by_reset` (`NOT NULL DEFAULT
+  FALSE`, #689) marks a session a password reset's first factor opened, as it does on
+  `aster_forge_auth_pending_sign_ins`.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
   (`aster_forge_config::system::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 - `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
@@ -2028,10 +2030,16 @@ cutover: stop old instances before the new one migrates. (#139)
   moves, every other session and pending sign-in ends, and this session gets a new pair with the
   restriction the account has now, `MustChangePassword` while a change is due, else none) and
   audits it (`AccountEvent::AccessReviewFinished`, no mail). With no review due nothing is written;
-  an account that may not sign in is refused (`lifecycle::Reason::MayNotSignIn`, new).
+  an account that may not sign in is refused (`lifecycle::Reason::MayNotSignIn`, new). Only the
+  session the reset opened may finish (47): `ResetDone::first_factor` marks the session it opens
+  (`opened_by_reset` on the session row, and on the pending sign-in while a second factor is
+  awaited; `SessionOrigin`, `HeldSession::origin`, `SignedIn::origin`), and a session opened
+  another way during the review (a passkey, a linked login) is answered `NotTheResetSession` with
+  nothing written; a second reset moves the version, so only its own session finishes.
   **Breaking for the unreleased API:** `AccountStore::finish_access_review_in` is removed;
-  `AccountEvent` gains `AccessReviewFinished`, `lifecycle::Sessions` gains `CarryOver` and
-  `lifecycle::Reason` gains `MayNotSignIn` (exhaustive
+  `AccountEvent` gains `AccessReviewFinished`, `lifecycle::Sessions` gains `CarryOver`,
+  `lifecycle::Reason` gains `MayNotSignIn` and `NotTheResetSession`, and
+  `Event::FinishAccessReview` carries the session's `SessionOrigin` (exhaustive
   matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is removed
   (only that method returned it).
 
