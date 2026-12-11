@@ -1,5 +1,11 @@
 //! Pagination, deletes in place of the product's cascades, and the error texts (D6).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// Pages are ordered by link time then id, hold at most the limit (clamped to the maximum), never
@@ -95,7 +101,7 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
     });
     let paused = counted.reached().await.expect("paused after the count");
     clock.set(T0 + 1);
-    let concurrent = match link_with(
+    let LinkOutcome::Linked(concurrent) = link_with(
         &writer,
         &accounts,
         &writing,
@@ -105,10 +111,8 @@ pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) 
         ProfileSnapshot::default(),
     )
     .await
-    .expect("the concurrent link commits")
-    {
-        LinkOutcome::Linked(identity) => identity,
-        other => panic!("expected a new link, got {other:?}"),
+    .expect("the concurrent link commits") else {
+        panic!("a new link");
     };
     paused.release();
     let page = listing.join().await.expect("list task").expect("list");

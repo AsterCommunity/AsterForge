@@ -325,12 +325,8 @@ struct World {
     accounts: AccountStore,
 }
 
-/// The tables of the accounts, their flows (verification, mail, audit) and external auth.
-async fn migrate_all(db: &DatabaseConnection) -> ForgeReady {
-    migrate_at(db, Arc::new(SystemClock)).await
-}
-
-/// As [`migrate_all`], its stores reading `clock`.
+/// The tables of the accounts, their flows (verification, mail, audit) and external auth, their
+/// stores reading `clock`.
 async fn migrate_at(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> ForgeReady {
     run_product_migrations::<NoProduct>(
         db,
@@ -862,6 +858,7 @@ async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
 /// `Debug` (#708): a product type holding them derives it.
 async fn debug_shows_no_state(backend: Backend) {
     #[derive(Debug)]
+    #[expect(dead_code, reason = "a product type its derived `Debug` reads")]
     struct Kernel {
         stores: ExternalStores,
         flows: ExternalFlows<Product>,

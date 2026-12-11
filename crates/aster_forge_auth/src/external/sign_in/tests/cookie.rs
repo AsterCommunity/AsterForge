@@ -1,6 +1,11 @@
 //! The browser's sign-in cookie (#708): `LoginStart::cookie_max_age`
 //! outlives every step that checks the cookie, each taken at the latest moment it can come.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::mail_step::{browser, flow_times, mails};
 use super::*;
 use crate::external::sign_in::mail_step::STEP_CAP_SECS;
