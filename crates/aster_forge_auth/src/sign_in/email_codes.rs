@@ -33,7 +33,9 @@ use crate::verification::VerificationTokenStore;
 /// ```
 ///
 /// ```compile_fail,E0451
-/// let _ = aster_forge_auth::sign_in::EmailCodes { offered: None };
+/// # fn forge(account: aster_forge_auth::AccountId) {
+/// let _ = aster_forge_auth::sign_in::EmailCodes { account, offered: None, ..todo!() };
+/// # }
 /// ```
 pub struct EmailCodes<'a> {
     account: AccountId,

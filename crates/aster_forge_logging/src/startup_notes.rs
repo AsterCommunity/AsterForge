@@ -44,6 +44,20 @@ use crate::Level;
 ///     Ok(())
 /// }
 /// ```
+///
+/// Taken, they compile (the twin of the doctest above, so only the dropped notes fail it):
+///
+/// ```
+/// #![deny(unused_must_use)]
+/// fn load() -> Result<aster_forge_logging::StartupNotes, ()> {
+///     Ok(aster_forge_logging::StartupNotes::without_config_file())
+/// }
+/// fn start() -> Result<(), ()> {
+///     let _notes = load()?;
+///     Ok(())
+/// }
+/// # start().unwrap();
+/// ```
 #[derive(Debug)]
 #[must_use = "pass the notes to Logging::init, or take them"]
 pub struct StartupNotes {

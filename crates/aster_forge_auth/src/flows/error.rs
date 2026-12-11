@@ -86,6 +86,11 @@ pub enum FlowError<E> {
     /// A product hook failed.
     #[error("a product hook failed")]
     Hook(#[source] E),
+    /// A decision of the account lifecycle the flow can't carry out: a fact it doesn't learn, an
+    /// audit where it has no product context, an end it doesn't take. A bug in Forge: nothing
+    /// is written (the transaction rolls back).
+    #[error("the account lifecycle decided something this flow can't carry out")]
+    LifecycleMismatch,
     /// The policy does not take the flow: registering with an activation mail while password
     /// sign-in is off. The product offers no local registration then.
     #[error("the flow is switched off")]
@@ -124,6 +129,7 @@ impl<E> FlowError<E> {
             | Self::Disabled
             | Self::ConflictingChanges
             | Self::AddressTakenMeanwhile
+            | Self::LifecycleMismatch
             | Self::NotAwaitingActivation => false,
             #[cfg(feature = "mfa")]
             Self::Mfa(crate::mfa::MfaStoreError::Database(error)) => error.is_retryable(),

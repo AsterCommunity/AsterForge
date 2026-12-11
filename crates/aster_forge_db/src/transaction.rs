@@ -100,7 +100,7 @@ pub use source::{Fresh, TransactionSource};
 ///
 /// A nested boundary does not compile:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// async fn nested(txn: &sea_orm::DatabaseTransaction) {
 ///     let _ = aster_forge_db::transaction::with_read_snapshot(txn, async |_snapshot| {
 ///         Ok::<_, aster_forge_db::DbError>(())

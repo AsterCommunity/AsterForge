@@ -1,0 +1,47 @@
+//! The account lifecycle as one explicit state machine (#676): an account's [`State`] (every
+//! stored dimension a transition reads), the [`Event`]s that change it, and the only transition
+//! function, [`next`]. It is pure: the flows lock the account, read its state, call [`next`],
+//! answer each fact it asks for ([`Need`]) and call it again, then hand the [`Transition`] to
+//! the account flows' executor, the only code that writes it.
+//!
+//! The flows that run through [`next`] today: an administrator's batch
+//! (`AccountFlows::administer_in`), a deletion (`AccountFlows::delete_account_in`), the release
+//! of a deleted account's name (`AccountFlows::release_deleted_name_in`), the upkeep's removal
+//! of an unactivated account (`AccountFlows::delete_unactivated`) and the end of an access
+//! review ([`AccountStore::finish_access_review_in`](crate::accounts::AccountStore::finish_access_review_in)).
+//! Registration, activation, the reset, the email change and the external sign-in don't yet.
+//!
+//! [`Decision::Need`] is how a decision depends on what the account's row doesn't hold: the
+//! product's answer, whether a name is free, whether removing the second factors removed any.
+//! [`next`] asks for each in the order the flow must learn it, and only when the decision
+//! depends on it, so a flow learns exactly what it would have, in the same order. The [`Need`]
+//! borrows the event's slot for the answer ([`Ask`]): an answer goes to the asked slot, of the
+//! asked type, or doesn't compile.
+//!
+//! Products read it too: whether an action is possible for an account is
+//! `next(State::Live(Live::of(&account, now)), &mut event)`. A preview is not an authorization:
+//! a [`Decision`] (a [`Need`], or a [`Transition`] of a state read without the lock) decides
+//! nothing; only the flow, under its locks and with the product's answers, does.
+
+mod audit;
+mod effect;
+mod event;
+mod next;
+mod state;
+#[cfg(all(test, feature = "flows"))]
+mod tests;
+mod write;
+
+pub use audit::{AccountEvent, AdminAction};
+pub use effect::{
+    AddressStanding, Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links, Notice,
+    Reason, Refusal, Sessions, Transition, Write,
+};
+pub use event::{
+    AddressCheck, AdminBatch, AdminChange, Ask, Event, ExpiredRegistration, Holder,
+    NameAfterDeletion, NameClaim, Need, OtherWaysIn, Permission, SecondFactorsRemoval,
+};
+pub use next::next;
+pub use state::{AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window};
+#[cfg(feature = "flows")]
+pub(crate) use write::AddressWrite;

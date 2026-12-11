@@ -14,15 +14,22 @@ use crate::{
     },
 };
 
+mod groups;
+
 /// The registry marker of these tests' declarations.
 struct Test;
 
-/// A registry built without the macro's compile-time key checks (duplicate and empty keys are the
-/// cases under test).
+/// A registry of one group, built without the macro's compile-time key checks (duplicate and
+/// empty keys are the cases under test).
 macro_rules! hand_built {
     ($declarations:expr $(,)?) => {
-        ConfigRegistry::__from_macro(&Test, $declarations)
+        ConfigRegistry::<Test>::__from_macro(const { &[$declarations] })
     };
+}
+
+/// The key check over groups of `declarations`, as a registry runs it at compile time.
+fn check_keys(groups: &[&'static [ConfigDeclaration<Test>]]) {
+    crate::__assert_unique_config_definition_keys(groups);
 }
 
 /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].
@@ -105,6 +112,7 @@ const fn keyed(key: &'static str) -> ConfigDeclaration<Test> {
 }
 
 const DUPLICATE: ConfigDeclaration<Test> = keyed("primary");
+const EMPTY: ConfigDeclaration<Test> = keyed("");
 
 #[test]
 fn definition_takes_key_type_and_default_from_the_setting() {
@@ -156,9 +164,12 @@ fn registry_finds_definitions_by_key() {
 #[test]
 fn static_key_validation_accepts_empty_and_single_definition_lists() {
     const _: () = crate::__assert_unique_config_definition_keys::<Test>(&[]);
-    const _: () = crate::__assert_unique_config_definition_keys(&[PRIMARY]);
-    crate::__assert_unique_config_definition_keys::<Test>(&[]);
-    crate::__assert_unique_config_definition_keys(&[PRIMARY]);
+    const _: () = crate::__assert_unique_config_definition_keys(&[&[PRIMARY]]);
+    check_keys(&[]);
+    check_keys(&[&[]]);
+    check_keys(&[&[], &[]]);
+    check_keys(&[&[PRIMARY]]);
+    check_keys(&[&[], &[PRIMARY], &[]]);
 }
 
 #[test]
@@ -171,32 +182,61 @@ fn static_key_validation_distinguishes_lengths_bytes_and_unicode() {
         keyed("\u{e9}"),
         keyed("\u{ea}"),
     ];
-    const _: () = crate::__assert_unique_config_definition_keys(DEFINITIONS);
-    crate::__assert_unique_config_definition_keys(DEFINITIONS);
+    const _: () = crate::__assert_unique_config_definition_keys(&[DEFINITIONS]);
+    check_keys(&[DEFINITIONS]);
+    check_keys(&[&DEFINITIONS[..3], &[], &DEFINITIONS[3..]]);
 }
 
 #[test]
 #[should_panic(expected = "duplicate config definition key")]
 fn static_key_validation_rejects_adjacent_duplicates() {
-    crate::__assert_unique_config_definition_keys(&[PRIMARY, DUPLICATE]);
+    check_keys(&[&[PRIMARY, DUPLICATE]]);
 }
 
 #[test]
 #[should_panic(expected = "duplicate config definition key")]
 fn static_key_validation_rejects_non_adjacent_duplicates() {
-    crate::__assert_unique_config_definition_keys(&[ENABLED, PRIMARY, DEPENDENT, DUPLICATE]);
+    check_keys(&[&[ENABLED, PRIMARY, DEPENDENT, DUPLICATE]]);
+}
+
+/// Two groups of one registry share its keys: the last key of one group and the first of the
+/// next are compared.
+#[test]
+#[should_panic(expected = "duplicate config definition key")]
+fn static_key_validation_rejects_duplicates_across_adjacent_groups() {
+    check_keys(&[&[ENABLED, PRIMARY], &[DUPLICATE, DEPENDENT]]);
+}
+
+/// A key is compared with every later group, not only the next one.
+#[test]
+#[should_panic(expected = "duplicate config definition key")]
+fn static_key_validation_rejects_duplicates_across_distant_groups() {
+    check_keys(&[&[PRIMARY, ENABLED], &[DEPENDENT], &[], &[DUPLICATE]]);
+}
+
+/// A key of a later group is compared with the groups after it, too.
+#[test]
+#[should_panic(expected = "duplicate config definition key")]
+fn static_key_validation_rejects_duplicates_between_later_groups() {
+    check_keys(&[&[ENABLED], &[PRIMARY], &[DEPENDENT, DUPLICATE]]);
 }
 
 #[test]
 #[should_panic(expected = "config definition key cannot be empty")]
 fn static_key_validation_rejects_empty_single_key() {
-    crate::__assert_unique_config_definition_keys(&[keyed("")]);
+    check_keys(&[&[EMPTY]]);
 }
 
 #[test]
 #[should_panic(expected = "config definition key cannot be empty")]
 fn static_key_validation_rejects_empty_last_key() {
-    crate::__assert_unique_config_definition_keys(&[PRIMARY, ENABLED, keyed("")]);
+    check_keys(&[&[PRIMARY, ENABLED, EMPTY]]);
+}
+
+#[test]
+#[should_panic(expected = "config definition key cannot be empty")]
+fn static_key_validation_rejects_an_empty_key_in_a_later_group() {
+    check_keys(&[&[PRIMARY], &[ENABLED, EMPTY]]);
 }
 
 /// The compile-time check refuses a key `str::trim` empties, as the runtime check did (#613): a
@@ -205,13 +245,13 @@ fn static_key_validation_rejects_empty_last_key() {
 #[test]
 fn static_key_validation_rejects_whitespace_only_keys() {
     for key in [" ", "\t\n", "\u{3000}", " \u{2003}\u{85} "] {
-        let result = std::panic::catch_unwind(|| {
-            crate::__assert_unique_config_definition_keys(&[keyed(key)]);
-        });
+        let group: &'static [ConfigDeclaration<Test>] = Box::leak(Box::new([keyed(key)]));
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| check_keys(&[group])));
         assert!(result.is_err(), "{key:?}");
     }
     for key in ["a", " a", "a b", "\u{e9}", "\u{1f600}"] {
-        crate::__assert_unique_config_definition_keys(&[keyed(key)]);
+        check_keys(&[Box::leak(Box::new([keyed(key)]))]);
     }
 }
 
@@ -432,7 +472,10 @@ fn registry_builds_normalized_default_seed_records() {
 }
 
 crate::define_config_registry! {
-    static SEALED: ConfigRegistry<Sealed>;
+    static SEALED: ConfigRegistry<Sealed> = [SealedSettings];
+}
+crate::define_config_group! {
+    group SealedSettings: ConfigGroup<Sealed>;
     const SIGNING_KEY: crate::system::SealedSecret =
         ("signing_key", crate::system::SealedSecret::default);
 }

@@ -168,6 +168,34 @@ fn a_finite_number_refuses_infinities_and_nan() {
     assert_eq!("1e-50".parse::<FiniteF32>().map(FiniteF32::get), Ok(0.0));
 }
 
+/// A constant takes exactly the values a conversion takes.
+#[test]
+fn a_finite_constant_takes_what_a_conversion_takes() {
+    const SCALE: FiniteF32 = FiniteF32::constant(11.5);
+    assert_eq!(SCALE, FiniteF32::try_from(11.5).unwrap());
+    for value in [
+        0.0,
+        -0.0,
+        -45.0,
+        f32::MAX,
+        f32::MIN,
+        f32::MIN_POSITIVE,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ] {
+        let constant = std::panic::catch_unwind(|| FiniteF32::constant(value));
+        assert_eq!(
+            constant.ok().map(FiniteF32::get).map(f32::to_bits),
+            FiniteF32::try_from(value)
+                .ok()
+                .map(FiniteF32::get)
+                .map(f32::to_bits),
+            "{value}"
+        );
+    }
+}
+
 #[cfg(feature = "serde")]
 #[test]
 fn a_value_deserializes_only_inside_its_range() {

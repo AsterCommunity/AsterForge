@@ -260,6 +260,12 @@ fn provisioning_uris_never_reallocate() {
 /// Generation gives the requested number of distinct codes in display form, and their hashes
 /// in the same order.
 #[test]
+fn recovery_codes_are_drawn_in_the_alphabet_they_are_read_in() {
+    let encoder = data_encoding::BASE32_NOPAD.specification().symbols;
+    assert_eq!(encoder.as_bytes(), super::recovery::BASE32_ALPHABET);
+}
+
+#[test]
 fn recovery_code_generation_gives_distinct_codes_and_their_hashes() {
     for count in [
         super::RecoveryCodeCount::new::<1>(),

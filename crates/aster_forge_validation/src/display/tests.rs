@@ -109,3 +109,84 @@ fn display_settings_report_only_the_field_label_and_limit() {
     assert_eq!(error.kind(), ValidationErrorKind::TooLong);
     assert_eq!(error.to_string(), "branding_favicon_url exceeds 512 bytes");
 }
+
+/// Texts around each rule of the bounded types: trimming, the bound, control characters,
+/// whitespace and the URL shapes.
+const CANDIDATES: &[&str] = &[
+    "",
+    "Aster",
+    " Aster",
+    "Aster ",
+    "\u{3000}Aster",
+    "Aster\u{85}",
+    "Aster Drive",
+    "a\u{7}b",
+    "a\u{9f}b",
+    "a\tb",
+    "\u{e9}t\u{e9}",
+    "aaaaaaaaaaaaaaaaaaaa",
+    "aaaaaaaaaaaaaaaaaaaaa",
+    "/favicon.svg",
+    "/favicon.svg?v=1",
+    "/ favicon.svg",
+    "https://cdn.example.com/icon.png",
+    "http://cdn.example.com/icon.png",
+    "javascript:alert(1)",
+    "favicon.svg",
+    "//cdn.example.com/icon.png",
+];
+
+/// Whether `from_static` takes `text`, run outside a constant, where a refusal panics.
+fn takes<T>(from_static: fn(&'static str) -> T, text: &'static str) -> bool {
+    std::panic::catch_unwind(|| from_static(text)).is_ok()
+}
+
+/// `from_static` takes exactly the texts the type stores unchanged, and stores them as given
+/// (URLs under a bound that admits the absolute ones, so both shapes are compared).
+#[test]
+fn from_static_takes_exactly_what_parsing_stores_unchanged() {
+    let urls_taken = CANDIDATES
+        .iter()
+        .filter(|text| takes(PublicAssetUrl::<Favicon>::from_static, text))
+        .count();
+    // "", the two paths, the two absolute URLs and the protocol-relative one.
+    assert_eq!(urls_taken, 6);
+    for &text in CANDIDATES {
+        let parsed = text.parse::<DisplayText<Title>>();
+        let unchanged = parsed.as_ref().is_ok_and(|value| value.as_str() == text);
+        assert_eq!(
+            takes(DisplayText::<Title>::from_static, text),
+            unchanged,
+            "{text:?}"
+        );
+        if unchanged {
+            assert_eq!(DisplayText::<Title>::from_static(text), parsed.unwrap());
+        }
+
+        let parsed = text.parse::<PublicAssetUrl<Favicon>>();
+        let unchanged = parsed.as_ref().is_ok_and(|value| value.as_str() == text);
+        assert_eq!(
+            takes(PublicAssetUrl::<Favicon>::from_static, text),
+            unchanged,
+            "{text:?}"
+        );
+        if unchanged {
+            assert_eq!(
+                PublicAssetUrl::<Favicon>::from_static(text),
+                parsed.unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn from_static_builds_constants() {
+    const TITLE: DisplayText<Title> = DisplayText::from_static("Aster");
+    const EMPTY: DisplayText<Title> = DisplayText::from_static("");
+    const FAVICON: PublicAssetUrl<Favicon> = PublicAssetUrl::from_static("/favicon.svg");
+    const NO_FAVICON: PublicAssetUrl<Favicon> = PublicAssetUrl::from_static("");
+    assert_eq!(TITLE.to_string(), "Aster");
+    assert_eq!(EMPTY, DisplayText::default());
+    assert_eq!(FAVICON.as_str(), "/favicon.svg");
+    assert_eq!(NO_FAVICON, PublicAssetUrl::default());
+}
