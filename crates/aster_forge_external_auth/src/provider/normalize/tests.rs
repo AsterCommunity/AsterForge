@@ -48,14 +48,23 @@ fn icon_url_allows_root_relative_and_https_or_loopback_http() {
 #[test]
 fn issuer_url_rejects_query_and_strips_trailing_slash() {
     assert_eq!(
-        normalize_issuer_url_input(Some("https://id.example.com/".to_string()), true, 512).unwrap(),
+        normalize_issuer_url_input(
+            Some("https://id.example.com/".to_string()),
+            EndpointRequirement::Required,
+            512
+        )
+        .unwrap(),
         Some("https://id.example.com".to_string())
     );
     assert!(
-        normalize_issuer_url_input(Some("https://id.example.com/?x=1".to_string()), true, 512)
-            .is_err()
+        normalize_issuer_url_input(
+            Some("https://id.example.com/?x=1".to_string()),
+            EndpointRequirement::Required,
+            512
+        )
+        .is_err()
     );
-    assert!(normalize_issuer_url_input(None, true, 512).is_err());
+    assert!(normalize_issuer_url_input(None, EndpointRequirement::Required, 512).is_err());
 }
 
 #[test]
@@ -186,13 +195,17 @@ fn url_and_path_refusals_name_the_field_and_the_rule() {
         ("icon_url", Problem::ContainsWhitespace)
     );
     assert_eq!(
-        refusal(normalize_issuer_url_input(None, true, 512)),
+        refusal(normalize_issuer_url_input(
+            None,
+            EndpointRequirement::Required,
+            512
+        )),
         ("issuer_url", Problem::Empty)
     );
     assert_eq!(
         refusal(normalize_issuer_url_input(
             Some("https://id.example.com/?x=1".to_string()),
-            true,
+            EndpointRequirement::Required,
             512
         )),
         ("issuer_url", Problem::HasQuery)
@@ -201,8 +214,7 @@ fn url_and_path_refusals_name_the_field_and_the_rule() {
         refusal(normalize_manual_endpoint_input(
             Some("https://id.example.com/token#f".to_string()),
             "token_url",
-            false,
-            true,
+            EndpointRequirement::Optional,
             2048
         )),
         ("token_url", Problem::HasFragment)
@@ -211,8 +223,7 @@ fn url_and_path_refusals_name_the_field_and_the_rule() {
         refusal(normalize_manual_endpoint_input(
             Some("http://id.example.com/token".to_string()),
             "token_url",
-            false,
-            true,
+            EndpointRequirement::Optional,
             2048
         )),
         ("token_url", Problem::NotHttps)
@@ -221,8 +232,7 @@ fn url_and_path_refusals_name_the_field_and_the_rule() {
         refusal(normalize_manual_endpoint_input(
             Some("https://id.example.com/token".to_string()),
             "token_url",
-            false,
-            false,
+            EndpointRequirement::Unsupported,
             2048
         )),
         ("token_url", Problem::NotSupported)
@@ -231,8 +241,7 @@ fn url_and_path_refusals_name_the_field_and_the_rule() {
         refusal(normalize_manual_endpoint_input(
             Some("not a url".to_string()),
             "token_url",
-            false,
-            true,
+            EndpointRequirement::Optional,
             2048
         )),
         ("token_url", Problem::NotUrl(_))
@@ -296,4 +305,58 @@ fn serialized_allowed_domains_match_serde_json() {
         parse_allowed_domains(Some(&stored)).expect("decodes"),
         domains
     );
+}
+
+/// What each requirement does with a value and without one, for a manual endpoint and for the
+/// issuer: `Required` refuses nothing, `Unsupported` refuses a value, `Optional` takes either.
+#[test]
+fn every_requirement_decides_with_and_without_a_value() {
+    use EndpointRequirement::{Optional, Required, Unsupported};
+
+    enum Expected {
+        Kept,
+        Absent,
+        Refused(Problem),
+    }
+
+    let value = || Some("https://id.example.com/path".to_string());
+    for (input, requirement, expected) in [
+        (None, Required, Expected::Refused(Problem::Empty)),
+        (None, Optional, Expected::Absent),
+        (None, Unsupported, Expected::Absent),
+        (value(), Required, Expected::Kept),
+        (value(), Optional, Expected::Kept),
+        (
+            value(),
+            Unsupported,
+            Expected::Refused(Problem::NotSupported),
+        ),
+    ] {
+        let label = format!("{input:?} {requirement:?}");
+        let endpoint =
+            normalize_manual_endpoint_input(input.clone(), "token_url", requirement, 2048);
+        let issuer = normalize_issuer_url_input(input, requirement, 512);
+        match expected {
+            Expected::Kept => {
+                assert_eq!(
+                    endpoint.unwrap().as_deref(),
+                    Some("https://id.example.com/path"),
+                    "{label}"
+                );
+                assert_eq!(
+                    issuer.unwrap().as_deref(),
+                    Some("https://id.example.com/path"),
+                    "{label}"
+                );
+            }
+            Expected::Absent => {
+                assert_eq!(endpoint.unwrap(), None, "{label}");
+                assert_eq!(issuer.unwrap(), None, "{label}");
+            }
+            Expected::Refused(problem) => {
+                assert_eq!(refusal(endpoint), ("token_url", problem), "{label}");
+                assert_eq!(refusal(issuer), ("issuer_url", problem), "{label}");
+            }
+        }
+    }
 }

@@ -8,8 +8,8 @@
     reason = "test code: a panic fails the test"
 )]
 use aster_forge_panic::{
-    DiagnosticSink, InstallOutcome, PanicHookConfig, PanicOutput, PublicDiagnostic, ReportWriter,
-    StderrFallback, install_panic_hook,
+    DiagnosticSink, InstallOutcome, PanicHookConfig, PanicOutput, PrivateReport, PublicDiagnostic,
+    ReportWriter, StderrFallback, install_panic_hook,
 };
 use aster_forge_test::temp::TestTempDir;
 use std::io::{self, Write};
@@ -21,7 +21,7 @@ impl DiagnosticSink for JsonSink {
         writeln!(
             io::stderr(),
             "{}",
-            serde_json::json!({"code":"internal_error", "timestamp":event.timestamp, "report_written":event.report_written})
+            serde_json::json!({"code":"internal_error", "timestamp":event.timestamp, "report_written": event.report == PrivateReport::Written})
         )
     }
 }

@@ -166,11 +166,18 @@ struct WorkDependency {
     future: SharedRead,
 }
 
+/// Whether shared hydration work reads a whole revision or one range of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WorkSpan {
+    Whole,
+    Range,
+}
+
 struct WorkEntry {
     content: HydrationContentKey,
     start: u64,
     end: u64,
-    whole: bool,
+    span: WorkSpan,
     future: SharedRead,
     waiter_count: usize,
 }
@@ -283,7 +290,7 @@ impl HydrationCoordinator {
         if let Some((id, entry)) = state
             .work
             .iter_mut()
-            .find(|(_, entry)| entry.content == *content && entry.whole)
+            .find(|(_, entry)| entry.content == *content && entry.span == WorkSpan::Whole)
         {
             entry.waiter_count = entry.waiter_count.saturating_add(1);
             return Ok(vec![WorkDependency {
@@ -302,7 +309,7 @@ impl HydrationCoordinator {
             request,
             0,
             content.expected_size,
-            true,
+            WorkSpan::Whole,
         )?;
         if let Some(entry) = state.work.get_mut(&dependency.id) {
             entry.waiter_count = 1;
@@ -319,7 +326,7 @@ impl HydrationCoordinator {
         let mut state = lock(&self.state);
         if let Some((id, entry)) = state.work.iter_mut().find(|(_, entry)| {
             entry.content == *content
-                && !entry.whole
+                && entry.span == WorkSpan::Range
                 && entry.start == offset
                 && entry.end == offset
         }) {
@@ -340,7 +347,7 @@ impl HydrationCoordinator {
             request,
             offset,
             offset,
-            false,
+            WorkSpan::Range,
         )?;
         if let Some(entry) = state.work.get_mut(&dependency.id) {
             entry.waiter_count = 1;
@@ -364,7 +371,9 @@ impl HydrationCoordinator {
             .take_while(|(start, _, _)| *start < physical_end)
             .filter_map(|(start, end, id)| {
                 let entry = state.work.get(id)?;
-                if entry.whole || ranges_overlap(physical_start, physical_end, *start, *end) {
+                if entry.span == WorkSpan::Whole
+                    || ranges_overlap(physical_start, physical_end, *start, *end)
+                {
                     Some(WorkDependency {
                         id: *id,
                         start: *start,
@@ -428,7 +437,15 @@ fn insert_range_work(
         original_request.expected_size(),
         range,
     );
-    insert_work(state, backend, content, &request, start, end, false)
+    insert_work(
+        state,
+        backend,
+        content,
+        &request,
+        start,
+        end,
+        WorkSpan::Range,
+    )
 }
 
 fn insert_work(
@@ -438,7 +455,7 @@ fn insert_work(
     request: &ContentReadRequest,
     start: u64,
     end: u64,
-    whole: bool,
+    span: WorkSpan,
 ) -> HydrationResult<WorkDependency> {
     let id = state.next_work_id;
     state.next_work_id = state.next_work_id.checked_add(1).ok_or_else(|| {
@@ -459,7 +476,7 @@ fn insert_work(
             content,
             start,
             end,
-            whole,
+            span,
             future: future.clone(),
             waiter_count: 0,
         },

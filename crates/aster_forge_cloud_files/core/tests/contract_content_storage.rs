@@ -6,8 +6,8 @@ use aster_forge_cloud_files_core::{
     ByteRange, CloudFilesCoreError, CloudFilesStoreErrorKind, ContentCacheKey,
     ContentEvictionBegin, ContentEvictionBlocker, ContentEvictionDecision, ContentEvictionIntent,
     ContentEvictionOperationId, ContentEvictionTarget, ContentLeaseId, ContentLeaseKind,
-    ContentRangeSet, ContentRevision, ContentStorageEntry, ContentStorageMode, ContentStorageStore,
-    LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
+    ContentPin, ContentRangeSet, ContentRevision, ContentStorageEntry, ContentStorageMode,
+    ContentStorageStore, LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
     PlatformMaterializationState, SessionGeneration, StoreWriteStatus,
 };
 
@@ -88,25 +88,34 @@ fn cache_identity_survives_rename_and_separates_content_revisions() {
 #[test]
 fn sparse_ranges_merge_overlap_and_adjacency_without_exceeding_size() {
     let mut ranges = ContentRangeSet::new();
-    assert!(ranges.insert(range(8, 4), 20).expect("range should fit"));
-    assert!(ranges.insert(range(0, 4), 20).expect("range should fit"));
-    assert!(
+    assert_eq!(
+        ranges.insert(range(8, 4), 20).expect("range should fit"),
+        StoreWriteStatus::Applied
+    );
+    assert_eq!(
+        ranges.insert(range(0, 4), 20).expect("range should fit"),
+        StoreWriteStatus::Applied
+    );
+    assert_eq!(
         ranges
             .insert(range(4, 4), 20)
-            .expect("adjacent range should merge")
+            .expect("adjacent range should merge"),
+        StoreWriteStatus::Applied
     );
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(10, 6), 20)
-            .expect("overlapping range should merge")
+            .expect("overlapping range should merge"),
+        StoreWriteStatus::Applied
     );
     assert_eq!(ranges.ranges(), &[range(0, 16)]);
     assert!(ranges.covers(range(3, 9)));
     assert!(!ranges.is_complete(20));
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(16, 4), 20)
-            .expect("tail range should complete coverage")
+            .expect("tail range should complete coverage"),
+        StoreWriteStatus::Applied
     );
     assert_eq!(ranges.ranges(), &[range(0, 20)]);
     assert!(ranges.is_complete(20));
@@ -194,7 +203,9 @@ fn eviction_blockers_are_complete_and_deterministically_ordered() {
         ContentStorageMode::Hybrid,
         16,
     );
-    entry.set_pinned(true).expect("pin should succeed");
+    entry
+        .set_pinned(ContentPin::Pinned)
+        .expect("pin should succeed");
     entry
         .mark_dirty(local_snapshot(&backend, 1, "dirty-1"))
         .expect("dirty snapshot should be recorded");

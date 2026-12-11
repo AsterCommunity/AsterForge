@@ -118,6 +118,8 @@ url.workspace = true
 [dev-dependencies]
 # `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
 actix-web = { workspace = true, features = ["macros"] }
+# The ID token claims' times in the profile tests.
+chrono.workspace = true
 # The token-reply tests' clock.
 aster_forge_db = { workspace = true, features = ["test-support"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }
