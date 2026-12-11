@@ -84,6 +84,8 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     })
     .await
     .expect("released");
+    // Before the creation: it seeds account 2, which the creation would otherwise take.
+    let finish = finish_review_size(&world, &flows).await;
     let (username, email) = (
         UsernamePolicy::ASCII_4_TO_16
             .parse("carol")
@@ -107,7 +109,6 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     })
     .await
     .expect("created");
-    let finish = finish_review_size(&world, &flows).await;
     assert!(
         administer <= ADMINISTER
             && delete <= DELETE
