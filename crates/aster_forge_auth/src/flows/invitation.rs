@@ -60,7 +60,8 @@ pub enum InvitationIssue {
     /// The invitation, pending; its link is in the outbox. Any earlier pending invitation to the
     /// address was revoked with its link. After the commit, wake the outbox's consumer.
     Issued(Invitation),
-    /// A live account has the address: nothing was written. It signs in, or resets its password.
+    /// A live account has the address: nothing was written but the address's allowance slot. It
+    /// signs in, or resets its password.
     EmailTaken,
     /// The address received its invitation mails for now: nothing was written.
     AllowanceUsedUp {
@@ -152,11 +153,13 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// administrator's role, say), as for [`Self::create_account_in`]; so are its address rules.
     ///
     /// In order: `by` locked and its session judged under the lock
-    /// ([`InvitationIssue::SignInAgain`]); who has the address (a plain read:
-    /// [`InvitationIssue::EmailTaken`]); the address's allowance (one a minute, five a day; its
+    /// ([`InvitationIssue::SignInAgain`]); the address's allowance (one a minute, five a day; its
     /// slots also make two issues to one address wait for each other:
-    /// [`InvitationIssue::AllowanceUsedUp`]); the address's pending invitations under their locks,
-    /// each revoked as the invitation lifecycle decides; the new row, its link and the mail.
+    /// [`InvitationIssue::AllowanceUsedUp`], nothing written); who has the address (a plain read:
+    /// [`InvitationIssue::EmailTaken`], which keeps the allowance slot it took: an issue to an
+    /// address with an account still counts against it); the address's pending invitations, each
+    /// locked by its key and revoked as the invitation lifecycle decides; the new row, its link
+    /// and the mail.
     ///
     /// # Errors
     ///
@@ -188,28 +191,9 @@ impl<H: AccountHooks> AccountFlows<H> {
                 ActorLock::Locked(actor) => actor,
                 ActorLock::SignInAgain => return Ok(InvitationIssue::SignInAgain),
             };
-            let owner = match inner
-                .accounts
-                .find_login_in(&auth.transaction(), &LoginIdentifier::Email(email.clone()))
-                .await?
-            {
-                Some(_) => AddressOwner::LiveAccount,
-                None => AddressOwner::Nobody,
-            };
-            let issue = match invitation::next(
-                State::Absent,
-                invitation::Event::Issue { address: owner },
-            ) {
-                Ok(issue) => issue,
-                Err(invitation::Reason::EmailTaken) => return Ok(InvitationIssue::EmailTaken),
-                Err(invitation::Reason::Exists | invitation::Reason::NotPending) => {
-                    return Err(FlowError::LifecycleMismatch);
-                }
-            };
-            if issue.effects != [Effect::Insert, Effect::MailLink] || issue.state != State::Pending
-            {
-                return Err(FlowError::LifecycleMismatch);
-            }
+            // The allowance first: its slots are locked rows (no plain read before them), and they
+            // make two issues to one address wait for each other, so the plain reads below begin
+            // their `MySQL` snapshot after the other issue committed.
             let cooldown: AuthTxn<'t, Cooldown, NoAccount> = auth.advance();
             if let AllowanceDecision::UsedUp { retry_after } = inner
                 .cooldowns
@@ -223,17 +207,46 @@ impl<H: AccountHooks> AccountFlows<H> {
             {
                 return Ok(InvitationIssue::AllowanceUsedUp { retry_after });
             }
-            let token: AuthTxn<'t, Token, NoAccount> = cooldown.advance();
-            for pending in inner
+            let owner = match inner
                 .accounts
-                .lock_pending_invitations_in(&token.transaction(), email)
+                .find_login_in(
+                    &cooldown.transaction(),
+                    &LoginIdentifier::Email(email.clone()),
+                )
                 .await?
             {
+                Some(_) => AddressOwner::LiveAccount,
+                None => AddressOwner::Nobody,
+            };
+            let issue = match invitation::next(State::Absent, invitation::Event::Issue { address: owner }) {
+                Ok(issue) => issue,
+                Err(invitation::Reason::EmailTaken) => return Ok(InvitationIssue::EmailTaken),
+                Err(invitation::Reason::Exists | invitation::Reason::NotPending) => {
+                    return Err(FlowError::LifecycleMismatch);
+                }
+            };
+            if issue.effects != [Effect::Insert, Effect::MailLink] || issue.state != State::Pending {
+                return Err(FlowError::LifecycleMismatch);
+            }
+            let token: AuthTxn<'t, Token, NoAccount> = cooldown.advance();
+            let pending = inner
+                .accounts
+                .pending_invitation_ids(&token.transaction(), email)
+                .await?;
+            for id in pending {
+                // Gone meanwhile, or ended since the read: nothing to supersede.
+                let Some(locked) = inner
+                    .accounts
+                    .lock_invitation_in(&token.transaction(), id)
+                    .await?
+                else {
+                    continue;
+                };
                 // An expired one stays as it is: its link is dead already.
                 if let Ok(superseded) =
-                    invitation::next(pending.invitation.state(), invitation::Event::Supersede)
+                    invitation::next(locked.invitation.state(), invitation::Event::Supersede)
                 {
-                    self.revoke_written_in(&token, pending, &superseded).await?;
+                    self.revoke_written_in(&token, locked, &superseded).await?;
                 }
             }
             let ttl = policy.invitation_lifetime();

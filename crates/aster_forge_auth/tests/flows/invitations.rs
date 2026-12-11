@@ -348,10 +348,14 @@ pub(super) async fn taken_expired_and_allowance(backend: Backend) {
     ));
     assert!(listed(&world).await.is_empty(), "no invitation");
     assert!(invitation_mails(&world).await.is_empty(), "no mail");
-    assert_eq!(
-        count(&world, "aster_forge_auth_verification_cooldowns").await,
-        0,
-        "no allowance taken"
+    assert!(
+        matches!(
+            issue(&world, &flows, "user1@example.com")
+                .await
+                .expect("answered"),
+            InvitationIssue::AllowanceUsedUp { .. }
+        ),
+        "the refused issue counted against the address's allowance"
     );
 
     let expiring = issued(&world, &flows, "kim@example.com").await;

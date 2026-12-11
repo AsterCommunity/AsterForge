@@ -326,34 +326,31 @@ impl AccountStore {
         }))
     }
 
-    /// Locks the invitations of `email` still stored as pending (expired ones too), by a locking
-    /// read, which sees what committed before it (a plain read on `MySQL` would see the
-    /// transaction's snapshot), and judges them at the clock read after the locks.
+    /// The ids of the invitations of `email` still stored as pending (expired ones too), in id
+    /// order, by a plain read: the issue locks each by its primary key afterwards
+    /// ([`Self::lock_invitation_in`]) and judges it under that lock. A plain read, not a locking
+    /// one: a locking read that matches nothing locks the index gap on `MySQL`, where the issue's
+    /// insert then meets another issue's. The issue makes the read after the address's allowance
+    /// (a locking read), so on `MySQL` its snapshot begins after an issue to the same address that
+    /// held the allowance committed.
     #[cfg(feature = "flows")]
-    pub(crate) async fn lock_pending_invitations_in(
+    pub(crate) async fn pending_invitation_ids(
         &self,
-        txn: &impl InTransaction,
+        conn: &impl ConnectionTrait,
         email: &NormalizedEmail,
-    ) -> Result<Vec<LockedInvitation>> {
-        let locked = Entity::find()
+    ) -> Result<Vec<InvitationId>> {
+        Ok(Entity::find()
+            .select_only()
+            .column(Column::Id)
             .filter(Column::Email.eq(email.as_str()))
             .filter(Column::Status.eq(PENDING))
             .order_by_asc(Column::Id)
-            .all_for_update(txn)
-            .await?;
-        let Some(last) = locked.last() else {
-            return Ok(Vec::new());
-        };
-        let locked_at = self.clock().now(last).map_err(AccountStoreError::Clock)?;
-        locked
+            .into_tuple::<i64>()
+            .all(conn)
+            .await?
             .into_iter()
-            .map(|row| {
-                Ok(LockedInvitation {
-                    invitation: Invitation::of(row.into_row(), locked_at)?,
-                    locked_at,
-                })
-            })
-            .collect()
+            .map(InvitationId)
+            .collect())
     }
 
     /// Inserts a pending invitation of `email`, issued by `issued_by`, its times read from the
