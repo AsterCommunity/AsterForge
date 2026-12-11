@@ -1,4 +1,5 @@
 //! Creating and extending the file, overrides, typed errors and refused file kinds.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

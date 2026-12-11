@@ -1,4 +1,5 @@
 //! The read-only path, inline tables, empty secrets and file permissions.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

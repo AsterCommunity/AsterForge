@@ -283,7 +283,7 @@ fn parse_template(
             table = item
                 .as_table_like()
                 .ok_or_else(|| TemplateError::NotATable {
-                    name: secret.table[..=depth].join("."),
+                    name: write::dotted_prefix(secret.table, depth),
                 })?;
         }
         if found && is_present(table.get(secret.key)) {
