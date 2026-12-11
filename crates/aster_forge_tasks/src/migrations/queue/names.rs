@@ -79,40 +79,6 @@ pub(crate) const FINISHED_INDEX: &str = "idx_aster_forge_tasks_finished";
 pub(crate) const QUARANTINED_INDEX: &str = "idx_aster_forge_tasks_quarantined";
 /// One task per dedupe key within a namespace.
 pub(crate) const DEDUPE_UNIQUE_INDEX: &str = "idx_aster_forge_tasks_dedupe";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    ID,
-    NAMESPACE,
-    KIND,
-    STATUS,
-    DISPLAY_NAME,
-    TARGET,
-    DEDUPE_KEY,
-    SUBJECT,
-    PAYLOAD_JSON,
-    RESULT_JSON,
-    STATE_JSON,
-    STEPS_JSON,
-    PROGRESS_CURRENT,
-    PROGRESS_TOTAL,
-    STATUS_TEXT,
-    ATTEMPT_COUNT,
-    NEXT_RUN_AT,
-    PROCESSING_TOKEN,
-    LEASE_EXPIRES_AT,
-    LAST_HEARTBEAT_AT,
-    PROCESSING_STARTED_AT,
-    CLAIMED_BY,
-    STARTED_AT,
-    FINISHED_AT,
-    ERROR_CODE,
-    LAST_ERROR,
-    FAILURE_RETRY,
-    CREATED_AT,
-    UPDATED_AT,
-    QUARANTINED_AT,
-];
 
 /// The lane table: one row per declared lane, the lock a claim serializes its quota on.
 pub(crate) const LANES_TABLE: &str = "aster_forge_task_lanes";
@@ -122,9 +88,6 @@ pub(crate) const LANE_NAMESPACE: &str = "namespace";
 pub(crate) const LANE: &str = "lane";
 /// The lane table's primary key.
 pub(crate) const LANES_PRIMARY_KEY: &str = "pk-aster_forge_task_lanes";
-/// Every lane column, in table order.
-#[cfg(test)]
-pub(crate) const LANE_COLUMNS: &[&str] = &[LANE_NAMESPACE, LANE];
 
 /// The widest namespace: a reverse-DNS identifier.
 pub(crate) const NAMESPACE_WIDTH: u32 = 128;

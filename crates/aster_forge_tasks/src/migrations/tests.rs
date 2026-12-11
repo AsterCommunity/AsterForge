@@ -25,6 +25,58 @@ use crate::queue::store::entity::{lane as lane_entity, task as task_entity};
 use crate::scheduled::store::entity;
 use crate::{ScheduledTaskDbStore, TaskStore};
 
+/// Every scheduled-task column, in table order.
+const SCHEDULED_COLUMNS: &[&str] = &[
+    names::ID,
+    names::NAMESPACE,
+    names::NAME,
+    names::DISPLAY_NAME,
+    names::NEXT_RUN_AT,
+    names::CLAIM_OWNER_ID,
+    names::CLAIM_EXPIRES_AT,
+    names::LAST_CLAIMED_AT,
+    names::LAST_FINISHED_AT,
+    names::CREATED_AT,
+    names::UPDATED_AT,
+];
+
+/// Every task column, in table order.
+const TASK_COLUMNS: &[&str] = &[
+    task_names::ID,
+    task_names::NAMESPACE,
+    task_names::KIND,
+    task_names::STATUS,
+    task_names::DISPLAY_NAME,
+    task_names::TARGET,
+    task_names::DEDUPE_KEY,
+    task_names::SUBJECT,
+    task_names::PAYLOAD_JSON,
+    task_names::RESULT_JSON,
+    task_names::STATE_JSON,
+    task_names::STEPS_JSON,
+    task_names::PROGRESS_CURRENT,
+    task_names::PROGRESS_TOTAL,
+    task_names::STATUS_TEXT,
+    task_names::ATTEMPT_COUNT,
+    task_names::NEXT_RUN_AT,
+    task_names::PROCESSING_TOKEN,
+    task_names::LEASE_EXPIRES_AT,
+    task_names::LAST_HEARTBEAT_AT,
+    task_names::PROCESSING_STARTED_AT,
+    task_names::CLAIMED_BY,
+    task_names::STARTED_AT,
+    task_names::FINISHED_AT,
+    task_names::ERROR_CODE,
+    task_names::LAST_ERROR,
+    task_names::FAILURE_RETRY,
+    task_names::CREATED_AT,
+    task_names::UPDATED_AT,
+    task_names::QUARANTINED_AT,
+];
+
+/// Every lane column, in table order.
+const LANE_COLUMNS: &[&str] = &[task_names::LANE_NAMESPACE, task_names::LANE];
+
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 #[test]
 fn the_entity_uses_the_migration_names() {
@@ -32,21 +84,21 @@ fn the_entity_uses_the_migration_names() {
     assert_eq!(spec.table(), names::TABLE);
     assert_eq!(
         spec.columns(),
-        names::COLUMNS,
+        SCHEDULED_COLUMNS,
         "entity columns, in table order"
     );
     let tasks = TableSpec::of::<task_entity::Entity>();
     assert_eq!(tasks.table(), task_names::TABLE);
     assert_eq!(
         tasks.columns(),
-        task_names::COLUMNS,
+        TASK_COLUMNS,
         "task columns, in table order"
     );
     let lanes = TableSpec::of::<lane_entity::Entity>();
     assert_eq!(lanes.table(), task_names::LANES_TABLE);
     assert_eq!(
         lanes.columns(),
-        task_names::LANE_COLUMNS,
+        LANE_COLUMNS,
         "lane columns, in table order"
     );
 }
