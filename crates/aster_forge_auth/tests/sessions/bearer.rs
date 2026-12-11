@@ -23,11 +23,7 @@ async fn issue_bearer(
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
-    let accounts = AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store");
+    let accounts = AccountStore::connect(&ready, ()).expect("store");
     let sessions = sessions_at(db, signed_in).await;
     let no_second = NoSecondFactors::connect(&ready)
         .await
@@ -185,15 +181,9 @@ pub(super) async fn a_bearer_session_is_live_until_it_ends(backend: Backend) {
 pub(super) async fn a_rotation_replaces_the_token_once(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let (session, first) = bearer_session(&db, &alice, T0, KEEP).await;
     assert!(
         rotated(&db, bob.id(), &first, T0 + 10).await.is_none(),
@@ -475,15 +465,9 @@ pub(super) async fn concurrent_rotations_get_one_token(backend: Backend) {
 pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let (session, token) = bearer_session(&db, &alice, T0, KEEP).await;
     let mut connections = independent_connections(&database, 1).await;
     let probe = connections.pop().expect("probe");

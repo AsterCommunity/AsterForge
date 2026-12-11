@@ -22,7 +22,7 @@ use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
     m20261209_000003_username_holds, m20261210_000002_first_account, migrations, names,
 };
-use crate::accounts::{AccountStore, AccountStoreError, NewAccount, NewStanding};
+use crate::accounts::{AccountStore, AccountStoreError, NewAccount};
 use crate::accounts::{first_account, holds};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
@@ -307,7 +307,6 @@ fn new_account<'a>(
         username,
         email,
         password,
-        standing: NewStanding::Assumed,
         must_change_password: false,
     }
 }

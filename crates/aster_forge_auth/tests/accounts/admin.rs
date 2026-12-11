@@ -68,15 +68,9 @@ pub(super) async fn administer_with(
 pub(super) async fn an_administrator_is_judged_and_the_target_held(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let session = session_of(&db, &alice, T0).await;
     let bobs = session_of(&db, &bob, T0).await;
     let by_alice = Actor::Session(&session);
@@ -211,15 +205,9 @@ pub(super) async fn a_purge_locks_deleted_accounts_only(backend: Backend) {
 pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     assert!(alice.id() < bob.id());
     let bobs = session_of(&db, &bob, T0).await;
     let mut connections = independent_connections(&database, 3).await;
@@ -282,15 +270,9 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
 pub(super) async fn an_administrator_ends_another_accounts_sessions(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let (admin, bobs) = (
         session_of(&db, &alice, T0).await,
         session_of(&db, &bob, T0).await,
@@ -355,15 +337,9 @@ pub(super) async fn an_administrator_ends_another_accounts_sessions(backend: Bac
 pub(super) async fn an_administrator_may_need_a_recent_sign_in(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let admin = session_of(&db, &alice, T0).await;
     let by_alice = Actor::Session(&admin);
     clock.set(at(T0 + 600));

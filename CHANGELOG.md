@@ -2012,6 +2012,24 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A registration goes through the account flows, and its window follows the flow policy
+  (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
+  `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so
+  `AccountFlows::set_policy` changes it for the next registration; a registration already made
+  keeps the `registration_expires_at` (and name hold) it was given. `AccountStore::connect(&ready,
+  ())`; `FlowStores::connect` loses its window argument; `RegistrationWindow` and its bounds are
+  `aster_forge_auth::flows::{RegistrationWindow, RegistrationWindowBounds}`.
+  `AccountFlows::register_in(auth, NewRegistration { username, email, password, standing })` is
+  the one way a registration creates its account and replaces `AccountStore::create` with
+  `NewStanding::AwaitingActivation`, `AccountFlows::activation_mail` and
+  `AccountFlows::hold_taken_address_in`: it answers `Registration::Created { created, mail }`
+  (`mail` when the account awaits activation), `AddressTaken(notice)` (awaiting activation: the
+  name held), `EmailTaken` (assumed: not hidden) or `UsernameTaken`, and refuses with
+  `FlowError::Disabled` while password sign-in is off. `NewStanding` moves to `flows`;
+  `NewAccount` loses `standing` (`AccountStore::create` makes an assumed account: an
+  administrator's, an invitation's); `TakenAddress` keeps only the witness;
+  `FlowError::NotAwaitingActivation` is removed.
+
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.
   `define_config_registry!` declares the marker and lists the groups,

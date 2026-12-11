@@ -153,8 +153,8 @@ impl<E> std::fmt::Display for Abort<E> {
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// Removes what a registration leaves when it is never activated, once its registration
-    /// window (the account store's [`RegistrationWindow`](crate::accounts::RegistrationWindow)
-    /// from the registration) has ended: the hold on its name and, with a free address, the
+    /// window (the policy's [`RegistrationWindow`](super::RegistrationWindow) at the
+    /// registration) has ended: the hold on its name and, with a free address, the
     /// account. Run it periodically, as the products' one registration upkeep. Imported accounts
     /// have no window and are never removed this way.
     ///

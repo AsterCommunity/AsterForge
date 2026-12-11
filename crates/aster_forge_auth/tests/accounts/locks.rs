@@ -27,15 +27,9 @@ pub(super) async fn a_lock_finds_live_accounts_only(backend: Backend) {
         locked(&db, &store, AccountId::new(alice.id().get() + 1)).await,
         None
     );
-    let disabled = create_with(
-        &db,
-        &store,
-        "frank",
-        "frank@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let disabled = create_with(&db, &store, "frank", "frank@example.com")
+        .await
+        .account();
     execute(
         &db,
         &format!(
@@ -88,15 +82,7 @@ pub(super) async fn a_first_factor_counts_only_at_its_version(backend: Backend) 
             .is_some()
     );
 
-    let pending = create_with(
-        &db,
-        &store,
-        "grace",
-        "grace@example.com",
-        NewStanding::AwaitingActivation,
-    )
-    .await
-    .account();
+    let pending = awaiting_activation(&db, &store, "grace", "grace@example.com").await;
     assert_eq!(
         signed_in(&db, &store, &passkey_of(&pending)).await,
         None,
@@ -169,15 +155,9 @@ pub(super) async fn a_session_is_judged_under_the_lock(backend: Backend) {
     }
     clock.set(at(T0));
 
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let bobs = session_of(&db, &bob, T0).await;
     execute(
         &db,

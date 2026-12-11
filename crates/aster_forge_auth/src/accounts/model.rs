@@ -30,7 +30,7 @@ impl AccountStatus {
 }
 
 /// Who stands behind the account's email address. Products read it; only the store writes it, and
-/// no method takes one ([`NewStanding`] is what a product may choose).
+/// no method takes one (`flows::NewStanding` is what a registration may choose).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EmailStanding {
     /// Registered and not activated yet: cannot sign in.
@@ -80,31 +80,31 @@ impl EmailStanding {
     }
 }
 
-/// The standing a product may create an account with: an address is proven by its owner, never by
-/// the code that creates the account.
-///
-/// ```compile_fail,E0599
-/// let _ = aster_forge_auth::accounts::NewStanding::Proven;
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NewStanding {
-    /// The account waits for its activation mail and cannot sign in before.
-    AwaitingActivation,
-    /// The account can sign in at once (activation is off, or an administrator created it).
+/// The standing [`AccountStore`](super::AccountStore) inserts a row with: assumed, or awaiting
+/// activation for a registration window, which only the account flows' policy gives.
+#[derive(Clone, Copy)]
+pub(crate) enum RowStanding {
+    /// A registration awaiting activation: its window ends this long after the name's claim.
+    #[cfg(feature = "flows")]
+    AwaitingActivation(crate::shared::setting::RegistrationWindow),
+    /// Assumed.
     Assumed,
 }
 
-impl From<NewStanding> for EmailStanding {
-    fn from(standing: NewStanding) -> Self {
+impl From<RowStanding> for EmailStanding {
+    fn from(standing: RowStanding) -> Self {
         match standing {
-            NewStanding::AwaitingActivation => Self::AwaitingActivation,
-            NewStanding::Assumed => Self::Assumed,
+            #[cfg(feature = "flows")]
+            RowStanding::AwaitingActivation(_) => Self::AwaitingActivation,
+            RowStanding::Assumed => Self::Assumed,
         }
     }
 }
 
-/// A new account for [`AccountStore::create`](super::AccountStore::create). The store generates its
-/// id and public id. `Debug` hides the address and the hash.
+/// A new account for [`AccountStore::create`](super::AccountStore::create), created assumed: an
+/// administrator's, or an invitation's. A registration goes through `AccountFlows::register_in`
+/// (feature `flows`), which also chooses whether it awaits activation. The store generates its id
+/// and public id. `Debug` hides the address and the hash.
 #[derive(Clone, Copy, Debug)]
 pub struct NewAccount<'a> {
     /// The username, unique among all accounts that ever existed.
@@ -113,20 +113,18 @@ pub struct NewAccount<'a> {
     pub email: &'a NormalizedEmail,
     /// The password's hash.
     pub password: &'a PasswordHash,
-    /// Whether the account waits for activation.
-    pub standing: NewStanding,
     /// Whether the user has to choose a new password first (an administrator set this one).
     pub must_change_password: bool,
 }
 
-/// The row `AccountStore` inserts: a product's [`NewAccount`], or an account a provider vouched
-/// for, which has no password (the account flows).
+/// The row `AccountStore` inserts: a product's [`NewAccount`], a registration (the account
+/// flows), or an account a provider vouched for, which has no password (the external sign-in).
 #[derive(Clone, Copy)]
 pub(crate) struct NewRow<'a> {
     pub(crate) username: &'a Username,
     pub(crate) email: &'a NormalizedEmail,
     pub(crate) password: Option<&'a PasswordHash>,
-    pub(crate) standing: NewStanding,
+    pub(crate) standing: RowStanding,
     pub(crate) must_change_password: bool,
 }
 
@@ -136,7 +134,7 @@ impl<'a> From<NewAccount<'a>> for NewRow<'a> {
             username: new.username,
             email: new.email,
             password: Some(new.password),
-            standing: new.standing,
+            standing: RowStanding::Assumed,
             must_change_password: new.must_change_password,
         }
     }

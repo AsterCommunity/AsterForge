@@ -18,9 +18,7 @@ use std::sync::Arc;
 use aster_forge_auth::AccountId;
 use aster_forge_auth::AuthConnection;
 use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
-use aster_forge_auth::accounts::{
-    Account, AccountStore, AccountStoreError, Created, NewAccount, NewStanding,
-};
+use aster_forge_auth::accounts::{Account, AccountStore, AccountStoreError, Created, NewAccount};
 use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
@@ -179,11 +177,7 @@ async fn store(db: &DatabaseConnection) -> AccountStore {
     )
     .await
     .expect("migrate");
-    AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store")
+    AccountStore::connect(&ready, ()).expect("store")
 }
 
 /// The legacy users table of `shape`, as the products create it.
@@ -525,7 +519,6 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
                     username: &username,
                     email: &email,
                     password: &password,
-                    standing: NewStanding::Assumed,
                     must_change_password: false,
                 },
             )

@@ -585,11 +585,7 @@ async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Sto
     Stores {
         mfa: MfaStore::connect(&ready, keys.clone()).expect("store"),
         flows: flows_on(db, clock.clone(), keys.clone()).await,
-        accounts: AccountStore::connect(
-            &system,
-            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-        )
-        .expect("account store"),
+        accounts: AccountStore::connect(&system, ()).expect("account store"),
         import: TotpImport::new(keys, aster_forge_db::clock::Clock::new(clock)),
         sessions: pending::sessions_on(&system, Arc::new(aster_forge_utils::time::SystemClock))
             .await,

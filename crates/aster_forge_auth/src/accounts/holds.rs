@@ -4,8 +4,8 @@
 //!
 //! Why a claim first: a registration with a taken address must answer like one with a free
 //! address, and the free one leaves an account with the name. So the taken one holds the name
-//! (`AccountFlows::hold_taken_address_in` (feature `flows`)) for the store's registration window, and registering the name
-//! again answers "username taken" in both cases. A concurrent registration of the name must wait
+//! (`AccountFlows::register_in`, feature `flows`) for the policy's registration window, and
+//! registering the name again answers "username taken" in both cases. A concurrent registration of the name must wait
 //! for the one that holds it, as it waits for an account insert of the name. On `PostgreSQL` only
 //! a conflicting insert waits for a row another transaction is inserting, so every `create`
 //! claims the name with an insert into this table before it inserts the account: the claim is

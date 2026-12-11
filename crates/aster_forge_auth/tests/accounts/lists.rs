@@ -28,15 +28,9 @@ async fn seven(db: &DatabaseConnection, store: &AccountStore, clock: &ManualCloc
         (60, "foxtrot"),
     ] {
         clock.set(at(T0 + offset));
-        let account = create_with(
-            db,
-            store,
-            username,
-            &format!("{username}@x.example"),
-            NewStanding::Assumed,
-        )
-        .await
-        .account();
+        let account = create_with(db, store, username, &format!("{username}@x.example"))
+            .await
+            .account();
         accounts.push(account);
     }
     for disabled in ["golf", "bravo"] {
@@ -46,7 +40,7 @@ async fn seven(db: &DatabaseConnection, store: &AccountStore, clock: &ManualCloc
         )
         .await;
     }
-    let ghost = create_with(db, store, "aaron", "aaron@x.example", NewStanding::Assumed)
+    let ghost = create_with(db, store, "aaron", "aaron@x.example")
         .await
         .account();
     mark_deleted(db, ghost.id()).await;
@@ -147,15 +141,9 @@ pub(super) async fn many_accounts_are_read_by_id(backend: Backend) {
 pub(super) async fn filters_count_live_accounts(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     seven(&db, &store, &clock).await;
-    let under = create_with(
-        &db,
-        &store,
-        "ab_cd",
-        "under@y.example",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let under = create_with(&db, &store, "ab_cd", "under@y.example")
+        .await
+        .account();
     execute(
         &db,
         &format!(

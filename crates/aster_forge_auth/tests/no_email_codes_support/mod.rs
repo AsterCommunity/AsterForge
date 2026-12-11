@@ -8,7 +8,7 @@ use aster_forge_auth::accounts::lifecycle::{AdminChange, ExpiredRegistration, Pe
 use std::sync::Arc;
 
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{Account, DeletedAccount, RegistrationWindow};
+use aster_forge_auth::accounts::{Account, DeletedAccount};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
@@ -204,7 +204,6 @@ pub async fn flows(
 ) -> AccountFlows<NoEmailCodes> {
     let stores = FlowStores::connect(
         ready,
-        RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(master),
         CooldownKey::derive(master),
         aster_forge_utils::id::RuntimeId::generate(),

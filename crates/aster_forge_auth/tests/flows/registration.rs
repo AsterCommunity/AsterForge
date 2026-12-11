@@ -1,9 +1,8 @@
 //! Registration (§3.2): one transaction that claims the name and inserts the account or holds the
 //! name, then one mail queued after the commit; a taken address answered as a free one.
 
-use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
 use aster_forge_auth::credentials::PasswordHash;
-use aster_forge_auth::flows::FlowError;
+use aster_forge_auth::flows::{FlowError, NewRegistration, NewStanding, Registration};
 use aster_forge_db::DbError;
 use aster_forge_validation::email::NormalizedEmail;
 
@@ -52,32 +51,22 @@ pub(super) async fn register_as(
     let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
     let email = NormalizedEmail::parse(email).expect("address");
     let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
-    let new = NewAccount {
+    let new = NewRegistration {
         username: &username,
         email: &email,
         password: &hash,
         standing: NewStanding::AwaitingActivation,
-        must_change_password: false,
     };
-    let accounts = world.accounts.clone();
     let mail = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let mail = match accounts
-            .create(auth, new)
+        let mail = match flows
+            .register_in(auth, new)
             .await
-            .map_err(|error| NotRegistered::Flow(FlowError::Accounts(error)))?
+            .map_err(NotRegistered::Flow)?
         {
-            Created::Held(created) => Some(
-                flows
-                    .activation_mail(&created)
-                    .map_err(NotRegistered::Flow)?,
-            ),
-            Created::EmailTaken(taken) => Some(
-                flows
-                    .hold_taken_address_in(taken)
-                    .await
-                    .map_err(NotRegistered::Flow)?,
-            ),
-            Created::UsernameTaken => None,
+            Registration::Created { mail, .. } => Some(mail.expect("awaiting activation: a mail")),
+            Registration::AddressTaken(notice) => Some(notice),
+            Registration::UsernameTaken => None,
+            Registration::EmailTaken => panic!("only an assumed registration answers so"),
         };
         if fail {
             return Err(NotRegistered::ProductFailed);
@@ -193,45 +182,201 @@ pub(super) async fn registration_mails_the_link_after_the_commit(backend: Backen
     database.cleanup().await;
 }
 
-/// Only an account created awaiting activation has an activation mail: one created `Assumed`
-/// (activation off) is refused with `NotAwaitingActivation`, and nothing is queued.
-pub(super) async fn an_assumed_account_has_no_activation_mail(backend: Backend) {
+/// What one [`AccountFlows::register_in`] answered, without its account.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Outcome {
+    /// An account; `mail` when it awaits activation.
+    Created {
+        mail: bool,
+    },
+    AddressTaken,
+    EmailTaken,
+    UsernameTaken,
+}
+
+/// Registers `name` with `email` and `standing` through `flows`, in its own transaction, and
+/// commits whatever it answered (nothing is queued).
+pub(super) async fn register_with(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    name: &str,
+    email: &str,
+    standing: NewStanding,
+) -> Result<Outcome, FlowError<HookFailed>> {
+    let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
+    let email = NormalizedEmail::parse(email).expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let new = NewRegistration {
+            username: &username,
+            email: &email,
+            password: &hash,
+            standing,
+        };
+        Ok(match flows.register_in(auth, new).await? {
+            Registration::Created { mail, .. } => Outcome::Created {
+                mail: mail.is_some(),
+            },
+            Registration::AddressTaken(_) => Outcome::AddressTaken,
+            Registration::EmailTaken => Outcome::EmailTaken,
+            Registration::UsernameTaken => Outcome::UsernameTaken,
+        })
+    })
+    .await
+}
+
+/// An assumed registration (activation off, or the instance's first account) creates an account
+/// that may sign in at once, without a mail or a registration window, and holds nothing: with a
+/// taken address it answers `EmailTaken` (not hidden) and the name registers again.
+pub(super) async fn an_assumed_registration_mails_and_holds_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    let username = UsernamePolicy::ASCII_4_TO_16
-        .parse("alice")
-        .expect("username");
-    let email = NormalizedEmail::parse("alice@example.com").expect("address");
-    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
-    let accounts = world.accounts.clone();
-    let refused = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let Created::Held(created) = accounts
-            .create(
-                auth,
-                NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &hash,
-                    standing: NewStanding::Assumed,
-                    must_change_password: false,
-                },
-            )
-            .await
-            .map_err(|error| NotRegistered::Flow(FlowError::Accounts(error)))?
-        else {
-            panic!("a free name and address");
-        };
-        flows.activation_mail(&created).map_err(NotRegistered::Flow)
-    })
-    .await;
-    assert!(
-        matches!(
-            refused,
-            Err(NotRegistered::Flow(FlowError::NotAwaitingActivation))
-        ),
-        "{refused:?}"
+    assert_eq!(
+        register_with(
+            &world,
+            &flows,
+            "alice",
+            "alice@example.com",
+            NewStanding::Assumed
+        )
+        .await
+        .expect("registered"),
+        Outcome::Created { mail: false }
     );
+    let alice = find(&world, "alice").await.expect("alice");
+    assert_eq!(alice.standing().as_str(), "assumed");
+    assert_eq!(alice.registration_expires_at(), None);
+    assert!(alice.may_sign_in());
+    assert_eq!(
+        register_with(
+            &world,
+            &flows,
+            "bobby",
+            "alice@example.com",
+            NewStanding::Assumed
+        )
+        .await
+        .expect("answered"),
+        Outcome::EmailTaken
+    );
+    assert_eq!(
+        register_with(
+            &world,
+            &flows,
+            "bobby",
+            "bobby@example.com",
+            NewStanding::Assumed
+        )
+        .await
+        .expect("registered"),
+        Outcome::Created { mail: false },
+        "an assumed registration with a taken address holds no name"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// With password sign-in off there is no local registration: both standings are refused with
+/// `Disabled` before anything is written, and the name and address stay free.
+pub(super) async fn password_sign_in_off_refuses_every_registration(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows_with(policy(PasswordSignIn::Disabled));
+    for standing in [NewStanding::AwaitingActivation, NewStanding::Assumed] {
+        let refused = register_with(&world, &flows, "alice", "alice@example.com", standing).await;
+        assert!(matches!(refused, Err(FlowError::Disabled)), "{refused:?}");
+    }
+    assert!(find(&world, "alice").await.is_none(), "no account");
+    assert!(
+        !world.accounts.any_ever_in(&world.db).await.expect("any"),
+        "nothing was written"
+    );
+    let (flows, _worker) = world.flows();
+    assert_eq!(
+        register_with(
+            &world,
+            &flows,
+            "alice",
+            "alice@example.com",
+            NewStanding::Assumed
+        )
+        .await
+        .expect("registered"),
+        Outcome::Created { mail: false },
+        "the name was never claimed"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The registration window is the policy's at each registration (#681): after `set_policy` with
+/// another window the next registration, with a free address or a taken one, gets the new one,
+/// and one made before keeps the end it was given. The upkeep removes each at its own end.
+pub(super) async fn the_registration_window_follows_the_policy(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let awaiting = NewStanding::AwaitingActivation;
+    assert_eq!(
+        register_with(&world, &flows, "alice", "alice@example.com", awaiting)
+            .await
+            .expect("registered"),
+        Outcome::Created { mail: true }
+    );
+    flows.set_policy(
+        policy(PasswordSignIn::Enabled)
+            .with_registration_window(RegistrationWindow::secs::<7200>()),
+    );
+    world.clock.set(at(T0 + 10));
+    assert_eq!(
+        register_with(&world, &flows, "bobby", "bobby@example.com", awaiting)
+            .await
+            .expect("registered"),
+        Outcome::Created { mail: true }
+    );
+    assert_eq!(
+        register_with(&world, &flows, "carol", "alice@example.com", awaiting)
+            .await
+            .expect("answered"),
+        Outcome::AddressTaken
+    );
+    let alice = find(&world, "alice").await.expect("alice");
+    assert_eq!(
+        alice.registration_expires_at(),
+        Some(at(T0 + 3600)),
+        "alice keeps hers"
+    );
+    let bobby = find(&world, "bobby").await.expect("bobby");
+    assert_eq!(
+        bobby.registration_expires_at(),
+        Some(at(T0 + 10 + 7200)),
+        "the new window"
+    );
+
+    // Past the old window from the second registrations: only alice's ended.
+    world.clock.set(at(T0 + 10 + 3600));
+    let removed = flows
+        .delete_unactivated(super::unactivated::limit())
+        .await
+        .expect("upkeep");
+    assert_eq!((removed.accounts, removed.holds), (1, 0), "{removed:?}");
+    assert!(find(&world, "alice").await.is_none(), "alice removed");
+    assert!(find(&world, "bobby").await.is_some(), "bobby's window runs");
+    assert_eq!(
+        register_with(&world, &flows, "carol", "carol@example.com", awaiting)
+            .await
+            .expect("answered"),
+        Outcome::UsernameTaken,
+        "carol's hold has the new window too"
+    );
+
+    world.clock.set(at(T0 + 10 + 7200));
+    let removed = flows
+        .delete_unactivated(super::unactivated::limit())
+        .await
+        .expect("upkeep");
+    assert_eq!((removed.accounts, removed.holds), (1, 1), "{removed:?}");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

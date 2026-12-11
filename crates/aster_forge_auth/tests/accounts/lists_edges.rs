@@ -15,15 +15,9 @@ async fn named(db: &DatabaseConnection, store: &AccountStore, names: &[&str]) ->
     let mut accounts = Vec::new();
     for name in names {
         accounts.push(
-            create_with(
-                db,
-                store,
-                name,
-                &format!("{name}@x.example"),
-                NewStanding::Assumed,
-            )
-            .await
-            .account(),
+            create_with(db, store, name, &format!("{name}@x.example"))
+                .await
+                .account(),
         );
     }
     accounts
@@ -165,15 +159,9 @@ async fn deleted_and_labels_set_aside(
 pub(super) async fn search_terms_match_what_they_spell(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     named(&db, &store, &["anna", "bert"]).await;
-    let elan = create_with(
-        &db,
-        &store,
-        "elan",
-        "\u{c9}lan@x.example",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let elan = create_with(&db, &store, "elan", "\u{c9}lan@x.example")
+        .await
+        .account();
     assert_eq!(
         elan.email(),
         "\u{c9}lan@x.example",
