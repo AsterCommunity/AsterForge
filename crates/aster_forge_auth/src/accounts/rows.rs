@@ -14,7 +14,10 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
-use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, Select, Set};
+use sea_orm::{
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QuerySelect as _,
+    QueryTrait as _, Select, Set,
+};
 
 use super::error::{AccountStoreError, Result};
 use super::lifecycle::Password;
@@ -50,6 +53,29 @@ pub(crate) async fn find(conn: &impl ConnectionTrait, id: AccountId) -> Result<O
         .await?
         .map(Account::try_from)
         .transpose()
+}
+
+/// The condition on the sessions table that a session's account is live, may sign in
+/// ([`Account::may_sign_in`]: active, and not awaiting activation) and is still at the session's
+/// version: the account's half of `sessions::rows::is_live`, which reads the account with
+/// [`find`], as one semi-join, `(account_id, session_version) IN (SELECT id, session_version FROM
+/// <live accounts that may sign in>)`.
+pub(crate) fn of_accounts_at_their_version() -> SimpleExpr {
+    use crate::accounts::entity::session;
+    use sea_orm::ExprTrait as _;
+
+    let signing_in = live()
+        .select_only()
+        .column(Column::Id)
+        .column(Column::SessionVersion)
+        .filter(Column::Status.eq(AccountStatus::Active.as_str()))
+        .filter(Column::EmailStanding.ne(super::list::StandingKind::AwaitingActivation.as_str()))
+        .into_query();
+    Expr::tuple([
+        Expr::col((session::Entity, session::Column::AccountId)),
+        Expr::col((session::Entity, session::Column::SessionVersion)),
+    ])
+    .in_subquery(signing_in)
 }
 
 /// The live account with the public id `public_id`.

@@ -4,7 +4,10 @@ use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, QueryFilter as _};
+use sea_orm::{
+    ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
+    QueryFilter as _,
+};
 
 use super::SessionCredential;
 use super::entity::{self as session, Column};
@@ -82,13 +85,32 @@ pub(super) fn current_pair(row: &session::Model) -> Option<CurrentPair> {
 }
 
 /// Whether `row` is a live session of `account` at `now`: not revoked, not expired, issued at the
-/// account's current version, and the account may sign in.
+/// account's current version, and the account may sign in. [`count_live`] is the same rule in
+/// SQL: change the two together (`tests/sessions/count.rs` runs each clause through both).
 pub(super) fn is_live(row: &session::Model, account: &Account, now: DateTime<Utc>) -> bool {
     row.account_id == account.id().get()
         && row.revoked_at.is_none()
         && now < row.refresh_expires_at
         && u64::try_from(row.session_version).ok() == Some(account.session_version().value())
         && account.may_sign_in()
+}
+
+/// How many sessions of `credential` are live at `now`, by [`is_live`]'s rule in one statement:
+/// not revoked, not expired, and of a live account that may sign in and is still at the
+/// session's version (the account's half is `accounts::rows`', since its entity is private
+/// there).
+pub(super) async fn count_live(
+    conn: &impl ConnectionTrait,
+    credential: SessionCredential,
+    now: DateTime<Utc>,
+) -> Result<u64> {
+    Ok(session::Entity::find()
+        .filter(Column::Kind.eq(credential_name(credential)))
+        .filter(Column::RevokedAt.is_null())
+        .filter(Column::RefreshExpiresAt.gt(now))
+        .filter(crate::accounts::rows::of_accounts_at_their_version())
+        .count(conn)
+        .await?)
 }
 
 /// Locks the session row `id` (`FOR UPDATE` on `PostgreSQL` and `MySQL`; `SQLite` holds the
