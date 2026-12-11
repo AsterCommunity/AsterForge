@@ -64,6 +64,8 @@ enum Launcher {
     Issued,
     /// The passkey's sign-in waits for the access review a reset made due.
     AccessReviewInProgress,
+    /// Signed in, but its sessions would be restricted, which a launcher can't act on.
+    Restricted(Restriction),
 }
 
 /// What a launcher's sign-in of `id` gets (a passkey, both factors).
@@ -85,13 +87,15 @@ async fn launcher_sign_in(world: &World, sessions: &Sessions, id: i64) -> Launch
             panic!("a passkey with user verification signs in");
         };
         let lifetime = TokenLifetime::secs::<86_400>();
-        let BearerIssue::Issued(..) = sessions
-            .issue_bearer_in(signed_in, lifetime, BearerSessions::new::<10>())
-            .await?
-        else {
-            panic!("an unrestricted account gets its bearer session");
-        };
-        Ok::<_, AccountStoreError>(Launcher::Issued)
+        Ok::<_, AccountStoreError>(
+            match sessions
+                .issue_bearer_in(signed_in, lifetime, BearerSessions::new::<10>())
+                .await?
+            {
+                BearerIssue::Issued(..) => Launcher::Issued,
+                BearerIssue::Restricted(_, restriction) => Launcher::Restricted(restriction),
+            },
+        )
     })
     .await
     .expect("launcher sign-in")
