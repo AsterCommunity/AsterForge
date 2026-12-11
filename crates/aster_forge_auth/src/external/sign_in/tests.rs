@@ -47,6 +47,7 @@ use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
 use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
+mod cookie;
 mod judged;
 mod link;
 mod mail_step;
@@ -324,12 +325,8 @@ struct World {
     accounts: AccountStore,
 }
 
-/// The tables of the accounts, their flows (verification, mail, audit) and external auth.
-async fn migrate_all(db: &DatabaseConnection) -> ForgeReady {
-    migrate_at(db, Arc::new(SystemClock)).await
-}
-
-/// As [`migrate_all`], its stores reading `clock`.
+/// The tables of the accounts, their flows (verification, mail, audit) and external auth, their
+/// stores reading `clock`.
 async fn migrate_at(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> ForgeReady {
     run_product_migrations::<NoProduct>(
         db,
@@ -391,7 +388,18 @@ async fn world_with(
     usernames: UsernamePolicy,
     token_clock: Arc<dyn TimeSource>,
 ) -> World {
-    let ready = migrate_all(&db).await;
+    world_clocked(db, usernames, Arc::new(SystemClock), token_clock).await
+}
+
+/// As [`world_with`], every other store (the accounts, the login and pending flows) reading
+/// `clock`.
+async fn world_clocked(
+    db: DatabaseConnection,
+    usernames: UsernamePolicy,
+    clock: Arc<dyn TimeSource>,
+    token_clock: Arc<dyn TimeSource>,
+) -> World {
+    let ready = migrate_at(&db, clock).await;
     seed_accounts(&db, 1..=9).await.expect("accounts");
     if db.get_database_backend() == sea_orm::DatabaseBackend::Postgres {
         // The seeded ids were written explicitly: move the sequence past them, as the import
@@ -473,6 +481,15 @@ async fn flows_on(
 /// A callback of `provider` taken in the browser that started it (the login flow written as
 /// `start_login` writes it, without a driver).
 async fn callback(world: &World, provider: ProviderId) -> LoginCallback {
+    let state = start(world, provider).await;
+    take_callback(world, &state)
+        .await
+        .expect("the browser that started it")
+}
+
+/// A login flow of `provider` started in the browser whose cookie is `"browser"`, as
+/// `start_login` writes it (without a driver): its `state`.
+async fn start(world: &World, provider: ProviderId) -> String {
     let state = super::start::random_token();
     let flows = world.flows.stores.flows.clone();
     let state_hash = StateHash::of(&state);
@@ -489,18 +506,22 @@ async fn callback(world: &World, provider: ProviderId) -> LoginCallback {
                     redirect_uri: "https://app.example/callback",
                     return_path: "/home",
                 },
-                FlowLifetime::from_secs(600).expect("lifetime"),
+                FlowLifetime::from_secs(super::start::LOGIN_FLOW_SECS).expect("lifetime"),
             )
             .await
     })
     .await
     .expect("login flow");
+    state
+}
+
+/// The callback of `state`, taken with the browser's cookies beside a stray one.
+async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
     world
         .flows
-        .begin_callback(&state, BrowserProofs::new(&["other", "browser"]))
+        .begin_callback(state, BrowserProofs::new(&["other", "browser"]))
         .await
         .expect("callback")
-        .expect("the browser that started it")
 }
 
 fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
@@ -813,7 +834,7 @@ async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
                     redirect_uri: "https://app.example/callback",
                     return_path: "/",
                 },
-                FlowLifetime::from_secs(600).expect("lifetime"),
+                FlowLifetime::from_secs(super::start::LOGIN_FLOW_SECS).expect("lifetime"),
             )
             .await
     })
@@ -837,7 +858,36 @@ async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
     database.cleanup().await;
 }
 
+/// `Debug` of the flows and their stores names the parts and nothing they hold, for hooks without
+/// `Debug` (#708): a product type holding them derives it.
+async fn debug_shows_no_state(backend: Backend) {
+    #[derive(Debug)]
+    #[expect(dead_code, reason = "a product type its derived `Debug` reads")]
+    struct Kernel {
+        stores: ExternalStores,
+        flows: ExternalFlows<Product>,
+    }
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let kernel = Kernel {
+        stores: world.flows.stores.clone(),
+        flows: world.flows.clone(),
+    };
+    let stores = "ExternalStores { identities: ExternalIdentityStore { .. }, \
+                  flows: ExternalAuthFlowStore { .. } }";
+    assert_eq!(
+        format!("{kernel:?}"),
+        format!(
+            "Kernel {{ stores: {stores}, flows: ExternalFlows {{ stores: {stores}, \
+             accounts: AccountFlows {{ .. }}, .. }} }}"
+        )
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 async fn contract(backend: Backend) {
+    Box::pin(debug_shows_no_state(backend)).await;
     Box::pin(a_vouched_address_creates_the_account(backend)).await;
     Box::pin(a_new_identity_is_judged(backend)).await;
     Box::pin(a_linked_identity_is_judged(backend)).await;
@@ -848,6 +898,12 @@ async fn contract(backend: Backend) {
     Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;
     Box::pin(mail_step::contract(backend)).await;
     Box::pin(link::contract(backend)).await;
+    Box::pin(cookie::the_cookie_outlives_every_step_that_checks_it(
+        backend,
+    ))
+    .await;
+    Box::pin(cookie::the_link_page_at_the_last_microsecond(backend)).await;
+    Box::pin(cookie::the_newest_cookie_is_checked(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
