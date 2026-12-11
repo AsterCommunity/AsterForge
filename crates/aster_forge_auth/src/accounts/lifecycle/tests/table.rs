@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::super::*;
+use crate::accounts::NewAccount;
 
 const START: &str = "<!-- lifecycle-table:start -->";
 const END: &str = "<!-- lifecycle-table:end -->";
@@ -15,7 +16,7 @@ const UPDATE: &str = "ASTER_FORGE_UPDATE_LIFECYCLE_TABLE";
 ///
 /// The page is found from `CARGO_MANIFEST_DIR` in the workspace (`../../docs/...`): this test runs
 /// in the repository, not from a packaged crate, which ships no docs.
-pub(super) fn check(changes: &[AdminChange<'_>]) {
+pub(super) fn check(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/src/content/docs/crates/aster_forge_auth.md"
@@ -28,7 +29,7 @@ pub(super) fn check(changes: &[AdminChange<'_>]) {
     let (Some(start), Some(end)) = (page.find(START), page.find(END)) else {
         panic!("{} has no {START} … {END} section", path.display());
     };
-    let rendered = render(changes);
+    let rendered = render(changes, creations);
     let current = &page[start + START.len()..end];
     if std::env::var(UPDATE).is_ok_and(|value| value == "1") {
         let updated = format!("{}{START}{rendered}{}", &page[..start], &page[end..]);
@@ -98,8 +99,19 @@ impl Answers {
 type Row<'a> = (String, Event<'a>, Answers);
 
 /// The events of the table, each with its answers and its title.
-fn events<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Row<'a>> {
-    let mut events = administered(changes);
+fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -> Vec<Row<'a>> {
+    let mut events: Vec<Row<'a>> = creations
+        .iter()
+        .map(|new| {
+            let title = if new.must_change_password {
+                "Create, a password change due"
+            } else {
+                "Create"
+            };
+            (title.to_owned(), Event::Create(new), Answers::default())
+        })
+        .collect();
+    events.extend(administered(changes));
     events.extend(upkeep());
     events
 }
@@ -290,9 +302,9 @@ fn describe(change: &AdminChange<'_>) -> String {
 }
 
 /// The whole table: one section per event.
-fn render(changes: &[AdminChange<'_>]) -> String {
+fn render(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) -> String {
     let mut out = String::from("\n");
-    for (title, event, answers) in events(changes) {
+    for (title, event, answers) in events(changes, creations) {
         let mut groups: BTreeMap<String, Vec<State>> = BTreeMap::new();
         for state in super::states() {
             groups
@@ -374,6 +386,9 @@ fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
 
 fn write_name(write: &Write<'_>) -> String {
     match write {
+        Write::Create(new) => {
+            format!("Create(must_change_password: {})", new.must_change_password)
+        }
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
         Write::Rename(_) => "Rename".to_owned(),
         Write::Email { standing, .. } => format!("Email({standing:?})"),
@@ -407,6 +422,7 @@ fn changed(before: State, after: State) -> String {
                 parts.join(", ")
             }
         }
+        (State::Absent, State::Live(after)) => format!("→ live: {}", dims(after).join(", ")),
         (before, after) if before == after => "state unchanged".to_owned(),
         (_, after) => format!("→ {after:?}"),
     }

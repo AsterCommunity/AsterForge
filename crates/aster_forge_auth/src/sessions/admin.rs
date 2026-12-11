@@ -11,6 +11,7 @@ use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AuthTxn};
 
 use super::lock::{is_recent, live_row};
+use super::proof::ProvenSession;
 use super::proof::sealed::Proven as _;
 use super::{Recency, SessionProof};
 
@@ -212,14 +213,7 @@ impl AccountStore {
                 let Some(actor) = actor else {
                     return Ok(Judged::SignInAgain);
                 };
-                if actor.session_version() != session.session_version {
-                    return Ok(Judged::SignInAgain);
-                }
-                // The actor's session row, after both account locks.
-                let Some(row) = live_row(txn, actor, locked_at, session).await? else {
-                    return Ok(Judged::SignInAgain);
-                };
-                if recency == Recency::Recent && !is_recent(row.signed_in_at, locked_at) {
+                if !session_holds(txn, actor, session, locked_at, recency).await? {
                     return Ok(Judged::SignInAgain);
                 }
                 Some(actor.id())
@@ -231,4 +225,66 @@ impl AccountStore {
             locked_at: Some(locked_at),
         })
     }
+
+    /// Locks the actor of an administrator's creation of an account
+    /// (`AccountFlows::create_account_in`) as the first statement of the transaction, the
+    /// product's earlier locks aside, and judges its session under the lock exactly as
+    /// [`Self::lock_for_admin`] does, with [`Recency::Any`]. [`Actor::Offline`] locks nothing.
+    /// The witness stays at `Open`: the new account, inserted after this lock, has a higher id
+    /// than the actor's, so the accounts are still locked in ascending id order.
+    #[cfg(feature = "flows")]
+    pub(crate) async fn lock_actor_in(
+        &self,
+        auth: &AuthTxn<'_, Open, NoAccount>,
+        by: &Actor<'_>,
+    ) -> Result<ActorLock> {
+        let Actor::Session(proof) = by else {
+            return Ok(ActorLock::Locked(None));
+        };
+        let session = proof.proven();
+        let txn = auth.transaction();
+        let Some((actor, locked_at)) =
+            crate::accounts::rows::lock(&txn, &self.clock, session.account).await?
+        else {
+            return Ok(ActorLock::SignInAgain);
+        };
+        Ok(
+            if session_holds(&txn, &actor, session, locked_at, Recency::Any).await? {
+                ActorLock::Locked(Some(actor.id()))
+            } else {
+                ActorLock::SignInAgain
+            },
+        )
+    }
+}
+
+/// What [`AccountStore::lock_actor_in`] found.
+#[cfg(feature = "flows")]
+pub(crate) enum ActorLock {
+    /// The actor, locked (`None` for [`Actor::Offline`]).
+    Locked(Option<AccountId>),
+    /// The actor's session has ended, or the actor may no longer sign in.
+    SignInAgain,
+}
+
+/// Whether `actor`, locked, still has the session `session` names, signed in as `recency` asks,
+/// on the clock read after the account locks (`locked_at`).
+async fn session_holds(
+    txn: &impl InTransaction,
+    actor: &Account,
+    session: &ProvenSession,
+    locked_at: DateTime<Utc>,
+    recency: Recency,
+) -> Result<bool> {
+    if actor.session_version() != session.session_version {
+        return Ok(false);
+    }
+    // The actor's session row, after the account locks.
+    let Some(row) = live_row(txn, actor, locked_at, session).await? else {
+        return Ok(false);
+    };
+    Ok(match recency {
+        Recency::Any => true,
+        Recency::Recent => is_recent(row.signed_in_at, locked_at),
+    })
 }

@@ -10,7 +10,7 @@ use aster_forge_validation::identity::username::Username;
 use super::audit::AccountEvent;
 use super::event::Need;
 use super::state::{Password, State};
-use crate::accounts::AccountStatus;
+use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::PasswordHash;
 
 /// A decision of [`super::next`] on an event it borrows for `'e` (a [`Need`] holds the slot
@@ -71,6 +71,8 @@ pub enum Reason {
     Kept,
     /// No such account (a live one, or for [`super::Event::ReleaseName`] a deleted one).
     NoAccount,
+    /// A creation ([`super::Event::Create`]) of an account that is there already.
+    AccountExists,
 }
 
 /// What a transition writes, in the lock order: each field at its stage, in the order the
@@ -123,6 +125,9 @@ pub enum Allowances {
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
+    /// The account's row inserted, active and assumed, with the password and whether a change of
+    /// it is due: the first write of a creation, which gives the lock every later one takes.
+    Create(&'a NewAccount<'a>),
     /// A password change is due: the password becomes `to` (`Temporary`, or `NoneMustChange` for
     /// an account without one).
     RequirePasswordChange {

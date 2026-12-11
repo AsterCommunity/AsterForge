@@ -60,6 +60,8 @@ mod migrations;
 mod model;
 pub(crate) mod rows;
 mod store;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 #[cfg(feature = "flows")]
 mod unactivated;
 
@@ -88,8 +90,10 @@ pub use list::{
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
 pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
+#[cfg(any(feature = "flows", feature = "test-support"))]
+pub(crate) use model::NewRow;
 #[cfg(feature = "flows")]
-pub(crate) use model::{NewRow, RowStanding};
-#[cfg(feature = "flows")]
+pub(crate) use model::RowStanding;
+#[cfg(any(feature = "flows", feature = "test-support"))]
 pub(crate) use store::CreatedRow;
 pub use store::{ACCOUNTS_DOMAIN, AccountStore};

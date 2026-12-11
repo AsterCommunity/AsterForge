@@ -796,6 +796,24 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 <!-- lifecycle-table:start -->
 
+#### Create
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(must_change_password: false); audit admin_created |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Create, a password change due
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(must_change_password: true); audit admin_created |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
 #### Administer: RequirePasswordChange
 
 | State | Outcome |

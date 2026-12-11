@@ -80,22 +80,27 @@ pub enum AccountLock<'t> {
     NotFound,
 }
 
-/// What [`AccountStore::create`](super::AccountStore::create) did.
+/// What a creation did: `AccountFlows::create_account_in` (feature `flows`), the one way an
+/// administrator or the server's command line creates an account.
 #[derive(Debug)]
 #[must_use]
 pub enum Created<'t> {
-    /// The new account, locked.
-    Held(NewlyCreated<'t>),
+    /// The new account, locked at the last stage of the lock order, its creation audited: write
+    /// the product's own rows of it (its profile) with `created.auth().transaction()`.
+    Held(NewlyCreated<'t, stage::Identity>),
     /// An account, live or deleted, has the username, or a registration holds it. Nothing but
     /// the claim's placeholder was written.
     UsernameTaken,
     /// A live account has the address. Nothing but the claim's placeholder was written: answer
     /// "already in use" (an administrator sees the address anyway).
     EmailTaken(TakenAddress<'t>),
+    /// The acting administrator's session has ended, or it may no longer sign in. Nothing was
+    /// written.
+    SignInAgain,
 }
 
 /// A creation whose address a live account has, in the creating transaction, which claimed its
-/// username: only [`AccountStore::create`](super::AccountStore::create) gives one. A
+/// username: only a creation ([`Created::EmailTaken`]) gives one. A
 /// registration's taken address is `AccountFlows::register_in`'s (feature `flows`), which holds
 /// the name instead.
 #[must_use = "the name is claimed until the transaction ends; answer \"already in use\""]
@@ -125,16 +130,15 @@ impl std::fmt::Debug for TakenAddress<'_> {
     }
 }
 
-/// The account [`AccountStore::create`](super::AccountStore::create) just inserted, locked in
-/// the creating transaction: only creation gives one, so what only a new account takes (its
-/// activation mail) cannot be given an older account.
-/// [`Self::into_held`] for everything else.
+/// The account a creation just inserted, locked in the creating transaction at stage `S` of the
+/// lock order: only creation gives one, so what only a new account takes cannot be given an
+/// older account. [`Self::into_held`] for everything else.
 #[derive(Debug)]
 #[must_use = "the account stays locked until the transaction ends"]
-pub struct NewlyCreated<'t>(Held<'t>);
+pub struct NewlyCreated<'t, S = stage::Account>(Held<'t, S>);
 
-impl<'t> NewlyCreated<'t> {
-    pub(super) const fn new(held: Held<'t>) -> Self {
+impl<'t, S> NewlyCreated<'t, S> {
+    pub(crate) const fn new(held: Held<'t, S>) -> Self {
         Self(held)
     }
 
@@ -146,7 +150,7 @@ impl<'t> NewlyCreated<'t> {
 
     /// The witness, for the product's own SQL of the creating transaction (its profile row).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
-    pub const fn auth(&self) -> &AuthTxn<'t, stage::Account> {
+    pub const fn auth(&self) -> &AuthTxn<'t, S> {
         self.0.auth()
     }
 
@@ -157,7 +161,7 @@ impl<'t> NewlyCreated<'t> {
     }
 
     /// The account as any held account.
-    pub fn into_held(self) -> Held<'t> {
+    pub fn into_held(self) -> Held<'t, S> {
         self.0
     }
 }

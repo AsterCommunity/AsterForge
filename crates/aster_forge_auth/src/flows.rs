@@ -183,6 +183,7 @@ use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTok
 
 mod activation;
 mod admin;
+mod creation;
 mod deletion;
 mod deliver;
 mod email_change;
