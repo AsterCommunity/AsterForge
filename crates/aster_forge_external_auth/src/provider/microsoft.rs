@@ -4,6 +4,7 @@
 //! builds Microsoft discovery URLs, accepts Microsoft multi-tenant issuer templates where
 //! appropriate, and validates token issuers against the configured tenant policy.
 
+use crate::flow::EmailVerification;
 use async_trait::async_trait;
 use openidconnect::core::{
     CoreClient, CoreIdTokenVerifier, CoreJsonWebKeySet, CoreProviderMetadata,
@@ -301,7 +302,7 @@ fn microsoft_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
 /// descriptor already declares `supports_email_verified_claim: false`; enforce it here so
 /// the untrusted claim can never pass through.
 fn apply_microsoft_profile_overrides(profile: &mut ExternalAuthProfile) {
-    profile.email_verified = false;
+    profile.email_verification = EmailVerification::Unverified;
 }
 
 /// The payload of a compact JWT whose signature, issuer, audience and nonce were checked; `None`

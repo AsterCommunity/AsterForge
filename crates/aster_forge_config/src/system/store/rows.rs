@@ -5,7 +5,9 @@ use sea_orm::Set;
 
 use super::entity::ActiveModel;
 use crate::system::registry::ConfigSeedRecord;
-use crate::system::{ConfigDefinition, ConfigSource, ConfigValueType, ConfigVisibility};
+use crate::system::{
+    ConfigDefinition, ConfigSensitivity, ConfigSource, ConfigValueType, ConfigVisibility,
+};
 
 /// A registered setting's row, dated `now` (a placeholder an insert's stamp replaces).
 pub(super) fn system_row(
@@ -55,7 +57,7 @@ pub(super) fn custom_row(
     key: &str,
     value: String,
     visibility: ConfigVisibility,
-    is_sensitive: bool,
+    sensitivity: ConfigSensitivity,
     now: DateTime<Utc>,
     updated_by: Option<i64>,
 ) -> ActiveModel {
@@ -64,7 +66,7 @@ pub(super) fn custom_row(
         value: Set(value),
         value_type: Set(ConfigValueType::String),
         requires_restart: Set(false),
-        is_sensitive: Set(is_sensitive),
+        is_sensitive: Set(sensitivity == ConfigSensitivity::Sensitive),
         source: Set(ConfigSource::Custom),
         visibility: Set(visibility),
         namespace: Set(String::new()),

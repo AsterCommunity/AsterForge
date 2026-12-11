@@ -4,6 +4,7 @@
 //! `openidconnect` crate. Dedicated OIDC providers can reuse its client-building and profile
 //! extraction helpers while applying their own issuer and claim defaults.
 
+use crate::flow::EmailVerification;
 use std::borrow::Cow;
 use std::future::Future;
 use std::pin::Pin;
@@ -534,13 +535,21 @@ pub(super) fn profile_from_id_token(
             OIDC_SUBJECT_MAX_LEN,
         )?,
         email,
-        email_verified: claims.email_verified().unwrap_or(false),
+        email_verification: if claims.email_verified() == Some(true) {
+            EmailVerification::Verified
+        } else {
+            EmailVerification::Unverified
+        },
         display_name,
         preferred_username,
         tenant: None,
         domain_owner_verified: false,
     })
 }
+
+#[cfg(test)]
+#[path = "oidc/profile_tests.rs"]
+mod profile_tests;
 
 #[cfg(test)]
 #[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]

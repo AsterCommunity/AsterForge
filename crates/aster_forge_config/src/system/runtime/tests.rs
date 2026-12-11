@@ -9,13 +9,22 @@ use crate::{
     system::{CheckedValue, ConfigKey, ConfigSource, ConfigValueType, ConfigVisibility},
 };
 
-pub(super) fn config(key: &str, value: &str, requires_restart: bool) -> SystemConfigEntry {
+/// A row whose change waits for a restart.
+pub(super) fn restart_config(key: &str, value: &str) -> SystemConfigEntry {
+    SystemConfigEntry {
+        requires_restart: true,
+        ..hot_config(key, value)
+    }
+}
+
+/// A row that takes effect without a restart.
+pub(super) fn hot_config(key: &str, value: &str) -> SystemConfigEntry {
     SystemConfigEntry {
         id: 1,
         key: key.to_string(),
         value: value.to_string(),
         value_type: ConfigValueType::String,
-        requires_restart,
+        requires_restart: false,
         is_sensitive: false,
         source: ConfigSource::System,
         visibility: ConfigVisibility::Private,
@@ -34,7 +43,7 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
         ConfigKey::new("enabled", || Switch::from(false));
     let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
 
-    let changes = runtime_config.replace(vec![config("enabled", "yes", false)]);
+    let changes = runtime_config.replace(vec![hot_config("enabled", "yes")]);
 
     assert_eq!(changes.len(), 1);
     assert_eq!(
@@ -49,13 +58,13 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
         Some(true)
     );
 
-    let changes = runtime_config.replace(vec![config("limit", "10", false)]);
+    let changes = runtime_config.replace(vec![hot_config("limit", "10")]);
 
     assert_eq!(
         changes,
         vec![
             RuntimeConfigChange::Removed("enabled".to_string()),
-            RuntimeConfigChange::Upserted(config("limit", "10", false)),
+            RuntimeConfigChange::Upserted(hot_config("limit", "10")),
         ]
     );
     assert_eq!(runtime_config.snapshot().get("limit"), Some("10"));
@@ -64,9 +73,9 @@ fn sync_runtime_config_supports_hot_reads_and_diffs() {
 #[test]
 fn sync_runtime_config_ignores_restart_required_hot_update() {
     let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
-    runtime_config.apply(config("static_key", "old", false));
+    runtime_config.apply(hot_config("static_key", "old"));
 
-    let change = runtime_config.apply(config("static_key", "new", true));
+    let change = runtime_config.apply(restart_config("static_key", "new"));
 
     assert_eq!(change, None);
     assert_eq!(runtime_config.snapshot().get("static_key"), Some("old"));
@@ -77,28 +86,28 @@ fn sync_replace_preserves_restart_required_existing_values() {
     let runtime_config = SyncRuntimeConfig::<WriteRegistry>::new();
     // First load inserts restart-only keys normally: nothing to preserve yet.
     runtime_config.replace(vec![
-        config("static_key", "old", true),
-        config("flagged_key", "old", false),
-        config("hot_key", "v1", false),
+        restart_config("static_key", "old"),
+        hot_config("flagged_key", "old"),
+        hot_config("hot_key", "v1"),
     ]);
 
     let changes = runtime_config.replace(vec![
         // Restart-only and already present: kept until restart.
-        config("static_key", "new", true),
+        restart_config("static_key", "new"),
         // The incoming row's flag decides, so this row is also kept;
         // the restart-required flag update itself is deferred.
-        config("flagged_key", "new", true),
+        restart_config("flagged_key", "new"),
         // Hot key updates as usual.
-        config("hot_key", "v2", false),
+        hot_config("hot_key", "v2"),
         // Restart-only but new: inserted on first sight.
-        config("fresh_static", "fresh", true),
+        restart_config("fresh_static", "fresh"),
     ]);
 
     assert_eq!(
         changes,
         vec![
-            RuntimeConfigChange::Upserted(config("fresh_static", "fresh", true)),
-            RuntimeConfigChange::Upserted(config("hot_key", "v2", false)),
+            RuntimeConfigChange::Upserted(restart_config("fresh_static", "fresh")),
+            RuntimeConfigChange::Upserted(hot_config("hot_key", "v2")),
         ]
     );
     assert_eq!(runtime_config.snapshot().get("static_key"), Some("old"));
@@ -107,7 +116,7 @@ fn sync_replace_preserves_restart_required_existing_values() {
     // The whole record is preserved, including its flags.
     assert_eq!(
         runtime_config.snapshot().values.get("flagged_key").cloned(),
-        Some(config("flagged_key", "old", false))
+        Some(hot_config("flagged_key", "old"))
     );
 }
 

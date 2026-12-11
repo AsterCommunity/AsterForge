@@ -14,7 +14,7 @@ mod registry;
 
 pub use driver::{
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
-    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult, ProviderEndpoint,
 };
 pub use kind::{
     EXTERNAL_AUTH_TYPE_STORAGE_LEN, ExternalAuthProtocol, ExternalAuthProviderKind,
