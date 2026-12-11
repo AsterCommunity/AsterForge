@@ -457,10 +457,13 @@ impl AuditLogStore {
                 .order_by_asc(Column::Id)
                 .limit(u64::from(batch));
             let removed = transaction::with_transaction(&self.db, async |txn| {
-                KeyOrdered::rows(expired).skip_locked().delete(txn).await
+                KeyOrdered::rows(expired)
+                    .skip_locked()
+                    .delete(txn)
+                    .await
+                    .map_err(database)
             })
-            .await
-            .map_err(database)?;
+            .await?;
             deleted = deleted.saturating_add(removed);
             // A short batch: nothing left, or the rest is held. Neither gets better this run.
             if removed < u64::from(batch) {
