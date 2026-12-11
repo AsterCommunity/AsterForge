@@ -2115,6 +2115,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
+  carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
+  covering the callback and every later step that checks the cookie (the mail step, its link and
+  the link page, up to 60 minutes after the callback), 70 minutes. `expires_at` was only the login
+  flow's 10 minutes, so a cookie set to it failed every mail link opened later. `ExternalFlows`
+  and `ExternalStores` implement `Debug` (the parts' names only, for any hooks).
+  `ExternalIdentityStore::list_for_account(account, limit: u64, cursor: Option<&IdentityCursor>)`
+  returns `IdentityPage { items, total, next_cursor }`, the total read in the same snapshot as the
+  page (was `(account, after, limit: NonZeroU32)` and `{ items, next }`); `MAX_IDENTITY_PAGE` is a
+  `u64`. `AccountStore::page_deleted_in` takes `cursor: Option<&DeletedCursor>`. The auth and audit
+  store lists are now `{ items, [unreadable], total, next_cursor }` with `limit: u64` and
+  `cursor: Option<&C>`; `AccountStore::page_in` alone counts nothing (`count_in`, #504). A shared
+  page type and the config store's list follow in #728.
 - **`json_text_column_for_final_schema` is large text, and `nullable_json_text_column_for_backfill`
   is gone (breaking, `aster_forge_db_migration`, #713)** — the final-schema helper creates
   `mediumtext` on `MySQL` (16 MiB) instead of `text` (64 KiB, whose strict mode fails a longer
@@ -2231,6 +2244,23 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
+
+- **An administrator can waive a due password change (breaking, #720)** —
+  `AdminChange::RequirePasswordChange` becomes `AdminChange::PasswordChange(PasswordChangeDue)`,
+  with `PasswordChangeDue::{Required, Waived}`, so a product maps its `must_change_password:
+  Option<bool>` field to one change. `Required` is the old change. `Waived` (47, unconditional)
+  clears a due change and moves the session version, so every session ends and the next sign-in
+  is not restricted to the change (a due access review still restricts it); the password stays.
+  With no change due it is `NothingToDo`. Right after `TemporaryPassword`, in the same batch or a
+  later one, the temporary password stays valid and signs in without the change restriction; in
+  one batch on a due review, the temporary password also ends the review, so the account signs
+  in unrestricted. That is intended (47); a product that doesn't want it refuses the waiver in
+  `may_administer_in` when `access_review_due()`. The waiver is audited `AdminAction::WaivePasswordChange`
+  (`admin_password_change_waived`; `AdminAction::ALL` has 12), and `may_administer_in` decides it
+  like any change. `Write::RequirePasswordChange { to }` becomes `Write::PasswordDue { to }`
+  (both directions). Product adoption: `RequirePasswordChange` →
+  `PasswordChange(PasswordChangeDue::Required)`; Yggdrasil drops its
+  `auth.password_change_waiver_unsupported` stopgap.
 
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.

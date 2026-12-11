@@ -13,7 +13,7 @@ use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 
 use super::{
-    ExternalSignIn, SignedInHow, World, callback, flows_on, links_of, migrate_all, profile, scalar,
+    ExternalSignIn, SignedInHow, World, callback, flows_on, links_of, migrate_at, profile, scalar,
     world_on,
 };
 use crate::external::sign_in::ExternalFlows;
@@ -39,7 +39,11 @@ async fn second_flows(
         .await
         .expect("the session")
         .expect("a server session");
-    let ready = migrate_all(&connection).await;
+    let ready = migrate_at(
+        &connection,
+        std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await;
     let flows = flows_on(
         &connection,
         &ready,
