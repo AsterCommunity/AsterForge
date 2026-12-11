@@ -149,25 +149,28 @@ impl<H: AccountHooks> AccountFlows<H> {
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {
                 let account = created.account();
-                let mail = (!Live::of(account, created.locked_at()).may_sign_in()).then(|| {
-                    RegistrationMail {
+                let mail = Live::of(account, created.locked_at())
+                    .registration_pending()
+                    .then(|| RegistrationMail {
                         flow: MailFlow::Activation,
                         target: Target::Account(account.id()),
-                    }
-                });
+                    });
                 Registration::Created { created, mail }
             }
             CreatedRow::UsernameTaken(_) => Registration::UsernameTaken,
-            CreatedRow::EmailTaken { taken, claimed_at } => match standing {
-                RowStanding::AwaitingActivation(window) => {
-                    let until = crate::accounts::registration_end(claimed_at, window)?;
+            CreatedRow::EmailTaken {
+                taken,
+                registration_ends,
+            } => match registration_ends {
+                // Awaiting activation: the name is held until the account's window would end.
+                Some(until) => {
                     AccountStore::hold_in(&taken, new.username.as_str(), until).await?;
                     Registration::AddressTaken(RegistrationMail {
                         flow: MailFlow::AddressTaken,
                         target: Target::Login(LoginIdentifier::Email(new.email.clone())),
                     })
                 }
-                RowStanding::Assumed => Registration::EmailTaken,
+                None => Registration::EmailTaken,
             },
         })
     }
