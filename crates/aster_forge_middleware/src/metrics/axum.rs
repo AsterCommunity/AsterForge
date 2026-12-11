@@ -170,7 +170,10 @@ mod tests {
         assert_eq!(recorder.active_requests(), 1);
         drop(response);
         assert_eq!(recorder.records().len(), 1);
-        assert_eq!(recorder.stream_failures(), vec![true]);
+        assert_eq!(
+            recorder.stream_failures(),
+            vec![aster_forge_metrics::StreamFailure::Cancelled]
+        );
         assert_eq!(recorder.active_requests(), 0);
         assert_eq!(recorder.records()[0].route, "/stream/{id}");
         let response = router
@@ -190,7 +193,10 @@ mod tests {
             "done"
         );
         assert_eq!(recorder.records().len(), 2);
-        assert_eq!(recorder.stream_failures(), vec![true]);
+        assert_eq!(
+            recorder.stream_failures(),
+            vec![aster_forge_metrics::StreamFailure::Cancelled]
+        );
         assert_eq!(recorder.active_requests(), 0);
     }
     use super::*;

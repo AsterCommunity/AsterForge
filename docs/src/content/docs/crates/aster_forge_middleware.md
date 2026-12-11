@@ -97,7 +97,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - `RuntimeCorsConfig::request_origin(...)` 默认返回 `None`，关闭 same-origin bypass。产品返回自己的 origin 后才启用 bypass：配置了公开地址时返回它；还没配置时（新装、管理员还没在设置里填公开地址）返回请求到达时的 `Host`，见下面的写法。`Forwarded`、`X-Forwarded-*` 从不读。Actix 与 Axum 相同（#615 后续）：Actix 不再读 `connection_info()`。
 - CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - IP 限流通过 `ConnectInfo<SocketAddr>` 获取 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。其他可信 transport 可以显式设置 `peer_resolver`（只有 Axum 有：Axum 的 peer 来自服务端可能不装的 `ConnectInfo` extension，Actix 永远从连接本身读 `peer_addr`，所以没有对应项）。缺失 peer 时 client IP helper 返回 `None`，IP limiter 使用共享的 `client_ip::MISSING_PEER_KEY`（`127.0.0.1`）桶且忽略所有 forwarded headers，这个桶也和真正的 loopback 客户端（本机健康探测、同机 sidecar）共用；UDS 产品应关闭 IP limit 或改用字符串 key。
-- `IpRateLimitConfig::new(enabled, &gcra_limiter, tier: RateLimitTier, trusted: TrustedProxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
+- `IpRateLimitConfig::new(enforcement: RateLimitEnforcement, &gcra_limiter, tier: RateLimitTier, trusted: TrustedProxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
 - 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读传给 `GcraLimiter::new` 的时间来源。
 - `/metrics` 路由仍属于 `aster_forge_observability::axum`，不由本 crate 注册。
 
@@ -158,7 +158,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 - `RateLimitTier::new(id: ReverseDns, limit: GcraLimitConfig, fallback: GcraFallback, metrics: RateLimitMetrics)`：一个限流档位
 - `RateLimitKey`：限流 key 的跨实例身份（`identity()` 字节），已为 `IpAddr` 和 `String` 实现
 - `TrustedProxyIpKeyExtractor`
-- `NormalizedStringRateLimiter::new(enabled, &gcra_limiter, tier)`，`check(key).await`
+- `NormalizedStringRateLimiter::new(enforcement: RateLimitEnforcement::{Enforced, Disabled}, &gcra_limiter, tier)`，`check(key).await`
 - `RateLimitRejection`（`retry_after_seconds()`、`reason()` → `RateLimitRejectionReason`）
 - `RateLimitKeyExtractor`：key 提取与 `429` 响应的中性契约（`Key: RateLimitKey`）
 - `RateLimiterConfig::new(&gcra_limiter, tier, extractor)`：跨 worker（共享 cache 上跨实例）共享的限流配置
@@ -283,7 +283,9 @@ RateLimit 外层（Actix 中后添加的 `.wrap(...)` 先执行）；放在 Rate
 
 ```rust
 use aster_forge_cache::{GcraFallback, GcraLimitConfig};
-use aster_forge_middleware::rate_limit::{NormalizedStringRateLimiter, RateLimitMetrics, RateLimitTier};
+use aster_forge_middleware::rate_limit::{
+    NormalizedStringRateLimiter, RateLimitEnforcement, RateLimitMetrics, RateLimitTier,
+};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 let limit: GcraLimitConfig = config.rate_limit.auth; // { seconds_per_request = 60, burst_size = 1 }
@@ -294,7 +296,7 @@ let tier = RateLimitTier::new(
     GcraFallback::Refuse,
     RateLimitMetrics::disabled(),
 );
-let limiter = NormalizedStringRateLimiter::new(true, &gcra_limiter, tier);
+let limiter = NormalizedStringRateLimiter::new(RateLimitEnforcement::Enforced, &gcra_limiter, tier);
 
 if let Some(rejection) = limiter.check("User@Example.com").await {
     let retry_after = rejection.retry_after_seconds();

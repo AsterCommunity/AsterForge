@@ -192,6 +192,16 @@ fn ceil_retry_after(delay: Duration) -> u64 {
         .max(1)
 }
 
+/// Whether a rate limiter checks requests, as the product's configuration says (its `enabled`
+/// toggle stays a `bool` in TOML; the product maps it once).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateLimitEnforcement {
+    /// Requests are checked against the tier.
+    Enforced,
+    /// Every request passes; the key or peer is not even resolved.
+    Disabled,
+}
+
 /// A keyed string rate limiter with product-neutral key normalization.
 ///
 /// The limiter trims surrounding whitespace and lowercases keys before checking
@@ -200,14 +210,14 @@ fn ceil_retry_after(delay: Duration) -> u64 {
 /// bypass a rate limit. Clones share the same buckets, and expired buckets are
 /// swept automatically on the check path.
 pub struct NormalizedStringRateLimiter<C: Clock = DefaultClock> {
-    enabled: bool,
+    enforcement: RateLimitEnforcement,
     limiter: Arc<TierLimiter<String, C>>,
 }
 
 impl<C: Clock> Clone for NormalizedStringRateLimiter<C> {
     fn clone(&self) -> Self {
         Self {
-            enabled: self.enabled,
+            enforcement: self.enforcement,
             limiter: Arc::clone(&self.limiter),
         }
     }
@@ -215,10 +225,15 @@ impl<C: Clock> Clone for NormalizedStringRateLimiter<C> {
 
 impl NormalizedStringRateLimiter<DefaultClock> {
     /// Builds the limiter of `tier` on the product's GCRA `limiter`, in the mode its cache
-    /// selects (see [`RateLimitTier`]), with an enabled flag.
+    /// selects (see [`RateLimitTier`]); [`RateLimitEnforcement::Disabled`] lets every request
+    /// through.
     #[must_use]
-    pub fn new(enabled: bool, limiter: &GcraLimiter, tier: RateLimitTier) -> Self {
-        Self::with_clock(enabled, limiter, tier, DefaultClock::default())
+    pub fn new(
+        enforcement: RateLimitEnforcement,
+        limiter: &GcraLimiter,
+        tier: RateLimitTier,
+    ) -> Self {
+        Self::with_clock(enforcement, limiter, tier, DefaultClock::default())
     }
 }
 
@@ -226,17 +241,22 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
     /// Builds the limiter with the in-process mode on an explicitly supplied clock, for
     /// deterministic tests or products with a deliberate custom clock source.
     #[must_use]
-    pub fn with_clock(enabled: bool, limiter: &GcraLimiter, tier: RateLimitTier, clock: C) -> Self {
+    pub fn with_clock(
+        enforcement: RateLimitEnforcement,
+        limiter: &GcraLimiter,
+        tier: RateLimitTier,
+        clock: C,
+    ) -> Self {
         Self {
-            enabled,
+            enforcement,
             limiter: Arc::new(TierLimiter::new(limiter, tier, clock)),
         }
     }
 
     /// Whether checks are enabled. Disabled transport adapters bypass key extraction too.
     #[must_use]
-    pub const fn enabled(&self) -> bool {
-        self.enabled
+    pub fn enabled(&self) -> bool {
+        self.enforcement == RateLimitEnforcement::Enforced
     }
 
     /// Removes expired buckets immediately.
@@ -256,7 +276,7 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
                   Sync`, as every real clock is"
     )]
     pub async fn check(&self, raw_key: &str) -> Option<RateLimitRejection> {
-        if !self.enabled {
+        if self.enforcement == RateLimitEnforcement::Disabled {
             return None;
         }
 

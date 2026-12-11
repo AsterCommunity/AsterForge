@@ -1,5 +1,5 @@
 //! Shared infrastructure schema, instance recorder and one system sampler.
-use crate::{MetricResult, MetricsProvider, MetricsRecorder};
+use crate::{MetricResult, MetricsProvider, MetricsRecorder, Readiness, StreamFailure};
 use aster_forge_logging::FailureEdge;
 use std::{future::Future, pin::Pin, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -307,16 +307,13 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
         route: &str,
         status: u16,
         duration: f64,
-        cancelled: bool,
+        failure: StreamFailure,
     ) {
-        self.metrics.http_requests_total.inc(
-            &[if cancelled {
-                "canceled"
-            } else {
-                "transport_error"
-            }],
-            1,
-        );
+        let (outcome, error_type) = match failure {
+            StreamFailure::Cancelled => ("canceled", "canceled"),
+            StreamFailure::Transport => ("transport_error", "other"),
+        };
+        self.metrics.http_requests_total.inc(&[outcome], 1);
         let status = if status == 0 {
             String::new()
         } else {
@@ -328,15 +325,17 @@ impl MetricsRecorder for InfrastructureMetricsRecorder {
                 scheme,
                 route,
                 &status,
-                if cancelled { "canceled" } else { "other" },
+                error_type,
             ],
             duration,
         );
     }
-    fn role_readiness(&self, ready: bool) {
-        self.metrics
-            .role_ready
-            .set(&[], if ready { 1.0 } else { 0.0 });
+    fn role_readiness(&self, readiness: Readiness) {
+        let value = match readiness {
+            Readiness::Ready => 1.0,
+            Readiness::NotReady => 0.0,
+        };
+        self.metrics.role_ready.set(&[], value);
     }
     fn task_handler_active(&self, kind: &'static str, delta: i64) {
         self.metrics.task_handler_active.add(&[kind], delta);
