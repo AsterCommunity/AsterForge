@@ -7,6 +7,7 @@
 //! are logged and fall back for that single operation without degrading the backend.
 //! Cache groups have their own rules (see `groups`).
 
+use crate::backend::Lookup;
 use crate::{
     CacheBackend, CacheBackendFailurePolicy, CacheError, CacheEvent, CacheGroup, CacheMetrics,
     FillOutcome, GcraError, GcraEvent, GcraFallback, GcraLimit, GcraOutcome, GcraReady, GcraSource,

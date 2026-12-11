@@ -6,6 +6,7 @@
 
 mod groups;
 
+use crate::backend::Lookup;
 use crate::{
     CacheBackend, CacheGroup, CacheMetrics, DEFAULT_GCRA_BUCKET_CAPACITY, FillOutcome, GcraError,
     GcraFallback, GcraLimit, GcraOutcome, GcraSource, GroupFill, GroupLookup, MAX_COUNTER_VALUE,

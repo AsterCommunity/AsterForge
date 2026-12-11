@@ -250,12 +250,14 @@ pub trait CacheBackend: Send + Sync {
 }
 
 /// Whether a read found a value: only for the TRACE line of a lookup.
+#[cfg(feature = "memory")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Lookup {
     Hit,
     Miss,
 }
 
+#[cfg(feature = "memory")]
 impl Lookup {
     pub(crate) const fn of<T>(value: Option<&T>) -> Self {
         match value {
