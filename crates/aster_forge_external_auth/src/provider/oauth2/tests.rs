@@ -48,7 +48,10 @@ fn profile_supports_json_pointer_and_dotted_claims() {
 
     assert_eq!(profile.subject, "123");
     assert_eq!(profile.email.as_deref(), Some("octo@example.com"));
-    assert!(profile.email_verified);
+    assert_eq!(
+        profile.email_verification,
+        crate::flow::EmailVerification::Verified
+    );
     assert_eq!(profile.preferred_username.as_deref(), Some("octo"));
 }
 
@@ -62,7 +65,10 @@ fn profile_defaults_unverified_when_claim_is_missing() {
     let profile = profile_from_userinfo(&provider(), &userinfo).expect("profile should parse");
 
     assert_eq!(profile.subject, "github-1");
-    assert!(!profile.email_verified);
+    assert_eq!(
+        profile.email_verification,
+        crate::flow::EmailVerification::Unverified
+    );
 }
 
 #[test]

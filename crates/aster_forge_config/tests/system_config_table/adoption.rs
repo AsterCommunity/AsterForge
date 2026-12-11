@@ -12,7 +12,9 @@
 
 use aster_forge_config::system::legacy;
 use aster_forge_db::ExecuteSql as _;
-use aster_forge_db_migration::legacy::{LegacyImport, LegacyImportError, LegacyImportOutcome};
+use aster_forge_db_migration::legacy::{
+    LegacyImport, LegacyImportError, LegacyImportOutcome, OversizedValue,
+};
 use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
 };
@@ -886,6 +888,87 @@ async fn concurrent_starts(
     assert_eq!(history(first, "seaql_migrations").await, names::<Gated>());
 }
 
+/// A legacy value longer than the Forge table stores (a `PostgreSQL` or `SQLite` `text` holds
+/// more than `SYSTEM_CONFIG_VALUE_MAX_BYTES`; a `MySQL` one does not) fails the import before
+/// anything changes, naming each key, its length and the limit, and telling the operator to
+/// shorten it. Shortened, the import adopts it.
+async fn oversized_legacy_values_are_refused(db: &DatabaseConnection) {
+    let backend = db.get_database_backend();
+    if backend == DatabaseBackend::MySql {
+        return;
+    }
+    reset(db).await;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "seeds the pre-adoption product schema, which predates the Forge migrations"
+    )]
+    PreAdoption::up(db, None)
+        .await
+        .expect("pre-adoption schema");
+    run_product_migrations::<PreAdoption>(
+        db,
+        config_set(),
+        &lock(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+            aster_forge_utils::time::SystemClock,
+        )),
+    )
+    .await
+    .expect("forge tables");
+    seed_legacy(db).await;
+    db.execute_sql(&format!(
+        "UPDATE {LEGACY} SET value = '{}' WHERE \"key\" = 'smtp_password'",
+        "v".repeat(70_000)
+    ))
+    .await
+    .expect("an oversized legacy value");
+    let before = legacy_snapshot(db).await;
+    let error = legacy::import()
+        .run(&SchemaManager::new(db))
+        .await
+        .expect_err("an oversized value");
+    let LegacyImportError::TooLong {
+        column,
+        max_bytes,
+        values,
+        ..
+    } = &error
+    else {
+        panic!("expected an oversized value, got {error:?}");
+    };
+    assert_eq!((*column, *max_bytes), ("value", 65_535));
+    assert_eq!(
+        values,
+        &[OversizedValue {
+            row: "smtp_password".to_owned(),
+            bytes: 70_000
+        }]
+    );
+    let message = error.to_string();
+    assert_eq!(
+        message,
+        "system_config.value holds values longer than the 65535 bytes aster_forge_system_config \
+         stores (key 'smtp_password' is 70000 bytes); shorten them in system_config and run the \
+         migration again"
+    );
+    assert!(
+        !message.contains("vvvv"),
+        "the value never reaches the message"
+    );
+    assert_eq!(legacy_snapshot(db).await, before, "nothing changed");
+    assert_eq!(count(db, TABLE).await, 0);
+    db.execute_sql(&format!(
+        "UPDATE {LEGACY} SET value = 'short' WHERE \"key\" = 'smtp_password'"
+    ))
+    .await
+    .expect("shorten");
+    legacy::import()
+        .run(&SchemaManager::new(db))
+        .await
+        .expect("adopted once shortened");
+    assert_eq!(count(db, TABLE).await, 2);
+}
+
 /// Every adoption scenario on `db`, then two starters at once on two more connections to
 /// `database`.
 pub(super) async fn adoption(database: &TestDatabase, db: &DatabaseConnection) {
@@ -894,6 +977,7 @@ pub(super) async fn adoption(database: &TestDatabase, db: &DatabaseConnection) {
     precheck_failures_change_nothing(db).await;
     import_outcomes(db).await;
     byte_duplicate_keys_are_refused(db).await;
+    oversized_legacy_values_are_refused(db).await;
     nocase_legacy_keys_import_as_distinct_rows(db).await;
     let second = second_connection(database).await;
     let impatient = second_connection(database).await;

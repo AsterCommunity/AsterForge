@@ -14,7 +14,7 @@ mod registry;
 
 pub use driver::{
     ExternalAuthProviderConfig, ExternalAuthProviderDescriptor, ExternalAuthProviderDriver,
-    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult,
+    ExternalAuthProviderTestCheck, ExternalAuthProviderTestResult, ProviderEndpoint,
 };
 pub use kind::{
     EXTERNAL_AUTH_TYPE_STORAGE_LEN, ExternalAuthProtocol, ExternalAuthProviderKind,
@@ -47,17 +47,6 @@ mod token_reply_tests;
 
 #[cfg(any(feature = "oauth2", feature = "oidc"))]
 use crate::{ExternalAuthError, ProviderStep, Result};
-
-/// `value` cut to at most `max_len` bytes at a character boundary: a provider's display name or
-/// username kept as a snapshot. The prefix always exists (`floor_char_boundary` is at most the
-/// length and on a boundary); were it missing, the result would be empty, never the whole value.
-#[cfg(any(feature = "oauth2", feature = "oidc"))]
-pub(crate) fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
-    value
-        .get(..value.floor_char_boundary(max_len))
-        .unwrap_or_default()
-        .to_owned()
-}
 
 /// Logs one provider step at DEBUG and passes its result through (#294): the provider kind, the
 /// step, the outcome and, on failure, the structured classification only (the problem, the HTTP

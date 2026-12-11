@@ -97,7 +97,8 @@ aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_logging = { workspace = true, optional = true }
 # The writer is a runtime buffered writer, and `AuditComponent` a runtime component.
 aster_forge_runtime = { workspace = true, optional = true }
-# The idempotency key of an audit entry (#232).
+# The idempotency key of an audit entry (#232), free text fitted to its column (`text::FreeText`,
+# #713), CSV cells, storable timestamps and reverse-DNS names.
 aster_forge_utils = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }

@@ -7,11 +7,11 @@ use aster_forge_cloud_files_core::{
     ContentCacheWriteState, ContentCacheWriteStore, ContentEvictionBegin, ContentEvictionDecision,
     ContentEvictionIntent, ContentEvictionOperationId, ContentEvictionPhysicalEffect,
     ContentEvictionRecord, ContentEvictionRecordTransition, ContentEvictionState, ContentLeaseId,
-    ContentLeaseKind, ContentStorageEntry, ContentStorageStore, ContentUploadIntent,
+    ContentLeaseKind, ContentPin, ContentStorageEntry, ContentStorageStore, ContentUploadIntent,
     ContentUploadRecord, ContentUploadRecordTransition, ContentUploadSession, ContentUploadState,
     ContentUploadStore, DirtyContentTransition, LocalContentGeneration, LocalContentSnapshot,
-    MutationRemoteOutcome, OperationId, PlatformMaterializationState, RecoveryPage,
-    SessionGeneration, StoreResult, StoreWriteStatus,
+    MutationRemoteOutcome, OperationId, PageContinuation, PlatformMaterializationState,
+    RecoveryPage, SessionGeneration, StoreResult, StoreWriteStatus,
 };
 use async_trait::async_trait;
 
@@ -189,14 +189,6 @@ impl MemoryContentStorageStore {
         )
     }
 
-    fn write_status(changed: bool) -> StoreWriteStatus {
-        if changed {
-            StoreWriteStatus::Applied
-        } else {
-            StoreWriteStatus::AlreadyApplied
-        }
-    }
-
     fn transition_status(transition: ContentEvictionRecordTransition) -> StoreWriteStatus {
         match transition {
             ContentEvictionRecordTransition::Applied => StoreWriteStatus::Applied,
@@ -250,10 +242,11 @@ pub struct SyntheticPhysicalContent {
 }
 
 impl SyntheticPhysicalContent {
-    pub const fn new(provider_cache_present: bool, platform_materialized: bool) -> Self {
+    /// Content the provider cache holds and the platform has not materialized.
+    pub const fn provider_cached() -> Self {
         Self {
-            provider_cache_present,
-            platform_materialized,
+            provider_cache_present: true,
+            platform_materialized: false,
             platform_invalidation_count: 0,
         }
     }

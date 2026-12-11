@@ -64,8 +64,33 @@ Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
 cutover: stop old instances before the new one migrates. (#139)
 
+The `system_config` adoption stops on a legacy value over 65,535 bytes (possible only on
+`PostgreSQL` and `SQLite`): the error names the key, its length and the cap; shorten it in
+`system_config` and run the migrations again (#713).
+
 ### Added
 
+- **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
+  `aster_forge_utils`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
+  `ddl::large_text(backend, column)` / `ddl::large_text_type(backend)` (`mediumtext` on `MySQL`,
+  16,777,215 bytes; `text` elsewhere; nullable unless `.not_null()`) join `ddl::binary_key`; the
+  `ddl` module documents each class's limit per backend. `testing::EntityTable::large_text(column)`
+  declares a large text for the schema-equals-entity check.
+  `aster_forge_utils::text::FreeText::{chars, bytes}` is the one way a store writes free text:
+  NUL (which `PostgreSQL` refuses in text) becomes U+FFFD, the text is cut at a character boundary
+  to its column's limit in characters or bytes, and `original_len()` reports what changed. The
+  audit store's NUL and length fitting and external auth's provider snapshots go through it.
+  `aster_forge_mail`: a payload over 1 MiB is refused before any statement
+  (`MailOutboxField::Payload`, `MailOutboxFieldProblem::TooLong`), and `payload_json` is a large
+  text. `aster_forge_config`: a value over 65,535 bytes is refused before it is written
+  (`SystemConfigStoreError::ValueTooLarge`), so every backend refuses it alike; the legacy
+  `system_config` import refuses one the same way (below). `aster_forge_db_migration`:
+  `LegacyImport::byte_limits(&[ByteLimit { column, max_bytes, named_by }])` refuses legacy values
+  longer than the Forge column stores (measured as the copy writes them, derived columns
+  included; a limit naming an unmapped column is `LegacyImportError::UnmappedByteLimit`) before
+  anything changes
+  (`LegacyImportError::TooLong`, listing each row's `named_by` value and length as
+  `OversizedValue`s), so an import never cuts a value.
 - **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
   `sessions.count_live_in(conn, SessionCredential::Browser)` and
   `count_live_in(conn, SessionCredential::Bearer)` return how many sessions `Sessions::live`
@@ -2030,6 +2055,68 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
+  carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
+  covering the callback and every later step that checks the cookie (the mail step, its link and
+  the link page, up to 60 minutes after the callback), 70 minutes. `expires_at` was only the login
+  flow's 10 minutes, so a cookie set to it failed every mail link opened later. `ExternalFlows`
+  and `ExternalStores` implement `Debug` (the parts' names only, for any hooks).
+  `ExternalIdentityStore::list_for_account(account, limit: u64, cursor: Option<&IdentityCursor>)`
+  returns `IdentityPage { items, total, next_cursor }`, the total read in the same snapshot as the
+  page (was `(account, after, limit: NonZeroU32)` and `{ items, next }`); `MAX_IDENTITY_PAGE` is a
+  `u64`. `AccountStore::page_deleted_in` takes `cursor: Option<&DeletedCursor>`. The auth and audit
+  store lists are now `{ items, [unreadable], total, next_cursor }` with `limit: u64` and
+  `cursor: Option<&C>`; `AccountStore::page_in` alone counts nothing (`count_in`, #504). A shared
+  page type and the config store's list follow in #728.
+- **External sign-in, config and panic flags are enums (breaking, #687)** —
+  `aster_forge_external_auth::flow::ExternalAuthProfile::email_verified: bool` is
+  `email_verification: EmailVerification::{Verified, Unverified}`; `normalize_issuer_url_input`
+  and `normalize_manual_endpoint_input` take `provider::normalize::EndpointRequirement::{Required,
+  Optional, Unsupported}` instead of `required` / `supported` bools (the endpoint's two bools had
+  three meaningful states); `ExternalAuthProviderDescriptor::requirement(ProviderEndpoint)` gives
+  that value from a descriptor, so a product passes it straight through. `normalize_issuer_url_input`
+  now refuses an issuer under `Unsupported` (`NotSupported`); before, it took any issuer it was
+  given. `ExternalAuthProviderRegistry::register` refuses a descriptor that requires a manual
+  endpoint while `manual_endpoint_configuration_supported` is false, with the new
+  `ExternalAuthError::DriverRequiresUnsupportedEndpoint { kind, endpoint }`: no administrator could
+  save such a provider. `aster_forge_config::system::SystemConfigStore::rewrite_value_in`
+  returns `ValueRewrite::{Rewritten, AlreadyStored, Declined, NoRow}` instead of whether it wrote;
+  `config_value_audit_string` takes `ConfigSensitivity` (now available without `store`) instead of
+  `is_sensitive: bool`, and `SystemConfigEntry::sensitivity()` reads a row's. The persisted
+  `is_sensitive` and `requires_restart` fields of `SystemConfigEntry` and `ConfigSeedRecord` stay
+  `bool`: they mirror table columns. `aster_forge_panic::PublicDiagnostic::report_written: bool` is
+  `report: PrivateReport::{Written, Unavailable}`. In `aster_forge_cloud_files_core`,
+  `ContentRangeSet::insert` and `ContentStorageEntry::{record_provider_range,
+  observe_platform_materialization, set_pinned, acquire_lease, release_lease}` return
+  `StoreWriteStatus` (`Applied` or `AlreadyApplied`) instead of whether they changed anything,
+  and `set_pinned` and `ContentStorageStore::set_content_pinned` take `ContentPin::{Pinned,
+  Unpinned}`. `ChangeBatch::new` and `RecoveryPage::new` take `PageContinuation::{More, Last}`
+  instead of `has_more: bool`, and `ChangeBatch::into_parts` returns it; `has_more()` stays.
+- **`json_text_column_for_final_schema` is large text, and `nullable_json_text_column_for_backfill`
+  is gone (breaking, `aster_forge_db_migration`, #713)** — the final-schema helper creates
+  `mediumtext` on `MySQL` (16 MiB) instead of `text` (64 KiB, whose strict mode fails a longer
+  write); a backfill's nullable first step is `ddl::large_text(backend, name)`. A product
+  migration released before this creates the new type on a fresh install while an upgraded
+  database keeps its `text`: raise those columns with a product migration. AsterDrive:
+  `storage_policy_credentials.metadata`, `storage_policy_authorization_flows.context` and
+  `storage_connector_application_configs.metadata` (`external_auth_providers.options` stays `text`
+  on a fresh install too: its migration's `enforce_provider_options_not_null` modifies it back).
+- **Config values are capped at 65,535 bytes on every backend (breaking, `aster_forge_config`,
+  #713)** — `SystemConfigStoreError` gains `ValueTooLarge { key, max_bytes }` (no
+  `#[non_exhaustive]`: products keep their exhaustive matches and map it to a validation error).
+  `upsert_in`/`upsert`, `rewrite_value_in` (only a rewrite that changes the value; a stored value
+  it leaves unchanged passes whatever its length) and `ensure_system_value_if_missing` refuse a value over `SYSTEM_CONFIG_VALUE_MAX_BYTES` before it
+  is written. `MySQL` already refused it in strict mode; on `PostgreSQL` and `SQLite` a longer
+  value was stored before. The legacy `system_config` import fails on such a value, naming its key,
+  its length and the cap: shorten it in `system_config` and run the migration again.
+  A registry default over the cap is the registry's mistake: `ensure_defaults` returns
+  `InvalidRegistry` with `ConfigValueProblem::TooLarge` (a new variant), not `ValueTooLarge`.
+  `LegacyImportError` gains `TooLong` and `UnmappedByteLimit`. `aster_forge_mail`: a payload over 1 MiB
+  (`MAIL_OUTBOX_PAYLOAD_MAX_BYTES`) is refused as `MailOutboxField::Payload` /
+  `MailOutboxFieldProblem::TooLong`.
+- **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::
+  truncate_error` cuts through `aster_forge_utils::text::FreeText`, which also replaces NUL;
+  external auth's provider snapshots replace NUL the same way.
 - **Metrics and middleware flags are enums (breaking, #687)** — `MetricsRecorder` takes
   `record_http_stream_failure(.., failure: StreamFailure::{Cancelled, Transport})` instead of
   `cancelled: bool`, and `role_readiness(RoleReadiness::{Ready, NotReady})` instead of `ready: bool`
@@ -2121,6 +2208,23 @@ cutover: stop old instances before the new one migrates. (#139)
   (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
+
+- **An administrator can waive a due password change (breaking, #720)** —
+  `AdminChange::RequirePasswordChange` becomes `AdminChange::PasswordChange(PasswordChangeDue)`,
+  with `PasswordChangeDue::{Required, Waived}`, so a product maps its `must_change_password:
+  Option<bool>` field to one change. `Required` is the old change. `Waived` (47, unconditional)
+  clears a due change and moves the session version, so every session ends and the next sign-in
+  is not restricted to the change (a due access review still restricts it); the password stays.
+  With no change due it is `NothingToDo`. Right after `TemporaryPassword`, in the same batch or a
+  later one, the temporary password stays valid and signs in without the change restriction; in
+  one batch on a due review, the temporary password also ends the review, so the account signs
+  in unrestricted. That is intended (47); a product that doesn't want it refuses the waiver in
+  `may_administer_in` when `access_review_due()`. The waiver is audited `AdminAction::WaivePasswordChange`
+  (`admin_password_change_waived`; `AdminAction::ALL` has 12), and `may_administer_in` decides it
+  like any change. `Write::RequirePasswordChange { to }` becomes `Write::PasswordDue { to }`
+  (both directions). Product adoption: `RequirePasswordChange` →
+  `PasswordChange(PasswordChangeDue::Required)`; Yggdrasil drops its
+  `auth.password_change_waiver_unsupported` stopgap.
 
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.

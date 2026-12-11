@@ -77,8 +77,8 @@ pub use outbox::MailOutboxDelivery;
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
-    DOMAIN, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
-    MailOutboxStore, MailOutboxStoreError, MailSupersede,
+    DOMAIN, MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreate, MailOutboxCreateOutcome,
+    MailOutboxEntry, MailOutboxField, MailOutboxStore, MailOutboxStoreError, MailSupersede,
 };
 // The dispatcher: it runs only as its component, so it exists with `runtime-component` (#605).
 #[cfg(feature = "runtime-component")]
@@ -92,7 +92,7 @@ pub use outbox::{MailOutboxFieldProblem, MailOutboxStatus, MailTemplateCode, Sto
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
     MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxRetryPolicy, retry_delay_secs, truncate_error,
+    MailOutboxDispatchRow, MailOutboxRetryPolicy, retry_delay_secs,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,

@@ -5,6 +5,8 @@
 //! userinfo retrieval, safe endpoint diagnostics, and JSON claim extraction with dotted-path and
 //! JSON-pointer support.
 
+use crate::flow::EmailVerification;
+use aster_forge_utils::text::FreeText;
 use async_trait::async_trait;
 use base64::Engine as _;
 use rand::RngExt;
@@ -438,14 +440,18 @@ pub(super) fn profile_from_userinfo(
         identity_namespace: identity_namespace(provider)?,
         subject,
         email,
-        email_verified: extract_claim_bool(
+        email_verification: if extract_claim_bool(
             userinfo,
             provider
                 .email_verified_claim
                 .as_deref()
                 .unwrap_or("email_verified"),
-        )
-        .unwrap_or(false),
+        ) == Some(true)
+        {
+            EmailVerification::Verified
+        } else {
+            EmailVerification::Unverified
+        },
         display_name: normalize_optional_snapshot(extract_claim_string(
             userinfo,
             provider.display_name_claim.as_deref().unwrap_or("name"),
@@ -560,7 +566,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| super::truncate_to_utf8_boundary(&value, OAUTH2_SNAPSHOT_MAX_LEN))
+        .map(|value| FreeText::bytes(&value, OAUTH2_SNAPSHOT_MAX_LEN).into_string())
 }
 
 #[cfg(test)]

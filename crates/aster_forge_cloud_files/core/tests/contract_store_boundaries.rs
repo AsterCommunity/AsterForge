@@ -7,10 +7,11 @@ use aster_forge_cloud_files_core::{
     CloudItemKey, CloudNamespaceId, CloudRootId, CloudScope, ContentCacheKey,
     ContentCacheWriteOperationId, ContentCacheWriteStore, ContentEvictionIntent,
     ContentEvictionOperationId, ContentEvictionPhysicalEffect, ContentEvictionTarget,
-    ContentLeaseId, ContentLeaseKind, ContentRevision, ContentStorageStore, ContentUploadSession,
-    ContentUploadSessionId, ContentUploadStore, LocalContentGeneration, LocalContentReference,
-    LocalContentSnapshot, MutationJournalStore, MutationRemoteOutcome, OperationId,
-    PlatformMaterializationState, SessionGeneration, SessionState, StoreResult, StoreWriteStatus,
+    ContentLeaseId, ContentLeaseKind, ContentPin, ContentRevision, ContentStorageStore,
+    ContentUploadSession, ContentUploadSessionId, ContentUploadStore, LocalContentGeneration,
+    LocalContentReference, LocalContentSnapshot, MutationJournalStore, MutationRemoteOutcome,
+    OperationId, PlatformMaterializationState, SessionGeneration, SessionState, StoreResult,
+    StoreWriteStatus,
 };
 
 use support::{content_storage::MemoryContentStorageStore, store::MemoryCloudFilesStore};
@@ -209,7 +210,7 @@ async fn every_missing_content_entry_mutation_is_not_found() {
         CloudFilesStoreErrorKind::NotFound,
     );
     assert_store_error_kind(
-        store.set_content_pinned(&key, true).await,
+        store.set_content_pinned(&key, ContentPin::Pinned).await,
         CloudFilesStoreErrorKind::NotFound,
     );
     assert_store_error_kind(

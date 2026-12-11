@@ -60,11 +60,12 @@ pub use runtime::{
 pub use setting::{ConfigKey, MultilineText, SealedSecret, SettingValue, StringList};
 #[cfg(feature = "store")]
 pub use store::{
-    ConfigAudience, ConfigSensitivity, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded,
-    SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
-    SystemConfigUpsert,
+    ConfigAudience, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SYSTEM_CONFIG_VALUE_MAX_BYTES,
+    SeedReport, Seeded, SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
+    SystemConfigStoreError, SystemConfigUpsert, ValueRewrite,
 };
 pub use value::{
-    ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility, config_value_audit_string,
-    parse_single_string_enum_selection, parse_string_enum_set_selection, validate_storage_value,
+    ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,
+    config_value_audit_string, parse_single_string_enum_selection, parse_string_enum_set_selection,
+    validate_storage_value,
 };

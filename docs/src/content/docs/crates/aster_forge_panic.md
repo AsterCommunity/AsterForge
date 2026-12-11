@@ -33,7 +33,7 @@ let outcome = install_panic_hook(
 
 默认 `PanicOutput::default()`（即 `Human(StderrFallback::Summary)`）在 stderr 输出一行简短提示；`Silent` 完全不输出；`Sink(Arc<dyn DiagnosticSink>)` 由产品选择输出通道和 JSON envelope。见[可编译 CLI 示例](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_panic/examples/cli.rs)。
 
-`PublicDiagnostic` 只有应用名、时间、报告写入结果，永远没有原始 payload、location、backtrace、文件路径或 writer 错误。应用名和自定义时间是产品提供的公开值，不能放凭据。
+`PublicDiagnostic` 只有应用名、时间和报告写入结果（`report: PrivateReport::{Written, Unavailable}`），永远没有原始 payload、location、backtrace、文件路径或 writer 错误。应用名和自定义时间是产品提供的公开值，不能放凭据。
 
 ## 私有报告不可用时的 stderr 回退
 

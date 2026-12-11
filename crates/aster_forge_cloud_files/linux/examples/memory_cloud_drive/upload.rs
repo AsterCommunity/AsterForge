@@ -177,10 +177,14 @@ impl ContentUploadStore for MemoryWritebackStore {
                 selected.pop();
             }
         }
-        let has_more = selected.len() > limit;
+        let continuation = if selected.len() > limit {
+            PageContinuation::More
+        } else {
+            PageContinuation::Last
+        };
         selected.truncate(limit);
         let records = selected.into_iter().cloned().collect();
-        Ok(RecoveryPage::new(records, has_more))
+        Ok(RecoveryPage::new(records, continuation))
     }
 
     async fn record_content_upload_session(

@@ -336,7 +336,7 @@ pub(crate) fn rewrite<R: Rewrite>(
     hooks.before_lock();
     create_directory(parent_dir(path), hooks)?;
     let lock_path = lock_path(path)?;
-    let lock = match open_private(&lock_path, false) {
+    let lock = match open_private(&lock_path, PrivateOpen::CreateOrOpen) {
         Ok(lock) => lock,
         Err(source) => {
             let error = io_error("open lock", &lock_path, source);
@@ -661,8 +661,8 @@ fn write_backup(
     )]
     let reading = clock.now();
     let backup = sidecar(path, &format!(".bak-{}", reading.format("%Y%m%dT%H%M%SZ")));
-    let mut file =
-        open_private(&backup, true).map_err(|source| io_error("create backup", &backup, source))?;
+    let mut file = open_private(&backup, PrivateOpen::CreateNew)
+        .map_err(|source| io_error("create backup", &backup, source))?;
     file.write_all(previous.as_bytes())
         .and_then(|()| file.sync_all())
         .map_err(|source| io_error("write backup", &backup, source))?;
@@ -711,8 +711,8 @@ fn persist(
     );
     // A name clash fails here before anything is ours to clean up; only a file this call created
     // is removed on a later failure.
-    let mut file =
-        open_private(&temporary, true).map_err(|source| io_error("create", &temporary, source))?;
+    let mut file = open_private(&temporary, PrivateOpen::CreateNew)
+        .map_err(|source| io_error("create", &temporary, source))?;
     let written = file
         .write_all(content.as_bytes())
         .and_then(|()| file.sync_all())
@@ -812,17 +812,29 @@ pub(crate) fn parent_dir(path: &Path) -> &Path {
     }
 }
 
-/// Opens a private file for reading and writing: a new one (`create_new`) or an existing or new
-/// one. On Unix it is set to exactly `0600` through the handle before anything is written, so a
+/// How [`open_private`] opens its file.
+#[derive(Clone, Copy)]
+enum PrivateOpen {
+    /// A new file; an existing one is an error.
+    CreateNew,
+    /// An existing file, or a new one.
+    CreateOrOpen,
+}
+
+/// Opens a private file for reading and writing: a new one ([`PrivateOpen::CreateNew`]) or an
+/// existing or new one. On Unix it is set to exactly `0600` through the handle before anything is written, so a
 /// restrictive umask can neither widen nor narrow it (a file the owner cannot read would fail the
 /// next start). On Windows the file inherits the directory's ACL.
-fn open_private(path: &Path, create_new: bool) -> std::io::Result<File> {
+fn open_private(path: &Path, open: PrivateOpen) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true).write(true);
-    if create_new {
-        options.create_new(true);
-    } else {
-        options.create(true).truncate(false);
+    match open {
+        PrivateOpen::CreateNew => {
+            options.create_new(true);
+        }
+        PrivateOpen::CreateOrOpen => {
+            options.create(true).truncate(false);
+        }
     }
     #[cfg(unix)]
     {

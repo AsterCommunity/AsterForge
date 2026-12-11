@@ -19,6 +19,13 @@ pub(super) type ChunkFuture = Shared<BoxFuture<'static, ContentReadResult<Bytes>
 /// A chunk of one reader: the reader's id and the chunk's index.
 pub(super) type ChunkKey = (u64, u64);
 
+/// Why a read touches a cached chunk: a read needs its bytes now, or read-ahead looks past them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ChunkUse {
+    Needed,
+    ReadAhead,
+}
+
 struct Entry {
     future: ChunkFuture,
     bytes: u64,
@@ -60,8 +67,8 @@ impl CacheState {
     /// The entry at `key`, marked used now. A failed entry is dropped when a read `needed` it,
     /// so that read fetches it again; for read-ahead it counts as present, so a failing backend
     /// is not asked again on every read.
-    pub(super) fn touch(&mut self, key: ChunkKey, needed: bool) -> Option<ChunkFuture> {
-        if needed && self.entries.get(&key).is_some_and(Entry::failed) {
+    pub(super) fn touch(&mut self, key: ChunkKey, chunk_use: ChunkUse) -> Option<ChunkFuture> {
+        if chunk_use == ChunkUse::Needed && self.entries.get(&key).is_some_and(Entry::failed) {
             self.remove(key);
             return None;
         }
@@ -69,7 +76,7 @@ impl CacheState {
         let entry = self.entries.get_mut(&key)?;
         self.lru.remove(&entry.tick);
         entry.tick = tick;
-        if needed {
+        if chunk_use == ChunkUse::Needed {
             // Read now: a read owns the fetch, it is no longer cancellable read-ahead.
             entry.abort = None;
         }

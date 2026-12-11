@@ -8,7 +8,7 @@ use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
@@ -19,18 +19,20 @@ use sea_orm::{
 use crate::system::CustomValue;
 use crate::system::registry::{ConfigSeedRecord, StoreRegistry};
 use crate::{
-    ConfigCoreError,
+    ConfigCoreError, ConfigValueProblem,
     system::{
-        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType,
+        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSensitivity, ConfigSource,
         ConfigVisibility, StorageValue, SystemConfigEntry,
     },
 };
 
 pub(crate) mod entity;
+mod rows;
 #[cfg(feature = "test-support")]
 mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
+use rows::{custom_row, seed_row, system_row};
 
 /// The config domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.config/<entry>`) and [`SystemConfigStore`]'s `ForgeStore::DOMAIN`.
@@ -38,6 +40,14 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.config");
 
 /// The most rows one [`SystemConfigStore::list_page`] returns.
 pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
+
+/// The longest value a config row stores, in bytes: what a `MySQL` `text` holds (`PostgreSQL` and
+/// `SQLite` hold more, and every backend refuses past it alike). A longer value is refused with
+/// [`SystemConfigStoreError::ValueTooLarge`] before it is written; a registry default over it is
+/// [`SystemConfigStoreError::InvalidRegistry`]. The one exception: a stored value already over it
+/// (a legacy row on `PostgreSQL` or `SQLite`) that [`SystemConfigStore::rewrite_value_in`] leaves
+/// unchanged is no write and no error. The legacy `system_config` import refuses such a row.
+pub const SYSTEM_CONFIG_VALUE_MAX_BYTES: usize = 65_535;
 
 /// Errors returned by [`SystemConfigStore`]. Match on the variant; the display text is for logs.
 #[derive(Debug, thiserror::Error)]
@@ -89,6 +99,15 @@ pub enum SystemConfigStoreError {
         /// The sensitive key.
         key: String,
     },
+    /// The value is longer than a config row stores ([`SYSTEM_CONFIG_VALUE_MAX_BYTES`]), refused
+    /// before it is written, on every backend alike. Nothing was written.
+    #[error("the value of config '{key}' is longer than {max_bytes} bytes")]
+    ValueTooLarge {
+        /// The value's key.
+        key: String,
+        /// The maximum length in bytes.
+        max_bytes: usize,
+    },
     /// The registry's defaults are invalid (a setting's write check or a dependency validator
     /// rejected one).
     #[error("the config registry's defaults are invalid")]
@@ -127,15 +146,6 @@ pub enum ConfigAudience {
     Public,
     /// Signed-in clients: `public` and `authenticated` rows.
     Authenticated,
-}
-
-/// The sensitivity an upsert asks for on a custom key (system keys take the registry's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConfigSensitivity {
-    /// Redacted in APIs and audit logs.
-    Sensitive,
-    /// Not redacted. Refused for a row that is already sensitive.
-    NotSensitive,
 }
 
 /// A write of one value.
@@ -179,6 +189,19 @@ pub enum Seeded {
     Inserted,
     /// A row already existed; nothing changed.
     AlreadyPresent,
+}
+
+/// What [`SystemConfigStore::rewrite_value_in`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueRewrite {
+    /// The rewritten value was checked and written.
+    Rewritten,
+    /// The row holds the value the rewrite produced (after normalization): nothing was written.
+    AlreadyStored,
+    /// The rewrite returned `None` for the stored value: nothing was written.
+    Declined,
+    /// `key` has no row: nothing was written.
+    NoRow,
 }
 
 /// The product inputs of [`SystemConfigStore`]: its registry and the system keys it no longer
@@ -469,9 +492,10 @@ impl SystemConfigStore {
     ///
     /// # Errors
     ///
-    /// [`SystemConfigStoreError::ForeignCheckedValue`] for a checked value another registry made
-    /// and [`SystemConfigStoreError::RegisteredKeyAsCustom`] for a custom value of a key the
-    /// store's registry declares, both before any statement;
+    /// [`SystemConfigStoreError::ValueTooLarge`] for a value over
+    /// [`SYSTEM_CONFIG_VALUE_MAX_BYTES`], [`SystemConfigStoreError::ForeignCheckedValue`] for a
+    /// checked value another registry made and [`SystemConfigStoreError::RegisteredKeyAsCustom`]
+    /// for a custom value of a key the store's registry declares, all before any statement;
     /// [`SystemConfigStoreError::SensitivityOnSystemKey`] and
     /// [`SystemConfigStoreError::SensitivityRemoval`] for a refused sensitivity;
     /// [`SystemConfigStoreError::KeyNotFound`] when the row vanished twice between the insert
@@ -523,7 +547,8 @@ impl SystemConfigStore {
     }
 
     /// Rewrites the stored value of `key` in the product's transaction when `rewrite` returns a
-    /// new one, for startup normalization of a stored format. Returns whether it wrote. `rewrite`
+    /// new one, for startup normalization of a stored format, and says what it did
+    /// ([`ValueRewrite`]). `rewrite`
     /// sees the locked row's value, so a value committed concurrently is never overwritten with
     /// the rewrite of an older one, and returns the new value in storage form. The store checks it
     /// with its registry ([`ConfigRegistry::normalize_value`]) in `txn`, against the rows of `txn`
@@ -540,15 +565,17 @@ impl SystemConfigStore {
     ///
     /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the store's registry does not
     /// declare `key` (before any statement), [`SystemConfigStoreError::RefusedValue`] when the
-    /// registry refuses the rewritten value (nothing is written), and
-    /// [`SystemConfigStoreError::Database`] when a statement fails. A missing row is not an error:
-    /// nothing is rewritten.
+    /// registry refuses the rewritten value and [`SystemConfigStoreError::ValueTooLarge`] when the
+    /// rewritten value differs from the stored one and is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`]
+    /// (nothing is written either way), and [`SystemConfigStoreError::Database`] when a statement
+    /// fails. A missing row is not an error: nothing is rewritten; neither is a stored value the
+    /// rewrite leaves unchanged, whatever its length.
     pub async fn rewrite_value_in(
         &self,
         txn: &impl InTransaction,
         key: &str,
         rewrite: impl FnOnce(&str) -> Option<String>,
-    ) -> Result<bool> {
+    ) -> Result<ValueRewrite> {
         let registry = self.config.registry;
         if registry.get(key).is_none() {
             return Err(SystemConfigStoreError::UnregisteredSystemKey {
@@ -556,19 +583,22 @@ impl SystemConfigStore {
             });
         }
         let LockedOne::Found(existing) = lock_row(txn, key).await? else {
-            return Ok(false);
+            return Ok(ValueRewrite::NoRow);
         };
         let existing = existing.into_row();
         aster_forge_db::pause_point!("system_config_rewrite.after_lock");
         let Some(rewritten) = rewrite(&existing.value) else {
-            return Ok(false);
+            return Ok(ValueRewrite::Declined);
         };
         let value = check_in(txn, registry, key, &rewritten)
             .await?
             .into_stored();
         if value == existing.value {
-            return Ok(false);
+            return Ok(ValueRewrite::AlreadyStored);
         }
+        // After the unchanged return: a stored value already over the cap (a legacy row on
+        // `PostgreSQL` or `SQLite`) that normalizes to itself is no rewrite and no startup failure.
+        check_value_size(key, &value)?;
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: one row by id after lock_key_in's lock: confirm, then an exempt helper"
@@ -579,7 +609,7 @@ impl SystemConfigStore {
             .exec(txn)
             .await
             .map_err(database)?;
-        Ok(true)
+        Ok(ValueRewrite::Rewritten)
     }
 
     /// Startup seeding: deletes the deprecated keys, inserts every missing default and repairs
@@ -588,14 +618,31 @@ impl SystemConfigStore {
     ///
     /// # Errors
     ///
-    /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not
-    /// normalize, and [`SystemConfigStoreError::Database`] when a statement fails.
+    /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not normalize
+    /// or one is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (its source is
+    /// [`ConfigValueProblem::TooLarge`] for that key: a registry mistake, not a caller's value),
+    /// before the transaction: nothing is written; [`SystemConfigStoreError::Database`] when a
+    /// statement fails.
     pub async fn ensure_defaults(&self) -> Result<SeedReport> {
         let (clock, config) = (&self.clock, self.config);
         let seeds = config
             .registry
             .default_seed_records()
             .map_err(SystemConfigStoreError::InvalidRegistry)?;
+        // A default over the cap is the registry's mistake, not a caller's value.
+        if let Some(seed) = seeds
+            .iter()
+            .find(|seed| seed.value.len() > SYSTEM_CONFIG_VALUE_MAX_BYTES)
+        {
+            return Err(SystemConfigStoreError::InvalidRegistry(
+                ConfigCoreError::invalid_value_of(
+                    &seed.key,
+                    ConfigValueProblem::TooLarge {
+                        max_bytes: SYSTEM_CONFIG_VALUE_MAX_BYTES,
+                    },
+                ),
+            ));
+        }
         let (report, deleted_keys) = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, clock, config, seeds).await
         })
@@ -628,7 +675,9 @@ impl SystemConfigStore {
     ///
     /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the store's registry does not
     /// declare `key` (before any statement), [`SystemConfigStoreError::RefusedValue`] when it
-    /// refuses `value` (nothing is written), [`SystemConfigStoreError::AfterInsert`] when the
+    /// refuses `value` and [`SystemConfigStoreError::ValueTooLarge`] when the stored form of
+    /// `value` is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (nothing is written either way),
+    /// [`SystemConfigStoreError::AfterInsert`] when the
     /// inserted row could not be dated (the transaction rolled back, nothing was written), and
     /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn ensure_system_value_if_missing(&self, key: &str, value: &str) -> Result<Seeded> {
@@ -641,6 +690,7 @@ impl SystemConfigStore {
         let clock = &self.clock;
         transaction::with_transaction(&self.db, async |txn| {
             let value = check_in(txn, registry, key, value).await?.into_stored();
+            check_value_size(key, &value)?;
             // A placeholder: an inserted row gets its time from `stamp`, after the insert.
             let row = system_row(definition, value, DateTime::UNIX_EPOCH, None);
             match lock::insert_locked(txn, row).await.map_err(database)? {
@@ -653,6 +703,17 @@ impl SystemConfigStore {
         })
         .await
     }
+}
+
+/// Refuses a value longer than a config row stores ([`SYSTEM_CONFIG_VALUE_MAX_BYTES`]).
+fn check_value_size(key: &str, value: &str) -> Result<()> {
+    if value.len() > SYSTEM_CONFIG_VALUE_MAX_BYTES {
+        return Err(SystemConfigStoreError::ValueTooLarge {
+            key: key.to_owned(),
+            max_bytes: SYSTEM_CONFIG_VALUE_MAX_BYTES,
+        });
+    }
+    Ok(())
 }
 
 /// `value` of the registered `key`, checked by `registry` in `txn`: against the rows of `txn` when
@@ -773,6 +834,7 @@ async fn upsert_row(
     // A placeholder: an inserted row gets its time from `stamp`, after the insert.
     let now = DateTime::UNIX_EPOCH;
     let (key, value) = (request.value.key(), request.value.as_str());
+    check_value_size(key, value)?;
     let definition = registry.get(key);
     // The value comes from the registry that made it; the row's metadata from this store's.
     match (&request.value, definition) {
@@ -798,7 +860,9 @@ async fn upsert_row(
                     key,
                     value.to_owned(),
                     request.visibility.unwrap_or_default(),
-                    request.sensitivity == Some(ConfigSensitivity::Sensitive),
+                    request
+                        .sensitivity
+                        .unwrap_or(ConfigSensitivity::NotSensitive),
                     now,
                     request.updated_by,
                 )
@@ -917,74 +981,6 @@ async fn ensure_defaults_in(
 fn key_not_found(key: &str) -> SystemConfigStoreError {
     SystemConfigStoreError::KeyNotFound {
         key: key.to_owned(),
-    }
-}
-
-/// Inserts `row` unless its key exists; returns whether it inserted.
-fn system_row(
-    definition: &ConfigDefinition,
-    value: String,
-    now: DateTime<Utc>,
-    updated_by: Option<i64>,
-) -> ActiveModel {
-    ActiveModel {
-        key: Set(definition.key().to_owned()),
-        value: Set(value),
-        value_type: Set(definition.value_type()),
-        requires_restart: Set(definition.requires_restart()),
-        is_sensitive: Set(definition.is_sensitive()),
-        source: Set(ConfigSource::System),
-        visibility: Set(definition.visibility()),
-        namespace: Set(String::new()),
-        category: Set(definition.category().to_owned()),
-        description: Set(definition.description().to_owned()),
-        updated_at: Set(now),
-        updated_by: Set(updated_by),
-        ..Default::default()
-    }
-}
-
-/// A seed's row, dated at the epoch until it is stamped after its insert.
-fn seed_row(seed: ConfigSeedRecord) -> ActiveModel {
-    ActiveModel {
-        key: Set(seed.key),
-        value: Set(seed.value),
-        value_type: Set(seed.value_type),
-        requires_restart: Set(seed.requires_restart),
-        is_sensitive: Set(seed.is_sensitive),
-        source: Set(seed.source),
-        visibility: Set(seed.visibility),
-        namespace: Set(String::new()),
-        category: Set(seed.category),
-        description: Set(seed.description),
-        updated_at: Set(DateTime::UNIX_EPOCH),
-        updated_by: Set(None),
-        ..Default::default()
-    }
-}
-
-fn custom_row(
-    key: &str,
-    value: String,
-    visibility: ConfigVisibility,
-    is_sensitive: bool,
-    now: DateTime<Utc>,
-    updated_by: Option<i64>,
-) -> ActiveModel {
-    ActiveModel {
-        key: Set(key.to_owned()),
-        value: Set(value),
-        value_type: Set(ConfigValueType::String),
-        requires_restart: Set(false),
-        is_sensitive: Set(is_sensitive),
-        source: Set(ConfigSource::Custom),
-        visibility: Set(visibility),
-        namespace: Set(String::new()),
-        category: Set(String::new()),
-        description: Set(String::new()),
-        updated_at: Set(now),
-        updated_by: Set(updated_by),
-        ..Default::default()
     }
 }
 

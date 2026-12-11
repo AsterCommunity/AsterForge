@@ -4,7 +4,7 @@ use aster_forge_cloud_files_core::{
     ChangeBatchId, ChangeCheckpointStore, ChangeCursor, ChangeCursorCheckpoint,
     CloudFilesCoreError, CloudFilesStoreError, CloudFilesStoreErrorKind, CloudScope,
     MutationIntent, MutationJournalStore, MutationRecord, MutationRecordTransition,
-    MutationRemoteOutcome, MutationState, OperationId, PersistedChangeBatch,
+    MutationRemoteOutcome, MutationState, OperationId, PageContinuation, PersistedChangeBatch,
     PersistedChangeBatchState, RecoveryPage, RemoteIdempotencyKey, SessionGeneration, SessionState,
     StoreResult, StoreWriteStatus,
 };
@@ -490,9 +490,13 @@ impl MutationJournalStore for MemoryCloudFilesStore {
         if let Some(after) = after_operation_id {
             records.retain(|record| record.intent().operation_id().as_str() > after);
         }
-        let has_more = records.len() > limit;
+        let continuation = if records.len() > limit {
+            PageContinuation::More
+        } else {
+            PageContinuation::Last
+        };
         records.truncate(limit);
-        Ok(RecoveryPage::new(records, has_more))
+        Ok(RecoveryPage::new(records, continuation))
     }
 
     async fn begin_remote_apply(
