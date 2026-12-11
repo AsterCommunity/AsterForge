@@ -130,7 +130,7 @@ async fn injected_token_exchange_preserves_form_authentication_and_validates_tok
         ),
     ] {
         let (url, server) = token_endpoint(status, body).await;
-        let mut provider = crate::provider::tests_for_transport_config();
+        let mut provider = crate::provider::test_support::tests_for_transport_config();
         provider.token_url = Some(url);
         provider.client_secret = secret.then(|| "request-secret".into());
         provider.outbound_http_client = Some(
@@ -184,7 +184,7 @@ async fn injected_token_exchange_preserves_form_authentication_and_validates_tok
 
 #[test]
 fn invalid_fallback_ua_is_an_initialization_error_and_debug_redacts_credentials() {
-    let mut provider = crate::provider::tests_for_transport_config();
+    let mut provider = crate::provider::test_support::tests_for_transport_config();
     provider.outbound_http_user_agent = Some("bad\r\nua".into());
     assert!(oauth2_http_client(&provider).is_err());
     let debug = format!("{provider:?}");
@@ -204,7 +204,7 @@ async fn injected_transport_preserves_product_ua_and_redirect() {
         socket.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/forbidden\r\nContent-Length: 0\r\n\r\n").await.unwrap();
         String::from_utf8_lossy(&bytes[..len]).to_string()
     });
-    let mut provider = crate::provider::tests_for_transport_config();
+    let mut provider = crate::provider::test_support::tests_for_transport_config();
     provider.outbound_http_user_agent = Some("must-not-override-product".into());
     provider.outbound_http_client = Some(
         crate::provider::test_support::http_builder()
@@ -222,7 +222,7 @@ async fn injected_transport_preserves_product_ua_and_redirect() {
 /// Verify this provider's injection entrypoint retains the product deadline.
 #[tokio::test]
 async fn injected_transport_preserves_product_timeout() {
-    let mut provider = crate::provider::tests_for_transport_config();
+    let mut provider = crate::provider::test_support::tests_for_transport_config();
     provider.outbound_http_client = Some(
         crate::provider::test_support::http_builder()
             .no_proxy()

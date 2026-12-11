@@ -165,18 +165,34 @@ def token_groups(token_tree: Node) -> list[list[Node]]:
     return [group for group in groups if group]
 
 
-def cfg_requires_test(predicate: list[Node]) -> bool:
-    """Whether a `cfg` predicate holds only in a test build: `test`, `all(.., test, ..)`, or an
-    `any(..)` whose every branch requires `test`."""
+def cfg_value(predicate: list[Node], test: bool) -> bool | None:
+    """The value of a `cfg` predicate in a build where `test` is (or is not) set, every other
+    option unknown: `True`, `False` or `None` (it depends on the others), with `all`, `any` and
+    `not` in three-valued logic."""
     if len(predicate) == 1 and predicate[0].type == "identifier":
-        return text(predicate[0]) == "test"
+        return test if text(predicate[0]) == "test" else None
     if len(predicate) == 2 and predicate[0].type == "identifier" and predicate[1].type == "token_tree":
         operator, arguments = text(predicate[0]), token_groups(predicate[1])
+        values = [cfg_value(argument, test) for argument in arguments]
         if operator == "all":
-            return any(map(cfg_requires_test, arguments))
+            return False if False in values else (True if all(values) else None)
         if operator == "any":
-            return bool(arguments) and all(map(cfg_requires_test, arguments))
-    return False
+            return True if True in values else (False if all(value is False for value in values) else None)
+        if operator == "not" and len(values) == 1:
+            return None if values[0] is None else not values[0]
+    return None
+
+
+def cfg_requires_test(predicate: list[Node]) -> bool:
+    """Whether a `cfg` predicate holds only in a test build: `test`, `all(.., test, ..)`, an
+    `any(..)` whose every branch requires `test`, `not(not(test))`."""
+    return cfg_value(predicate, test=False) is False
+
+
+def cfg_excludes_test(predicate: list[Node]) -> bool:
+    """Whether a `cfg` predicate never holds in a test build: `not(test)`,
+    `not(any(test, ..))`, `all(.., not(test), ..)`."""
+    return cfg_value(predicate, test=True) is False
 
 
 def is_test_attribute(attribute: Node) -> bool:

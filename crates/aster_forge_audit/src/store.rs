@@ -32,8 +32,6 @@ mod order;
 mod query;
 mod truncation;
 
-#[cfg(test)]
-use batch::StoredBatch;
 pub(crate) use batch::create_rows;
 use batch::{MIN_ALLOWED_PACKET, create_rows_in, create_rows_in_chunks, rows_per_statement};
 use create::create_row;

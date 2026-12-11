@@ -92,7 +92,8 @@ fn start_github(scenario: Scenario) -> (ExternalAuthProviderConfig, actix_web::d
     let handle = server.handle();
     tokio::spawn(server);
 
-    let mut provider = github_oauth2_config(&crate::provider::tests_for_transport_config());
+    let mut provider =
+        github_oauth2_config(&crate::provider::test_support::tests_for_transport_config());
     provider.token_url = Some(format!("{origin}/login/oauth/access_token"));
     provider.userinfo_url = Some(format!("{origin}/user"));
     provider.outbound_http_client = Some(http_builder().no_proxy().build().unwrap());
