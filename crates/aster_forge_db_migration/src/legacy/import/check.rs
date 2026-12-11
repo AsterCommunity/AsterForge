@@ -68,6 +68,10 @@ impl LegacyImport {
     /// the byte-exact Forge key would refuse them halfway through the copy. A derived
     /// [`DerivedValue::Column`] or [`DerivedValue::PrefixedText`] key column is compared as
     /// derived. Rows with a `NULL` in the key never collide.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     pub(super) async fn check_duplicate_keys<C: ConnectionTrait>(
         &self,
         db: &C,

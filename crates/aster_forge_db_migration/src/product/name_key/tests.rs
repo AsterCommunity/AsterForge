@@ -2,6 +2,11 @@
 //! The id check, the pages and the lock are tested on every backend in
 //! `tests/name_key_columns.rs`.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_validation::name_key::FoldedName;
 use sea_orm_migration::prelude::DbErr;
 

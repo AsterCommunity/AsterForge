@@ -26,7 +26,7 @@
 /// async functions or blocks, because the live expansion awaits. The name must
 /// be a string literal, in every build:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0308
 /// async fn misnamed() {
 ///     aster_forge_db::pause_point!(42);
 /// }
@@ -58,7 +58,7 @@ macro_rules! pause_point {
 /// async functions or blocks, because the live expansion awaits. The name must
 /// be a string literal, in every build:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0308
 /// async fn misnamed() {
 ///     aster_forge_db::pause_point!(42);
 /// }

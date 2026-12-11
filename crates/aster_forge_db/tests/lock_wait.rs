@@ -6,6 +6,10 @@
 //! tests.
 
 #![cfg(feature = "database-container-tests")]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};

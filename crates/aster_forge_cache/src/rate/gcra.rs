@@ -293,16 +293,17 @@ pub(crate) fn step(stored_tat: Option<u64>, now: u64, limit: GcraLimit) -> Optio
     let tat = stored_tat.map_or(now, |stored| stored.max(now));
     // How far the bucket is ahead of `now`, and how far it may be: `(B − 1) × T`. Both are
     // computed before any new TAT, so a limited attempt never depends on the next TAT fitting.
-    let ahead = tat - now;
-    // Bounded by MAX_GCRA_SPAN when the limit was built, so this cannot overflow.
-    let tolerance = period * u64::from(limit.burst.get() - 1);
+    // `tat` is at least `now`, so this never saturates.
+    let ahead = tat.saturating_sub(now);
+    // Bounded by MAX_GCRA_SPAN when the limit was built, so this never saturates.
+    let tolerance = period.saturating_mul(u64::from(limit.burst.get().saturating_sub(1)));
     if ahead > tolerance {
         // At most one period in a steady state. A wall clock that stepped back (or a stored TAT
         // from a clock that ran ahead) puts the bucket further ahead; the bucket still refuses,
         // but the hint stays at one period instead of growing by the step.
         return Some(GcraStep {
             decision: GcraDecision::Limited {
-                retry_after: Duration::from_micros((ahead - tolerance).min(period)),
+                retry_after: Duration::from_micros(ahead.saturating_sub(tolerance).min(period)),
             },
             new_tat: None,
         });
@@ -312,7 +313,7 @@ pub(crate) fn step(stored_tat: Option<u64>, now: u64, limit: GcraLimit) -> Optio
     let new_tat = tat
         .checked_add(period)
         .filter(|new_tat| *new_tat <= MAX_GCRA_TAT_MICROS)?;
-    let remaining = u32::try_from((tolerance - ahead) / period).ok()?;
+    let remaining = u32::try_from(tolerance.saturating_sub(ahead).checked_div(period)?).ok()?;
     Some(GcraStep {
         decision: GcraDecision::Allowed { remaining },
         new_tat: Some(new_tat),

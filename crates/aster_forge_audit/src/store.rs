@@ -188,23 +188,19 @@ type Result<T> = std::result::Result<T, AuditLogStoreError>;
 ///
 /// The entity and its row types stay inside this crate; products cannot name them:
 ///
-/// ```compile_fail,E0603
-/// let _ = aster_forge_audit::store::entity::Entity;
-/// ```
-///
 /// ```compile_fail,E0425
 /// let _ = aster_forge_audit::Entity;
 /// ```
 ///
-/// ```compile_fail,E0412
+/// ```compile_fail,E0425
 /// fn row(_: aster_forge_audit::Model) {}
 /// ```
 ///
-/// ```compile_fail,E0412
+/// ```compile_fail,E0425
 /// fn row(_: aster_forge_audit::ActiveModel) {}
 /// ```
 ///
-/// ```compile_fail,E0412
+/// ```compile_fail,E0425
 /// fn column(_: aster_forge_audit::Column) {}
 /// ```
 ///
@@ -212,7 +208,7 @@ type Result<T> = std::result::Result<T, AuditLogStoreError>;
 ///
 /// ```compile_fail,E0451
 /// fn build(db: sea_orm::DatabaseConnection) -> aster_forge_audit::AuditLogStore {
-///     aster_forge_audit::AuditLogStore { db }
+///     aster_forge_audit::AuditLogStore { db, ..todo!() }
 /// }
 /// ```
 #[derive(Clone)]

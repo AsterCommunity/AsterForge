@@ -20,6 +20,7 @@ use crate::system::RegistryId;
 ///     index: 0,
 ///     key: "signup_open",
 ///     stored: "yes".into(),
+///     ..todo!()
 /// };
 /// ```
 ///

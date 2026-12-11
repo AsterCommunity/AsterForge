@@ -35,6 +35,10 @@ impl LegacyImport {
         }
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`DbErr::Custom` carries text only, and the conversion's one failure is the negative count the text names"
+    )]
     pub(super) async fn count<C: ConnectionTrait>(
         &self,
         db: &C,
@@ -50,6 +54,7 @@ impl LegacyImport {
             .await?
             .ok_or_else(|| DbErr::RecordNotFound("COUNT(*) returned no row".to_owned()))?;
         let count: i64 = row.try_get_by_index(0)?;
+
         <u64 as TryFrom<i64>>::try_from(count)
             .map_err(|_| DbErr::Custom(format!("negative row count {count}")))
     }
@@ -88,6 +93,10 @@ pub(super) fn equal_to(
     }
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub(super) fn quote(backend: DatabaseBackend, identifier: &str) -> String {
     match backend {
         DatabaseBackend::MySql => format!("`{}`", identifier.replace('`', "``")),
@@ -110,6 +119,10 @@ pub(super) async fn table_columns<C: ConnectionTrait>(
     backend: DatabaseBackend,
     table: &str,
 ) -> Result<Vec<String>, DbErr> {
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     let sql = match backend {
         DatabaseBackend::Postgres => {
             "SELECT column_name::text FROM information_schema.columns \

@@ -97,12 +97,7 @@ impl<E> LaneFailure<E> {
             since: previous.map_or(now, |previous| previous.since),
             retry: repeatable.then(|| BufferedWriterRetry {
                 failures,
-                next_attempt_at: now
-                    + if draining {
-                        INITIAL_DELAY
-                    } else {
-                        delay(failures)
-                    },
+                next_attempt_at: retry_at(now, draining, failures),
             }),
             announced: previous.is_some_and(|previous| previous.announced),
             last_error: previous.and_then(|previous| previous.last_error),
@@ -172,6 +167,20 @@ impl<E> LaneFailure<E> {
             Some(retry) if retry.next_attempt_at <= now => Turn::Ready,
             Some(retry) => Turn::At(retry.next_attempt_at),
         }
+    }
+}
+
+/// When the retry after `failures` failures is due: at once while draining, otherwise after
+/// [`delay`].
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "an instant read now plus a delay capped at `MAX_DELAY` (5 s) cannot overflow"
+)]
+fn retry_at(now: Instant, draining: bool, failures: u32) -> Instant {
+    now + if draining {
+        INITIAL_DELAY
+    } else {
+        delay(failures)
     }
 }
 

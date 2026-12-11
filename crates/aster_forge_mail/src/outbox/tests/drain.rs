@@ -1,6 +1,11 @@
 //! `drain_mail_outbox`: passes until one claims nothing or `drain_max_rounds` passes ran, with
 //! the stats of every pass summed and the first error ending the drain.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::collections::VecDeque;
 
 use super::ProductError;

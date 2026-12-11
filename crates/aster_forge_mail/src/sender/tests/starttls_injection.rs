@@ -1,5 +1,11 @@
 //! A server reply injected after `STARTTLS` (lettre 0.11.24): the client never sends a plaintext
 //! command or starts the handshake after it. Needs a TLS backend, for the TLS parameters.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 use lettre::transport::smtp::{
     client::{AsyncSmtpConnection, AsyncTokioStream},
     extension::ClientId,

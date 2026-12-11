@@ -1,13 +1,16 @@
 //! One typed declaration per runtime setting (#512): [`ConfigKey`].
 //!
 //! A setting's key, its type, its default, how a saved value is checked and how a stored value is
-//! read all come from one declaration in
-//! [`define_config_registry!`](crate::define_config_registry), so the write check and the read
-//! cannot disagree, no definition lacks its write check, and no key is read that its registry does
-//! not declare with that type (#613):
+//! read all come from one declaration in a
+//! [`define_config_group!`](crate::define_config_group) its registry lists, so the write check and
+//! the read cannot disagree, no definition lacks its write check, and no key is read that its
+//! registry does not declare with that type (#613):
 //!
 //! ```
-//! use aster_forge_config::{define_config_registry, system::{ConfigReadError, SyncConfigSnapshot}};
+//! use aster_forge_config::{
+//!     define_config_group, define_config_registry,
+//!     system::{ConfigReadError, SyncConfigSnapshot},
+//! };
 //! use aster_forge_utils::setting::{Bounded, Bounds, CountBounds, Switch};
 //!
 //! /// Days a deleted item stays in the trash: 1 to 3650.
@@ -20,7 +23,10 @@
 //! impl CountBounds for RetentionDays {}
 //!
 //! define_config_registry! {
-//!     pub static REGISTRY: ConfigRegistry<Product>;
+//!     pub static REGISTRY: ConfigRegistry<Product> = [Storage];
+//! }
+//! define_config_group! {
+//!     pub group Storage: ConfigGroup<Product>;
 //!     pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
 //!         ("trash_retention_days", Bounded::new::<7>)
 //!             .i18n("trash_retention_label", "trash_retention_desc")
@@ -58,7 +64,8 @@ use aster_forge_validation::email::policy::EmailPolicyList;
 use crate::{
     BoxedError, ConfigValueProblem,
     system::{
-        ConfigDeclaration, ConfigDefinition, ConfigReadError, ConfigValueLookup, ConfigValueType,
+        ConfigDeclaration, ConfigDefinition, ConfigGroup, ConfigReadError, ConfigValueLookup,
+        ConfigValueType,
     },
 };
 
@@ -142,7 +149,10 @@ impl SettingValue for EmailPolicyList {
 /// use aster_forge_config::system::{SealedSecret, SettingValue};
 ///
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product>;
+///     static REGISTRY: ConfigRegistry<Product> = [Settings];
+/// }
+/// aster_forge_config::define_config_group! {
+///     group Settings: ConfigGroup<Product>;
 ///     const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
 /// }
 /// # fn main() {
@@ -253,20 +263,26 @@ impl SettingValue for StringList {
 }
 
 /// A runtime setting of the registry `R`: its key, its type `T` and its default, read with
-/// [`Self::read`]. Declared only by [`define_config_registry!`](crate::define_config_registry),
-/// together with its registry's definition of it (#613), and `R` is that registry's marker type:
-/// a key reads only the values of its own registry ([`ConfigValueLookup<R>`]), so a key that
-/// another registry declares over the same stored key, with another type, does not read this
-/// registry's cache:
+/// [`Self::read`]. Declared only by [`define_config_group!`](crate::define_config_group), in a
+/// group its registry lists, together with the registry's definition of it (#613), and `R` is
+/// that registry's marker type: a key reads only the values of its own registry
+/// ([`ConfigValueLookup<R>`]), so a key that another registry declares over the same stored key,
+/// with another type, does not read this registry's cache:
 ///
 /// ```compile_fail,E0277
 /// use aster_forge_config::system::SyncRuntimeConfig;
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product>;
+///     static REGISTRY: ConfigRegistry<Product> = [Settings];
+/// }
+/// aster_forge_config::define_config_group! {
+///     group Settings: ConfigGroup<Product>;
 ///     const SECURITY: bool = ("smtp_security", || true);
 /// }
 /// aster_forge_config::define_config_registry! {
-///     static SHADOW_REGISTRY: ConfigRegistry<Shadow>;
+///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [ShadowSettings];
+/// }
+/// aster_forge_config::define_config_group! {
+///     group ShadowSettings: ConfigGroup<Shadow>;
 ///     const SHADOW: String = ("smtp_security", String::new);
 /// }
 /// fn main() {
@@ -276,49 +292,29 @@ impl SettingValue for StringList {
 /// }
 /// ```
 ///
-/// Nor can any code but the registry's declaration make a key of it, wherever it sits: the
-/// declaration takes a value of the marker, whose field is private to the module the macro
-/// generates. Not in the module that declares the registry:
+/// (its own registry's key reads it:)
 ///
-/// ```compile_fail,E0423
-/// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product>;
-/// }
-/// const SHADOW: aster_forge_config::system::ConfigKey<String, Product> =
-///     aster_forge_config::system::ConfigKey::__declare(&Product(()), "x", String::new);
-/// # fn main() {}
 /// ```
-///
-/// Not in a module inside it:
-///
-/// ```compile_fail,E0423
+/// use aster_forge_config::system::SyncRuntimeConfig;
 /// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product>;
+///     static REGISTRY: ConfigRegistry<Product> = [Settings];
 /// }
-/// mod inner {
-///     pub const SHADOW: aster_forge_config::system::ConfigKey<String, super::Product> =
-///         aster_forge_config::system::ConfigKey::__declare(&super::Product(()), "x", String::new);
+/// aster_forge_config::define_config_group! {
+///     group Settings: ConfigGroup<Product>;
+///     const SECURITY: bool = ("smtp_security", || true);
 /// }
-/// # fn main() {}
-/// ```
-///
-/// Nor in a sibling module:
-///
-/// ```compile_fail,E0423
-/// mod product {
-///     aster_forge_config::define_config_registry! {
-///         pub static REGISTRY: ConfigRegistry<Product>;
-///     }
+/// aster_forge_config::define_config_registry! {
+///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [ShadowSettings];
 /// }
-/// mod sibling {
-///     pub const SHADOW: aster_forge_config::system::ConfigKey<String, super::product::Product> =
-///         aster_forge_config::system::ConfigKey::__declare(
-///             &super::product::Product(()),
-///             "x",
-///             String::new,
-///         );
+/// aster_forge_config::define_config_group! {
+///     group ShadowSettings: ConfigGroup<Shadow>;
+///     const SHADOW: String = ("smtp_security", String::new);
 /// }
-/// # fn main() {}
+/// fn main() {
+///     let _ = SHADOW;
+///     let cache = SyncRuntimeConfig::<Product>::load_at_startup(Vec::new()).into_config();
+///     let _ = SECURITY.read(&*cache);
+/// }
 /// ```
 pub struct ConfigKey<T, R> {
     key: &'static str,
@@ -337,12 +333,12 @@ impl<T: SettingValue, R> ConfigKey<T, R> {
         }
     }
 
-    /// The key [`define_config_registry!`](crate::define_config_registry) declares; only the macro
-    /// calls it (an exported macro expands in the product's crate, so this cannot be
-    /// crate-private). It takes a marker value, which only the macro's output can make.
+    /// The key [`define_config_group!`](crate::define_config_group) declares in the group `G`;
+    /// only the macro calls it (an exported macro expands in the product's crate, so this cannot
+    /// be crate-private). `G` must be a group the registry of `R` lists ([`ConfigGroup`]).
     #[doc(hidden)]
     #[must_use]
-    pub const fn __declare(_marker: &R, key: &'static str, default: fn() -> T) -> Self {
+    pub const fn __declare<G: ConfigGroup<R>>(key: &'static str, default: fn() -> T) -> Self {
         Self::new(key, default)
     }
 
@@ -378,7 +374,7 @@ impl<T: SettingValue, R> ConfigKey<T, R> {
         }
     }
 
-    /// The setting's declaration, which [`define_config_registry!`](crate::define_config_registry)
+    /// The setting's declaration, which [`define_config_group!`](crate::define_config_group)
     /// builds: its key, value type, default and write check come from this key, the rest is
     /// private system metadata set with the declaration's builder methods
     /// ([`ConfigDeclaration::i18n`], [`ConfigDeclaration::in_category`], ...).

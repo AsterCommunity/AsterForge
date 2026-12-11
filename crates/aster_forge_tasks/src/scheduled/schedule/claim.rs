@@ -22,6 +22,10 @@ pub(super) struct TickEnded;
 ///
 /// The runtime may be cancelled (lease deadline or shutdown) during a store call: it then takes no
 /// claim it cannot run, and a claim that was already declined still ends the tick as declined.
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 pub(super) async fn claim_firing<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
     task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
     catalogued: &mut bool,
@@ -64,6 +68,10 @@ where
 }
 
 /// Ensures the task's catalog row: whether it was missing.
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 async fn ensure_catalogued<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
     task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
     tick_failures: &FailureEdge,
@@ -83,6 +91,10 @@ where
         })
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 async fn try_claim<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
     task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
     tick_failures: &FailureEdge,

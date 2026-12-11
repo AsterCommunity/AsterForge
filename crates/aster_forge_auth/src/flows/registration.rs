@@ -112,7 +112,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// The one way to hold a registration's name and to name its activation mail: the account
     /// store's hold is crate-private.
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0624
     /// let _ = aster_forge_auth::accounts::AccountStore::hold_in;
     /// ```
     ///

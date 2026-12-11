@@ -41,7 +41,14 @@ What CI tests for a crate lives in that crate's `Cargo.toml`, not in a workflow
 ([RFC 0002](../docs/src/content/docs/rfcs/0002-crate-test-plans.md)). Every crate
 runs the implicit `generic` set on Linux: `cargo +<rust-version> check
 --all-targets` (MSRV), stable tests and Clippy with default features, stable
-Clippy with every compatible feature, and rustdoc as docs.rs builds it. A crate
+Clippy and MSRV doctests with every compatible feature, and rustdoc as docs.rs
+builds it. A doctest step on the MSRV (the generic one, or a `msrv` set's `doctest`
+check) also checks the error code after `compile_fail,` (#678). A release rustdoc
+does not check it; only a nightly build does. So the runner sets `RUSTDOC` to
+`scripts/ci/rustdoc-error-codes.sh`, which runs rustdoc with `RUSTC_BOOTSTRAP`
+naming the crate (outside Windows). Only the pinned MSRV checks, because codes
+move between releases. Locally, `--run <crate> generic` does the same; a plain
+`cargo test --doc` does not check the codes. A crate
 with features also runs the implicit `feature-builds` set in the same job (#266):
 `cargo check --all-targets` with `--no-default-features` and with each feature on
 its own (`--no-default-features --features <f>`), the configurations

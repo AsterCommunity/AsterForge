@@ -1,5 +1,10 @@
 //! [`PausePoint`]: an armed point, the test's handle for waiting on, passing and disarming it.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::shared::{Shared, TaskEntry};
 use super::{InterleaveError, Paused};
 use std::sync::Arc;

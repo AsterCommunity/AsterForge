@@ -2,6 +2,12 @@
 //! boundaries on ties and `NULL`s, the cursor tied to its order, combined filters, the half-open
 //! range and the limit bounds.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_api::SortOrder;
 use aster_forge_audit::{AuditLogQueryError, AuditLogSortKey, AuditLogSortValue};
 

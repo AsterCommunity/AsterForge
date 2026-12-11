@@ -4,6 +4,14 @@
 //! details. The Redis test uses a real container so fallback behavior and wire-level round trips
 //! stay aligned with production dependencies.
 
+#![cfg_attr(
+    feature = "redis",
+    expect(
+        clippy::arithmetic_side_effects,
+        reason = "test code: a panic fails the test"
+    )
+)]
+
 use aster_forge_cache::{
     CacheBackend, CacheBackendFailurePolicy, CacheConfig, CacheExt, create_cache,
 };

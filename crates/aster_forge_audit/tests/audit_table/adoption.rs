@@ -1,5 +1,11 @@
 //! Adopting the legacy audit table.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A shipped product migration creating the legacy table with the frozen builders.
