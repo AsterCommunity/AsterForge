@@ -44,7 +44,7 @@ runs the implicit `generic` set on Linux: `cargo +<rust-version> check
 Clippy and MSRV doctests with every compatible feature, and rustdoc as docs.rs
 builds it. A doctest step on the MSRV (the generic one, or a `msrv` set's `doctest`
 check) also checks the error code after `compile_fail,` (#678). A release rustdoc
-checks it only in a nightly build, so the runner sets `RUSTDOC` to
+does not check it; only a nightly build does. So the runner sets `RUSTDOC` to
 `scripts/ci/rustdoc-error-codes.sh`, which runs rustdoc with `RUSTC_BOOTSTRAP`
 naming the crate (outside Windows). Only the pinned MSRV checks, because codes
 move between releases. Locally, `--run <crate> generic` does the same; a plain

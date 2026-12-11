@@ -510,13 +510,16 @@ def doctests(tc: str, package: dict, features: list[str]) -> dict:
     """`cargo test --doc`; on the crate's MSRV, rustdoc also checks the error code after each
     `compile_fail,` (#678).
 
-    A stable rustdoc passes a `compile_fail` doctest on any compile error; the wrapper makes it
+    A release rustdoc does not check the code (only a nightly build does) and passes a
+    `compile_fail` doctest on any compile error; the wrapper makes it
     check the code for this crate. Only the pinned MSRV checks: codes move between releases
     (1.94 folded E0412, a missing type, into E0425). Windows has no `sh` for the
     wrapper; the Linux jobs check the codes.
     """
     checked = tc == package.get("rust_version") and HOST != "windows"
-    env = {"RUSTDOC": str(DOCTEST_RUSTDOC), "ASTER_FORGE_DOCTEST_CRATE": package["name"]} if checked else {}
+    # RUSTC_BOOTSTRAP names a crate as rustc does: the library target's name (`[lib] name`, or
+    # the package name with `-` as `_`), never the package name.
+    env = {"RUSTDOC": str(DOCTEST_RUSTDOC), "ASTER_FORGE_DOCTEST_CRATE": lib_name(package)} if checked else {}
     return cargo(tc, "test", package, [*features, "--doc"], **({"env": env} if env else {}))
 
 
@@ -526,7 +529,8 @@ def generic_steps(package: dict) -> list[dict]:
     steps = [cargo(msrv, "check", package, ["--all-targets"])] if msrv else []
     steps += [
         cargo("stable", "test", package, ["--all-targets"], count=gated_tests(package, DEFAULTS)),
-        doctests(msrv or "stable", package, compat),
+        # Only a library has doctests; `cargo test --doc` refuses a crate without one.
+        *([doctests(msrv or "stable", package, compat)] if lib_name(package) else []),
         cargo("stable", "clippy", package, ["--all-targets", "--", "-D", "warnings"]),
         cargo("stable", "clippy", package, ["--all-targets", *compat, "--", "-D", "warnings"]),
     ]

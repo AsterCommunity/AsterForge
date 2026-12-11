@@ -166,7 +166,7 @@ impl Precedes<Identity> for Provider {}
 /// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open}};
 /// # use aster_forge_db::transaction::TransactionRef;
 /// # fn build(txn: TransactionRef<'_>) {
-/// let _forged = AuthTxn::<Open, NoAccount> { txn, holder: NoAccount, stage: std::marker::PhantomData };
+/// let _forged = AuthTxn::<Open, NoAccount> { txn, holder: NoAccount, stage: std::marker::PhantomData, ..todo!() };
 /// # }
 /// ```
 ///

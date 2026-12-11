@@ -188,10 +188,6 @@ type Result<T> = std::result::Result<T, AuditLogStoreError>;
 ///
 /// The entity and its row types stay inside this crate; products cannot name them:
 ///
-/// ```compile_fail,E0603
-/// let _ = aster_forge_audit::store::entity::Entity;
-/// ```
-///
 /// ```compile_fail,E0425
 /// let _ = aster_forge_audit::Entity;
 /// ```

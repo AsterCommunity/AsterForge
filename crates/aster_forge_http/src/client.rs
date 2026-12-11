@@ -45,8 +45,8 @@ pub trait HttpObserver: Send + Sync {
 ///
 /// The builder is the only construction point (#615): an arbitrary `reqwest::Client`, which may
 /// follow redirects or retry, cannot become an `HttpClient`. Each snippet below is well-formed
-/// except for the one boundary it proves (stable rustdoc does not check error codes): no
-/// conversion from a `reqwest::Client`,
+/// except for the one boundary it proves, and fails with that boundary's error code (checked on
+/// the MSRV, #678): no conversion from a `reqwest::Client`,
 ///
 /// ```compile_fail,E0277
 /// let client: aster_forge_http::HttpClient = reqwest::Client::new().into();
@@ -64,6 +64,7 @@ pub trait HttpObserver: Send + Sync {
 /// let client = aster_forge_http::HttpClient {
 ///     client: reqwest::Client::new(),
 ///     observer: None,
+///     ..todo!()
 /// };
 /// ```
 #[derive(Clone)]

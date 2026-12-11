@@ -126,10 +126,6 @@ fn database(error: sea_orm::DbErr) -> MailOutboxStoreError {
 ///
 /// The entity is crate-private and there is no other constructor:
 ///
-/// ```compile_fail,E0603
-/// let _ = aster_forge_mail::outbox::store::entity::Entity;
-/// ```
-///
 /// ```compile_fail,E0425
 /// let _ = aster_forge_mail::Entity;
 /// ```

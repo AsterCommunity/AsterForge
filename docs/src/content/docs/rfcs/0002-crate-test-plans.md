@@ -84,7 +84,7 @@ services = ["postgres", "mysql"]
 
 **每个 crate 都会自动执行的通用检查不需要声明**：默认 feature 的 test 和 clippy、去掉互斥组后的全 feature clippy、MSRV check、MSRV 上去掉互斥组后的全 feature 文档测试、docs.rs rustdoc。
 
-**在 MSRV 上运行文档测试时检查 `compile_fail` 的错误码**（#678）。stable 的 rustdoc 对 `compile_fail` 文档测试只要编译出错就算通过，拼写错误、路径挪走也算；`compile_fail,` 后面写的错误码（`E0451`、`E0624` 等）只有 nightly 构建才检查。在 crate 的 MSRV 上跑文档测试时，运行脚本把 `scripts/ci/rustdoc-error-codes.sh` 作为 `RUSTDOC` 交给 cargo，它用指名被测 crate 的 `RUSTC_BOOTSTRAP` 运行 rustdoc，于是钉住的工具链就会检查错误码。不把它设在 cargo 命令上，因为关注 `RUSTC_BOOTSTRAP` 的构建脚本会让所有依赖重新编译。只在 MSRV 上检查，因为错误码会随版本变化（1.94 把找不到类型的 `E0412` 并进了 `E0425`）：文档测试的错误码只随 MSRV 升级而改，不随新的 stable 而改。其他工具链上的文档测试步骤，以及 Windows 上的（没有运行包装脚本的 `sh`），不检查错误码。
+**在 MSRV 上运行文档测试时检查 `compile_fail` 的错误码**（#678）。正式版的 rustdoc（stable 或 MSRV）不检查 `compile_fail,` 后面写的错误码（`E0451`、`E0624` 等），只有 nightly 构建才检查；正式版对 `compile_fail` 文档测试只要编译出错就算通过，拼写错误、路径挪走也算。在 crate 的 MSRV 上跑文档测试时，运行脚本把 `scripts/ci/rustdoc-error-codes.sh` 作为 `RUSTDOC` 交给 cargo，它用指名被测 crate 的 `RUSTC_BOOTSTRAP` 运行 rustdoc，于是钉住的工具链就会检查错误码。不把它设在 cargo 命令上，因为关注 `RUSTC_BOOTSTRAP` 的构建脚本会让所有依赖重新编译。只在 MSRV 上检查，因为错误码会随版本变化（1.94 把找不到类型的 `E0412` 并进了 `E0425`）：文档测试的错误码只随 MSRV 升级而改，不随新的 stable 而改。其他工具链上的文档测试步骤，以及 Windows 上的（没有运行包装脚本的 `sh`），不检查错误码。
 
 **有 feature 的 crate 还会运行隐式的 `feature-builds` 测试集**（#266）：分别在关闭默认 feature、以及每个 feature 单独开启时执行 `cargo check --all-targets`，即 `cargo hack --each-feature` 构建的那些配置。如果某个配置开启的 feature 与默认构建或前面某个配置相同，就跳过；同时开启同一 `exclusive-features` 组里两个成员的配置也跳过。某个配置失败后其余配置照常检查，最后列出所有失败的配置。全量验证把这些配置连同全部兼容 feature 一起作为测试运行（`feature-tests`，#267）。
 
