@@ -56,7 +56,9 @@ async fn create(
         let new = NewAccount {
             username: &username,
             email: &email,
-            password: &password,
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                password.clone(),
+            ),
             must_change_password,
         };
         Ok::<_, FlowError<HookFailed>>(
@@ -647,7 +649,9 @@ async fn create_on(
         let new = NewAccount {
             username: &username,
             email: &email,
-            password: &password,
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                password.clone(),
+            ),
             must_change_password: false,
         };
         Ok::<_, FlowError<HookFailed>>(

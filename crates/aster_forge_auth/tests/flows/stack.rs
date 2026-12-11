@@ -97,7 +97,9 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
         let new = NewAccount {
             username: &username,
             email: &email,
-            password: &password,
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                password.clone(),
+            ),
             must_change_password: false,
         };
         let creation = flows.create_account_in(auth, &Actor::Offline, new, Recency::Any, &"admin");

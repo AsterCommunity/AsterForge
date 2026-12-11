@@ -12,7 +12,9 @@ use super::error::FlowError;
 use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner};
-use crate::credentials::NewPasswordHash;
+use aster_forge_validation::identity::password::PasswordRejected;
+
+use crate::credentials::{NewPasswordError, NewPasswordHash};
 use crate::sessions::{IssuedSession, PasswordChangeProof, Recency, SessionLock, Sessions};
 use crate::stage::{NoAccount, Open, Token};
 use crate::tokens::TokenLifetimes;
@@ -37,8 +39,8 @@ pub enum PasswordChange {
     /// The new password is the current one, as typed: the two inputs are compared before the
     /// current one is checked. Nothing was checked or written.
     SamePassword,
-    /// The new password is longer than the verifier's password limit. Nothing was written.
-    PasswordTooLong,
+    /// The new password is outside the verifier's password policy. Nothing was written.
+    PasswordRejected(PasswordRejected),
     /// The session ended, the account may no longer sign in, its password or sessions changed
     /// meanwhile, or the sign-in is not recent: confirm who you are
     /// (`AccountStore::reverify`) or sign in again, then change it. Nothing was written.
@@ -54,7 +56,7 @@ impl PasswordChange {
             Self::WrongPassword => "wrong_password",
             Self::Backoff { .. } => "backoff",
             Self::SamePassword => "same_password",
-            Self::PasswordTooLong => "password_too_long",
+            Self::PasswordRejected(_) => "password_rejected",
             Self::SignInAgain => "sign_in_again",
         }
     }
@@ -69,7 +71,7 @@ pub struct PasswordChangeRequest<'a> {
     pub proof: &'a PasswordChangeProof,
     /// The current password, as submitted.
     pub current: &'a str,
-    /// The new password, as submitted, after the product's own rules (a minimum length, say).
+    /// The new password, as submitted; the verifier's password policy checks it.
     pub new: &'a str,
     /// The client address, resolved as for the IP rate limiter.
     pub source: IpAddr,
@@ -186,8 +188,12 @@ impl<H: AccountHooks> Inner<H> {
                 return Ok(PasswordChange::Backoff { retry_after });
             }
         }
-        let Some(new) = self.credentials.hash_new_password(request.new).await? else {
-            return Ok(PasswordChange::PasswordTooLong);
+        let new = match self.credentials.hash_new_password(request.new).await {
+            Ok(new) => new,
+            Err(NewPasswordError::Rejected(rejected)) => {
+                return Ok(PasswordChange::PasswordRejected(rejected));
+            }
+            Err(NewPasswordError::Work(error)) => return Err(error.into()),
         };
         let retry = self.policy().delivery_retry();
         let changed = with_transaction_retrying(

@@ -11,7 +11,9 @@ use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, MailFlow, 
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AccountLock, AccountStore, Held};
-use crate::credentials::PasswordHash;
+use aster_forge_validation::identity::password::PasswordRejected;
+
+use crate::credentials::{NewPasswordError, PasswordHash};
 use crate::sign_in::FirstFactor;
 use crate::stage::{Cooldown, Identity, NoAccount, Open, Token};
 use crate::verification::{CooldownSubject, FoundLink, LinkSecret, VerificationSubject};
@@ -39,9 +41,8 @@ pub enum ResetPreview {
 pub enum PasswordReset {
     /// The password is set; see [`ResetDone`].
     Reset(ResetDone),
-    /// The new password is longer than the verifier's password limit: nothing was checked or
-    /// written.
-    PasswordTooLong,
+    /// The new password is outside the verifier's password policy: nothing was written.
+    PasswordRejected(PasswordRejected),
     /// "Link not valid": unknown, used, expired or superseded; or the account is disabled, has
     /// another address now, is past its registration window, the product does not admit it, or
     /// password sign-in is off. One answer for all.
@@ -54,7 +55,7 @@ impl PasswordReset {
     pub const fn as_str(&self) -> &'static str {
         match self {
             Self::Reset(_) => "reset",
-            Self::PasswordTooLong => "password_too_long",
+            Self::PasswordRejected(_) => "password_rejected",
             Self::LinkNotValid => "link_not_valid",
         }
     }
@@ -202,8 +203,12 @@ impl<H: AccountHooks> AccountFlows<H> {
         let Some((found, _)) = inner.reset_link(secret).await? else {
             return Ok(PasswordReset::LinkNotValid);
         };
-        let Some(new) = inner.credentials.hash_new_password(new_password).await? else {
-            return Ok(PasswordReset::PasswordTooLong);
+        let new = match inner.credentials.hash_new_password(new_password).await {
+            Ok(new) => new,
+            Err(NewPasswordError::Rejected(rejected)) => {
+                return Ok(PasswordReset::PasswordRejected(rejected));
+            }
+            Err(NewPasswordError::Work(error)) => return Err(error.into()),
         };
         let retry = inner.policy().delivery_retry();
         let steps = with_transaction_retrying(

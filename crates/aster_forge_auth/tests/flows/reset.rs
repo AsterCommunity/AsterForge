@@ -226,7 +226,7 @@ pub(super) async fn an_unproven_reset_removes_credentials(backend: Backend) {
     }
     assert!(matches!(
         confirm_reset(&flows, &link, &too_long()).await,
-        PasswordReset::PasswordTooLong
+        PasswordReset::PasswordRejected(_)
     ));
     assert_eq!(written(&world, 2).await, before, "nothing written");
     assert_eq!(

@@ -519,7 +519,9 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
             NewAccount {
                 username: &username,
                 email: &email,
-                password: &password,
+                password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                    password.clone(),
+                ),
                 must_change_password: false,
             },
         )

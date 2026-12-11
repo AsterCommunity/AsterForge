@@ -192,7 +192,7 @@ impl AccountHooks for Product {
 }
 
 /// The product's account flows over `ready` (migrated with the account, verification, mail and
-/// audit sets), and the password hasher their verifier uses. A product loads its master key and
+/// audit sets), and their password verifier, which checks and hashes new passwords. A product loads its master key and
 /// spawns the flows' worker, which delivers their mail; this example mails nothing.
 ///
 /// # Errors
@@ -203,7 +203,7 @@ pub async fn flows(
     db: &sea_orm::DatabaseConnection,
     no_second: NoSecondFactors,
     source: Arc<dyn TimeSource>,
-) -> Result<(AccountFlows<Product>, PasswordHashRuntime), Box<dyn Error>> {
+) -> Result<(AccountFlows<Product>, CredentialVerifier<UsernamePolicy>), Box<dyn Error>> {
     let master = MasterKey::generate();
     let stores = FlowStores::connect(
         ready,
@@ -215,7 +215,7 @@ pub async fn flows(
     )?;
     let hasher = PasswordHashRuntime::new(PasswordHashConcurrency::new::<1>());
     let credentials = CredentialVerifier::new(
-        hasher.clone(),
+        hasher,
         LoginBackoff::new(
             Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
             ReverseDns::new("com.example.product.login"),
@@ -227,12 +227,12 @@ pub async fn flows(
     .await?;
     let (flows, _worker) = AccountFlows::new(
         stores,
-        credentials,
+        credentials.clone(),
         Product,
         policy()?,
         TaskWakeup::default(),
     );
-    Ok((flows, hasher))
+    Ok((flows, credentials))
 }
 
 /// The flows' policy: password sign-in on, one mail of each kind a minute.

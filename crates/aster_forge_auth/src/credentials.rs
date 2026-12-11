@@ -23,6 +23,8 @@ pub use login_backoff::{
 pub use password::{
     DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
 };
+#[cfg(feature = "flows")]
+pub use verifier::NewPasswordError;
 #[cfg(feature = "accounts")]
 pub use verifier::NewPasswordHash;
 #[cfg(feature = "credentials")]

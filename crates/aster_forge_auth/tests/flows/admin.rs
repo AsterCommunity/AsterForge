@@ -7,7 +7,9 @@ use std::pin::Pin;
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
-use aster_forge_auth::credentials::{DEFAULT_MAX_PASSWORD_BYTES, NewPasswordHash};
+use aster_forge_auth::credentials::{
+    DEFAULT_MAX_PASSWORD_BYTES, NewPasswordError, NewPasswordHash,
+};
 use aster_forge_auth::flows::{AdminOutcome, FlowError};
 use aster_forge_auth::mfa::{RecoveryCodeCount, SecondFactorBudget};
 use aster_forge_auth::sessions::{
@@ -22,6 +24,7 @@ use aster_forge_auth::tokens::{
 };
 use aster_forge_cache::{GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy};
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_validation::identity::password::PasswordPolicy;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::reset::confirm_reset;
@@ -786,22 +789,51 @@ pub(super) async fn temporary_password(world: &World) -> NewPasswordHash {
         .hash_new_password("temporary one")
         .await
         .expect("hash")
-        .expect("within the limit")
 }
 
-/// A temporary password over the verifier's limit is refused before any hash: no account gets a
-/// password its sign-in would refuse unhashed.
-pub(super) async fn an_over_long_temporary_password_is_refused(backend: Backend) {
+/// The verifier's password policy refuses a new password before any hash, counting the code
+/// points of its NFC form, within the bytes a sign-in reads. An accepted password is hashed as
+/// typed: it signs in with exactly what was typed, not with its NFC form.
+pub(super) async fn new_passwords_meet_the_policy_and_are_hashed_as_typed(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    assert!(
-        world
-            .credentials
-            .hash_new_password(&"x".repeat(DEFAULT_MAX_PASSWORD_BYTES.get::<usize>() + 1))
-            .await
-            .expect("no hash")
-            .is_none()
+    let refused = PasswordPolicy::default().rejected();
+    // 120 Hangul syllables typed as conjoining jamo: 120 code points in NFC, but 1080 bytes as
+    // typed, over the 1024 a sign-in reads.
+    let jamo = "\u{1100}\u{1161}\u{11a8}".repeat(120);
+    assert!(jamo.len() > DEFAULT_MAX_PASSWORD_BYTES.get::<usize>());
+    for password in ["密码好", "seven c", &"x".repeat(129), &jamo] {
+        assert!(
+            matches!(
+                world.credentials.hash_new_password(password).await,
+                Err(NewPasswordError::Rejected(rejected)) if rejected == refused
+            ),
+            "{} code points as typed",
+            password.chars().count()
+        );
+    }
+
+    // Eight letters typed decomposed: 16 code points as typed, 8 in NFC.
+    let typed = "e\u{301}".repeat(8);
+    let hash = world
+        .credentials
+        .hash_new_password(&typed)
+        .await
+        .expect("within the policy");
+    let (flows, _worker) = world.flows();
+    seed(&world.db, 6, "assumed", "active").await;
+    assert_eq!(
+        administer(
+            &world,
+            &flows,
+            6,
+            AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
+        )
+        .await,
+        (AdminOutcome::Done, true)
     );
+    assert!(super::reset::signs_in(&world, "user6", &typed).await);
+    assert!(!super::reset::signs_in(&world, "user6", &"\u{e9}".repeat(8)).await);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
