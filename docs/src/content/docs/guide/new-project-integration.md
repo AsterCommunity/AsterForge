@@ -344,12 +344,15 @@ Forge 承接：
 
 产品侧用 `ConfigKey` 定义配置 key、类型和默认值，以及展示 schema、权限和审计语义。Forge 负责通用 `aster_forge_system_config` 表/store、runtime config snapshot、reload diff、配置同步消息、展示脱敏 helper、审计字符串 helper 和 cache backend。
 
-新项目的系统配置边界建议长这样：
+新项目的系统配置边界建议长这样：registry 声明在配置定义模块里并列出各领域的 group，每个领域模块用 `define_config_group!` 声明自己的设置（下面为了简短写在一起）；内置默认值写成编译期检查的常量（`from_static`、`FiniteF32::constant`）。
 
 ```rust
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product>;
-    pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", DisplayText::default)
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [Site];
+}
+aster_forge_config::define_config_group! {
+    pub group Site: ConfigGroup<Product>;
+    pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", || const { DisplayText::from_static("Aster") })
         .in_category("site.branding")
         .visible_to(ConfigVisibility::Public);
     pub const PUBLIC_SITE_URL: PublicSiteOrigins = ("public_site_url", PublicSiteOrigins::default)

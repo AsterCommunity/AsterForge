@@ -184,7 +184,10 @@ fn requires_plain_on(
 
 crate::define_config_registry! {
     /// One setting a dependency validator checks against another one, and one without.
-    static VALIDATED_REGISTRY: ConfigRegistry<ValidatedRegistry>;
+    static VALIDATED_REGISTRY: ConfigRegistry<ValidatedRegistry> = [ValidatedSettings];
+}
+crate::define_config_group! {
+    group ValidatedSettings: ConfigGroup<ValidatedRegistry>;
     const PLAIN: String = ("plain", String::new);
     const CHECKED: bool = ("checked", || false).validated_with(requires_plain_on);
 }
