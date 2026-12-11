@@ -82,8 +82,13 @@ pub enum AfterRegistration {
     Activation(RegistrationMail),
     /// It may sign in at once (assumed): the password it registered with as a first factor, as a
     /// password sign-in would give, without a second hash. After the commit, sign in with it
-    /// (`AccountStore::lock_first_factor`, then the second factor) in a new transaction; a
-    /// registration that rolled back leaves no account for it to find.
+    /// (`AccountStore::lock_first_factor`, then the second factor) in a new transaction.
+    ///
+    /// **Valid only once the registration's transaction committed.** Return it from the
+    /// transaction's result, never keep it from an attempt that rolled back (an error, a retried
+    /// deadlock): the factor names the account by its id and session version, and `SQLite` gives
+    /// a rolled-back insert's id to the next account, at the same version, so a kept factor
+    /// would sign that account in.
     SignIn(FirstFactor),
 }
 

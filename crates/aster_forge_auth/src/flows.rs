@@ -129,7 +129,8 @@
 //! // account with a shared lock until this transaction ends, which the removal of an account past
 //! // its window waits for.
 //! let retry = RetryConfig::deadlock().within(delivery_deadline);
-//! let then = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
+//! enum Registered { CheckYourMail(RegistrationMail), SignIn(FirstFactor), EmailTaken, UsernameTaken }
+//! let registered = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
 //!     let new = NewRegistration {
 //!         username: &username,
 //!         email: &email,
@@ -139,21 +140,28 @@
 //!     Ok(match flows.register_in(txn, new).await? {
 //!         Registration::Created { created, then } => {
 //!             insert_profile(&created.auth().transaction(), created.account().id()).await?;
-//!             Some(then)
+//!             match then {
+//!                 AfterRegistration::Activation(mail) => Registered::CheckYourMail(mail),
+//!                 AfterRegistration::SignIn(first_factor) => Registered::SignIn(first_factor),
+//!             }
 //!         }
-//!         Registration::AddressTaken(notice) => Some(AfterRegistration::Activation(notice)),
-//!         // `EmailTaken` is an assumed registration's only (activation off): not hidden.
-//!         Registration::UsernameTaken | Registration::EmailTaken => None,
+//!         // Answered as a free address is: "check your mail".
+//!         Registration::AddressTaken(notice) => Registered::CheckYourMail(notice),
+//!         // An assumed registration's only (activation off): not hidden.
+//!         Registration::EmailTaken => Registered::EmailTaken,
+//!         Registration::UsernameTaken => Registered::UsernameTaken,
 //!     })
 //! }), is_retryable).await?;
-//! match then {
-//!     Some(AfterRegistration::Activation(mail)) => {
+//! // Committed: only now is the first factor valid (a rolled-back attempt's never leaves it).
+//! match registered {
+//!     Registered::CheckYourMail(mail) => {
 //!         flows.queue_registration_mail(mail, request_info);
 //!         answer_check_your_mail()
 //!     }
 //!     // Assumed: the password it registered with, no second hash (then the second factor).
-//!     Some(AfterRegistration::SignIn(first_factor)) => sign_in_with(first_factor),
-//!     None => answer_username_taken(),
+//!     Registered::SignIn(first_factor) => sign_in_with(first_factor),
+//!     Registered::EmailTaken => answer_email_taken(),
+//!     Registered::UsernameTaken => answer_username_taken(),
 //! }
 //!
 //! // GET the reset page, before its form; then POST /password/reset/confirm, after the

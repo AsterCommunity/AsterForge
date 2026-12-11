@@ -749,6 +749,10 @@ async fn email_contract(backend: Backend) {
     ))
     .await;
     Box::pin(email_codes::codes_go_only_to_vouched_addresses(backend)).await;
+    Box::pin(email_codes::a_registration_factor_needs_the_second_factor(
+        backend,
+    ))
+    .await;
     Box::pin(email_codes::the_allowances_and_attempts_hold(backend)).await;
     Box::pin(email_codes::a_code_to_a_former_address_is_refused(backend)).await;
     Box::pin(email_codes::email_codes_answers_belong_to_their_sign_in(

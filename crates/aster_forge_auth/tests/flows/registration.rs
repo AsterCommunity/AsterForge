@@ -305,8 +305,9 @@ async fn lock_factor(world: &World, factor: FirstFactor) -> Option<AccountId> {
 /// An assumed registration's first factor signs the new account in without a second hash
 /// (#682): it locks as a password sign-in's would, for the new account at its first session
 /// version. A registration awaiting activation gets its mail instead (`register_as`). A factor of
-/// a registration that rolled back finds no account; one given before the account's sessions
-/// were ended is refused, as any first factor is.
+/// a registration that rolled back finds no account, until the next account gets its id (`SQLite`
+/// reuses it): why the factor is valid only once the registration committed. One given before the
+/// account's sessions were ended is refused, as any first factor is.
 pub(super) async fn an_assumed_registration_signs_in_with_its_first_factor(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -367,6 +368,28 @@ pub(super) async fn an_assumed_registration_signs_in_with_its_first_factor(backe
         lock_factor(&world, factor).await,
         None,
         "no account to sign in"
+    );
+    // Why the factor is valid only after the commit: the next account may get the rolled-back
+    // id, at the same session version. `SQLite` reuses it, so the kept factor signs that account
+    // in; `PostgreSQL` and `MySQL` never hand out a rolled-back id again.
+    let Outcome::SignIn(_) = register_with(
+        &world,
+        &flows,
+        "dave",
+        "dave@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .expect("registered") else {
+        panic!("an assumed account may sign in at once");
+    };
+    let dave = find(&world, "dave").await.expect("dave");
+    let reused = matches!(backend, Backend::Sqlite);
+    assert_eq!(dave.id() == factor.account(), reused, "the rolled-back id");
+    assert_eq!(
+        lock_factor(&world, factor).await,
+        reused.then_some(dave.id()),
+        "a factor kept from a rolled-back attempt signs in whoever got its id"
     );
 
     // Ended sessions: an administrator's "sign out everywhere" moves the version.
