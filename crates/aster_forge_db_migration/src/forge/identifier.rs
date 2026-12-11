@@ -36,7 +36,7 @@ const PRIMARY_KEY_SUFFIX: &str = "_pkey";
 ///
 /// A table without the Forge prefix does not compile:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0080
 /// use aster_forge_db_migration::ForgeTableName;
 ///
 /// const TABLE: ForgeTableName = ForgeTableName::new("audit_logs");
@@ -44,7 +44,7 @@ const PRIMARY_KEY_SUFFIX: &str = "_pkey";
 ///
 /// Nor does one whose `<table>_pkey` exceeds 63 bytes (59 + 5):
 ///
-/// ```compile_fail
+/// ```compile_fail,E0080
 /// use aster_forge_db_migration::ForgeTableName;
 ///
 /// const TABLE: ForgeTableName =
@@ -101,7 +101,7 @@ impl ForgeTableName {
 ///
 /// An index without the Forge prefix does not compile:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0080
 /// use aster_forge_db_migration::ForgeIndex;
 ///
 /// const INDEX: ForgeIndex = ForgeIndex::new("idx_audit_logs_created_at", &["created_at"]);
@@ -109,7 +109,7 @@ impl ForgeTableName {
 ///
 /// Nor does one over 63 bytes:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0080
 /// use aster_forge_db_migration::ForgeIndex;
 ///
 /// const INDEX: ForgeIndex = ForgeIndex::new(
@@ -221,7 +221,7 @@ impl ForgeIndex {
 /// assert_eq!(KEY.name(), "fk_aster_forge_children_parent_id");
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0080
 /// use aster_forge_db_migration::{ForgeForeignKey, ForgeTableName};
 ///
 /// const PARENT: ForgeTableName = ForgeTableName::new("aster_forge_parents");

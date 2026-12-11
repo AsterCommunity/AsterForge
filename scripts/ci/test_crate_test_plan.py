@@ -12,6 +12,7 @@ import os
 import re
 import subprocess
 import tempfile
+import tomllib
 from pathlib import Path
 from unittest import mock
 
@@ -157,6 +158,25 @@ class TestField:
             ["cargo", "+stable", "run", "--locked", "-p", "a", "--features", "x", "--example", "flow"],
             ["cargo", "+stable", "test", "--locked", "-p", "a", "--features", "x", "--doc"],
         ]
+
+    def test_only_msrv_doctests_check_error_codes(self, subtests):
+        # Codes move between releases, so only the pinned MSRV checks them (#678).
+        package = pkg(
+            sets=[{"name": "m", "toolchain": "msrv", "checks": ["doctest"]}, {"name": "s", "checks": ["doctest"]}]
+        )
+        checked = {"RUSTDOC": str(HERE / "rustdoc-error-codes.sh"), "ASTER_FORGE_DOCTEST_CRATE": "a"}
+        for host, name, env in [("linux", "m", checked), ("linux", "s", None), ("windows", "m", None)]:
+            with subtests.test(host=host, set=name), mock.patch.object(plan, "HOST", host):
+                step = plan.steps(package, declared(package)[name], ROOT, Path())[0]
+                assert step.get("env") == env
+
+    def test_the_checked_crate_is_the_library_name(self):
+        # rustdoc reads RUSTC_BOOTSTRAP per crate name: the library target's, not the package's.
+        package = pkg(name="doc-codes", sets=[{"name": "m", "toolchain": "msrv", "checks": ["doctest"]}])
+        package["targets"][0]["name"] = "renamed_codes"
+        with mock.patch.object(plan, "HOST", "linux"):
+            step = plan.steps(package, declared(package)["m"], ROOT, Path())[0]
+        assert step["env"]["ASTER_FORGE_DOCTEST_CRATE"] == "renamed_codes"
 
     def test_jobs_group_sets_by_package_os_and_toolchain(self):
         package = pkg(
@@ -363,12 +383,45 @@ class TestField:
             step["argv"] for step in plan.generic_steps(pkg(exclusive=[["x", "y"]], features={"x": [], "y": []}))
         ]
         assert commands[0] == ["cargo", "+1.95.0", "check", "--locked", "-p", "a", "--all-targets"]
-        assert commands[3][6:9] == ["--all-targets", "--no-default-features", "--features"]
-        assert commands[3][9] == "x"
+        # Doctests on the MSRV, with every compatible feature, checking `compile_fail` codes (#678).
+        assert commands[2] == [
+            "cargo",
+            "+1.95.0",
+            "test",
+            "--locked",
+            "-p",
+            "a",
+            "--no-default-features",
+            "--features",
+            "x",
+            "--doc",
+        ]
+        assert commands[4][6:9] == ["--all-targets", "--no-default-features", "--features"]
+        assert commands[4][9] == "x"
         windows = pkg(metadata={"docs": {"rs": {"default-target": "x86_64-pc-windows-msvc"}}})
         assert ["rustup", "target", "add", "--toolchain", "stable", "x86_64-pc-windows-msvc"] in [
             step["argv"] for step in plan.generic_steps(windows)
         ]
+
+    def test_the_generic_doctest_step_checks_codes_on_the_msrv_outside_windows(self, subtests):
+        def doctest(package, host):
+            with mock.patch.object(plan, "HOST", host):
+                return next(step for step in plan.generic_steps(package) if "--doc" in step["argv"])
+
+        wrapper = {"RUSTDOC": str(HERE / "rustdoc-error-codes.sh"), "ASTER_FORGE_DOCTEST_CRATE": "a"}
+        for host, env in [("linux", wrapper), ("macos", wrapper), ("windows", None)]:
+            with subtests.test(host=host):
+                step = doctest(pkg(), host)
+                assert step["argv"][1] == "+1.95.0"
+                assert step.get("env") == env
+        with subtests.test("no rust-version: stable, unchecked"):
+            step = doctest(pkg(rust_version=None), "linux")
+            assert step["argv"][1] == "+stable"
+            assert "env" not in step
+        with subtests.test("no library: no doctest step"):
+            binary = pkg()
+            binary["targets"] = [{"name": "a", "kind": ["bin"]}]
+            assert not [step for step in plan.generic_steps(binary) if "--doc" in step["argv"]]
 
 
 class TestFeatureConfiguration:
@@ -731,6 +784,64 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
             "test result: \x1b[32mok\x1b[0m. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n"
         )
         assert plan.passed_per_target(output) == {"tests/real.rs": 1}
+
+
+class TestDoctestErrorCodes:
+    """Real cargo and rustdoc: a `compile_fail` doctest failing with another error than its code."""
+
+    WRONG = "```compile_fail,E0308\nlet _ = not_defined;\n```"
+
+    # The package name, and its `[lib]` section: the crate rustdoc checks is the library's name,
+    # which a `[lib] name` makes different from the package name.
+    @pytest.fixture(autouse=True, params=[("codes", ""), ("doc-codes", '[lib]\nname = "renamed_codes"\n\n')])
+    def codes_crate(self, request, tmp_path, monkeypatch):
+        self.root = tmp_path
+        self.package, lib = request.param
+        monkeypatch.setenv("CARGO_TARGET_DIR", str(self.root / "target"))
+        # The workspace's pinned MSRV, which CI installs for the generic set.
+        self.msrv = msrv = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["package"]["rust-version"]
+        sets = "".join(
+            f'[[package.metadata.aster-forge.test]]\nname = "{name}"\n{extra}toolchain = "msrv"\nchecks = ["doctest"]\n\n'
+            for name, extra in [("right", ""), ("wrong", 'features = ["wrong"]\n')]
+        )
+        write_crate(
+            self.root,
+            self.package,
+            f"{lib}[features]\nwrong = []\n\n{sets}",
+            {
+                "src/lib.rs": '//! ```compile_fail,E0308\n//! let _: u8 = "text";\n//! ```\n'
+                f'#![cfg_attr(feature = "wrong", doc = {json.dumps(self.WRONG)})]\n',
+            },
+        )
+        manifest = self.root / self.package / "Cargo.toml"
+        manifest.write_text(manifest.read_text().replace('rust-version = "1.85"', f'rust-version = "{msrv}"'))
+
+    def run_set(self, name):
+        stdout = io.StringIO()
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+            code = plan.main(["--manifest-path", str(self.root / "Cargo.toml"), "--run", self.package, name])
+        return code, stdout.getvalue()
+
+    def test_rust_ci_installs_the_msrv_this_canary_runs(self):
+        workflow = (ROOT / ".github/workflows/rust.yml").read_text()
+        assert f"toolchain: {self.msrv}\n" in workflow
+        assert f"RUSTUP_TOOLCHAIN: {self.msrv}\n" in workflow
+
+    @pytest.mark.skipif(plan.HOST == "windows", reason="the rustdoc wrapper needs sh")
+    def test_the_msrv_doctest_step_fails_on_another_error_code(self):
+        assert self.run_set("right")[0] == 0
+        code, output = self.run_set("wrong")
+        assert code == 1
+        assert 'Some expected error codes were not found: ["E0308"]' in output
+        # A plain release rustdoc passes it: what the wrapper is for. If this starts failing,
+        # rustdoc checks codes on its own and the wrapper can go.
+        plain = subprocess.run(
+            ["cargo", f"+{self.msrv}", "test", "--locked", "--features", "wrong", "--doc"],
+            cwd=self.root,
+            capture_output=True,
+            text=True,
+        )
+        assert plain.returncode == 0, plain.stdout + plain.stderr
 
 
 def write_crate(root, name, manifest_extra="", files=None):

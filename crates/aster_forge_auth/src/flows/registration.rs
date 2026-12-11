@@ -67,7 +67,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// The one way to hold the name: the account store's own hold is crate-private.
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0624
     /// let _ = aster_forge_auth::accounts::AccountStore::hold_in;
     /// ```
     ///
