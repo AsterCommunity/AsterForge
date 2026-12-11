@@ -27,11 +27,7 @@ const BROWSER_PROOF_SECS: u32 = LOGIN_FLOW_SECS.saturating_add(super::mail_step:
 /// [`LoginStart::cookie_max_age`].
 pub(super) const COOKIE_MAX_AGE: Duration = Duration::from_secs(widen(BROWSER_PROOF_SECS));
 
-/// `secs` as a `u64`, in a constant (`u64::from` is not `const`).
-#[expect(
-    clippy::cast_lossless,
-    reason = "u32 to u64 never loses a value, and `u64::from` can't be called in a constant"
-)]
+/// `secs` as a `u64`, in a constant (`u64::from` is not `const`; u32 to u64 loses nothing).
 const fn widen(secs: u32) -> u64 {
     secs as u64
 }
