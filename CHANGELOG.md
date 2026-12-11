@@ -2083,15 +2083,23 @@ cutover: stop old instances before the new one migrates. (#139)
   an account that may not sign in is refused (`lifecycle::Reason::MayNotSignIn`, new). Only the
   session the reset opened may finish (47): `ResetDone::first_factor` marks the session it opens
   (`opened_by_reset` on the session row, and on the pending sign-in while a second factor is
-  awaited; `SessionOrigin`, `HeldSession::origin`, `SignedIn::origin`), and a session opened
-  another way during the review (a passkey, a linked login) is answered `NotTheResetSession` with
-  nothing written; a second reset moves the version, so only its own session finishes.
+  awaited; `SessionOrigin`, `HeldSession::origin`), and a session not opened by the reset is
+  answered `NotTheResetSession` with nothing written; a second reset moves the version, so only
+  its own session finishes. **While the review is due no other sign-in opens a session** (47,
+  2026-12-11): the lifecycle's new `Event::SignIn` refuses a first factor that is not the reset's
+  (a password, a passkey, an external provider, an email-code sign-in) with
+  `lifecycle::Reason::AccessReviewInProgress`, answered `SignInLock::AccessReviewInProgress` by
+  `lock_first_factor` and `ContinuedLock::AccessReviewInProgress` by `continue_sign_in` (which
+  deletes the pending row); the reset's version move ended every earlier session, so the reset's
+  session is the account's only one until the review is finished.
   **Breaking for the unreleased API:** `AccountStore::finish_access_review_in` is removed;
   `AccountEvent` gains `AccessReviewFinished`, `lifecycle::Sessions` gains `CarryOver`,
-  `lifecycle::Reason` gains `MayNotSignIn` and `NotTheResetSession`, and
+  `lifecycle::Reason` gains `MayNotSignIn`, `NotTheResetSession` and `AccessReviewInProgress`,
+  `lifecycle::Event` gains `SignIn`, `SignInLock` and `ContinuedLock` gain
+  `AccessReviewInProgress`, and
   `Event::FinishAccessReview` carries the session's `SessionOrigin` (exhaustive
-  matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is removed
-  (only that method returned it).
+  matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is now returned by the
+  sign-in locks (a lifecycle decision a sign-in can't take, a Forge bug).
 
 - **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
   #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`

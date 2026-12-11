@@ -2,8 +2,10 @@
 //! token, and a confirmation in place, each under the account's lock.
 
 use crate::AuthTxn;
-use crate::accounts::lifecycle::{self, Decision, Event, Live, Reason, SessionOrigin, State};
-use crate::accounts::{AccountStore, Held, Result};
+use crate::accounts::lifecycle::{
+    self, Decision, Effects, Event, Live, Reason, SessionOrigin, State,
+};
+use crate::accounts::{AccountStore, AccountStoreError, Held, Result};
 use crate::sessions::proof::sealed::Proven as _;
 use crate::sessions::{PendingLookup, SessionProof, live_row};
 use crate::stage::{self, NoAccount, Open};
@@ -45,15 +47,22 @@ pub enum ContinuedLock<'t> {
     AccessReviewInProgress,
 }
 
-/// Whether a sign-in started `origin`'s way goes on for the account `held` locks: the account
-/// lifecycle's [`Event::SignIn`], decided under the lock.
-fn sign_in_goes_on<S>(held: &Held<'_, S>, origin: SessionOrigin) -> Option<Reason> {
+/// Why a sign-in started `origin`'s way does not go on for the account `held` locks (`None`: it
+/// goes on): the account lifecycle's [`Event::SignIn`], decided under the lock.
+///
+/// # Errors
+///
+/// [`AccountStoreError::LifecycleMismatch`] when the lifecycle asks for a fact or writes
+/// something: a sign-in asks for none and writes nothing before its second factor.
+fn refusal_of<S>(held: &Held<'_, S>, origin: SessionOrigin) -> Result<Option<Reason>> {
     let state = State::Live(Live::of(held.account(), held.locked_at()));
-    match lifecycle::next(state, &mut Event::SignIn { origin }) {
-        Decision::Next(_) => None,
-        Decision::Refused(refusal) => Some(refusal.reason),
-        // `SignIn` asks for no fact: treat an unexpected need as a refusal, never as a sign-in.
-        Decision::Need(_) => Some(Reason::MayNotSignIn),
+    let mut event = Event::SignIn { origin };
+    match lifecycle::next(state, &mut event) {
+        Decision::Next(transition) if transition.effects == Effects::default() => Ok(None),
+        Decision::Refused(refusal) if refusal.audits.is_empty() => Ok(Some(refusal.reason)),
+        Decision::Next(_) | Decision::Refused(_) | Decision::Need(_) => {
+            Err(AccountStoreError::LifecycleMismatch)
+        }
     }
 }
 
@@ -84,7 +93,8 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::lock`].
+    /// As [`Self::lock`], and [`AccountStoreError::LifecycleMismatch`] when the lifecycle's
+    /// decision is not one a sign-in can take.
     pub async fn lock_first_factor<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -95,7 +105,7 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => match sign_in_goes_on(&held, by.origin) {
+                Some(held) => match refusal_of(&held, by.origin)? {
                     None => SignInLock::Pending(PendingSignIn::new(
                         held,
                         NewSession::new(by.factors, by.origin),
@@ -170,7 +180,7 @@ impl AccountStore {
         } else {
             SessionOrigin::SignIn
         };
-        if let Some(reason) = sign_in_goes_on(&held, origin) {
+        if let Some(reason) = refusal_of(&held, origin)? {
             crate::sessions::pending::delete(&txn, &row.id).await?;
             return Ok(match reason {
                 Reason::AccessReviewInProgress => ContinuedLock::AccessReviewInProgress,

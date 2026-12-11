@@ -625,7 +625,8 @@ async fn a_batch_is_applied_in_the_canonical_order() {
 fn only_the_resets_sign_in_goes_on_while_the_review_is_due() {
     for state in states() {
         for origin in [SessionOrigin::PasswordReset, SessionOrigin::SignIn] {
-            let decision = next(state, &mut Event::SignIn { origin });
+            let mut event = Event::SignIn { origin };
+            let decision = next(state, &mut event);
             let expected = match state {
                 State::Live(live) if !live.may_sign_in() => Some(Reason::MayNotSignIn),
                 State::Live(live)

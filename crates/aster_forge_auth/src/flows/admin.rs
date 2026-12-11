@@ -241,7 +241,8 @@ fn outcome_of<'a, E>(
         | Reason::Kept
         | Reason::NoAccount
         | Reason::MayNotSignIn
-        | Reason::NotTheResetSession => {
+        | Reason::NotTheResetSession
+        | Reason::AccessReviewInProgress => {
             return Err(FlowError::LifecycleMismatch);
         }
     };

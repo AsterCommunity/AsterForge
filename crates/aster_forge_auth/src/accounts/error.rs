@@ -52,6 +52,10 @@ pub enum AccountStoreError {
     /// the transaction rolls back.
     #[error("the claimed username could not be held")]
     ClaimLost,
+    /// The account lifecycle decided something the store can't carry out (a sign-in's decision
+    /// that asks for a fact or writes). A bug in Forge: return it so the transaction rolls back.
+    #[error("the account lifecycle's decision doesn't fit the account store")]
+    LifecycleMismatch,
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
     /// classification.
     #[error("the account database operation failed")]
