@@ -1,6 +1,8 @@
 //! SQL written as text, recorded in the database query metrics (#191).
 
-use crate::metrics::{DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric};
+use crate::metrics::{
+    DbMetricBackend, DbMetricsRecorder, DbQueryKind, DbQueryMetric, DbQueryOutcome,
+};
 use sea_orm::{ConnectionTrait, DbErr, ExecResult, Statement};
 use std::future::Future;
 use std::time::Instant;
@@ -107,7 +109,11 @@ impl<C: ConnectionTrait + ?Sized> ExecuteSql for C {
             metrics.record_db_query(&DbQueryMetric::new(
                 DbMetricBackend::of(self.get_database_backend()),
                 DbQueryKind::of_sql(sql),
-                result.is_err(),
+                if result.is_err() {
+                    DbQueryOutcome::Failed
+                } else {
+                    DbQueryOutcome::Succeeded
+                },
                 started.elapsed(),
             ));
         }

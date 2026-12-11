@@ -35,11 +35,46 @@ pub struct ForeignKeyViolations {
     pub violations: Vec<ForeignKeyViolation>,
 }
 
+/// `SQLite`'s per-connection foreign-key setting (`PRAGMA foreign_keys`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForeignKeyEnforcement {
+    /// Foreign keys are enforced.
+    On,
+    /// Foreign keys are not enforced.
+    Off,
+}
+
+impl ForeignKeyEnforcement {
+    /// The other setting.
+    pub(super) const fn other(self) -> Self {
+        match self {
+            Self::On => Self::Off,
+            Self::Off => Self::On,
+        }
+    }
+
+    const fn pragma(self) -> &'static str {
+        match self {
+            Self::On => "PRAGMA foreign_keys = ON",
+            Self::Off => "PRAGMA foreign_keys = OFF",
+        }
+    }
+}
+
+impl std::fmt::Display for ForeignKeyEnforcement {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::On => "on",
+            Self::Off => "off",
+        })
+    }
+}
+
 /// Foreign keys turned off on `db`'s one connection for the run, with the setting to restore.
 /// [`Self::restore`] ends it; the run sits between the two, so no future wraps another.
 #[must_use = "restore the foreign-key setting after the run"]
 pub(super) struct ForeignKeysOff {
-    enabled: bool,
+    restore: ForeignKeyEnforcement,
 }
 
 impl ForeignKeysOff {
@@ -50,15 +85,15 @@ impl ForeignKeysOff {
         if max_connections != Some(1) {
             return Err(ForgeMigrationsError::SqliteWriterPool { max_connections });
         }
-        let enabled = foreign_keys_enabled(db).await?;
-        if let Err(error) = set_foreign_keys(db, false).await {
+        let restore = foreign_keys(db).await?;
+        if let Err(error) = set_foreign_keys(db, ForeignKeyEnforcement::Off).await {
             // The run fails with the configuration error; restoring is best effort.
-            if let Err(restore) = set_foreign_keys(db, enabled).await {
-                log_restore_failure(&restore);
+            if let Err(failed) = set_foreign_keys(db, restore).await {
+                log_restore_failure(&failed);
             }
             return Err(error);
         }
-        Ok(Self { enabled })
+        Ok(Self { restore })
     }
 
     /// Restores the setting whatever `result` is; the run's own error wins over a failed
@@ -68,7 +103,7 @@ impl ForeignKeysOff {
         db: &DatabaseConnection,
         result: Result<T, ForgeMigrationsError>,
     ) -> Result<T, ForgeMigrationsError> {
-        match (result, set_foreign_keys(db, self.enabled).await) {
+        match (result, set_foreign_keys(db, self.restore).await) {
             (Ok(value), Ok(())) => Ok(value),
             (Err(error), Ok(())) | (Ok(_), Err(error)) => Err(error),
             (Err(error), Err(restore)) => {
@@ -108,7 +143,9 @@ where
     .collect()
 }
 
-async fn foreign_keys_enabled<C: ConnectionTrait>(db: &C) -> Result<bool, ForgeMigrationsError> {
+async fn foreign_keys<C: ConnectionTrait>(
+    db: &C,
+) -> Result<ForeignKeyEnforcement, ForgeMigrationsError> {
     let row = db
         .query_one_raw(Statement::from_string(
             DatabaseBackend::Sqlite,
@@ -117,7 +154,13 @@ async fn foreign_keys_enabled<C: ConnectionTrait>(db: &C) -> Result<bool, ForgeM
         .await
         .map_err(pragma_error)?
         .ok_or_else(|| pragma_error(DbErr::RecordNotFound("PRAGMA foreign_keys".to_owned())))?;
-    Ok(row.try_get_by_index::<i64>(0).map_err(pragma_error)? != 0)
+    Ok(
+        if row.try_get_by_index::<i64>(0).map_err(pragma_error)? == 0 {
+            ForeignKeyEnforcement::Off
+        } else {
+            ForeignKeyEnforcement::On
+        },
+    )
 }
 
 /// Refuses to migrate on a connection that enforces foreign keys. A pool of one connection
@@ -125,35 +168,25 @@ async fn foreign_keys_enabled<C: ConnectionTrait>(db: &C) -> Result<bool, ForgeM
 /// connection, not the one [`ForeignKeysOff::begin`] turned them off on; `SQLite` cannot turn them
 /// off inside the transaction, so the run stops before any change instead.
 pub(super) async fn ensure_off<C: ConnectionTrait>(db: &C) -> Result<(), ForgeMigrationsError> {
-    if foreign_keys_enabled(db).await? {
-        Err(ForgeMigrationsError::SqliteForeignKeyState {
-            requested: false,
-            actual: true,
-        })
-    } else {
-        Ok(())
+    match foreign_keys(db).await? {
+        ForeignKeyEnforcement::On => Err(ForgeMigrationsError::SqliteForeignKeyState {
+            requested: ForeignKeyEnforcement::Off,
+        }),
+        ForeignKeyEnforcement::Off => Ok(()),
     }
 }
 
 async fn set_foreign_keys(
     db: &DatabaseConnection,
-    enabled: bool,
+    requested: ForeignKeyEnforcement,
 ) -> Result<(), ForgeMigrationsError> {
-    db.execute_sql(if enabled {
-        "PRAGMA foreign_keys = ON"
-    } else {
-        "PRAGMA foreign_keys = OFF"
-    })
-    .await
-    .map_err(pragma_error)?;
-    let actual = foreign_keys_enabled(db).await?;
-    if actual == enabled {
+    db.execute_sql(requested.pragma())
+        .await
+        .map_err(pragma_error)?;
+    if foreign_keys(db).await? == requested {
         Ok(())
     } else {
-        Err(ForgeMigrationsError::SqliteForeignKeyState {
-            requested: enabled,
-            actual,
-        })
+        Err(ForgeMigrationsError::SqliteForeignKeyState { requested })
     }
 }
 

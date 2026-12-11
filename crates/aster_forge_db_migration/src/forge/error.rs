@@ -6,8 +6,9 @@ use aster_forge_db::schema::SchemaCheckError;
 use aster_forge_utils::error::OperatorDetail;
 
 use super::{
-    FORGE_MIGRATION_TABLE, ForeignKeyViolations, ForgeMigrationsAssemblyError, ProductHistoryGap,
-    UnanchoredProductHistory, UnknownProductMigrations, UpgradeFloor,
+    FORGE_MIGRATION_TABLE, ForeignKeyEnforcement, ForeignKeyViolations,
+    ForgeMigrationsAssemblyError, ProductHistoryGap, UnanchoredProductHistory,
+    UnknownProductMigrations, UpgradeFloor,
 };
 use crate::coordination::MigrationLockError;
 
@@ -64,7 +65,7 @@ pub enum ForgeMigrationsError {
     Lock(#[source] MigrationLockError),
     /// Running the extended Forge entries failed. The whole run is rolled back only when it runs
     /// in one outer transaction (`SQLite`, and `PostgreSQL` unless
-    /// `MigrationLockOptions::with_postgres_transaction(false)`); otherwise, and on `MySQL`,
+    /// `MigrationLockOptions::without_postgres_transaction()`); otherwise, and on `MySQL`,
     /// entries completed before the failure stay applied and recorded.
     #[error("running the Forge migrations failed")]
     ForgeEntries(#[source] DriverError),
@@ -134,13 +135,15 @@ pub enum ForgeMigrationsError {
     /// `PRAGMA foreign_key_check`, failed.
     #[error("reading, setting or checking SQLite foreign keys around the migrations failed")]
     SqliteForeignKeys(#[source] DriverError),
-    /// `SQLite`'s foreign-key setting did not take the requested value.
-    #[error("the SQLite foreign-key setting stayed {actual} after requesting {requested}")]
+    /// `SQLite`'s foreign-key setting did not take the requested value: the connection still
+    /// reports the other one.
+    #[error(
+        "the SQLite foreign-key setting stayed {} after requesting {requested}",
+        .requested.other()
+    )]
     SqliteForeignKeyState {
         /// The requested setting.
-        requested: bool,
-        /// The setting the connection reports.
-        actual: bool,
+        requested: ForeignKeyEnforcement,
     },
     /// `PRAGMA foreign_key_check` found child rows without a parent after the product
     /// migrations: a table rebuild broke a reference, or the data already held one. The whole

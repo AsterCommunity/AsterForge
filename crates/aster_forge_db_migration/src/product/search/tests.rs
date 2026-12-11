@@ -102,20 +102,20 @@ fn postgres_identifiers_escape_quotes_without_losing_valid_names() {
 /// names what is missing (#611).
 #[test]
 fn fts5_refusal_names_what_is_missing() {
-    assert_eq!(fts5_refusal(true, "3.34.0"), None);
-    assert_eq!(fts5_refusal(true, "3.46.1"), None);
-    assert_eq!(fts5_refusal(true, "4.0"), None);
-    let no_fts5 = fts5_refusal(false, "3.46.1").expect("refused");
+    assert_eq!(fts5_refusal(Fts5::Compiled, "3.34.0"), None);
+    assert_eq!(fts5_refusal(Fts5::Compiled, "3.46.1"), None);
+    assert_eq!(fts5_refusal(Fts5::Compiled, "4.0"), None);
+    let no_fts5 = fts5_refusal(Fts5::Missing, "3.46.1").expect("refused");
     assert!(no_fts5.contains("ENABLE_FTS5"), "{no_fts5}");
     assert!(no_fts5.contains("3.46.1"), "{no_fts5}");
     for old in ["3.33.9", "3.8", "unknown"] {
-        let refusal = fts5_refusal(true, old).expect("refused");
+        let refusal = fts5_refusal(Fts5::Compiled, old).expect("refused");
         assert!(refusal.contains("3.34.0"), "{refusal}");
         assert!(refusal.contains(old), "{refusal}");
     }
-    let unreadable = fts5_refusal(true, "unknown").expect("refused");
+    let unreadable = fts5_refusal(Fts5::Compiled, "unknown").expect("refused");
     assert!(unreadable.contains("could not be read"), "{unreadable}");
-    let old = fts5_refusal(true, "3.33.9").expect("refused");
+    let old = fts5_refusal(Fts5::Compiled, "3.33.9").expect("refused");
     assert!(old.contains("upgrade SQLite"), "{old}");
 }
 

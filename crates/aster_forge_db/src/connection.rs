@@ -152,50 +152,34 @@ struct Scheme {
     compiled: bool,
 }
 
-impl Scheme {
-    const fn new(
-        name: &'static str,
-        backend: DatabaseBackend,
-        feature: &'static str,
-        compiled: bool,
-    ) -> Self {
-        Self {
-            name,
-            backend,
-            feature,
-            compiled,
-        }
-    }
-}
-
 /// The schemes Forge connects to. `SQLite` URLs may omit the `//` (`sqlite::memory:`,
 /// `sqlite:data.db`); like the URL parser, the comparison ignores ASCII case. `mysql` is `MySQL`
 /// only: `mariadb://` is not a supported scheme (#174).
 const SCHEMES: [Scheme; 4] = [
-    Scheme::new(
-        "sqlite",
-        DatabaseBackend::Sqlite,
-        "sqlite",
-        cfg!(feature = "sqlite"),
-    ),
-    Scheme::new(
-        "postgres",
-        DatabaseBackend::Postgres,
-        "postgres",
-        cfg!(feature = "postgres"),
-    ),
-    Scheme::new(
-        "postgresql",
-        DatabaseBackend::Postgres,
-        "postgres",
-        cfg!(feature = "postgres"),
-    ),
-    Scheme::new(
-        "mysql",
-        DatabaseBackend::MySql,
-        "mysql",
-        cfg!(feature = "mysql"),
-    ),
+    Scheme {
+        name: "sqlite",
+        backend: DatabaseBackend::Sqlite,
+        feature: "sqlite",
+        compiled: cfg!(feature = "sqlite"),
+    },
+    Scheme {
+        name: "postgres",
+        backend: DatabaseBackend::Postgres,
+        feature: "postgres",
+        compiled: cfg!(feature = "postgres"),
+    },
+    Scheme {
+        name: "postgresql",
+        backend: DatabaseBackend::Postgres,
+        feature: "postgres",
+        compiled: cfg!(feature = "postgres"),
+    },
+    Scheme {
+        name: "mysql",
+        backend: DatabaseBackend::MySql,
+        feature: "mysql",
+        compiled: cfg!(feature = "mysql"),
+    },
 ];
 
 /// Rejects, before any connection, a URL whose scheme names no supported backend, such as
@@ -329,7 +313,7 @@ impl DatabaseOpen {
         aster_forge_logging::info!(
             backend = crate::backend_name(backend),
             role = "writer",
-            max_connections = max_connections(&config, backend == DatabaseBackend::Sqlite),
+            max_connections = max_connections(&config, Some(backend)),
             "database connected"
         );
         Ok(DbWriter {
@@ -555,9 +539,9 @@ impl DbHandles {
         &self.reader
     }
 
-    /// Returns whether `SQLite` writer and reader use separate pools.
+    /// Whether `SQLite` writer and reader use separate pools.
     #[must_use]
-    pub fn sqlite_read_write_split(&self) -> bool {
+    pub fn is_sqlite_read_write_split(&self) -> bool {
         self.sqlite_read_write_split
     }
 
@@ -670,8 +654,12 @@ fn require_tls_backend(database_url: &str) -> std::result::Result<(), DbConfigPr
 
 /// `SQLite` relies on a single pooled connection so concurrent writers are serialized at
 /// connection acquisition; repo-layer "lock" helpers do not emulate row locks there.
-const fn max_connections(cfg: &DatabaseConfig, is_sqlite: bool) -> u32 {
-    if is_sqlite { 1 } else { cfg.pool_size }
+fn max_connections(cfg: &DatabaseConfig, backend: Option<DatabaseBackend>) -> u32 {
+    if backend == Some(DatabaseBackend::Sqlite) {
+        1
+    } else {
+        cfg.pool_size
+    }
 }
 
 async fn connect_once(
@@ -681,9 +669,9 @@ async fn connect_once(
 ) -> std::result::Result<DatabaseConnection, DriverError> {
     let url = normalize_database_url(database_url);
     let is_sqlite = url.starts_with("sqlite:");
-    let max_connections = max_connections(cfg, is_sqlite);
-
     let backend = backend_from_url(&url);
+    let max_connections = max_connections(cfg, backend);
+
     // The backends `writable::probe_before_acquire` installs the write probe for.
     let write_probe = matches!(
         backend,

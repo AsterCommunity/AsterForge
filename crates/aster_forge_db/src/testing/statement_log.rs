@@ -26,7 +26,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use crate::metrics::{DbMetricsRecorder, DbQueryKind, DbQueryMetric};
+use crate::metrics::{DbMetricsRecorder, DbQueryKind, DbQueryMetric, DbQueryOutcome};
 
 /// One statement a [`StatementLog`] recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,10 +61,9 @@ impl DbMetricsRecorder for StatementLog {
     }
 
     fn record_db_query(&self, metric: &DbQueryMetric) {
-        let statement = if metric.failed {
-            LoggedStatement::Failed(metric.kind)
-        } else {
-            LoggedStatement::Succeeded(metric.kind)
+        let statement = match metric.outcome {
+            DbQueryOutcome::Failed => LoggedStatement::Failed(metric.kind),
+            DbQueryOutcome::Succeeded => LoggedStatement::Succeeded(metric.kind),
         };
         self.0
             .lock()

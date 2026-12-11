@@ -7,8 +7,8 @@ use super::{
     BoundaryKind, OpenBoundary, RootConnection, TransactionEffects, TransactionOutcome,
     TransactionSource, boundary_span, effects::PendingEffects, retry_decision,
 };
-use crate::DbError;
 use crate::retry::RetryConfig;
+use crate::{DbError, DeadlineCut};
 use aster_forge_logging::Instrument;
 use std::future::Future;
 use std::marker::PhantomData;
@@ -277,13 +277,15 @@ where
                     (Some(cut), Ok(_)) if cut.fired() => Err(E::from(cut.past_rolled_back())),
                     (_, result) => result,
                 };
-                if let Some(cut) = cut {
-                    cut.committing(result.is_ok());
+                if let Some(cut) = cut
+                    && result.is_ok()
+                {
+                    cut.at(DeadlineCut::Commit);
                 }
                 let ended = boundary.end(result).await;
                 if let Some(cut) = cut {
                     cut.attempt_on(None);
-                    cut.committing(false);
+                    cut.at(DeadlineCut::Statement);
                 }
                 ended
             }
@@ -299,7 +301,11 @@ where
             Err(_) if cut.is_some_and(Cut::fired) => {
                 return Err(E::from(DbError::PastDeadline {
                     deadline: config.deadline.unwrap_or_default(),
-                    commit_in_flight: outcome == TransactionOutcome::CommitOutcomeUnknown,
+                    cut: if outcome == TransactionOutcome::CommitOutcomeUnknown {
+                        DeadlineCut::Commit
+                    } else {
+                        DeadlineCut::Statement
+                    },
                 }));
             }
             Err(error) => {

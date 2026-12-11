@@ -2114,6 +2114,16 @@ cutover: stop old instances before the new one migrates. (#139)
 - **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::
   truncate_error` cuts through `aster_forge_utils::text::FreeText`, which also replaces NUL;
   external auth's provider snapshots replace NUL the same way.
+- **Database flags are enums (breaking, #687)** — `aster_forge_db::DbError::PastDeadline` carries
+  `cut: DeadlineCut::{Statement, Commit}` instead of `commit_in_flight: bool`.
+  `DbQueryMetric::outcome: DbQueryOutcome::{Succeeded, Failed}` replaces `failed: bool`, in the
+  field and in `DbQueryMetric::new`. In `aster_forge_db_migration`,
+  `MigrationLockOptions::with_postgres_transaction(bool)` is `without_postgres_transaction()` (the
+  callback transaction stays the default), and `ForgeMigrationsError::SqliteForeignKeyState`
+  carries `requested: ForeignKeyEnforcement::{On, Off}` (the connection reports the other one)
+  instead of two bools. `DbHandles::sqlite_read_write_split()` is `is_sqlite_read_write_split()`.
+  Behind `test-support`, `aster_forge_db::testing::interleave::InterleaveError::TaskTimeout`
+  carries `future: AbortedFuture::{Dropped, NotDropped}` instead of `dropped: bool`.
 - **Existence and conditional-match answers are enums in `aster_forge_utils` and
   `aster_forge_webdav` (breaking, #687)** — `aster_forge_utils::http_validators` gains
   `Existence::{Exists, Missing}`, `EtagMatch::{Matched, NotMatched}` and

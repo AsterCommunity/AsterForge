@@ -11,7 +11,7 @@
     reason = "test code: a panic fails the test"
 )]
 
-use super::super::{InterleaveError, PausedTask, Scenario, TaskSpawn};
+use super::super::{AbortedFuture, InterleaveError, PausedTask, Scenario, TaskSpawn};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
@@ -260,7 +260,7 @@ async fn local_join_times_out_naming_the_task_and_drops_it() {
                         hit: 1,
                     }],
                     spawned: TaskSpawn::Local,
-                    dropped: true,
+                    future: AbortedFuture::Dropped,
                 }
             );
             assert!(scenario.shared.lock().tasks.is_empty());
@@ -291,7 +291,7 @@ async fn local_task_joined_outside_its_local_set_reports_the_local_set() {
             timeout: SHORT,
             paused: Vec::new(),
             spawned: TaskSpawn::Local,
-            dropped: false,
+            future: AbortedFuture::NotDropped,
         }
     );
     assert_eq!(

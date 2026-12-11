@@ -298,7 +298,7 @@ async fn a_write_transaction_on_the_reader_fails_at_begin() {
         .await
         .expect("fixture should be created");
     let handles = handles.attach_reader().await.expect("reader attaches");
-    assert!(handles.sqlite_read_write_split());
+    assert!(handles.is_sqlite_read_write_split());
 
     let callbacks = AtomicUsize::new(0);
     let error = with_transaction(handles.reader(), async |txn| {
