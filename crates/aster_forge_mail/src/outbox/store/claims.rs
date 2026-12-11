@@ -24,11 +24,6 @@ pub(crate) struct ClaimFence {
 }
 
 impl ClaimFence {
-    /// The fence of a mark: the row still at this claim's version.
-    fn held(self) -> Condition {
-        Condition::all().add(Column::StateVersion.eq(self.state_version))
-    }
-
     /// The version a fenced mark writes, which ends this claim.
     const fn released(self) -> i64 {
         next_state_version(self.state_version)
@@ -83,7 +78,7 @@ impl MailOutboxStore {
     /// Like the claim and the marks, it is one fenced statement on the row (see [`update_row`]).
     pub(crate) async fn release_unstarted(&self, fence: ClaimFence) -> Result<MailOutboxMark> {
         let now = self.mark_reading()?;
-        let released = update_row(&self.db, fence.id, fence.held(), |update| {
+        let released = update_row(&self.db, fence, Condition::all(), |update| {
             update
                 .col_expr(
                     Column::Status,
@@ -189,10 +184,11 @@ impl MailOutboxStore {
             .map_err(MailOutboxStoreError::Clock)?;
         let claim_stale_at = claim_deadline(now, processing_stale);
         aster_forge_db::pause_point!("mail_outbox_claim.read");
-        let fence = Condition::all()
-            .add(Column::StateVersion.eq(listed.state_version))
-            .add(claimable_condition(now));
-        let claimed = update_row(&self.db, listed.id, fence, |update| {
+        let listing = ClaimFence {
+            id: listed.id,
+            state_version: listed.state_version,
+        };
+        let claimed = update_row(&self.db, listing, claimable_condition(now), |update| {
             update
                 .col_expr(
                     Column::Status,
@@ -240,7 +236,7 @@ impl MailOutboxStore {
         fence: ClaimFence,
         sent_at: DateTime<Utc>,
     ) -> Result<MailOutboxMark> {
-        let marked = update_row(&self.db, fence.id, fence.held(), |update| {
+        let marked = update_row(&self.db, fence, Condition::all(), |update| {
             update
                 .col_expr(
                     Column::Status,
@@ -276,7 +272,7 @@ impl MailOutboxStore {
         next_attempt_at: DateTime<Utc>,
         last_error: &str,
     ) -> Result<MailOutboxMark> {
-        let marked = update_row(&self.db, fence.id, fence.held(), |update| {
+        let marked = update_row(&self.db, fence, Condition::all(), |update| {
             update
                 .col_expr(
                     Column::Status,
@@ -309,7 +305,7 @@ impl MailOutboxStore {
         failed_at: DateTime<Utc>,
         last_error: &str,
     ) -> Result<MailOutboxMark> {
-        let marked = update_row(&self.db, fence.id, fence.held(), |update| {
+        let marked = update_row(&self.db, fence, Condition::all(), |update| {
             update
                 .col_expr(
                     Column::Status,
@@ -379,14 +375,15 @@ fn claimable_condition(now: DateTime<Utc>) -> Condition {
         )
 }
 
-/// Writes the outbox row `id`, if it still matches `fence`, with what `set` adds, and returns how
-/// many rows it wrote (0 or 1). The one-row exemption of #543: one statement by the full primary
-/// key, run on its own on the pool (it takes the connection, never a caller's transaction), so it
-/// locks that row and nothing else, and there is no lock order to keep.
+/// Writes the outbox row `fence` names while it is still at the fence's version (and `still`
+/// holds) with what `set` adds, and returns how many rows it wrote (0 or 1). The one-row
+/// exemption of #543: one statement by the full primary key, run on its own on the pool (it
+/// takes the connection, never a caller's transaction), so it locks that row and nothing else,
+/// and there is no lock order to keep.
 async fn update_row(
     db: &DatabaseConnection,
-    id: i64,
-    fence: Condition,
+    fence: ClaimFence,
+    still: Condition,
     set: impl FnOnce(UpdateMany<Entity>) -> UpdateMany<Entity>,
 ) -> Result<u64> {
     #[expect(
@@ -395,8 +392,9 @@ async fn update_row(
     )]
     let update = Entity::update_many();
     let result = set(update)
-        .filter(Column::Id.eq(id))
-        .filter(fence)
+        .filter(Column::Id.eq(fence.id))
+        .filter(Column::StateVersion.eq(fence.state_version))
+        .filter(still)
         .exec(db)
         .await
         .map_err(database)?;

@@ -637,15 +637,14 @@ impl SystemConfigStore {
                 ),
             ));
         }
-        let (report, deleted_keys) = transaction::with_transaction(&self.db, async |txn| {
+        let report = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, clock, config, seeds).await
         })
         .await?;
         // Logged after the commit: a rolled-back seeding changed nothing.
-        if !deleted_keys.is_empty() {
+        if report.deprecated_deleted > 0 {
             aster_forge_logging::info!(
                 deleted = report.deprecated_deleted,
-                keys = ?deleted_keys,
                 "deleted deprecated system config keys"
             );
         }
@@ -905,35 +904,18 @@ async fn upsert_row(
     Ok(active.update(txn).await.map_err(database)?.into_entry())
 }
 
-/// Deletes the rows of `keys` in `txn`, in primary-key order, and returns how many it deleted and
-/// which of `keys` were stored.
+/// Deletes the rows of `keys` in `txn`, in primary-key order, and returns how many it deleted.
 async fn delete_retired_keys(
     txn: &impl InTransaction,
     keys: &'static [&'static str],
-) -> Result<(u64, Vec<&'static str>)> {
+) -> Result<u64> {
     if keys.is_empty() {
-        return Ok((0, Vec::new()));
+        return Ok(0);
     }
-    let retired = || Condition::all().add(Column::Key.is_in(keys.iter().copied()));
-    let stored: Vec<String> = Entity::find()
-        .select_only()
-        .column(Column::Key)
-        .filter(retired())
-        .into_tuple()
-        .all(txn)
-        .await
-        .map_err(database)?;
-    let deleted = KeyOrdered::rows(Entity::find().filter(retired()))
-        .recheck(retired())
+    KeyOrdered::rows(Entity::find().filter(Column::Key.is_in(keys.iter().copied())))
         .delete(txn)
         .await
-        .map_err(database)?;
-    let named = keys
-        .iter()
-        .copied()
-        .filter(|key| stored.iter().any(|found| found == key))
-        .collect();
-    Ok((deleted, named))
+        .map_err(database)
 }
 
 async fn ensure_defaults_in(
@@ -941,13 +923,11 @@ async fn ensure_defaults_in(
     clock: &Clock,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
-) -> Result<(SeedReport, Vec<&'static str>)> {
-    // The retired keys' rows go through `KeyOrdered` (#543): locked and deleted one primary key
-    // at a time, in key order, still carrying a retired key under the lock. The keys read first
-    // name the ones that were stored in the log, not every deprecated key. Keys compare byte for
-    // byte, so only the listed spellings are deleted.
-    let (deprecated_deleted, deleted_keys) =
-        delete_retired_keys(txn, config.deprecated_keys).await?;
+) -> Result<SeedReport> {
+    // The retired keys' rows go through `KeyOrdered` (#543): deleted one primary key at a time,
+    // in key order. A row's key never changes, so there is nothing to recheck under its lock.
+    // Keys compare byte for byte, so only the listed spellings are deleted.
+    let deprecated_deleted = delete_retired_keys(txn, config.deprecated_keys).await?;
 
     let mut inserted: usize = 0;
     for seed in seeds {
@@ -980,13 +960,10 @@ async fn ensure_defaults_in(
         active.description = Set(definition.description().to_owned());
         active.update(txn).await.map_err(database)?;
     }
-    Ok((
-        SeedReport {
-            inserted,
-            deprecated_deleted,
-        },
-        deleted_keys,
-    ))
+    Ok(SeedReport {
+        inserted,
+        deprecated_deleted,
+    })
 }
 
 fn key_not_found(key: &str) -> SystemConfigStoreError {

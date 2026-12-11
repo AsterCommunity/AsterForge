@@ -59,8 +59,9 @@ disallowed-methods = [
   # under a lock the caller already holds in the documented order; a migration-time write. The
   # sites still to convert (`pending #543 PR2|PR3`, in aster_forge_auth and aster_forge_tasks)
   # carry an `#[expect]` with their reason. `allow-invalid`: crates without sea-orm cannot resolve
-  # these paths, so an entry that stopped resolving would be dropped silently; aster_forge_db's `lock::bulk_write_canary` test
-  # calls each path under its own `#[expect]`, which goes unfulfilled (and fails clippy) if it does.
+  # these paths, so an entry that stopped resolving would be dropped silently; aster_forge_db's
+  # `lock::bulk_write_canary` test calls each path under its own `#[expect]`, which goes
+  # unfulfilled (and fails clippy) if it does.
   { path = "sea_orm::EntityTrait::delete_many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::EntityTrait::update_many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::Delete::many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },

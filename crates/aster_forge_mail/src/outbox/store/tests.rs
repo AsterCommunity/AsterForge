@@ -367,6 +367,34 @@ fn instant() -> DateTime<Utc> {
 
 /// A claim returns the row exactly as stored after the claim, and a second claim from the same
 /// listing gets nothing.
+/// Two new rows share `state_version = 0`: claiming one writes only that row, since the claim
+/// matches the id as well as the version, and the other stays claimable from the same listing.
+#[tokio::test]
+async fn a_claim_writes_only_its_own_row() {
+    let store = sqlite_store().await;
+    let now = instant();
+    for _ in 0..2 {
+        enqueue(store.at(now), create_request())
+            .await
+            .expect("mail outbox row should insert");
+    }
+    let mut rows = store
+        .list_claimable(now, 10)
+        .await
+        .expect("claimable rows should query");
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row.state_version == 0));
+    let second = rows.remove(1);
+    let (first, _) = claim(&store, rows.remove(0), now).await;
+    assert_eq!(
+        stored(&store, second.id).await,
+        second,
+        "the other row is untouched"
+    );
+    let (other, _) = claim(&store, second, now).await;
+    assert_ne!(other.id, first.id);
+}
+
 #[tokio::test]
 async fn a_claim_returns_the_row_as_claimed_once() {
     let store = sqlite_store().await;

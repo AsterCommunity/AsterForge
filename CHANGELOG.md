@@ -2062,7 +2062,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `aster_forge_audit`, #543)** — it deletes at most `limit` rows per call, oldest first, in
   batches of 256 keys, one transaction each, through `lock::KeyOrdered` with `skip_locked` (a row
   another transaction holds is left for the next run), instead of one `DELETE` over every expired
-  row. A product's cleanup calls it again while it returns `limit`. `SystemConfigStore`'s seeding
+  row. `limit` is a maintenance tick's budget: a product calls it once per tick, and a backlog is
+  caught up over several ticks. `SystemConfigStore`'s seeding
   deletes the retired keys through `KeyOrdered` too.
 
 - **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
