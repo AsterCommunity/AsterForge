@@ -98,8 +98,9 @@ pub enum MacosBridgeError {
     /// A panic was contained at the C ABI boundary.
     #[error("panic contained at macOS bridge FFI boundary")]
     FfiPanic,
-    /// A backend response failed a core cloud-files contract check (content for another revision
-    /// or extent); the core error names the rule.
+    /// A read failed a core cloud-files contract check (a chunk range `ByteRange::new` refuses, or
+    /// a backend response with content for another revision or extent); the core error names the
+    /// rule.
     #[error(transparent)]
     Core(#[from] CloudFilesCoreError),
     /// The product-owned backend reported a classified failure.

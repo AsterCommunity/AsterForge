@@ -106,8 +106,8 @@ fn encrypt_secret_with_nonce(
 ) -> Result<String> {
     #[expect(
         clippy::map_err_ignore,
-        reason = "the rejected `Vec` is the caller's nonce, and a wrong length is all the variant \
-                  needs to say"
+        reason = "`TryFromSliceError` says only that the caller's nonce has the wrong length, \
+                  which is all the variant needs to say"
     )]
     let nonce: [u8; NONCE_LEN] = nonce
         .try_into()
