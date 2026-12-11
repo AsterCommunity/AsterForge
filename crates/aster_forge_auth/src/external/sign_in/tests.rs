@@ -96,6 +96,12 @@ impl std::fmt::Display for Failed {
 
 impl std::error::Error for Failed {}
 
+/// The await point of a test hook, with its arguments (the transaction among them) held across it,
+/// where a product runs its own statements: the hook's future must be `Send` with them.
+async fn held_across_an_await() {
+    tokio::task::yield_now().await;
+}
+
 impl AccountHooks for Product {
     type Error = Failed;
     type Profile = ();
@@ -106,6 +112,7 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
     ) -> Result<Option<()>, Failed> {
+        held_across_an_await().await;
         Ok(Some(()))
     }
 
@@ -116,6 +123,7 @@ impl AccountHooks for Product {
         _profile: &(),
         _flow: MailFlow,
     ) -> Result<bool, Failed> {
+        held_across_an_await().await;
         Ok(true)
     }
 
@@ -174,6 +182,7 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
     ) -> Result<ExpiredRegistration, Failed> {
+        held_across_an_await().await;
         Ok(ExpiredRegistration::Keep)
     }
 
@@ -182,6 +191,7 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
     ) -> Result<(), Failed> {
+        held_across_an_await().await;
         Ok(())
     }
 
@@ -190,6 +200,7 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
     ) -> Result<(), Failed> {
+        held_across_an_await().await;
         Ok(())
     }
 
@@ -199,6 +210,7 @@ impl AccountHooks for Product {
         _account: &Account,
         _address: &NormalizedEmail,
     ) -> Result<bool, Failed> {
+        held_across_an_await().await;
         Ok(true)
     }
 
@@ -228,6 +240,7 @@ impl AccountHooks for Product {
         _account: &Account,
         _credentials_removed: bool,
     ) -> Result<(), Failed> {
+        held_across_an_await().await;
         Ok(())
     }
 
@@ -236,6 +249,7 @@ impl AccountHooks for Product {
         _txn: &AuthTxn<'_, Flow>,
         _account: &Account,
     ) -> Result<bool, Failed> {
+        held_across_an_await().await;
         Ok(false)
     }
 
@@ -245,6 +259,7 @@ impl AccountHooks for Product {
         _actor: Option<AccountId>,
         _target: &Account,
     ) -> Result<Permission, Failed> {
+        held_across_an_await().await;
         Ok(Permission::Refused)
     }
 
@@ -254,6 +269,7 @@ impl AccountHooks for Product {
         _actor: Option<AccountId>,
         _target: &DeletedAccount,
     ) -> Result<Permission, Failed> {
+        held_across_an_await().await;
         Ok(Permission::Refused)
     }
 
@@ -264,6 +280,7 @@ impl AccountHooks for Product {
         _target: &Account,
         _change: &AdminChange<'_>,
     ) -> Result<Permission, Failed> {
+        held_across_an_await().await;
         Ok(Permission::Refused)
     }
 
@@ -281,6 +298,7 @@ impl ExternalHooks for Product {
         _provider: ProviderId,
         _mode: ProviderLock,
     ) -> Result<Option<ProviderPolicy>, Failed> {
+        held_across_an_await().await;
         self.0.provider_locks.fetch_add(1, Ordering::SeqCst);
         Ok(self.0.policy.lock().expect("policy").clone())
     }
