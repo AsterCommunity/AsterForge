@@ -41,6 +41,9 @@ use super::list::PAGE_LIMIT_MAX;
 use crate::AccountId;
 
 mod entity;
+/// The schema test's view of the table (`rows/tests.rs`).
+#[cfg(all(test, feature = "migrations"))]
+pub(super) mod tests;
 
 use entity::{Column, Entity, Model};
 
@@ -54,23 +57,6 @@ const REVOKED: &str = "revoked";
 /// The invitation table, for the accounts domain's verified set.
 pub(super) fn tables() -> Vec<TableSpec> {
     vec![TableSpec::of::<Entity>()]
-}
-
-/// The invitation table as the migrated schema has it, for the accounts domain's schema test.
-#[cfg(all(test, feature = "migrations"))]
-pub(super) fn entity_table() -> aster_forge_db_migration::testing::EntityTable {
-    use super::migrations::names;
-    aster_forge_db_migration::testing::EntityTable::of::<Entity>()
-        .index(
-            names::INVITATIONS_EMAIL_INDEX,
-            &[names::INVITATION_EMAIL, names::INVITATION_STATUS],
-        )
-        .index(
-            names::INVITATIONS_ISSUED_INDEX,
-            &[names::INVITATION_ISSUED_AT, names::INVITATION_ID],
-        )
-        .binary_key(names::INVITATION_EMAIL)
-        .binary_key(names::INVITATION_STATUS)
 }
 
 /// An invitation's id: what an administrator revokes it by.

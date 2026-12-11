@@ -1,6 +1,12 @@
 //! Invitations (#683): issued and mailed by Forge, revoked, superseded, previewed and accepted;
 //! accepting one creates the account with its address proven.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_auth::accounts::lifecycle::invitation::State as InvitationState;
 use aster_forge_auth::accounts::{Invitation, InvitationId};
 use aster_forge_auth::flows::{
@@ -24,7 +30,7 @@ pub(super) enum Accepted {
 }
 
 /// Issues an invitation to `email` in a transaction of its own, the server's command line acting.
-pub(super) async fn issue(
+async fn issue(
     world: &World,
     flows: &AccountFlows<Hooks>,
     email: &str,
@@ -39,7 +45,7 @@ pub(super) async fn issue(
 }
 
 /// The issued invitation, or a panic naming what happened instead.
-pub(super) async fn issued(world: &World, flows: &AccountFlows<Hooks>, email: &str) -> Invitation {
+async fn issued(world: &World, flows: &AccountFlows<Hooks>, email: &str) -> Invitation {
     match issue(world, flows, email).await.expect("issued") {
         InvitationIssue::Issued(invitation) => invitation,
         other => panic!("{email}: not issued: {other:?}"),
@@ -48,7 +54,7 @@ pub(super) async fn issued(world: &World, flows: &AccountFlows<Hooks>, email: &s
 
 /// Finds the invitation of `token` and accepts it as `name` in a transaction of its own; the
 /// product writes nothing else.
-pub(super) async fn accept(
+async fn accept(
     world: &World,
     flows: &AccountFlows<Hooks>,
     token: &str,
@@ -91,7 +97,7 @@ async fn revoke(world: &World, flows: &AccountFlows<Hooks>, id: InvitationId) ->
 }
 
 /// The invitation mails in the outbox, oldest first: (to, link, superseded).
-pub(super) async fn invitation_mails(world: &World) -> Vec<(String, String, bool)> {
+async fn invitation_mails(world: &World) -> Vec<(String, String, bool)> {
     world
         .db
         .query_all_raw(Statement::from_string(
@@ -115,7 +121,7 @@ pub(super) async fn invitation_mails(world: &World) -> Vec<(String, String, bool
 }
 
 /// The link of the last invitation mail.
-pub(super) async fn last_link(world: &World) -> String {
+async fn last_link(world: &World) -> String {
     invitation_mails(world)
         .await
         .pop()
@@ -172,7 +178,7 @@ async fn count(world: &World, table: &str) -> i64 {
 /// preview shows the address; accepting creates an active account with the address proven,
 /// ends the invitation (keeping the account, not the address), spends the link and audits the
 /// acceptance.
-pub(super) async fn an_accepted_invitation_proves_the_address(backend: Backend) {
+async fn an_accepted_invitation_proves_the_address(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -256,7 +262,7 @@ pub(super) async fn an_accepted_invitation_proves_the_address(backend: Backend) 
 
 /// A new invitation to an address revokes the pending one with its link and the unsent mail;
 /// an administrator's revocation ends one; a revoked or unknown one is reported, not written.
-pub(super) async fn a_new_invitation_supersedes_and_a_revocation_ends(backend: Backend) {
+async fn a_new_invitation_supersedes_and_a_revocation_ends(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -335,7 +341,7 @@ pub(super) async fn a_new_invitation_supersedes_and_a_revocation_ends(backend: B
 
 /// An address a live account has is not invited, and nothing is written; an expired invitation
 /// is shown so and refused; the allowance of one a minute holds per address.
-pub(super) async fn taken_expired_and_allowance(backend: Backend) {
+async fn taken_expired_and_allowance(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -413,7 +419,7 @@ pub(super) async fn taken_expired_and_allowance(backend: Backend) {
 
 /// A taken name or an address taken since the issue leaves the invitation pending, its link
 /// live: the invitee chooses another name.
-pub(super) async fn a_taken_name_keeps_the_invitation(backend: Backend) {
+async fn a_taken_name_keeps_the_invitation(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -460,7 +466,7 @@ pub(super) async fn a_taken_name_keeps_the_invitation(backend: Backend) {
 
 /// With password sign-in off nothing is issued or accepted (an invitee sets a password); a
 /// malformed token is not valid.
-pub(super) async fn password_sign_in_off_refuses_invitations(backend: Backend) {
+async fn password_sign_in_off_refuses_invitations(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -488,7 +494,7 @@ pub(super) async fn password_sign_in_off_refuses_invitations(backend: Backend) {
 }
 
 /// The list pages newest first by its cursor and counts every invitation.
-pub(super) async fn the_list_pages_newest_first(backend: Backend) {
+async fn the_list_pages_newest_first(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -525,7 +531,7 @@ pub(super) async fn the_list_pages_newest_first(backend: Backend) {
 /// acceptance read it pending, created the account and waits for the invitation's lock; once
 /// the revocation commits it finds the invitation revoked and rolls back, account included.
 #[cfg(feature = "database-container-tests")]
-pub(super) async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
+async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use database_support::independent_connections;
 
@@ -598,12 +604,94 @@ pub(super) async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Ba
     database.cleanup().await;
 }
 
-/// The invitations (#683), on every backend, beside the flows' other contracts.
-pub(super) async fn contract(backend: Backend) {
+/// The invitations (#683): their own tests beside the flows' contracts, so each runs in its own
+/// test thread's stack.
+async fn contract(backend: Backend) {
     Box::pin(an_accepted_invitation_proves_the_address(backend)).await;
     Box::pin(a_new_invitation_supersedes_and_a_revocation_ends(backend)).await;
     Box::pin(taken_expired_and_allowance(backend)).await;
     Box::pin(a_taken_name_keeps_the_invitation(backend)).await;
     Box::pin(password_sign_in_off_refuses_invitations(backend)).await;
     Box::pin(the_list_pages_newest_first(backend)).await;
+}
+
+/// `issue_invitation_in`: 6896 bytes reached on 1.95.0 (it nests in a product's handler, as
+/// `create_account_in` does: 7528).
+const ISSUE: usize = 6900;
+/// `accept_invitation_in`: 7632 bytes reached on 1.95.0.
+const ACCEPT: usize = 7700;
+
+/// The futures a product's handler nests fit the stack budget (see `stack.rs`).
+async fn the_invitation_futures_fit_the_stack_budget() {
+    let (database, db) = Backend::Sqlite.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let email = NormalizedEmail::parse("sam@example.com").expect("address");
+    let issue = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, &"invite");
+        let size = std::mem::size_of_val(&issue);
+        let InvitationIssue::Issued(_) = issue.await? else {
+            panic!("issued");
+        };
+        Ok::<_, FlowError<HookFailed>>(size)
+    })
+    .await
+    .expect("issued");
+    let found = flows
+        .find_invitation(&last_link(&world).await)
+        .await
+        .expect("find")
+        .expect("pending");
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("sam_new")
+        .expect("username");
+    let hash = world
+        .credentials
+        .hash_new_password(PASSWORD)
+        .await
+        .expect("hash")
+        .expect("within the limit");
+    let accept = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let accept = flows.accept_invitation_in(auth, found, &username, &hash, &"accept");
+        let size = std::mem::size_of_val(&accept);
+        let InvitationAcceptance::Accepted(_) = accept.await? else {
+            panic!("accepted");
+        };
+        Ok::<_, FlowError<HookFailed>>(size)
+    })
+    .await
+    .expect("accepted");
+    assert!(
+        issue <= ISSUE && accept <= ACCEPT,
+        "issue_invitation_in {issue} bytes (budget {ISSUE}), accept_invitation_in {accept} \
+         ({ACCEPT})"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sqlite_invitations() {
+    Box::pin(contract(Backend::Sqlite)).await;
+    Box::pin(the_invitation_futures_fit_the_stack_budget()).await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn postgres_invitations() {
+    Box::pin(contract(Backend::Postgres)).await;
+    Box::pin(a_revocation_meanwhile_rolls_the_acceptance_back(
+        Backend::Postgres,
+    ))
+    .await;
+}
+
+#[cfg(feature = "database-container-tests")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mysql_invitations() {
+    Box::pin(contract(Backend::MySql)).await;
+    Box::pin(a_revocation_meanwhile_rolls_the_acceptance_back(
+        Backend::MySql,
+    ))
+    .await;
 }

@@ -252,8 +252,8 @@ pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, Inv
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_INVITATION_LIFETIME,
-    DEFAULT_REGISTRATION_WINDOW, EMAIL_CHANGE, EMAIL_CODE, EmailCodePolicy, FlowPolicy, INVITATION,
-    MailPolicy, PASSWORD_RESET, PasswordSignIn,
+    DEFAULT_REGISTRATION_WINDOW, EMAIL_CHANGE, EMAIL_CODE, EmailCodePolicy, FlowPolicy, MailPolicy,
+    PASSWORD_RESET, PasswordSignIn,
 };
 #[cfg(feature = "external")]
 pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};

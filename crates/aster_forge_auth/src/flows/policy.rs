@@ -11,7 +11,8 @@ use crate::verification::{Allowance, CodePolicy, Lifetime, TokenTtl, Verificatio
 pub const PASSWORD_RESET: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.password-reset"));
 /// The purpose of invitation links, and of the allowance of invitation mails per address.
-pub const INVITATION: VerificationPurpose =
+/// Crate-private: no product names it (the invitation flows are its only users).
+pub(crate) const INVITATION: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.invitation"));
 /// The purpose of activation links and their allowance.
 pub const ACTIVATION: VerificationPurpose =

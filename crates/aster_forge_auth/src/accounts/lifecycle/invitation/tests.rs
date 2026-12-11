@@ -3,6 +3,8 @@
 
 #![expect(
     clippy::let_underscore_must_use,
+    clippy::string_slice,
+    clippy::wildcard_enum_match_arm,
     reason = "test code: a panic fails the test"
 )]
 

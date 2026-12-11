@@ -809,7 +809,6 @@ async fn sqlite_flows() {
     admin::an_administrator_waives_a_password_change(Backend::Sqlite).await;
     admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
-    Box::pin(invitations::contract(Backend::Sqlite)).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
@@ -829,7 +828,6 @@ async fn postgres_flows() {
     contract(Backend::Postgres).await;
     creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
-    Box::pin(invitations::contract(Backend::Postgres)).await;
     access_review_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
@@ -847,8 +845,6 @@ async fn postgres_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
     reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
-    Box::pin(invitations::a_revocation_meanwhile_rolls_the_acceptance_back(Backend::Postgres))
-        .await;
     Box::pin(access_review::two_finishes_of_one_review_finish_once(
         Backend::Postgres,
     ))
@@ -889,7 +885,6 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
     creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
-    Box::pin(invitations::contract(Backend::MySql)).await;
     access_review_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
@@ -907,7 +902,6 @@ async fn mysql_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
     reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
-    Box::pin(invitations::a_revocation_meanwhile_rolls_the_acceptance_back(Backend::MySql)).await;
     Box::pin(access_review::two_finishes_of_one_review_finish_once(
         Backend::MySql,
     ))
