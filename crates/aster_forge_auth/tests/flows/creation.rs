@@ -2,6 +2,8 @@
 //! external sign-in, through the lifecycle, refused while password sign-in is off, the actor
 //! judged under its lock, the creation audited.
 
+use std::pin::Pin;
+
 use aster_forge_auth::accounts::{AccountStatus, Created, EmailStanding, NewAccount};
 use aster_forge_auth::flows::FlowError;
 use aster_forge_auth::sessions::{Actor, SessionProof};
@@ -10,6 +12,19 @@ use super::admin::{admin_events, administer, sessions, sign_in};
 use super::registration::{PASSWORD, find};
 use super::reset::signs_in;
 use super::*;
+
+/// Every case, boxed where it is built, run after `contract` returned: a debug build keeps a stack
+/// slot for each future a poll function builds, so `contract`'s frame (over 1 MiB) is the sum of
+/// its cases', and the 2 MiB test stack has no room for these beneath it. The caller's frame
+/// holds only this box.
+pub(super) fn cases(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
+    Box::pin(async move {
+        the_command_line_creates_an_assumed_account(backend).await;
+        the_administrator_is_judged_and_audited(backend).await;
+        password_sign_in_off_refuses_a_creation(backend).await;
+        a_refused_creation_writes_no_account(backend).await;
+    })
+}
 
 /// What a creation did, outside its transaction.
 #[derive(Debug)]
@@ -43,7 +58,7 @@ async fn create(
             must_change_password,
         };
         Ok::<_, FlowError<HookFailed>>(
-            match Box::pin(flows.create_account_in(auth, actor, new, &"admin")).await? {
+            match flows.create_account_in(auth, actor, new, &"admin").await? {
                 Created::Held(created) => {
                     let locked = created.auth().account() == created.account().id();
                     Made::New(created.account().clone(), locked)
@@ -97,7 +112,7 @@ async fn rows(world: &World) -> (i64, i64) {
 /// The server's command line creates the first administrator: active, assumed (nobody proved
 /// the address), its password set and a change of it due as asked, locked in the creating
 /// transaction, recorded as the first account (setup stays closed) and audited with no actor.
-pub(super) async fn the_command_line_creates_an_assumed_account(backend: Backend) {
+async fn the_command_line_creates_an_assumed_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
@@ -160,7 +175,7 @@ pub(super) async fn the_command_line_creates_an_assumed_account(backend: Backend
 
 /// A signed-in administrator creates an account, audited as the actor; once its sessions have
 /// ended, it is asked to sign in again and nothing is written.
-pub(super) async fn the_administrator_is_judged_and_audited(backend: Backend) {
+async fn the_administrator_is_judged_and_audited(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 9, "proven", "active").await;
@@ -225,7 +240,7 @@ pub(super) async fn the_administrator_is_judged_and_audited(backend: Backend) {
 
 /// While password sign-in is off there is no local creation, as there is no registration:
 /// refused before anything (no lock, no claim, no audit).
-pub(super) async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
+async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows_with(policy(PasswordSignIn::Disabled));
@@ -248,7 +263,7 @@ pub(super) async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
 
 /// A taken name or address answers so and writes nothing but the claim's placeholder: no
 /// account, no audit. A failing audit rolls the whole creation back.
-pub(super) async fn a_refused_creation_writes_no_account(backend: Backend) {
+async fn a_refused_creation_writes_no_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 9, "proven", "active").await;

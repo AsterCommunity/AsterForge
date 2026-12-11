@@ -637,13 +637,6 @@ async fn contract(backend: Backend) {
     Box::pin(admin::a_rename_claims_the_name(backend)).await;
     Box::pin(admin::the_product_decides_and_the_actor_is_audited(backend)).await;
     Box::pin(admin::an_over_long_temporary_password_is_refused(backend)).await;
-    Box::pin(creation::the_command_line_creates_an_assumed_account(
-        backend,
-    ))
-    .await;
-    Box::pin(creation::the_administrator_is_judged_and_audited(backend)).await;
-    Box::pin(creation::password_sign_in_off_refuses_a_creation(backend)).await;
-    Box::pin(creation::a_refused_creation_writes_no_account(backend)).await;
     Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
     Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
     Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
@@ -774,6 +767,7 @@ async fn sqlite_flows() {
     // First: every later case delivers by draining the worker on shutdown.
     worker::the_worker_drains_on_shutdown().await;
     contract(Backend::Sqlite).await;
+    creation::cases(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
@@ -791,6 +785,7 @@ async fn sqlite_flows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_flows() {
     contract(Backend::Postgres).await;
+    creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
@@ -836,6 +831,7 @@ async fn postgres_flows() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_flows() {
     contract(Backend::MySql).await;
+    creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
