@@ -110,17 +110,17 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 ### 执行器与存储
 
-`TaskStore`（feature `store`）用 `TaskStore::connect(&ready, instance)` 从 `ForgeReady` 构造（`instance` 是进程的 `RuntimeId`，claim 写进 `claimed_by` 给运维看）。唯一的写入路径是执行器：锁任务行（`one_for_update`）→ 锁后读时钟（D1）→ `next` → 按 id 一条 `UPDATE` 写回（purge 是一条 `DELETE`），不回读（#211）。按 id 施加的变更里没有 `Claim`：只有 lane 的 claim 在 lane 锁和配额之内构造 `Claim`，crate 外也调不到执行器（`TaskStore` 文档里有 `compile_fail` 示例）。
+`TaskStore`（feature `store`）用 `TaskStore::connect(&ready, instance)` 从 `ForgeReady` 构造（`instance` 是进程的 `RuntimeId`，claim 写进 `claimed_by` 给运维看）。表的文本列都用 #713 的尺寸档 helper：JSON 列和失败消息是 `ddl::large_text`（MySQL 上 `mediumtext`），名字、状态文本、错误码是 `ddl::short_text`。`MySQL` 上 store 要求 `max_allowed_packet` 至少 16 MiB（一次写入最多带三个 4 MiB 的 JSON 值，服务器默认 64 MiB）。唯一的写入路径是执行器：锁任务行（`one_for_update`）→ 锁后读时钟（D1）→ `next` → 按 id 一条 `UPDATE` 写回（purge 是一条 `DELETE`），不回读（#211）。按 id 施加的变更里没有 `Claim`：只有 lane 的 claim 在 lane 锁和配额之内构造 `Claim`，crate 外也调不到执行器（`TaskStore` 文档里有 `compile_fail` 示例）。
 
-每次转移在同一条语句里写本次运行的列：成功写最终进度、steps、saved state 和结果，并清掉之前尝试留下的 `error_code` / `last_error`；失败写 steps（当前 step 标为失败）、错误码和消息（消息按字节截到 65,535，即 `MySQL` `text` 的上限，在字符边界截断），清掉进度文本；release 和确认取消清掉进度文本；所有结束 lease 的转移都清掉 `processing_started_at` 和 `last_heartbeat_at`（`claimed_by` 留给运维）；运维重试从头开始一次运行：`progress_current`、`started_at`、进度文本、结果和错误都清空，kind 有 steps 时写回初始 steps。
+每次转移在同一条语句里写本次运行的列：成功写最终进度、steps、saved state 和结果，并清掉之前尝试留下的 `error_code` / `last_error`；失败写 steps（当前 step 标为失败）、错误码和消息（消息按字节截到 65,535，在字符边界截断），清掉进度文本；release 和确认取消清掉进度文本；所有结束 lease 的转移都清掉 `processing_started_at` 和 `last_heartbeat_at`（`claimed_by` 留给运维）；运维重试从头开始一次运行：`progress_current`、`started_at`、进度文本、结果和错误都清空，kind 有 steps 时写回初始 steps。
 
-claim 先锁 lane 行（只有 lane 第一次 claim 时才创建它，空闲轮询只有一次加锁读、不写任何东西），锁后读时钟，统计该 lane 各 kind 仍持有有效 lease 的任务作为集群配额占用，再按到期顺序读候选、逐个 `SKIP LOCKED` 加锁并走 `Claim`。被别的事务持有的行和解码失败的行（不是 Forge 写的值）都跳过且不占名额，claim 接着读后面的候选，所以一行坏数据不会饿死 lane；解码失败的行只在这个 store 第一次遇到时记一次 WARN，修好后再遇到时记 INFO。列表同样跳过并在 `set_aside` 里报告它们，不会整页失败。
+claim 先锁 lane 行，锁后读时钟，统计该 lane 各 kind 仍持有有效 lease 的任务作为集群配额占用，再按到期顺序成批读候选、逐个 `SKIP LOCKED` 加锁并走 `Claim`；整个 claim 事务遇到死锁或序列化失败会重跑。lane 行不存在时 claim 不在自己的事务里插入它（`MySQL` 在 `REPEATABLE READ` 下对不存在的键加锁读会拿 gap lock，两个实例的第一次 claim 在同一事务里插入会互相死锁），而是结束事务、用一个独立的短事务确保 lane 行（`ensure_lane`，consumer 启动时也调用），再重跑 claim；空闲轮询只有一次加锁读，不写任何东西。被别的事务持有的行跳过且不占名额（每次最多跳过 256 行）。解码失败的行（不是 Forge 写的值）被搁置：这个 store 记住它（第一次记 WARN），之后的 claim 和 purge 都把它排除在候选之外，所以再多的坏行也饿不死 lane、也不占 purge 的名额；`find` 或列表读到它恢复正常时重新接纳（记 INFO），进程重启也会重新检查；purge 会忘掉已经不存在的被搁置行。列表跳过坏行并在 `set_aside` 里报告，不会整页失败。
 
 产品事务里的 fence（`fence_in`）在锁住的任务行上检查 token、`Processing` 和锁后时钟下 lease 未结束；行锁让其他 claim、结果和取消都等到产品事务结束，所以产品写入只在 worker 仍持有任务时提交。
 
 锁顺序：lane 行先于任务行，任务行先于产品事务里碰的产品行。
 
-`TaskStoreError`：`InvalidEntry { field: TaskField, problem: TaskFieldProblem }`（空的 display name，空或超过 191 字符的 dedupe key / target / subject；名字、状态文本、错误码和失败消息按列截断，不拒绝）、`Clock`、`AfterInsert`（行已写入但打时间戳失败，回滚）、`CorruptRow { id, column }`、`Database`。
+`TaskStoreError`：`InvalidEntry { field: TaskField, problem: TaskFieldProblem }`（空的 display name；空或超过 191 字符的 dedupe key / target / subject；payload、输出、saved state 或 steps 超过 4 MiB 时为 `TooLarge`，在任何语句之前拒绝；名字、状态文本、错误码和失败消息经 `aster_forge_db::text::FreeText` 按列截断、NUL 换成 U+FFFD，不拒绝）、`Clock`、`AfterInsert`（行已写入但打时间戳失败，回滚）、`CorruptRow { id, column }`、`Database`。
 
 ### 旧表导入
 

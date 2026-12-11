@@ -86,10 +86,15 @@ cutover: stop old instances before the new one migrates. (#139)
   asks `next` and writes the new state with the run's own columns (final progress and steps on
   success, steps and a message cut to its column on failure, a fresh run on an operator's retry)
   in one statement by id, without reading it back. Only the lane's claim builds a `Claim`: it
-  locks the lane's row (created on the lane's first claim, so an idle poll writes nothing),
+  locks the lane's row (an idle poll writes nothing),
   counts the lane's live leases against its cluster quota and takes due tasks with
-  `SKIP LOCKED`, passing over rows another transaction holds and rows that do not decode without
-  spending a slot. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
+  `SKIP LOCKED`, passing over rows another transaction holds without spending a slot; rows that do
+  not decode are set aside and left out of later claims and purges. A missing lane row is created
+  in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
+  claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
+  free text goes through `aster_forge_db::text::FreeText`; the JSON and message columns are
+  `ddl::large_text` (`mediumtext` on `MySQL`), and `TaskStore` needs a `max_allowed_packet` of
+  16 MiB. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
   rows written outside the store and database failures. The product-facing queue (task kinds,
   handlers, consumers per lane) follows in the next change; until then the product traits stay as
   they are. `aster_forge_tasks::legacy::import_tasks(manager, &LegacyTaskTable { .. })` copies a
