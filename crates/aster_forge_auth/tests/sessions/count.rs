@@ -95,12 +95,12 @@ async fn counted(db: &DatabaseConnection, now: i64) -> (u64, u64) {
 
 /// One live session of each kind is counted, under its own kind, and so are the two restricted
 /// browser sessions (an account that must change its password, one whose access review is due;
-/// neither gets a bearer session): `live` accepts them. Besides them there is one of each kind that ended exactly at the count (and is
-/// counted a second before, when `bearer` accepts it too), one revoked, and one of each account
-/// that changed one thing: its version moved (without its rows revoked, which only raw SQL does,
-/// so the version alone decides), it was deleted, disabled, or is awaiting activation. Each case
-/// differs from a live session in one clause, so each clause alone keeps it out, and `live` and
-/// `bearer` refuse every one the count leaves out.
+/// neither gets a bearer session): `live` accepts them. Besides them there is one of each kind that
+/// ended exactly at the count (and is counted a second before, when `bearer` accepts it too), one
+/// revoked, and one of each account that changed one thing: its version moved (without its rows
+/// revoked, which only raw SQL does, so the version alone decides), it was deleted, disabled, or is
+/// awaiting activation. Each case differs from a live session in one clause, so each clause alone
+/// keeps it out, and `live` and `bearer` refuse every one the count leaves out.
 pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let (mut browsers, mut bearers) = (Vec::new(), Vec::new());
