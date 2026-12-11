@@ -130,9 +130,9 @@ fn database(error: sea_orm::DbErr) -> TaskStoreError {
 ///
 /// Built once at startup with [`ForgeStore::connect`] (the process's runtime id, recorded in
 /// `claimed_by` by every claim, for operators) from the `ForgeReady` that
-/// `run_product_migrations` with [`crate::migrations()`] extended (or a `SchemaPreflight`
-/// requiring this store) returns, and handed to the product's task queue, which clones it
-/// (clones share the pool). It never checks the schema again.
+/// `run_product_migrations` with `aster_forge_tasks::migrations()` (feature `migrations`)
+/// extended (or a `SchemaPreflight` requiring this store) returns, and handed to the product's
+/// task queue, which clones it (clones share the pool). It never checks the schema again.
 ///
 /// The entity is crate-private and there is no other constructor:
 ///

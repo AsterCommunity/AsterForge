@@ -58,12 +58,40 @@ own migrations. Its entries (see the crate docs for the table shapes):
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
   (#230).
 
+- `com.astercosm.forge.tasks/m20261211_000001_tasks` and
+  `com.astercosm.forge.tasks/m20261211_000002_task_lanes` (`aster_forge_tasks::migrations()`,
+  feature `migrations`) — `aster_forge_tasks`, the task queue Forge now owns (#695): one row per
+  task with its lifecycle columns, the product's namespace, kind, byte-wise `target`,
+  `dedupe_key` (unique per namespace) and `subject`, and indexes for due claims, lease
+  takeovers, ensure lookups, subject listings and retention; and `aster_forge_task_lanes`, one
+  row per declared lane, which a claim locks to serialize the lane's cluster quota. Products
+  import their `background_tasks` rows with `aster_forge_tasks::legacy::import_tasks`, keeping
+  ids; the scheduled-run history (`system_runtime`) is not imported.
+
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
 cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **The task lifecycle as one explicit state machine, in a Forge-owned table (`aster_forge_tasks`,
+  #695)** — `TaskState::next(&event, now)` is the only transition function of a queued task
+  (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `TaskEffects`, `ProcessingToken`,
+  `TaskFailureRetry`): claim, heartbeat, progress, success, failure with its retry decision,
+  release, cancellation request and acknowledgement, operator retry and retention, each with its
+  refusal (a stale token, a pending cancellation that is never overwritten, a lease not ended).
+  `TaskStore` (feature `store`, a `ForgeStore` connected with the process's `RuntimeId`) persists
+  it in `aster_forge_tasks`: one executor locks the task's row, reads the clock after the lock,
+  asks `next` and writes the result by id without reading it back; claims lock the lane's row
+  first, count the lane's live leases against its cluster quota and take due tasks with
+  `SKIP LOCKED`. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
+  rows written outside the store and database failures. The product-facing queue (task kinds,
+  handlers, consumers per lane) follows in the next change; until then the product traits stay as
+  they are. `aster_forge_tasks::legacy::import_tasks(manager, &LegacyTaskTable { .. })` copies a
+  product's `background_tasks` rows into the table, keeping ids, tokens, attempts, state, steps
+  and times, mapping `failure_can_retry` to the failed task's retry decision and the product's
+  ownership columns to `subject` (`SubjectColumn`), and leaves the legacy table for the product's
+  migration to drop after it copied its own columns (`LegacyImportOutcome`, `LegacyImportError`).
 - **Constant constructors for bounded setting values (#686)** — built-in defaults without a
   runtime parse: `FiniteF32::constant(11.5)` (`aster_forge_utils`),
   `DisplayText::from_static("Aster")` and `PublicAssetUrl::from_static("/favicon.svg")`
