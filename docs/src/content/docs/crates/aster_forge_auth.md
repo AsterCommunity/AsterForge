@@ -836,6 +836,15 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
 
+#### Create, declined by the product
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: ProductRefused; audit admin_created_refused |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
 #### Administer: RequirePasswordChange
 
 | State | Outcome |
