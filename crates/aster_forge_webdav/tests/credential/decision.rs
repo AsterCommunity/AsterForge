@@ -2,6 +2,8 @@
 //!
 //! The hierarchy here is made of numbers, as a product that identifies resources by id would use.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_webdav::{
     ports::backend::{DavLockRefusal, DavLockScope},
     ports::credential::DavLockFacts,

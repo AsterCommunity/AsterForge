@@ -227,6 +227,11 @@ where
         if let Err(failure) = written {
             // The write is abandoned whatever the abort reports: nothing was committed, and the
             // handle's contract makes dropping it clean up too.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "nothing was committed, and the handle's contract makes dropping it \
+                          clean up what a failed abort left"
+            )]
             let _ = handle.abort().await;
             return match failure {
                 Ok(error) => body_error_response(error),
@@ -474,6 +479,11 @@ fn plan_put_write(
     Ok((DavPutWritePlan::Replace, DavWritePrecondition::Optional))
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is a fixed 400 message; the `headers` decode error only says \
+              the value is malformed"
+)]
 fn plan_partial_put(
     snapshot: &DavCapabilitySnapshot,
     headers: &HeaderMap,
@@ -523,6 +533,11 @@ fn plan_partial_put(
     ))
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is a fixed 400 message; the `headers` decode error only says \
+              the value is malformed"
+)]
 fn request_content_length(headers: &HeaderMap) -> Result<Option<u64>, DavPutPlanError> {
     if !headers.contains_key(CONTENT_LENGTH) {
         return Ok(None);
@@ -537,6 +552,11 @@ fn request_content_length(headers: &HeaderMap) -> Result<Option<u64>, DavPutPlan
 /// # Errors
 ///
 /// Returns [`DavPutResponseError`] when the success response headers cannot be encoded.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`InvalidHeaderValue` only says the href is no header value, which the unit error \
+              states"
+)]
 pub(crate) fn put_success_response(
     plan: &DavPutPlan,
     prefix: &str,

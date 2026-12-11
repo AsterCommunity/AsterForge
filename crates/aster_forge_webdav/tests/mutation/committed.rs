@@ -2,6 +2,8 @@
 //! only stops steps that have not committed. Each test pauses the port after its commit, cancels
 //! during that pause, and then lets the port return.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use futures::channel::oneshot;
 
 use super::*;

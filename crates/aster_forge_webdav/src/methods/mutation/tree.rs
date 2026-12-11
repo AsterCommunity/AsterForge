@@ -57,7 +57,12 @@ pub(super) fn tree_transfer(
             ..
         } if depth == DavTreeDepth::Infinity => (source, destination),
         Work::ReplaceWithFile { source, file, .. } => (source, file),
-        _ => return None,
+        Work::TransferDirectory { .. }
+        | Work::TransferFile { .. }
+        | Work::DeleteNode { .. }
+        | Work::FinalizeTransfer { .. }
+        | Work::FinalizeFileReplacement { .. }
+        | Work::FinalizeDelete { .. } => return None,
     };
     Some(DavTreeTransfer {
         method,

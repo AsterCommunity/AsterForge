@@ -532,7 +532,7 @@ where
                 work.extend(next.into_iter().rev());
             }
             Work::FinalizeTransfer { source, frame } => {
-                if operation != DavMutationOperation::Move || frames[frame].failed {
+                if operation != DavMutationOperation::Move || Frame::failed(&frames, frame) {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
@@ -564,7 +564,7 @@ where
                 depth,
                 frame,
             } => {
-                if frames[frame].failed {
+                if Frame::failed(&frames, frame) {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
@@ -600,7 +600,7 @@ where
                 propagate_frame_failure(frame, &mut frames);
             }
             Work::FinalizeDelete { path, role, frame } => {
-                if frames[frame].failed {
+                if Frame::failed(&frames, frame) {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
@@ -708,7 +708,7 @@ async fn apply_step<P: DavMutationPort>(
             Ok(true)
         }
         Err(error) => {
-            frames[frame].failed = true;
+            Frame::mark_failed(frames, frame);
             budget.record_failure()?;
             failures.push(error.into_failure(operation, &source, destination.as_ref()));
             Ok(false)
@@ -717,10 +717,10 @@ async fn apply_step<P: DavMutationPort>(
 }
 
 pub(super) fn propagate_frame_failure(frame: usize, frames: &mut [Frame]) {
-    if !frames[frame].failed {
+    if !Frame::failed(frames, frame) {
         return;
     }
-    if let Some(parent) = frames[frame].parent {
-        frames[parent].failed = true;
+    if let Some(parent) = frames.get(frame).and_then(|frame| frame.parent) {
+        Frame::mark_failed(frames, parent);
     }
 }

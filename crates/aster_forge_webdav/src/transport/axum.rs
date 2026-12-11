@@ -58,6 +58,11 @@ pub fn request_head(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when the URI, the `Host` or the mount-relative target is invalid.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "an unparsable target is the fixed 400 message; `InvalidUri` only says the URI is \
+              invalid"
+)]
 pub fn request_target<'a>(
     request: &Request,
     mount_path: &'a str,
@@ -85,6 +90,11 @@ pub fn request_target<'a>(
 
 /// Converts a transport-neutral `WebDAV` response into an Axum response, streaming
 /// bytes and multistatus bodies through the Axum body writer.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the response has started, so the client sees a broken body whatever the cause; \
+              the stream errors are kind-only and the transport would not report them"
+)]
 pub fn into_response(response: DavResponse) -> Response {
     let mut builder = Response::builder().status(response.status);
     for (name, value) in &response.headers {
@@ -117,6 +127,11 @@ pub fn protocol_error_response(error: &DavProtocolError) -> Response {
 /// # Errors
 ///
 /// Returns a protocol error when a header cannot be represented.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a header the `http` crate refuses is the fixed 400 message; its error only says the \
+              name or value is invalid"
+)]
 pub fn convert_header_map(source: &HeaderMap) -> Result<HeaderMap, DavProtocolError> {
     let mut headers = HeaderMap::with_capacity(source.len());
     for (name, value) in source {

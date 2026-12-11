@@ -1,6 +1,11 @@
 //! The counting global allocator: live bytes, their peak, and the request content the write
 //! ports received.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "bench code: a panic fails the bench"
+)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 

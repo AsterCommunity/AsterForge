@@ -178,7 +178,15 @@ impl DavMutationStepError {
     ) -> Self {
         match error.kind {
             DavBackendErrorKind::QuotaExceeded => Self::QuotaExceeded { role },
-            kind => Self::status(role, backend_status(kind).as_u16()),
+            kind @ (DavBackendErrorKind::NotFound
+            | DavBackendErrorKind::Forbidden
+            | DavBackendErrorKind::Conflict
+            | DavBackendErrorKind::AlreadyExists
+            | DavBackendErrorKind::StorageLimit
+            | DavBackendErrorKind::PayloadTooLarge
+            | DavBackendErrorKind::InvalidInput
+            | DavBackendErrorKind::Unsupported
+            | DavBackendErrorKind::Internal) => Self::status(role, backend_status(kind).as_u16()),
         }
     }
 
@@ -240,7 +248,17 @@ fn lock_side(
 fn backend_failure(path: DavPath, kind: DavBackendErrorKind) -> DavMutationFailure {
     match kind {
         DavBackendErrorKind::QuotaExceeded => DavMutationFailure::quota_exceeded(path),
-        kind => DavMutationFailure::status(path, backend_status(kind).as_u16()),
+        kind @ (DavBackendErrorKind::NotFound
+        | DavBackendErrorKind::Forbidden
+        | DavBackendErrorKind::Conflict
+        | DavBackendErrorKind::AlreadyExists
+        | DavBackendErrorKind::StorageLimit
+        | DavBackendErrorKind::PayloadTooLarge
+        | DavBackendErrorKind::InvalidInput
+        | DavBackendErrorKind::Unsupported
+        | DavBackendErrorKind::Internal) => {
+            DavMutationFailure::status(path, backend_status(kind).as_u16())
+        }
     }
 }
 
@@ -500,10 +518,26 @@ enum Work {
     },
 }
 
+/// One collection level of a recursive mutation. Frames are only appended, and a frame's id is
+/// its index, the length before its push, so every id in the work queue names a frame.
 #[derive(Debug, Clone, Copy)]
 struct Frame {
     parent: Option<usize>,
     failed: bool,
+}
+
+impl Frame {
+    /// Whether frame `id` has failed.
+    fn failed(frames: &[Self], id: usize) -> bool {
+        frames.get(id).is_some_and(|frame| frame.failed)
+    }
+
+    /// Marks frame `id` failed.
+    fn mark_failed(frames: &mut [Self], id: usize) {
+        if let Some(frame) = frames.get_mut(id) {
+            frame.failed = true;
+        }
+    }
 }
 
 /// Composes the canonical response for a recursive mutation outcome.
@@ -518,14 +552,14 @@ pub fn mutation_outcome_response(
 ) -> Result<DavResponse, DavMutationComposeError> {
     let stop_status = outcome.stop.map(stop_status);
     let partial_execution = outcome.progress.completed_mutations != 0;
-    let request_failure = !partial_execution
+    if !partial_execution
         && outcome.stop.is_none()
-        && outcome.failures.len() == 1
+        && let [failure] = outcome.failures.as_slice()
         && [&outcome.request_target, &outcome.source]
             .iter()
-            .any(|path| same_resource_path(outcome.failures[0].path().as_str(), path.as_str()));
-    if request_failure {
-        return direct_failure_response(prefix, &outcome.failures[0]);
+            .any(|path| same_resource_path(failure.path().as_str(), path.as_str()))
+    {
+        return direct_failure_response(prefix, failure);
     }
     if !outcome.failures.is_empty() || stop_status.is_some_and(|_| partial_execution) {
         let mut failures = outcome.failures.clone();

@@ -2,6 +2,13 @@
 //! request body extraction and streaming response writing.
 
 #![cfg(feature = "actix")]
+#![cfg_attr(
+    feature = "actix",
+    expect(
+        clippy::future_not_send,
+        reason = "test code: actix-web's `Payload` is `!Send`"
+    )
+)]
 
 use std::pin::Pin;
 

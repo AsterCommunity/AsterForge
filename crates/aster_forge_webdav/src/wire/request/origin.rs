@@ -62,6 +62,10 @@ impl FromStr for DavRequestOrigin {
     type Err = DavRequestOriginError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`InvalidUri` only says the text is no URI, which `Invalid` states"
+        )]
         let uri: Uri = text.parse().map_err(|_| DavRequestOriginError::Invalid)?;
         let (Some(scheme), Some(authority)) = (uri.scheme(), uri.authority()) else {
             return Err(DavRequestOriginError::Invalid);
@@ -121,6 +125,10 @@ fn effective_port(scheme: &str, authority: &Authority) -> Option<u16> {
 /// The origin of one request, as the [`DavRequestOrigin`] rules give it: `configured` when there
 /// is one, else the target's authority or the one `Host` header (`hosts`), with the target's
 /// scheme, else `https` when `secure`, else `http`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a bad `Host` is the fixed 400 message; `InvalidUri` only says it is no authority"
+)]
 pub(crate) fn request_origin<'h>(
     configured: Option<&DavRequestOrigin>,
     uri: &Uri,

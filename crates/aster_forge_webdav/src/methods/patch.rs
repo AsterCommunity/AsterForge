@@ -103,7 +103,10 @@ where
         {
             precondition
         }
-        _ => return method_not_allowed_response(snapshot),
+        DavPrivateUpdateRangeCapability::XUpdateRange { .. }
+        | DavPrivateUpdateRangeCapability::Disabled => {
+            return method_not_allowed_response(snapshot);
+        }
     };
     let head = request.head();
     let headers = head.method_headers();
@@ -163,7 +166,9 @@ where
     }
     let mode = match write_condition(headers, head.if_header.as_ref(), true) {
         WriteCondition::ReplaceUnchanged => DavWriteMode::ReplaceUnchanged(&metadata),
-        _ => DavWriteMode::ReplaceOnly,
+        WriteCondition::CreateOrReplace
+        | WriteCondition::CreateOnly
+        | WriteCondition::ReplaceOnly => DavWriteMode::ReplaceOnly,
     };
     let options = DavWriteOptions {
         expected_length: None,
@@ -191,6 +196,11 @@ struct UpdateRange {
 
 /// Parses `Content-Type`, `Content-Length` and `X-Update-Range` as sabre/dav defines them, or the
 /// response for the first that fails.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` only \
+              say the value is malformed"
+)]
 fn parse_update_range(
     headers: &HeaderMap,
     snapshot: &DavCapabilitySnapshot,
@@ -259,7 +269,7 @@ fn parse_update_range(
             let (first, last) = (number(first)?, number(last)?);
             // "the end offset must be greater or equal to the start offset" (checked_sub), and
             // the range's length is the content's.
-            if length == 0 || last.checked_sub(first) != Some(length - 1) {
+            if length == 0 || last.checked_sub(first) != length.checked_sub(1) {
                 return Err(unsatisfiable());
             }
             DavRangeStart::At(first)

@@ -1,6 +1,12 @@
 //! Contract tests for conditional requests:
 //! `If`, `If-Match`, `If-None-Match`, and state-resolver interactions.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::time::{Duration, UNIX_EPOCH};
 
 use aster_forge_webdav::{

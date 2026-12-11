@@ -300,6 +300,11 @@ fn plan_lock_request<T: DavTarget>(
             .if_header
             .as_ref()
             .map_or_else(Vec::new, submitted_lock_tokens);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the error hands back the submitted tokens, and the 400 says only that \
+                      there was not exactly one"
+        )]
         let [token] = <[String; 1]>::try_from(tokens)
             .map_err(|_| DavProtocolError::bad_request("Invalid LOCK refresh token"))?;
         return Ok(DavLockPlan::Refresh { token, timeout });
@@ -463,6 +468,11 @@ pub async fn enforce_unlocked<L: DavLockSystem>(
         .collect::<Vec<_>>();
     let segments = target.path().segments().collect::<Vec<_>>();
     match credentials.blocking_lock(&segments, depth, &facts, now) {
+        #[expect(
+            clippy::indexing_slicing,
+            reason = "`blocking_lock` returns an index into `facts`, which has one entry per \
+                      conflict, in order"
+        )]
         Some(blocking) => Err(blocking
             .refusal(&conflicts[blocking.index()].path, target.path())
             .into()),

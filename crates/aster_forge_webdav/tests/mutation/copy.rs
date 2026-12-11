@@ -1,6 +1,8 @@
 //! COPY: children are matched by name, every child name survives, and a failed directory read
 //! prunes only its own subtree.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 #[test]

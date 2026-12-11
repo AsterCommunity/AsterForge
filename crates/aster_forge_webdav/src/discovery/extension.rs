@@ -114,6 +114,11 @@ impl DavExtensionPackage {
 
     /// Returns the static RFC descriptor for this package.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`index` maps the 22 variants onto 0..=21 with an exhaustive match, and \
+                  `DESCRIPTORS` has 22 entries"
+    )]
     pub const fn descriptor(self) -> &'static DavExtensionDescriptor {
         &DESCRIPTORS[self.index() as usize]
     }
@@ -134,10 +139,10 @@ impl DavExtensionSet {
     #[must_use]
     pub const fn from_packages(packages: &[DavExtensionPackage]) -> Self {
         let mut set = Self::empty();
-        let mut index = 0;
-        while index < packages.len() {
-            set = set.with(packages[index]);
-            index += 1;
+        let mut rest = packages;
+        while let [package, tail @ ..] = rest {
+            set = set.with(*package);
+            rest = tail;
         }
         set
     }
@@ -183,7 +188,7 @@ impl DavExtensionSet {
     pub const fn iter(self) -> DavExtensionSetIter {
         DavExtensionSetIter {
             set: self,
-            index: 0,
+            remaining: &DavExtensionPackage::ALL,
         }
     }
 }
@@ -192,18 +197,18 @@ impl DavExtensionSet {
 #[derive(Debug, Clone)]
 pub struct DavExtensionSetIter {
     set: DavExtensionSet,
-    index: usize,
+    /// The packages not visited yet, in [`DavExtensionPackage::ALL`] order.
+    remaining: &'static [DavExtensionPackage],
 }
 
 impl Iterator for DavExtensionSetIter {
     type Item = DavExtensionPackage;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.index < DavExtensionPackage::ALL.len() {
-            let package = DavExtensionPackage::ALL[self.index];
-            self.index += 1;
-            if self.set.contains(package) {
-                return Some(package);
+        while let [package, rest @ ..] = self.remaining {
+            self.remaining = rest;
+            if self.set.contains(*package) {
+                return Some(*package);
             }
         }
         None
@@ -219,10 +224,10 @@ impl DavResourceStateSet {
     #[must_use]
     pub const fn from_states(states: &[DavResourceState]) -> Self {
         let mut bits = 0u16;
-        let mut index = 0;
-        while index < states.len() {
-            bits |= 1u16 << resource_index(states[index]);
-            index += 1;
+        let mut rest = states;
+        while let [state, tail @ ..] = rest {
+            bits |= 1u16 << resource_index(*state);
+            rest = tail;
         }
         Self(bits)
     }

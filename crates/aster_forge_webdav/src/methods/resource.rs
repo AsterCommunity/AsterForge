@@ -439,6 +439,11 @@ pub fn mutation_plan_error_response(error: DavMutationPlanError) -> DavResponse 
 }
 
 /// The 201 of a MKCOL, with the new collection in `Content-Location`.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`InvalidHeaderValue` only says the href is no header value, which the unit error \
+              states"
+)]
 fn collection_created_response(
     prefix: &str,
     path: &DavPath,

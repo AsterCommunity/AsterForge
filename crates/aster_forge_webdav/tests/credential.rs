@@ -1,6 +1,12 @@
 //! RFC 4918 §6.4 and §7.5: a request may change what a lock protects only if its `If` header is
 //! true, it submitted the lock's token, and its authenticated principal created the lock.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};

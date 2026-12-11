@@ -398,11 +398,12 @@ fn plan_multi_range(
     {
         return Ok(range_limit_selection(policy.limit_behavior));
     }
-    let mut selected_length = 0u64;
-    for range in &ranges {
-        // Coalesced ranges are non-overlapping intervals in one u64-sized representation.
-        selected_length += range.length();
-    }
+    // Coalesced ranges are non-overlapping intervals in one u64-sized representation, so the sum
+    // never saturates.
+    let selected_length = ranges
+        .iter()
+        .map(|range| range.length())
+        .fold(0_u64, u64::saturating_add);
     if selected_length > policy.limits.maximum_aggregate_bytes {
         return Ok(range_limit_selection(policy.limit_behavior));
     }
@@ -430,19 +431,20 @@ fn coalesce_ranges(
         let mut start = range.start();
         let mut end = range.end();
         let mut insertion = coalesced.len();
-        let mut index = 0usize;
-        while index < coalesced.len() {
-            let candidate: HttpByteRange = coalesced[index];
-            if ranges_are_close(start, end, candidate.start(), candidate.end(), maximum_gap) {
-                insertion = insertion.min(index);
-                start = start.min(candidate.start());
-                end = end.max(candidate.end());
-                coalesced.remove(index);
-                index = 0;
-            } else {
-                index += 1;
-            }
+        // Each merge can bring the range close to one already passed, so the search restarts.
+        while let Some(index) = coalesced.iter().position(|candidate: &HttpByteRange| {
+            ranges_are_close(start, end, candidate.start(), candidate.end(), maximum_gap)
+        }) {
+            let candidate = coalesced.remove(index);
+            insertion = insertion.min(index);
+            start = start.min(candidate.start());
+            end = end.max(candidate.end());
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the merged bounds come from valid ranges of the same representation; \
+                      `HttpRangeError` would only restate that it is invalid"
+        )]
         let merged = HttpByteRange::new(start, end, range.total_size())
             .map_err(|_| DavDownloadPlanError::InvalidRepresentation)?;
         if insertion == coalesced.len() {
@@ -461,15 +463,21 @@ const fn ranges_are_close(
     right_end: u64,
     maximum_gap: u64,
 ) -> bool {
+    // Each branch's condition makes the first subtraction at least 1, so nothing saturates.
     if left_end < right_start {
-        right_start - left_end - 1 <= maximum_gap
+        right_start.saturating_sub(left_end).saturating_sub(1) <= maximum_gap
     } else if right_end < left_start {
-        left_start - right_end - 1 <= maximum_gap
+        left_start.saturating_sub(right_end).saturating_sub(1) <= maximum_gap
     } else {
         true
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`fmt::Error` carries nothing, and writing to a `String` cannot fail; \
+              `TryFromIntError` only says the framing exceeds `u64`"
+)]
 fn build_multipart_plan(
     requested_range_count: usize,
     selected_length: u64,
@@ -599,6 +607,11 @@ fn range_not_satisfiable_plan(
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`InvalidHeaderValue` only says the text is no header value, which \
+              `InvalidRepresentation` states"
+)]
 fn header_value(value: &str) -> Result<HeaderValue, DavDownloadPlanError> {
     HeaderValue::from_str(value).map_err(|_| DavDownloadPlanError::InvalidRepresentation)
 }

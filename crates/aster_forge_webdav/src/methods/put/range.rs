@@ -58,6 +58,11 @@ where
         DavRangeStart::End => Some(current),
     };
     let Some(offset) = offset else {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "nothing was committed, and the handle's contract makes dropping it clean up \
+                      what a failed abort left"
+        )]
         let _ = handle.abort().await;
         return no_store_empty_response(StatusCode::RANGE_NOT_SATISFIABLE);
     };
@@ -82,11 +87,21 @@ where
         };
         if let Some(response) = failure {
             // Nothing was committed; dropping the handle cleans up too.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "nothing was committed, and the handle's contract makes dropping it clean up \
+                          what a failed abort left"
+            )]
             let _ = handle.abort().await;
             return response;
         }
     }
     if written != length {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "nothing was committed, and the handle's contract makes dropping it clean up \
+                      what a failed abort left"
+        )]
         let _ = handle.abort().await;
         return mismatch();
     }

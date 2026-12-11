@@ -1,5 +1,7 @@
 //! PROPFIND selection, `allprop`/`propname` and value groups read from one snapshot.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 #[test]

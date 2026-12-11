@@ -73,7 +73,15 @@ impl From<DavBackendError> for DavDownloadOpenError {
     fn from(error: DavBackendError) -> Self {
         match error.kind {
             DavBackendErrorKind::NotFound => Self::RepresentationGone,
-            _ => Self::Backend(error),
+            DavBackendErrorKind::Forbidden
+            | DavBackendErrorKind::Conflict
+            | DavBackendErrorKind::AlreadyExists
+            | DavBackendErrorKind::QuotaExceeded
+            | DavBackendErrorKind::StorageLimit
+            | DavBackendErrorKind::PayloadTooLarge
+            | DavBackendErrorKind::InvalidInput
+            | DavBackendErrorKind::Unsupported
+            | DavBackendErrorKind::Internal => Self::Backend(error),
         }
     }
 }

@@ -5,6 +5,11 @@
 //! ports, and checks the response and the port calls against the cited text. The planner's own
 //! rules (ranges, versioning, validators) are unit tests of `methods::put`.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::{
     discovery::capability::{
         DavCapabilityDeclaration, DavCapabilitySnapshot, DavResourceState, plan_capabilities,

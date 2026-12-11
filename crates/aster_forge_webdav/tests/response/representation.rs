@@ -2,6 +2,8 @@
 //!
 //! Each test replaces the resource between resolving the representation and opening its bytes.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::HashMap;
 

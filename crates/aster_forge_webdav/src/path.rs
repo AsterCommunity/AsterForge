@@ -62,6 +62,11 @@ pub fn href_for_dav_path(prefix: &str, path: &DavPath) -> String {
 /// # Errors
 ///
 /// Returns [`DavPathError`] when the child name is invalid or escapes the parent path.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`Utf8Error` only says where the name stops being UTF-8; `InvalidEncoding` is the \
+              rule, and the error never carries the name"
+)]
 pub fn child_relative_path(
     parent: &str,
     name: &[u8],
@@ -141,6 +146,11 @@ impl DavPath {
         if contains_encoded_path_separator(&encoded) {
             return Err(DavPathError::InvalidEncoding);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`Utf8Error` only says where the path stops being UTF-8; `InvalidEncoding` \
+                      is the rule, and the error never carries the path"
+        )]
         let decoded = percent_decode_str(&encoded)
             .decode_utf8()
             .map_err(|_| DavPathError::InvalidEncoding)?;
@@ -218,9 +228,10 @@ impl DavPath {
 
 fn contains_encoded_path_separator(path: &str) -> bool {
     path.as_bytes().windows(3).any(|window| {
-        let high = window[1].to_ascii_lowercase();
-        let low = window[2].to_ascii_lowercase();
-        window[0] == b'%' && matches!((high, low), (b'2', b'f') | (b'5', b'c'))
+        matches!(
+            window,
+            [b'%', b'2', b'f' | b'F'] | [b'%', b'5', b'c' | b'C']
+        )
     })
 }
 

@@ -199,6 +199,11 @@ pub fn parse_delete_depth(headers: &HeaderMap) -> Result<Depth, DavProtocolError
 
 /// Parses the `Depth` header (RFC 4918 §10.2), `None` when it is absent. Each method decides what
 /// an absent or a disallowed value means.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+              errors only say the value is malformed"
+)]
 pub(crate) fn parse_depth_header(headers: &HeaderMap) -> Result<Option<Depth>, DavProtocolError> {
     let Some(value) = headers.get("Depth") else {
         return Ok(None);
@@ -258,6 +263,11 @@ impl TryFrom<Depth> for DavTreeDepth {
 /// # Errors
 ///
 /// Returns an error when the `WebDAV` header is malformed or its condition fails.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+              errors only say the value is malformed"
+)]
 pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolError> {
     let Some(value) = headers.get("Overwrite") else {
         return Ok(DavOverwrite::Allowed);
@@ -280,6 +290,11 @@ pub fn parse_overwrite(headers: &HeaderMap) -> Result<DavOverwrite, DavProtocolE
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when `Destination` is absent, malformed, or cross-origin.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+              errors only say the value is malformed"
+)]
 pub fn destination_relative_path(
     headers: &HeaderMap,
     prefix: &str,
@@ -325,6 +340,11 @@ pub fn destination_relative_path(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when a DAV `If` field has invalid syntax or target paths.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+              errors only say the value is malformed"
+)]
 pub fn parse_if_header(headers: &HeaderMap) -> Result<Option<IfHeader>, DavProtocolError> {
     let Some(value) = headers.get("If") else {
         return Ok(None);
@@ -371,8 +391,9 @@ pub async fn enforce_if_header<R: DavIfStateResolver>(
             Some(path) => {
                 let resource = path.segments().map(str::to_owned).collect::<Vec<_>>();
                 let known = states.iter().position(|(known, _)| *known == resource);
-                let index = if let Some(index) = known {
-                    index
+                let entry = if let Some(index) = known {
+                    // `position` found `index` in this vector, so `get` returns the entry.
+                    states.get(index)
                 } else {
                     let state = if resource == request_resource {
                         resolver.resolve_if_state(request_target).await?
@@ -383,10 +404,9 @@ pub async fn enforce_if_header<R: DavIfStateResolver>(
                             .map_err(DavBackendError::from)?;
                         resolver.resolve_if_state(&target).await?
                     };
-                    states.push((resource, state));
-                    states.len() - 1
+                    Some(&*states.push_mut((resource, state)))
                 };
-                &states[index].1
+                entry.map_or(&unmapped, |(_, state)| state)
             }
             None => &unmapped,
         };
@@ -483,6 +503,11 @@ fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> boo
     })
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+              errors only say the value is malformed"
+)]
 fn tagged_dav_path(
     prefix: &str,
     tagged_path: &str,
@@ -524,6 +549,11 @@ fn tagged_dav_path(
 /// [RFC 2616 §2.1](https://www.rfc-editor.org/rfc/rfc2616#section-2.1)
 /// ([RFC 4918 §2](https://www.rfc-editor.org/rfc/rfc4918#section-2)), where quoted literal text
 /// "is case-insensitive" unless stated otherwise: `second-60` and `INFINITE` are both valid.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+              errors only say the value is malformed"
+)]
 pub(crate) fn parse_lock_timeout(
     headers: &HeaderMap,
     maximum: Duration,
@@ -556,6 +586,11 @@ pub(crate) fn parse_lock_timeout(
 
 /// Parses the `Lock-Token` header of an UNLOCK, a Coded-URL
 /// ([RFC 4918 §10.5](https://www.rfc-editor.org/rfc/rfc4918#section-10.5)).
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed header is the fixed 400 message `DavProtocolError` holds; the parse \
+              errors only say the value is malformed"
+)]
 pub(crate) fn parse_lock_token_header(headers: &HeaderMap) -> Result<String, DavProtocolError> {
     let raw = headers
         .get("Lock-Token")
@@ -590,13 +625,13 @@ fn normalize_lock_token(value: &str) -> String {
 }
 
 struct IfHeaderParser<'a> {
-    input: &'a str,
-    position: usize,
+    /// The input not consumed yet.
+    rest: &'a str,
 }
 
 impl<'a> IfHeaderParser<'a> {
     fn new(input: &'a str) -> Self {
-        Self { input, position: 0 }
+        Self { rest: input }
     }
 
     fn parse(&mut self) -> Result<IfHeader, DavProtocolError> {
@@ -655,8 +690,8 @@ impl<'a> IfHeaderParser<'a> {
         let mut conditions = Vec::new();
         loop {
             self.skip_linear_whitespace();
-            if self.peek_char() == Some(')') {
-                self.position += 1;
+            if let Some(after) = self.rest.strip_prefix(')') {
+                self.rest = after;
                 break;
             }
             if self.is_eof() {
@@ -699,62 +734,52 @@ impl<'a> IfHeaderParser<'a> {
         closing: char,
     ) -> Result<String, DavProtocolError> {
         self.expect_char(opening)?;
-        let start = self.position;
-        while let Some(character) = self.peek_char() {
-            if character == closing {
-                let value = self.input[start..self.position].trim();
-                self.position += closing.len_utf8();
-                if value.is_empty() {
-                    return Err(DavProtocolError::bad_request("Invalid If header"));
-                }
-                return Ok(value.to_string());
-            }
-            self.position += character.len_utf8();
+        let (value, after) = self
+            .rest
+            .split_once(closing)
+            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
+        self.rest = after;
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(DavProtocolError::bad_request("Invalid If header"));
         }
-        Err(DavProtocolError::bad_request("Invalid If header"))
+        Ok(value.to_string())
     }
 
     fn consume_not(&mut self) -> bool {
-        let rest = &self.input[self.position..];
-        let Some(candidate) = rest.get(..3) else {
+        let Some((candidate, after_not)) = self.rest.split_at_checked(3) else {
             return false;
         };
         if !candidate.eq_ignore_ascii_case("not") {
             return false;
         }
-        let after_not = &rest[3..];
         if after_not.chars().next().is_some_and(|character| {
             !character.is_ascii_whitespace() && character != '<' && character != '['
         }) {
             return false;
         }
-        self.position += 3;
+        self.rest = after_not;
         true
     }
 
     fn expect_char(&mut self, expected: char) -> Result<(), DavProtocolError> {
-        if self.peek_char() == Some(expected) {
-            self.position += expected.len_utf8();
-            Ok(())
-        } else {
-            Err(DavProtocolError::bad_request("Invalid If header"))
-        }
+        let after = self
+            .rest
+            .strip_prefix(expected)
+            .ok_or_else(|| DavProtocolError::bad_request("Invalid If header"))?;
+        self.rest = after;
+        Ok(())
     }
 
     fn skip_linear_whitespace(&mut self) {
-        while self
-            .peek_char()
-            .is_some_and(|character| matches!(character, ' ' | '\t' | '\r' | '\n'))
-        {
-            self.position += 1;
-        }
+        self.rest = self.rest.trim_start_matches([' ', '\t', '\r', '\n']);
     }
 
     fn peek_char(&self) -> Option<char> {
-        self.input[self.position..].chars().next()
+        self.rest.chars().next()
     }
 
     fn is_eof(&self) -> bool {
-        self.position >= self.input.len()
+        self.rest.is_empty()
     }
 }

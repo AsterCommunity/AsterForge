@@ -123,6 +123,11 @@ pub enum DavConditionalEvaluationError {
 /// # Errors
 ///
 /// Returns an error when validator syntax is invalid or a response header cannot be encoded.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`InvalidHttpDate`, the only failure of `validate_http_date`, says the product's \
+              time has no HTTP date, which `InvalidRepresentation` states"
+)]
 pub fn plan_http_conditionals(
     method: DavMethod,
     headers: &HeaderMap,

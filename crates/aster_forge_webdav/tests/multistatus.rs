@@ -1,5 +1,11 @@
 //! Contract tests for `207 Multistatus` document parsing and serialization.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::io::{self, Write};
 use std::task::Poll;
 

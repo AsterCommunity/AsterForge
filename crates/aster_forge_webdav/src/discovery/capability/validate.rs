@@ -197,10 +197,24 @@ pub(super) const fn versioning_report(state: DavVersioningState, report: DavRepo
                 | DavVersioningState::CheckedOut
                 | DavVersioningState::Version
         ),
-        _ => true,
+        DavReportType::LocateByHistory
+        | DavReportType::MergePreview
+        | DavReportType::CompareBaseline
+        | DavReportType::LatestActivityVersion
+        | DavReportType::AclPrincipalPropSet
+        | DavReportType::PrincipalMatch
+        | DavReportType::PrincipalPropertySearch
+        | DavReportType::PrincipalSearchPropertySet
+        | DavReportType::SyncCollection => true,
     }
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "only the version-control package's properties reach this (`snapshot`); the arms \
+              name each one whose availability follows the versioning state, out of the 70 the \
+              catalog has"
+)]
 pub(super) const fn versioning_live_property(
     state: DavVersioningState,
     property: DavLiveProperty,
@@ -345,7 +359,7 @@ fn validate_search_grammars(grammars: &[DavSearchGrammar]) -> Result<(), DavCapa
                 xml_namespace: grammar.xml_namespace,
             });
         }
-        if let Some(previous_index) = grammars[..index].iter().position(|previous| {
+        if let Some(previous_index) = grammars.iter().take(index).position(|previous| {
             previous.coded_url == grammar.coded_url
                 || (previous.xml_namespace == grammar.xml_namespace
                     && previous.xml_local_name == grammar.xml_local_name)
@@ -362,6 +376,10 @@ fn validate_search_grammars(grammars: &[DavSearchGrammar]) -> Result<(), DavCapa
     Ok(())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`InvalidHeaderValue` only says the text is no header value, which the variant states"
+)]
 pub(super) fn header_value(value: &str) -> Result<HeaderValue, DavCapabilityPlanError> {
     HeaderValue::from_str(value).map_err(|_| DavCapabilityPlanError::InvalidHeaderRepresentation)
 }

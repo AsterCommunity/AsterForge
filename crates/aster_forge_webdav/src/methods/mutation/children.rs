@@ -58,6 +58,11 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
         for entry in page.entries {
             let is_collection = entry.metadata().is_dir();
             let name = bytes::Bytes::copy_from_slice(entry.name());
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "`DavBackendError` holds a kind only: a listed child name that no \
+                          `DavPath` accepts is the backend's internal failure"
+            )]
             let child_path = path.join_child(&name, is_collection).map_err(|_| {
                 DavDirectoryReadError::Backend(crate::ports::backend::DavBackendError::new(
                     DavBackendErrorKind::Internal,
@@ -82,31 +87,19 @@ fn merge_transfer_children(
     frame: usize,
 ) -> Result<Vec<Work>, DavPathError> {
     let mut work = Vec::with_capacity(source.len().saturating_add(destination.len()));
-    let mut source_order = (0..source.len()).collect::<Vec<_>>();
-    source_order.sort_unstable_by(|left, right| {
-        source[*left]
-            .namespace_name()
-            .cmp(source[*right].namespace_name())
-            .then_with(|| source[*left].key.cmp(&source[*right].key))
-    });
-    let mut destination_order = (0..destination.len()).collect::<Vec<_>>();
-    destination_order.sort_unstable_by(|left, right| {
-        destination[*left]
-            .namespace_name()
-            .cmp(destination[*right].namespace_name())
-            .then_with(|| destination[*left].key.cmp(&destination[*right].key))
-    });
-    let mut source_index = 0;
-    let mut destination_index = 0;
-    while source_index < source.len() || destination_index < destination.len() {
-        match (
-            source_order
-                .get(source_index)
-                .and_then(|index| source.get(*index)),
-            destination_order
-                .get(destination_index)
-                .and_then(|index| destination.get(*index)),
-        ) {
+    let order = |left: &&Child, right: &&Child| {
+        left.namespace_name()
+            .cmp(right.namespace_name())
+            .then_with(|| left.key.cmp(&right.key))
+    };
+    let mut source_order = source.iter().collect::<Vec<_>>();
+    source_order.sort_unstable_by(order);
+    let mut destination_order = destination.iter().collect::<Vec<_>>();
+    destination_order.sort_unstable_by(order);
+    let mut sources = source_order.into_iter().peekable();
+    let mut destinations = destination_order.into_iter().peekable();
+    loop {
+        match (sources.peek().copied(), destinations.peek().copied()) {
             (Some(source_child), Some(destination_child)) => {
                 match source_child
                     .namespace_name()
@@ -114,7 +107,7 @@ fn merge_transfer_children(
                 {
                     std::cmp::Ordering::Less => {
                         push_source_child(&mut work, destination_root, source_child, depth, frame)?;
-                        source_index += 1;
+                        sources.next();
                     }
                     std::cmp::Ordering::Equal => {
                         push_matching_children(
@@ -125,22 +118,22 @@ fn merge_transfer_children(
                             depth,
                             frame,
                         )?;
-                        source_index += 1;
-                        destination_index += 1;
+                        sources.next();
+                        destinations.next();
                     }
                     std::cmp::Ordering::Greater => {
                         work.push(destination_delete_work(destination_child, depth, frame));
-                        destination_index += 1;
+                        destinations.next();
                     }
                 }
             }
             (Some(source_child), None) => {
                 push_source_child(&mut work, destination_root, source_child, depth, frame)?;
-                source_index += 1;
+                sources.next();
             }
             (None, Some(destination_child)) => {
                 work.push(destination_delete_work(destination_child, depth, frame));
-                destination_index += 1;
+                destinations.next();
             }
             (None, None) => break,
         }
@@ -254,7 +247,7 @@ pub(super) fn record_directory_read_failure(
             *stop = Some(DavMutationStop::InsufficientStorage);
         }
         DavDirectoryReadError::Backend(error) => {
-            frames[frame].failed = true;
+            Frame::mark_failed(frames, frame);
             if let Err(error) = budget.record_failure() {
                 *stop = Some(stop_from_traversal(error));
                 return;

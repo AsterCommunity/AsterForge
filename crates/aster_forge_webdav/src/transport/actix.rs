@@ -77,6 +77,11 @@ pub fn request_head(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when the URI, the `Host` or the mount-relative target is invalid.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "an unparsable target is the fixed 400 message; `InvalidUri` only says the URI is \
+              invalid"
+)]
 pub fn request_target<'a>(
     request: &HttpRequest,
     mount_path: &'a str,
@@ -134,6 +139,11 @@ pub fn into_response(response: DavResponse) -> HttpResponse {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the response has started, so the client sees a broken body whatever the cause; the \
+              stream's error has no bound to carry it with"
+)]
 fn streaming_response<S, E>(builder: &mut actix_web::HttpResponseBuilder, stream: S) -> HttpResponse
 where
     S: Stream<Item = Result<Bytes, E>> + 'static,
@@ -209,6 +219,11 @@ pub fn conditional_plan_error_response(
 /// # Errors
 ///
 /// Returns [`DavProtocolError`] when a header name or value cannot be converted.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a header the `http` crate refuses is the fixed 400 message; its error only says the \
+              name or value is invalid"
+)]
 pub fn convert_header_map(source: &actix_header::HeaderMap) -> Result<HeaderMap, DavProtocolError> {
     let mut headers = HeaderMap::with_capacity(source.len());
     for (name, value) in source {
@@ -226,6 +241,11 @@ pub fn convert_header_map(source: &actix_header::HeaderMap) -> Result<HeaderMap,
 /// # Errors
 ///
 /// Returns [`DavBodyError`] when payload reading fails or the body is not empty.
+#[expect(
+    clippy::future_not_send,
+    reason = "actix-web's `Payload` is `!Send`: actix runs each worker's handlers on its own \
+              single-threaded runtime"
+)]
 pub async fn ensure_empty_body(payload: &mut actix_web::web::Payload) -> Result<(), DavBodyError> {
     while let Some(chunk) = payload.next().await {
         let chunk = chunk.map_err(|error| body_read_error(&error))?;
@@ -241,6 +261,11 @@ pub async fn ensure_empty_body(payload: &mut actix_web::web::Payload) -> Result<
 /// # Errors
 ///
 /// Returns [`DavBodyError`] when reading fails or the configured maximum is exceeded.
+#[expect(
+    clippy::future_not_send,
+    reason = "actix-web's `Payload` is `!Send`: actix runs each worker's handlers on its own \
+              single-threaded runtime"
+)]
 pub async fn collect_bounded_body(
     payload: &mut actix_web::web::Payload,
     maximum: usize,
@@ -290,6 +315,11 @@ fn body_read_error(error: &actix_web::error::PayloadError) -> DavBodyError {
 /// # Errors
 ///
 /// Returns [`DavBodyError`] when the planned body policy cannot be satisfied.
+#[expect(
+    clippy::future_not_send,
+    reason = "actix-web's `Payload` is `!Send`: actix runs each worker's handlers on its own \
+              single-threaded runtime"
+)]
 pub async fn prepare_request_body(
     policy: DavBodyPolicy,
     payload: &mut actix_web::web::Payload,
