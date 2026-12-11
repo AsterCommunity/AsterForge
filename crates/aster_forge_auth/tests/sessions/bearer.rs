@@ -10,7 +10,7 @@ use aster_forge_auth::sessions::{BearerIssue, IssuedBearer, SessionCredential};
 use super::*;
 
 /// A launcher token lives a day.
-const BEARER_LIFETIME: TokenLifetime = TokenLifetime::secs::<86_400>();
+pub(super) const BEARER_LIFETIME: TokenLifetime = TokenLifetime::secs::<86_400>();
 
 /// What issuing a bearer session of `account` the real way at `signed_in` gives, keeping at most
 /// `keep` per account.
@@ -57,7 +57,7 @@ async fn issue_bearer(
 
 /// A bearer session of `account` issued the real way at `signed_in`, keeping at most `keep` per
 /// account: its `sid` and token.
-async fn bearer_session(
+pub(super) async fn bearer_session(
     db: &DatabaseConnection,
     account: &Account,
     signed_in: i64,
@@ -115,7 +115,7 @@ async fn rotated(
     .expect("rotate")
 }
 
-const KEEP: BearerSessions = BearerSessions::new::<10>();
+pub(super) const KEEP: BearerSessions = BearerSessions::new::<10>();
 
 /// A bearer session is live until its expiry, a version bump or the account's disabling ends it;
 /// it is listed as a bearer session; its token is no access token.
