@@ -2042,6 +2042,9 @@ cutover: stop old instances before the new one migrates. (#139)
   `u64`. `AccountStore::page_deleted_in` takes `cursor: Option<&DeletedCursor>`. Every Forge list
   is now `{ items, [unreadable], total, next_cursor }` with `limit: u64` and
   `cursor: Option<&C>`; `AccountStore::page_in` alone counts nothing (`count_in`, #504).
+  `ExternalRejection::LoginExpired` is new: a callback decided after its login flow's 10 minutes
+  (the exchange with the provider took that long) that would leave a pending flow answers it,
+  nothing written, so every pending flow begins before the deadline and the cookie covers it.
 - **Metrics and middleware flags are enums (breaking, #687)** — `MetricsRecorder` takes
   `record_http_stream_failure(.., failure: StreamFailure::{Cancelled, Transport})` instead of
   `cancelled: bool`, and `role_readiness(RoleReadiness::{Ready, NotReady})` instead of `ready: bool`
