@@ -6,7 +6,7 @@ use super::super::effect::{Audit, Decision, Effects, FactorRemoval, Hook, Links,
 use super::super::effect::{Reason, Refusal};
 use super::super::event::{AddressCheck, AdminBatch, AdminChange, NameClaim, Need, OtherWaysIn};
 use super::super::event::{Ask, ChangeFacts, Permission, SecondFactorsRemoval};
-use super::super::state::{EmailChange, Live, Password, Standing, State};
+use super::super::state::{AccessReview, EmailChange, Live, Password, Standing, State};
 use super::refused;
 use crate::accounts::AccountStatus;
 
@@ -229,6 +229,18 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
         };
         effects.writes.push(write);
     }
+    // A temporary password ends a due access review (47, #689): the administrator vouches for the
+    // account, which still changes the password at its next sign-in. Any other change that ends
+    // the sessions leaves the review due, and the reset's session ends with the rest: the owner
+    // resets again.
+    let temporary = written
+        .iter()
+        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)));
+    let review_ends = temporary && state.access_review == AccessReview::Due;
+    if review_ends {
+        state.access_review = AccessReview::Done;
+        effects.writes.push(Write::FinishAccessReview);
+    }
     // Kept only when the flow removed some: it did, before asking again.
     if written
         .iter()
@@ -274,6 +286,12 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
             notice: notice(change),
         })
         .collect();
+    if review_ends {
+        // The administrator's, with the batch's actor; the notice is the password's.
+        effects
+            .audits
+            .push(Audit::of(AccountEvent::AccessReviewFinished));
+    }
     Transition {
         state: State::Live(state),
         effects,

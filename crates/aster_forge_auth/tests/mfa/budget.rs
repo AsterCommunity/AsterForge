@@ -286,8 +286,8 @@ impl CacheBackend for RedisDown {
         _key: &str,
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
-    ) -> bool {
-        false
+    ) -> aster_forge_cache::SetIfAbsent {
+        aster_forge_cache::SetIfAbsent::NotClaimed
     }
 
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
@@ -338,8 +338,8 @@ impl CacheBackend for RedisDown {
         _fill: aster_forge_cache::GroupFill,
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
-    ) -> bool {
-        false
+    ) -> aster_forge_cache::FillOutcome {
+        aster_forge_cache::FillOutcome::NotStored
     }
     async fn delete_in_group(&self, _group: &aster_forge_cache::CacheGroup, _leaves: &[&str]) {}
     async fn invalidate_group(&self, _group: &aster_forge_cache::CacheGroup) {}

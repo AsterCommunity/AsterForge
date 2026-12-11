@@ -120,6 +120,30 @@ impl Password {
     }
 }
 
+/// The one rule for a new session's restriction: a due password change first, then a due access
+/// review. [`Live::restriction`] and the session store (which reads it off an `Account`) both
+/// ask it.
+pub(crate) const fn restriction(must_change_password: bool, review: AccessReview) -> Restriction {
+    if must_change_password {
+        Restriction::MustChangePassword
+    } else if matches!(review, AccessReview::Due) {
+        Restriction::ReviewAccess
+    } else {
+        Restriction::None
+    }
+}
+
+impl AccessReview {
+    /// `account`'s.
+    pub(crate) const fn of(account: &Account) -> Self {
+        if account.access_review_due() {
+            Self::Due
+        } else {
+            Self::Done
+        }
+    }
+}
+
 impl Live {
     /// `account`'s dimensions, its window judged at `now` (the lock's time, or for a check before
     /// the lock, the time it is made at).
@@ -146,11 +170,7 @@ impl Live {
             } else {
                 EmailChange::None
             },
-            access_review: if account.access_review_due() {
-                AccessReview::Due
-            } else {
-                AccessReview::Done
-            },
+            access_review: AccessReview::of(account),
         }
     }
 
@@ -165,13 +185,7 @@ impl Live {
     /// review.
     #[must_use]
     pub const fn restriction(&self) -> Restriction {
-        if self.password.must_change() {
-            Restriction::MustChangePassword
-        } else if matches!(self.access_review, AccessReview::Due) {
-            Restriction::ReviewAccess
-        } else {
-            Restriction::None
-        }
+        restriction(self.password.must_change(), self.access_review)
     }
 
     /// Whether the account awaits activation with a registration window, running or ended (an

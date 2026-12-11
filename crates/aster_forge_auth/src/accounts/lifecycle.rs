@@ -8,7 +8,7 @@
 //! (`AccountFlows::administer_in`), a deletion (`AccountFlows::delete_account_in`), the release
 //! of a deleted account's name (`AccountFlows::release_deleted_name_in`), the upkeep's removal
 //! of an unactivated account (`AccountFlows::delete_unactivated`) and the end of an access
-//! review ([`AccountStore::finish_access_review_in`](crate::accounts::AccountStore::finish_access_review_in)).
+//! review (`AccountFlows::finish_access_review`).
 //! Registration, activation, the reset, the email change and the external sign-in don't yet.
 //!
 //! [`Decision::Need`] is how a decision depends on what the account's row doesn't hold: the
@@ -30,6 +30,7 @@ mod next;
 mod state;
 #[cfg(all(test, feature = "flows"))]
 mod tests;
+#[cfg(feature = "flows")]
 mod write;
 
 pub use audit::{AccountEvent, AdminAction};
@@ -40,8 +41,10 @@ pub use effect::{
 pub use event::{
     AddressCheck, AdminBatch, AdminChange, Ask, Event, ExpiredRegistration, Holder,
     NameAfterDeletion, NameClaim, Need, OtherWaysIn, Permission, SecondFactorsRemoval,
+    SessionOrigin,
 };
 pub use next::next;
+pub(crate) use state::restriction;
 pub use state::{AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window};
 #[cfg(feature = "flows")]
 pub(crate) use write::AddressWrite;

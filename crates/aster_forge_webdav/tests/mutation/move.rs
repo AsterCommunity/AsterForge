@@ -3,6 +3,7 @@
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
+use aster_forge_utils::http_validators::Existence;
 
 #[test]
 fn move_is_postorder_and_copy_never_deletes_source() {
@@ -73,7 +74,7 @@ fn file_request_uses_one_authoritative_step_and_composes_success() {
                 source_kind: DavResourceKind::File,
                 destination: Some(DavPath::new("/to.txt").unwrap()),
                 destination_kind: Some(DavResourceKind::File),
-                destination_existed: true,
+                destination_before: Existence::Exists,
                 overwrite: DavOverwrite::Allowed,
                 depth: DavTreeDepth::Zero,
             },
@@ -160,7 +161,7 @@ fn rfc4331_6_a_move_over_quota_answers_507_with_quota_not_exceeded() {
                 source_kind: DavResourceKind::File,
                 destination: Some(DavPath::new("/moved.txt").unwrap()),
                 destination_kind: None,
-                destination_existed: false,
+                destination_before: Existence::Missing,
                 overwrite: DavOverwrite::Allowed,
                 depth: DavTreeDepth::Infinity,
             },

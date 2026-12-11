@@ -44,6 +44,10 @@ async fn accepted(sessions: &Sessions, browsers: &[String], bearers: &[String]) 
 
 /// The access token of a session of a new account `username` whose `flag` column is set, which
 /// `live` accepts with `restriction`.
+///
+/// While an access review is due only the password reset's first factor signs in (#689), and
+/// these tests have no reset: that session is made in place, a session signed in before the flag
+/// and given the reset's restriction and origin, the session version unchanged.
 async fn restricted_session(
     db: &DatabaseConnection,
     store: &AccountStore,
@@ -54,15 +58,33 @@ async fn restricted_session(
     let account = create_with(db, store, username, &format!("{username}@example.com"))
         .await
         .account();
-    execute(
-        db,
-        &format!(
-            "UPDATE {TABLE} SET {flag} = TRUE WHERE id = {}",
-            account.id()
-        ),
-    )
-    .await;
+    let set_flag = format!(
+        "UPDATE {TABLE} SET {flag} = TRUE WHERE id = {}",
+        account.id()
+    );
+    let review = restriction == Restriction::ReviewAccess;
+    if !review {
+        execute(db, &set_flag).await;
+    }
     let (tokens, request) = live_session(db, &account, T0).await;
+    if review {
+        execute(db, &set_flag).await;
+        execute(
+            db,
+            &format!(
+                "UPDATE aster_forge_auth_sessions SET restriction = 'review_access', \
+                 opened_by_reset = TRUE WHERE id = '{}'",
+                request.session().as_str()
+            ),
+        )
+        .await;
+    }
+    let request = sessions_at(db, T0)
+        .await
+        .live(&tokens.access_token)
+        .await
+        .expect("live")
+        .expect("a live session");
     assert_eq!(request.restriction(), restriction, "{username}");
     tokens.access_token
 }

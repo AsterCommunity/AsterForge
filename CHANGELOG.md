@@ -37,7 +37,9 @@ own migrations. Its entries (see the crate docs for the table shapes):
   it in a later adoption step; nothing is imported yet.
 - `com.astercosm.forge.auth.accounts/m20261209_000001_sessions` (the same set) —
   `aster_forge_auth_sessions`: every session of an account, keyed by its `sid`, with a foreign key
-  to the account table, and indexes by account and by expiry.
+  to the account table, and indexes by account and by expiry; `opened_by_reset` (`NOT NULL DEFAULT
+  FALSE`, #689) marks a session a password reset's first factor opened, as it does on
+  `aster_forge_auth_pending_sign_ins`.
 - `com.astercosm.forge.config/m20261204_000001_system_config`
   (`aster_forge_config::system::migrations()`, feature `migrations`) — `aster_forge_system_config`.
 - `com.astercosm.forge.auth/m20261203_000001_verification_tokens`
@@ -329,7 +331,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `access_review_due` (in the unreleased `m20261208_000001_accounts` entry, `NOT NULL DEFAULT FALSE`): while it
   is set, new sessions are restricted to `Restriction::ReviewAccess` (after `MustChangePassword`),
   `Sessions::issue_bearer_in` refuses a bearer session (`BearerIssue::Restricted`), and
-  `AccountStore::finish_access_review_in` clears it.
+  `AccountFlows::finish_access_review` (#689) clears it.
   **Breaking for the unreleased account flows:** `AccountHooks` gains `remove_credentials_in`;
   `FlowMail` gains `PasswordChanged`, and `FlowMail::flow` is gone (a link's flow is
   `LinkMail::flow`).
@@ -2033,6 +2035,36 @@ cutover: stop old instances before the new one migrates. (#139)
   `BufferedWriterSnapshot` carries `direct_commit: CommitRisk::{Clear, MayHaveCommitted}` instead of
   `direct_may_have_committed: bool`. `aster_forge_audit::AuditWriterPhaseError::DrainIncomplete`
   carries the same `drain: DrainDeadline`.
+- **Existence and conditional-match answers are enums in `aster_forge_utils` and
+  `aster_forge_webdav` (breaking, #687)** — `aster_forge_utils::http_validators` gains
+  `Existence::{Exists, Missing}`, `EtagMatch::{Matched, NotMatched}` and
+  `IfMatchStrength::{StrongTag, NoStrongTag}`: `if_match_header_matches`,
+  `if_none_match_header_matches`, `if_match_headers_match` and `if_none_match_headers_match` take
+  `resource: Existence` instead of `resource_exists: bool` and return `EtagMatch` (the `_headers_`
+  forms `Option<EtagMatch>`, `None` without the header) instead of `bool` / `Option<bool>`;
+  `if_match_headers_have_strong_tag` is renamed `if_match_headers_strength` and returns
+  `Option<IfMatchStrength>`.
+  `aster_forge_utils::url::normalize_origin` and `normalize_origin_with_additional_schemes` take
+  `OriginWildcard::{Allowed, Refused}` instead of `allow_wildcard: bool`. In
+  `aster_forge_webdav`, every "did it exist" flag is an `Existence` named for when it was observed:
+  `DavConditionalResource::exists` → `existence`, `DavMutationRequest::destination_existed` and
+  `DavMutationOutcome::destination_existed` → `destination_before`,
+  `DavTreeTransferOutcome::Committed { replaced }` → `Committed { destination_before }`,
+  `DavLockAcquireResult::resource_existed` → `resource_before`, and
+  `mutation_success_response(destination_before: Existence)`. `DavPath::join_child` and
+  `path::child_relative_path` take a `DavResourceKind` instead of `is_collection: bool`.
+  `IfStateCondition::{Token, Etag}` carry `sense: IfConditionSense::{Matches, Not}` instead of
+  `negated: bool`. `DavStreamOutcome::{Cancelled, Failed}` and `DavMultiStatusProgress` carry
+  `response_start: DavResponseStart::{NotStarted, Started}` instead of `response_started: bool`.
+  `plan_atomic_proppatch` takes `DavPropertyProtection::{Protected, Writable}` items, and
+  `is_protected_live_property` is replaced by `live_property_protection`, which returns one.
+- **Cache writes answer with enums (breaking, #687)** — `CacheBackend::set_bytes_if_absent`
+  returns `SetIfAbsent::{Claimed, NotClaimed}`, and `CacheBackend::fill_in_group` and `CacheExt::fill`
+  return `FillOutcome::{Stored, NotStored}`, instead of `bool`; both enums are at
+  `aster_forge_cache`'s root, both `#[must_use]`. `NotClaimed` fails closed: it covers a live
+  value, an insert of the key in flight and a full local reservation set, so the caller never
+  acts as the first writer when it cannot tell; a `Claimed` with a TTL of `0` keeps nothing. A
+  product implementing `CacheBackend` (a wrapper that forwards) changes the two return types.
 
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
@@ -2095,9 +2127,11 @@ cutover: stop old instances before the new one migrates. (#139)
 - **The account lifecycle is one explicit state machine (#676, part 1)** —
   `aster_forge_auth::accounts::lifecycle`: an account's `State` (absent, live or deleted; a live
   account's status, standing with its registration window, password, pending address and due
-  review), every `Event`, and the one transition function `next(state, &event) -> Decision`
+  review), every `Event`, and the one transition function `next(state, &mut event) -> Decision`
   (`Next(Transition { state, effects })`, `Refused(Refusal { reason, audits })`, or
-  `Need(fact)`, asked one at a time in the order the flow learns it). `Effects` is laid out in
+  `Need(fact)`, asked one at a time in the order the flow learns it; a `Need` lends the event's
+  slot for its answer as an `Ask`, and `ask.answer(value)` writes only that slot, of that type,
+  so `next` changes nothing else of the event). `Effects` is laid out in
   the lock order, and the account flows' executor is the only writer besides two facts that
   write as they are learned, as before (a rename's name claim, the second factors' removal);
   it checks the account is then in the decided state. This part routes the
@@ -2108,6 +2142,47 @@ cutover: stop old instances before the new one migrates. (#139)
   `AccountEvent` and `NameAfterDeletion` move from `flows` to `accounts::lifecycle`;
   `credentials::NewPasswordHash` is compiled with `accounts`; `FlowError::LifecycleMismatch` is
   new (a decision a flow can't carry out: a Forge bug, the transaction rolls back).
+- **Finishing the access review issues a normal session (#689)** — after a password reset the
+  review session (`Restriction::ReviewAccess`) had no way out:
+  `AccountStore::finish_access_review_in` cleared the account's flag, but nothing replaced the
+  restricted session and a refresh kept its restriction, so every route answered "access review
+  required" until the user signed in again.
+  New `AccountFlows::finish_access_review(&Sessions, &AccessReviewProof, lifetimes, ctx) ->
+  AccessReviewFinish` (`Finished(IssuedSession)`, `NothingToDo`, `SignInAgain`), the one entry:
+  under the session's lock it runs the lifecycle's `Event::FinishAccessReview`, which now also
+  carries the session over (the new effect `lifecycle::Sessions::CarryOver`: the session version
+  moves, every other session and pending sign-in ends, and this session gets a new pair with the
+  restriction the account has now, `MustChangePassword` while a change is due, else none) and
+  audits it (`AccountEvent::AccessReviewFinished`, no mail). With no review due nothing is written;
+  an account that may not sign in is refused (`lifecycle::Reason::MayNotSignIn`, new). Only the
+  session the reset opened may finish (47): `ResetDone::first_factor` marks the session it opens
+  (`opened_by_reset` on the session row, and on the pending sign-in while a second factor is
+  awaited; `SessionOrigin`, `HeldSession::origin`); a second reset moves the version, so only
+  its own session finishes. **While the review is due no other sign-in opens a session** (47,
+  2026-12-11): the lifecycle's new `Event::SignIn` refuses a first factor that is not the reset's
+  (a password, a passkey, an external provider; email codes are a second factor only) with
+  `lifecycle::Reason::AccessReviewInProgress`, answered `SignInLock::AccessReviewInProgress` by
+  `lock_first_factor`; the reset's version move ended every earlier session and pending sign-in,
+  so the reset's session is the account's only one until the review is finished. A session or a
+  pending sign-in the reset did not open meeting a due review (only a hand edit of the database
+  makes one) is a Forge bug: `finish_access_review` answers `FlowError::LifecycleMismatch`, and
+  `continue_sign_in` answers `AccountStoreError::LifecycleMismatch`, both writing nothing (the
+  row expires). **An
+  administrator's temporary password also ends a due review** (47): the administrator vouches for
+  the account, `AdminChange::TemporaryPassword` clears the flag with the password, and
+  `AccountEvent::AccessReviewFinished` is audited beside it with the administrator as the actor;
+  every session ends as before, and the account signs in with the temporary password restricted
+  to the password change. A product that lets only some administrators vouch so refuses the
+  change for the others in `may_administer_in` when `target.access_review_due()`. Any other
+  administrative change that ends the sessions leaves the review due, so the reset's session ends
+  and the owner resets again.
+  **Breaking for the unreleased API:** `AccountStore::finish_access_review_in` is removed;
+  `AccountEvent` gains `AccessReviewFinished`, `lifecycle::Sessions` gains `CarryOver`,
+  `lifecycle::Reason` gains `MayNotSignIn` and `AccessReviewInProgress`,
+  `lifecycle::Event` gains `SignIn`, `SignInLock` gains `AccessReviewInProgress`, and
+  `Event::FinishAccessReview` carries the session's `SessionOrigin` (exhaustive
+  matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is now
+  returned by the sign-in locks (a lifecycle decision a sign-in can't take, a Forge bug).
 
 - **Cloud-files adapters keep the core contract error (breaking, #688)** —
   `LinuxCloudFilesError` and `MacosBridgeError` gain a `Core(CloudFilesCoreError)` variant (as

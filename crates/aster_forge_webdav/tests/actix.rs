@@ -10,6 +10,7 @@
     )
 )]
 
+use aster_forge_utils::http_validators::Existence;
 use std::pin::Pin;
 
 use actix_web::http::{Method, StatusCode};
@@ -355,7 +356,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
             matching_none_match.headers(),
             DavMethod::Get,
             DavConditionalResource {
-                exists: true,
+                existence: Existence::Exists,
                 etag: Some(&etag_a),
                 last_modified: None,
             },
@@ -373,7 +374,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
             mismatching_if_match.headers(),
             DavMethod::Put,
             DavConditionalResource {
-                exists: true,
+                existence: Existence::Exists,
                 etag: Some(&etag_a),
                 last_modified: None,
             },
@@ -390,7 +391,7 @@ fn header_and_precondition_adapter_preserves_success_and_error_contracts() {
         malformed_if_match.headers(),
         DavMethod::Put,
         DavConditionalResource {
-            exists: true,
+            existence: Existence::Exists,
             etag: Some(&etag_a),
             last_modified: None,
         },

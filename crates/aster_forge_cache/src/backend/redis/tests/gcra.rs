@@ -52,7 +52,7 @@ async fn gcra_decides_in_redis_with_the_server_clock_while_it_answers() {
 #[tokio::test]
 async fn gcra_local_fallback_decides_locally_reports_and_counts_while_redis_is_unreachable() {
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let limit = gcra_limit(Duration::from_secs(1), 2);
     let clock = manual_clock(GCRA_T0);
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
@@ -141,7 +141,7 @@ async fn gcra_local_fallback_decides_locally_reports_and_counts_while_redis_is_u
 #[tokio::test]
 async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let limit = gcra_limit(Duration::from_secs(1), 2);
     let clock = manual_clock(crate::rate::gcra::MAX_GCRA_NOW_MICROS + 1);
     assert_eq!(
@@ -185,7 +185,7 @@ async fn gcra_local_fallback_without_a_decision_is_not_counted_as_used() {
 #[tokio::test]
 async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let limit = gcra_limit(Duration::from_secs(1), 2);
     let clock = manual_clock(GCRA_T0);
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
@@ -238,7 +238,7 @@ async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
         crate::GcraDecision::Allowed { remaining: 1 }
     );
     // Once Redis is back, Redis decides; it never saw the refused attempts either.
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     cache.availability.mark_success(cache.availability.epoch());
     assert_eq!(
         cache
@@ -261,7 +261,7 @@ async fn gcra_refuse_is_unavailable_while_redis_is_unreachable() {
 #[tokio::test]
 async fn gcra_command_error_is_no_decision_whatever_the_fallback() {
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_command_errors(true);
+    redis.set_fail_command_errors(Faults::Injected);
     let limit = gcra_limit(Duration::from_secs(1), 1);
     let clock = manual_clock(GCRA_T0);
     for fallback in [crate::GcraFallback::Local, crate::GcraFallback::Refuse] {
@@ -282,8 +282,8 @@ async fn gcra_command_error_is_no_decision_whatever_the_fallback() {
     assert!(cache.redis_unavailable_for().is_none());
     assert_eq!(events(&recorder), []);
     // The local bucket was not touched: an outage now starts it fresh.
-    redis.set_fail_command_errors(false);
-    redis.set_fail_operations(true);
+    redis.set_fail_command_errors(Faults::Cleared);
+    redis.set_fail_operations(Faults::Injected);
     assert_eq!(
         cache
             .gcra_acquire(
@@ -308,7 +308,7 @@ async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
     let (cache, redis, _) = cache_with_recorder();
     let limit = gcra_limit(Duration::from_mins(1), 1);
     let clock = manual_clock(GCRA_T0);
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let first = cache
         .gcra_acquire(
             &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
@@ -322,7 +322,7 @@ async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
     assert!(first.is_allowed());
     assert_eq!(first.source(), crate::GcraSource::LocalFallback);
     // Recovery: Redis answers, for the bucket and for byte calls on the same name.
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     cache.availability.mark_success(cache.availability.epoch());
     let shared = cache
         .gcra_acquire(
@@ -342,7 +342,7 @@ async fn gcra_local_bucket_survives_recovery_and_byte_calls_between_outages() {
         .invalidate_group(&crate::CacheGroup::new("bucket"))
         .await;
     // Second outage: the local bucket is still spent.
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let second = cache
         .gcra_acquire(
             &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
@@ -372,7 +372,7 @@ async fn gcra_full_fallback_map_refuses_and_counts() {
             .with_gcra_capacity(std::num::NonZeroUsize::MIN),
         ..cache
     };
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     let limit = gcra_limit(Duration::from_mins(1), 1);
     let clock = manual_clock(GCRA_T0);
     assert!(

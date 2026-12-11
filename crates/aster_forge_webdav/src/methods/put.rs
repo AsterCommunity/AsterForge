@@ -2,6 +2,7 @@
 //! [RFC 4918 §9.7](https://www.rfc-editor.org/rfc/rfc4918#section-9.7)): Forge runs the method,
 //! the product implements [`DavWriteSystem`].
 
+use aster_forge_utils::http_validators::Existence;
 use std::time::SystemTime;
 
 use bytes::Bytes;
@@ -17,7 +18,8 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use crate::methods::lock::{enforce_parent_unlocked, enforce_unlocked, write_error_response};
 use crate::methods::patch::{DavWritePreconditionError, enforce_write_precondition};
 use crate::methods::resource::{
-    enforce_parent_collection, parent_collection_error_response, resolve_parent,
+    created_or_replaced, enforce_parent_collection, parent_collection_error_response,
+    resolve_parent,
 };
 use crate::ports::backend::{
     DavBackendError, DavBackendErrorKind, DavEntityTag, DavLockSystem, DavMetaData,
@@ -177,7 +179,7 @@ where
         // RFC 9110 §14.5: the content replaces the range at the offset Content-Range names, in
         // the existing representation; it never creates one (a missing target was 409 above).
         let mode = match (
-            write_condition(headers, head.if_header.as_ref(), true),
+            write_condition(headers, head.if_header.as_ref(), Existence::Exists),
             &metadata,
         ) {
             (WriteCondition::ReplaceUnchanged, Some(metadata)) => {
@@ -201,7 +203,12 @@ where
         )
         .await;
     }
-    let mode = match write_condition(headers, head.if_header.as_ref(), metadata.is_some()) {
+    let existence = if metadata.is_some() {
+        Existence::Exists
+    } else {
+        Existence::Missing
+    };
+    let mode = match write_condition(headers, head.if_header.as_ref(), existence) {
         WriteCondition::CreateOrReplace => DavWriteMode::CreateOrReplace,
         WriteCondition::CreateOnly => DavWriteMode::CreateOnly,
         WriteCondition::ReplaceOnly => DavWriteMode::ReplaceOnly,
@@ -260,7 +267,7 @@ pub(crate) enum WriteCondition {
 pub(crate) fn write_condition(
     headers: &HeaderMap,
     if_header: Option<&IfHeader>,
-    exists: bool,
+    resource: Existence,
 ) -> WriteCondition {
     let if_match_any = header_equals(headers, IF_MATCH, "*");
     let if_etag = if_header.is_some_and(|header| {
@@ -276,11 +283,11 @@ pub(crate) fn write_condition(
         || headers.contains_key(IF_NONE_MATCH)
         || headers.contains_key(IF_UNMODIFIED_SINCE)
         || if_etag;
-    match (exists, if_match_any, other) {
+    match (resource, if_match_any, other) {
         (_, false, false) => WriteCondition::CreateOrReplace,
-        (false, _, _) => WriteCondition::CreateOnly,
-        (true, true, false) => WriteCondition::ReplaceOnly,
-        (true, _, true) => WriteCondition::ReplaceUnchanged,
+        (Existence::Missing, _, _) => WriteCondition::CreateOnly,
+        (Existence::Exists, true, false) => WriteCondition::ReplaceOnly,
+        (Existence::Exists, _, true) => WriteCondition::ReplaceUnchanged,
     }
 }
 
@@ -326,7 +333,7 @@ pub(crate) enum DavPutWritePlan {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DavPutPlan {
     /// Whether the target had a stored representation before this request.
-    pub resource_existed: bool,
+    pub resource_before: Existence,
     /// Content-Length declared by the request, used only as a size hint.
     pub content_length_hint: Option<u64>,
     /// Write operation the product adapter must execute.
@@ -387,14 +394,14 @@ pub(crate) fn plan_put_request(
             etag,
             last_modified,
         } => DavConditionalResource {
-            exists: true,
+            existence: Existence::Exists,
             etag,
             last_modified,
         },
         DavPutResourceState::Collection => return Err(DavPutPlanError::CollectionTarget),
     };
     let (write, precondition) = plan_put_write(snapshot, headers)?;
-    if write != DavPutWritePlan::Replace && !resource.exists {
+    if write != DavPutWritePlan::Replace && resource.existence == Existence::Missing {
         return Err(DavPutPlanError::PartialTargetMissing);
     }
     enforce_write_precondition(precondition, headers).map_err(|error| match error {
@@ -416,7 +423,7 @@ pub(crate) fn plan_put_request(
         DavPutWritePlan::Replace => content_length_hint(headers),
     };
     Ok(DavPutPlan {
-        resource_existed: resource.exists,
+        resource_before: resource.existence,
         content_length_hint,
         write,
     })
@@ -550,10 +557,11 @@ pub(crate) fn put_success_response(
     prefix: &str,
     path: &DavPath,
 ) -> Result<DavResponse, DavPutResponseError> {
-    if plan.resource_existed {
-        return Ok(DavResponse::empty(StatusCode::NO_CONTENT));
+    let status = created_or_replaced(plan.resource_before);
+    let mut response = DavResponse::empty(status);
+    if status != StatusCode::CREATED {
+        return Ok(response);
     }
-    let mut response = DavResponse::empty(StatusCode::CREATED);
     #[expect(
         clippy::map_err_ignore,
         reason = "`InvalidHeaderValue` only says the href is no header value, which the unit error \

@@ -294,17 +294,28 @@ pub fn normalize_http_base_url(
     Ok(Some(normalized))
 }
 
+/// Whether [`normalize_origin`] accepts the wildcard origin `*` (a CORS allowlist does; a single
+/// request or site origin never does).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OriginWildcard {
+    /// `*` is returned unchanged.
+    Allowed,
+    /// `*` is malformed, like any other value that is not an origin.
+    Refused,
+}
+
 /// Normalizes an HTTP origin for CORS and public-site comparisons.
 ///
 /// The returned value is lowercase `scheme://authority`. Paths other than `/`, query strings,
-/// fragments, and userinfo are rejected. When `allow_wildcard` is true, `*` is returned unchanged.
+/// fragments, and userinfo are rejected. With [`OriginWildcard::Allowed`], `*` is returned
+/// unchanged.
 ///
 /// # Errors
 ///
 /// Returns an error when the origin is empty, malformed, lacks an HTTP(S) scheme or authority, or
 /// contains userinfo, a query, or a non-root path.
-pub fn normalize_origin(origin: &str, allow_wildcard: bool) -> Result<String> {
-    normalize_origin_with_additional_schemes(origin, allow_wildcard, &[])
+pub fn normalize_origin(origin: &str, wildcard: OriginWildcard) -> Result<String> {
+    normalize_origin_with_additional_schemes(origin, wildcard, &[])
 }
 
 /// Normalizes an origin while accepting explicitly selected non-HTTP schemes.
@@ -318,7 +329,7 @@ pub fn normalize_origin(origin: &str, allow_wildcard: bool) -> Result<String> {
 /// `additional_schemes`, it has no authority, or it contains userinfo, a query, or a non-root path.
 pub fn normalize_origin_with_additional_schemes(
     origin: &str,
-    allow_wildcard: bool,
+    wildcard: OriginWildcard,
     additional_schemes: &[&str],
 ) -> Result<String> {
     const FIELD: &str = "origin";
@@ -327,7 +338,7 @@ pub fn normalize_origin_with_additional_schemes(
         return Err(invalid(FIELD, UrlProblem::Empty));
     }
 
-    if allow_wildcard && trimmed == "*" {
+    if wildcard == OriginWildcard::Allowed && trimmed == "*" {
         return Ok("*".to_string());
     }
 
@@ -418,7 +429,7 @@ pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
         return Err(invalid(PUBLIC_SITE_URL, UrlProblem::Wildcard));
     }
 
-    normalize_origin(origin, false).map_err(|error| match error {
+    normalize_origin(origin, OriginWildcard::Refused).map_err(|error| match error {
         UtilsError::InvalidUrl { problem, .. } => invalid(PUBLIC_SITE_URL, problem),
         other @ (UtilsError::InvalidNumber { .. }
         | UtilsError::PathOutsideBaseDir
@@ -504,7 +515,8 @@ pub fn public_site_origin_for_request(
         return None;
     }
 
-    let request_origin = normalize_origin(&format!("{scheme}://{host}"), false).ok();
+    let request_origin =
+        normalize_origin(&format!("{scheme}://{host}"), OriginWildcard::Refused).ok();
     if let Some(request_origin) = request_origin
         && origins.iter().any(|origin| origin == &request_origin)
     {
@@ -530,9 +542,9 @@ pub fn join_origin_and_path(base: &str, path: &str) -> String {
 mod tests {
     use super::UrlProblem;
     use super::{
-        HttpBaseUrlOptions, PublicSiteOrigins, has_http_scheme, is_https_or_loopback_http,
-        normalize_http_base_url, normalize_origin, parse_url, public_site_origin_for_request,
-        url_with_credentials,
+        HttpBaseUrlOptions, OriginWildcard, PublicSiteOrigins, has_http_scheme,
+        is_https_or_loopback_http, normalize_http_base_url, normalize_origin, parse_url,
+        public_site_origin_for_request, url_with_credentials,
     };
     use crate::UtilsError;
     use percent_encoding::percent_decode_str;
@@ -748,15 +760,15 @@ mod tests {
     #[test]
     fn normalize_origin_trims_trailing_slash_and_lowercases() {
         assert_eq!(
-            normalize_origin(" HTTPS://Example.COM:8443/ ", false).unwrap(),
+            normalize_origin(" HTTPS://Example.COM:8443/ ", OriginWildcard::Refused).unwrap(),
             "https://example.com:8443"
         );
     }
 
     #[test]
     fn normalize_origin_accepts_wildcard_only_when_allowed() {
-        assert_eq!(normalize_origin("*", true).unwrap(), "*");
-        assert!(normalize_origin("*", false).is_err());
+        assert_eq!(normalize_origin("*", OriginWildcard::Allowed).unwrap(), "*");
+        assert!(normalize_origin("*", OriginWildcard::Refused).is_err());
     }
 
     #[test]
@@ -770,7 +782,7 @@ mod tests {
             ("app.example.com", UrlProblem::MissingScheme),
             ("https://bad host", UrlProblem::MalformedOrigin),
         ] {
-            let error = normalize_origin(origin, false).unwrap_err();
+            let error = normalize_origin(origin, OriginWildcard::Refused).unwrap_err();
             assert_eq!(
                 error,
                 UtilsError::InvalidUrl {
@@ -783,7 +795,7 @@ mod tests {
                 assert!(!error.to_string().contains(origin.trim()), "{error}");
             }
         }
-        assert!(normalize_origin("https:///missing-host", false).is_err());
+        assert!(normalize_origin("https:///missing-host", OriginWildcard::Refused).is_err());
     }
 
     #[test]
@@ -791,11 +803,11 @@ mod tests {
         use super::normalize_origin_with_additional_schemes;
 
         let extension_origin = "chrome-extension://iikmkjmpaadaobahmlepeloendndfphd";
-        assert!(normalize_origin(extension_origin, false).is_err());
+        assert!(normalize_origin(extension_origin, OriginWildcard::Refused).is_err());
         assert_eq!(
             normalize_origin_with_additional_schemes(
                 extension_origin,
-                false,
+                OriginWildcard::Refused,
                 &["chrome-extension"],
             )
             .unwrap(),
@@ -804,7 +816,7 @@ mod tests {
         assert!(
             normalize_origin_with_additional_schemes(
                 "custom-extension://example",
-                false,
+                OriginWildcard::Refused,
                 &["chrome-extension"],
             )
             .is_err()

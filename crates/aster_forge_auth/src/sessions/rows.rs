@@ -35,16 +35,14 @@ pub(super) fn restriction_of(name: &str) -> Option<Restriction> {
     }
 }
 
-/// The restriction a new session of `account` gets: fixed at issue, from the account. A due
-/// password change comes first, then a due access review (after a reset).
+/// The restriction a new session of `account` gets: fixed at issue, from the account, by the
+/// lifecycle's one rule (`Live::restriction`: a due password change first, then a due access
+/// review).
 pub(super) const fn restriction_for(account: &Account) -> Restriction {
-    if account.must_change_password() {
-        Restriction::MustChangePassword
-    } else if account.access_review_due() {
-        Restriction::ReviewAccess
-    } else {
-        Restriction::None
-    }
+    crate::accounts::lifecycle::restriction(
+        account.must_change_password(),
+        crate::accounts::lifecycle::AccessReview::of(account),
+    )
 }
 
 /// The stored name of `credential`.

@@ -7,8 +7,10 @@
 //! measured there, each flow is at or below what it took before the lifecycle (master).
 
 use aster_forge_auth::accounts::lifecycle::{AdminChange, NameAfterDeletion};
-use aster_forge_auth::flows::{AccountDeletion, FlowError, NameRelease};
-use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock, Recency};
+use aster_forge_auth::flows::{AccessReviewFinish, AccountDeletion, FlowError, NameRelease};
+use aster_forge_auth::sessions::{AccessReviewProof, Actor, AdminLock, DeletedAdminLock, Recency};
+
+use super::admin::{LIFETIMES, sessions, sign_in};
 
 use super::*;
 
@@ -19,6 +21,10 @@ const DELETE: usize = 7700;
 /// `release_deleted_name_in`: 6872 bytes reached on 1.95.0 (stable 1.100: 6744; master there:
 /// 6768).
 const RELEASE: usize = 6900;
+/// `finish_access_review` (#689): 3992 bytes reached on 1.95.0 (stable 1.100: 3504; new). It
+/// runs its own transaction, each attempt boxed (as `change_password`), so this is what a
+/// product's handler nests.
+const FINISH_REVIEW: usize = 4000;
 
 pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     let (database, db) = Backend::Sqlite.open().await;
@@ -75,11 +81,37 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     })
     .await
     .expect("released");
+    let finish = finish_review_size(&world, &flows).await;
     assert!(
-        administer <= ADMINISTER && delete <= DELETE && release <= RELEASE,
+        administer <= ADMINISTER
+            && delete <= DELETE
+            && release <= RELEASE
+            && finish <= FINISH_REVIEW,
         "administer_in {administer} bytes (budget {ADMINISTER}), delete_account_in {delete} \
-         ({DELETE}), release_deleted_name_in {release} ({RELEASE})"
+         ({DELETE}), release_deleted_name_in {release} ({RELEASE}), finish_access_review \
+         {finish} ({FINISH_REVIEW})"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// The size of `finish_access_review`'s future, asked in a full session of a second account (no
+/// review due: the size doesn't depend on the answer).
+async fn finish_review_size(world: &World, flows: &AccountFlows<Hooks>) -> usize {
+    seed(&world.db, 2, "proven", "active").await;
+    let sessions = sessions(world).await;
+    let (token, _) = sign_in(world, &sessions, 2).await;
+    let live = sessions
+        .live(&token)
+        .await
+        .expect("live")
+        .expect("a live session");
+    let proof = AccessReviewProof::new(&live).expect("a full session");
+    let finish = flows.finish_access_review(&sessions, &proof, LIFETIMES, &"finish");
+    let size = std::mem::size_of_val(&finish);
+    assert!(matches!(
+        finish.await.expect("finish"),
+        AccessReviewFinish::NothingToDo
+    ));
+    size
 }

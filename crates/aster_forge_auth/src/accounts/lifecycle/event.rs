@@ -37,9 +37,34 @@ pub enum Event<'a> {
         /// The product's `remove_unactivated_in`.
         remove: Option<ExpiredRegistration>,
     },
-    /// The product finished the account's access review
-    /// ([`crate::accounts::AccountStore::finish_access_review_in`]).
-    FinishAccessReview,
+    /// The account's owner finishes the access review in a session
+    /// (`AccountFlows::finish_access_review`): only the session the password reset opened may.
+    /// The other way a review ends is an administrator's [`AdminChange::TemporaryPassword`].
+    FinishAccessReview {
+        /// How the session it is asked in was opened, as its row says under the account's lock.
+        session: SessionOrigin,
+    },
+    /// A first factor asks to open a session (`AccountStore::lock_first_factor`), or a pending
+    /// sign-in is continued to its second factor (`AccountStore::continue_sign_in`): while the
+    /// access review a password reset made due runs, only the reset's sign-in may.
+    SignIn {
+        /// How the sign-in was started: its first factor's, or its pending row's.
+        origin: SessionOrigin,
+    },
+}
+
+/// How a browser session was opened, kept on its row (and on a sign-in waiting for its second
+/// factor): by a sign-in, or by the first factor a password reset gave
+/// (`ResetDone::first_factor`). While the access review that reset made due runs, only the
+/// latter signs in ([`Event::SignIn`]) and only its session finishes the review
+/// ([`Event::FinishAccessReview`]). A second reset moves the session version, so the sessions an
+/// earlier reset opened end with it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SessionOrigin {
+    /// A sign-in: a password, a passkey, an external provider.
+    SignIn,
+    /// The first factor of a password reset.
+    PasswordReset,
 }
 
 /// A product's answer to whether a change may be made (`AccountHooks::may_administer_in`,
@@ -217,6 +242,15 @@ pub enum AdminChange<'a> {
     /// [`OtherWaysIn::Remove`] also removes what gives access without a sign-in. The standing
     /// stays: an account awaiting activation still can't sign in, so batch
     /// [`AdminChange::Activate`] with it. A disabled account is refused.
+    ///
+    /// It also ends an access review a password reset made due (47, #689): the administrator
+    /// vouches for the account, which signs in with the temporary password, restricted to the
+    /// password change (`Restriction::MustChangePassword`), and not to the review. Audited as
+    /// `AccountEvent::AccessReviewFinished` too, with the administrator as the actor. A product
+    /// that lets only some administrators vouch so refuses the change for the others in
+    /// `AccountHooks::may_administer_in` when the target's `Account::access_review_due()`. Every
+    /// other change that ends the sessions during a review leaves it due, and ends the reset's
+    /// session with the rest: the owner resets the password again.
     TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
     /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
     /// link. Already in that status: nothing to do.

@@ -29,9 +29,16 @@ impl DavCapabilityProvider for CompleteProvider {
     );
 }
 
+/// Which declaration [`CompleteProvider`] makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Complete,
+    Minimal,
+}
+
 impl CompleteProvider {
-    /// The full declaration, or with `minimal` a runtime subset of it.
-    fn declaration(minimal: bool) -> DavCapabilityDeclaration {
+    /// The full declaration, or with `Profile::Minimal` a runtime subset of it.
+    fn declaration(profile: Profile) -> DavCapabilityDeclaration {
         let mut declaration = declaration(
             DavResourceState::Collection,
             &[
@@ -56,7 +63,7 @@ impl CompleteProvider {
         declaration.search = DavSearchCapabilities {
             grammars: &[DavSearchGrammar::BASICSEARCH],
         };
-        if minimal {
+        if profile == Profile::Minimal {
             declaration.extensions = DavExtensionSet::from_packages(&[
                 DavExtensionPackage::Quota,
                 DavExtensionPackage::Prefer,
@@ -72,16 +79,18 @@ impl CompleteProvider {
 
 #[test]
 fn aggregate_profile_compiles_from_marker_traits_and_runtime_can_select_a_subset() {
-    let complete = plan_capabilities::<CompleteProvider>(CompleteProvider::declaration(false))
-        .expect("complete profile");
+    let complete =
+        plan_capabilities::<CompleteProvider>(CompleteProvider::declaration(Profile::Complete))
+            .expect("complete profile");
     assert_eq!(
         complete.dav_header().expect("DAV header"),
         "1, 3, version-control"
     );
     assert_eq!(complete.preferences(), DavPreferenceSet::all());
 
-    let subset = plan_capabilities::<CompleteProvider>(CompleteProvider::declaration(true))
-        .expect("runtime subset");
+    let subset =
+        plan_capabilities::<CompleteProvider>(CompleteProvider::declaration(Profile::Minimal))
+            .expect("runtime subset");
     assert!(subset.supports_extension(DavExtensionPackage::Quota));
     assert!(!subset.supports_extension(DavExtensionPackage::Search));
 }

@@ -78,13 +78,13 @@ const fn out_of_range(field: &'static str, target: &'static str) -> UtilsError {
     invalid(field, NumberProblem::OutOfRange { target })
 }
 
-/// The error for a signed value that does not fit in an unsigned `target`.
+/// The error for a signed `value` that does not fit in an unsigned `target`.
 const fn negative_or_out_of_range(
     field: &'static str,
-    negative: bool,
+    value: i64,
     target: &'static str,
 ) -> UtilsError {
-    if negative {
+    if value < 0 {
         invalid(field, NumberProblem::Negative)
     } else {
         out_of_range(field, target)
@@ -109,7 +109,7 @@ pub fn bytes_to_usize(bytes: i64, field: &'static str) -> Result<usize> {
 /// the current platform.
 pub fn i32_to_usize(value: i32, field: &'static str) -> Result<usize> {
     convert(value, || {
-        negative_or_out_of_range(field, value < 0, "usize")
+        negative_or_out_of_range(field, i64::from(value), "usize")
     })
 }
 
@@ -129,9 +129,7 @@ pub fn i64_to_i32(value: i64, field: &'static str) -> Result<i32> {
 /// Returns [`UtilsError::InvalidNumber`] when `value` is negative or does not fit in `usize` on
 /// the current platform.
 pub fn i64_to_usize(value: i64, field: &'static str) -> Result<usize> {
-    convert(value, || {
-        negative_or_out_of_range(field, value < 0, "usize")
-    })
+    convert(value, || negative_or_out_of_range(field, value, "usize"))
 }
 
 /// Converts `i64` to `u64`.

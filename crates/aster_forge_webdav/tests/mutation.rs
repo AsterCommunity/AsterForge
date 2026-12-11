@@ -9,6 +9,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_utils::http_validators::Existence;
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -298,7 +299,7 @@ fn request(operation: DavMutationOperation) -> DavMutationRequest {
         destination: (operation != DavMutationOperation::Delete)
             .then(|| DavPath::new("/destination/").unwrap()),
         destination_kind: None,
-        destination_existed: false,
+        destination_before: Existence::Missing,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     }

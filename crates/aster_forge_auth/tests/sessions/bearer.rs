@@ -2,7 +2,6 @@
 //! with a fence, capped per account, revoked apart from browser sessions, and never acting as a
 //! signed-in user.
 
-use aster_forge_auth::sessions::AccessReviewProof;
 use aster_forge_auth::sessions::BearerSessions;
 use aster_forge_auth::sessions::{Actor, AdminLock};
 use aster_forge_auth::sessions::{BearerIssue, IssuedBearer, SessionCredential};
@@ -12,6 +11,16 @@ use super::*;
 /// A launcher token lives a day.
 pub(super) const BEARER_LIFETIME: TokenLifetime = TokenLifetime::secs::<86_400>();
 
+/// Why a launcher's sign-in got no bearer session.
+#[derive(Debug, PartialEq, Eq)]
+enum NoBearer {
+    /// The sign-in waits for the access review a password reset made due (only the reset's
+    /// sign-in opens a session meanwhile).
+    AccessReviewInProgress,
+    /// Its sessions would be restricted, which a launcher can't act on.
+    Restricted(Restriction),
+}
+
 /// What issuing a bearer session of `account` the real way at `signed_in` gives, keeping at most
 /// `keep` per account.
 async fn issue_bearer(
@@ -19,7 +28,7 @@ async fn issue_bearer(
     account: &Account,
     signed_in: i64,
     keep: BearerSessions,
-) -> Result<IssuedBearer, Restriction> {
+) -> Result<IssuedBearer, NoBearer> {
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
@@ -30,20 +39,24 @@ async fn issue_bearer(
         .expect("no second factors");
     let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
-            panic!("the account may sign in");
+        let pending = match accounts.lock_first_factor(auth, &factor).await? {
+            SignInLock::Pending(pending) => pending,
+            SignInLock::AccessReviewInProgress => {
+                return Ok::<_, AccountStoreError>(Err(NoBearer::AccessReviewInProgress));
+            }
+            SignInLock::Refused => panic!("the account may sign in"),
         };
         let signed_in = no_second
             .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
             .await?
             .expect("signed in");
-        Ok::<_, AccountStoreError>(
+        Ok(
             match sessions
                 .issue_bearer_in(signed_in, BEARER_LIFETIME, keep)
                 .await?
             {
                 BearerIssue::Issued(_, issued) => Ok(issued),
-                BearerIssue::Restricted(_, restriction) => Err(restriction),
+                BearerIssue::Restricted(_, restriction) => Err(NoBearer::Restricted(restriction)),
             },
         )
     })
@@ -338,20 +351,29 @@ pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
     close(database, db).await;
 }
 
-/// An account that must change its password, or whose access review is due (after a password
-/// reset), gets no bearer session: a launcher can't act on either restriction, and a due
-/// password change comes first. Nothing is written. Its browser session is restricted to the
-/// review, which an `AccessReviewProof` accepts and a `SessionProof` refuses; once the review is
-/// finished under that session's lock, the launcher gets its session.
+/// An account that must change its password gets no bearer session: a launcher can't act on the
+/// restriction. One whose access review is due (after a password reset) gets none either, and
+/// earlier: no sign-in but the reset's goes on during the review, even with a password change
+/// due too. Nothing is written. With the stored flags cleared (set directly: this store test has
+/// no flows) the launcher gets its session: the refusal reads the account, not something kept
+/// elsewhere. The review's own session, its proof and the finish are
+/// `tests/flows/access_review.rs` (`a_finished_review_goes_on_unrestricted`).
 pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let refused = async |db: &DatabaseConnection, restriction: Restriction, why: &str| {
+    let set = async |db: &DatabaseConnection, columns: &str| {
+        execute(
+            db,
+            &format!("UPDATE {TABLE} SET {columns} WHERE id = {}", alice.id()),
+        )
+        .await;
+    };
+    let refused = async |db: &DatabaseConnection, why: NoBearer| {
         let restricted = locked(db, &store, alice.id()).await.expect("live");
         assert_eq!(
             issue_bearer(db, &restricted, T0, KEEP).await.err(),
-            Some(restriction),
-            "{why}: refused as restricted"
+            Some(why),
+            "refused"
         );
         assert!(
             sessions_at(db, T0)
@@ -360,48 +382,17 @@ pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend
                 .await
                 .expect("list")
                 .is_empty(),
-            "{why}: nothing written"
+            "nothing written"
         );
     };
-    execute(
-        &db,
-        &format!(
-            "UPDATE {TABLE} SET must_change_password = TRUE, access_review_due = TRUE \
-             WHERE id = {}",
-            alice.id()
-        ),
-    )
-    .await;
-    refused(&db, Restriction::MustChangePassword, "both due").await;
-    execute(
-        &db,
-        &format!(
-            "UPDATE {TABLE} SET must_change_password = FALSE WHERE id = {}",
-            alice.id()
-        ),
-    )
-    .await;
-    refused(&db, Restriction::ReviewAccess, "the review due").await;
-
-    let reviewing = locked(&db, &store, alice.id()).await.expect("live");
-    let (_, live) = live_session(&db, &reviewing, T0).await;
-    assert_eq!(live.restriction(), Restriction::ReviewAccess);
-    assert!(SessionProof::new(&live).is_err(), "not a full session");
-    let proof = AccessReviewProof::new(&live).expect("the review's session");
-    with_transaction(&AuthConnection::new(&db), async |auth| {
-        let SessionLock::Held(session) = store.lock_session(auth, &proof, Recency::Any).await?
-        else {
-            panic!("the review's session is live");
-        };
-        let mut held = session.into_held();
-        store.finish_access_review_in(&mut held).await?;
-        assert!(!held.account().access_review_due());
-        Ok::<_, AccountStoreError>(())
-    })
-    .await
-    .expect("the review finished");
+    set(&db, "must_change_password = TRUE").await;
+    refused(&db, NoBearer::Restricted(Restriction::MustChangePassword)).await;
+    set(&db, "access_review_due = TRUE").await;
+    refused(&db, NoBearer::AccessReviewInProgress).await;
+    set(&db, "must_change_password = FALSE").await;
+    refused(&db, NoBearer::AccessReviewInProgress).await;
+    set(&db, "access_review_due = FALSE").await;
     let reviewed = locked(&db, &store, alice.id()).await.expect("live");
-    assert!(!reviewed.access_review_due(), "stored");
     assert!(
         issue_bearer(&db, &reviewed, T0, KEEP).await.is_ok(),
         "the launcher signs in after the review"
