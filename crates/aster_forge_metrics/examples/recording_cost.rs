@@ -1,7 +1,8 @@
 //! Run with `cargo run --release -p aster_forge_metrics --features backend-prometheus --example recording_cost`.
 #![expect(clippy::print_stdout, reason = "a cost probe prints its measurement")]
 use aster_forge_metrics::{
-    MetricDescriptor, MetricResult, MetricsProvider, ProductCounter, ProductGauge, ProductHistogram,
+    MetricDescriptor, MetricError, MetricResult, MetricsProvider, ProductCounter, ProductGauge,
+    ProductHistogram,
 };
 use std::{hint::black_box, time::Instant};
 
@@ -39,9 +40,13 @@ fn main() -> MetricResult<()> {
                 &["mode"],
             ),
         ])?;
-        let counter = ProductCounter::from_handle(handles[0].clone())?;
-        let gauge = ProductGauge::from_handle(handles[1].clone())?;
-        let histogram = ProductHistogram::from_handle(handles[2].clone())?;
+        // `register_batch` returns one handle per descriptor, in order.
+        let [counter, gauge, histogram] = handles.as_slice() else {
+            return Err(MetricError::InvalidDescriptor);
+        };
+        let counter = ProductCounter::from_handle(counter.clone())?;
+        let gauge = ProductGauge::from_handle(gauge.clone())?;
+        let histogram = ProductHistogram::from_handle(histogram.clone())?;
         let mode = if enabled { "prometheus" } else { "noop" };
         measure(&format!("{mode}/counter"), || {
             black_box(&counter).inc(black_box(&["direct"]), black_box(1));

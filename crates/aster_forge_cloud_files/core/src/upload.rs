@@ -264,7 +264,8 @@ impl ContentUploadChunk {
 
     /// Returns the exclusive end acknowledged when this chunk commits exactly.
     pub const fn end_exclusive(&self) -> u64 {
-        self.offset + self.byte_len
+        // Never saturates: construction refuses a chunk whose end exceeds `u64`.
+        self.offset.saturating_add(self.byte_len)
     }
 
     /// Returns the complete immutable snapshot size.
@@ -557,8 +558,11 @@ impl ContentUploadRunner {
                     )?;
                     session.validate_for(record.intent())?;
                     if session.accepted_offset() < record.intent().snapshot().size() {
-                        let remaining =
-                            record.intent().snapshot().size() - session.accepted_offset();
+                        let remaining = record
+                            .intent()
+                            .snapshot()
+                            .size()
+                            .saturating_sub(session.accepted_offset());
                         let length = remaining.min(self.chunk_size.get() as u64);
                         let bytes = source
                             .read_snapshot(

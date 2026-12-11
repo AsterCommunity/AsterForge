@@ -68,15 +68,9 @@ pub(crate) async fn an_administrator_whose_sessions_end_while_waiting_signs_in_a
 ) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     assert!(alice.id() < bob.id());
     let admin = session_of(&db, &bob, T0).await;
     let mut connections = independent_connections(&database, 2).await;
@@ -121,15 +115,9 @@ pub(crate) async fn an_administrator_whose_sessions_end_while_waiting_signs_in_a
 pub(crate) async fn the_administrator_reads_the_clock_after_both_locks(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let admin = session_of(&db, &bob, T0).await;
     let clock = Arc::new(LockAwareClock::new(T0 + 1, T0 + 9));
     let waiting = ready_store(&db, clock.clone()).await;

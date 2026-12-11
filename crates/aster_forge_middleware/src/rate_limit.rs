@@ -250,6 +250,11 @@ impl<C: Clock> NormalizedStringRateLimiter<C> {
 
     /// Checks a raw key after trimming whitespace and lowercasing it: `Some` with the retry
     /// delay when the request must be refused.
+    #[expect(
+        clippy::future_not_send,
+        reason = "generic over the clock `C`: the future is `Send` exactly when `C` is `Send + \
+                  Sync`, as every real clock is"
+    )]
     pub async fn check(&self, raw_key: &str) -> Option<RateLimitRejection> {
         if !self.enabled {
             return None;

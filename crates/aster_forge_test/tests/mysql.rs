@@ -1,5 +1,9 @@
 //! `MySQL` test container contracts: reusable startup, database provisioning, and
 //! connection-cache tuning against a real server.
+#![cfg_attr(
+    feature = "mysql",
+    expect(clippy::string_slice, reason = "test code: a panic fails the test")
+)]
 #![cfg(feature = "mysql")]
 
 mod common;

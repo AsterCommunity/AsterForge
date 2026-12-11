@@ -132,8 +132,8 @@ impl SmtpTestContainer {
             .await
             .expect("failed to decode Mailpit messages response");
         assert!(status.is_success(), "Mailpit API failed: {body}");
-        body["total"]
-            .as_u64()
+        body.get("total")
+            .and_then(serde_json::Value::as_u64)
             .expect("Mailpit response should include total")
     }
 }

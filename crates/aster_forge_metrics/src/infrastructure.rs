@@ -608,6 +608,7 @@ fn sample_system_metrics(
 }
 
 #[cfg(all(test, feature = "backend-prometheus"))]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::*;
     use std::time::Duration;

@@ -20,6 +20,13 @@ fn main() {
 }
 
 #[cfg(windows)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    clippy::map_err_ignore,
+    reason = "an in-memory example fixture, held to the test-code standard: its failures map to \
+              fixed backend kinds, and a panic ends the example"
+)]
 mod windows_example {
     use std::{
         collections::HashMap,

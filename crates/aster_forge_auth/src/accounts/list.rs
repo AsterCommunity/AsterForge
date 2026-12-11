@@ -17,21 +17,50 @@ pub const PAGE_LIMIT_MAX: u64 = 100;
 /// The longest search term, in bytes: the longest address.
 pub const SEARCH_TERM_MAX_BYTES: usize = 254;
 
-/// [`EmailStanding`](super::EmailStanding) without the time of the proof: what an administrator
-/// filters accounts by.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StandingKind {
-    /// Registered and not activated yet.
-    AwaitingActivation,
-    /// Nobody vouched for the address.
-    Unchecked,
-    /// Accepted without a mail.
-    Assumed,
-    /// Proven by its owner.
-    Proven,
+/// Declares [`StandingKind`] and `StandingKind::ALL` from one list of variants, so no standing
+/// can be missing from `ALL`: the session count's SQL builds its whitelist of standings that may
+/// sign in from it, and a standing left out would silently not be counted.
+macro_rules! standing_kinds {
+    ($(#[$attribute:meta])* pub enum StandingKind { $($(#[$doc:meta])* $variant:ident,)+ }) => {
+        $(#[$attribute])*
+        pub enum StandingKind {
+            $($(#[$doc])* $variant,)+
+        }
+
+        impl StandingKind {
+            /// Every standing, in declaration order: the source of the session count's whitelist.
+            pub(crate) const ALL: &'static [Self] = &[$(Self::$variant),+];
+        }
+    };
+}
+
+standing_kinds! {
+    /// [`EmailStanding`](super::EmailStanding) without the time of the proof: what an
+    /// administrator filters accounts by.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum StandingKind {
+        /// Registered and not activated yet.
+        AwaitingActivation,
+        /// Nobody vouched for the address.
+        Unchecked,
+        /// Accepted without a mail.
+        Assumed,
+        /// Proven by its owner.
+        Proven,
+    }
 }
 
 impl StandingKind {
+    /// Whether an account with this standing may sign in (its status decides too): the one copy
+    /// of the rule, which [`EmailStanding::may_sign_in`](super::EmailStanding::may_sign_in) and
+    /// the session count's SQL both take.
+    pub(crate) const fn may_sign_in(self) -> bool {
+        match self {
+            Self::AwaitingActivation => false,
+            Self::Unchecked | Self::Assumed | Self::Proven => true,
+        }
+    }
+
     /// The stored and logged name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

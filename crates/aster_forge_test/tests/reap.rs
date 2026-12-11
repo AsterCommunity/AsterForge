@@ -1,6 +1,10 @@
 //! Container reaping against a real Docker daemon: a labelled container whose checkout was
 //! deleted is removed with its anonymous volume, while a live checkout's container and an
 //! unlabelled container survive, also when two suites reap at once.
+#![cfg_attr(
+    feature = "containers",
+    expect(clippy::string_slice, reason = "test code: a panic fails the test")
+)]
 #![cfg(feature = "containers")]
 
 use aster_forge_test::reap::{CHECKOUT_LABEL, SUITE_LABEL, reap_orphaned_containers};

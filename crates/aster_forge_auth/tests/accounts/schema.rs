@@ -28,11 +28,7 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             FIRST_ACCOUNT
         ]
     );
-    let store = AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store");
+    let store = AccountStore::connect(&ready, ()).expect("store");
     assert!(
         !store.any_ever_in(&db).await.expect("any"),
         "no account yet"
@@ -52,11 +48,7 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
     )
     .await
     .expect("no domain");
-    let error = AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect_err("accounts not extended");
+    let error = AccountStore::connect(&ready, ()).expect_err("accounts not extended");
     assert_eq!(error.domain(), &ACCOUNTS_DOMAIN);
     assert_eq!(
         error.unverified(),
@@ -136,15 +128,9 @@ pub(super) async fn compared_columns_are_byte_exact(backend: Backend) {
 pub(super) async fn a_corrupt_row_is_refused_not_guessed(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let corrupt = |result: Result<Option<Account>, AccountStoreError>, column: &str| match result {
         Err(AccountStoreError::CorruptRow {
             account,

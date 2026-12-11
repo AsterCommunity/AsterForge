@@ -1,4 +1,9 @@
 //! Package-local read-only backend for the Linux engine contract.
+#![expect(
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 use std::collections::HashMap;
 
 use aster_forge_cloud_files_core::{

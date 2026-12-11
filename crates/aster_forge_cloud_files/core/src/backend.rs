@@ -54,7 +54,8 @@ impl ByteRange {
     /// Returns the exclusive range end. Construction guarantees this addition cannot overflow.
     #[must_use]
     pub const fn end_exclusive(self) -> u64 {
-        self.offset + self.length.get()
+        // Never saturates: `new` refuses a range whose end exceeds `u64`.
+        self.offset.saturating_add(self.length.get())
     }
 
     /// Returns the smallest range covering two already validated ranges.
@@ -64,7 +65,8 @@ impl ByteRange {
         } else {
             (other, self.end_exclusive().max(other.end_exclusive()))
         };
-        let extension = end - first.end_exclusive();
+        // `end` is the larger of both ends, so it is at least `first`'s end.
+        let extension = end.saturating_sub(first.end_exclusive());
         Self {
             offset: first.offset,
             length: first.length.saturating_add(extension),

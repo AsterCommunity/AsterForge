@@ -171,8 +171,18 @@ impl WindowsCallbackRange {
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
     pub fn from_cfapi(offset: i64, length: i64) -> Result<Self> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryFromIntError` says only that the value does not fit, which the error \
+                      says"
+        )]
         let offset = u64::try_from(offset)
             .map_err(|_| invalid_callback("callback range offset must be non-negative"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryFromIntError` says only that the value does not fit, which the error \
+                      says"
+        )]
         match length {
             -1 => Self::to_end(offset),
             1.. => Self::exact(
@@ -202,7 +212,8 @@ impl WindowsCallbackRange {
     #[must_use]
     pub const fn end_exclusive(self) -> Option<u64> {
         match self.length {
-            WindowsCallbackRangeLength::Exact(length) => Some(self.offset + length),
+            // Both are at most `i64::MAX` (`exact` checks), so the sum fits in `u64`.
+            WindowsCallbackRangeLength::Exact(length) => Some(self.offset.saturating_add(length)),
             WindowsCallbackRangeLength::ToEnd => None,
         }
     }

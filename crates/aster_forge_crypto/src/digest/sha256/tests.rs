@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::Sha256Hasher;
 use crate::sha256_hex;
 

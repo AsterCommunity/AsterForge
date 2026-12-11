@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 #[actix_web::test]
 async fn head_response_completes_without_polling_or_canceling_application_body() {
     let metrics = RecordingMetrics::enabled();

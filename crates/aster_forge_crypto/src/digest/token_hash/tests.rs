@@ -1,5 +1,6 @@
 //! The stored form and the comparison contract of [`TokenHash`] (moved from
 //! `aster_forge_external_auth`, #434, #437).
+#![expect(clippy::string_slice, reason = "test code: a panic fails the test")]
 
 use super::TokenHash;
 

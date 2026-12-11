@@ -374,9 +374,14 @@ fn validate_basic_auth(config: &MetricsBasicAuthConfig) -> ConfigResult<()> {
     {
         return Err(invalid(BASIC_AUTH, ConfigSettingProblem::Invalid));
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the password hash is a secret: its setting and problem are the whole report"
+    )]
     aster_forge_crypto::validate_password_hash(
         &config.password_hash,
         aster_forge_crypto::PasswordHashVerificationLimits::default(),
     )
-    .map_err(|_| invalid(BASIC_AUTH, ConfigSettingProblem::Invalid))
+    .map_err(|_| invalid(BASIC_AUTH, ConfigSettingProblem::Invalid))?;
+    Ok(())
 }

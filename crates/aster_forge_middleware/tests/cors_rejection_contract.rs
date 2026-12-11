@@ -1,4 +1,15 @@
 //! Public CORS response-factory contracts, including transport parity.
+#![cfg_attr(
+    any(feature = "actix", feature = "axum"),
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
+#![cfg_attr(
+    feature = "actix",
+    expect(
+        clippy::future_not_send,
+        reason = "test code: actix's request and response types are `!Send`"
+    )
+)]
 #![cfg(any(feature = "actix", feature = "axum"))]
 
 use aster_forge_middleware::cors::{

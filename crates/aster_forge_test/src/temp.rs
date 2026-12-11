@@ -166,8 +166,12 @@ fn percent_encode_sqlite_path(path: &str) -> String {
             encoded.push(char::from(byte));
         } else {
             encoded.push('%');
-            encoded.push(char::from(HEX[usize::from(byte >> 4)]));
-            encoded.push(char::from(HEX[usize::from(byte & 0x0F)]));
+            // Both nibbles are below 16, so every lookup finds a digit.
+            for nibble in [byte >> 4, byte & 0x0F] {
+                if let Some(&digit) = HEX.get(usize::from(nibble)) {
+                    encoded.push(char::from(digit));
+                }
+            }
         }
     }
     encoded

@@ -128,7 +128,10 @@ impl MasterKey {
     #[must_use]
     pub fn derive_subkey(&self, label: &'static str) -> Zeroizing<[u8; 32]> {
         let mut subkey = Zeroizing::new([0_u8; 32]);
-        // Expanding 32 bytes from SHA-256 never exceeds HKDF's output limit.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "expanding 32 bytes from SHA-256 never exceeds HKDF's output limit"
+        )]
         let _ = hkdf::Hkdf::<sha2::Sha256>::new(None, self.0.as_bytes())
             .expand(label.as_bytes(), subkey.as_mut_slice());
         subkey
@@ -159,15 +162,13 @@ impl std::fmt::Display for MasterKey {
 
 fn distinct_bytes(bytes: &[u8]) -> usize {
     let mut seen = [false; 256];
-    let mut count = 0;
     for &byte in bytes {
-        let slot = &mut seen[usize::from(byte)];
-        if !*slot {
+        // Every `u8` indexes the 256 slots.
+        if let Some(slot) = seen.get_mut(usize::from(byte)) {
             *slot = true;
-            count += 1;
         }
     }
-    count
+    seen.iter().filter(|seen| **seen).count()
 }
 
 #[cfg(test)]

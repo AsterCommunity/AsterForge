@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::*;
 
 /// Test case 1 (key 0x0b × 20, "Hi There") and case 2 ("Jefe") for every algorithm: RFC 2202

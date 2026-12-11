@@ -1,4 +1,9 @@
 //! Mutation runner generation, idempotency, and metadata revision boundary contracts.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 
 mod support;
 

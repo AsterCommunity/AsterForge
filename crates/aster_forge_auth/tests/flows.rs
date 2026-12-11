@@ -47,7 +47,7 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
     EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RequestRefused, SecondFactors,
+    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
 use aster_forge_auth::stage::Account as AccountStage;
@@ -307,7 +307,11 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     )
+    .with_registration_window(REGISTRATION_WINDOW)
 }
+
+/// The tests' registration window: an hour, as long as their links live.
+const REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::secs::<3600>();
 
 /// Six-digit email codes of three attempts for ten minutes, one a minute per account and address.
 fn email_codes() -> EmailCodePolicy {
@@ -372,7 +376,6 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
 fn flow_stores(ready: &ForgeReady, db: &DatabaseConnection) -> FlowStores {
     FlowStores::connect(
         ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
         aster_forge_utils::id::RuntimeId::generate(),
@@ -405,11 +408,7 @@ async fn world(db: DatabaseConnection) -> World {
     let ready = ready_on(&db, &clock).await;
     World {
         credentials: verifier(&clock).await,
-        accounts: AccountStore::connect(
-            &ready,
-            aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-        )
-        .expect("accounts"),
+        accounts: AccountStore::connect(&ready, ()).expect("accounts"),
         cooldowns: CooldownStore::connect(&ready, CooldownKey::derive(&master()))
             .expect("cooldowns"),
         db,
@@ -600,11 +599,20 @@ async fn contract(backend: Backend) {
     losses::forge_owns_the_key_and_the_recipient(backend).await;
     losses::a_second_reset_supersedes_the_unsent_first(backend).await;
     losses::a_delivered_mail_wakes_the_outbox_consumer(backend).await;
-    registration::registration_mails_the_link_after_the_commit(backend).await;
-    registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
-    registration::an_assumed_account_has_no_activation_mail(backend).await;
-    registration::a_taken_address_answers_as_a_free_one(backend).await;
-    registration::taken_address_notices_have_their_own_allowance(backend).await;
+    Box::pin(registration::registration_mails_the_link_after_the_commit(
+        backend,
+    ))
+    .await;
+    Box::pin(registration::a_stopped_worker_still_registers_and_a_resend_mails(backend)).await;
+    Box::pin(registration::an_assumed_registration_mails_and_holds_nothing(backend)).await;
+    Box::pin(registration::an_assumed_registration_signs_in_with_its_first_factor(backend)).await;
+    Box::pin(registration::password_sign_in_off_refuses_every_registration(backend)).await;
+    Box::pin(registration::the_registration_window_follows_the_policy(
+        backend,
+    ))
+    .await;
+    Box::pin(registration::a_taken_address_answers_as_a_free_one(backend)).await;
+    Box::pin(registration::taken_address_notices_have_their_own_allowance(backend)).await;
     Box::pin(holds::a_hold_answers_as_an_account_would(backend)).await;
     activation::the_activation_needs_the_password(backend).await;
     activation::the_activation_clears_the_allowance(backend).await;
@@ -701,7 +709,6 @@ async fn connect_refuses_a_ready_without_the_audit_tables() {
 
     let Err(refused) = FlowStores::connect(
         &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
         TokenKeys::derive(&master()),
         CooldownKey::derive(&master()),
         aster_forge_utils::id::RuntimeId::generate(),
@@ -746,6 +753,10 @@ async fn email_contract(backend: Backend) {
     ))
     .await;
     Box::pin(email_codes::codes_go_only_to_vouched_addresses(backend)).await;
+    Box::pin(email_codes::a_registration_factor_needs_the_second_factor(
+        backend,
+    ))
+    .await;
     Box::pin(email_codes::the_allowances_and_attempts_hold(backend)).await;
     Box::pin(email_codes::a_code_to_a_former_address_is_refused(backend)).await;
     Box::pin(email_codes::email_codes_answers_belong_to_their_sign_in(

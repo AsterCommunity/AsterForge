@@ -1,10 +1,9 @@
 //! Username holds: a registration with a taken address holds the name it tried, so registering
 //! the name again answers as it would after a registration with a free address (design §5.1, 47
-//! 2026-12-09). The hold is the account flows' (`AccountFlows::hold_taken_address_in`), the one
-//! way to write it.
+//! 2026-12-09). The hold is the account flows' (`AccountFlows::register_in`), the one way to
+//! write it.
 
-use aster_forge_auth::accounts::{Created, NewAccount, NewStanding};
-use aster_forge_auth::flows::FlowError;
+use aster_forge_auth::flows::{FlowError, NewRegistration, NewStanding, Registration};
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::*;
@@ -13,20 +12,15 @@ use super::*;
 #[derive(Debug, PartialEq, Eq)]
 enum Registered {
     Account,
-    /// The address was taken; the name is held for the store's window (an hour here), or only
-    /// claimed when not held.
+    /// The address was taken; awaiting activation, the name is held for the policy's window (an
+    /// hour here); assumed, it was only claimed.
     NameHeld,
     UsernameTaken,
 }
 
-/// The account store and the flows on `db`, reading the world's clock.
-async fn stores_on(world: &World, db: &DatabaseConnection) -> (AccountStore, AccountFlows<Hooks>) {
+/// The flows on `db`, reading the world's clock.
+async fn stores_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hooks> {
     let ready = ready_on(db, &world.clock).await;
-    let accounts = AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("accounts");
     let (flows, _worker) = AccountFlows::new(
         flow_stores(&ready, db),
         world.credentials.clone(),
@@ -34,14 +28,14 @@ async fn stores_on(world: &World, db: &DatabaseConnection) -> (AccountStore, Acc
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
     );
-    (accounts, flows)
+    flows
 }
 
-/// Registers `username` with `email` awaiting activation in its own transaction on `db`; on a
-/// taken address, holds the name when `hold`.
+/// Registers `username` with `email` in its own transaction on `db`: awaiting activation when
+/// `hold` (a taken address holds the name), else assumed (a taken address only claims it).
 async fn register(
     db: &DatabaseConnection,
-    (accounts, flows): &(AccountStore, AccountFlows<Hooks>),
+    flows: &AccountFlows<Hooks>,
     username: &str,
     email: &str,
     hold: bool,
@@ -51,31 +45,23 @@ async fn register(
         .expect("username");
     let email = NormalizedEmail::parse(email).expect("address");
     let password = hasher().hash_password("pw").await.expect("hash");
+    let standing = if hold {
+        NewStanding::AwaitingActivation
+    } else {
+        NewStanding::Assumed
+    };
     with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, FlowError<HookFailed>>(
-            match accounts
-                .create(
-                    auth,
-                    NewAccount {
-                        username: &username,
-                        email: &email,
-                        password: &password,
-                        standing: NewStanding::AwaitingActivation,
-                        must_change_password: false,
-                    },
-                )
-                .await?
-            {
-                Created::Held(_) => Registered::Account,
-                Created::EmailTaken(taken) => {
-                    if hold {
-                        let _notice = flows.hold_taken_address_in(taken).await?;
-                    }
-                    Registered::NameHeld
-                }
-                Created::UsernameTaken => Registered::UsernameTaken,
-            },
-        )
+        let new = NewRegistration {
+            username: &username,
+            email: &email,
+            password: &password,
+            standing,
+        };
+        Ok::<_, FlowError<HookFailed>>(match flows.register_in(auth, new).await? {
+            Registration::Created { .. } => Registered::Account,
+            Registration::AddressTaken(_) | Registration::EmailTaken => Registered::NameHeld,
+            Registration::UsernameTaken => Registered::UsernameTaken,
+        })
     })
     .await
     .expect("register")
@@ -110,7 +96,7 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
         Registered::UsernameTaken,
         "the hold answers as an account would"
     );
-    // Without the hold, the claim's placeholder holds nothing.
+    // An assumed registration does not hold the name: the claim's placeholder holds nothing.
     assert_eq!(
         register(&world.db, &stores, "dave", taken, false).await,
         Registered::NameHeld
@@ -158,7 +144,7 @@ pub(super) async fn a_concurrent_create_of_a_held_name_waits(backend: Backend) {
     let holding = tokio::spawn({
         let (held, release) = (held.clone(), release.clone());
         async move {
-            let (accounts, flows) = &first_stores;
+            let flows = &first_stores;
             let (username, email, password) = (
                 UsernamePolicy::ASCII_4_TO_16
                     .parse("bobby")
@@ -167,22 +153,16 @@ pub(super) async fn a_concurrent_create_of_a_held_name_waits(backend: Backend) {
                 hasher().hash_password("pw").await.expect("hash"),
             );
             with_transaction(&AuthConnection::new(&first), async |auth| {
-                let Created::EmailTaken(taken) = accounts
-                    .create(
-                        auth,
-                        NewAccount {
-                            username: &username,
-                            email: &email,
-                            password: &password,
-                            standing: NewStanding::AwaitingActivation,
-                            must_change_password: false,
-                        },
-                    )
-                    .await?
+                let new = NewRegistration {
+                    username: &username,
+                    email: &email,
+                    password: &password,
+                    standing: NewStanding::AwaitingActivation,
+                };
+                let Registration::AddressTaken(_notice) = flows.register_in(auth, new).await?
                 else {
                     panic!("the address is taken");
                 };
-                let _notice = flows.hold_taken_address_in(taken).await?;
                 held.notify_one();
                 release.notified().await;
                 Ok::<_, FlowError<HookFailed>>(())

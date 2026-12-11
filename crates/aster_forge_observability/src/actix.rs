@@ -11,6 +11,11 @@ pub fn prometheus_resource(path: &str) -> Resource {
 }
 
 #[cfg(feature = "prometheus")]
+#[expect(
+    clippy::future_not_send,
+    reason = "an actix handler: `HttpRequest` is `!Send`, and actix runs each handler on its own \
+              worker thread"
+)]
 async fn prometheus_metrics(request: HttpRequest) -> HttpResponse {
     let Some(provider) = request.app_data::<web::Data<aster_forge_metrics::MetricsProvider>>()
     else {

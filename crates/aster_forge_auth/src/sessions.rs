@@ -127,6 +127,8 @@ impl SessionTokens {
 /// - **Listed** for the product's device list ([`Self::list_in`]); the product keeps its own
 ///   extras (address, user agent, last seen) in a table keyed by the `sid`, with a foreign key to
 ///   this table that is `ON DELETE CASCADE`, which [`Self::connect`] checks.
+/// - **Counted** per kind for an admin overview ([`Self::count_live_in`]), by the rule
+///   [`Self::live`] applies.
 /// - **Of two kinds** ([`SessionCredential`]): a browser's signed pair, and a launcher's opaque
 ///   bearer token ([`Self::issue_bearer_in`], [`Self::bearer`], [`Self::rotate_bearer_in`],
 ///   [`Self::revoke_bearer_in`], [`Self::revoke_bearers_in`]), which never acts as a signed-in
@@ -541,8 +543,7 @@ impl Sessions {
             .map_err(AccountStoreError::Clock)?;
         let rows = entity::Entity::find()
             .filter(Column::AccountId.eq(account.get()))
-            .filter(Column::RevokedAt.is_null())
-            .filter(Column::RefreshExpiresAt.gt(now))
+            .filter(rows::live_rows(now))
             .order_by_desc(Column::CreatedAt)
             .order_by_desc(Column::Id)
             .all(conn)
@@ -559,6 +560,33 @@ impl Sessions {
                 })
             })
             .collect())
+    }
+
+    /// How many sessions of `credential` are live now, for a product's admin overview ("N active
+    /// sessions", "N launcher tokens"): those whose row [`Self::live`] (browser) or
+    /// [`Self::bearer`] (bearer) accepts, by the same rule. Not revoked, not expired, issued at
+    /// their account's current version, of a live account that may sign in. Restricted sessions
+    /// (a password change or an access review due) count: `live` accepts them too. Each is
+    /// counted once, in one statement on `conn`, without a lock.
+    ///
+    /// Pass the product's reader (`DbHandles::reader`), or a read snapshot
+    /// (`aster_forge_db::transaction::with_read_snapshot`) shared with the overview's other
+    /// counts so they agree. Either way it is a snapshot for display: a sign-in, a sign-out or an
+    /// expiry can change it right after it is read, so never decide anything by it.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`].
+    pub async fn count_live_in(
+        &self,
+        conn: &impl sea_orm::ConnectionTrait,
+        credential: SessionCredential,
+    ) -> Result<u64> {
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(AccountStoreError::Clock)?;
+        rows::count_live(conn, credential, now).await
     }
 
     /// Deletes up to `limit` ended sessions (revoked or expired), then up to `limit` expired

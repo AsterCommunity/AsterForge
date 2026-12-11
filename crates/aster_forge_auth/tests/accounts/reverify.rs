@@ -188,15 +188,9 @@ pub(super) async fn only_the_confirmed_session_moves(backend: Backend) {
 pub(super) async fn reverify_refuses_what_sign_in_would(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let session = session_of(&db, &alice, T0).await;
     let before = alice.session_version();
 

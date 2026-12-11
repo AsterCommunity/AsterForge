@@ -90,7 +90,7 @@ fn the_delivery_deadline_has_its_documented_range() {
     );
 }
 
-#[cfg(feature = "accounts")]
+#[cfg(feature = "flows")]
 #[test]
 fn the_registration_window_has_its_documented_range() {
     assert_eq!(

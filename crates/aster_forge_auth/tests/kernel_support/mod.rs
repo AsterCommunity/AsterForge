@@ -8,7 +8,7 @@ use aster_forge_db::ExecuteSql as _;
 
 use crate::database_support::{Backend, NoProduct, lock};
 use aster_forge_auth::accounts::{
-    Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount, NewStanding,
+    Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount,
 };
 use aster_forge_auth::credentials::{PasswordHash, PasswordHashConcurrency, PasswordHashRuntime};
 use aster_forge_auth::sessions::SessionLock;
@@ -66,11 +66,7 @@ pub async fn migrate(
 /// nothing to run, so a test can have stores on several clocks).
 pub async fn ready_store(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> AccountStore {
     let ready = migrate(db, clock).await.expect("migrate");
-    AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store")
+    AccountStore::connect(&ready, ()).expect("store")
 }
 
 /// An empty database on `backend` with a ready store on a manual clock at [`T0`].
@@ -151,13 +147,12 @@ pub async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccou
     .expect("create")
 }
 
-/// A new account with `username`, `email` and `standing`, password `pw`.
+/// A new assumed account with `username` and `email`, password `pw`.
 pub async fn create_with(
     db: &DatabaseConnection,
     store: &AccountStore,
     username: &str,
     email: &str,
-    standing: NewStanding,
 ) -> Made {
     let (username, email, password) = (name(username), address(email), hash("pw").await);
     create(
@@ -167,24 +162,42 @@ pub async fn create_with(
             username: &username,
             email: &email,
             password: &password,
-            standing,
             must_change_password: false,
         },
     )
     .await
 }
 
+/// A new account with `username` and `email`, password `pw`, awaiting activation without a
+/// registration window, as an import leaves one: only a registration (`AccountFlows::register_in`,
+/// feature `flows`) gives a window, and these tests need only the standing.
+pub async fn awaiting_activation(
+    db: &DatabaseConnection,
+    store: &AccountStore,
+    username: &str,
+    email: &str,
+) -> Account {
+    let account = create_with(db, store, username, email).await.account();
+    execute(
+        db,
+        &format!(
+            "UPDATE {TABLE} SET email_standing = 'awaiting_activation' WHERE id = {}",
+            account.id().get()
+        ),
+    )
+    .await;
+    store
+        .find_in(db, account.id())
+        .await
+        .expect("find")
+        .expect("the new account")
+}
+
 /// `alice` (`alice@example.com`), who may sign in.
 pub async fn alice(db: &DatabaseConnection, store: &AccountStore) -> Account {
-    create_with(
-        db,
-        store,
-        "alice",
-        "alice@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account()
+    create_with(db, store, "alice", "alice@example.com")
+        .await
+        .account()
 }
 
 /// [`AccountStore::lock`] in its own transaction: the row read under the lock.
@@ -346,11 +359,7 @@ pub async fn live_session(
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
-    let accounts = AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store");
+    let accounts = AccountStore::connect(&ready, ()).expect("store");
     let sessions = sessions_at(db, signed_in).await;
     let no_second = NoSecondFactors::connect(&ready)
         .await

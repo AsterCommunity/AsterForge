@@ -5,8 +5,12 @@ use std::fmt::Write;
 /// Encodes arbitrary bytes as lowercase hex.
 #[must_use]
 pub fn bytes_to_hex(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(bytes.len() * 2);
+    let mut hex = String::with_capacity(bytes.len().saturating_mul(2));
     for byte in bytes {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "writing to a `String` never fails"
+        )]
         let _ = write!(&mut hex, "{byte:02x}");
     }
     hex

@@ -1,6 +1,14 @@
 //! Stderr fallback contracts (#92): what human output adds when the private
 //! report is unavailable, and that runtime input never reaches the summary or
 //! locatable fallback. Every case runs the real hook in a child process.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::exit,
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    clippy::string_slice,
+    reason = "test code: a panic fails the test"
+)]
 use aster_forge_panic::{
     DiagnosticSink, InstallOutcome, LOCATABLE_BACKTRACE_FRAMES, PanicHookConfig, PanicOutput,
     PublicDiagnostic, ReportWriter, StderrFallback, install_panic_hook,

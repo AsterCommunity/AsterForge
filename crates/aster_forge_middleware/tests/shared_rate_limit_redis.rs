@@ -1,5 +1,6 @@
 //! Shared rate-limit tiers against a real Redis (requires Docker): two instances on one Redis
 //! enforce one limit, keys reach Redis hashed, and an outage applies each tier's fallback.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::num::{NonZeroU32, NonZeroU64};

@@ -74,7 +74,7 @@ impl Filter {
                 continue;
             }
             let invalid = |problem| RustLogError::InvalidDirective {
-                position: index + 1,
+                position: index.saturating_add(1),
                 problem,
             };
             let unknown_level = |_| invalid(DirectiveProblem::UnknownLevel);
@@ -101,6 +101,10 @@ impl Filter {
         let Some(value) = rust_log else {
             return Ok((Self::from_config(config), None));
         };
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the error is the variable's value, which never goes into an error (R1)"
+        )]
         let value = value.into_string().map_err(|_| RustLogError::NotUnicode)?;
         if value.trim().is_empty() {
             return Ok((Self::from_config(config), None));

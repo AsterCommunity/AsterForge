@@ -37,6 +37,36 @@ async fn invalid_product_acceptance_is_rejected_for_every_identity_boundary() {
 }
 
 #[tokio::test]
+async fn an_invalid_durable_intent_from_the_namespace_store_is_the_core_error() {
+    let backend = FixtureBackend::new();
+    let store = Arc::new(MemoryCreateStore::new(backend.root.key()));
+    let engine = activate(backend, store.clone(), 1).await;
+    store.configure(|state| state.fault = Some(AcceptanceFault::IntentWithLocalContent));
+    assert!(matches!(
+        engine
+            .create_file(
+                LINUX_ROOT_INODE,
+                "invalid-intent.txt",
+                0o100_644,
+                0,
+                LinuxFileAccess::Write,
+            )
+            .await,
+        Err(LinuxCloudFilesError::Core(
+            CloudFilesCoreError::InvalidMutationIntent {
+                reason: "local content snapshot is only valid for content mutation"
+            }
+        ))
+    ));
+    assert!(
+        engine
+            .lookup(LINUX_ROOT_INODE, "invalid-intent.txt")
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
 async fn durable_acceptance_survives_lost_reply_and_restart_without_remote_hydration() {
     let backend = FixtureBackend::new();
     let store = Arc::new(MemoryCreateStore::new(backend.root.key()));

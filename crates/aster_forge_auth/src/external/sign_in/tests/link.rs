@@ -21,8 +21,7 @@ async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof 
     let signed_in = now - chrono::TimeDelta::seconds(ago);
     let clock: Arc<dyn TimeSource> = Arc::new(ManualClock::new(signed_in));
     let ready = migrate_at(&world.db, clock.clone()).await;
-    let accounts =
-        AccountStore::connect(&ready, RegistrationWindow::secs::<3600>()).expect("store");
+    let accounts = AccountStore::connect(&ready, ()).expect("store");
     let tokens = SessionTokens::new(JwtVerifier::new(
         JwtKey::hmac(KEY).expect("key"),
         JwtDomain::new("issuer", "web").expect("domain"),

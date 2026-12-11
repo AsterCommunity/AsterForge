@@ -1,4 +1,5 @@
 //! Tests of Argon2id password hashing and bounded verification.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

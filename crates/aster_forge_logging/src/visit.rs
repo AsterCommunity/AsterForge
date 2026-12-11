@@ -37,7 +37,10 @@ impl Visit for Fields {
             if index > 0 {
                 rendered.push_str(", ");
             }
-            // Writing to a String cannot fail.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a `String` never fails"
+            )]
             let _ = write!(rendered, "{source}");
         }
         rendered.push(']');
@@ -47,7 +50,10 @@ impl Visit for Fields {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         match field.name() {
             "message" => {
-                // Writing to a String cannot fail.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "writing to a `String` never fails"
+                )]
                 let _ = write!(self.message, "{value:?}");
             }
             name if name.starts_with("log.") => {}

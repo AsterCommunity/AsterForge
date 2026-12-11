@@ -1,3 +1,8 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::future_not_send,
+    reason = "test code: a panic fails the test"
+)]
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -55,12 +60,8 @@ fn request_with(value: Option<&str>) -> HttpRequest {
 }
 
 fn parse(value: &str) -> Option<(String, String)> {
-    BasicCredentials::parse(request_with(Some(value)).headers()).map(|credentials| {
-        (
-            credentials.username().to_owned(),
-            credentials.password().to_owned(),
-        )
-    })
+    BasicCredentials::parse(request_with(Some(value)).headers())
+        .map(|credentials| (credentials.username, credentials.password))
 }
 
 /// Scrape-shaped app: the downstream handler counts calls and sets its own cache policy and

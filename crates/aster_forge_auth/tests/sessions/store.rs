@@ -217,15 +217,9 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     let (this, this_live) = live_session(&db, &alice, T0).await;
     let (second, _) = live_session(&db, &alice, T0).await;
     let (third, third_live) = live_session(&db, &alice, T0).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let (bobs, _) = live_session(&db, &bob, T0).await;
     let proof = SessionProof::new(&this_live).expect("a proof");
     let sessions = sessions_at(&db, T0).await;
@@ -547,15 +541,9 @@ pub(super) async fn the_cleanup_and_a_bump_never_wait_for_each_other(backend: Ba
 pub(super) async fn a_cleanup_batch_holds_no_other_accounts_sessions(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     for at in [T0 - 100_000, T0 - 99_000, T0 - 98_000] {
         live_session(&db, &alice, at).await;
     }

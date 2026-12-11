@@ -2,6 +2,11 @@
 //! budget for every buffered byte of every reader, cancelled read-ahead, the process-wide request
 //! cap, failure recovery and one revision per reader. The throughput benchmark drives the Linux
 //! engine (`aster_forge_cloud_files_linux`'s `read_ahead_contract`).
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicUsize, Ordering};

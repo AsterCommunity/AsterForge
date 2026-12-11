@@ -21,11 +21,7 @@ use super::*;
 /// The account store reading `clock`: it dates the pending rows and judges their expiry.
 async fn accounts_at(db: &DatabaseConnection, clock: Arc<TestClock>) -> AccountStore {
     let ready = migrate_mfa(db, clock).await.expect("migrate");
-    AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("account store")
+    AccountStore::connect(&ready, ()).expect("account store")
 }
 
 /// The first request of a sign-in by `first` without a code, on an account with TOTP: the pending

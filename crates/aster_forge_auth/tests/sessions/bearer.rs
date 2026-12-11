@@ -9,7 +9,7 @@ use aster_forge_auth::sessions::{BearerIssue, IssuedBearer, SessionCredential};
 use super::*;
 
 /// A launcher token lives a day.
-const BEARER_LIFETIME: TokenLifetime = TokenLifetime::secs::<86_400>();
+pub(super) const BEARER_LIFETIME: TokenLifetime = TokenLifetime::secs::<86_400>();
 
 /// Why a launcher's sign-in got no bearer session.
 #[derive(Debug, PartialEq, Eq)]
@@ -32,11 +32,7 @@ async fn issue_bearer(
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
-    let accounts = AccountStore::connect(
-        &ready,
-        aster_forge_auth::accounts::RegistrationWindow::secs::<3600>(),
-    )
-    .expect("store");
+    let accounts = AccountStore::connect(&ready, ()).expect("store");
     let sessions = sessions_at(db, signed_in).await;
     let no_second = NoSecondFactors::connect(&ready)
         .await
@@ -70,7 +66,7 @@ async fn issue_bearer(
 
 /// A bearer session of `account` issued the real way at `signed_in`, keeping at most `keep` per
 /// account: its `sid` and token.
-async fn bearer_session(
+pub(super) async fn bearer_session(
     db: &DatabaseConnection,
     account: &Account,
     signed_in: i64,
@@ -128,7 +124,7 @@ async fn rotated(
     .expect("rotate")
 }
 
-const KEEP: BearerSessions = BearerSessions::new::<10>();
+pub(super) const KEEP: BearerSessions = BearerSessions::new::<10>();
 
 /// A bearer session is live until its expiry, a version bump or the account's disabling ends it;
 /// it is listed as a bearer session; its token is no access token.
@@ -198,15 +194,9 @@ pub(super) async fn a_bearer_session_is_live_until_it_ends(backend: Backend) {
 pub(super) async fn a_rotation_replaces_the_token_once(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let (session, first) = bearer_session(&db, &alice, T0, KEEP).await;
     assert!(
         rotated(&db, bob.id(), &first, T0 + 10).await.is_none(),
@@ -466,15 +456,9 @@ pub(super) async fn concurrent_rotations_get_one_token(backend: Backend) {
 pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let (session, token) = bearer_session(&db, &alice, T0, KEEP).await;
     let mut connections = independent_connections(&database, 1).await;
     let probe = connections.pop().expect("probe");

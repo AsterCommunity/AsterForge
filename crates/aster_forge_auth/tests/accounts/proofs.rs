@@ -192,20 +192,10 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
 pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let _alice = alice(&db, &store).await;
-    for (username, standing) in [
-        ("aaron", NewStanding::AwaitingActivation),
-        ("dennis", NewStanding::Assumed),
-    ] {
-        let _made = create_with(
-            &db,
-            &store,
-            username,
-            &format!("{username}@example.com"),
-            standing,
-        )
+    let _aaron = awaiting_activation(&db, &store, "aaron", "aaron@example.com").await;
+    let _dennis = create_with(&db, &store, "dennis", "dennis@example.com")
         .await
         .account();
-    }
     execute(
         &db,
         &format!("UPDATE {TABLE} SET status = 'disabled' WHERE username = 'dennis'"),

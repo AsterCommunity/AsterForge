@@ -1,4 +1,5 @@
 //! `Sensitive` never prints its value.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use crate::Sensitive;
 use crate::test_support::CapturedLogs;

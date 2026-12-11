@@ -356,8 +356,7 @@ async fn revoke_beyond(
         .column(Column::RotatedAt)
         .filter(Column::AccountId.eq(account.get()))
         .filter(Column::Kind.eq(rows::credential_name(SessionCredential::Bearer)))
-        .filter(Column::RevokedAt.is_null())
-        .filter(Column::RefreshExpiresAt.gt(now))
+        .filter(rows::live_rows(now))
         .into_tuple()
         .all(txn)
         .await?;
