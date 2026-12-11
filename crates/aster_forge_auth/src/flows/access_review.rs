@@ -7,8 +7,6 @@ use super::error::FlowError;
 use super::execute::Executed;
 use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner};
-#[cfg(doc)]
-use crate::accounts::lifecycle::AccountEvent;
 use crate::accounts::lifecycle::{self, Decision, Event, Live, Reason, State};
 use crate::sessions::{AccessReviewProof, IssuedSession, Recency, SessionLock, Sessions};
 use crate::stage::{NoAccount, Open};
@@ -88,6 +86,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// `FlowError::Database(error)` with `error.kind() == DbErrorKind::OutcomeUnknown` (a
     /// `PastDeadline` that cut the `COMMIT` short among them). Then the review may have finished
     /// and this session's old pair may no longer work: ask the user to sign in again.
+    ///
+    /// [`AccountEvent::AccessReviewFinished`]: crate::accounts::lifecycle::AccountEvent::AccessReviewFinished
     pub async fn finish_access_review(
         &self,
         sessions: &Sessions,
@@ -164,9 +164,20 @@ impl<H: AccountHooks> Inner<H> {
                     // `lock_session` found the session live, so the account may sign in; a
                     // refusal here would be the lock's and the lifecycle's rules apart.
                     Reason::MayNotSignIn => Ok((AccessReviewFinish::SignInAgain, Mailed::No)),
-                    // `AccessReviewInProgress`: a session the reset did not open while the review
-                    // is due, which the sign-in's rule leaves none of.
-                    _ => Err(FlowError::LifecycleMismatch),
+                    // A session the reset did not open while the review is due, which the
+                    // sign-in's rule leaves none of: a Forge bug, nothing written.
+                    Reason::AccessReviewInProgress => Err(FlowError::LifecycleMismatch),
+                    // Reasons a finish never gets.
+                    Reason::ConflictingChanges
+                    | Reason::ProductRefused
+                    | Reason::UsernameTaken
+                    | Reason::EmailTaken
+                    | Reason::AwaitsActivation
+                    | Reason::NotForThisAccount
+                    | Reason::AlreadyReleased
+                    | Reason::Skipped
+                    | Reason::Kept
+                    | Reason::NoAccount => Err(FlowError::LifecycleMismatch),
                 };
             }
             Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),

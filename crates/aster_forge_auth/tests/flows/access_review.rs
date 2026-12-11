@@ -658,9 +658,9 @@ async fn make_review_due(world: &World, id: i64) {
 
 /// A sign-in opened another way stays another way's through its second factor (the pending row
 /// and the session keep `opened_by_reset` false). No flow lets one meet a due review, so either
-/// meeting one is a Forge bug (`LifecycleMismatch`): a pending TOTP sign-in continued while a
-/// review is due has its row deleted (the transaction is committed here to show it), and a
-/// session it completed before finishes nothing.
+/// meeting one is a Forge bug (`LifecycleMismatch`), and nothing is written: a pending TOTP
+/// sign-in continued while a review is due keeps its row (it expires), and a session it
+/// completed before finishes nothing.
 pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -683,23 +683,23 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
         .expect("the pending sign-in");
     let accounts = world.accounts.clone();
     let continued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await {
-            Ok(ContinuedLock::Pending(_)) => "pending",
-            Ok(ContinuedLock::SignInAgain) => "sign_in_again",
-            Err(AccountStoreError::LifecycleMismatch) => "lifecycle_mismatch",
-            Err(error) => return Err(error),
+        Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await? {
+            ContinuedLock::Pending(_) => "pending",
+            ContinuedLock::SignInAgain => "sign_in_again",
         })
     })
-    .await
-    .expect("continue");
-    assert_eq!(continued, "lifecycle_mismatch");
+    .await;
+    assert!(
+        matches!(continued, Err(AccountStoreError::LifecycleMismatch)),
+        "{continued:?}"
+    );
     assert!(
         sessions
             .find_pending(waiting.token())
             .await
             .expect("lookup")
-            .is_none(),
-        "the row that could only open a second session is gone"
+            .is_some(),
+        "nothing written: the row stays until it expires"
     );
 
     let proof = review_proof(&sessions, &completed.access_token).await;

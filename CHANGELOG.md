@@ -2108,8 +2108,9 @@ cutover: stop old instances before the new one migrates. (#139)
   new (a decision a flow can't carry out: a Forge bug, the transaction rolls back).
 - **Finishing the access review issues a normal session (#689)** — after a password reset the
   review session (`Restriction::ReviewAccess`) had no way out:
-  `AccountStore::finish_access_review_in` cleared the account's flag, but nothing replaced the restricted session and a refresh kept its
-  restriction, so every route answered "access review required" until the user signed in again.
+  `AccountStore::finish_access_review_in` cleared the account's flag, but nothing replaced the
+  restricted session and a refresh kept its restriction, so every route answered "access review
+  required" until the user signed in again.
   New `AccountFlows::finish_access_review(&Sessions, &AccessReviewProof, lifetimes, ctx) ->
   AccessReviewFinish` (`Finished(IssuedSession)`, `NothingToDo`, `SignInAgain`), the one entry:
   under the session's lock it runs the lifecycle's `Event::FinishAccessReview`, which now also
@@ -2129,13 +2130,16 @@ cutover: stop old instances before the new one migrates. (#139)
   so the reset's session is the account's only one until the review is finished. A session or a
   pending sign-in the reset did not open meeting a due review (only a hand edit of the database
   makes one) is a Forge bug: `finish_access_review` answers `FlowError::LifecycleMismatch`, and
-  `continue_sign_in` deletes the row and answers `AccountStoreError::LifecycleMismatch`. **An
+  `continue_sign_in` answers `AccountStoreError::LifecycleMismatch`, both writing nothing (the
+  row expires). **An
   administrator's temporary password also ends a due review** (47): the administrator vouches for
   the account, `AdminChange::TemporaryPassword` clears the flag with the password, and
   `AccountEvent::AccessReviewFinished` is audited beside it with the administrator as the actor;
   every session ends as before, and the account signs in with the temporary password restricted
-  to the password change. Any other administrative change that ends the sessions leaves the
-  review due, so the reset's session ends and the owner resets again.
+  to the password change. A product that lets only some administrators vouch so refuses the
+  change for the others in `may_administer_in` when `target.access_review_due()`. Any other
+  administrative change that ends the sessions leaves the review due, so the reset's session ends
+  and the owner resets again.
   **Breaking for the unreleased API:** `AccountStore::finish_access_review_in` is removed;
   `AccountEvent` gains `AccessReviewFinished`, `lifecycle::Sessions` gains `CarryOver`,
   `lifecycle::Reason` gains `MayNotSignIn` and `AccessReviewInProgress`,

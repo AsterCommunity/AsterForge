@@ -246,9 +246,11 @@ pub enum AdminChange<'a> {
     /// It also ends an access review a password reset made due (47, #689): the administrator
     /// vouches for the account, which signs in with the temporary password, restricted to the
     /// password change (`Restriction::MustChangePassword`), and not to the review. Audited as
-    /// `AccountEvent::AccessReviewFinished` too, with the administrator as the actor. Every other
-    /// change that ends the sessions during a review leaves it due, and ends the reset's session
-    /// with the rest: the owner resets the password again.
+    /// `AccountEvent::AccessReviewFinished` too, with the administrator as the actor. A product
+    /// that lets only some administrators vouch so refuses the change for the others in
+    /// `AccountHooks::may_administer_in` when the target's `Account::access_review_due()`. Every
+    /// other change that ends the sessions during a review leaves it due, and ends the reset's
+    /// session with the rest: the owner resets the password again.
     TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
     /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
     /// link. Already in that status: nothing to do.
