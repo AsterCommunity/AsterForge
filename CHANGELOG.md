@@ -2030,6 +2030,30 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Existence and conditional-match answers are enums in `aster_forge_utils` and
+  `aster_forge_webdav` (breaking, #687)** — `aster_forge_utils::http_validators` gains
+  `Existence::{Exists, Missing}`, `EtagMatch::{Matched, NotMatched}` and
+  `IfMatchStrength::{StrongTag, NoStrongTag}`: `if_match_header_matches`,
+  `if_none_match_header_matches`, `if_match_headers_match` and `if_none_match_headers_match` take
+  `resource: Existence` instead of `resource_exists: bool` and return `EtagMatch` (the `_headers_`
+  forms `Option<EtagMatch>`, `None` without the header) instead of `bool` / `Option<bool>`;
+  `if_match_headers_have_strong_tag` is renamed `if_match_headers_strength` and returns
+  `Option<IfMatchStrength>`.
+  `aster_forge_utils::url::normalize_origin` and `normalize_origin_with_additional_schemes` take
+  `OriginWildcard::{Allowed, Refused}` instead of `allow_wildcard: bool`. In
+  `aster_forge_webdav`, every "did it exist" flag is an `Existence` named for when it was observed:
+  `DavConditionalResource::exists` → `existence`, `DavMutationRequest::destination_existed` and
+  `DavMutationOutcome::destination_existed` → `destination_before`,
+  `DavTreeTransferOutcome::Committed { replaced }` → `Committed { destination_before }`,
+  `DavLockAcquireResult::resource_existed` → `resource_before`, and
+  `mutation_success_response(destination_before: Existence)`. `DavPath::join_child` and
+  `path::child_relative_path` take a `DavResourceKind` instead of `is_collection: bool`.
+  `IfStateCondition::{Token, Etag}` carry `sense: IfConditionSense::{Matches, Not}` instead of
+  `negated: bool`. `DavStreamOutcome::{Cancelled, Failed}` and `DavMultiStatusProgress` carry
+  `response_start: DavResponseStart::{NotStarted, Started}` instead of `response_started: bool`.
+  `plan_atomic_proppatch` takes `DavPropertyProtection::{Protected, Writable}` items, and
+  `is_protected_live_property` is replaced by `live_property_protection`, which returns one.
+
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
   `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so

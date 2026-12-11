@@ -15,7 +15,7 @@ use crate::{
     },
     wire::request::DavRequestOrigin,
 };
-use aster_forge_utils::http_validators;
+use aster_forge_utils::http_validators::{self, EtagMatch, Existence};
 use std::future::Future;
 
 /// `WebDAV` `Depth` header value.
@@ -76,16 +76,26 @@ pub enum IfStateCondition {
     Token {
         /// Submitted lock token value.
         value: String,
-        /// Whether the condition is negated with `Not`.
-        negated: bool,
+        /// Whether the condition holds on a match or, with `Not`, on no match.
+        sense: IfConditionSense,
     },
     /// An entity-tag condition.
     Etag {
         /// Submitted entity-tag value.
         value: String,
-        /// Whether the condition is negated with `Not`.
-        negated: bool,
+        /// Whether the condition holds on a match or, with `Not`, on no match.
+        sense: IfConditionSense,
     },
+}
+
+/// Whether an `If` condition holds when its state matches, or is negated with `Not`
+/// (RFC 4918 §10.4.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfConditionSense {
+    /// The condition holds when the resource's state matches it.
+    Matches,
+    /// `Not`: the condition holds when the resource's state does not match it.
+    Not,
 }
 
 /// Failure while resolving and evaluating a `WebDAV` `If` request precondition.
@@ -505,14 +515,25 @@ where
 
 fn evaluate_if_state_list(list: &IfStateList, state: &DavIfResourceState) -> bool {
     list.conditions.iter().all(|condition| match condition {
-        IfStateCondition::Token { value, negated } => {
-            state.lock_tokens.iter().any(|token| token == value) ^ *negated
+        IfStateCondition::Token { value, sense } => {
+            let matched = state.lock_tokens.iter().any(|token| token == value);
+            match sense {
+                IfConditionSense::Matches => matched,
+                IfConditionSense::Not => !matched,
+            }
         }
-        IfStateCondition::Etag { value, negated } => {
-            state.etag.as_ref().is_some_and(|etag| {
-                http_validators::if_none_match_header_matches(value, true, Some(etag.as_str()))
-                    .unwrap_or(false)
-            }) ^ *negated
+        IfStateCondition::Etag { value, sense } => {
+            let matched = state.etag.as_ref().is_some_and(|etag| {
+                http_validators::if_none_match_header_matches(
+                    value,
+                    Existence::Exists,
+                    Some(etag.as_str()),
+                ) == Ok(EtagMatch::Matched)
+            });
+            match sense {
+                IfConditionSense::Matches => matched,
+                IfConditionSense::Not => !matched,
+            }
         }
     })
 }
@@ -717,16 +738,16 @@ impl<'a> IfHeaderParser<'a> {
                 return Err(DavProtocolError::bad_request("Invalid If header"));
             }
 
-            let negated = self.consume_not();
+            let sense = self.consume_not();
             self.skip_linear_whitespace();
             let condition = match self.peek_char() {
                 Some('<') => IfStateCondition::Token {
                     value: normalize_lock_token(&self.parse_angle_value()?),
-                    negated,
+                    sense,
                 },
                 Some('[') => IfStateCondition::Etag {
                     value: self.parse_bracket_value()?,
-                    negated,
+                    sense,
                 },
                 _ => return Err(DavProtocolError::bad_request("Invalid If header")),
             };
@@ -765,20 +786,20 @@ impl<'a> IfHeaderParser<'a> {
         Ok(value.to_string())
     }
 
-    fn consume_not(&mut self) -> bool {
+    fn consume_not(&mut self) -> IfConditionSense {
         let Some((candidate, after_not)) = self.rest.split_at_checked(3) else {
-            return false;
+            return IfConditionSense::Matches;
         };
         if !candidate.eq_ignore_ascii_case("not") {
-            return false;
+            return IfConditionSense::Matches;
         }
         if after_not.chars().next().is_some_and(|character| {
             !character.is_ascii_whitespace() && character != '<' && character != '['
         }) {
-            return false;
+            return IfConditionSense::Matches;
         }
         self.rest = after_not;
-        true
+        IfConditionSense::Not
     }
 
     fn expect_char(&mut self, expected: char) -> Result<(), DavProtocolError> {

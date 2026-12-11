@@ -2,7 +2,7 @@
 
 use std::time::SystemTime;
 
-use aster_forge_utils::http_validators;
+use aster_forge_utils::http_validators::{self, EtagMatch, Existence};
 use http::header::{ETAG, HeaderName, IF_MODIFIED_SINCE, IF_UNMODIFIED_SINCE, LAST_MODIFIED};
 use http::{HeaderMap, HeaderValue, StatusCode};
 
@@ -21,7 +21,7 @@ use crate::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DavConditionalResource<'a> {
     /// Whether the request target currently maps to a representation.
-    pub exists: bool,
+    pub existence: Existence,
     /// Current strong entity tag.
     pub etag: Option<&'a DavEntityTag>,
     /// Current modification time when the product can provide one authoritatively.
@@ -33,7 +33,7 @@ impl DavConditionalResource<'_> {
     #[must_use]
     pub const fn missing() -> Self {
         Self {
-            exists: false,
+            existence: Existence::Missing,
             etag: None,
             last_modified: None,
         }
@@ -132,15 +132,15 @@ pub fn plan_http_conditionals(
 
     let Ok(if_match) = http_validators::if_match_headers_match(
         headers,
-        resource.exists,
+        resource.existence,
         resource.etag.map(DavEntityTag::as_str),
     ) else {
-        if http_validators::if_match_headers_match(headers, resource.exists, None).is_err() {
+        if http_validators::if_match_headers_match(headers, resource.existence, None).is_err() {
             return Err(DavProtocolError::bad_request("Invalid If-Match header").into());
         }
         return Err(DavConditionalPlanError::InvalidRepresentation);
     };
-    if let Some(false) = if_match {
+    if let Some(EtagMatch::NotMatched) = if_match {
         return Ok(plan(
             DavConditionalOutcome::PreconditionFailed,
             method,
@@ -150,7 +150,7 @@ pub fn plan_http_conditionals(
 
     if if_match.is_none()
         && let Some(since) = optional_http_date(headers, IF_UNMODIFIED_SINCE)
-        && resource.exists
+        && resource.existence == Existence::Exists
         && let Some(last_modified) = resource.last_modified
     {
         #[expect(
@@ -173,15 +173,16 @@ pub fn plan_http_conditionals(
 
     let Ok(if_none_match) = http_validators::if_none_match_headers_match(
         headers,
-        resource.exists,
+        resource.existence,
         resource.etag.map(DavEntityTag::as_str),
     ) else {
-        if http_validators::if_none_match_headers_match(headers, resource.exists, None).is_err() {
+        if http_validators::if_none_match_headers_match(headers, resource.existence, None).is_err()
+        {
             return Err(DavProtocolError::bad_request("Invalid If-None-Match header").into());
         }
         return Err(DavConditionalPlanError::InvalidRepresentation);
     };
-    if let Some(true) = if_none_match {
+    if let Some(EtagMatch::Matched) = if_none_match {
         let outcome = if matches!(method, DavMethod::Get | DavMethod::Head) {
             DavConditionalOutcome::NotModified
         } else {
@@ -193,7 +194,7 @@ pub fn plan_http_conditionals(
     if if_none_match.is_none()
         && matches!(method, DavMethod::Get | DavMethod::Head)
         && let Some(since) = optional_http_date(headers, IF_MODIFIED_SINCE)
-        && resource.exists
+        && resource.existence == Existence::Exists
         && let Some(last_modified) = resource.last_modified
     {
         #[expect(
@@ -304,7 +305,7 @@ fn plan(
 
 fn validator_headers(resource: DavConditionalResource<'_>) -> HeaderMap {
     let mut headers = HeaderMap::new();
-    if !resource.exists {
+    if resource.existence == Existence::Missing {
         return headers;
     }
     if let Some(last_modified) = resource.last_modified

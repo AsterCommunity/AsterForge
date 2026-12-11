@@ -1,5 +1,6 @@
 //! Contract tests for resource identity, descendant rules, and path boundaries.
 
+use aster_forge_utils::http_validators::Existence;
 use aster_forge_webdav::{
     methods::resource::{
         DavCopyMoveMethod, DavMutationFailure, DavMutationPlanError, delete_success_response,
@@ -48,11 +49,11 @@ fn recursive_mutation_path_rebasing_respects_segment_and_collection_boundaries()
 
 #[test]
 fn mutation_success_selects_created_or_no_content_with_no_store() {
-    let created = mutation_success_response(false);
+    let created = mutation_success_response(Existence::Missing);
     assert_eq!(created.status, StatusCode::CREATED);
     assert_eq!(created.headers.get("Cache-Control").unwrap(), "no-store");
 
-    let replaced = mutation_success_response(true);
+    let replaced = mutation_success_response(Existence::Exists);
     assert_eq!(replaced.status, StatusCode::NO_CONTENT);
     assert_eq!(replaced.headers.get("Cache-Control").unwrap(), "no-store");
 }

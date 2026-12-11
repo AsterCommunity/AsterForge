@@ -10,6 +10,37 @@ use http::{HeaderMap, HeaderValue};
 const MAX_ETAG_LIST_ELEMENTS: usize = 128;
 const MAX_HTTP_DATE_EPOCH_SECONDS: u64 = 253_402_300_799;
 
+/// Whether the target resource has a current representation (RFC 9110 §13.1.1, §13.1.2): what
+/// `If-Match: *` and `If-None-Match: *` test, and what a write that may create or replace it
+/// reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existence {
+    /// The resource has a current representation.
+    Exists,
+    /// The resource has none: it is unmapped, or the write creates it.
+    Missing,
+}
+
+/// Whether an entity-tag list matches the current representation, under the comparison its
+/// header requires (strong for `If-Match`, weak for `If-None-Match`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EtagMatch {
+    /// A listed tag, or `*` for an existing resource, matches.
+    Matched,
+    /// Nothing matches: no listed tag, `*` for a missing resource, or an empty list.
+    NotMatched,
+}
+
+/// Whether an `If-Match` field names at least one strong entity-tag
+/// ([`if_match_headers_strength`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfMatchStrength {
+    /// At least one listed tag is strong.
+    StrongTag,
+    /// Only weak tags, `*`, or an empty list.
+    NoStrongTag,
+}
+
 /// Errors produced while parsing HTTP validators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum HttpValidatorError {
@@ -113,19 +144,18 @@ pub fn http_date_epoch_seconds(time: SystemTime) -> i128 {
 /// malformed or the condition exceeds the parser's element limit.
 pub fn if_match_header_matches(
     raw: &str,
-    resource_exists: bool,
+    resource: Existence,
     current_etag: Option<&str>,
-) -> Result<bool, HttpValidatorError> {
+) -> Result<EtagMatch, HttpValidatorError> {
     match parse_etag_list(raw.as_bytes())? {
-        ParsedEtagList::Any => Ok(resource_exists),
-        ParsedEtagList::Tags(candidates) => strong_candidates_match(
-            &candidates,
-            resource_exists.then_some(current_etag).flatten(),
-        ),
+        ParsedEtagList::Any => Ok(wildcard_match(resource)),
+        ParsedEtagList::Tags(candidates) => {
+            strong_candidates_match(&candidates, existing_etag(resource, current_etag))
+        }
     }
 }
 
-/// Applies `If-Match` to all field lines in an HTTP header map.
+/// Applies `If-Match` to all field lines in an HTTP header map; `None` when it has none.
 ///
 /// # Errors
 ///
@@ -133,57 +163,82 @@ pub fn if_match_header_matches(
 /// entity-tag is malformed or the condition exceeds the parser's element limit.
 pub fn if_match_headers_match(
     headers: &HeaderMap,
-    resource_exists: bool,
+    resource: Existence,
     current_etag: Option<&str>,
-) -> Result<Option<bool>, HttpValidatorError> {
+) -> Result<Option<EtagMatch>, HttpValidatorError> {
     let Some(raw) = combined_header_bytes(headers, IF_MATCH) else {
         return Ok(None);
     };
     match parse_etag_list(&raw)? {
-        ParsedEtagList::Any => Ok(Some(resource_exists)),
-        ParsedEtagList::Tags(candidates) => strong_candidates_match(
-            &candidates,
-            resource_exists.then_some(current_etag).flatten(),
-        )
-        .map(Some),
+        ParsedEtagList::Any => Ok(Some(wildcard_match(resource))),
+        ParsedEtagList::Tags(candidates) => {
+            strong_candidates_match(&candidates, existing_etag(resource, current_etag)).map(Some)
+        }
     }
 }
 
-/// Reports whether `If-Match` is present and contains at least one strong entity-tag.
+/// Reports whether `If-Match` contains at least one strong entity-tag; `None` when it is absent.
 ///
 /// The wildcard is a valid `If-Match` condition but is not itself an entity-tag, so it returns
-/// `Some(false)`. Malformed lists use the same parser and limits as conditional evaluation.
+/// `Some(IfMatchStrength::NoStrongTag)`. Malformed lists use the same parser and limits as
+/// conditional evaluation.
 ///
 /// # Errors
 ///
 /// Returns [`HttpValidatorError::InvalidEtagList`] when the combined `If-Match` value is malformed
 /// or exceeds the parser's element limit.
-pub fn if_match_headers_have_strong_tag(
+pub fn if_match_headers_strength(
     headers: &HeaderMap,
-) -> Result<Option<bool>, HttpValidatorError> {
+) -> Result<Option<IfMatchStrength>, HttpValidatorError> {
     let Some(raw) = combined_header_bytes(headers, IF_MATCH) else {
         return Ok(None);
     };
-    Ok(Some(match parse_etag_list(&raw)? {
+    let strong = match parse_etag_list(&raw)? {
         ParsedEtagList::Any => false,
         ParsedEtagList::Tags(candidates) => candidates.iter().any(|candidate| !candidate.weak),
+    };
+    Ok(Some(if strong {
+        IfMatchStrength::StrongTag
+    } else {
+        IfMatchStrength::NoStrongTag
     }))
+}
+
+/// `*` matches any current representation (RFC 9110 §13.1.1, §13.1.2).
+const fn wildcard_match(resource: Existence) -> EtagMatch {
+    match resource {
+        Existence::Exists => EtagMatch::Matched,
+        Existence::Missing => EtagMatch::NotMatched,
+    }
+}
+
+/// The current entity-tag, which a missing resource never has.
+const fn existing_etag(resource: Existence, current_etag: Option<&str>) -> Option<&str> {
+    match resource {
+        Existence::Exists => current_etag,
+        Existence::Missing => None,
+    }
 }
 
 fn strong_candidates_match(
     candidates: &[ParsedEntityTag],
     current_etag: Option<&str>,
-) -> Result<bool, HttpValidatorError> {
+) -> Result<EtagMatch, HttpValidatorError> {
     if candidates.is_empty() {
-        return Ok(false);
+        return Ok(EtagMatch::NotMatched);
     }
     let Some(current_etag) = current_etag else {
-        return Ok(false);
+        return Ok(EtagMatch::NotMatched);
     };
     let current = parse_entity_tag(current_etag)?;
-    Ok(candidates
+    let matched = candidates
         .iter()
-        .any(|candidate| IfMatch::from(candidate.tag.clone()).precondition_passes(&current)))
+        .any(|candidate| IfMatch::from(candidate.tag.clone()).precondition_passes(&current));
+    Ok(if matched {
+        EtagMatch::Matched
+    } else {
+        EtagMatch::NotMatched
+    })
 }
 
 /// Applies the weak comparison required by `If-None-Match`.
@@ -194,19 +249,18 @@ fn strong_candidates_match(
 /// malformed or the condition exceeds the parser's element limit.
 pub fn if_none_match_header_matches(
     raw: &str,
-    resource_exists: bool,
+    resource: Existence,
     current_etag: Option<&str>,
-) -> Result<bool, HttpValidatorError> {
+) -> Result<EtagMatch, HttpValidatorError> {
     match parse_etag_list(raw.as_bytes())? {
-        ParsedEtagList::Any => Ok(resource_exists),
-        ParsedEtagList::Tags(candidates) => weak_candidates_match(
-            &candidates,
-            resource_exists.then_some(current_etag).flatten(),
-        ),
+        ParsedEtagList::Any => Ok(wildcard_match(resource)),
+        ParsedEtagList::Tags(candidates) => {
+            weak_candidates_match(&candidates, existing_etag(resource, current_etag))
+        }
     }
 }
 
-/// Applies `If-None-Match` to all field lines in an HTTP header map.
+/// Applies `If-None-Match` to all field lines in an HTTP header map; `None` when it has none.
 ///
 /// # Errors
 ///
@@ -214,36 +268,39 @@ pub fn if_none_match_header_matches(
 /// entity-tag is malformed or the condition exceeds the parser's element limit.
 pub fn if_none_match_headers_match(
     headers: &HeaderMap,
-    resource_exists: bool,
+    resource: Existence,
     current_etag: Option<&str>,
-) -> Result<Option<bool>, HttpValidatorError> {
+) -> Result<Option<EtagMatch>, HttpValidatorError> {
     let Some(raw) = combined_header_bytes(headers, IF_NONE_MATCH) else {
         return Ok(None);
     };
     match parse_etag_list(&raw)? {
-        ParsedEtagList::Any => Ok(Some(resource_exists)),
-        ParsedEtagList::Tags(candidates) => weak_candidates_match(
-            &candidates,
-            resource_exists.then_some(current_etag).flatten(),
-        )
-        .map(Some),
+        ParsedEtagList::Any => Ok(Some(wildcard_match(resource))),
+        ParsedEtagList::Tags(candidates) => {
+            weak_candidates_match(&candidates, existing_etag(resource, current_etag)).map(Some)
+        }
     }
 }
 
 fn weak_candidates_match(
     candidates: &[ParsedEntityTag],
     current_etag: Option<&str>,
-) -> Result<bool, HttpValidatorError> {
+) -> Result<EtagMatch, HttpValidatorError> {
     if candidates.is_empty() {
-        return Ok(false);
+        return Ok(EtagMatch::NotMatched);
     }
     let Some(current_etag) = current_etag else {
-        return Ok(false);
+        return Ok(EtagMatch::NotMatched);
     };
     let current = parse_entity_tag(current_etag)?;
-    Ok(candidates
+    let matched = candidates
         .iter()
-        .any(|candidate| !IfNoneMatch::from(candidate.tag.clone()).precondition_passes(&current)))
+        .any(|candidate| !IfNoneMatch::from(candidate.tag.clone()).precondition_passes(&current));
+    Ok(if matched {
+        EtagMatch::Matched
+    } else {
+        EtagMatch::NotMatched
+    })
 }
 
 enum ParsedEtagList {
@@ -377,10 +434,11 @@ mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
     use super::{
-        HttpValidatorError, MAX_ETAG_LIST_ELEMENTS, MAX_HTTP_DATE_EPOCH_SECONDS,
-        http_date_epoch_seconds, if_match_header_matches, if_match_headers_have_strong_tag,
-        if_match_headers_match, if_none_match_header_matches, if_none_match_headers_match,
-        parse_http_date, try_format_entity_tag, try_format_http_date, validate_http_date,
+        EtagMatch, Existence, HttpValidatorError, IfMatchStrength, MAX_ETAG_LIST_ELEMENTS,
+        MAX_HTTP_DATE_EPOCH_SECONDS, http_date_epoch_seconds, if_match_header_matches,
+        if_match_headers_match, if_match_headers_strength, if_none_match_header_matches,
+        if_none_match_headers_match, parse_http_date, try_format_entity_tag, try_format_http_date,
+        validate_http_date,
     };
     use http::header::{IF_MATCH, IF_NONE_MATCH};
     use http::{HeaderMap, HeaderValue};
@@ -389,49 +447,50 @@ mod tests {
     #[test]
     fn if_none_match_uses_weak_comparison() {
         assert_eq!(
-            if_none_match_header_matches(r#"W/"etag-1", "etag-2""#, true, Some(r#""etag-1""#)),
-            Ok(true)
+            if_none_match_header_matches(
+                r#"W/"etag-1", "etag-2""#,
+                Existence::Exists,
+                Some(r#""etag-1""#)
+            ),
+            Ok(EtagMatch::Matched)
         );
     }
 
     #[test]
     fn if_match_requires_strong_comparison() {
         assert_eq!(
-            if_match_header_matches(r#"W/"etag-1""#, true, Some(r#""etag-1""#)),
-            Ok(false)
+            if_match_header_matches(r#"W/"etag-1""#, Existence::Exists, Some(r#""etag-1""#)),
+            Ok(EtagMatch::NotMatched)
         );
         assert_eq!(
-            if_match_header_matches(r#""etag-1""#, true, Some(r#""etag-1""#)),
-            Ok(true)
+            if_match_header_matches(r#""etag-1""#, Existence::Exists, Some(r#""etag-1""#)),
+            Ok(EtagMatch::Matched)
         );
         assert_eq!(
-            if_match_header_matches(r#""etag-1""#, true, Some(r#"W/"etag-1""#)),
-            Ok(false)
+            if_match_header_matches(r#""etag-1""#, Existence::Exists, Some(r#"W/"etag-1""#)),
+            Ok(EtagMatch::NotMatched)
         );
     }
 
     #[test]
     fn strong_if_match_detection_distinguishes_tags_wildcard_and_absence() {
         let mut headers = HeaderMap::new();
-        assert_eq!(if_match_headers_have_strong_tag(&headers), Ok(None));
+        assert_eq!(if_match_headers_strength(&headers), Ok(None));
 
         for (raw, expected) in [
-            ("*", false),
-            (" , ", false),
-            ("W/\"weak\"", false),
-            ("W/\"weak\", \"strong\"", true),
-            ("\"strong\"", true),
+            ("*", IfMatchStrength::NoStrongTag),
+            (" , ", IfMatchStrength::NoStrongTag),
+            ("W/\"weak\"", IfMatchStrength::NoStrongTag),
+            ("W/\"weak\", \"strong\"", IfMatchStrength::StrongTag),
+            ("\"strong\"", IfMatchStrength::StrongTag),
         ] {
             headers.insert(IF_MATCH, HeaderValue::from_str(raw).expect("If-Match"));
-            assert_eq!(
-                if_match_headers_have_strong_tag(&headers),
-                Ok(Some(expected))
-            );
+            assert_eq!(if_match_headers_strength(&headers), Ok(Some(expected)));
         }
 
         headers.insert(IF_MATCH, HeaderValue::from_static("bare-etag"));
         assert_eq!(
-            if_match_headers_have_strong_tag(&headers),
+            if_match_headers_strength(&headers),
             Err(HttpValidatorError::InvalidEtagList)
         );
     }
@@ -439,55 +498,78 @@ mod tests {
     #[test]
     fn opaque_backend_etags_that_start_with_weak_marker_text_are_quoted() {
         assert_eq!(
-            if_match_header_matches(r#""W/backend-value""#, true, Some("W/backend-value")),
-            Ok(true)
+            if_match_header_matches(
+                r#""W/backend-value""#,
+                Existence::Exists,
+                Some("W/backend-value")
+            ),
+            Ok(EtagMatch::Matched)
         );
         assert_eq!(
-            if_none_match_header_matches(r#""W/backend-value""#, true, Some("W/backend-value")),
-            Ok(true)
+            if_none_match_header_matches(
+                r#""W/backend-value""#,
+                Existence::Exists,
+                Some("W/backend-value")
+            ),
+            Ok(EtagMatch::Matched)
         );
     }
 
     #[test]
     fn wildcard_respects_resource_existence() {
-        assert_eq!(if_match_header_matches("*", true, None), Ok(true));
-        assert_eq!(if_match_header_matches("*", false, None), Ok(false));
-        assert_eq!(if_none_match_header_matches("*", true, None), Ok(true));
-        assert_eq!(if_none_match_header_matches("*", false, None), Ok(false));
+        assert_eq!(
+            if_match_header_matches("*", Existence::Exists, None),
+            Ok(EtagMatch::Matched)
+        );
+        assert_eq!(
+            if_match_header_matches("*", Existence::Missing, None),
+            Ok(EtagMatch::NotMatched)
+        );
+        assert_eq!(
+            if_none_match_header_matches("*", Existence::Exists, None),
+            Ok(EtagMatch::Matched)
+        );
+        assert_eq!(
+            if_none_match_header_matches("*", Existence::Missing, None),
+            Ok(EtagMatch::NotMatched)
+        );
     }
 
     #[test]
     fn empty_etag_lists_use_zero_member_rfc_semantics() {
         assert_eq!(
-            if_none_match_header_matches(" , ", true, Some("etag")),
-            Ok(false)
+            if_none_match_header_matches(" , ", Existence::Exists, Some("etag")),
+            Ok(EtagMatch::NotMatched)
         );
         assert_eq!(
-            if_match_header_matches(" , ", true, Some("etag")),
-            Ok(false)
+            if_match_header_matches(" , ", Existence::Exists, Some("etag")),
+            Ok(EtagMatch::NotMatched)
         );
 
         let mut headers = HeaderMap::new();
         headers.insert(IF_MATCH, HeaderValue::from_static(""));
         assert_eq!(
-            if_match_headers_match(&headers, true, Some("etag")),
-            Ok(Some(false))
+            if_match_headers_match(&headers, Existence::Exists, Some("etag")),
+            Ok(Some(EtagMatch::NotMatched))
         );
 
         let mut headers = HeaderMap::new();
         headers.insert(IF_NONE_MATCH, HeaderValue::from_static(""));
         assert_eq!(
-            if_none_match_headers_match(&headers, true, Some("etag")),
-            Ok(Some(false))
+            if_none_match_headers_match(&headers, Existence::Exists, Some("etag")),
+            Ok(Some(EtagMatch::NotMatched))
         );
     }
 
     #[test]
     fn explicit_etag_lists_do_not_match_without_a_current_validator() {
-        assert_eq!(if_match_header_matches("\"etag-1\"", true, None), Ok(false));
         assert_eq!(
-            if_none_match_header_matches("\"etag-1\"", true, None),
-            Ok(false)
+            if_match_header_matches("\"etag-1\"", Existence::Exists, None),
+            Ok(EtagMatch::NotMatched)
+        );
+        assert_eq!(
+            if_none_match_header_matches("\"etag-1\"", Existence::Exists, None),
+            Ok(EtagMatch::NotMatched)
         );
     }
 
@@ -528,21 +610,21 @@ mod tests {
     fn conditions_that_do_not_need_a_current_tag_ignore_invalid_metadata() {
         for raw in ["", " , "] {
             assert_eq!(
-                if_match_header_matches(raw, true, Some("bad\netag")),
-                Ok(false)
+                if_match_header_matches(raw, Existence::Exists, Some("bad\netag")),
+                Ok(EtagMatch::NotMatched)
             );
             assert_eq!(
-                if_none_match_header_matches(raw, true, Some("bad\netag")),
-                Ok(false)
+                if_none_match_header_matches(raw, Existence::Exists, Some("bad\netag")),
+                Ok(EtagMatch::NotMatched)
             );
         }
         assert_eq!(
-            if_match_header_matches("\"candidate\"", false, Some("bad\netag")),
-            Ok(false)
+            if_match_header_matches("\"candidate\"", Existence::Missing, Some("bad\netag")),
+            Ok(EtagMatch::NotMatched)
         );
         assert_eq!(
-            if_none_match_header_matches("\"candidate\"", false, Some("bad\netag")),
-            Ok(false)
+            if_none_match_header_matches("\"candidate\"", Existence::Missing, Some("bad\netag")),
+            Ok(EtagMatch::NotMatched)
         );
     }
 
@@ -550,7 +632,7 @@ mod tests {
     fn malformed_etag_lists_are_invalid() {
         for raw in [r"etag-1", r#"*, "etag-1""#, r#""unterminated"#] {
             assert_eq!(
-                if_none_match_header_matches(raw, true, Some(r#""etag-1""#)),
+                if_none_match_header_matches(raw, Existence::Exists, Some(r#""etag-1""#)),
                 Err(HttpValidatorError::InvalidEtagList),
                 "{raw:?}"
             );
@@ -566,18 +648,18 @@ mod tests {
             r#""opaque,comma", "etag-1""#,
         ] {
             assert_eq!(
-                if_none_match_header_matches(raw, true, Some(r#""etag-1""#)),
-                Ok(true),
+                if_none_match_header_matches(raw, Existence::Exists, Some(r#""etag-1""#)),
+                Ok(EtagMatch::Matched),
                 "{raw:?}"
             );
         }
         assert_eq!(
             if_match_header_matches(
                 r#""opaque,comma", "other""#,
-                true,
+                Existence::Exists,
                 Some(r#""opaque,comma""#),
             ),
-            Ok(true)
+            Ok(EtagMatch::Matched)
         );
     }
 
@@ -587,16 +669,16 @@ mod tests {
         headers.append(IF_MATCH, HeaderValue::from_static("\"other\""));
         headers.append(IF_MATCH, HeaderValue::from_static("\"etag-1\""));
         assert_eq!(
-            if_match_headers_match(&headers, true, Some("etag-1")),
-            Ok(Some(true))
+            if_match_headers_match(&headers, Existence::Exists, Some("etag-1")),
+            Ok(Some(EtagMatch::Matched))
         );
 
         let mut headers = HeaderMap::new();
         headers.append(IF_NONE_MATCH, HeaderValue::from_static("\"other\""));
         headers.append(IF_NONE_MATCH, HeaderValue::from_static("W/\"etag-1\""));
         assert_eq!(
-            if_none_match_headers_match(&headers, true, Some("etag-1")),
-            Ok(Some(true))
+            if_none_match_headers_match(&headers, Existence::Exists, Some("etag-1")),
+            Ok(Some(EtagMatch::Matched))
         );
     }
 
@@ -608,8 +690,8 @@ mod tests {
             HeaderValue::from_bytes(&[b'"', 0xff, b'"']).expect("obs-text header"),
         );
         assert_eq!(
-            if_match_headers_match(&headers, true, Some("etag-1")),
-            Ok(Some(false))
+            if_match_headers_match(&headers, Existence::Exists, Some("etag-1")),
+            Ok(Some(EtagMatch::NotMatched))
         );
     }
 
@@ -617,19 +699,19 @@ mod tests {
     fn reasonable_empty_members_are_bounded() {
         let accepted = ",".repeat(MAX_ETAG_LIST_ELEMENTS - 1) + "\"etag-1\"";
         assert_eq!(
-            if_match_header_matches(&accepted, true, Some("etag-1")),
-            Ok(true)
+            if_match_header_matches(&accepted, Existence::Exists, Some("etag-1")),
+            Ok(EtagMatch::Matched)
         );
 
         let rejected = ",".repeat(MAX_ETAG_LIST_ELEMENTS) + "\"etag-1\"";
         assert_eq!(
-            if_match_header_matches(&rejected, true, Some("etag-1")),
+            if_match_header_matches(&rejected, Existence::Exists, Some("etag-1")),
             Err(HttpValidatorError::InvalidEtagList)
         );
 
         let empty_only = ",".repeat(MAX_ETAG_LIST_ELEMENTS + 1);
         assert_eq!(
-            if_match_header_matches(&empty_only, true, Some("etag-1")),
+            if_match_header_matches(&empty_only, Existence::Exists, Some("etag-1")),
             Err(HttpValidatorError::InvalidEtagList)
         );
     }

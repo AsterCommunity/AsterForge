@@ -6,6 +6,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_utils::http_validators::Existence;
 use aster_forge_webdav::{
     methods::mutation::DavMutationOutcome, methods::resource::DavMutationFailure,
     ports::backend::DavLockRefusal,
@@ -103,7 +104,7 @@ fn rfc4918_9_9_4_a_failure_of_the_request_uri_is_the_status_of_the_request() {
         source_kind: DavResourceKind::File,
         destination: Some(DavPath::new("/to.txt").unwrap()),
         destination_kind: None,
-        destination_existed: false,
+        destination_before: Existence::Missing,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     };
@@ -176,7 +177,7 @@ fn rfc4918_9_9_4_a_tree_transfer_error_is_reported_under_the_root_of_its_side() 
         source_kind: DavResourceKind::File,
         destination: Some(DavPath::new("/to/").unwrap()),
         destination_kind: Some(DavResourceKind::Collection),
-        destination_existed: true,
+        destination_before: Existence::Exists,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     };
@@ -219,7 +220,7 @@ fn root_lock_failure_is_direct_423_with_lock_root() {
                 source_kind: DavResourceKind::File,
                 destination: Some(destination),
                 destination_kind: Some(DavResourceKind::File),
-                destination_existed: true,
+                destination_before: Existence::Exists,
                 overwrite: DavOverwrite::Allowed,
                 depth: DavTreeDepth::Zero,
             },
@@ -256,7 +257,7 @@ fn rfc4918_9_9_4_the_side_of_a_refused_step_is_the_one_whose_check_failed() {
         source_kind: DavResourceKind::File,
         destination: destination.map(|destination| DavPath::new(destination).unwrap()),
         destination_kind: None,
-        destination_existed: false,
+        destination_before: Existence::Missing,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     };
