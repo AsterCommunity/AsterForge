@@ -44,6 +44,7 @@ mod purge;
 #[cfg(feature = "database-container-tests")]
 mod races;
 mod reads;
+mod run_columns;
 
 /// The namespace the tests queue in.
 const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.forge.test");
@@ -184,6 +185,7 @@ async fn contract(backend: Backend) {
     claims::contract(backend).await;
     purge::contract(backend).await;
     reads::contract(backend).await;
+    run_columns::contract(backend).await;
     import::contract(backend).await;
 }
 

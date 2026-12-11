@@ -7,7 +7,7 @@
 )]
 
 use super::*;
-use crate::queue::store::apply::{Applied, FailureWrite, TaskChange};
+use crate::queue::store::apply::{Applied, FailureWrite, ProgressWrite, TaskChange};
 use crate::queue::store::claim::LaneClaim;
 use crate::queue::store::query::TaskListFilter;
 use crate::queue::store::{TaskField, TaskFieldProblem, TaskStoreError};
@@ -174,7 +174,8 @@ async fn an_enqueue_rolled_back_leaves_nothing(backend: Backend) {
     let listed = store
         .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
         .await
-        .expect("list");
+        .expect("list")
+        .tasks;
     assert!(listed.is_empty(), "{listed:?}");
     tasks.close().await;
 }
@@ -237,6 +238,7 @@ async fn ensure_follows_the_state_contract(backend: Backend) {
                 failure: FailureWrite {
                     code: "corrupt",
                     message: "the source is corrupt",
+                    steps_json: None,
                 },
             },
         )
@@ -264,6 +266,7 @@ async fn ensure_follows_the_state_contract(backend: Backend) {
             &TaskChange::Succeed {
                 token: claimed.state.token,
                 output_json: "{}",
+                progress: &ProgressWrite::default(),
             },
         )
         .await
@@ -302,6 +305,7 @@ async fn ensure_follows_the_state_contract(backend: Backend) {
             &TaskChange::Succeed {
                 token: claimed.state.token,
                 output_json: "{}",
+                progress: &ProgressWrite::default(),
             },
         )
         .await

@@ -12,6 +12,9 @@ pub(crate) const DISPLAY_NAME_WIDTH: u32 = 512;
 pub(crate) const STATUS_TEXT_WIDTH: u32 = 255;
 /// The widest error code.
 pub(crate) const ERROR_CODE_WIDTH: u32 = 64;
+/// The longest failure message, in bytes: what a `MySQL` `text` column holds (65,535 bytes);
+/// `PostgreSQL` and `SQLite` hold more, and every backend keeps the same cut.
+pub(crate) const LAST_ERROR_MAX_BYTES: usize = 65_535;
 
 /// `SeaORM` model for `aster_forge_tasks`.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]

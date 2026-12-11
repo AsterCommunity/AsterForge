@@ -10,6 +10,9 @@
 //! Lock order: a lane row before task rows (a claim), a task row before the product rows its
 //! transaction touches.
 
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::StampError;
@@ -148,6 +151,9 @@ pub struct TaskStore {
     clock: Clock,
     /// This process's runtime instance, written to `claimed_by` by every claim.
     instance: RuntimeId,
+    /// The tasks this store (and its clones) found undecodable and set aside: each is logged at
+    /// WARN when it is first set aside and at INFO when it decodes again, not on every poll.
+    set_aside: Arc<Mutex<BTreeSet<i64>>>,
 }
 
 /// Built with `TaskStore::connect(&ready, instance)`: `instance` is the process's runtime id,
@@ -169,6 +175,37 @@ impl ForgeStore for TaskStore {
             db,
             clock,
             instance,
+            set_aside: Arc::default(),
+        }
+    }
+}
+
+impl TaskStore {
+    /// The tasks set aside so far.
+    fn set_aside_rows(&self) -> MutexGuard<'_, BTreeSet<i64>> {
+        self.set_aside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets the task `id` aside because it does not decode (`error`): a claim, a purge or a
+    /// listing passes over it. Logged at WARN the first time only.
+    fn set_aside(&self, id: i64, error: &TaskStoreError) {
+        let first = self.set_aside_rows().insert(id);
+        if first {
+            aster_forge_logging::warn!(
+                task_id = id,
+                error = error as &dyn std::error::Error,
+                "a task that does not decode is set aside"
+            );
+        }
+    }
+
+    /// The task `id` decodes: if it was set aside, it is no longer (logged at INFO).
+    fn readmit(&self, id: i64) {
+        let was_set_aside = self.set_aside_rows().remove(&id);
+        if was_set_aside {
+            aster_forge_logging::info!(task_id = id, "a task set aside decodes again");
         }
     }
 }
@@ -178,6 +215,18 @@ impl ForgeStore for TaskStore {
 fn bounded(text: &str, max_chars: u32) -> String {
     let max_chars = usize::try_from(max_chars).unwrap_or(usize::MAX);
     text.chars().take(max_chars).collect()
+}
+
+/// `text` cut to at most `max_bytes` bytes, at a character boundary: for operator text stored in
+/// a column bounded in bytes (a failure message in a `MySQL` `text`).
+fn bounded_bytes(text: &str, max_bytes: usize) -> String {
+    let mut used: usize = 0;
+    text.chars()
+        .take_while(|character| {
+            used = used.saturating_add(character.len_utf8());
+            used <= max_bytes
+        })
+        .collect()
 }
 
 #[cfg(all(test, feature = "migrations"))]

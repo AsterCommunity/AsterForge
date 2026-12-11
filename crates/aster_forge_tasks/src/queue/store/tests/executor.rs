@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use super::enqueue::claim_one;
 use super::*;
-use crate::queue::store::apply::{Applied, FailureWrite, ProgressWrite, TaskChange};
+use crate::queue::store::apply::{Applied, FailureWrite, ProgressWrite, TaskChange, TaskFence};
 use crate::queue::store::claim::LaneClaim;
 use crate::{
     LeaseTtl, ProcessingToken, TaskEffects, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
@@ -186,6 +186,7 @@ async fn a_worker_renews_records_progress_and_succeeds(backend: Backend) {
         &TaskChange::Succeed {
             token,
             output_json: r#"{"ok":true}"#,
+            progress: &ProgressWrite::default(),
         },
     )
     .await;
@@ -224,6 +225,7 @@ async fn failures_retry_within_the_budget_then_fail(backend: Backend) {
         failure: FailureWrite {
             code: &long_code,
             message: "network down",
+            steps_json: None,
         },
     };
     let first = claim_one(&tasks, at(1), "render").await;
@@ -272,7 +274,13 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
     ] {
         let queued = tasks.enqueue(at(0), task("render")).await;
         assert_eq!(
-            refused(&tasks, at(0), queued.row.id, &TaskChange::ManualRetry).await,
+            refused(
+                &tasks,
+                at(0),
+                queued.row.id,
+                &TaskChange::ManualRetry { steps_json: None }
+            )
+            .await,
             TaskRefusal::NotFailed
         );
         let claimed = claim_one(&tasks, at(1), "render").await;
@@ -288,6 +296,7 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
                 failure: FailureWrite {
                     code: "bad",
                     message: "bad input",
+                    steps_json: None,
                 },
             },
         )
@@ -301,13 +310,24 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
         );
         if retry == TaskFailureRetry::Never {
             assert_eq!(
-                refused(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await,
+                refused(
+                    &tasks,
+                    at(3),
+                    queued.row.id,
+                    &TaskChange::ManualRetry { steps_json: None }
+                )
+                .await,
                 TaskRefusal::NotRetryable
             );
             continue;
         }
-        let (again, effects) =
-            written(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await;
+        let (again, effects) = written(
+            &tasks,
+            at(3),
+            queued.row.id,
+            &TaskChange::ManualRetry { steps_json: None },
+        )
+        .await;
         assert_eq!(again.state.phase, TaskPhase::Pending { due: at(3) });
         assert_eq!(again.state.attempts, 0);
         assert_eq!(
@@ -328,8 +348,8 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
         assert_eq!(reclaimed.row.id, queued.row.id);
         assert_eq!(
             reclaimed.row.started_at,
-            Some(at(1)),
-            "the first start stays"
+            Some(at(4)),
+            "a retried task starts a new run"
         );
         written(
             &tasks,
@@ -338,6 +358,7 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
             &TaskChange::Succeed {
                 token: reclaimed.state.token,
                 output_json: "{}",
+                progress: &ProgressWrite::default(),
             },
         )
         .await;
@@ -415,6 +436,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
         TaskChange::Succeed {
             token,
             output_json: "{}",
+            progress: &ProgressWrite::default(),
         },
         TaskChange::Release { token },
         TaskChange::Fail {
@@ -425,6 +447,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
             failure: FailureWrite {
                 code: "x",
                 message: "x",
+                steps_json: None,
             },
         },
     ] {
@@ -492,6 +515,7 @@ async fn a_stale_token_changes_nothing(backend: Backend) {
         TaskChange::Succeed {
             token: stale,
             output_json: "{}",
+            progress: &ProgressWrite::default(),
         },
         TaskChange::Release { token: stale },
         TaskChange::AcknowledgeCancel { token: stale },
@@ -517,41 +541,50 @@ async fn a_stale_token_changes_nothing(backend: Backend) {
     tasks.close().await;
 }
 
-/// The fence passes for the current claim only, and only while it is processing.
+/// The fence passes for the current claim only, while it is processing and its lease has not
+/// ended at the clock read under the row lock.
 async fn the_fence_holds_only_for_the_current_claim(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queued = tasks.enqueue(at(0), task("render")).await;
     let claimed = claim_one(&tasks, at(1), "render").await;
-    let fence = |token| {
-        let store = tasks.at(at(2));
+    let fence = |now, namespace: &'static ReverseDns, token| {
+        let store = tasks.at(now);
         let db = &tasks.db;
         async move {
             aster_forge_db::transaction::with_transaction(db, async |txn| {
-                store.fence_in(txn, &NAMESPACE, queued.row.id, token).await
+                store.fence_in(txn, namespace, queued.row.id, token).await
             })
             .await
             .expect("fence")
         }
     };
-    assert_eq!(fence(claimed.state.token).await, Ok(()));
+    static MINE: ReverseDns = NAMESPACE;
+    static OTHER: ReverseDns = OTHER_NAMESPACE;
+    let token = claimed.state.token;
+    assert_eq!(fence(at(2), &MINE, token).await, TaskFence::Held);
     assert_eq!(
-        fence(ProcessingToken::new(0)).await,
-        Err(TaskRefusal::Stale)
+        fence(at(60), &MINE, token).await,
+        TaskFence::Held,
+        "the lease ends at 61"
+    );
+    assert_eq!(
+        fence(at(61), &MINE, token).await,
+        TaskFence::LeaseEnded,
+        "a lease that ended no longer fences, though nobody reclaimed the task yet"
+    );
+    assert_eq!(
+        fence(at(2), &MINE, ProcessingToken::new(0)).await,
+        TaskFence::Refused(TaskRefusal::Stale)
+    );
+    assert_eq!(
+        fence(at(2), &OTHER, token).await,
+        TaskFence::Refused(TaskRefusal::Stale)
     );
     written(&tasks, at(2), queued.row.id, &TaskChange::RequestCancel).await;
     assert_eq!(
-        fence(claimed.state.token).await,
-        Err(TaskRefusal::CancellationRequested)
+        fence(at(3), &MINE, token).await,
+        TaskFence::Refused(TaskRefusal::CancellationRequested)
     );
-    let missing = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
-        tasks
-            .store
-            .fence_in(txn, &OTHER_NAMESPACE, queued.row.id, claimed.state.token)
-            .await
-    })
-    .await
-    .expect("fence");
-    assert_eq!(missing, Err(TaskRefusal::Stale));
     tasks.close().await;
 }
 
