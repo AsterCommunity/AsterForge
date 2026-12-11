@@ -904,6 +904,10 @@ async fn contract(backend: Backend) {
     .await;
     Box::pin(cookie::the_link_page_at_the_last_microsecond(backend)).await;
     Box::pin(cookie::the_newest_cookie_is_checked(backend)).await;
+    Box::pin(cookie::a_callback_decided_after_the_deadline_starts_again(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

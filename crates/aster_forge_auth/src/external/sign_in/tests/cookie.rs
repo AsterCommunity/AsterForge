@@ -207,3 +207,109 @@ pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// A callback taken in time but decided after the login flow's deadline (a slow exchange with the
+/// provider) leaves no pending flow: [`ExternalRejection::LoginExpired`], nothing written; the
+/// pending flow would otherwise live up to 60 minutes past a cookie set at the start. Decided one
+/// microsecond before the deadline, it continues. A sign-in that completes at once (a linked
+/// identity) needs the cookie no more and is not refused.
+pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = world_clocked(
+        db,
+        UsernamePolicy::ASCII_4_TO_16,
+        clock.clone(),
+        clock.clone(),
+    )
+    .await;
+    let pending_rows = || {
+        scalar::<i64>(
+            &world,
+            "SELECT COUNT(*) FROM aster_forge_external_auth_pending_flows".to_owned(),
+        )
+    };
+    let deadline = T0 + i64::from(LOGIN_FLOW_SECS);
+
+    // Taken one microsecond before the deadline, decided at it.
+    let late = start(&world, PROVIDER).await;
+    clock.set(deadline);
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &late).await.expect("taken in time");
+    clock.advance_micros(1);
+    let answer = world
+        .flows
+        .finish_callback(
+            callback,
+            &profile("l1", Some("lee@mail.example"), false),
+            &"cb",
+        )
+        .await
+        .expect("finish");
+    assert!(
+        matches!(
+            answer,
+            ExternalSignIn::Rejected(ExternalRejection::LoginExpired)
+        ),
+        "decided at the deadline: {answer:?}"
+    );
+    assert_eq!(pending_rows().await, 0, "rolled back");
+
+    // Decided one microsecond before it, the sign-in continues.
+    clock.set(T0);
+    let in_time = start(&world, PROVIDER).await;
+    clock.set(deadline);
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &in_time)
+        .await
+        .expect("taken in time");
+    assert!(matches!(
+        world
+            .flows
+            .finish_callback(
+                callback,
+                &profile("l1", Some("lee@mail.example"), false),
+                &"cb"
+            )
+            .await
+            .expect("finish"),
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+    assert_eq!(pending_rows().await, 1);
+
+    // A linked identity decided after the deadline signs in: nothing after it checks the cookie.
+    clock.set(T0);
+    let vouched = start(&world, PROVIDER).await;
+    let callback = take_callback(&world, &vouched).await.expect("taken");
+    assert!(matches!(
+        world
+            .flows
+            .finish_callback(
+                callback,
+                &profile("l2", Some("lin@corp.example"), true),
+                &"cb"
+            )
+            .await
+            .expect("finish"),
+        ExternalSignIn::SignedIn { .. }
+    ));
+    clock.set(T0);
+    let linked = start(&world, PROVIDER).await;
+    clock.set(deadline);
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &linked).await.expect("taken in time");
+    clock.set(deadline + 60);
+    assert!(matches!(
+        world
+            .flows
+            .finish_callback(callback, &profile("l2", None, false), &"cb")
+            .await
+            .expect("finish"),
+        ExternalSignIn::SignedIn {
+            how: SignedInHow::Linked,
+            ..
+        }
+    ));
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

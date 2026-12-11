@@ -80,6 +80,12 @@ pub enum ExternalRejection {
     TryAgain,
     /// The provider changed between the decision and its lock: "start again".
     ProviderChanged,
+    /// The sign-in would continue (the link page, the mail step) but its callback was decided
+    /// after the login flow's 10 minutes, the exchange with the provider having taken that long:
+    /// "start again". Nothing was written. A continued sign-in begins within those 10 minutes, so
+    /// the browser's cookie ([`LoginStart::cookie_max_age`](super::LoginStart::cookie_max_age))
+    /// covers every step after it.
+    LoginExpired,
 }
 
 /// What [`ExternalFlows::finish_callback`] decided.
@@ -113,6 +119,47 @@ pub enum ExternalSignIn {
     },
     /// Nobody signs in.
     Rejected(ExternalRejection),
+}
+
+/// Why a callback's transaction rolls back: a failure, or a sign-in that would continue past the
+/// login flow's deadline ([`ExternalRejection::LoginExpired`]), whose pending flow the rollback
+/// removes.
+pub(super) enum Rollback<E> {
+    Failed(ExternalFlowError<E>),
+    LoginExpired,
+}
+
+impl<E> From<ExternalFlowError<E>> for Rollback<E> {
+    fn from(error: ExternalFlowError<E>) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl<E> From<crate::external::store::ExternalAuthStoreError> for Rollback<E> {
+    fn from(error: crate::external::store::ExternalAuthStoreError) -> Self {
+        Self::Failed(ExternalFlowError::Store(error))
+    }
+}
+
+impl<E> From<crate::accounts::AccountStoreError> for Rollback<E> {
+    fn from(error: crate::accounts::AccountStoreError) -> Self {
+        Self::Failed(ExternalFlowError::Accounts(error))
+    }
+}
+
+impl<E> From<aster_forge_db::DbError> for Rollback<E> {
+    fn from(error: aster_forge_db::DbError) -> Self {
+        Self::Failed(ExternalFlowError::Database(error))
+    }
+}
+
+impl<E> std::fmt::Display for Rollback<E> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Failed(_) => "the external callback failed",
+            Self::LoginExpired => "the callback came after the login flow's deadline",
+        })
+    }
 }
 
 /// A callback's values, checked once.
@@ -189,14 +236,19 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| Box::pin(self.judge_in(txn, flow, &claims)),
-            |error: &ExternalFlowError<H::Error>| {
-                error.is_retryable(|hook| hooks.is_retryable(hook))
+            |rollback: &Rollback<H::Error>| match rollback {
+                Rollback::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
+                Rollback::LoginExpired => false,
             },
         )
-        .await?;
+        .await;
         match judged {
-            Judged::Answer(answer) => Ok(answer),
-            Judged::Create(evidence) => self.create(flow, &claims, evidence, context).await,
+            Ok(Judged::Answer(answer)) => Ok(answer),
+            Ok(Judged::Create(evidence)) => self.create(flow, &claims, evidence, context).await,
+            Err(Rollback::LoginExpired) => {
+                Ok(ExternalSignIn::Rejected(ExternalRejection::LoginExpired))
+            }
+            Err(Rollback::Failed(error)) => Err(error),
         }
     }
 
@@ -301,7 +353,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         flow: &LoginFlow,
         claims: &Claims<'_>,
-    ) -> Result<Judged, ExternalFlowError<H::Error>> {
+    ) -> Result<Judged, Rollback<H::Error>> {
         let auth = auth.advance::<Provider>();
         let Some(policy) = self.policy_in(&auth, flow).await? else {
             return Ok(Judged::Answer(ExternalSignIn::Rejected(
@@ -362,7 +414,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         flow: &LoginFlow,
         claims: &Claims<'_>,
         verdict: Verdict,
-    ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
+    ) -> Result<ExternalSignIn, Rollback<H::Error>> {
         match verdict {
             Verdict::Refused(rejection) => Ok(ExternalSignIn::Rejected(rejection)),
             Verdict::Pending(pending, evidence) => {
@@ -399,7 +451,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         claims: &Claims<'_>,
         pending: Pending,
         evidence: Evidence,
-    ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
+    ) -> Result<ExternalSignIn, Rollback<H::Error>> {
         let token = random_token();
         let identity = PendingIdentity {
             namespace: &claims.namespace,
@@ -412,7 +464,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             display_name: claims.profile.display_name.as_deref(),
             preferred_username: claims.profile.preferred_username.as_deref(),
         };
-        self.stores
+        let inserted = self
+            .stores
             .flows
             .insert_pending_in(
                 auth,
@@ -422,12 +475,30 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 FlowLifetime::from_secs(PENDING_FLOW_SECS)?,
             )
             .await?;
+        // Its creation time is the store's clock read after the insert took its lock (D1). From
+        // a callback decided after the login flow's deadline, the pending flow could outlive the
+        // browser's cookie: refused, and the rollback removes it.
+        if inserted.created_at >= flow.expires_at() {
+            log_late(flow);
+            return Err(Rollback::LoginExpired);
+        }
         let (link, return_path) = (PendingLink(token), flow.return_path().to_owned());
         Ok(match pending {
             Pending::Link => ExternalSignIn::SignInToLink { link, return_path },
             Pending::Verify => ExternalSignIn::VerificationRequired { link, return_path },
         })
     }
+}
+
+/// Logs a callback refused for coming after its login flow's deadline, at DEBUG (#294): returned
+/// as a rejection, as the other callback rejections are, which the product renders and audits as
+/// it chooses. The provider only.
+fn log_late(flow: &LoginFlow) {
+    aster_forge_logging::debug!(
+        provider_id = flow.provider().get(),
+        outcome = "login_expired",
+        "external callback refused"
+    );
 }
 
 /// Which pending flow a callback leaves.
