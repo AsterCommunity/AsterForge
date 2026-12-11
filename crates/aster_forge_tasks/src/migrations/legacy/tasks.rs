@@ -22,7 +22,7 @@ use crate::migrations::queue::names;
 
 /// The kind of the scheduled-run history rows both products kept in `background_tasks`. They are
 /// not imported: the scheduled task's status row replaces them.
-pub const LEGACY_SCHEDULED_RUN_KIND: &str = "system_runtime";
+const LEGACY_SCHEDULED_RUN_KIND: &str = "system_runtime";
 
 /// The columns every legacy task table has, as the template created them.
 const LEGACY_COLUMNS: &[&str] = &[
@@ -96,16 +96,19 @@ pub struct LegacyTaskTable {
 /// table for the product's migration to drop. Call it from a product migration, which runs after
 /// the Forge migrations.
 ///
-/// - Every task but the scheduled-run history ([`LEGACY_SCHEDULED_RUN_KIND`]) is copied:
+/// - Every task but the scheduled-run history (kind `system_runtime`) is copied:
 ///   `runtime_json` becomes `state_json`, a failed task's `failure_can_retry` its retry decision
 ///   (`manual` when true, `never` otherwise), and a finished task without a finish time finishes
 ///   at its `updated_at`. Only a held task (`processing`, `canceling`) keeps its lease: it is
 ///   reclaimed once the lease ends (the hard cutover of `aster_forge_db_migration::legacy`), and
 ///   one without a lease at once. No task gets an ensure target: the first ensure after the
 ///   upgrade may queue one redundant task.
+/// - Checked first: a legacy task whose id another namespace's task already holds in the Forge
+///   table is refused ([`LegacyImportError::Conflicts`] on `id`), before anything is written.
 /// - One transaction, server-side (`INSERT ... SELECT`): it inserts the tasks whose id is not in
-///   the Forge table yet, checks that exactly those were inserted, and rolls back otherwise. On
-///   `PostgreSQL` the id sequence moves past the copied ids.
+///   the Forge table under this namespace yet, checks that exactly those were inserted, and rolls
+///   back otherwise. On `PostgreSQL` the id sequence moves past the copied ids, never back: a
+///   rerun after new tasks were queued (and some deleted) keeps the sequence where it is.
 ///
 /// Idempotent: a rerun finds every task already present and inserts nothing; once the product
 /// dropped the legacy table it is [`LegacyImportOutcome::NoLegacyTable`].
@@ -115,7 +118,8 @@ pub struct LegacyTaskTable {
 /// [`LegacyImportError::ForgeTable`] for a legacy table named like a Forge table,
 /// [`LegacyImportError::TargetMissing`] when the Forge migrations did not run,
 /// [`LegacyImportError::ShapeMismatch`] for a legacy table without the template's columns or the
-/// subject columns, [`LegacyImportError::CountMismatch`] and [`LegacyImportError::Incomplete`]
+/// subject columns, [`LegacyImportError::Conflicts`] for ids another namespace holds,
+/// [`LegacyImportError::CountMismatch`] and [`LegacyImportError::Incomplete`]
 /// when the copy did not verify (rolled back), and [`LegacyImportError::Database`] for a failed
 /// statement (a dedupe key already taken in the Forge table among them; nothing is written).
 #[expect(
@@ -147,9 +151,18 @@ pub async fn import_tasks(
     check_shape(manager, table).await?;
     let db = manager.get_connection();
     let backend = manager.get_database_backend();
+    let conflicting = count(db, backend, table, Presence::OtherNamespace).await?;
+    if conflicting != 0 {
+        return Err(LegacyImportError::Conflicts {
+            legacy_table: table.table.to_owned(),
+            target: names::TABLE,
+            key: vec![names::ID.to_owned()],
+            rows: conflicting,
+        });
+    }
     let transaction = db.begin().await?;
-    let total = count(&transaction, backend, table, false).await?;
-    let already_present = count(&transaction, backend, table, true).await?;
+    let total = count(&transaction, backend, table, Presence::Any).await?;
+    let already_present = count(&transaction, backend, table, Presence::Imported).await?;
     let expected = total.saturating_sub(already_present);
     let inserted = insert_keeping_ids(&transaction, backend.build(&copy(table, backend)?))
         .await?
@@ -162,7 +175,8 @@ pub async fn import_tasks(
             inserted,
         });
     }
-    let missing = total.saturating_sub(count(&transaction, backend, table, true).await?);
+    let missing =
+        total.saturating_sub(count(&transaction, backend, table, Presence::Imported).await?);
     if missing != 0 {
         transaction.rollback().await?;
         return Err(LegacyImportError::Incomplete {
@@ -177,7 +191,8 @@ pub async fn import_tasks(
                 backend,
                 format!(
                     "SELECT setval(pg_get_serial_sequence('{table}', '{id}'), \
-                     COALESCE((SELECT MAX(\"{id}\") FROM \"{table}\"), 0) + 1, false)",
+                     GREATEST(COALESCE((SELECT MAX(\"{id}\") FROM \"{table}\"), 0) + 1, \
+                     nextval(pg_get_serial_sequence('{table}', '{id}'))), false)",
                     table = names::TABLE,
                     id = names::ID,
                 ),
@@ -227,21 +242,52 @@ async fn check_shape(
     }
 }
 
-/// The legacy tasks the import copies (every kind but the scheduled-run history), only those
-/// already in the Forge table when `present`.
-fn source_rows(table: &LegacyTaskTable, present: bool) -> SelectStatement {
+/// Which legacy tasks a statement selects, by what the Forge table holds under their id.
+#[derive(Clone, Copy, Debug)]
+enum Presence {
+    /// Every task the import copies.
+    Any,
+    /// Those already imported: the Forge table holds their id under this namespace.
+    Imported,
+    /// Those not imported yet: no Forge task has their id.
+    Missing,
+    /// Those whose id a task of another namespace holds.
+    OtherNamespace,
+}
+
+/// The legacy tasks the import copies (every kind but the scheduled-run history), narrowed by
+/// `presence`.
+fn source_rows(table: &LegacyTaskTable, presence: Presence) -> SelectStatement {
     let mut select = Query::select();
     select
         .from_as(Alias::new(table.table), Alias::new("s"))
         .and_where(source("kind").ne(LEGACY_SCHEDULED_RUN_KIND));
-    if present {
-        select.and_where(Expr::exists(in_target()));
+    let namespace = || Expr::col((Alias::new("t"), Alias::new(names::NAMESPACE)));
+    match presence {
+        Presence::Any => {}
+        Presence::Imported => {
+            select.and_where(Expr::exists(
+                same_id()
+                    .and_where(namespace().eq(table.namespace.as_str()))
+                    .to_owned(),
+            ));
+        }
+        Presence::Missing => {
+            select.and_where(Expr::not_exists(same_id()));
+        }
+        Presence::OtherNamespace => {
+            select.and_where(Expr::exists(
+                same_id()
+                    .and_where(namespace().ne(table.namespace.as_str()))
+                    .to_owned(),
+            ));
+        }
     }
     select
 }
 
 /// The Forge task with the legacy row `s`'s id.
-fn in_target() -> SelectStatement {
+fn same_id() -> SelectStatement {
     Query::select()
         .expr(Expr::val(1))
         .from_as(Alias::new(names::TABLE), Alias::new("t"))
@@ -252,7 +298,7 @@ fn in_target() -> SelectStatement {
         .to_owned()
 }
 
-/// How many legacy tasks the import copies (`present`: of those, how many are already copied).
+/// How many legacy tasks `presence` selects.
 #[expect(
     clippy::map_err_ignore,
     reason = "`DbErr::Custom` carries text only, and the conversion's one failure is the negative \
@@ -262,9 +308,9 @@ async fn count(
     db: &impl ConnectionTrait,
     backend: DatabaseBackend,
     table: &LegacyTaskTable,
-    present: bool,
+    presence: Presence,
 ) -> Result<u64, DbErr> {
-    let mut select = source_rows(table, present);
+    let mut select = source_rows(table, presence);
     select.expr(Func::count(Expr::val(1)));
     let count: i64 = db
         .query_one_raw(backend.build(&select))
@@ -292,8 +338,7 @@ const HELD: &[&str] = &["processing", "canceling"];
 /// The `INSERT ... SELECT` of the legacy tasks not in the Forge table yet.
 fn copy(table: &LegacyTaskTable, backend: DatabaseBackend) -> Result<InsertStatement, DbErr> {
     let none = || Expr::value(Option::<String>::None);
-    let mut select = source_rows(table, false);
-    select.and_where(Expr::not_exists(in_target()));
+    let mut select = source_rows(table, Presence::Missing);
     let mut columns = Vec::new();
     let mut take = |column: &'static str, value: Expr| {
         columns.push(Alias::new(column));

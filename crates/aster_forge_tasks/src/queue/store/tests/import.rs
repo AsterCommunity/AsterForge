@@ -5,6 +5,7 @@
     reason = "test code: a panic fails the test, and each scenario reads top to bottom"
 )]
 
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::ddl::timestamp;
 use aster_forge_db_migration::legacy::{LegacyImportError, LegacyImportOutcome};
 use sea_orm::ConnectionTrait as _;
@@ -19,6 +20,50 @@ use crate::{ProcessingToken, TaskFailureRetry, TaskPhase};
 pub(super) async fn contract(backend: Backend) {
     tasks_keep_their_ids_states_and_history(backend).await;
     a_missing_or_misnamed_table_is_reported(backend).await;
+    an_id_another_namespace_holds_is_a_conflict(backend).await;
+}
+
+/// A legacy task whose id a task of another namespace already holds is refused as a conflict on
+/// `id`, before anything is written.
+async fn an_id_another_namespace_holds_is_a_conflict(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let store = tasks.at(at(0));
+    let other = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
+        store
+            .enqueue_in(txn, &OTHER_NAMESPACE, task("archive"))
+            .await
+    })
+    .await
+    .expect("enqueue");
+    let crate::TaskEnqueueOutcome::Inserted(other) = other else {
+        panic!("{other:?}")
+    };
+    let manager = SchemaManager::new(&tasks.db);
+    create_legacy(&tasks.db, None).await;
+    insert_legacy(&tasks.db, &legacy(other.row.id, "pending")).await;
+    insert_legacy(&tasks.db, &legacy(other.row.id + 100, "pending")).await;
+    let error = import_tasks(&manager, &LEGACY)
+        .await
+        .expect_err("a conflict");
+    assert!(
+        matches!(
+            &error,
+            LegacyImportError::Conflicts { key, rows: 1, .. } if key == &["id".to_owned()]
+        ),
+        "{error:?}"
+    );
+    let mine = tasks
+        .store
+        .list(
+            &NAMESPACE,
+            &crate::queue::store::query::TaskListFilter::default(),
+            None,
+            10,
+        )
+        .await
+        .expect("list");
+    assert!(mine.tasks.is_empty(), "nothing was written: {mine:?}");
+    tasks.close().await;
 }
 
 const LEGACY: LegacyTaskTable = LegacyTaskTable {
@@ -413,6 +458,28 @@ async fn tasks_keep_their_ids_states_and_history(backend: Backend) {
         fresh.row.id > 13,
         "new ids follow the imported ones: {}",
         fresh.row.id
+    );
+
+    // Later tasks come and go; a rerun of the import never moves the sequence back to them.
+    let latest = tasks.enqueue(at(2), task("archive")).await;
+    tasks
+        .db
+        .execute_sql("DELETE FROM aster_forge_tasks WHERE id > 13")
+        .await
+        .expect("delete the later tasks");
+    assert_eq!(
+        import_tasks(&manager, &LEGACY).await.expect("rerun"),
+        LegacyImportOutcome::Imported {
+            inserted: 0,
+            already_present: 8
+        }
+    );
+    let after = tasks.enqueue(at(3), task("archive")).await;
+    assert!(
+        after.row.id > latest.row.id,
+        "no id is handed out twice: {} after {}",
+        after.row.id,
+        latest.row.id
     );
     tasks.close().await;
 }

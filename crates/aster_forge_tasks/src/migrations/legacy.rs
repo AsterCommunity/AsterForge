@@ -42,7 +42,7 @@ use crate::{ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError};
 
 mod tasks;
 
-pub use tasks::{LEGACY_SCHEDULED_RUN_KIND, LegacyTaskTable, SubjectColumn, import_tasks};
+pub use tasks::{LegacyTaskTable, SubjectColumn, import_tasks};
 
 /// Scheduled task table name.
 pub const SCHEDULED_TASKS_TABLE: &str = "scheduled_tasks";
