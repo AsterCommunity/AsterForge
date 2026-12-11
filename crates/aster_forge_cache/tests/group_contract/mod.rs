@@ -297,6 +297,9 @@ pub async fn reads_after_an_invalidation_are_never_older(
     let source = Arc::new(AtomicU64::new(0));
     let invalidated = Arc::new(AtomicU64::new(0));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Readers that finished one read: the writes start once all have, so a loaded machine that
+    // schedules the readers late still races them against the invalidations.
+    let reading = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     let readers: Vec<_> = (0..READERS)
         .map(|reader| {
@@ -305,6 +308,7 @@ pub async fn reads_after_an_invalidation_are_never_older(
             let source = Arc::clone(&source);
             let invalidated = Arc::clone(&invalidated);
             let done = Arc::clone(&done);
+            let reading = Arc::clone(&reading);
             tokio::spawn(async move {
                 let leaf = (reader % 2).to_string();
                 let mut reads = 0_u64;
@@ -322,6 +326,9 @@ pub async fn reads_after_an_invalidation_are_never_older(
                         let _stored = cache.fill(lookup.fill, &loaded, LONG_TTL).await;
                     }
                     reads += 1;
+                    if reads == 1 {
+                        reading.fetch_add(1, Ordering::SeqCst);
+                    }
                     tokio::task::yield_now().await;
                 }
                 reads
@@ -329,6 +336,9 @@ pub async fn reads_after_an_invalidation_are_never_older(
         })
         .collect();
 
+    while reading.load(Ordering::SeqCst) < READERS {
+        tokio::task::yield_now().await;
+    }
     for version in 1..=WRITES {
         source.store(version, Ordering::SeqCst);
         cache.invalidate_group(&group).await;
