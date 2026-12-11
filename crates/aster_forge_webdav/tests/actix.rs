@@ -244,6 +244,16 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
     ));
 }
 
+/// Whether an Actix body error is the `actix_web::Error` that wraps a stream error of type `E`.
+fn body_error_is<E: std::fmt::Debug + std::fmt::Display + 'static>(
+    error: &(dyn std::error::Error + 'static),
+) -> bool {
+    error
+        .downcast_ref::<actix_web::Error>()
+        .and_then(actix_web::Error::as_error::<actix_web::error::InternalError<E>>)
+        .is_some()
+}
+
 #[actix_web::test]
 async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures() {
     let response = multistatus_stream_response(
@@ -277,6 +287,10 @@ async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures(
         .await
         .expect_err("typed stream failure should terminate the Actix body");
     // The body error carries the stream's typed error, not a fixed text.
+    assert!(
+        body_error_is::<aster_forge_webdav::wire::multistatus::DavMultiStatusError>(&*error),
+        "{error:?}"
+    );
     assert_eq!(error.to_string(), "Multi-Status source was cancelled");
 
     let mut response = DavResponse::empty(http::StatusCode::OK);
@@ -287,6 +301,7 @@ async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures(
     let error = actix_web::body::to_bytes(response.into_body())
         .await
         .expect_err("backend stream failure should terminate the Actix body");
+    assert!(body_error_is::<DavBackendError>(&*error), "{error:?}");
     assert_eq!(
         error.to_string(),
         DavBackendError::new(DavBackendErrorKind::Forbidden).to_string()

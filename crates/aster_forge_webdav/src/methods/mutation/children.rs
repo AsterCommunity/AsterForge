@@ -13,20 +13,44 @@ use crate::{
     },
 };
 
+use aster_forge_logging::{FailureEdge, debug, warn};
+
 use super::executor::propagate_frame_failure;
 use super::{
     Child, DavMutationExecutorLimits, DavMutationStop, DavMutationTargetRole, FrameId, Frames,
     Work, backend_failure,
 };
 
+/// Why the members of one collection could not be read.
+#[derive(Debug)]
+pub(super) enum ChildReadError {
+    /// Listing the collection failed.
+    Page(DavDirectoryReadError),
+    /// The backend listed a member whose name no path accepts (empty, `.`, `..`, a path
+    /// separator, or not UTF-8): the backend's own failure.
+    InvalidChildName(DavPathError),
+}
+
+impl From<DavDirectoryReadError> for ChildReadError {
+    fn from(error: DavDirectoryReadError) -> Self {
+        Self::Page(error)
+    }
+}
+
+impl From<DavBackendError> for ChildReadError {
+    fn from(error: DavBackendError) -> Self {
+        Self::Page(error.into())
+    }
+}
+
 pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>(
     enumerator: &E,
     path: &DavPath,
     cancellation: &C,
     limits: DavMutationExecutorLimits,
-) -> Result<Vec<Child>, DavDirectoryReadError> {
+) -> Result<Vec<Child>, ChildReadError> {
     if cancellation.is_cancelled() {
-        return Err(DavDirectoryReadError::Cancelled);
+        return Err(DavDirectoryReadError::Cancelled.into());
     }
     // The walk knows only the paths below the request's resource: each collection it lists is
     // resolved once, through the one resolution port, never once per page.
@@ -53,14 +77,14 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
         {
             // More members than the walk may hold: a traversal bound, which stops the walk as
             // a page limit does.
-            return Err(DavDirectoryReadError::PageLimitExceeded);
+            return Err(DavDirectoryReadError::PageLimitExceeded.into());
         }
         for entry in page.entries {
             let is_collection = entry.metadata().is_dir();
             let name = bytes::Bytes::copy_from_slice(entry.name());
             let child_path = path
                 .join_child(&name, is_collection)
-                .map_err(DavDirectoryReadError::InvalidChildName)?;
+                .map_err(ChildReadError::InvalidChildName)?;
             children.push(Child {
                 name,
                 key: bytes::Bytes::copy_from_slice(entry.stable_key()),
@@ -224,7 +248,7 @@ fn destination_delete_work(child: &Child, depth: usize, frame: FrameId) -> Work 
 }
 
 pub(super) fn record_directory_read_failure(
-    error: DavDirectoryReadError,
+    error: ChildReadError,
     path: DavPath,
     frame: FrameId,
     frames: &mut Frames,
@@ -233,19 +257,37 @@ pub(super) fn record_directory_read_failure(
     stop: &mut Option<DavMutationStop>,
 ) {
     let kind = match error {
-        DavDirectoryReadError::Cancelled => {
+        ChildReadError::Page(DavDirectoryReadError::Cancelled) => {
             *stop = Some(DavMutationStop::Cancelled);
             return;
         }
-        DavDirectoryReadError::PageLimitExceeded
-        | DavDirectoryReadError::InvalidLimit
-        | DavDirectoryReadError::InvalidPage(_) => {
+        ChildReadError::Page(
+            DavDirectoryReadError::PageLimitExceeded
+            | DavDirectoryReadError::InvalidLimit
+            | DavDirectoryReadError::InvalidPage(_),
+        ) => {
             *stop = Some(DavMutationStop::InsufficientStorage);
             return;
         }
-        DavDirectoryReadError::Backend(error) => error.kind,
-        // The backend listed a member that no path can name: the backend's internal failure.
-        DavDirectoryReadError::InvalidChildName(_) => DavBackendErrorKind::Internal,
+        ChildReadError::Page(DavDirectoryReadError::Backend(error)) => error.kind,
+        ChildReadError::InvalidChildName(error) => {
+            // The backend broke its contract; the rule names no member, so it is safe to log.
+            // One warning for each process: the backend keeps listing the same member.
+            static INVALID_NAME: FailureEdge = FailureEdge::new();
+            if INVALID_NAME.failed() {
+                warn!(
+                    error = &error as &dyn std::error::Error,
+                    "a backend listed a collection member whose name no WebDAV path accepts; the \
+                     collection answers 500"
+                );
+            } else {
+                debug!(
+                    error = &error as &dyn std::error::Error,
+                    "a backend listed a collection member whose name no WebDAV path accepts"
+                );
+            }
+            DavBackendErrorKind::Internal
+        }
     };
     frames.mark_failed(frame);
     if let Err(error) = budget.record_failure() {

@@ -142,7 +142,7 @@ pub fn into_response(response: DavResponse) -> HttpResponse {
 fn streaming_response<S, E>(builder: &mut actix_web::HttpResponseBuilder, stream: S) -> HttpResponse
 where
     S: Stream<Item = Result<Bytes, E>> + 'static,
-    E: std::error::Error + Send + Sync + 'static,
+    E: std::error::Error + 'static,
 {
     let stream = stream.map(|item| item.map_err(actix_web::error::ErrorInternalServerError));
     builder.streaming(stream)

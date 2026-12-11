@@ -57,12 +57,15 @@ pub enum NumberProblem {
     TooManyChunks,
 }
 
-/// `value` converted to `T`, or the error `refused` builds when it does not fit.
-fn convert<S, T: TryFrom<S>>(value: S, refused: impl FnOnce() -> UtilsError) -> Result<T> {
+/// `value` converted to the integer type `T`, or the error `refused` builds when it does not fit.
+fn convert<S, T>(value: S, refused: impl FnOnce() -> UtilsError) -> Result<T>
+where
+    T: TryFrom<S, Error = std::num::TryFromIntError>,
+{
     #[expect(
         clippy::map_err_ignore,
-        reason = "an integer conversion fails only by not fitting, which the `NumberProblem` of \
-                  `refused` names"
+        reason = "`TryFromIntError` (the bound) only says the value does not fit `T`, and \
+                  `refused` names that problem"
     )]
     T::try_from(value).map_err(|_| refused())
 }

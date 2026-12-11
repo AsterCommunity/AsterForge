@@ -422,9 +422,29 @@ async fn a_streamed_body_arrives_chunk_by_chunk() {
     assert_eq!(impostor, [Err(DavBodyError::ReadFailed)]);
 }
 
+/// The stream error of type `E` that an Axum body error carries, found in its source chain.
+fn stream_error_in<'a, E: Error + 'static>(error: &'a (dyn Error + 'static)) -> Option<&'a E> {
+    let mut source = Some(error);
+    while let Some(current) = source {
+        if let Some(found) = current
+            .downcast_ref::<std::io::Error>()
+            .and_then(std::io::Error::get_ref)
+            .and_then(|inner| inner.downcast_ref::<E>())
+        {
+            return Some(found);
+        }
+        source = current.source();
+    }
+    None
+}
+
 #[tokio::test]
 async fn a_failing_response_stream_keeps_its_typed_error_in_the_body_error() {
     use aster_forge_webdav::ports::backend::{DavBackendError, DavBackendErrorKind};
+    use aster_forge_webdav::wire::multistatus::{
+        DavMultiStatusError, DavMultiStatusLimits, DavMultiStatusSourceError,
+        multistatus_stream_response,
+    };
     use aster_forge_webdav::wire::response::{DavResponse, DavResponseBody};
 
     let failure = DavBackendError::new(DavBackendErrorKind::Forbidden);
@@ -434,19 +454,18 @@ async fn a_failing_response_stream_keeps_its_typed_error_in_the_body_error() {
     let response = aster_forge_webdav::transport::axum::into_response(response);
     let error = to_bytes(response.into_body(), usize::MAX)
         .await
-        .expect_err("a failing stream ends the body with an error");
-    let mut source: Option<&(dyn Error + 'static)> = Some(&error);
-    let mut found = None;
-    while let Some(current) = source {
-        if let Some(io) = current.downcast_ref::<std::io::Error>() {
-            found = io
-                .get_ref()
-                .and_then(|inner| inner.downcast_ref::<DavBackendError>());
-        }
-        if found.is_some() {
-            break;
-        }
-        source = current.source();
-    }
-    assert_eq!(found, Some(&failure));
+        .expect_err("a failing content stream ends the body with an error");
+    assert_eq!(stream_error_in::<DavBackendError>(&error), Some(&failure));
+
+    let response = multistatus_stream_response(
+        futures::stream::iter([Err(DavMultiStatusSourceError::Cancelled)]),
+        DavMultiStatusLimits::default(),
+    )
+    .expect("failure response shell");
+    let response = aster_forge_webdav::transport::axum::into_response(response);
+    let error = to_bytes(response.into_body(), usize::MAX)
+        .await
+        .expect_err("a failing Multi-Status stream ends the body with an error");
+    let found = stream_error_in::<DavMultiStatusError>(&error).expect("typed Multi-Status error");
+    assert_eq!(found.to_string(), "Multi-Status source was cancelled");
 }

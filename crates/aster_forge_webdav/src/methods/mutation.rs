@@ -20,7 +20,10 @@ use crate::{
 
 mod children;
 mod executor;
+mod frames;
 mod tree;
+
+use frames::{FrameId, Frames};
 
 pub use executor::execute_recursive_mutation;
 pub use tree::{DavTreeTransfer, DavTreeTransferOutcome};
@@ -516,52 +519,6 @@ enum Work {
         role: DavMutationTargetRole,
         frame: FrameId,
     },
-}
-
-/// One collection level of a recursive mutation.
-#[derive(Debug, Clone, Copy)]
-struct Frame {
-    parent: Option<FrameId>,
-    failed: bool,
-}
-
-/// The id of a [`Frame`], made only by [`Frames::push`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FrameId(usize);
-
-/// The frames of one recursive mutation. They are only appended, and an id is only made by
-/// [`Self::push`], so every id the work queue holds names a frame of this arena.
-#[derive(Debug, Default)]
-struct Frames(Vec<Frame>);
-
-impl Frames {
-    /// Adds a frame below `parent` and returns its id.
-    fn push(&mut self, parent: Option<FrameId>) -> FrameId {
-        let id = FrameId(self.0.len());
-        self.0.push(Frame {
-            parent,
-            failed: false,
-        });
-        id
-    }
-
-    /// Whether frame `id` has failed. An id from another arena counts as failed, so a step
-    /// never runs on a state it cannot see.
-    fn failed(&self, id: FrameId) -> bool {
-        self.0.get(id.0).is_none_or(|frame| frame.failed)
-    }
-
-    /// Marks frame `id` failed.
-    fn mark_failed(&mut self, id: FrameId) {
-        if let Some(frame) = self.0.get_mut(id.0) {
-            frame.failed = true;
-        }
-    }
-
-    /// The parent of frame `id`.
-    fn parent(&self, id: FrameId) -> Option<FrameId> {
-        self.0.get(id.0).and_then(|frame| frame.parent)
-    }
 }
 
 /// Composes the canonical response for a recursive mutation outcome.

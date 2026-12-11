@@ -508,19 +508,19 @@ impl<'a> DocumentBuilder<'a> {
             .ok_or(XmlSyntaxError::new(XmlSyntaxProblem::OutsideSource))?;
         #[expect(
             clippy::map_err_ignore,
-            reason = "the conversions' `UtilsError` only restates that the value exceeds the \
-                      arena's index range, which `InputTooLarge` names"
+            reason = "the conversion's `UtilsError` only restates that the offset exceeds `u64`, \
+                      which `InputTooLarge` names"
         )]
-        Ok(ValueRef::source(
-            usize_to_u64(offset, "XML value offset").map_err(|_| XmlSafetyError::InputTooLarge)?,
-            #[expect(
-                clippy::map_err_ignore,
-                reason = "the conversions' `UtilsError` only restates that the value exceeds the \
-                          arena's index range, which `InputTooLarge` names"
-            )]
-            usize_to_u32(value.len(), "XML value length")
-                .map_err(|_| XmlSafetyError::InputTooLarge)?,
-        ))
+        let offset =
+            usize_to_u64(offset, "XML value offset").map_err(|_| XmlSafetyError::InputTooLarge)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the conversion's `UtilsError` only restates that the length exceeds the \
+                      arena's `u32` range, which `InputTooLarge` names"
+        )]
+        let length = usize_to_u32(value.len(), "XML value length")
+            .map_err(|_| XmlSafetyError::InputTooLarge)?;
+        Ok(ValueRef::source(offset, length))
     }
 
     fn cow_value(&mut self, value: Cow<'_, str>) -> Result<ValueRef, XmlError> {

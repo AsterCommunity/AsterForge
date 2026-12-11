@@ -6942,12 +6942,6 @@ cutover: stop old instances before the new one migrates. (#139)
   and now reports `BodyNotAllowed` (that limit only trips on body data);
   `collect_bounded_body` reported `ReadFailed` and now reports `BodyTooLarge`, as `body_stream`
   already did. Every other payload error stays `ReadFailed`.
-- **`aster_forge_webdav`: a listed member name no path accepts is a typed read error (breaking,
-  #688)** — `DavDirectoryReadError` gains `InvalidChildName(DavPathError)`, with the path rule as
-  its `source()`. Before, the recursive mutation reported it as a sourceless
-  `Backend(DavBackendErrorKind::Internal)`; it still fails the collection with 500. A product
-  matching `DavDirectoryReadError` exhaustively adds the arm.
-
 - **`CursorPage`'s `next_cursor` is inline and nullable in `OpenAPI`** — it referred to its cursor
   type by name. `ApiResponse` renders a page without its generic arguments, so a `String` cursor
   became an unresolved `#/components/schemas/String` (AsterDrive's audit-log lists), and a named
