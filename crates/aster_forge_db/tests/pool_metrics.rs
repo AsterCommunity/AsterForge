@@ -1,5 +1,7 @@
 //! Native pool sampling through the recorder the handles were opened with: no acquisition, no
 //! ping, no fictitious readers, and nothing at all without a recorder.
+
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use aster_forge_db::{DatabaseConfig, DbHandles, DbMetricsRecorder, DbPoolMetric, DbQueryMetric};
 use aster_forge_test::temp::SqliteTestDatabase;
 use sea_orm::TransactionTrait;

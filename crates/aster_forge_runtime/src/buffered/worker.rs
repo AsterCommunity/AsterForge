@@ -43,7 +43,7 @@ pub(super) async fn supervise<T: Clone + Send + 'static, E: Send + Sync + 'stati
     let mut panics = 0;
     while AssertUnwindSafe(run(&core)).catch_unwind().await.is_err() {
         core.fail_lanes(&WriteFailureCause::Panicked);
-        panics += 1;
+        panics = u32::saturating_add(panics, 1);
         // A lane's own backoff spaces its writes; this covers a panic with nothing queued.
         tokio::select! {
             () = core.cancel.cancelled() => {},
@@ -77,7 +77,8 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: &Core<T,
         prefer_batch = lane == Lane::Direct;
         let count = items.len();
         let limit = match core.replay {
-            SinkReplay::Idempotent => Some(Instant::now() + ATTEMPT_LIMIT),
+            // No limit only past the end of time, which a monotonic clock never reaches.
+            SinkReplay::Idempotent => Instant::now().checked_add(ATTEMPT_LIMIT),
             SinkReplay::NotIdempotent => None,
         };
         let entered = AtomicBool::new(false);
@@ -159,13 +160,17 @@ impl<T: Clone, E> Core<T, E> {
         } else {
             (None, false)
         };
-        state.retries += u64::from(retried);
+        state.retries = state.retries.saturating_add(u64::from(retried));
         (work, wake_at)
     }
 }
 
 impl<T, E> Core<T, E> {
     /// Waits for a wake-up that finds the writer draining.
+    #[expect(
+        clippy::future_not_send,
+        reason = "generic: the future is `Send` when `T` and `E` are, as `supervise` requires"
+    )]
     async fn drain_begins(&self) {
         loop {
             self.wake.notified().await;
@@ -211,7 +216,7 @@ impl<T, E> Core<T, E> {
                 let held = state.failure.take();
                 // Dropped last: a record's `Drop` may panic, and the write is acknowledged.
                 let acknowledged: Vec<_> = state.queue.drain(..count).collect();
-                state.persisted += count as u64;
+                state.persisted = state.persisted.saturating_add(count as u64);
                 state.may_have_committed = state.may_have_committed.saturating_sub(count);
                 state.limit.stored();
                 self.event(&mut state, BufferedWriterEvent::BatchPersisted);
@@ -234,7 +239,7 @@ impl<T, E> Core<T, E> {
                     state.may_have_committed = state.may_have_committed.max(count);
                 }
                 // The rest of a halved batch is as due as the batch was.
-                let owed = state.batch_persisted() + count as u64;
+                let owed = state.batch_persisted().saturating_add(count as u64);
                 state.flush_through = state.flush_through.max(owed);
                 let alert = lane.alert(state.limit.recovering(), draining);
                 state.limit.failed(count);
@@ -266,8 +271,8 @@ impl<T, E> Core<T, E> {
         });
         match result {
             Ok(()) => {
-                state.persisted += 1;
-                state.direct_persisted += 1;
+                state.persisted = state.persisted.saturating_add(1);
+                state.direct_persisted = state.direct_persisted.saturating_add(1);
                 self.event(&mut state, BufferedWriterEvent::DirectPersisted);
                 drop(state);
                 if pending.failure.as_ref().is_some_and(|held| held.announced) {
@@ -311,6 +316,10 @@ impl<T, E> Core<T, E> {
                     WriteFailureCause::NotAttempted,
                 );
                 if let Some(reply) = pending.reply.take() {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a closed receiver means the caller stopped waiting: no one is left to tell"
+                    )]
                     let _ = reply.send(Err(failure.clone()));
                 }
                 pending.failure = Some(LaneFailure::after(None, failure, 1, self.replay, true));

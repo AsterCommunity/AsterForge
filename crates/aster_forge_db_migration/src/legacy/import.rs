@@ -252,7 +252,7 @@ impl LegacyImport {
         let already_present = self
             .count(&transaction, backend, &self.source_rows(backend, true))
             .await?;
-        let expected = total - already_present;
+        let expected = total.saturating_sub(already_present);
         let computed = self.compute_values(&transaction, backend).await?;
         let inserted = self.copy_missing(&transaction, backend, &columns).await?;
         if inserted != expected {
@@ -272,10 +272,10 @@ impl LegacyImport {
                 missing: unfilled,
             });
         }
-        let missing = total
-            - self
-                .count(&transaction, backend, &self.source_rows(backend, true))
-                .await?;
+        let missing = total.saturating_sub(
+            self.count(&transaction, backend, &self.source_rows(backend, true))
+                .await?,
+        );
         if missing != 0 {
             transaction.rollback().await?;
             return Err(LegacyImportError::Incomplete {

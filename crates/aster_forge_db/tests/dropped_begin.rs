@@ -2,6 +2,8 @@
 //! for the answer to BEGIN leaves a transaction that is rolled back before the connection is used
 //! again.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::transaction::{begin_write, with_read_snapshot};
 use aster_forge_db::{DatabaseConfig, ExecuteSql as _};
 use aster_forge_test::{

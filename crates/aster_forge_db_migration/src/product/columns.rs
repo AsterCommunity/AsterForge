@@ -26,6 +26,10 @@ where
 }
 
 /// Builds a UTC datetime column for an explicit database backend.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub(crate) fn utc_date_time_column_for_backend<T>(backend: DatabaseBackend, column: T) -> ColumnDef
 where
     T: IntoIden,

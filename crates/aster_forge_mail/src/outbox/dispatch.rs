@@ -93,6 +93,10 @@ pub(crate) trait ClaimPorts<R, F> {
 ///
 /// Returns the persistence error when listing, claiming or an outcome mark fails.
 #[cfg(any(test, feature = "runtime-component", feature = "test-support"))]
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's row, fence, ports and callbacks are, which the caller chooses"
+)]
 pub(crate) async fn dispatch_mail_outbox<R, F, P, List, ListFut, Claim, ClaimFut>(
     config: &MailOutboxDispatchConfig,
     sender: &Arc<dyn MailSender>,
@@ -183,6 +187,10 @@ pub(crate) fn log_summary(stats: DispatchStats, scope: &'static str) {
     clippy::too_many_lines,
     reason = "One claimed row's delivery, outcome marks and audit hooks form one fenced step."
 )]
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's row, fence, ports and callbacks are, which the caller chooses"
+)]
 pub(crate) async fn process_claim<R, F, P>(
     config: &MailOutboxDispatchConfig,
     sender: &Arc<dyn MailSender>,
@@ -212,7 +220,7 @@ where
             fence,
             deadline,
         } = claim;
-        stats.claimed += 1;
+        stats.claimed = stats.claimed.saturating_add(1);
         // WARN and ERROR events repeat the row id: the DEBUG span is off at the default
         // INFO level, and an operator must find the row.
         let mail_outbox_id = context.id;
@@ -223,7 +231,10 @@ where
         // The window left now, right before the send: a send starts only when the rest of the
         // claim's window covers it, its `mark_sent` retries and a share of the margin for clock
         // skew, so no takeover can race it.
-        let window_left = (deadline - ports.now()?).to_std().unwrap_or_default();
+        let window_left = deadline
+            .signed_duration_since(ports.now()?)
+            .to_std()
+            .unwrap_or_default();
         let needed = config.send_budget(send_timeout);
         if window_left < needed {
             // Another dispatcher may take the row over before a send started now and its marks
@@ -244,8 +255,12 @@ where
                 .mark_retry(fence, context.attempt_count, 0, error_message)
                 .await?
             {
-                MailOutboxMark::Applied => stats.retried += 1,
-                MailOutboxMark::ClaimLost => stats.claims_lost += 1,
+                MailOutboxMark::Applied => {
+                    stats.retried = stats.retried.saturating_add(1);
+                }
+                MailOutboxMark::ClaimLost => {
+                    stats.claims_lost = stats.claims_lost.saturating_add(1);
+                }
             }
             return Ok(());
         }
@@ -296,12 +311,12 @@ where
                 .await
                 {
                     Ok(MailOutboxMark::Applied) => {
-                        stats.sent += 1;
+                        stats.sent = stats.sent.saturating_add(1);
                         let attempt_count = context.delivery_attempt_count();
                         ports.on_sent(context, attempt_count, subject).await;
                     }
                     Ok(MailOutboxMark::ClaimLost) => {
-                        stats.claims_lost += 1;
+                        stats.claims_lost = stats.claims_lost.saturating_add(1);
                         aster_forge_logging::warn!(
                             mail_outbox_id,
                             "mail delivered, but the claim was lost before mark_sent; the row's current state stands"
@@ -337,7 +352,7 @@ where
                         .await?
                     {
                         MailOutboxMark::Applied => {
-                            stats.failed += 1;
+                            stats.failed = stats.failed.saturating_add(1);
                             ports.on_failed(context, attempt_count, error_message).await;
                             aster_forge_logging::warn!(
                                 mail_outbox_id,
@@ -347,7 +362,7 @@ where
                             );
                         }
                         MailOutboxMark::ClaimLost => {
-                            stats.claims_lost += 1;
+                            stats.claims_lost = stats.claims_lost.saturating_add(1);
                             aster_forge_logging::warn!(
                                 mail_outbox_id,
                                 permanent,
@@ -369,7 +384,7 @@ where
                     .await?
                     {
                         MailOutboxMark::Applied => {
-                            stats.retried += 1;
+                            stats.retried = stats.retried.saturating_add(1);
                             // A background retry of the row (P3): its first failure
                             // warns, its later ones are DEBUG, and the last one warns
                             // as a permanent failure above.
@@ -387,7 +402,7 @@ where
                             }
                         }
                         MailOutboxMark::ClaimLost => {
-                            stats.claims_lost += 1;
+                            stats.claims_lost = stats.claims_lost.saturating_add(1);
                             aster_forge_logging::warn!(
                                 mail_outbox_id,
                                 permanent,
@@ -467,12 +482,11 @@ where
     E: std::error::Error + 'static,
 {
     let mut last_err = None;
-    for (index, delay_ms) in retry_delays_ms.iter().enumerate() {
+    for (attempt, delay_ms) in (1_usize..).zip(retry_delays_ms) {
         if *delay_ms > 0 {
             tokio::time::sleep(Duration::from_millis(*delay_ms)).await;
         }
 
-        let attempt = index + 1;
         match mark_sent(id, attempt).await {
             Ok(mark) => {
                 aster_forge_logging::trace!(
@@ -484,7 +498,7 @@ where
             }
             Err(error) => {
                 // The last failure is returned, and the dispatcher reports it at ERROR (P1).
-                let attempts_left = retry_delays_ms.len() - attempt;
+                let attempts_left = retry_delays_ms.len().saturating_sub(attempt);
                 if attempts_left > 0 {
                     aster_forge_logging::debug!(
                         mark_attempt = attempt,
@@ -500,6 +514,6 @@ where
 
     match last_err {
         Some(error) => Err(error),
-        None => mark_sent(id, retry_delays_ms.len() + 1).await,
+        None => mark_sent(id, retry_delays_ms.len().saturating_add(1)).await,
     }
 }

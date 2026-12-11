@@ -186,7 +186,10 @@ where
             .iter()
             .map(|leaf| (entry_key(group, leaf), root.clone()))
             .collect();
-        // A failure is kept and repeated; nothing more to do here.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a failure is kept and repeated; nothing more to do here"
+        )]
         let _ = self.delete_group_keys(keys).await;
     }
 
@@ -196,7 +199,10 @@ where
             generation_key(group.own_level()),
             generation_key(group.root_level()),
         )];
-        // A failure is kept and repeated; nothing more to do here.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a failure is kept and repeated; nothing more to do here"
+        )]
         let _ = self.delete_group_keys(keys).await;
     }
 }

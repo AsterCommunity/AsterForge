@@ -1,6 +1,8 @@
 //! The one SMTP classification, against reply codes built with lettre's own `Code`, and the
 //! fixed `Display` of every delivery error.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use lettre::transport::smtp::response::{Category, Code, Detail, Severity};
 
 use super::{

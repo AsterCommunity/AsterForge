@@ -12,6 +12,13 @@
 //! `containers` set). A schema-check bug lands here first, as a case that fails, and its fix
 //! turns it green.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::future_not_send,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::ForgeMigrations;
 use std::collections::{BTreeMap, BTreeSet};

@@ -118,7 +118,14 @@ impl From<LegacyImportError> for DbErr {
     fn from(error: LegacyImportError) -> Self {
         match error {
             LegacyImportError::Database(error) => error.into_driver(),
-            other => Self::Migration(other.to_string()),
+            other @ (LegacyImportError::ForgeTable { .. }
+            | LegacyImportError::TargetMissing { .. }
+            | LegacyImportError::ShapeMismatch { .. }
+            | LegacyImportError::DuplicateKeys { .. }
+            | LegacyImportError::MissingParents { .. }
+            | LegacyImportError::Conflicts { .. }
+            | LegacyImportError::CountMismatch { .. }
+            | LegacyImportError::Incomplete { .. }) => Self::Migration(other.to_string()),
         }
     }
 }

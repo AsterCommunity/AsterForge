@@ -75,13 +75,13 @@ impl AddForgeColumns {
         columns: fn(DatabaseBackend) -> Vec<AddedColumn>,
         indexes: &'static [ForgeIndex],
     ) -> Self {
-        let mut index = 0;
-        while index < indexes.len() {
+        let mut rest = indexes;
+        while let [index, tail @ ..] = rest {
             assert!(
-                !indexes[index].is_unique(),
+                !index.is_unique(),
                 "an AddForgeColumns index is never unique"
             );
-            index += 1;
+            rest = tail;
         }
         Self {
             name,

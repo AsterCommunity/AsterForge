@@ -146,25 +146,23 @@ impl ScheduledTaskNameError {
 }
 
 const fn validate_name(bytes: &[u8]) -> Result<(), ScheduledTaskNameError> {
-    let len = bytes.len();
-    if len == 0 {
+    let [first, rest @ ..] = bytes else {
         return Err(ScheduledTaskNameError::Empty);
-    }
-    if len > SCHEDULED_TASK_NAME_MAX_LEN {
+    };
+    if bytes.len() > SCHEDULED_TASK_NAME_MAX_LEN {
         return Err(ScheduledTaskNameError::TooLong);
     }
-    if !bytes[0].is_ascii_lowercase() {
+    if !first.is_ascii_lowercase() {
         return Err(ScheduledTaskNameError::InvalidStart);
     }
-    let mut index = 1;
-    while index < len {
-        let byte = bytes[index];
-        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-') {
+    let mut tail = rest;
+    while let [byte, more @ ..] = tail {
+        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_' || *byte == b'-') {
             return Err(ScheduledTaskNameError::InvalidCharacter);
         }
-        index += 1;
+        tail = more;
     }
-    if bytes[len - 1] == b'-' {
+    if let [.., b'-'] = bytes {
         return Err(ScheduledTaskNameError::TrailingHyphen);
     }
     Ok(())
@@ -236,6 +234,10 @@ impl fmt::Display for ScheduledTaskKey {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 mod tests {
     use super::*;
 

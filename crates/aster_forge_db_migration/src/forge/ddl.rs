@@ -9,6 +9,10 @@ use sea_orm_migration::sea_orm::DatabaseBackend;
 /// A UTC timestamp: `datetime(6)` on `MySQL` (microseconds, no 2038 limit), `timestamp with time
 /// zone` elsewhere.
 #[must_use]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub fn timestamp(backend: DatabaseBackend, column: &'static str) -> ColumnDef {
     let mut definition = ColumnDef::new(Alias::new(column));
     match backend {
@@ -48,6 +52,10 @@ pub fn name_key(column: &'static str) -> ColumnDef {
 /// The column type of [`timestamp`], for an [`crate::AddedColumn`]: `datetime(6)` on `MySQL`,
 /// `timestamp with time zone` elsewhere.
 #[must_use]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub fn timestamp_type(backend: DatabaseBackend) -> ColumnType {
     match backend {
         DatabaseBackend::MySql => ColumnType::custom("datetime(6)"),
@@ -59,6 +67,10 @@ pub fn timestamp_type(backend: DatabaseBackend) -> ColumnType {
 /// byte-wise collation of each backend (`utf8mb4_0900_bin` on `MySQL`, `"C"` on `PostgreSQL`, the
 /// default `BINARY` on `SQLite`).
 #[must_use]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub fn binary_key_type(backend: DatabaseBackend, length: u32) -> ColumnType {
     match backend {
         DatabaseBackend::MySql => ColumnType::custom(mysql_binary_key(length)),

@@ -1,5 +1,11 @@
 //! Record validation at admission and the recovery file.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A stop deadline before a drain's second retry: no write is interrupted, so the failure's class
@@ -410,7 +416,10 @@ fn recovered_refuses_what_it_cannot_replay() {
     ));
     assert!(matches!(
         refused(file("key.json", 2, true, "", good_time)),
-        AuditRecoveryError::InvalidKey { index: 0 }
+        AuditRecoveryError::InvalidKey {
+            index: 0,
+            problem: aster_forge_utils::idempotency_key::IdempotencyKeyError::Empty,
+        }
     ));
     assert!(matches!(
         refused(file("time.json", 2, true, "k:1", "yesterday")),

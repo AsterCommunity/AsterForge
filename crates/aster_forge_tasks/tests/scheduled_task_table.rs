@@ -15,6 +15,11 @@
 //!   `test-support`).
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 mod common;
 

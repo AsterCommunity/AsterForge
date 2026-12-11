@@ -1,6 +1,8 @@
 //! What the lease supervisor logs (#294): its `runtime_lease` span, edge-triggered acquisition
 //! failures and the workload's exit reason.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};

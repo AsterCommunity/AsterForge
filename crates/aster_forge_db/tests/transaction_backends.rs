@@ -4,6 +4,13 @@
 //! `SQLite` semantics are covered by the crate's unit tests; these tests prove
 //! the `PostgreSQL`/`MySQL` paths against real servers.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::future_not_send,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::testing::interleave::Scenario;
 use std::rc::Rc;

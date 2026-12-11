@@ -82,7 +82,16 @@ impl From<ByteExactColumnsError> for DbErr {
             ByteExactColumnsError::Database(
                 DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
             ) => driver.into_driver(),
-            other => Self::Migration(other.to_string()),
+            other @ (ByteExactColumnsError::InvalidName { .. }
+            | ByteExactColumnsError::NoColumns
+            | ByteExactColumnsError::DuplicateTable { .. }
+            | ByteExactColumnsError::DuplicateColumn { .. }
+            | ByteExactColumnsError::TableMissing { .. }
+            | ByteExactColumnsError::ColumnMissing { .. }
+            | ByteExactColumnsError::Unsupported { .. }
+            | ByteExactColumnsError::Database(
+                DbError::PastDeadline { .. } | DbError::Inferred { .. },
+            )) => Self::Migration(other.to_string()),
         }
     }
 }

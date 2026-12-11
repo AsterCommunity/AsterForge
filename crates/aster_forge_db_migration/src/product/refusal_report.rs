@@ -44,18 +44,22 @@ impl RefusalReport {
         I: IntoIterator,
         I::Item: fmt::Display,
     {
-        let mut more = 0_usize;
-        for (index, item) in items.into_iter().enumerate() {
-            if index >= REFUSAL_REPORT_LINES {
-                more += 1;
-                continue;
-            }
+        let mut items = items.into_iter();
+        for item in items.by_ref().take(REFUSAL_REPORT_LINES) {
             self.0.push('\n');
             self.0.push_str(indent);
-            // Writing to a String cannot fail.
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a String cannot fail"
+            )]
             let _ = write!(Escaped(&mut self.0), "{item}");
         }
+        let more = items.count();
         if more > 0 {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "writing to a String cannot fail"
+            )]
             let _ = write!(self.0, "\n{indent}and {more} more");
         }
         self

@@ -2045,6 +2045,10 @@ cutover: stop old instances before the new one migrates. (#139)
   deferred). **Breaking for the unreleased API:** a product's `lock_provider_in` drops its
   `<H: Holder>` and `mode`, and takes `txn: TransactionRef<'_>`.
 
+- **`AuditRecoveryError::InvalidKey` keeps the rule the key broke (breaking, #688)** — the variant
+  gains `problem: IdempotencyKeyError`, its `#[source]`, in place of dropping the parse error; a
+  pattern that names its fields adds `problem` or `..`.
+
 - **The account lifecycle is one explicit state machine (#676, part 1)** —
   `aster_forge_auth::accounts::lifecycle`: an account's `State` (absent, live or deleted; a live
   account's status, standing with its registration window, password, pending address and due
@@ -7004,6 +7008,16 @@ cutover: stop old instances before the new one migrates. (#139)
   and now reports `BodyNotAllowed` (that limit only trips on body data);
   `collect_bounded_body` reported `ReadFailed` and now reports `BodyTooLarge`, as `body_stream`
   already did. Every other payload error stays `ReadFailed`.
+
+- **Opening a database is a `Send` future (#688)** — `DatabaseOpen::open`,
+  `DbWriter::attach_reader` and the reader connects held a `&dyn Error` across the retry backoff,
+  so a product could not open its database inside a task a multi-threaded runtime spawns.
+
+- **A huge poll interval no longer panics the task consumer runner (#688)** — the runner added
+  `TaskConsumer::poll_interval` to the current instant, which panics on overflow; the delay is
+  capped at 30 years (tokio's own far-future bound), so such an interval means the timer poll
+  never comes.
+
 - **`CursorPage`'s `next_cursor` is inline and nullable in `OpenAPI`** — it referred to its cursor
   type by name. `ApiResponse` renders a page without its generic arguments, so a `String` cursor
   became an unresolved `#/components/schemas/String` (AsterDrive's audit-log lists), and a named

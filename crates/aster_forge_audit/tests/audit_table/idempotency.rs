@@ -1,5 +1,18 @@
 //! Idempotent creates: repeated, conflicting, cancelled and concurrent requests.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+#![cfg_attr(
+    feature = "database-container-tests",
+    expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "test code: a panic fails the test"
+    )
+)]
+
 use super::*;
 
 /// A retry with the same key and content returns the stored row and writes nothing, on the

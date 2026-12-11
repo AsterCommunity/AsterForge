@@ -1,3 +1,7 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 

@@ -7,6 +7,13 @@
 //! (`-- current schema`). The release workflow stamps the marks (`scripts/ci/stamp-schema-snapshots.py`);
 //! nothing else writes them.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

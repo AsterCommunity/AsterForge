@@ -203,6 +203,10 @@ mod tests {
 
     #[cfg(feature = "sqlite")]
     #[tokio::test]
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "test code: the drop may fail; the test checks the table"
+    )]
     async fn hostile_index_name_cannot_execute_a_second_statement() {
         let db = sea_orm_migration::sea_orm::Database::connect("sqlite::memory:")
             .await

@@ -120,21 +120,21 @@ pub fn render_placeholders(template: &str, values: &[(&'static str, String)]) ->
     let mut rendered = String::with_capacity(template.len());
     let mut rest = template;
 
-    while let Some(open) = rest.find("{{") {
-        let key_start = open + 2;
-        let Some(close) = rest[key_start..].find("}}") else {
+    while let Some((before, opened)) = rest.split_once("{{") {
+        let Some((key, after)) = opened.split_once("}}") else {
             // Unterminated `{{`: emit the remainder literally.
             break;
         };
-        let token_end = key_start + close + 2;
-        let key = &rest[key_start..key_start + close];
 
-        rendered.push_str(&rest[..open]);
-        match values.iter().find(|(name, _)| *name == key) {
-            Some((_, value)) => rendered.push_str(value),
-            None => rendered.push_str(&rest[open..token_end]),
+        rendered.push_str(before);
+        if let Some((_, value)) = values.iter().find(|(name, _)| *name == key) {
+            rendered.push_str(value);
+        } else {
+            rendered.push_str("{{");
+            rendered.push_str(key);
+            rendered.push_str("}}");
         }
-        rest = &rest[token_end..];
+        rest = after;
     }
 
     rendered.push_str(rest);

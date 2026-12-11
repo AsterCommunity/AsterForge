@@ -241,7 +241,8 @@ impl aster_forge_config::ValidatableConfig for CacheConfig {
                     ("cache.endpoint.base_url", ENDPOINT_REQUIRED)
                 }
                 endpoint if endpoint.is_blank() => ("cache.endpoint", ENDPOINT_REQUIRED),
-                _ => return Ok(()),
+                aster_forge_utils::url::CredentialedUrl::Url(_)
+                | aster_forge_utils::url::CredentialedUrl::Credentials { .. } => return Ok(()),
             },
             _ => ("cache.backend", ConfigSettingProblem::Unsupported),
         };

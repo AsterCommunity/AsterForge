@@ -1,6 +1,8 @@
 //! GCRA's checks deferred because Redis was unreachable at startup (#614): pending, passed late,
 //! failed late and rechecked.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 use crate::{
     CacheBackendFailurePolicy, CacheError, GcraEvent, GcraFallback, GcraSource, GcraStartupError,
