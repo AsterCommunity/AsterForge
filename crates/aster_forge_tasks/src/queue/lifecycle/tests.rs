@@ -1,6 +1,11 @@
 //! The lifecycle's invariants, checked for every phase × event pair and along every event
 //! sequence up to [`SEQUENCE_DEPTH`] from a queued task, plus the transition table row by row.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use std::num::NonZeroU32;
 use std::time::Duration;
 

@@ -1,5 +1,10 @@
 //! The module documentation's transition table, row by row.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use super::*;
 
 fn processing() -> TaskState {

@@ -1,5 +1,11 @@
 //! Every event through the executor: what it writes, what it refuses, and the fence.
 
+#![expect(
+    clippy::too_many_lines,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use std::num::NonZeroU32;
 use std::time::Duration;
 

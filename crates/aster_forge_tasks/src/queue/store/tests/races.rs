@@ -1,6 +1,11 @@
 //! Concurrent writers, ordered by the lane and row locks (`PostgreSQL` and `MySQL`; `SQLite`
 //! runs one writer at a time, so the sequential tests cover it).
 
+#![expect(
+    clippy::large_futures,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use sea_orm::{ConnectOptions, Database};
@@ -78,10 +83,10 @@ async fn a_heartbeat_waiting_for_a_cancellation_is_refused(backend: Backend) {
 
     let scenario = Scenario::new();
     let locked = scenario.arm("tasks_apply.locked").expect("arm");
-    let canceler = tasks.at(at(4)).clone();
+    let requester = tasks.at(at(4)).clone();
     let id = queued.row.id;
     let cancel = scenario.spawn("cancel", async move {
-        canceler
+        requester
             .apply(&NAMESPACE, id, &TaskChange::RequestCancel)
             .await
     });

@@ -1,5 +1,10 @@
 //! Claims: due order, quotas, reclaims, namespaces and kinds.
 
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use super::executor::lane;
 use super::*;
 use crate::queue::store::apply::{Applied, TaskChange};
@@ -50,7 +55,7 @@ async fn claims_take_due_tasks_oldest_first(backend: Backend) {
         .claim(&lane(&["render"], 0, None))
         .await
         .expect("claim");
-    assert!(empty.is_empty());
+    assert!(empty.is_empty(), "{empty:?}");
     let lanes = lane_entity::Entity::find()
         .all(&tasks.db)
         .await
@@ -186,6 +191,6 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
         .claim(&lane(&[], 10, None))
         .await
         .expect("claim");
-    assert!(no_kinds.is_empty());
+    assert!(no_kinds.is_empty(), "{no_kinds:?}");
     tasks.close().await;
 }

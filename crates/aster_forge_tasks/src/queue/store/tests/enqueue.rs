@@ -1,8 +1,15 @@
 //! Enqueue and ensure.
 
+#![expect(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use super::*;
 use crate::queue::store::apply::{Applied, FailureWrite, TaskChange};
 use crate::queue::store::claim::LaneClaim;
+use crate::queue::store::query::TaskListFilter;
 use crate::queue::store::{TaskField, TaskFieldProblem, TaskStoreError};
 use crate::{EnsuredTask, LeaseTtl, TaskPhase, TaskRetryClass, TaskState};
 
@@ -165,7 +172,7 @@ async fn an_enqueue_rolled_back_leaves_nothing(backend: Backend) {
         .await;
     assert!(result.is_err());
     let listed = store
-        .list(&NAMESPACE, &Default::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
         .await
         .expect("list");
     assert!(listed.is_empty(), "{listed:?}");

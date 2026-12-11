@@ -14,7 +14,8 @@
 
 #![expect(
     clippy::arithmetic_side_effects,
-    reason = "test code: a panic fails the test"
+    clippy::large_futures,
+    reason = "test code: a panic fails the test, and each backend runs the scenarios in order"
 )]
 
 use std::sync::Arc;
@@ -59,18 +60,6 @@ enum Backend {
     MySql,
 }
 
-impl Backend {
-    async fn database(self) -> TestDatabase {
-        match self {
-            Self::Sqlite => TestDatabase::sqlite("task-store"),
-            #[cfg(feature = "database-container-tests")]
-            Self::Postgres => TestDatabase::postgres(suite(), "task_store").await,
-            #[cfg(feature = "database-container-tests")]
-            Self::MySql => TestDatabase::mysql(suite(), "task_store").await,
-        }
-    }
-}
-
 #[cfg(feature = "database-container-tests")]
 fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
     static SUITE: std::sync::OnceLock<aster_forge_test::suite::TestContainerSuite> =
@@ -109,7 +98,13 @@ struct Tasks {
 
 impl Tasks {
     async fn open(backend: Backend) -> Self {
-        let database = backend.database().await;
+        let database = match backend {
+            Backend::Sqlite => TestDatabase::sqlite("task-store"),
+            #[cfg(feature = "database-container-tests")]
+            Backend::Postgres => TestDatabase::postgres(suite(), "task_store").await,
+            #[cfg(feature = "database-container-tests")]
+            Backend::MySql => TestDatabase::mysql(suite(), "task_store").await,
+        };
         let db = database.connect().await;
         let (store, clock) = connect(&db).await;
         Self {

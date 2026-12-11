@@ -1,5 +1,10 @@
 //! Reads, and rows written outside the store.
 
+#![expect(
+    clippy::too_many_lines,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 
 use super::executor::lane;
@@ -117,7 +122,7 @@ async fn listings_filter_and_page(backend: Backend) {
         .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, 10)
         .await
         .expect("list");
-    assert!(other.is_empty());
+    assert!(other.is_empty(), "{other:?}");
     assert_eq!(
         tasks
             .store

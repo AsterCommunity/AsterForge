@@ -1,10 +1,16 @@
 //! Retention: finished tasks older than the retention go, through the executor's `Purge`.
 
+#![expect(
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use std::time::Duration;
 
 use super::enqueue::claim_one;
 use super::*;
 use crate::queue::store::apply::{Applied, TaskChange};
+use crate::queue::store::query::TaskListFilter;
 
 pub(super) async fn contract(backend: Backend) {
     retention_removes_only_old_finished_tasks(backend).await;
@@ -67,7 +73,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
     assert_eq!(purged, 2, "the limit");
     let left: Vec<i64> = tasks
         .store
-        .list(&NAMESPACE, &Default::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
         .await
         .expect("list")
         .into_iter()

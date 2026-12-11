@@ -1,5 +1,10 @@
 //! The import of a product's legacy `background_tasks` table.
 
+#![expect(
+    clippy::too_many_lines,
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+)]
+
 use aster_forge_db_migration::ddl::timestamp;
 use aster_forge_db_migration::legacy::{LegacyImportError, LegacyImportOutcome};
 use sea_orm::ConnectionTrait as _;
@@ -36,7 +41,7 @@ async fn create_legacy(db: &DatabaseConnection, without: Option<&str>) {
             .null()
             .to_owned()
     };
-    let columns = [
+    let columns = vec![
         ColumnDef::new(Alias::new("id"))
             .big_integer()
             .not_null()
