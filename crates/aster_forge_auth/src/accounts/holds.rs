@@ -1,5 +1,5 @@
 //! Every statement on `aster_forge_auth_username_holds`: the claim every
-//! [`AccountStore::create`] makes of its username first, the hold a registration leaves on it,
+//! [`AccountStore::create_row`] makes of its username first, the hold a registration leaves on it,
 //! and (feature `flows`, [`upkeep`]) their upkeep. A hold names no account and holds no address.
 //!
 //! Why a claim first: a registration with a taken address must answer like one with a free
@@ -7,7 +7,7 @@
 //! (`AccountFlows::register_in`, feature `flows`) for the policy's registration window, and
 //! registering the name again answers "username taken" in both cases. A concurrent registration of the name must wait
 //! for the one that holds it, as it waits for an account insert of the name. On `PostgreSQL` only
-//! a conflicting insert waits for a row another transaction is inserting, so every `create`
+//! a conflicting insert waits for a row another transaction is inserting, so every creation
 //! claims the name with an insert into this table before it inserts the account: the claim is
 //! the one name-taken check over accounts and holds.
 //!
@@ -17,9 +17,9 @@
 //! registration held is freed one way only: when the upkeep deletes its expired hold, in the
 //! transaction that also removes the account if it never activated
 //! (`AccountFlows::delete_unactivated`). Rows that hold nothing (a claim's placeholder, left by
-//! every `create` of an account without a window) are deleted apart: deleting one frees nothing.
+//! every creation of an account without a window) are deleted apart: deleting one frees nothing.
 //!
-//! [`AccountStore::create`]: super::AccountStore::create
+//! [`AccountStore::create_row`]: super::AccountStore::create_row
 
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock;

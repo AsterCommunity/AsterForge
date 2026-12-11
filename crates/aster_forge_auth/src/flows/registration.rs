@@ -18,8 +18,9 @@ use crate::sign_in::FirstFactor;
 use crate::stage::{NoAccount, Open};
 
 /// The standing a registration creates its account with: an address is proven by its owner,
-/// never by the code that creates the account. An account someone else creates
-/// (`AccountStore::create`: an administrator, an invitation) is assumed.
+/// never by the code that creates the account. An account someone else creates (an
+/// administrator's [`AccountFlows::create_account_in`]; an invitation's acceptance, #683) is
+/// assumed.
 ///
 /// ```compile_fail,E0599
 /// let _ = aster_forge_auth::flows::NewStanding::Proven;
@@ -112,21 +113,20 @@ impl std::fmt::Debug for RegistrationMail {
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// Registers `new` in the product's transaction (`auth`, before any other statement but the
-    /// product's own earlier locks), the one way a registration creates its account: it claims
-    /// the username and inserts the account exactly as `AccountStore::create` does, with the
-    /// standing the product chose. Awaiting activation, the account gets the policy's
-    /// registration window as it is now ([`super::FlowPolicy::with_registration_window`]): it
-    /// ends one window after the claim ([`registration_expires_at`]), and the name is held until
-    /// the same end. A registration with a taken address awaiting activation holds the name
-    /// until the same end too (one write, where a registration with a free address writes its
-    /// account), so registering the name again answers "username taken" in both cases until
-    /// `delete_unactivated` frees it.
+    /// product's own earlier locks), the one way a registration creates its account: it claims the
+    /// username and inserts the account through the store's one writer, as
+    /// [`Self::create_account_in`] does, with the standing the product chose. Awaiting activation,
+    /// the account gets the policy's registration window as it is now
+    /// ([`super::FlowPolicy::with_registration_window`]): it ends one window after the claim
+    /// ([`registration_expires_at`]), and the name is held until the same end. A registration with
+    /// a taken address awaiting activation holds the name until the same end too (one write, where
+    /// a registration with a free address writes its account), so registering the name again
+    /// answers "username taken" in both cases until `delete_unactivated` frees it.
     ///
-    /// One `register_in` per transaction, as `create`: end the transaction promptly after a
-    /// taken name or address, and try another candidate in a new one. Run it under the
-    /// policy's delivery deadline: with a taken address, the insert reads the owner's account
-    /// with a shared lock until this transaction ends, which the removal of an account past its
-    /// window waits for.
+    /// One `register_in` per transaction, like every creation: end the transaction promptly after a
+    /// taken name or address, and try another candidate in a new one. Run it under the policy's
+    /// delivery deadline: with a taken address, the insert reads the owner's account with a shared
+    /// lock until this transaction ends, which the removal of an account past its window waits for.
     ///
     /// The one way to hold a registration's name and to name its activation mail: the account
     /// store's hold is crate-private.

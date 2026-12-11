@@ -18,6 +18,7 @@ use std::sync::Arc;
 use aster_forge_auth::AccountId;
 use aster_forge_auth::AuthConnection;
 use aster_forge_auth::accounts::import::{AccountImport, PublicIdSource};
+use aster_forge_auth::accounts::test_support::create_account;
 use aster_forge_auth::accounts::{Account, AccountStore, AccountStoreError, Created, NewAccount};
 use aster_forge_auth::credentials::{PasswordHashConcurrency, PasswordHashRuntime};
 use aster_forge_crypto::{
@@ -512,20 +513,22 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
     let email = NormalizedEmail::parse(&format!("{name}@new.example")).expect("address");
     let password = hasher().hash_password("pw").await.expect("hash");
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let created = store
-            .create(
-                auth,
-                NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &password,
-                    must_change_password: false,
-                },
-            )
-            .await?;
+        let created = create_account(
+            store,
+            auth,
+            NewAccount {
+                username: &username,
+                email: &email,
+                password: &password,
+                must_change_password: false,
+            },
+        )
+        .await?;
         Ok::<_, AccountStoreError>(match created {
             Created::Held(held) => held.account().clone(),
-            Created::UsernameTaken | Created::EmailTaken(_) => panic!("registration refused"),
+            Created::UsernameTaken | Created::EmailTaken(_) | Created::SignInAgain => {
+                panic!("registration refused")
+            }
         })
     })
     .await

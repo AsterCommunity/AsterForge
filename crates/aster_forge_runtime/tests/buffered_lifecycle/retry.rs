@@ -434,7 +434,14 @@ async fn a_drain_retries_until_its_deadline() {
         let budget = Duration::from_millis(60_100);
         let report = writer.stop(before + budget).await;
         let took = Instant::now() - before;
-        assert_eq!(report.deadline_elapsed, !recovers);
+        assert_eq!(
+            report.drain,
+            if recovers {
+                DrainDeadline::Met
+            } else {
+                DrainDeadline::Elapsed
+            }
+        );
         let snapshot = report.snapshot;
         assert_eq!((snapshot.batch_retry, snapshot.direct_retry), (None, None));
         if recovers {
@@ -465,8 +472,8 @@ async fn a_batch_that_fails_while_draining_is_halved_and_stored() {
     }
     let report = writer.stop(minute()).await;
     assert_eq!(
-        (report.snapshot.persisted, report.deadline_elapsed),
-        (7, false)
+        (report.snapshot.persisted, report.drain),
+        (7, DrainDeadline::Met)
     );
     assert_eq!(seen.stored(), (0..7).collect::<Vec<_>>());
 }
@@ -481,7 +488,7 @@ async fn an_expired_stop_during_a_backoff_reports_the_records_without_another_at
     writer.record(2).await.unwrap();
     settle().await;
     let report = writer.stop(Instant::now()).await;
-    assert!(report.deadline_elapsed);
+    assert_eq!(report.drain, DrainDeadline::Elapsed);
     assert_eq!(seen.count(), 1);
     assert_eq!(
         report.snapshot.batch_failure.unwrap().class,
@@ -519,7 +526,7 @@ async fn a_retry_interrupted_by_stop_is_an_unknown_commit() {
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let report = writer.stop(deadline()).await;
-    assert!(report.deadline_elapsed);
+    assert_eq!(report.drain, DrainDeadline::Elapsed);
     let failure = report.snapshot.batch_failure.unwrap();
     assert_eq!(failure.class, WriteFailureClass::UnknownCommit);
     assert!(matches!(failure.cause, WriteFailureCause::Cancelled));
@@ -556,7 +563,7 @@ async fn a_write_that_may_have_committed_stays_marked() {
     }
     assert_eq!(snapshot.batch_failure_records, 1);
     assert_eq!(snapshot.batch_may_have_committed, 2, "[1, 2] are stored");
-    assert!(snapshot.direct_may_have_committed);
+    assert_eq!(snapshot.direct_commit, CommitRisk::MayHaveCommitted);
     assert_eq!(writer.unconfirmed(), [3, 4, 5]);
 }
 

@@ -37,7 +37,7 @@ async fn drain_timeout_cancels_and_joins_inflight_before_dependency_close() {
     assert!(futures::poll!(&mut direct).is_pending());
     assert!(matches!(writer.record(3).await, Err(RecordError::Full(3))));
     let report = writer.stop(deadline()).await;
-    assert!(report.deadline_elapsed);
+    assert_eq!(report.drain, DrainDeadline::Elapsed);
     assert_eq!(
         active.load(Ordering::SeqCst),
         0,
@@ -377,7 +377,7 @@ async fn cancelled_inflight_direct_write_is_unknown_and_never_replayed() {
     assert!(futures::poll!(&mut direct).is_pending());
     entered.notified().await;
     let report = writer.stop(deadline()).await;
-    assert!(report.deadline_elapsed);
+    assert_eq!(report.drain, DrainDeadline::Elapsed);
     assert_eq!(
         report.snapshot.direct_failure.unwrap().class,
         WriteFailureClass::UnknownCommit

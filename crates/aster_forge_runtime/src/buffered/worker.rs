@@ -10,10 +10,10 @@ use futures::FutureExt;
 use tokio::time::Instant;
 
 use super::log::FailureReport;
-use super::retry::{Alert, LaneFailure, Turn, delay};
+use super::retry::{Alert, LaneEnd, LaneFailure, Reported, RetryPace, Turn, delay};
 use super::{
-    BufferedWriterEvent, BufferedWriterState, Core, RecordAdmission, SinkReplay, WriteFailure,
-    WriteFailureCause, WriteFailureClass,
+    BufferedWriterEvent, BufferedWriterState, CommitRisk, Core, RecordAdmission, SinkReplay,
+    WriteFailure, WriteFailureCause, WriteFailureClass,
 };
 
 /// How long one attempt of an idempotent sink may take. A dead connection reports nothing, so
@@ -27,6 +27,14 @@ pub(super) enum Lane {
 }
 
 impl Lane {
+    /// The other lane: the one a writer prefers after this one ran.
+    pub(super) const fn other(self) -> Self {
+        match self {
+            Self::Batch => Self::Direct,
+            Self::Direct => Self::Batch,
+        }
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::Batch => "batch",
@@ -56,7 +64,7 @@ pub(super) async fn supervise<T: Clone + Send + 'static, E: Send + Sync + 'stati
 
 async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: &Core<T, E>) {
     // Alternate ready lanes so a flood of overflow records cannot starve a queued batch.
-    let mut prefer_batch = false;
+    let mut preferred = Lane::Direct;
     loop {
         let wake = core.wake.notified();
         tokio::pin!(wake);
@@ -64,7 +72,7 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: &Core<T,
         if core.cancel.is_cancelled() {
             break;
         }
-        let (work, wake_at) = core.next_work(prefer_batch);
+        let (work, wake_at) = core.next_work(preferred);
         let Some((items, lane)) = work else {
             tokio::select! {
                 biased;
@@ -74,7 +82,7 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: &Core<T,
             }
             continue;
         };
-        prefer_batch = lane == Lane::Direct;
+        preferred = lane.other();
         let count = items.len();
         let limit = match core.replay {
             // No limit only past the end of time, which a monotonic clock never reaches.
@@ -132,8 +140,9 @@ async fn sleep_until(at: Option<Instant>) {
 }
 
 impl<T: Clone, E> Core<T, E> {
-    /// The next write and its lane, or when to look again.
-    fn next_work(&self, prefer_batch: bool) -> (Option<(Vec<T>, Lane)>, Option<Instant>) {
+    /// The next write and its lane, or when to look again. When both lanes are ready, the
+    /// `preferred` one goes first.
+    fn next_work(&self, preferred: Lane) -> (Option<(Vec<T>, Lane)>, Option<Instant>) {
         let mut state = self.state();
         let now = Instant::now();
         let batch_turn = state.batch_turn(&self.config, now);
@@ -145,7 +154,7 @@ impl<T: Clone, E> Core<T, E> {
         let batch_ready = batch_turn == Turn::Ready;
         let (work, retried) = if let Some(direct) = &state.direct
             && direct_turn == Turn::Ready
-            && !(prefer_batch && batch_ready)
+            && !(preferred == Lane::Batch && batch_ready)
         {
             let items = vec![direct.record.item.clone()];
             (Some((items, Lane::Direct)), direct.failure.is_some())
@@ -227,13 +236,13 @@ impl<T, E> Core<T, E> {
                 drop(acknowledged);
             }
             Err(failure) => {
-                let draining = state.draining();
+                let lifecycle = state.lifecycle;
                 let mut lane = LaneFailure::after(
                     state.failure.as_ref(),
                     failure.clone(),
                     count,
                     self.replay,
-                    draining,
+                    RetryPace::of(lifecycle),
                 );
                 if failure.class == WriteFailureClass::UnknownCommit {
                     state.may_have_committed = state.may_have_committed.max(count);
@@ -241,7 +250,7 @@ impl<T, E> Core<T, E> {
                 // The rest of a halved batch is as due as the batch was.
                 let owed = state.batch_persisted().saturating_add(count as u64);
                 state.flush_through = state.flush_through.max(owed);
-                let alert = lane.alert(state.limit.recovering(), draining);
+                let alert = lane.alert(state.limit.reported(), lifecycle);
                 state.limit.failed(count);
                 let report = FailureReport::new(alert, Lane::Batch.as_str(), &lane);
                 state.failure = Some(lane);
@@ -280,18 +289,27 @@ impl<T, E> Core<T, E> {
                 }
             }
             Err(failure) => {
-                let draining = state.draining();
+                let lifecycle = state.lifecycle;
                 let mut lane = LaneFailure::after(
                     pending.failure.as_ref(),
                     failure.clone(),
                     1,
                     self.replay,
-                    draining,
+                    RetryPace::of(lifecycle),
                 );
-                pending.may_have_committed |= failure.class == WriteFailureClass::UnknownCommit;
+                if failure.class == WriteFailureClass::UnknownCommit {
+                    pending.commit = CommitRisk::MayHaveCommitted;
+                }
                 // A returned failure is the caller's to log (#294 P1), unless it is a panic or
                 // blocks the lane.
-                let alert = lane.alert(returned, draining);
+                let alert = lane.alert(
+                    if returned {
+                        Reported::Elsewhere
+                    } else {
+                        Reported::NotYet
+                    },
+                    lifecycle,
+                );
                 let report = FailureReport::new(alert, Lane::Direct.as_str(), &lane);
                 pending.failure = Some(lane);
                 state.direct = Some(pending);
@@ -322,14 +340,20 @@ impl<T, E> Core<T, E> {
                     )]
                     let _ = reply.send(Err(failure.clone()));
                 }
-                pending.failure = Some(LaneFailure::after(None, failure, 1, self.replay, true));
+                pending.failure = Some(LaneFailure::after(
+                    None,
+                    failure,
+                    1,
+                    self.replay,
+                    RetryPace::Soon,
+                ));
             }
             // No worker is left to run a scheduled retry.
             let reports = state
                 .failures()
                 .filter_map(|(lane, failure)| {
-                    let news = failure.end();
-                    news.then(|| FailureReport::new(Alert::Warn, lane.as_str(), failure))
+                    (failure.end() == LaneEnd::News)
+                        .then(|| FailureReport::new(Alert::Warn, lane.as_str(), failure))
                 })
                 .collect::<Vec<_>>();
             state.lifecycle = BufferedWriterState::Stopped;

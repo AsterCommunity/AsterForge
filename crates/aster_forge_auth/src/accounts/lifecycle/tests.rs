@@ -14,10 +14,10 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 
 use super::*;
-use crate::accounts::AccountStatus;
+use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, NewPasswordHash, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, NewPasswordHash, PasswordHash,
+    PasswordHashConcurrency, PasswordHashRuntime,
 };
 use crate::tokens::Restriction;
 
@@ -65,6 +65,8 @@ struct Inputs {
     hash: NewPasswordHash,
     username: Username,
     address: NormalizedEmail,
+    /// A new account's password.
+    password: PasswordHash,
 }
 
 async fn inputs() -> Inputs {
@@ -82,6 +84,7 @@ async fn inputs() -> Inputs {
         LoginBackoffPolicy::default(),
         Arc::new(SystemClock),
     );
+    let password = hasher.hash_password("a new one").await.expect("hashed");
     let verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
         .await
         .expect("verifier");
@@ -95,7 +98,21 @@ async fn inputs() -> Inputs {
             .parse("renamed")
             .expect("a username"),
         address: NormalizedEmail::parse("new@example.test").expect("an address"),
+        password,
     }
+}
+
+/// Every creation: with and without a password change due.
+fn creations(inputs: &Inputs) -> Vec<NewAccount<'_>> {
+    [false, true]
+        .into_iter()
+        .map(|must_change_password| NewAccount {
+            username: &inputs.username,
+            email: &inputs.address,
+            password: &inputs.password,
+            must_change_password,
+        })
+        .collect()
 }
 
 /// Every administrative change.
@@ -259,16 +276,20 @@ fn decide<'a>(
 /// many.
 fn every(
     changes: &[AdminChange<'_>],
+    creations: &[NewAccount<'_>],
     mut visit: impl FnMut(State, &Event<'_>, &Decision<'_, '_>),
 ) -> usize {
     let batches = batches(changes);
     let mut count = 0;
     for state in states() {
-        let events = events().into_iter().chain(
-            batches
-                .iter()
-                .map(|batch| Event::Administer(AdminBatch::new(batch))),
-        );
+        let events = events()
+            .into_iter()
+            .chain(creations.iter().map(Event::Create))
+            .chain(
+                batches
+                    .iter()
+                    .map(|batch| Event::Administer(AdminBatch::new(batch))),
+            );
         for event in events {
             decide(state, event, &mut |event, decision| {
                 count += 1;
@@ -285,7 +306,8 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::RemoveUnactivated { .. }
+        Event::Create(_)
+        | Event::RemoveUnactivated { .. }
         | Event::FinishAccessReview { .. }
         | Event::SignIn { .. } => Vec::new(),
     }
@@ -310,7 +332,8 @@ fn restriction_rank(restriction: Restriction) -> u8 {
 async fn invariants_hold_for_every_state_and_event() {
     let inputs = inputs().await;
     let changes = changes(&inputs);
-    let count = every(&changes, |state, event, decision| {
+    let creations = creations(&inputs);
+    let count = every(&changes, &creations, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
         match decision {
             Decision::Refused(refusal) => {
@@ -344,8 +367,14 @@ fn transition_invariants(
     context: &dyn Fn() -> String,
 ) {
     let effects = &transition.effects;
-    // No event makes a deleted account live, and only a deletion makes a live one deleted.
-    if let State::Deleted(_) = state {
+    // Only a creation makes an account live from none, and a creation only that.
+    if let Event::Create(new) = event {
+        creation_invariants(state, new, transition, context);
+        return;
+    }
+    // No other event makes an account live from none, none makes a deleted one live, and only a
+    // deletion makes a live one deleted.
+    if !matches!(state, State::Live(_)) {
         assert!(!matches!(transition.state, State::Live(_)), "{}", context());
     }
     if matches!(transition.state, State::Deleted(_)) && matches!(state, State::Live(_)) {
@@ -514,6 +543,44 @@ fn review_invariants(
     assert_eq!(audited, usize::from(finished), "{}", context());
 }
 
+/// A creation: from no account only, to one that may sign in with the password it was given,
+/// whose address nobody proved, with nothing pending; its one write is the insert, its one audit
+/// the creation, and no notice.
+fn creation_invariants(
+    state: State,
+    new: &NewAccount<'_>,
+    transition: &Transition<'_>,
+    context: &dyn Fn() -> String,
+) {
+    assert_eq!(state, State::Absent, "{}", context());
+    let State::Live(after) = transition.state else {
+        panic!("a creation makes a live account: {}", context());
+    };
+    assert!(after.may_sign_in(), "{}", context());
+    assert_eq!(after.standing, Standing::Assumed, "{}", context());
+    assert_eq!(after.email_change, EmailChange::None, "{}", context());
+    assert_eq!(after.access_review, AccessReview::Done, "{}", context());
+    assert!(after.password.is_set(), "{}", context());
+    assert_eq!(
+        after.password.must_change(),
+        new.must_change_password,
+        "{}",
+        context()
+    );
+    assert_eq!(
+        transition.effects,
+        Effects {
+            writes: vec![Write::Create {
+                must_change_password: new.must_change_password,
+            }],
+            audits: vec![Audit::of(AccountEvent::CreatedByAdministrator)],
+            ..Effects::default()
+        },
+        "{}",
+        context()
+    );
+}
+
 /// What a batch audits and mails.
 fn batch_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
     if let Event::Administer(_) = event {
@@ -617,6 +684,7 @@ fn writes_invariants(
                 assert_eq!(after.access_review, AccessReview::Done, "{}", context());
             }
             Write::Rename(_) => {}
+            Write::Create { .. } => panic!("only a creation inserts: {}", context()),
         }
     }
 }
@@ -627,7 +695,7 @@ fn the_table_in_the_docs_is_the_code_s() {
         .build()
         .expect("runtime");
     let inputs = runtime.block_on(inputs());
-    table::check(&changes(&inputs));
+    table::check(&changes(&inputs), &creations(&inputs));
 }
 
 /// A batch is applied in one order whatever order the product gave: the status first, then the
