@@ -184,10 +184,25 @@ ITEM_KINDS = {
 }
 
 
+SCOPES = frozenset({"function_item", "impl_item", "mod_item", "trait_item"})
+TYPES = frozenset({"struct_item", "enum_item", "union_item"})
+
+
+def scopes_of(node: Node) -> list[str]:
+    """The functions, impls, modules, traits and types around `node`, outermost first."""
+    names = enclosing_scopes(node, SCOPES)
+    parent = node.parent
+    while parent is not None and parent.type not in SCOPES:
+        if parent.type in TYPES:
+            return [*names, name_of(parent)]
+        parent = parent.parent
+    return names
+
+
 def site(target: Node) -> str:
     """How a finding names its site: `fn Type::method`, `const COLUMNS`, `field Type::name`,
     `impl Sealed for X`, or the statement's kind in its function (`let_declaration in f`)."""
-    scopes = enclosing_scopes(target, frozenset({"function_item", "impl_item", "mod_item", "trait_item"}))
+    scopes = scopes_of(target)
     kind = ITEM_KINDS.get(target.type)
     if kind is not None and name_of(target):
         return f"{kind} {'::'.join([*scopes, name_of(target)])}"
@@ -216,7 +231,7 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
             continue
         groups = token_groups(arguments)
         if len(groups) == 1 and cfg_requires_test(groups[0]):
-            scopes = enclosing_scopes(call, frozenset({"function_item", "impl_item", "mod_item", "trait_item"}))
+            scopes = enclosing_scopes(call, SCOPES)
             found.append((line(call), f"cfg!(test) in {'::'.join(scopes) or 'the file'}"))
     return sorted(found)
 
@@ -225,9 +240,7 @@ def findings(sources: dict[str, str]) -> list[tuple[str, int, str]]:
     """`(file, line, site)` for every test-only `cfg` outside test code. Raises
     `rust_syntax.UnparsableSource` for a file the grammar does not parse."""
     trees = {path: parse_checked(path, source) for path, source in sources.items()}
-    test_prefixes = tuple(
-        prefix for path, tree in trees.items() for prefix in test_module_files(path, tree.root_node)
-    )
+    test_prefixes = tuple(prefix for path, tree in trees.items() for prefix in test_module_files(path, tree.root_node))
     found = []
     for path, tree in sorted(trees.items()):
         if path.startswith(test_prefixes) or is_test_file(tree):

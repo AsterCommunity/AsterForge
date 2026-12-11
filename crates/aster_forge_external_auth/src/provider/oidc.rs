@@ -542,11 +542,7 @@ pub(super) fn profile_from_id_token(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::indexing_slicing,
-    clippy::wildcard_enum_match_arm,
-    reason = "test code: a panic fails the test"
-)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod injected_transport_tests {
     use super::*;
     use crate::provider::test_support::{
