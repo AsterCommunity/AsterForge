@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::text::FreeText;
 use aster_forge_db::transaction::{Attempt, InTransaction, with_transaction_retrying};
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -29,7 +30,7 @@ use super::entity::task::{
     STATUS_TEXT_WIDTH,
 };
 use super::row::{StoredTask, state_columns, written};
-use super::{Result, TaskStore, TaskStoreError, bounded, bounded_bytes, database};
+use super::{Result, TaskField, TaskStore, TaskStoreError, check_json, database, short_text};
 use crate::{ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition};
 
 /// What a worker's progress writes besides renewing its lease, and what a success writes as the
@@ -154,6 +155,31 @@ impl TaskChange<'_> {
         }
     }
 
+    /// Refuses JSON larger than a task stores, before the database is touched.
+    fn validate(&self) -> Result<()> {
+        let progress = |progress: &ProgressWrite| {
+            check_json(TaskField::Steps, progress.steps_json.as_deref())?;
+            check_json(TaskField::State, progress.state_json.as_deref())
+        };
+        match self {
+            Self::Progress { progress: p, .. } => progress(p),
+            Self::Succeed {
+                output_json,
+                progress: p,
+                ..
+            } => {
+                check_json(TaskField::Output, Some(output_json))?;
+                progress(p)
+            }
+            Self::Fail { failure, .. } => check_json(TaskField::Steps, failure.steps_json),
+            Self::ManualRetry { steps_json } => check_json(TaskField::Steps, *steps_json),
+            Self::Heartbeat { .. }
+            | Self::Release { .. }
+            | Self::AcknowledgeCancel { .. }
+            | Self::RequestCancel => Ok(()),
+        }
+    }
+
     /// The columns this change writes besides the lifecycle state, set on `row` too.
     fn columns(&self, row: &mut Model, now: DateTime<Utc>) -> Vec<(Column, SimpleExpr)> {
         let mut columns = Columns {
@@ -180,8 +206,8 @@ impl TaskChange<'_> {
                 columns.run_ended();
                 columns.status_text(None);
                 columns.error(
-                    Some(bounded(failure.code, ERROR_CODE_WIDTH)),
-                    Some(bounded_bytes(failure.message, LAST_ERROR_MAX_BYTES)),
+                    Some(short_text(failure.code, ERROR_CODE_WIDTH)),
+                    Some(FreeText::bytes(failure.message, LAST_ERROR_MAX_BYTES).into_string()),
                 );
                 if let Some(steps) = failure.steps_json {
                     columns.steps(steps);
@@ -272,7 +298,7 @@ impl Columns<'_> {
             progress
                 .text
                 .as_deref()
-                .map(|text| bounded(text, STATUS_TEXT_WIDTH)),
+                .map(|text| short_text(text, STATUS_TEXT_WIDTH)),
         );
         if let Some(steps) = &progress.steps_json {
             self.steps(steps);
@@ -283,7 +309,7 @@ impl Columns<'_> {
                 .push((Column::StateJson, Expr::value(Some(state.as_str()))));
         }
         if let Some(name) = &progress.display_name {
-            let name = bounded(name, DISPLAY_NAME_WIDTH);
+            let name = short_text(name, DISPLAY_NAME_WIDTH);
             self.set
                 .push((Column::DisplayName, Expr::value(name.as_str())));
             self.row.display_name = name;
@@ -343,8 +369,9 @@ impl TaskStore {
     ///
     /// # Errors
     ///
-    /// [`TaskStoreError::Clock`], [`TaskStoreError::CorruptRow`] for a row that does not decode,
-    /// and [`TaskStoreError::Database`] for a failed statement.
+    /// [`TaskStoreError::InvalidEntry`] for JSON larger than a task stores (before any
+    /// statement), [`TaskStoreError::Clock`], [`TaskStoreError::CorruptRow`] for a row that does
+    /// not decode, and [`TaskStoreError::Database`] for a failed statement.
     pub(crate) async fn apply_in(
         &self,
         txn: &impl InTransaction,
@@ -352,6 +379,7 @@ impl TaskStore {
         id: i64,
         change: &TaskChange<'_>,
     ) -> Result<Applied> {
+        change.validate()?;
         let LockedOne::Found(locked) = Entity::find_by_id(id)
             .filter(Column::Namespace.eq(namespace.as_str()))
             .one_for_update(txn)

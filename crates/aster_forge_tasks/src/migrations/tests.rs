@@ -295,6 +295,11 @@ fn tasks_table() -> EntityTable {
         .binary_key(SUBJECT)
         .binary_key(CLAIMED_BY)
         .binary_key(FAILURE_RETRY)
+        .large_text(task_names::PAYLOAD_JSON)
+        .large_text(task_names::RESULT_JSON)
+        .large_text(task_names::STATE_JSON)
+        .large_text(task_names::STEPS_JSON)
+        .large_text(task_names::LAST_ERROR)
 }
 
 /// The lane table as the entity describes it.

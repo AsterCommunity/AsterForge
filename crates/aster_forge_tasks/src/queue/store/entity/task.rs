@@ -15,6 +15,11 @@ pub(crate) const ERROR_CODE_WIDTH: u32 = 64;
 /// The longest failure message, in bytes: what a `MySQL` `text` column holds (65,535 bytes);
 /// `PostgreSQL` and `SQLite` hold more, and every backend keeps the same cut.
 pub(crate) const LAST_ERROR_MAX_BYTES: usize = 65_535;
+/// The largest JSON value (payload, result, saved state, steps) a task stores, in bytes. The
+/// columns are `mediumtext` on `MySQL` (16 MiB); the limit leaves room for a write that carries
+/// three of them in one statement within [`TaskStore`](super::super::TaskStore)'s minimum
+/// `max_allowed_packet`.
+pub(crate) const TASK_JSON_MAX_BYTES: usize = 4 * 1024 * 1024;
 
 /// `SeaORM` model for `aster_forge_tasks`.
 #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]

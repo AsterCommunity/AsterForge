@@ -18,7 +18,10 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder a
 
 use super::entity::task::{ActiveModel, Column, DISPLAY_NAME_WIDTH, Entity, KEY_WIDTH, Model};
 use super::row::{StoredTask, status_str};
-use super::{Result, TaskField, TaskFieldProblem, TaskStore, TaskStoreError, bounded, database};
+use super::{
+    Result, TaskField, TaskFieldProblem, TaskStore, TaskStoreError, check_json, database,
+    short_text,
+};
 use crate::queue::ensure::decide_ensured_task;
 use crate::{EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, TaskState};
 
@@ -51,6 +54,8 @@ impl NewTaskRow<'_> {
         if self.display_name.trim().is_empty() {
             return Err(invalid(TaskField::DisplayName, TaskFieldProblem::Empty));
         }
+        check_json(TaskField::Payload, Some(&self.payload_json))?;
+        check_json(TaskField::Steps, self.steps_json.as_deref())?;
         for (field, key) in [
             (TaskField::DedupeKey, self.dedupe_key),
             (TaskField::Target, self.target),
@@ -75,7 +80,7 @@ impl NewTaskRow<'_> {
             namespace: namespace.as_str().to_owned(),
             kind: self.kind.to_owned(),
             status: status_str(TaskLifecycleState::Pending).to_owned(),
-            display_name: bounded(self.display_name, DISPLAY_NAME_WIDTH),
+            display_name: short_text(self.display_name, DISPLAY_NAME_WIDTH),
             target: self.target.map(str::to_owned),
             dedupe_key: self.dedupe_key.map(str::to_owned),
             subject: self.subject.map(str::to_owned),
@@ -210,6 +215,7 @@ async fn latest(
         .map_err(database)?
         .map(StoredTask::decode)
         .transpose()
+        .map_err(TaskStoreError::from)
 }
 
 /// The task holding `dedupe_key`, after an insert that wrote nothing.

@@ -1,7 +1,7 @@
 //! Frozen once released: creates `aster_forge_tasks` and its indexes. A later change is a new
 //! entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, large_text, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -45,7 +45,6 @@ pub(in crate::migrations) const ENTRY: CreateForgeTable = CreateForgeTable::new(
 );
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
-    let text = |column: &'static str| ColumnDef::new(Alias::new(column)).text().to_owned();
     let big = |column: &'static str| {
         ColumnDef::new(Alias::new(column))
             .big_integer()
@@ -68,25 +67,19 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(binary_key(backend, names::NAMESPACE, names::NAMESPACE_WIDTH).not_null())
         .col(binary_key(backend, names::KIND, names::NAME_WIDTH).not_null())
         .col(binary_key(backend, names::STATUS, 16).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::DISPLAY_NAME))
-                .string_len(names::DISPLAY_NAME_WIDTH)
-                .not_null(),
-        )
+        .col(short_text(names::DISPLAY_NAME, names::DISPLAY_NAME_WIDTH).not_null())
         .col(binary_key(backend, names::TARGET, names::KEY_WIDTH).null())
         .col(binary_key(backend, names::DEDUPE_KEY, names::KEY_WIDTH).null())
         .col(binary_key(backend, names::SUBJECT, names::KEY_WIDTH).null())
-        .col(text(names::PAYLOAD_JSON).not_null())
-        .col(text(names::RESULT_JSON).null())
-        .col(text(names::STATE_JSON).null())
-        .col(text(names::STEPS_JSON).null())
+        // The JSON the store writes whole: up to `TASK_JSON_MAX_BYTES` each, so `mediumtext` on
+        // `MySQL`, whose `text` holds 65,535 bytes.
+        .col(large_text(backend, names::PAYLOAD_JSON).not_null())
+        .col(large_text(backend, names::RESULT_JSON).null())
+        .col(large_text(backend, names::STATE_JSON).null())
+        .col(large_text(backend, names::STEPS_JSON).null())
         .col(big(names::PROGRESS_CURRENT))
         .col(big(names::PROGRESS_TOTAL))
-        .col(
-            ColumnDef::new(Alias::new(names::STATUS_TEXT))
-                .string_len(names::STATUS_TEXT_WIDTH)
-                .null(),
-        )
+        .col(short_text(names::STATUS_TEXT, names::STATUS_TEXT_WIDTH).null())
         .col(
             ColumnDef::new(Alias::new(names::ATTEMPT_COUNT))
                 .integer()
@@ -100,12 +93,9 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(binary_key(backend, names::CLAIMED_BY, names::CLAIMED_BY_WIDTH).null())
         .col(timestamp(backend, names::STARTED_AT).null())
         .col(timestamp(backend, names::FINISHED_AT).null())
-        .col(
-            ColumnDef::new(Alias::new(names::ERROR_CODE))
-                .string_len(names::ERROR_CODE_WIDTH)
-                .null(),
-        )
-        .col(text(names::LAST_ERROR).null())
+        .col(short_text(names::ERROR_CODE, names::ERROR_CODE_WIDTH).null())
+        // Free text up to `LAST_ERROR_MAX_BYTES` (the store cuts it there, at a character).
+        .col(large_text(backend, names::LAST_ERROR).null())
         .col(binary_key(backend, names::FAILURE_RETRY, 8).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())

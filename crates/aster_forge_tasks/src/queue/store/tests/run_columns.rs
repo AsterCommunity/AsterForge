@@ -21,6 +21,9 @@ pub(super) async fn contract(backend: Backend) {
     a_failure_writes_its_steps_and_a_message_cut_to_the_column(backend).await;
     a_release_and_an_acknowledgement_clear_the_run(backend).await;
     a_manual_retry_starts_the_run_over(backend).await;
+    text_and_json_fit_every_backend(backend).await;
+    json_over_the_limit_is_refused_before_the_write(backend).await;
+    a_reclaim_clears_the_last_workers_text(backend).await;
 }
 
 async fn write(tasks: &Tasks, now: DateTime<Utc>, id: i64, change: &TaskChange<'_>) -> Model {
@@ -302,5 +305,163 @@ async fn a_manual_retry_starts_the_run_over(backend: Backend) {
             .map(|task| task.state.phase),
         Some(TaskPhase::Pending { .. })
     ));
+    tasks.close().await;
+}
+
+/// NUL in operator text is stored as U+FFFD (`PostgreSQL` refuses it in text), and JSON over a
+/// `MySQL` `text` (64 KiB) is stored whole (`mediumtext`).
+async fn text_and_json_fit_every_backend(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    tasks.enqueue(at(0), task("render")).await;
+    let claimed = claim_one(&tasks, at(1), "render").await;
+    let progress = ProgressWrite {
+        current: 1,
+        total: 2,
+        text: Some("copy\0ing".to_owned()),
+        ..ProgressWrite::default()
+    };
+    let row = write(
+        &tasks,
+        at(2),
+        claimed.row.id,
+        &TaskChange::Progress {
+            token: claimed.state.token,
+            lease_ttl: LEASE,
+            progress: &progress,
+        },
+    )
+    .await;
+    assert_eq!(row.status_text.as_deref(), Some("copy\u{FFFD}ing"));
+    let large = format!(r#"{{"blob":"{}"}}"#, "x".repeat(100 * 1024));
+    let done = ProgressWrite {
+        steps_json: Some(large.clone()),
+        state_json: Some(large.clone()),
+        ..ProgressWrite::default()
+    };
+    let row = write(
+        &tasks,
+        at(3),
+        claimed.row.id,
+        &TaskChange::Succeed {
+            token: claimed.state.token,
+            output_json: &large,
+            progress: &done,
+        },
+    )
+    .await;
+    assert_eq!(row.result_json.as_deref().map(str::len), Some(large.len()));
+    assert_eq!(row.steps_json.as_deref().map(str::len), Some(large.len()));
+
+    tasks.enqueue(at(4), task("render")).await;
+    let failing = claim_one(&tasks, at(5), "render").await;
+    let row = write(
+        &tasks,
+        at(6),
+        failing.row.id,
+        &fail(
+            failing.state.token,
+            TaskRetryClass::Never,
+            FailureWrite {
+                code: "bad\0code",
+                message: "nul\0inside",
+                steps_json: None,
+            },
+        ),
+    )
+    .await;
+    assert_eq!(row.last_error.as_deref(), Some("nul\u{FFFD}inside"));
+    assert_eq!(row.error_code.as_deref(), Some("bad\u{FFFD}code"));
+    tasks.close().await;
+}
+
+/// A payload, output, saved state or steps over 4 MiB is refused as `TooLarge` before any
+/// statement: nothing is queued, and the task is unchanged.
+async fn json_over_the_limit_is_refused_before_the_write(backend: Backend) {
+    use crate::queue::store::{TaskField, TaskFieldProblem, TaskStoreError};
+
+    let tasks = Tasks::open(backend).await;
+    let over = "x".repeat(4 * 1024 * 1024 + 1);
+    let too_large = |error: &TaskStoreError, expected: TaskField| {
+        matches!(
+            error,
+            TaskStoreError::InvalidEntry {
+                field,
+                problem: TaskFieldProblem::TooLarge { max_bytes: 4_194_304 },
+            } if *field == expected
+        )
+    };
+    let store = tasks.at(at(0));
+    let error = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
+        store
+            .enqueue_in(
+                txn,
+                &NAMESPACE,
+                NewTaskRow {
+                    payload_json: over.clone(),
+                    ..task("render")
+                },
+            )
+            .await
+    })
+    .await
+    .expect_err("too large");
+    assert!(too_large(&error, TaskField::Payload), "{error:?}");
+
+    tasks.enqueue(at(0), task("render")).await;
+    let claimed = claim_one(&tasks, at(1), "render").await;
+    let before = tasks.row(claimed.row.id).await;
+    let error = tasks
+        .at(at(2))
+        .apply(
+            &NAMESPACE,
+            claimed.row.id,
+            &TaskChange::Succeed {
+                token: claimed.state.token,
+                output_json: &over,
+                progress: &ProgressWrite::default(),
+            },
+        )
+        .await
+        .expect_err("too large");
+    assert!(too_large(&error, TaskField::Output), "{error:?}");
+    let steps = ProgressWrite {
+        steps_json: Some(over.clone()),
+        ..ProgressWrite::default()
+    };
+    let error = tasks
+        .at(at(2))
+        .apply(
+            &NAMESPACE,
+            claimed.row.id,
+            &TaskChange::Progress {
+                token: claimed.state.token,
+                lease_ttl: LEASE,
+                progress: &steps,
+            },
+        )
+        .await
+        .expect_err("too large");
+    assert!(too_large(&error, TaskField::Steps), "{error:?}");
+    assert_eq!(
+        tasks.row(claimed.row.id).await,
+        before,
+        "nothing was written"
+    );
+    tasks.close().await;
+}
+
+/// A consumer that reclaims a task whose worker vanished clears the progress text that worker
+/// left, as a release would have.
+async fn a_reclaim_clears_the_last_workers_text(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let first = running(&tasks).await;
+    assert_eq!(
+        tasks.row(first.row.id).await.status_text.as_deref(),
+        Some("copying")
+    );
+    let reclaimed = claim_one(&tasks, at(100), "render").await;
+    assert_eq!(reclaimed.row.id, first.row.id);
+    assert_eq!(reclaimed.row.status_text, None);
+    assert_eq!(tasks.row(first.row.id).await, reclaimed.row);
     tasks.close().await;
 }
