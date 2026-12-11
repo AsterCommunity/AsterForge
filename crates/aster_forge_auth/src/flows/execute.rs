@@ -111,7 +111,9 @@ impl<H: AccountHooks> Inner<H> {
     /// # Errors
     ///
     /// As [`Self::execute_in`]; [`FlowError::LifecycleMismatch`] also for a transition that
-    /// carries no session over, or one that removes the account.
+    /// carries no session over or ends in no live account, for writes that leave the account
+    /// with another restriction than the decided state's (checked before the session takes it),
+    /// or one that removes the account.
     #[expect(
         clippy::manual_async_fn,
         reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
@@ -126,6 +128,9 @@ impl<H: AccountHooks> Inner<H> {
     ) -> impl Future<Output = Result<(IssuedSession, Executed<'t>), FlowError<H::Error>>> + 'f {
         // A plain `fn` around an `async move` block, as `finish_in`.
         async move {
+            let State::Live(decided) = transition.state else {
+                return Err(FlowError::LifecycleMismatch);
+            };
             if transition.effects.sessions != Some(Sessions::CarryOver) {
                 return Err(FlowError::LifecycleMismatch);
             }
@@ -134,7 +139,13 @@ impl<H: AccountHooks> Inner<H> {
                 let former = held.held().account().email().to_owned();
                 self.write_account_in(held.held_mut(), &transition.effects)
                     .await?;
-                // After the row's writes: the session's restriction is the account's now.
+                // After the row's writes: the session takes the account's restriction now, which
+                // must be the decided state's (one rule, `Live::restriction`).
+                let lock = held.held();
+                if Live::of(lock.account(), lock.locked_at()).restriction() != decided.restriction()
+                {
+                    return Err(FlowError::LifecycleMismatch);
+                }
                 let issued = sessions.carry_over_in(&mut held, lifetimes).await?;
                 let mut mfa: Held<'t, Mfa> = held.into_held().advance();
                 if transition.effects.second_factors == FactorRemoval::Remove {

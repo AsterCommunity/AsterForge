@@ -43,6 +43,7 @@ pub use event::{
     NameAfterDeletion, NameClaim, Need, OtherWaysIn, Permission, SecondFactorsRemoval,
 };
 pub use next::next;
+pub(crate) use state::restriction;
 pub use state::{AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window};
 #[cfg(feature = "flows")]
 pub(crate) use write::AddressWrite;

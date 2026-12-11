@@ -351,6 +351,14 @@ fn transition_invariants(
         "{}",
         context()
     );
+    // A session goes on only for an account that may sign in, before and after: the lock found
+    // it live, and it must stay usable.
+    if effects.sessions == Some(Sessions::CarryOver) {
+        let (State::Live(before), State::Live(after)) = (state, transition.state) else {
+            panic!("a carry-over keeps a live account: {}", context());
+        };
+        assert!(before.may_sign_in() && after.may_sign_in(), "{}", context());
+    }
     // The end matches the state after it.
     match effects.end {
         End::MarkDeleted { release_name } => assert_eq!(

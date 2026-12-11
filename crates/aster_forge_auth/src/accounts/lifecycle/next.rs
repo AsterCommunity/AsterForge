@@ -59,7 +59,10 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             remove_unactivated(state, *holder, remove)
         }
         (State::Live(live), Event::FinishAccessReview) => {
-            if live.access_review == AccessReview::Due {
+            if !live.may_sign_in() {
+                // No session of the account is live: none to carry over.
+                refused(Reason::MayNotSignIn)
+            } else if live.access_review == AccessReview::Due {
                 Decision::Next(Transition {
                     state: State::Live(Live {
                         access_review: AccessReview::Done,

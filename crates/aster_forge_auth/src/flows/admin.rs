@@ -236,7 +236,11 @@ fn outcome_of<'a, E>(
         Reason::EmailTaken => AdminOutcome::EmailTaken,
         Reason::AwaitsActivation => AdminOutcome::AwaitsActivation,
         Reason::NothingToDo => AdminOutcome::NothingToDo,
-        Reason::AlreadyReleased | Reason::Skipped | Reason::Kept | Reason::NoAccount => {
+        Reason::AlreadyReleased
+        | Reason::Skipped
+        | Reason::Kept
+        | Reason::NoAccount
+        | Reason::MayNotSignIn => {
             return Err(FlowError::LifecycleMismatch);
         }
     };

@@ -71,6 +71,9 @@ pub enum Reason {
     Kept,
     /// No such account (a live one, or for [`super::Event::ReleaseName`] a deleted one).
     NoAccount,
+    /// The account may not sign in (disabled, or awaiting activation): an event its owner makes
+    /// in a session ([`super::Event::FinishAccessReview`]) has no session to go on.
+    MayNotSignIn,
 }
 
 /// What a transition writes, in the lock order: each field at its stage, in the order the
