@@ -818,7 +818,7 @@ overflow slot，在后台重试。`flush(deadline)` 在 deadline 内等待重试
 
 **告警**：主信号是 `snapshot().oldest_pending_age`，最老的未确认记录等了多久；不管卡在哪里它都会增长。快照还有
 queued、`retries`、`refused`（按 `full` / `not_running` 计数）、`batch_held_for` / `direct_held_for`、下次尝试时间，
-以及某次尝试可能已提交的条数（`batch_may_have_committed` / `direct_may_have_committed`，后来的失败不会清掉它）。
+以及某次尝试可能已提交的条数（`batch_may_have_committed` 条数 / `direct_commit: CommitRisk::{None, MayHaveCommitted}`，后来的失败不会清掉它）。
 有 failure 而没有 retry 表示 lane 已阻塞。日志：一次 hold 的第一次失败 WARN，重试 DEBUG；持续一分钟且单条写入也失败后
 ERROR，之后每五分钟一次；sink panic 和阻塞的 lane 立即 ERROR；恢复 INFO。批次条数还没恢复到配置值时的新失败只记 DEBUG。
 direct 的第一次失败返回给调用方。日志只有分类、错误码、条数和时长，没有错误文本和记录内容。

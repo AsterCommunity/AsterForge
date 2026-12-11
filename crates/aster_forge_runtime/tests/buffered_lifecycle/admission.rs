@@ -217,7 +217,7 @@ async fn an_unknown_commit_of_a_sink_that_is_not_idempotent_is_never_written_aga
     assert!(snapshot.batch_failure.is_some());
     assert_eq!((snapshot.batch_retry, snapshot.persisted), (None, 0));
     let report = writer.stop(deadline()).await;
-    assert!(!report.deadline_elapsed);
+    assert_eq!(report.drain, DrainDeadline::Met);
     assert_eq!(report.snapshot.queued, 2);
     assert_eq!(writer.unconfirmed(), [10, 11]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);

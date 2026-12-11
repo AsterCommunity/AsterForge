@@ -8,7 +8,7 @@ mod publish;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use aster_forge_runtime::BufferedWriterState;
+use aster_forge_runtime::{BufferedWriterState, CommitRisk};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
@@ -78,14 +78,12 @@ impl From<AuditRecord> for AuditRecoveryRecord {
 }
 
 /// What a lane's failed attempts may have left in the database: `UnknownCommit` once any of them
-/// may have committed, whatever the last one says.
-fn failure_class(failed: bool, may_have_committed: bool) -> Option<String> {
-    let class = if may_have_committed {
-        "UnknownCommit"
-    } else if failed {
-        "NotCommitted"
-    } else {
-        return None;
+/// may have committed, whatever the last one (`failure`, if any) says.
+fn failure_class<F>(failure: Option<F>, commit: CommitRisk) -> Option<String> {
+    let class = match (commit, failure) {
+        (CommitRisk::MayHaveCommitted, _) => "UnknownCommit",
+        (CommitRisk::None, Some(_)) => "NotCommitted",
+        (CommitRisk::None, None) => return None,
     };
     Some(class.to_owned())
 }
@@ -123,12 +121,16 @@ pub fn preserve_unconfirmed(writer: &AuditWriter, directory: &Path) -> io::Resul
             .batch_failure_records
             .max(snapshot.batch_may_have_committed),
         batch_failure_class: failure_class(
-            snapshot.batch_failure.is_some(),
-            snapshot.batch_may_have_committed > 0,
+            snapshot.batch_failure.as_ref(),
+            if snapshot.batch_may_have_committed > 0 {
+                CommitRisk::MayHaveCommitted
+            } else {
+                CommitRisk::None
+            },
         ),
         direct_failure_class: failure_class(
-            snapshot.direct_failure.is_some(),
-            snapshot.direct_may_have_committed,
+            snapshot.direct_failure.as_ref(),
+            snapshot.direct_commit,
         ),
         records: records.into_iter().map(Into::into).collect(),
     };

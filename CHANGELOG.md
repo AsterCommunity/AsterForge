@@ -2028,6 +2028,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Buffered writer reports are enums (breaking, #687)** — `aster_forge_runtime::BufferStopReport`
+  carries `drain: DrainDeadline::{Met, Elapsed}` instead of `deadline_elapsed: bool`, and
+  `BufferedWriterSnapshot` carries `direct_commit: CommitRisk::{None, MayHaveCommitted}` instead of
+  `direct_may_have_committed: bool`. `aster_forge_audit::AuditWriterPhaseError::DrainIncomplete`
+  carries the same `drain: DrainDeadline`.
+
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
   `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so

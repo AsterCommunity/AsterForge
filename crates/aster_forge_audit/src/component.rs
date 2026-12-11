@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use aster_forge_runtime::{CommitRisk, DrainDeadline};
 use aster_forge_runtime::{
     PhaseError, RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry,
     StartupPhaseFailurePolicy, WriteFailureClass,
@@ -243,7 +244,7 @@ pub enum AuditWriterPhaseError {
         /// Records still unconfirmed after the worker stopped.
         remaining: usize,
         /// Whether the drain budget ran out.
-        deadline_elapsed: bool,
+        drain: DrainDeadline,
         /// What the batch lane's failed attempts left behind, if any failed.
         batch_failure: Option<WriteFailureClass>,
         /// What the overflow record's failed attempts left behind, if any failed.
@@ -269,13 +270,13 @@ async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), Phas
     }
     Err(AuditWriterPhaseError::DrainIncomplete {
         remaining,
-        deadline_elapsed: report.deadline_elapsed,
+        drain: report.drain,
         batch_failure: if report.snapshot.batch_may_have_committed > 0 {
             Some(WriteFailureClass::UnknownCommit)
         } else {
             report.snapshot.batch_failure.map(|failure| failure.class)
         },
-        direct_failure: if report.snapshot.direct_may_have_committed {
+        direct_failure: if report.snapshot.direct_commit == CommitRisk::MayHaveCommitted {
             Some(WriteFailureClass::UnknownCommit)
         } else {
             report.snapshot.direct_failure.map(|failure| failure.class)

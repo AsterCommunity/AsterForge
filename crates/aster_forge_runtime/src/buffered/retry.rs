@@ -5,7 +5,7 @@ use std::time::Duration;
 use aster_forge_utils::backoff::{cap_delay, exponential_delay, randomized_jitter};
 use tokio::time::Instant;
 
-use super::{SinkReplay, WriteFailure, WriteFailureCause, WriteFailureClass};
+use super::{BufferedWriterState, SinkReplay, WriteFailure, WriteFailureCause, WriteFailureClass};
 
 /// The wait after the first failure; each further failure doubles it, except while draining.
 const INITIAL_DELAY: Duration = Duration::from_millis(250);
@@ -73,6 +73,14 @@ pub(super) struct LaneFailure<E> {
     panic_logged: bool,
 }
 
+/// Whether a failure was already reported another way ([`LaneFailure::alert`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reported {
+    /// Returned to its caller, or covered by an earlier failure's report.
+    Elsewhere,
+    NotYet,
+}
+
 impl<E> LaneFailure<E> {
     /// The failure of an attempt, the next one of `previous`'s hold if there is one. Only an
     /// unknown commit of a sink that must not write it again is final. A draining writer has
@@ -82,7 +90,7 @@ impl<E> LaneFailure<E> {
         failure: WriteFailure<E>,
         records: usize,
         replay: SinkReplay,
-        draining: bool,
+        lifecycle: BufferedWriterState,
     ) -> Self {
         let now = Instant::now();
         let failures = previous
@@ -97,7 +105,7 @@ impl<E> LaneFailure<E> {
             since: previous.map_or(now, |previous| previous.since),
             retry: repeatable.then(|| BufferedWriterRetry {
                 failures,
-                next_attempt_at: retry_at(now, draining, failures),
+                next_attempt_at: retry_at(now, lifecycle, failures),
             }),
             announced: previous.is_some_and(|previous| previous.announced),
             last_error: previous.and_then(|previous| previous.last_error),
@@ -110,11 +118,12 @@ impl<E> LaneFailure<E> {
         lane.is_none_or(|lane| lane.retry.is_some())
     }
 
-    /// How loud this failure is. `quiet` is a failure already reported another way: returned to
-    /// its caller, or while the batch limit still recovers from an earlier one. A long hold is
+    /// How loud this failure is. [`Reported::Elsewhere`] is a failure already reported another
+    /// way: returned to its caller, or while the batch limit still recovers from an earlier one. A long hold is
     /// an ERROR only once a single record failed too, which rules out the batch's size. A write
     /// the writer's end interrupted is reported by [`Self::end`].
-    pub(super) fn alert(&mut self, quiet: bool, draining: bool) -> Alert {
+    pub(super) fn alert(&mut self, reported: Reported, lifecycle: BufferedWriterState) -> Alert {
+        let draining = lifecycle == BufferedWriterState::Draining;
         let now = Instant::now();
         let due = self
             .last_error
@@ -132,7 +141,9 @@ impl<E> LaneFailure<E> {
             self.last_error = Some(now);
             self.panic_logged |= panicked;
             Alert::Error
-        } else if !quiet && self.retry.is_some_and(|retry| retry.failures == 1) {
+        } else if reported == Reported::NotYet
+            && self.retry.is_some_and(|retry| retry.failures == 1)
+        {
             Alert::Warn
         } else {
             Alert::Debug
@@ -176,8 +187,8 @@ impl<E> LaneFailure<E> {
     clippy::arithmetic_side_effects,
     reason = "an instant read now plus a delay capped at `MAX_DELAY` (5 s) cannot overflow"
 )]
-fn retry_at(now: Instant, draining: bool, failures: u32) -> Instant {
-    now + if draining {
+fn retry_at(now: Instant, lifecycle: BufferedWriterState, failures: u32) -> Instant {
+    now + if lifecycle == BufferedWriterState::Draining {
         INITIAL_DELAY
     } else {
         delay(failures)
@@ -219,8 +230,14 @@ impl BatchLimit {
 
     /// Whether a failure may still be the last one's: the limit is reduced, or just grew back to
     /// a size that may fail again.
-    pub(super) const fn recovering(&self) -> bool {
-        self.recovering
+    /// Whether a batch failure now is already reported: the limit still recovers from an
+    /// earlier one, which was.
+    pub(super) const fn reported(&self) -> Reported {
+        if self.recovering {
+            Reported::Elsewhere
+        } else {
+            Reported::NotYet
+        }
     }
 
     pub(super) fn failed(&mut self, records: usize) {
