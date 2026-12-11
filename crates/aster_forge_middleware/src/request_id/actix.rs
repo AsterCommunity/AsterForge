@@ -89,6 +89,7 @@ where
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::RequestIdMiddleware;
     use crate::request_id::RequestId;

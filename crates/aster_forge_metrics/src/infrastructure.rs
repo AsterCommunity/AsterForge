@@ -246,7 +246,8 @@ impl InfrastructureMetricSet {
 }
 #[expect(
     clippy::cast_precision_loss,
-    reason = "Prometheus gauges and histograms use f64 samples; large integer observations are diagnostic approximations."
+    reason = "Prometheus gauges and histograms use f64 samples; large integer observations are \
+              diagnostic approximations."
 )]
 fn metric_u64(value: u64) -> f64 {
     value as f64
@@ -608,6 +609,7 @@ fn sample_system_metrics(
 }
 
 #[cfg(all(test, feature = "backend-prometheus"))]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::*;
     use std::time::Duration;

@@ -460,6 +460,11 @@ where
         Ok(())
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the reason names the backend contract the response broke; the core validation \
+                  error is not kept"
+    )]
     fn validate_namespace_item(&self, item: &LinuxNamespaceItem) -> Result<()> {
         item.mutation_intent()
             .validate_for_persistence()
@@ -549,6 +554,11 @@ where
         Ok(())
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the reason names the backend contract the response broke; the core validation \
+                  error is not kept"
+    )]
     fn validate_created_file(
         &self,
         created: &LinuxCreatedFile,

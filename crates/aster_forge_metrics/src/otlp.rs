@@ -71,6 +71,11 @@ impl OtlpMetricsConfig {
     /// # Errors
     /// Returns a redacted error for invalid endpoints, headers, timeouts or size limits, and
     /// [`MetricError::Tls`] for an `https` endpoint when `aster_forge_http` has no TLS backend.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the problem enum classifies the refusal, and the configured value never reaches \
+                  the error (R1)"
+    )]
     pub fn validate(&self) -> MetricResult<()> {
         const ENDPOINT: &str = "observability.otlp_metrics.endpoint";
         let url = reqwest::Url::parse(&self.endpoint)
@@ -242,6 +247,11 @@ impl HttpExporter {
         .connect_timeout(config.timeout)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a thread's panic payload cannot become a source, and `MetricError` keeps no \
+                  third-party error (R4)"
+    )]
     fn new(config: OtlpMetricsConfig, diagnostics: OtlpExportDiagnostics) -> MetricResult<Self> {
         let builder = Self::http_builder(&config);
         // reqwest's blocking client must be built outside an async runtime.
@@ -257,6 +267,11 @@ impl HttpExporter {
         })
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "reqwest's error can carry the endpoint URL, which never reaches an error (R4); \
+                  `record` counts and edge-logs the failure"
+    )]
     fn send(&self, metrics: &ResourceMetrics) -> MetricResult<()> {
         use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
         for scope in metrics.scope_metrics() {
@@ -321,7 +336,9 @@ impl HttpExporter {
                 // clock before the Unix epoch reads as zero, like "no success yet".
                 #[expect(
                     clippy::disallowed_methods,
-                    reason = "exemption 4 of #404: an operator diagnostic, never stored or compared; aster_forge_metrics has no aster_forge_db outside its db feature"
+                    reason = "exemption 4 of #404: an operator diagnostic, never stored or \
+                              compared; aster_forge_metrics has no aster_forge_db outside its db \
+                              feature"
                 )]
                 let now =
                     aster_forge_utils::time::TimeSource::now(&aster_forge_utils::time::SystemClock);
@@ -355,6 +372,10 @@ impl HttpExporter {
 }
 
 impl PushMetricExporter for HttpExporter {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the SDK's error takes only a message; `record` has already recorded the failure"
+    )]
     fn export(
         &self,
         metrics: &ResourceMetrics,

@@ -1,3 +1,7 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 use actix_web::cookie_0_18::Cookie;
 
 use crate::csrf::{CSRF_COOKIE, CSRF_HEADER, CsrfErrorKind};

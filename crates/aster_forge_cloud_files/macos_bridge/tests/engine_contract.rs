@@ -1,4 +1,10 @@
 //! macOS bridge engine contract coverage for item and enumeration reads.
+#![expect(
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::{num::NonZeroU64, sync::Arc};
 

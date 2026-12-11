@@ -89,6 +89,11 @@ impl MacosFileProviderIdentifier {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "an identifier is untrusted input from the File Provider: the reason names the \
+                  rule it broke, and the decoder's error is not kept"
+    )]
     pub fn parse(value: impl Into<String>) -> Result<Self> {
         let value = value.into();
         if value.len() > MAX_FILE_PROVIDER_IDENTIFIER_BYTES {

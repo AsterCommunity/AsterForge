@@ -307,9 +307,9 @@ impl ContentReader {
             return Ok(Bytes::new());
         }
         let end = offset.saturating_add(length).min(self.size);
-        let chunk = self.policy.chunk_bytes.get();
-        let first = offset / chunk;
-        let needed = self.plan(offset, end, first, (end - 1) / chunk);
+        let chunk = self.policy.chunk_bytes;
+        // `offset < end` here, so `end - 1` never saturates.
+        let needed = self.plan(offset, end, offset / chunk, end.saturating_sub(1) / chunk);
         let mut parts = Vec::with_capacity(needed.len());
         for result in
             join_all(needed.into_iter().map(|(start, future)| {
@@ -344,7 +344,7 @@ impl ContentReader {
         });
         let ahead = match cursor.run {
             0 => 0,
-            run => 1_u64 << (run - 1).min(15),
+            run => 1_u64 << run.saturating_sub(1).min(15),
         };
         (sequential, ahead.min(u64::from(self.policy.chunks_ahead)))
     }
@@ -356,7 +356,8 @@ impl ContentReader {
         // each read asks for, as without read-ahead, and read nothing ahead.
         let buffering = self.cache.limit >= self.policy.chunk_bytes.get().saturating_mul(2);
         let ahead = if buffering { ahead } else { 0 };
-        let last_chunk = (self.size - 1) / self.policy.chunk_bytes;
+        // A read reaches here only below `size`, so `size - 1` never saturates.
+        let last_chunk = self.size.saturating_sub(1) / self.policy.chunk_bytes;
         let mut cache = self.cache.lock();
         let plan = cache.begin();
         if sequential {
@@ -367,7 +368,9 @@ impl ContentReader {
             cache.cancel_unread(self.id, (first, last));
         }
         let chunk = self.policy.chunk_bytes.get();
-        let mut needed = Vec::with_capacity(usize::try_from(last - first + 1).unwrap_or(1));
+        let mut needed = Vec::with_capacity(
+            usize::try_from(last.saturating_sub(first).saturating_add(1)).unwrap_or(1),
+        );
         for index in first..=last {
             let key = (self.id, index);
             let chunk_start = index.saturating_mul(chunk);
@@ -381,8 +384,11 @@ impl ContentReader {
             } else {
                 // No room to keep it: fetch only the bytes this read needs.
                 let start = chunk_start.max(offset);
-                let stop = (chunk_start + self.chunk_len(index)).min(end);
-                (start, self.fetch(start, stop - start).shared())
+                let stop = chunk_start.saturating_add(self.chunk_len(index)).min(end);
+                (
+                    start,
+                    self.fetch(start, stop.saturating_sub(start)).shared(),
+                )
             };
             needed.push(part);
         }
@@ -450,7 +456,7 @@ fn assemble(parts: &[(u64, Bytes)], offset: u64, end: u64) -> Bytes {
     if let [(index, bytes)] = parts {
         return slice(*index, bytes);
     }
-    let total = usize::try_from(end - offset).unwrap_or(0);
+    let total = usize::try_from(end.saturating_sub(offset)).unwrap_or(0);
     let mut joined = BytesMut::with_capacity(total);
     for (index, bytes) in parts {
         joined.extend_from_slice(&slice(*index, bytes));

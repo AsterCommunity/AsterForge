@@ -365,6 +365,10 @@ fn validate_identity(identity: &MetricsIdentity) -> ConfigResult<()> {
 }
 
 #[cfg(feature = "basic-auth")]
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the password hash is a secret: its setting and problem are the whole report"
+)]
 fn validate_basic_auth(config: &MetricsBasicAuthConfig) -> ConfigResult<()> {
     if config.username.trim().is_empty()
         || config.username.contains(':')

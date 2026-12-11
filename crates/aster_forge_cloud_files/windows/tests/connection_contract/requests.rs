@@ -1,4 +1,5 @@
 //! Native keys, options, failure classes and hydration request boundaries.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

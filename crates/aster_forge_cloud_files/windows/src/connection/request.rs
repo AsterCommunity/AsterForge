@@ -179,6 +179,11 @@ impl Drop for WindowsPreflightRequest {
         #[cfg(windows)]
         {
             if self.completion_authority == NativeCompletionAuthority::Native {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "drop has no caller to report to; CFAPI times the request out when \
+                              this completion fails"
+                )]
                 let _ = self.acknowledge_inner(WindowsFetchDataFailure::ProviderTerminated, false);
             }
         }

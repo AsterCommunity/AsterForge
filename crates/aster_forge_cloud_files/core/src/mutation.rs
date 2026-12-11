@@ -687,9 +687,13 @@ impl MutationRecord {
             MutationState::PlatformReconciled | MutationState::Completed => {
                 Ok(MutationRecordTransition::AlreadyApplied)
             }
-            _ => Err(CloudFilesCoreError::invalid_mutation_transition(
-                "platform reconciliation requires a known remote outcome",
-            )),
+            MutationState::IntentPersisted
+            | MutationState::RemoteApplying
+            | MutationState::RemoteOutcomeUnknown => {
+                Err(CloudFilesCoreError::invalid_mutation_transition(
+                    "platform reconciliation requires a known remote outcome",
+                ))
+            }
         }
     }
 
@@ -705,9 +709,14 @@ impl MutationRecord {
                 Ok(MutationRecordTransition::Applied)
             }
             MutationState::Completed => Ok(MutationRecordTransition::AlreadyApplied),
-            _ => Err(CloudFilesCoreError::invalid_mutation_transition(
-                "completion requires platform reconciliation",
-            )),
+            MutationState::IntentPersisted
+            | MutationState::RemoteApplying
+            | MutationState::RemoteOutcomeUnknown
+            | MutationState::RemoteOutcomeKnown => {
+                Err(CloudFilesCoreError::invalid_mutation_transition(
+                    "completion requires platform reconciliation",
+                ))
+            }
         }
     }
 }

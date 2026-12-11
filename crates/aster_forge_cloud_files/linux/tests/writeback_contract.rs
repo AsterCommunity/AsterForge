@@ -1,4 +1,10 @@
 //! Linux writeback contract coverage across locks, content reads, and item state.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::{
     collections::HashMap,

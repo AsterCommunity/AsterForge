@@ -264,9 +264,12 @@ impl ContentEvictionRecord {
                 Ok(ContentEvictionRecordTransition::Applied)
             }
             ContentEvictionState::Completed => Ok(ContentEvictionRecordTransition::AlreadyApplied),
-            _ => Err(CloudFilesCoreError::invalid_content_eviction(
-                "eviction completion requires metadata reconciliation",
-            )),
+            ContentEvictionState::IntentPersisted
+            | ContentEvictionState::PhysicalEffectsApplied => {
+                Err(CloudFilesCoreError::invalid_content_eviction(
+                    "eviction completion requires metadata reconciliation",
+                ))
+            }
         }
     }
 

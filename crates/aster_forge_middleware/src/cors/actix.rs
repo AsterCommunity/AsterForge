@@ -256,6 +256,11 @@ where
 }
 
 // Actix uses http 0.2; the shared engine and Axum use http 1.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "http's header errors are opaque: they say only that a name or value is invalid, \
+              which the error says"
+)]
 fn to_http_headers(
     headers: &HeaderMap,
     kind: CorsMiddlewareErrorKind,
@@ -271,6 +276,11 @@ fn to_http_headers(
     Ok(result)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "http's header errors are opaque: they say only that a name or value is invalid, \
+              which the error says"
+)]
 fn replace_headers(
     headers: &mut HeaderMap,
     values: &http::HeaderMap,

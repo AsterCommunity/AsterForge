@@ -576,7 +576,7 @@ where
         if index >= start {
             full = reply.add(INodeNo(inode.get()), 1, FileType::Directory, ".");
         }
-        index += 1;
+        index = index.saturating_add(1);
         if !full && index >= start {
             full = reply.add(
                 INodeNo(snapshot.parent().get()),
@@ -585,12 +585,12 @@ where
                 "..",
             );
         }
-        index += 1;
+        index = index.saturating_add(1);
         for entry in snapshot.entries() {
             if full {
                 break;
             }
-            let Ok(next) = u64::try_from(index + 1) else {
+            let Ok(next) = u64::try_from(index.saturating_add(1)) else {
                 break;
             };
             if index >= start {
@@ -601,7 +601,7 @@ where
                     entry.name(),
                 );
             }
-            index += 1;
+            index = index.saturating_add(1);
         }
         reply.ok();
     }

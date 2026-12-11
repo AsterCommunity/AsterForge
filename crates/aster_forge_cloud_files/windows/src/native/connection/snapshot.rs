@@ -189,6 +189,10 @@ pub(super) unsafe fn snapshot_observation(
     Ok((context, notification))
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(super) unsafe fn read_callback_member<T: Copy>(
     callback_parameters: *const CF_CALLBACK_PARAMETERS,
 ) -> Result<T> {
@@ -214,6 +218,10 @@ pub(super) unsafe fn read_callback_member<T: Copy>(
     Ok(unsafe { member.read_unaligned() })
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(super) unsafe fn read_fetch_parameters(
     callback_parameters: *const CF_CALLBACK_PARAMETERS,
 ) -> Result<CF_CALLBACK_PARAMETERS_0_1> {
@@ -236,6 +244,10 @@ pub(super) unsafe fn read_fetch_parameters(
     Ok(unsafe { fetch_pointer.read_unaligned() })
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(super) unsafe fn read_cancel_fetch_parameters(
     callback_parameters: *const CF_CALLBACK_PARAMETERS,
 ) -> Result<(i32, CF_CALLBACK_PARAMETERS_0_0_0_0)> {
@@ -267,6 +279,10 @@ pub(super) unsafe fn read_cancel_fetch_parameters(
     Ok((flags, fetch))
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(super) unsafe fn snapshot_info(
     callback_info: *const CF_CALLBACK_INFO,
 ) -> Result<(CallbackContext, WindowsCallbackInfoSnapshot)> {
@@ -361,6 +377,10 @@ pub(super) unsafe fn clone_callback_context(pointer: *mut c_void) -> Result<Call
     Ok(context.clone())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(super) unsafe fn read_callback_info(
     callback_info: *const CF_CALLBACK_INFO,
 ) -> Result<CF_CALLBACK_INFO> {
@@ -422,6 +442,10 @@ pub(super) unsafe fn copy_optional_wide(value: PCWSTR) -> Result<Option<OsString
     ))
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(super) unsafe fn copy_process_info(
     pointer: *mut CF_PROCESS_INFO,
 ) -> Result<Option<WindowsProcessInfoSnapshot>> {

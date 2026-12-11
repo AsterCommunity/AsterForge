@@ -521,6 +521,11 @@ fn append_well_known_openid_configuration(mut issuer: reqwest::Url) -> Result<re
     Ok(issuer)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the issuer is provider input: the problem classifies the refusal, and the parser's \
+              error is not kept"
+)]
 fn validate_microsoft_discovery_issuer(
     configured_issuer: &str,
     discovery_issuer: &str,
@@ -603,14 +608,15 @@ fn microsoft_tenant_from_issuer_url(parsed: &reqwest::Url) -> Result<String> {
             ExternalAuthFieldProblem::NotMicrosoftIssuerPath,
         )
     };
-    let segments = parsed
-        .path_segments()
-        .ok_or_else(not_issuer_path)?
-        .collect::<Vec<_>>();
-    if segments.len() != 2 || !segments[1].eq_ignore_ascii_case("v2.0") {
+    let mut segments = parsed.path_segments().ok_or_else(not_issuer_path)?;
+    let (Some(tenant), Some(version), None) = (segments.next(), segments.next(), segments.next())
+    else {
+        return Err(not_issuer_path());
+    };
+    if !version.eq_ignore_ascii_case("v2.0") {
         return Err(not_issuer_path());
     }
-    canonicalize_microsoft_tenant(segments[0])
+    canonicalize_microsoft_tenant(tenant)
 }
 
 fn microsoft_tenant_from_issuer_string(value: &str) -> Result<String> {
@@ -623,6 +629,11 @@ fn microsoft_tenant_from_issuer_string(value: &str) -> Result<String> {
 /// `common`, `organizations`, and `consumers` may receive tokens issued by a
 /// concrete tenant under `login.microsoftonline.com`, constrained by each
 /// alias' account-type semantics.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the issuer is provider input: the problem classifies the refusal, and the parser's \
+              error is not kept"
+)]
 fn validate_microsoft_token_issuer(
     configured_issuer: &str,
     token_issuer: &str,

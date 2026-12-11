@@ -1,4 +1,9 @@
 //! Linux engine backend port contract coverage for item, listing, and change reads.
+#![expect(
+    clippy::map_err_ignore,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::{sync::Arc, time::Duration};
 

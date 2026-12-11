@@ -102,6 +102,10 @@ fn sign<M: Mac + KeyInit>(key: &[u8], data: &[u8]) -> Result<hmac::digest::Outpu
     Ok(keyed::<M>(key, data)?.finalize().into_bytes())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a mismatched tag reports no detail: `MacError` is opaque on purpose (no oracle)"
+)]
 fn verify<M: Mac + KeyInit>(key: &[u8], data: &[u8], tag: &[u8]) -> Result<()> {
     keyed::<M>(key, data)?
         .verify_slice(tag)

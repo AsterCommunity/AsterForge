@@ -48,6 +48,11 @@ pub(super) fn fail_fetch_request(
     failure: WindowsFetchDataFailure,
 ) {
     if let WindowsCallbackRequest::FetchData(fetch) = request {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to go; \
+                      CFAPI times the operation out"
+        )]
         let _ = fetch.fail_inner(failure);
     }
 }
@@ -57,10 +62,19 @@ pub(super) fn fail_preflight_request(
     failure: WindowsFetchDataFailure,
 ) {
     if let WindowsCallbackRequest::Preflight(preflight) = request {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to go; \
+                      CFAPI times the operation out"
+        )]
         let _ = preflight.acknowledge_inner(failure, false);
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(crate) fn complete_preflight(
     snapshot: &WindowsPreflightSnapshot,
     failure: WindowsFetchDataFailure,
@@ -88,7 +102,9 @@ pub(crate) fn complete_preflight(
                 crate::WindowsCallbackRangeLength::ToEnd => -1,
             },
         )),
-        _ => None,
+        WindowsPreflightSnapshot::Dehydrate { .. }
+        | WindowsPreflightSnapshot::Delete { .. }
+        | WindowsPreflightSnapshot::Rename { .. } => None,
     };
     execute_preflight_ack(
         info.connection_key(),
@@ -111,6 +127,11 @@ pub(super) unsafe fn fail_preflight_from_raw(
     let Ok(info) = (unsafe { read_callback_info(callback_info) }) else {
         return;
     };
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to go; \
+                  CFAPI times the operation out"
+    )]
     let _ = execute_preflight_ack(
         WindowsConnectionKey::new(info.ConnectionKey.0),
         WindowsTransferKey::new(info.TransferKey),
@@ -164,6 +185,10 @@ pub(crate) fn report_fetch_progress(
     .map_err(Into::into)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub(crate) fn restart_fetch_hydration(
     snapshot: &WindowsFetchDataSnapshot,
     replacement: &WindowsRestartHydration,
@@ -339,6 +364,11 @@ pub(super) unsafe fn fail_fetch_from_raw(
     // active FetchData member. A malformed parameter falls back to a conservative failure range.
     let fetch = unsafe { read_fetch_parameters(callback_parameters) }.ok();
     let (offset, length) = raw_failure_range(&info, fetch.as_ref());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to go; \
+                  CFAPI times the operation out"
+    )]
     let _ = execute_fetch_failure(
         WindowsConnectionKey::new(info.ConnectionKey.0),
         WindowsTransferKey::new(info.TransferKey),

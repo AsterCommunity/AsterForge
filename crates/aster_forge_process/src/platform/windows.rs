@@ -1,7 +1,9 @@
 //! Windows Job Object backend with an active-process cleanup barrier.
 #![expect(
     unsafe_code,
-    reason = "Job Object, toolhelp thread snapshot and thread resume use Win32 FFI, `OwnedHandle` needs manual Send/Sync, and process-wrap's `try_inner_child_mut` is unsafe; the `windows` crate exposes these calls as unsafe."
+    reason = "Job Object, toolhelp thread snapshot and thread resume use Win32 FFI, `OwnedHandle` \
+              needs manual Send/Sync, and process-wrap's `try_inner_child_mut` is unsafe; the \
+              `windows` crate exposes these calls as unsafe."
 )]
 
 use crate::ProcessSpec;
@@ -49,7 +51,13 @@ unsafe impl Sync for OwnedHandle {}
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         // SAFETY: this handle is owned here and closed exactly once.
-        unsafe { CloseHandle(self.0) }.ok();
+        let closed = unsafe { CloseHandle(self.0) };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drop has no caller to report to, and a handle that failed to close is not \
+                      retried"
+        )]
+        let _ = closed;
     }
 }
 

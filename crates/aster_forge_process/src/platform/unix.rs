@@ -1,7 +1,8 @@
 //! Unix process-group backend.
 #![expect(
     unsafe_code,
-    reason = "Calls process-wrap's unsafe `try_inner_child_mut` to wait on the direct child; process-wrap offers no safe accessor."
+    reason = "Calls process-wrap's unsafe `try_inner_child_mut` to wait on the direct child; \
+              process-wrap offers no safe accessor."
 )]
 
 use crate::ProcessSpec;
@@ -64,13 +65,14 @@ pub(crate) async fn wait_tree(
     process_id: TreeIdentity,
     direct_exited: bool,
 ) -> io::Result<()> {
+    const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
     if !direct_exited {
         let _ = wait_direct(child).await?;
     }
     // Do not delegate to process-wrap's blocking group wait here. In a host
     // that is not a child subreaper, an adopted descendant can become a zombie
     // owned by PID 1 and remain visible to `kill(-pgid, 0)` indefinitely.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    let started = tokio::time::Instant::now();
     let group = group_pid(process_id)?;
     loop {
         reap_group_children(group)?;
@@ -80,7 +82,7 @@ pub(crate) async fn wait_tree(
             Err(Errno::SRCH) => return Ok(()),
             Err(error) => return Err(error.into()),
         }
-        if tokio::time::Instant::now() >= deadline {
+        if started.elapsed() >= CLEANUP_BUDGET {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "Unix process-group cleanup did not complete",

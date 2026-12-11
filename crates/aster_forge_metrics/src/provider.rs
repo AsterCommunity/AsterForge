@@ -148,6 +148,10 @@ impl MetricsProviderBuilder {
     #[cfg(feature = "backend-prometheus")]
     /// # Errors
     /// Returns an error if pull export is already configured or its reader cannot be created.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`MetricError` keeps no third-party error (R4); the variant classifies the failure"
+    )]
     pub fn with_prometheus(mut self) -> MetricResult<Self> {
         if self.registry.is_some() {
             return Err(MetricError::config(
@@ -400,6 +404,12 @@ impl MetricsProvider {
     #[cfg(feature = "backend-prometheus")]
     /// # Errors
     /// Returns an error for unavailable or closed providers, concurrent overload, timeout, encoding failure or oversized output.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a semaphore without permits, an elapsed timeout and a failed blocking task carry \
+                  nothing a caller acts on beyond the variant, and `MetricError` keeps no \
+                  third-party error (R4)"
+    )]
     pub async fn export_prometheus(&self, timeout: Duration) -> MetricResult<String> {
         use prometheus::Encoder;
         let registry = self
@@ -439,8 +449,15 @@ impl MetricsProvider {
     ///
     /// # Errors
     /// Returns an error on concurrent lifecycle operations, timeout or SDK shutdown failure.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a semaphore without permits, an elapsed timeout and a failed blocking task carry \
+                  nothing a caller acts on beyond the variant, and `MetricError` keeps no \
+                  third-party error (R4)"
+    )]
     pub async fn shutdown(&self, timeout: Duration) -> MetricResult<()> {
-        if let Some(result) = self.inner.shutdown_result.lock().clone() {
+        let finished = self.inner.shutdown_result.lock().clone();
+        if let Some(result) = finished {
             return result;
         }
         let permit = self
@@ -474,6 +491,12 @@ impl MetricsProvider {
 
     /// # Errors
     /// Returns an error for closed providers, concurrent lifecycle operations, timeout or SDK export failure.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a semaphore without permits, an elapsed timeout and a failed blocking task carry \
+                  nothing a caller acts on beyond the variant, and `MetricError` keeps no \
+                  third-party error (R4)"
+    )]
     pub async fn force_flush(&self, timeout: Duration) -> MetricResult<()> {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(MetricError::Closed);
@@ -578,7 +601,9 @@ fn validate(descriptor: &MetricDescriptor) -> MetricResult<()> {
             .buckets
             .iter()
             .any(|value| !value.is_finite() || *value < 0.0)
-        || descriptor.buckets.windows(2).any(|pair| pair[0] >= pair[1])
+        || !descriptor
+            .buckets
+            .is_sorted_by(|lower, upper| lower < upper)
     {
         return Err(MetricError::InvalidDescriptor);
     }
@@ -598,7 +623,8 @@ impl std::io::Write for LimitedBuffer {
             return Err(std::io::Error::other("exposition limit"));
         }
         self.bytes.extend_from_slice(bytes);
-        self.remaining -= bytes.len();
+        // Checked against `remaining` above.
+        self.remaining = self.remaining.saturating_sub(bytes.len());
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {

@@ -1,7 +1,8 @@
 //! Windows-only CFAPI calls.
 #![expect(
     unsafe_code,
-    reason = "Direct Windows Cloud Files API (CFAPI) FFI calls; the `windows` crate exposes them as unsafe functions taking raw pointers and handles."
+    reason = "Direct Windows Cloud Files API (CFAPI) FFI calls; the `windows` crate exposes them \
+              as unsafe functions taking raw pointers and handles."
 )]
 
 use std::{ffi::OsStr, mem::size_of, os::windows::ffi::OsStrExt, path::Path};
@@ -185,6 +186,10 @@ pub fn set_placeholder_pin_state(
 ///
 /// Returns an error when the path cannot be opened, the range is unaligned or exceeds CFAPI's
 /// signed boundary, or CFAPI rejects the dehydration request.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub fn dehydrate_placeholder(
     path: &Path,
     range: Option<aster_forge_cloud_files_core::ByteRange>,
@@ -244,6 +249,10 @@ pub struct WindowsPlaceholderBatchOutcome {
 ///
 /// Returns an error when the batch or any placeholder cannot be converted to CFAPI input, the base
 /// path contains an embedded NUL, or CFAPI rejects the batch.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub fn create_placeholders(
     base_directory: &Path,
     placeholders: &[WindowsPlaceholder],
@@ -292,6 +301,10 @@ pub fn create_placeholders(
 ///
 /// Returns an error when the registration or path is invalid, the active Windows platform does
 /// not support the requested policy, or CFAPI rejects the registration.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 pub fn register_sync_root(
     sync_root_path: &Path,
     registration: &WindowsSyncRootRegistration,
@@ -355,6 +368,10 @@ pub fn register_sync_root(
     Ok(platform)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 fn native_entry(
     placeholder: &WindowsPlaceholder,
     relative_name: &[u16],
@@ -478,6 +495,10 @@ fn native_registration_options(options: WindowsSyncRootRegistrationOptions) -> C
     native
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+)]
 fn native_struct_size<T>(structure: &'static str) -> Result<u32> {
     u32::try_from(size_of::<T>())
         .map_err(|_| WindowsCloudFilesError::NativeStructureSizeOverflow { structure })

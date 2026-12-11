@@ -328,6 +328,11 @@ impl MetricHandle {
         }
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a label that is no integer is `InvalidLabels` without its value (R1), and \
+                  `try_update` fails with the unchanged count, not a cause"
+    )]
     fn series(&self, labels: &[&str]) -> MetricResult<Arc<Series>> {
         if labels.len() != self.inner.descriptor.labels.len()
             || labels
@@ -364,7 +369,7 @@ impl MetricHandle {
         self.inner
             .series_count
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                (current < self.inner.limits.max_total_series).then_some(current + 1)
+                (current < self.inner.limits.max_total_series).then_some(current.saturating_add(1))
             })
             .map_err(|_| MetricError::SeriesLimit)?;
         let instrument = match &self.inner.instrument {
@@ -503,6 +508,10 @@ impl ProductCounter {
     }
     /// # Errors
     /// Returns an error for closed providers, invalid labels, series limits or counter overflow.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`try_update` fails with the unchanged count, not a cause"
+    )]
     pub fn try_inc(&self, labels: &[&str], value: u64) -> MetricResult<()> {
         if !self.handle.active()? {
             return Ok(());

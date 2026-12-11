@@ -111,6 +111,10 @@ where
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the length does not fit, which the reason says"
+    )]
     pub async fn read_file(
         &self,
         inode: LinuxInode,
@@ -137,7 +141,8 @@ where
                 if size == 0 || offset >= logical_size {
                     return Ok(Bytes::new());
                 }
-                let expected = u64::from(size).min(logical_size - offset);
+                // `offset < logical_size` here.
+                let expected = u64::from(size).min(logical_size.saturating_sub(offset));
                 let bytes = self.inner.store.read(&session, offset, size).await?;
                 let actual = u64::try_from(bytes.len()).map_err(|_| {
                     LinuxCloudFilesError::InvalidBackendResponse {
@@ -163,6 +168,10 @@ where
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the length does not fit, which the reason says"
+    )]
     pub async fn write_file(
         &self,
         inode: LinuxInode,

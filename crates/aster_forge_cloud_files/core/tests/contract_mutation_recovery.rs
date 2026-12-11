@@ -1,4 +1,8 @@
 //! Mutation apply, reconcile, and idempotent retry boundary contracts for cloud files services.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 mod support;
 

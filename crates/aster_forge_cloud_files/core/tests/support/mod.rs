@@ -1,3 +1,8 @@
+#![expect(
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 // Each integration-test crate imports the same fixture module but exercises a different subset.
 #![expect(
     dead_code,
@@ -62,7 +67,8 @@ impl SyntheticBackend {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "the shared backend fixture keeps its complete capability and namespace dataset together"
+        reason = "the shared backend fixture keeps its complete capability and namespace dataset \
+                  together"
     )]
     fn fixture(profile: SyntheticProfile) -> Self {
         let namespace = CloudNamespaceId::new("synthetic-provider")

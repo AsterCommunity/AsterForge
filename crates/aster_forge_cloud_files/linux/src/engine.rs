@@ -570,6 +570,11 @@ where
         self.hydrate_item_for_write(&item, session_generation).await
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the reason names the backend contract the response broke; the core validation \
+                  error is not kept"
+    )]
     pub(crate) async fn hydrate_item_for_write(
         &self,
         item: &CloudItem,

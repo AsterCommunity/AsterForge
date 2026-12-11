@@ -1,5 +1,6 @@
 //! GitHub's own replies, read by the GitHub driver at every step: its configuration codes and its
 //! rate limits.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use actix_web::http::StatusCode;
 use actix_web::{App, HttpResponse, HttpServer, web};

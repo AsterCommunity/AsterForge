@@ -540,7 +540,37 @@ impl WindowsFetchDataRequest {
             WindowsCloudFilesError::Hydration(error) => {
                 WindowsFetchDataFailure::from_hydration_error(error)
             }
-            _ => WindowsFetchDataFailure::InvalidRequest,
+            WindowsCloudFilesError::FileIdentityTooLarge { .. }
+            | WindowsCloudFilesError::SyncRootIdentityTooLarge { .. }
+            | WindowsCloudFilesError::InvalidFileIdentity { .. }
+            | WindowsCloudFilesError::InvalidSyncRootIdentity { .. }
+            | WindowsCloudFilesError::Core(_)
+            | WindowsCloudFilesError::IdentityItemMismatch
+            | WindowsCloudFilesError::RootFileIdentityScopeMismatch
+            | WindowsCloudFilesError::InvalidRegistrationString { .. }
+            | WindowsCloudFilesError::EmptyProviderId
+            | WindowsCloudFilesError::InvalidSyncRootPolicy { .. }
+            | WindowsCloudFilesError::UnsupportedPlatformIntegration { .. }
+            | WindowsCloudFilesError::InvalidSyncRootPath { .. }
+            | WindowsCloudFilesError::NativeStructureSizeOverflow { .. }
+            | WindowsCloudFilesError::InvalidPlaceholderName { .. }
+            | WindowsCloudFilesError::InvalidPlaceholderMetadata { .. }
+            | WindowsCloudFilesError::FileSizeTooLarge { .. }
+            | WindowsCloudFilesError::EmbeddedNul
+            | WindowsCloudFilesError::PlaceholderBatchTooLarge
+            | WindowsCloudFilesError::InvalidCallbackSnapshot { .. }
+            | WindowsCloudFilesError::MissingNativeCompletionAuthority
+            | WindowsCloudFilesError::InvalidFetchTransfer { .. }
+            | WindowsCloudFilesError::StaleConnectionGeneration { .. }
+            | WindowsCloudFilesError::ConnectionNotAccepting { .. }
+            | WindowsCloudFilesError::InvalidConnectionTransition { .. }
+            | WindowsCloudFilesError::ActiveCallbackCountOverflow
+            | WindowsCloudFilesError::ActiveFetchWaiterIdOverflow
+            | WindowsCloudFilesError::ActiveFetchWaiterCountOverflow
+            | WindowsCloudFilesError::InvalidProviderProgress { .. }
+            | WindowsCloudFilesError::InvalidWatchdogTimeout { .. }
+            | WindowsCloudFilesError::FetchDataWatchdogTimeout
+            | WindowsCloudFilesError::Native(_) => WindowsFetchDataFailure::InvalidRequest,
         };
         match self.fail_inner(failure) {
             Ok(()) => Err(error),
@@ -574,6 +604,10 @@ impl WindowsFetchDataTransfer {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     pub fn from_response(
         snapshot: &WindowsFetchDataSnapshot,
         revision: &ContentRevision,
@@ -629,6 +663,11 @@ impl Drop for WindowsFetchDataRequest {
         #[cfg(windows)]
         {
             if self.completion_authority == NativeCompletionAuthority::Native {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "drop has no caller to report to; CFAPI times the request out when \
+                              this completion fails"
+                )]
                 let _ = self.fail_inner(WindowsFetchDataFailure::ProviderTerminated);
             }
         }

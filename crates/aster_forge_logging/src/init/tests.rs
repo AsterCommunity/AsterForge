@@ -3,6 +3,10 @@
 //! cases run in a child process each (where `has_been_set` is meaningful, as no scoped capture
 //! ran), so the test binary keeps no global subscriber.
 #![cfg_attr(
+    feature = "fmt",
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
+#![cfg_attr(
     any(feature = "fmt", feature = "log"),
     expect(
         clippy::disallowed_macros,

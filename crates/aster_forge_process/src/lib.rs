@@ -189,6 +189,12 @@ pub async fn run(
         let (status, (), (), ()) = tokio::join!(
             async {
                 let status = child.wait_direct().await;
+                // Kill the descendants still holding the pipes, so the captures finish.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an early kill; the kill after the join reports its own failure as \
+                              the outcome's cleanup error"
+                )]
                 let _ = child.start_kill();
                 status
             },
@@ -263,10 +269,12 @@ async fn capture(
             Ok(0) => break,
             Ok(size) => {
                 let keep = size.min(limit.saturating_sub(saved.bytes.len()));
-                if keep > 0 {
-                    on_chunk(kind, &buffer[..keep]);
+                // `keep <= size <= buffer.len()`: `read` never reports more than the buffer.
+                let (kept, _) = buffer.split_at(keep);
+                if !kept.is_empty() {
+                    on_chunk(kind, kept);
                 }
-                saved.bytes.extend_from_slice(&buffer[..keep]);
+                saved.bytes.extend_from_slice(kept);
                 saved.truncated |= keep < size;
             }
             Err(error) => {

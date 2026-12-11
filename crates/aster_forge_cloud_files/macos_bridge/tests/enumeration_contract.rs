@@ -1,4 +1,5 @@
 //! macOS enumerator pagination, scope containment, and failure-state contracts.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use aster_forge_cloud_files_core::{
     CloudContentMetadata, CloudItem, CloudItemId, CloudItemKey, CloudItemPage, CloudNamespaceId,

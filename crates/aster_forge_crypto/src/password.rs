@@ -94,6 +94,11 @@ impl PasswordHashWorkFactor {
         self.output_length
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the problem names the rejection, and argon2's error type stays out of the \
+                  public API (R4)"
+    )]
     fn params(self) -> Result<Params> {
         Params::new(
             self.memory_kib,
@@ -119,7 +124,8 @@ impl Default for PasswordHashWorkFactor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_field_names,
-    reason = "The max prefix distinguishes verification ceilings from password hashing work factors."
+    reason = "The max prefix distinguishes verification ceilings from password hashing work \
+              factors."
 )]
 pub struct PasswordHashVerificationLimits {
     max_memory_kib: u32,

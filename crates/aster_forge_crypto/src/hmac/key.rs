@@ -82,7 +82,10 @@ impl HmacSha256Key {
     /// `secret` (at most one block) zero-padded to the block.
     fn padded(secret: &[u8]) -> Self {
         let mut block = Zeroizing::new([0_u8; BLOCK_BYTES]);
-        block[..secret.len()].copy_from_slice(secret);
+        // Callers pass at most one block; `zip` stops at the shorter side either way.
+        for (slot, byte) in block.iter_mut().zip(secret) {
+            *slot = *byte;
+        }
         Self(Arc::new(block))
     }
 

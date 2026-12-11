@@ -406,6 +406,11 @@ pub(super) async fn fetch_userinfo(
     super::logged_step(provider.provider_kind, ProviderStep::Userinfo, result)
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the email's validation error holds the claim's value, which never reaches an error \
+              (R1)"
+)]
 pub(super) fn profile_from_userinfo(
     provider: &ExternalAuthProviderConfig,
     userinfo: &Value,
@@ -507,7 +512,7 @@ fn extract_claim_string(value: &Value, claim: &str) -> Option<String> {
     extract_claim_value(value, claim).and_then(|value| match value {
         Value::String(value) => Some(value.trim().to_string()),
         Value::Number(value) => Some(value.to_string()),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
     })
 }
 
@@ -516,7 +521,9 @@ fn extract_claim_bool(value: &Value, claim: &str) -> Option<bool> {
         Value::Bool(value) => Some(*value),
         Value::String(value) if value.eq_ignore_ascii_case("true") => Some(true),
         Value::String(value) if value.eq_ignore_ascii_case("false") => Some(false),
-        _ => None,
+        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            None
+        }
     })
 }
 
@@ -547,11 +554,10 @@ fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
     if value.len() <= max_len {
         return value.to_string();
     }
-    let mut end = max_len;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
+    value
+        .split_at_checked(value.floor_char_boundary(max_len))
+        .map_or(value, |(head, _)| head)
+        .to_string()
 }
 
 fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {

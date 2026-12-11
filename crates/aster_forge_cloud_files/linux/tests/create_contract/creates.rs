@@ -1,4 +1,8 @@
 //! Creating files: handles, staging, conflicts, invalid input and store failures.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

@@ -1,4 +1,5 @@
 //! Windows provider registration and hydration state contracts.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use aster_forge_cloud_files_core::{
     CloudFilesCoreError, CloudItemId, CloudItemKey, CloudNamespaceId, CloudRootId, CloudScope,

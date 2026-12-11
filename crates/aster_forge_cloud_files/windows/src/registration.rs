@@ -56,6 +56,10 @@ impl WindowsSyncRootIdentity {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     pub fn encode(scope: &CloudScope) -> Result<Self> {
         let fields = [
             scope.namespace_id().as_str().as_bytes(),
@@ -482,32 +486,38 @@ fn validate_sync_root_identity_size(actual: usize) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the identity comes from the platform: the reason names the rule it broke, and \
+              `TryFromIntError` and `Utf8Error` add nothing a caller acts on"
+)]
 fn decode_sync_root_identity(bytes: &[u8]) -> Result<CloudScope> {
+    let truncated = || invalid_sync_root_identity("identity envelope is truncated");
     if bytes.len() < HEADER_LEN {
-        return Err(invalid_sync_root_identity("identity envelope is truncated"));
+        return Err(truncated());
     }
-    if bytes.get(..MAGIC.len()) != Some(MAGIC.as_slice()) {
+    let (magic, rest) = bytes.split_at_checked(MAGIC.len()).ok_or_else(truncated)?;
+    if magic != MAGIC.as_slice() {
         return Err(invalid_sync_root_identity(
             "identity envelope magic does not match",
         ));
     }
-    if bytes[MAGIC.len()] != FORMAT_VERSION {
+    let (&version, mut rest) = rest.split_first().ok_or_else(truncated)?;
+    if version != FORMAT_VERSION {
         return Err(invalid_sync_root_identity(
             "identity envelope version is unsupported",
         ));
     }
 
-    let lengths_start = MAGIC.len() + 1;
     let mut lengths = [0usize; 2];
-    for (index, length) in lengths.iter_mut().enumerate() {
-        let start = lengths_start + index * size_of::<u32>();
-        let end = start + size_of::<u32>();
-        let raw: [u8; 4] = bytes[start..end]
-            .try_into()
-            .map_err(|_| invalid_sync_root_identity("identity length table is truncated"))?;
-        *length = usize::try_from(u32::from_le_bytes(raw)).map_err(|_| {
+    for length in &mut lengths {
+        let (raw, tail) = rest
+            .split_first_chunk::<4>()
+            .ok_or_else(|| invalid_sync_root_identity("identity length table is truncated"))?;
+        *length = usize::try_from(u32::from_le_bytes(*raw)).map_err(|_| {
             invalid_sync_root_identity("identity field length cannot be represented")
         })?;
+        rest = tail;
     }
     let expected_len = lengths.iter().try_fold(HEADER_LEN, |total, length| {
         total
@@ -520,10 +530,13 @@ fn decode_sync_root_identity(bytes: &[u8]) -> Result<CloudScope> {
         ));
     }
 
-    let namespace_end = HEADER_LEN + lengths[0];
-    let namespace = std::str::from_utf8(&bytes[HEADER_LEN..namespace_end])
+    let [namespace_len, _] = lengths;
+    let (namespace, root) = rest.split_at_checked(namespace_len).ok_or_else(|| {
+        invalid_sync_root_identity("identity field lengths do not match the envelope")
+    })?;
+    let namespace = std::str::from_utf8(namespace)
         .map_err(|_| invalid_sync_root_identity("identity field is not UTF-8"))?;
-    let root = std::str::from_utf8(&bytes[namespace_end..])
+    let root = std::str::from_utf8(root)
         .map_err(|_| invalid_sync_root_identity("identity field is not UTF-8"))?;
     Ok(CloudScope::new(
         CloudNamespaceId::new(namespace)?,

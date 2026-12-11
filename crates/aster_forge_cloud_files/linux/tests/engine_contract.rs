@@ -1,4 +1,9 @@
 //! Linux engine contract coverage for inode scoping, name boundaries, and revision-bound reads.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 
 mod support;
 
@@ -130,7 +135,8 @@ fn linux_name_boundaries_reject_path_and_reserved_dot_components() {
 #[tokio::test]
 #[expect(
     clippy::too_many_lines,
-    reason = "the end-to-end read contract keeps paging, lookup, attributes, and revision-bound reads together"
+    reason = "the end-to-end read contract keeps paging, lookup, attributes, and revision-bound \
+              reads together"
 )]
 async fn paged_directory_snapshot_and_revision_bound_range_read_work() {
     let engine = engine().await;

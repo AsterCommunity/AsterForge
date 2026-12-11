@@ -53,6 +53,10 @@ fn cors_error(error: &CorsMiddlewareError) -> Error {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a poisoned lock's error holds the guard, which cannot become a source"
+)]
 fn runtime_cors() -> RuntimeCors {
     RuntimeCors::new(
         RuntimeCorsConfig::new(

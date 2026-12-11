@@ -25,6 +25,10 @@ pub(crate) const TAG_LEN: usize = 16;
 /// parts, a nonce that is not 12 bytes of unpadded URL-safe base64, a ciphertext shorter than the
 /// 16-byte tag) and
 /// [`CryptoError::UnsupportedSecretEnvelopeVersion`] for another version.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a malformed envelope reports no detail: no oracle for an attacker probing envelopes"
+)]
 pub(crate) fn split(envelope: &str) -> Result<([u8; NONCE_LEN], Vec<u8>)> {
     let mut parts = envelope.split(':');
     let version = parts.next().ok_or(CryptoError::InvalidSecretEnvelope)?;

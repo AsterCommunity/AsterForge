@@ -1,4 +1,5 @@
 //! `LoggingConfig`: its serde shape and its rules.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use std::num::NonZeroU32;
 

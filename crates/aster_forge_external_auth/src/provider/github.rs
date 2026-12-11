@@ -257,6 +257,11 @@ fn github_emails_url(provider: &ExternalAuthProviderConfig) -> Result<String> {
     Ok(parsed.to_string())
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the email's validation error holds the claim's value, which never reaches an error \
+              (R1)"
+)]
 fn select_verified_primary_email(emails: Vec<GitHubEmail>) -> Result<Option<String>> {
     let Some(email) = emails
         .into_iter()

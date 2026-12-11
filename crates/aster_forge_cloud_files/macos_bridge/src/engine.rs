@@ -202,6 +202,11 @@ where
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the reason names the backend contract the response broke; the core validation \
+                  error is not kept"
+    )]
     pub async fn read_content_chunk(
         &self,
         plan: &MacosContentFetchPlan,
@@ -214,7 +219,8 @@ where
                 reason: "content chunk offset is outside the planned file",
             });
         }
-        let length = maximum_length.get().min(plan.size - offset);
+        // `offset < plan.size`, checked above.
+        let length = maximum_length.get().min(plan.size.saturating_sub(offset));
         let range = ByteRange::new(offset, length).map_err(|_| {
             MacosBridgeError::InvalidBackendResponse {
                 reason: "content chunk range exceeded the planned file",

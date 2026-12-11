@@ -1,4 +1,10 @@
 //! Linux create-path contract coverage across store, namespace, and error boundaries.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::{
     collections::{HashMap, HashSet},
@@ -344,7 +350,8 @@ impl MemoryCreateStore {
 #[async_trait]
 #[expect(
     clippy::too_many_lines,
-    reason = "the in-memory namespace store keeps the complete durability contract in one test implementation"
+    reason = "the in-memory namespace store keeps the complete durability contract in one test \
+              implementation"
 )]
 impl LinuxNamespaceMutationStore for MemoryCreateStore {
     async fn activate_namespace(

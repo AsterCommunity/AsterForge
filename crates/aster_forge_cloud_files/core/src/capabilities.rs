@@ -1,26 +1,34 @@
 //! Parameterized backend, platform, and product-host capability negotiation.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 
 use crate::{CloudFilesCoreError, Result};
 
 /// Non-zero physical range alignment in bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct Alignment(u64);
+pub struct Alignment(NonZeroU64);
 
 impl Alignment {
     /// Byte alignment with no additional physical constraint.
-    pub const ONE: Self = Self(1);
+    pub const ONE: Self = Self(NonZeroU64::MIN);
 
     /// Creates a non-zero byte alignment.
     #[must_use]
     pub const fn new(bytes: u64) -> Option<Self> {
-        if bytes == 0 { None } else { Some(Self(bytes)) }
+        match NonZeroU64::new(bytes) {
+            Some(bytes) => Some(Self(bytes)),
+            None => None,
+        }
     }
 
     /// Returns the alignment in bytes.
     #[must_use]
     pub const fn get(self) -> u64 {
+        self.0.get()
+    }
+
+    /// Returns the alignment as a non-zero divisor.
+    pub(crate) const fn non_zero(self) -> NonZeroU64 {
         self.0
     }
 
@@ -31,24 +39,27 @@ impl Alignment {
     /// operation fails.
     pub fn intersection(self, other: Self) -> Result<Self> {
         let divisor = greatest_common_divisor(self.0, other.0);
-        let left = self.0 / divisor;
-        let Some(bytes) = left.checked_mul(other.0) else {
+        let left = self.0.get() / divisor;
+        let Some(bytes) = left.checked_mul(other.0.get()).and_then(NonZeroU64::new) else {
             return Err(CloudFilesCoreError::AlignmentIntersectionOverflow {
-                left: self.0,
-                right: other.0,
+                left: self.0.get(),
+                right: other.0.get(),
             });
         };
         Ok(Self(bytes))
     }
 }
 
-const fn greatest_common_divisor(mut left: u64, mut right: u64) -> u64 {
-    while right != 0 {
-        let remainder = left % right;
-        left = right;
-        right = remainder;
+/// Euclid's algorithm over non-zero values: every remainder divides by a non-zero value, and the
+/// result divides both inputs, so it is non-zero.
+fn greatest_common_divisor(left: NonZeroU64, right: NonZeroU64) -> NonZeroU64 {
+    let (mut left, mut right) = (left, right);
+    loop {
+        match NonZeroU64::new(left.get() % right) {
+            Some(remainder) => (left, right) = (right, remainder),
+            None => return right,
+        }
     }
-    left
 }
 
 /// Stable identity properties exposed by a backend/adapter boundary.
@@ -263,7 +274,8 @@ impl HydrationCapabilities {
 /// Mutation operations supported across a backend/adapter boundary.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "mutation support is an independent capability set rather than mutually exclusive state"
+    reason = "mutation support is an independent capability set rather than mutually exclusive \
+              state"
 )]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MutationCapabilities {

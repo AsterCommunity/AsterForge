@@ -12,6 +12,16 @@
 )]
 
 #[cfg(target_os = "linux")]
+#[expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::iter_over_hash_type,
+    clippy::let_underscore_must_use,
+    clippy::map_err_ignore,
+    clippy::significant_drop_in_scrutinee,
+    reason = "an in-memory example fixture, held to the test-code standard: its failures map to \
+              fixed backend kinds, and a panic ends the example"
+)]
 mod linux_example {
     include!("memory_cloud_drive/common.rs");
     include!("memory_cloud_drive/persistence.rs");

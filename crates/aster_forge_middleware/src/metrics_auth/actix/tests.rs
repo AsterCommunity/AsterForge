@@ -1,3 +1,8 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::future_not_send,
+    reason = "test code: a panic fails the test"
+)]
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -55,11 +60,10 @@ fn request_with(value: Option<&str>) -> HttpRequest {
 }
 
 fn parse(value: &str) -> Option<(String, String)> {
-    BasicCredentials::parse(request_with(Some(value)).headers()).map(|credentials| {
-        (
-            credentials.username().to_owned(),
-            credentials.password().to_owned(),
-        )
+    BasicCredentials::parse(request_with(Some(value)).headers()).and_then(|credentials| {
+        credentials
+            .parts()
+            .map(|(username, password)| (username.to_owned(), password.to_owned()))
     })
 }
 

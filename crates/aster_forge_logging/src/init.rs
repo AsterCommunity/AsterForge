@@ -175,6 +175,11 @@ impl<'config> Logging<'config> {
 
         install_log_bridge(&guard, filter.max_level())?;
         let subscriber = Registry::default().with(filter.to_targets()).with(layers);
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`SetGlobalDefaultError` says only that a subscriber is installed already, \
+                      which the variant says"
+        )]
         tracing::subscriber::set_global_default(subscriber)
             .map_err(|_| LoggingInitError::SubscriberInstalled)?;
         if let Some(rust_log) = rust_log {
@@ -249,7 +254,16 @@ impl Outputs {
 /// Installs `tracing-log` as the global `log` logger, so `log`-only crates reach the same
 /// filter and outputs; with [`LogTarget::Installed`], checks the product's logger is there
 /// instead. Runs before the subscriber is installed, so a failure leaves no subscriber behind.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`SetLoggerError` says only that a logger is installed already, which the variant \
+              says"
+)]
 fn install_log_bridge(
+    #[cfg_attr(
+        not(feature = "log"),
+        expect(unused_variables, reason = "only the `log` output reads the guard")
+    )]
     guard: &LoggingGuard,
     max_level: LevelFilter,
 ) -> Result<(), LoggingInitError> {
@@ -265,8 +279,6 @@ fn install_log_bridge(
             Err(_) => Ok(()),
         };
     }
-    #[cfg(not(feature = "log"))]
-    let _ = guard;
     tracing_log::LogTracer::builder()
         .with_max_level(max_level.to_log())
         .init()
