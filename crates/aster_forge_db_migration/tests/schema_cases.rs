@@ -732,7 +732,7 @@ async fn sqlite_refusal(sql: &str, tables: fn() -> Vec<EntityTable>) -> String {
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_large_text_declaration() {
-    use sea_orm_migration::sea_orm::DatabaseBackend;
+    use sea_orm_migration::sea_orm::{ConnectionTrait as _, DatabaseBackend};
 
     let large = documented_sql(DatabaseBackend::MySql);
     let plain = large.replace("mediumtext", "text");
