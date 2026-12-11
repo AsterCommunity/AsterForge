@@ -53,9 +53,9 @@ impl PendingDeletes {
         self.state().keys.is_empty()
     }
 
-    /// Keeps `keys` (each with the root generation key that covers it). Returns `true` when the
-    /// set went over its cap and collapsed into roots.
-    pub(super) fn record(&self, keys: Vec<(Vec<u8>, Vec<u8>)>) -> bool {
+    /// Keeps `keys` (each with the root generation key that covers it), and says whether the set
+    /// went over its cap and collapsed into roots.
+    pub(super) fn record(&self, keys: Vec<(Vec<u8>, Vec<u8>)>) -> Recorded {
         let mut state = self.state();
         state.sequence = state.sequence.wrapping_add(1);
         let sequence = state.sequence;
@@ -63,7 +63,7 @@ impl PendingDeletes {
             state.keys.insert(key, Pending { root, sequence });
         }
         if state.keys.len() <= PENDING_DELETES_CAP {
-            return false;
+            return Recorded::Kept;
         }
         let roots: HashMap<Vec<u8>, Pending> = state
             .keys
@@ -74,7 +74,7 @@ impl PendingDeletes {
             })
             .collect();
         state.keys = roots;
-        true
+        Recorded::CollapsedToRoots
     }
 
     /// Everything kept, to delete together with the next group delete.
@@ -89,8 +89,8 @@ impl PendingDeletes {
     }
 
     /// Forgets what a successful `DEL` removed. A key recorded again since the snapshot stays:
-    /// its newer delete may have run after the `DEL`. Returns `true` when nothing is left.
-    pub(super) fn settle(&self, deleted: &Snapshot) -> bool {
+    /// its newer delete may have run after the `DEL`. Says whether anything is left.
+    pub(super) fn settle(&self, deleted: &Snapshot) -> Settled {
         let mut state = self.state();
         for (key, sequence) in &deleted.0 {
             if state
@@ -101,8 +101,30 @@ impl PendingDeletes {
                 state.keys.remove(key);
             }
         }
-        state.keys.is_empty()
+        if state.keys.is_empty() {
+            Settled::Empty
+        } else {
+            Settled::KeysLeft
+        }
     }
+}
+
+/// What [`PendingDeletes::record`] did with the keys.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Recorded {
+    /// Kept as they are.
+    Kept,
+    /// The set went over its cap: every kept key was replaced by its root group.
+    CollapsedToRoots,
+}
+
+/// What [`PendingDeletes::settle`] left.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Settled {
+    /// Nothing: every kept delete has run.
+    Empty,
+    /// Keys recorded again since the snapshot.
+    KeysLeft,
 }
 
 #[cfg(test)]

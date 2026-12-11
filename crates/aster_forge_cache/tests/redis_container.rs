@@ -171,14 +171,14 @@ async fn zero_ttl_set_if_absent_reports_absence_without_retaining() {
         cache
             .set_bytes_if_absent(&key, b"v".to_vec(), Some(0))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
     assert_eq!(cache.get_bytes(&key).await, None);
     assert_eq!(
         cache
             .set_bytes_if_absent(&key, b"v2".to_vec(), Some(0))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored,
+        aster_forge_cache::SetIfAbsent::Claimed,
         "nothing is retained, so a second zero-TTL insert also succeeds"
     );
 
@@ -187,7 +187,7 @@ async fn zero_ttl_set_if_absent_reports_absence_without_retaining() {
         cache
             .set_bytes_if_absent(&key, b"v".to_vec(), Some(0))
             .await,
-        aster_forge_cache::SetIfAbsent::Present,
+        aster_forge_cache::SetIfAbsent::NotClaimed,
         "an existing live value rejects the insert"
     );
     assert_eq!(cache.get_bytes(&key).await, Some(b"live".to_vec()));

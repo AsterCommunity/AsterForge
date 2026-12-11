@@ -1,4 +1,4 @@
-use super::{PENDING_DELETES_CAP, PendingDeletes};
+use super::{PENDING_DELETES_CAP, PendingDeletes, Recorded, Settled};
 
 fn key(name: &str) -> (Vec<u8>, Vec<u8>) {
     (name.as_bytes().to_vec(), b"root".to_vec())
@@ -8,10 +8,10 @@ fn key(name: &str) -> (Vec<u8>, Vec<u8>) {
 fn a_settled_snapshot_forgets_what_it_deleted() {
     let pending = PendingDeletes::default();
     assert!(pending.is_empty());
-    assert!(!pending.record(vec![key("a"), key("b")]));
+    assert_eq!(pending.record(vec![key("a"), key("b")]), Recorded::Kept);
     let snapshot = pending.snapshot();
     assert_eq!(snapshot.keys().count(), 2);
-    assert!(pending.settle(&snapshot));
+    assert_eq!(pending.settle(&snapshot), Settled::Empty);
     assert!(pending.is_empty());
 }
 
@@ -23,7 +23,7 @@ fn a_key_recorded_again_after_the_snapshot_stays() {
     pending.record(vec![key("a"), key("b")]);
     let snapshot = pending.snapshot();
     pending.record(vec![key("a")]);
-    assert!(!pending.settle(&snapshot));
+    assert_eq!(pending.settle(&snapshot), Settled::KeysLeft);
     let left: Vec<Vec<u8>> = pending.snapshot().keys().map(<[u8]>::to_vec).collect();
     assert_eq!(left, [b"a".to_vec()]);
 }
@@ -42,9 +42,12 @@ fn past_the_cap_keys_collapse_into_their_roots() {
             )
         })
         .collect();
-    assert!(!pending.record(keys));
+    assert_eq!(pending.record(keys), Recorded::Kept);
     assert_eq!(pending.snapshot().keys().count(), PENDING_DELETES_CAP);
-    assert!(pending.record(vec![(b"one-more".to_vec(), b"root-c".to_vec())]));
+    assert_eq!(
+        pending.record(vec![(b"one-more".to_vec(), b"root-c".to_vec())]),
+        Recorded::CollapsedToRoots
+    );
     let mut kept: Vec<Vec<u8>> = pending.snapshot().keys().map(<[u8]>::to_vec).collect();
     kept.sort();
     assert_eq!(
@@ -52,5 +55,5 @@ fn past_the_cap_keys_collapse_into_their_roots() {
         [b"root-a".to_vec(), b"root-b".to_vec(), b"root-c".to_vec()]
     );
     let snapshot = pending.snapshot();
-    assert!(pending.settle(&snapshot));
+    assert_eq!(pending.settle(&snapshot), Settled::Empty);
 }

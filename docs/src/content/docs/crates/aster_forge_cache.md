@@ -158,7 +158,7 @@ eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `Red
 - `get_bytes`
 - `take_bytes`
 - `set_bytes`
-- `set_bytes_if_absent`：返回 `SetIfAbsent::Stored`（写入了）或 `SetIfAbsent::Present`（已有存活值，什么都没写）
+- `set_bytes_if_absent`：返回 `SetIfAbsent::Claimed`（本次调用写入并占有了这个 key）或 `SetIfAbsent::NotClaimed`（没有占有、什么都没写：已有存活值、同一个 key 的另一次写入正在进行，或本地 reservation 集合已满——memory backend 和 Redis backend 的本地 fallback 都有）。它是 fail closed 的：拿不准自己是不是第一个写入者时一律 `NotClaimed`，nonce、防重放、槽位占用不会执行两次。TTL 为 `0` 的 `Claimed` 什么都不保留。`SetIfAbsent` 和 `FillOutcome` 都是 `#[must_use]`
 - `increment`
 - `check_gcra_support` / `gcra_acquire`（只经 `GcraLimiter` 调用）
 - `delete`
@@ -173,6 +173,8 @@ eviction policy 属于每个 limiter，不属于 cache：上面的状态按 `Red
 - `get<T>`
 - `set<T>`
 - `take<T>`
+- `lookup<T>`：读取缓存组里的条目（`CacheBackend::lookup_in_group`），反序列化失败当作未命中
+- `fill<T>`：用 `lookup` 给出的 `GroupFill` 写回，返回 `FillOutcome::{Stored, NotStored}`；值无法序列化时也是 `NotStored`
 
 JSON 反序列化失败时返回 `None`，不会抛出产品错误。对关键业务状态不要只靠这个静默行为，产品侧应该有兜底或重建逻辑。
 

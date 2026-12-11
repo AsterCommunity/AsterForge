@@ -117,7 +117,7 @@ impl CacheBackend for SharedStore {
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
     ) -> aster_forge_cache::SetIfAbsent {
-        aster_forge_cache::SetIfAbsent::Present
+        aster_forge_cache::SetIfAbsent::NotClaimed
     }
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
         None

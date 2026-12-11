@@ -13,7 +13,7 @@ async fn increment_between_reserve_and_publish_wins_over_the_insert() {
         cache
             .publish_reserved("key", b"10".to_vec(), Some(60), guard)
             .await,
-        SetIfAbsent::Present
+        SetIfAbsent::NotClaimed
     );
     assert_eq!(cache.get_bytes("key").await, Some(b"1".to_vec()));
     assert_eq!(cache.increment("key", 1, Some(60)).await, Some(2));
@@ -23,7 +23,7 @@ async fn increment_between_reserve_and_publish_wins_over_the_insert() {
         cache
             .set_bytes_if_absent("key", b"10".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
     assert_eq!(cache.increment("key", 1, Some(60)).await, Some(11));
 }
@@ -59,7 +59,7 @@ async fn ttl_starts_after_the_key_lock_is_taken() {
                         cache
                             .set_bytes_if_absent(key, b"value".to_vec(), Some(1))
                             .await,
-                        SetIfAbsent::Stored
+                        SetIfAbsent::Claimed
                     );
                 } else {
                     cache.set_bytes(key, b"value".to_vec(), Some(1)).await;
@@ -108,7 +108,7 @@ async fn set_bytes_if_absent_allows_one_concurrent_insert() {
         .await
         .into_iter()
         .map(|result| result.expect("reservation task should not panic"))
-        .filter(|inserted| *inserted == SetIfAbsent::Stored)
+        .filter(|inserted| *inserted == SetIfAbsent::Claimed)
         .count();
 
     assert_eq!(successes, 1);
@@ -122,7 +122,7 @@ async fn set_bytes_if_absent_keeps_reservation_after_successful_insert() {
         cache
             .set_bytes_if_absent("nonce", b"claimed".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
 
     // The committed reservation outlives the call, co-living with the value.
@@ -141,7 +141,7 @@ async fn set_bytes_if_absent_takes_no_reservation_when_value_is_already_visible(
         cache
             .set_bytes_if_absent("nonce", b"claimed".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Present
+        SetIfAbsent::NotClaimed
     );
 
     // The first visibility check lost before reserving, so the key stays
@@ -163,7 +163,7 @@ async fn set_bytes_if_absent_respects_existing_set_value() {
         cache
             .set_bytes_if_absent("nonce", b"second".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Present
+        SetIfAbsent::NotClaimed
     );
     assert_eq!(cache.get_bytes("nonce").await, Some(b"first".to_vec()));
 }
@@ -241,7 +241,7 @@ async fn set_bytes_if_absent_can_replace_expired_entry() {
         cache
             .set_bytes_if_absent("nonce", b"fresh".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
     assert_eq!(cache.get_bytes("nonce").await, Some(b"fresh".to_vec()));
 }
@@ -350,7 +350,7 @@ async fn gcra_buckets_are_out_of_reach_of_the_byte_api() {
         cache
             .set_bytes_if_absent("other", b"0".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
     assert_eq!(cache.take_bytes("bucket").await, Some(b"0".to_vec()));
     cache.set_bytes("bucket", b"1".to_vec(), Some(60)).await;

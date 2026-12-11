@@ -62,10 +62,10 @@ fn gcra_redis_key(key: &str) -> Vec<u8> {
 
 /// A read Redis answered: hit or miss, at TRACE only, never the key. A read the local fallback
 /// answered is traced by it, with `source = "local_fallback"`.
-fn trace_lookup(operation: RedisOperation, value: Option<&[u8]>) {
+fn trace_lookup(operation: RedisOperation, lookup: Lookup) {
     aster_forge_logging::trace!(
         operation = operation.as_str(),
-        hit = value.is_some(),
+        hit = lookup == Lookup::Hit,
         source = "redis",
         "cache lookup"
     );
@@ -395,7 +395,7 @@ where
             // shadow left by a previous outage is redundant at best and stale at worst,
             // and keeping it would resurrect never-persisted data during the next outage.
             Some(value) => {
-                trace_lookup(RedisOperation::Get, value.as_deref());
+                trace_lookup(RedisOperation::Get, Lookup::of(value.as_ref()));
                 self.delete_local(key).await;
                 value
             }
@@ -410,7 +410,7 @@ where
             .ok()
         {
             Some(value) => {
-                trace_lookup(RedisOperation::Take, value.as_deref());
+                trace_lookup(RedisOperation::Take, Lookup::of(value.as_ref()));
                 self.delete_local(key).await;
                 value
             }
@@ -459,11 +459,11 @@ where
             {
                 Some(Some(_)) => {
                     self.delete_local(key).await;
-                    SetIfAbsent::Present
+                    SetIfAbsent::NotClaimed
                 }
                 Some(None) => {
                     self.delete_local(key).await;
-                    SetIfAbsent::Stored
+                    SetIfAbsent::Claimed
                 }
                 None => self.set_local_bytes_if_absent(key, value, Some(0)).await,
             };
@@ -478,11 +478,11 @@ where
         {
             Some(Some(_)) => {
                 self.delete_local(key).await;
-                SetIfAbsent::Stored
+                SetIfAbsent::Claimed
             }
             Some(None) => {
                 self.delete_local(key).await;
-                SetIfAbsent::Present
+                SetIfAbsent::NotClaimed
             }
             None => self.set_local_bytes_if_absent(key, value, ttl_secs).await,
         }

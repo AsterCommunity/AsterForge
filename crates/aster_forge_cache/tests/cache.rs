@@ -100,13 +100,13 @@ async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
         cache
             .set_bytes_if_absent("reservation", b"first".to_vec(), Some(60))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
     assert_eq!(
         cache
             .set_bytes_if_absent("reservation", b"second".to_vec(), Some(60))
             .await,
-        aster_forge_cache::SetIfAbsent::Present
+        aster_forge_cache::SetIfAbsent::NotClaimed
     );
 
     cache.delete("reservation").await;
@@ -114,7 +114,7 @@ async fn test_create_cache_memory_backend_preserves_runtime_semantics() {
         cache
             .set_bytes_if_absent("reservation", b"third".to_vec(), Some(60))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
 }
 
@@ -146,7 +146,7 @@ async fn test_memory_cache_delete_and_delete_many_remove_entries_and_reservation
         cache
             .set_bytes_if_absent("folder:reserved", b"reserved".to_vec(), Some(60))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
 
     cache
@@ -164,7 +164,7 @@ async fn test_memory_cache_delete_and_delete_many_remove_entries_and_reservation
         cache
             .set_bytes_if_absent("folder:reserved", b"new".to_vec(), Some(60))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
 
     cache.delete("other:1").await;
@@ -189,7 +189,7 @@ async fn test_memory_cache_set_if_absent_is_atomic_for_concurrent_callers() {
         .await
         .into_iter()
         .map(|result| result.expect("cache reservation task should not panic"))
-        .filter(|value| *value == aster_forge_cache::SetIfAbsent::Stored)
+        .filter(|value| *value == aster_forge_cache::SetIfAbsent::Claimed)
         .count();
 
     assert_eq!(inserted, 1);
@@ -207,14 +207,14 @@ async fn test_memory_cache_zero_ttl_entries_expire_immediately() {
         cache
             .set_bytes_if_absent("zero-reservation", b"first".to_vec(), Some(0))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
     assert_eq!(cache.get_bytes("zero-reservation").await, None);
     assert_eq!(
         cache
             .set_bytes_if_absent("zero-reservation", b"second".to_vec(), Some(0))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
 }
 
@@ -275,13 +275,13 @@ async fn test_redis_cache_round_trips_against_real_redis_container() {
         cache
             .set_bytes_if_absent(&nonce_key, b"first".to_vec(), Some(60))
             .await,
-        aster_forge_cache::SetIfAbsent::Stored
+        aster_forge_cache::SetIfAbsent::Claimed
     );
     assert_eq!(
         cache
             .set_bytes_if_absent(&nonce_key, b"second".to_vec(), Some(60))
             .await,
-        aster_forge_cache::SetIfAbsent::Present
+        aster_forge_cache::SetIfAbsent::NotClaimed
     );
     assert_eq!(cache.get_bytes(&nonce_key).await, Some(b"first".to_vec()));
 
@@ -512,7 +512,7 @@ impl aster_forge_cache::CacheBackend for Noop {
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
     ) -> aster_forge_cache::SetIfAbsent {
-        aster_forge_cache::SetIfAbsent::Present
+        aster_forge_cache::SetIfAbsent::NotClaimed
     }
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {
         None

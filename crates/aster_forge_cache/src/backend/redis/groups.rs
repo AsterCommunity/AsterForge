@@ -11,8 +11,9 @@
 //! Deletes Redis did not confirm are kept and repeated (see `pending`).
 
 use super::client::{GroupFillRequest, GroupLookupRequest};
-use super::pending::Snapshot;
+use super::pending::{Recorded, Settled, Snapshot};
 use super::{RedisCacheInner, RedisClient, RedisFailure, RedisOperation, trace_lookup};
+use crate::backend::Lookup;
 use crate::group::{FILL_WINDOW, FillGuard, RedisFill};
 use crate::{CacheBackend, CacheEvent, CacheGroup, FillOutcome, GroupFill, GroupLookup};
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
@@ -60,7 +61,8 @@ where
             .await
         {
             Ok(()) => {
-                if self.pending.settle(&kept) && self.pending_collapse.recovered() {
+                if self.pending.settle(&kept) == Settled::Empty && self.pending_collapse.recovered()
+                {
                     aster_forge_logging::info!(
                         operation = RedisOperation::GroupDelete.as_str(),
                         "redis cache group deletes caught up"
@@ -69,7 +71,7 @@ where
                 Ok(())
             }
             Err(failure) => {
-                if !keys.is_empty() && self.pending.record(keys) {
+                if !keys.is_empty() && self.pending.record(keys) == Recorded::CollapsedToRoots {
                     self.metrics.record(CacheEvent::GroupDeletesCollapsed);
                     if self.pending_collapse.failed() {
                         aster_forge_logging::warn!(
@@ -120,7 +122,7 @@ where
                     return GroupLookup::uncached();
                 };
                 let value = parts.next();
-                trace_lookup(RedisOperation::GroupLookup, value.as_deref());
+                trace_lookup(RedisOperation::GroupLookup, Lookup::of(value.as_ref()));
                 GroupLookup {
                     value,
                     fill: GroupFill(FillGuard::Redis(RedisFill {

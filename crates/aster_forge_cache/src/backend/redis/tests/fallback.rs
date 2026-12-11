@@ -170,13 +170,13 @@ async fn fallback_set_if_absent_stores_value_and_rejects_second_insert() {
         cache
             .set_bytes_if_absent("nonce", b"first".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
     assert_eq!(
         cache
             .set_bytes_if_absent("nonce", b"second".to_vec(), Some(60))
             .await,
-        SetIfAbsent::Present
+        SetIfAbsent::NotClaimed
     );
 
     assert_eq!(cache.get_bytes("nonce").await, Some(b"first".to_vec()));
@@ -207,7 +207,7 @@ async fn fallback_set_if_absent_is_atomic_for_concurrent_callers() {
         .await
         .into_iter()
         .map(|result| result.expect("fallback reservation task should not panic"))
-        .filter(|inserted| *inserted == SetIfAbsent::Stored)
+        .filter(|inserted| *inserted == SetIfAbsent::Claimed)
         .count();
 
     assert_eq!(inserted, 1);
@@ -227,14 +227,14 @@ async fn fallback_entries_respect_zero_ttl_boundary() {
         cache
             .set_bytes_if_absent("zero-nonce", b"first".to_vec(), Some(0))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
     assert_eq!(cache.get_bytes("zero-nonce").await, None);
     assert_eq!(
         cache
             .set_bytes_if_absent("zero-nonce", b"second".to_vec(), Some(0))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
 }
 
@@ -474,7 +474,7 @@ async fn zero_ttl_set_if_absent_reports_absence_without_storing() {
         cache
             .set_bytes_if_absent("nonce", b"v".to_vec(), Some(0))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
     assert_eq!(
         redis.set_nx_call_count(),
@@ -487,7 +487,7 @@ async fn zero_ttl_set_if_absent_reports_absence_without_storing() {
         cache
             .set_bytes_if_absent("nonce", b"v2".to_vec(), Some(0))
             .await,
-        SetIfAbsent::Stored,
+        SetIfAbsent::Claimed,
         "nothing is retained, so a second zero-TTL insert also succeeds"
     );
 
@@ -496,7 +496,7 @@ async fn zero_ttl_set_if_absent_reports_absence_without_storing() {
         cache
             .set_bytes_if_absent("live", b"v".to_vec(), Some(0))
             .await,
-        SetIfAbsent::Present,
+        SetIfAbsent::NotClaimed,
         "an existing live value rejects the insert"
     );
     assert_eq!(cache.get_bytes("live").await, Some(b"real".to_vec()));
@@ -511,7 +511,7 @@ async fn zero_ttl_set_if_absent_with_open_circuit_uses_local_semantics() {
         cache
             .set_bytes_if_absent("nonce", b"v".to_vec(), Some(0))
             .await,
-        SetIfAbsent::Stored
+        SetIfAbsent::Claimed
     );
     assert_eq!(
         redis.get_call_count(),
@@ -523,7 +523,7 @@ async fn zero_ttl_set_if_absent_with_open_circuit_uses_local_semantics() {
         cache
             .set_bytes_if_absent("nonce", b"v2".to_vec(), Some(0))
             .await,
-        SetIfAbsent::Stored,
+        SetIfAbsent::Claimed,
         "local zero-TTL entries expire immediately and stay insertable"
     );
 }

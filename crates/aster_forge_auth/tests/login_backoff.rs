@@ -89,9 +89,9 @@ impl CacheBackend for NoopCache {
         _ttl_secs: Option<u64>,
     ) -> aster_forge_cache::SetIfAbsent {
         if self.claims {
-            aster_forge_cache::SetIfAbsent::Stored
+            aster_forge_cache::SetIfAbsent::Claimed
         } else {
-            aster_forge_cache::SetIfAbsent::Present
+            aster_forge_cache::SetIfAbsent::NotClaimed
         }
     }
 

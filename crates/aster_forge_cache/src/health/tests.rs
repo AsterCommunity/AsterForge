@@ -57,7 +57,7 @@ impl CacheBackend for FakeCache {
         _value: Vec<u8>,
         _ttl_secs: Option<u64>,
     ) -> crate::SetIfAbsent {
-        crate::SetIfAbsent::Present
+        crate::SetIfAbsent::NotClaimed
     }
 
     async fn increment(&self, _key: &str, _delta: u64, _ttl_secs: Option<u64>) -> Option<u64> {

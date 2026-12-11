@@ -100,11 +100,12 @@ pub trait CacheBackend: Send + Sync {
     /// observable result matches deleting the key (Redis rejects `SETEX 0`; backends
     /// normalize the contract instead of issuing an invalid command).
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>);
-    /// Writes a raw byte value only when the key is absent: [`SetIfAbsent::Stored`] when it wrote
-    /// it, [`SetIfAbsent::Present`] when a live value was there.
+    /// Writes a raw byte value only when the key is absent, claiming it for this caller:
+    /// [`SetIfAbsent::Claimed`] when this call wrote it, else [`SetIfAbsent::NotClaimed`] (a live
+    /// value, an insert in flight, or a full local reservation set; see the enum).
     ///
-    /// With a TTL of `0` the value expires immediately, so the call reports whether a
-    /// live value existed and retains nothing either way.
+    /// With a TTL of `0` the value expires immediately: the call reports whether a live value
+    /// existed, and a `Claimed` keeps nothing.
     async fn set_bytes_if_absent(
         &self,
         key: &str,
@@ -248,17 +249,40 @@ pub trait CacheBackend: Send + Sync {
     async fn invalidate_group(&self, group: &CacheGroup);
 }
 
-/// What [`CacheBackend::set_bytes_if_absent`] did.
+/// Whether a read found a value: only for the TRACE line of a lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    Hit,
+    Miss,
+}
+
+impl Lookup {
+    pub(crate) const fn of<T>(value: Option<&T>) -> Self {
+        match value {
+            Some(_) => Self::Hit,
+            None => Self::Miss,
+        }
+    }
+}
+
+/// Whether [`CacheBackend::set_bytes_if_absent`] claimed the key for this caller. It fails
+/// closed: whenever this call cannot tell that it is the first writer, the answer is
+/// `NotClaimed`, so a nonce, a replay guard or a slot claim never acts twice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "only a `Claimed` caller may act as the key's first writer"]
 pub enum SetIfAbsent {
-    /// The key was absent and now holds the value.
-    Stored,
-    /// A live value was there; nothing was written.
-    Present,
+    /// The key was absent and this call wrote the value. With a TTL of `0` the value expires at
+    /// once, so the claim keeps nothing.
+    Claimed,
+    /// This call did not claim the key, and wrote nothing: a live value is there, another insert
+    /// of the key is in flight, or the local reservation set (the memory backend and the Redis
+    /// backend's local fallback) is full.
+    NotClaimed,
 }
 
 /// What a group fill ([`CacheBackend::fill_in_group`], [`CacheExt::fill`]) did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a fill may store nothing; a caller that needs the value cached checks"]
 pub enum FillOutcome {
     /// The value is stored for the entry the lookup came from.
     Stored,

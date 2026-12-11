@@ -142,12 +142,12 @@ impl MemoryCache {
 
     /// A read this cache answered: hit or miss, at TRACE only, never the key. `source` is
     /// `"memory"` for the memory backend and `"local_fallback"` inside the Redis backend.
-    fn trace_lookup(&self, operation: &'static str, value: Option<&[u8]>) {
+    fn trace_lookup(&self, operation: &'static str, lookup: Lookup) {
         let source = match self.gcra_role {
             GcraSource::Backend => "memory",
             GcraSource::LocalFallback => "local_fallback",
         };
-        let hit = value.is_some();
+        let hit = lookup == Lookup::Hit;
         aster_forge_logging::trace!(operation, hit, source, "cache lookup");
     }
 
@@ -175,7 +175,7 @@ impl MemoryCache {
         epoch: u64,
     ) -> GroupLookup {
         let lookup = self.groups.lookup(group, leaf, epoch).await;
-        self.trace_lookup("group_lookup", lookup.value.as_deref());
+        self.trace_lookup("group_lookup", Lookup::of(lookup.value.as_ref()));
         lookup
     }
 
@@ -224,7 +224,7 @@ impl MemoryCache {
         ttl_secs: Option<u64>,
         guard: ReservationGuard<'_>,
     ) -> SetIfAbsent {
-        let mut inserted = SetIfAbsent::Present;
+        let mut inserted = SetIfAbsent::NotClaimed;
         self.cache
             .entry(key.to_string())
             .and_compute_with(|entry| {
@@ -232,13 +232,13 @@ impl MemoryCache {
                 std::future::ready(if live {
                     Op::Nop
                 } else {
-                    inserted = SetIfAbsent::Stored;
+                    inserted = SetIfAbsent::Claimed;
                     // Built under the key lock, so waiting for it does not use up the TTL.
                     Op::Put(self.cache_value(value, ttl_secs))
                 })
             })
             .await;
-        if inserted == SetIfAbsent::Stored {
+        if inserted == SetIfAbsent::Claimed {
             // The value is published; the reservation now lives for its co-lifetime
             // with the value instead of ending with this call.
             guard.commit();
@@ -302,7 +302,7 @@ impl CacheBackend for MemoryCache {
             }
             true
         });
-        self.trace_lookup("get", value.as_ref().map(|value| value.bytes.as_slice()));
+        self.trace_lookup("get", Lookup::of(value.as_ref()));
         Some(value?.bytes.to_vec())
     }
 
@@ -311,7 +311,7 @@ impl CacheBackend for MemoryCache {
             .remove_serialized(key)
             .await
             .filter(|value| !value.is_expired());
-        self.trace_lookup("take", value.as_ref().map(|value| value.bytes.as_slice()));
+        self.trace_lookup("take", Lookup::of(value.as_ref()));
         let value = value?;
         Some(Arc::unwrap_or_clone(value.bytes))
     }
@@ -333,7 +333,7 @@ impl CacheBackend for MemoryCache {
         ttl_secs: Option<u64>,
     ) -> SetIfAbsent {
         let Some(guard) = self.reserve_absent(key, ttl_secs).await else {
-            return SetIfAbsent::Present;
+            return SetIfAbsent::NotClaimed;
         };
         self.publish_reserved(key, value, ttl_secs, guard).await
     }
@@ -411,7 +411,7 @@ impl CacheBackend for MemoryCache {
 
     async fn lookup_in_group(&self, group: &CacheGroup, leaf: &str) -> GroupLookup {
         let lookup = self.groups.lookup(group, leaf, self.groups.epoch()).await;
-        self.trace_lookup("group_lookup", lookup.value.as_deref());
+        self.trace_lookup("group_lookup", Lookup::of(lookup.value.as_ref()));
         lookup
     }
 
