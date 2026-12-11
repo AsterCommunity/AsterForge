@@ -64,6 +64,17 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`Sessions::count_live` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
+  `sessions.count_live(SessionCredential::Browser)` and `count_live(SessionCredential::Bearer)`
+  return how many sessions `Sessions::live` (browser) or `Sessions::bearer` (bearer) would accept
+  now: not revoked, not expired, issued at the account's current session version, of a live
+  account that may sign in. A product's admin overview shows them (AsterYggdrasil's "N active
+  sessions" and "N active launcher tokens"); the product can't count them itself, since the
+  session entity is crate-private and only Forge knows the account's version, and its own extras
+  rows outlive revoked sessions. One statement on the store's connection, outside any
+  transaction and without a lock: a snapshot for display. The SQL sits next to the row check it
+  mirrors, and a test on SQLite, PostgreSQL and MySQL makes each clause alone keep a session out.
+
 - **`ForgeMigrations::tables` lists the Forge tables of a product (`aster_forge_db_migration`)** —
   `forge.tables()` returns the tables the extended sets declare, in run order (required domains
   first, each set's tables in declaration order), without touching the database; the history
