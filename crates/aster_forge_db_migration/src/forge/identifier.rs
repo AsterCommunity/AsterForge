@@ -87,6 +87,13 @@ impl ForgeTableName {
     }
 }
 
+/// Whether an index (or, in the schema checks, a column's constraint) is unique.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum Uniqueness {
+    Unique,
+    NotUnique,
+}
+
 /// An index a Forge entry creates: its name and its columns, checked when it is built. The name
 /// starts with `idx_aster_forge_` and fits 63 bytes, and there is at least one column, each
 /// fitting 63 bytes. Entries take their indexes as a `&'static` slice, which outside a `const`
@@ -124,7 +131,7 @@ impl ForgeTableName {
 pub struct ForgeIndex {
     name: &'static str,
     columns: &'static [&'static str],
-    unique: bool,
+    uniqueness: Uniqueness,
 }
 
 impl ForgeIndex {
@@ -156,7 +163,7 @@ impl ForgeIndex {
         Self {
             name,
             columns,
-            unique: false,
+            uniqueness: Uniqueness::NotUnique,
         }
     }
 
@@ -165,7 +172,7 @@ impl ForgeIndex {
     #[must_use]
     pub const fn unique(self) -> Self {
         Self {
-            unique: true,
+            uniqueness: Uniqueness::Unique,
             ..self
         }
     }
@@ -185,7 +192,7 @@ impl ForgeIndex {
     /// Whether the index is unique.
     #[must_use]
     pub const fn is_unique(&self) -> bool {
-        self.unique
+        matches!(self.uniqueness, Uniqueness::Unique)
     }
 
     /// The `CREATE INDEX` statement on `table` (`IF NOT EXISTS` where the backend has it).
@@ -198,7 +205,7 @@ impl ForgeIndex {
         for column in self.columns {
             statement.col(Alias::new(*column));
         }
-        if self.unique {
+        if self.uniqueness == Uniqueness::Unique {
             statement.unique();
         }
         statement

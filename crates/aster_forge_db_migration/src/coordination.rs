@@ -61,7 +61,7 @@ pub enum MigrationLockError {
     #[error("the migration lock session failed")]
     Database(#[source] DriverError),
     /// The migration callback failed. Inside the transactional run (`SQLite`, and `PostgreSQL`
-    /// unless [`MigrationLockOptions::with_postgres_transaction`] disabled it) it was rolled back.
+    /// unless [`MigrationLockOptions::without_postgres_transaction`] turned it off) it was rolled back.
     #[error("the migration failed")]
     Migration(#[source] DriverError),
 }
@@ -130,12 +130,21 @@ fn lock_session(stage: DriverStage) -> impl FnOnce(DbErr) -> MigrationLockError 
     move |error| MigrationLockError::Database(DriverError::new(stage, error))
 }
 
+/// How the `PostgreSQL` migration callback runs on the locked session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PostgresCallback {
+    /// In one transaction, rolled back on failure (the default).
+    InTransaction,
+    /// Without an outer transaction ([`MigrationLockOptions::without_postgres_transaction`]).
+    Direct,
+}
+
 /// Stable cross-process migration lock configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationLockOptions {
     namespace: String,
     postgres_advisory_key: i64,
-    postgres_transaction: bool,
+    postgres_callback: PostgresCallback,
     mysql_timeout_seconds: u64,
     upgrade_floor: Option<UpgradeFloor>,
     existing_install_markers: &'static [&'static str],
@@ -151,7 +160,7 @@ impl MigrationLockOptions {
         Self {
             postgres_advisory_key: stable_advisory_key(&namespace),
             namespace,
-            postgres_transaction: true,
+            postgres_callback: PostgresCallback::InTransaction,
             mysql_timeout_seconds: DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS,
             upgrade_floor: None,
             existing_install_markers: &[],
@@ -169,12 +178,12 @@ impl MigrationLockOptions {
         self
     }
 
-    /// Controls the `PostgreSQL` callback transaction (default: true).
-    /// Disable for migrators containing `CREATE INDEX CONCURRENTLY` or independently
-    /// committed backfills. The dedicated session still owns the migration lock.
+    /// Runs the `PostgreSQL` callback outside a transaction (by default it runs in one), for
+    /// migrators containing `CREATE INDEX CONCURRENTLY` or independently committed backfills.
+    /// The dedicated session still owns the migration lock.
     #[must_use]
-    pub const fn with_postgres_transaction(mut self, enabled: bool) -> Self {
-        self.postgres_transaction = enabled;
+    pub const fn without_postgres_transaction(mut self) -> Self {
+        self.postgres_callback = PostgresCallback::Direct;
         self
     }
 

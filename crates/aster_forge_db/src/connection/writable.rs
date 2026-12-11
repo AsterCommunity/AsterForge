@@ -69,12 +69,25 @@ pub(super) struct WritableEdge {
     state: Mutex<EdgeState>,
 }
 
+/// What the write probe found: the server accepts writes, or it is read-only (a replica after a
+/// failover, `default_transaction_read_only`, `super_read_only`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServerWrites {
+    Accepted,
+    Refused,
+}
+
 impl WritableEdge {
     /// Records one probe at `now` and returns whether the pool may hand out the connection: always
     /// for a writable server; for a refusing one, unless the pool closed no connection for that
     /// reason within [`REPLACE_INTERVAL`] (then this one is closed).
-    pub(super) fn observe(&self, writable: bool, backend: &'static str, now: Instant) -> bool {
-        let (keep, logged) = self.decide(writable, now);
+    pub(super) fn observe(
+        &self,
+        writes: ServerWrites,
+        backend: &'static str,
+        now: Instant,
+    ) -> bool {
+        let (keep, logged) = self.decide(writes, now);
         match logged {
             Logged::Nothing => {}
             Logged::Warn => aster_forge_logging::warn!(
@@ -101,9 +114,9 @@ impl WritableEdge {
         keep
     }
 
-    fn decide(&self, writable: bool, now: Instant) -> (bool, Logged) {
+    fn decide(&self, writes: ServerWrites, now: Instant) -> (bool, Logged) {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        if writable {
+        if writes == ServerWrites::Accepted {
             if !state.refusing {
                 return (true, Logged::Nothing);
             }
@@ -173,7 +186,12 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                     Box::pin(async move {
                         let row = (&mut *connection).fetch_one(POSTGRES_PROBE).await?;
                         let read_only: String = row.try_get(0)?;
-                        Ok(edge.observe(read_only != "on", "postgres", Instant::now()))
+                        let writes = if read_only == "on" {
+                            ServerWrites::Refused
+                        } else {
+                            ServerWrites::Accepted
+                        };
+                        Ok(edge.observe(writes, "postgres", Instant::now()))
                     })
                 });
         }
@@ -186,7 +204,12 @@ pub(super) fn probe_before_acquire(options: &mut ConnectOptions, backend: Databa
                     Box::pin(async move {
                         let row = (&mut *connection).fetch_one(MYSQL_PROBE).await?;
                         let read_only: i64 = row.try_get(0)?;
-                        Ok(edge.observe(read_only == 0, "mysql", Instant::now()))
+                        let writes = if read_only == 0 {
+                            ServerWrites::Accepted
+                        } else {
+                            ServerWrites::Refused
+                        };
+                        Ok(edge.observe(writes, "mysql", Instant::now()))
                     })
                 });
         }

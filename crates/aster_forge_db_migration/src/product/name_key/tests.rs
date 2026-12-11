@@ -10,7 +10,7 @@
 use aster_forge_validation::name_key::FoldedName;
 use sea_orm_migration::prelude::DbErr;
 
-use super::plan::{Group, KeyWrite, StoredRow, TablePlan};
+use super::plan::{Group, KeyWrite, StoredKeys, StoredRow, TablePlan};
 use super::*;
 
 fn files() -> NameKeyTable {
@@ -32,8 +32,12 @@ fn key_of(name: &str) -> Vec<u8> {
 
 /// The groups and writes of `rows`, added in the given order (pages arrive by id, but the plan
 /// must not depend on it).
-fn plan(scope_len: usize, writes_wanted: bool, rows: &[StoredRow]) -> (Vec<Group>, Vec<KeyWrite>) {
-    let mut plan = TablePlan::new(scope_len, writes_wanted);
+fn plan(
+    scope_len: usize,
+    stored_keys: StoredKeys,
+    rows: &[StoredRow],
+) -> (Vec<Group>, Vec<KeyWrite>) {
+    let mut plan = TablePlan::new(scope_len, stored_keys);
     for row in rows {
         plan.add(row);
     }
@@ -72,7 +76,7 @@ fn rows_sharing_a_key_within_a_scope_collide() {
         row(10, Some("cafe\u{301}"), &[Some(9), Some(1)]),
         row(11, Some("stra\u{df}e"), &[Some(9), Some(1)]),
     ];
-    let (found, writes) = plan(2, false, &rows);
+    let (found, writes) = plan(2, StoredKeys::Skipped, &rows);
     assert_eq!(writes, Vec::new(), "a check plans no writes");
     assert_eq!(
         groups(&found),
@@ -92,13 +96,13 @@ fn without_scope_the_whole_table_is_one_scope() {
         row(3, Some("jeb_"), &[]),
         row(4, Some("NOTCH"), &[]),
     ];
-    let (found, _) = plan(0, false, &rows);
+    let (found, _) = plan(0, StoredKeys::Skipped, &rows);
     assert_eq!(groups(&found), [(Vec::new(), vec![1, 2, 4])]);
 }
 
 #[test]
 fn no_rows_no_groups() {
-    let (found, writes) = plan(2, true, &[]);
+    let (found, writes) = plan(2, StoredKeys::Read, &[]);
     assert_eq!((found, writes), (Vec::new(), Vec::new()));
 }
 
@@ -122,7 +126,7 @@ fn a_fill_writes_only_keys_that_differ() {
         empty_without_name,
         deleted,
     ];
-    let (found, writes) = plan(2, true, &rows);
+    let (found, writes) = plan(2, StoredKeys::Read, &rows);
     assert_eq!(found, Vec::new());
     assert_eq!(
         writes,

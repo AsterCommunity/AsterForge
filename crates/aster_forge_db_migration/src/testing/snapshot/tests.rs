@@ -6,7 +6,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{ConnectOptions, Database, DatabaseBackend, DatabaseConnection};
 
-use super::{Snapshot, check};
+use super::{Snapshot, SnapshotMode, check};
 use crate::{
     AddForgeColumns, AddedColumn, CreateForgeTable, ForgeMigrationSet, ForgeMigrations,
     ForgeTableName,
@@ -115,9 +115,19 @@ const CREATE_EXTRA: CreateForgeTable = CreateForgeTable::new(
 const CREATE_RENAMED: CreateForgeTable =
     CreateForgeTable::new("m1_create_table", ForgeTableName::new(TABLE), create, &[]);
 
-fn set(create: CreateForgeTable, add: bool) -> ForgeMigrationSet {
+/// Whether [`set`] appends the `ADD_NOTE` entry after `create`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Note {
+    Added,
+    Absent,
+}
+
+fn set(create: CreateForgeTable, note: Note) -> ForgeMigrationSet {
     let set = ForgeMigrationSet::new(DOMAIN, vec![TableSpec::of::<snap::Entity>()]).entry(create);
-    if add { set.entry(ADD_NOTE) } else { set }
+    match note {
+        Note::Added => set.entry(ADD_NOTE),
+        Note::Absent => set,
+    }
 }
 
 async fn sqlite() -> DatabaseConnection {
@@ -127,7 +137,7 @@ async fn sqlite() -> DatabaseConnection {
 }
 
 /// Whether the check passes for `set` against the snapshots in `directory`.
-async fn passes(directory: &Path, set: ForgeMigrationSet, update: bool) -> bool {
+async fn passes(directory: &Path, set: ForgeMigrationSet, mode: SnapshotMode) -> bool {
     let directory = directory.to_owned();
     tokio::spawn(async move {
         let required = ForgeMigrations::new();
@@ -137,7 +147,7 @@ async fn passes(directory: &Path, set: ForgeMigrationSet, update: bool) -> bool 
             &required,
             &[set],
             &directory,
-            update,
+            mode,
         )
         .await;
     })
@@ -167,65 +177,119 @@ async fn before_a_release_a_snapshot_is_created_and_regenerated_freely() {
     let directory = aster_forge_test::temp::TestTempDir::new("snapshot-unreleased");
     let directory = directory.path();
     assert!(
-        !passes(directory, set(CREATE, false), false).await,
+        !passes(directory, set(CREATE, Note::Absent), SnapshotMode::Check).await,
         "no snapshot yet"
     );
     assert!(
-        passes(directory, set(CREATE, false), true).await,
+        passes(directory, set(CREATE, Note::Absent), SnapshotMode::Update).await,
         "update writes it"
     );
-    assert!(passes(directory, set(CREATE, false), false).await);
+    assert!(passes(directory, set(CREATE, Note::Absent), SnapshotMode::Check).await);
     // A renamed entry leaves the schema as it was, but the entry list differs: regenerate.
-    assert!(!passes(directory, set(CREATE_RENAMED, false), false).await);
+    assert!(
+        !passes(
+            directory,
+            set(CREATE_RENAMED, Note::Absent),
+            SnapshotMode::Check
+        )
+        .await
+    );
     // An edit fails until the snapshot is regenerated; before a release that is allowed.
-    assert!(!passes(directory, set(CREATE_EDITED, false), false).await);
-    assert!(passes(directory, set(CREATE_EDITED, false), true).await);
-    assert!(passes(directory, set(CREATE_EDITED, false), false).await);
+    assert!(
+        !passes(
+            directory,
+            set(CREATE_EDITED, Note::Absent),
+            SnapshotMode::Check
+        )
+        .await
+    );
+    assert!(
+        passes(
+            directory,
+            set(CREATE_EDITED, Note::Absent),
+            SnapshotMode::Update
+        )
+        .await
+    );
+    assert!(
+        passes(
+            directory,
+            set(CREATE_EDITED, Note::Absent),
+            SnapshotMode::Check
+        )
+        .await
+    );
     // A new entry changes the entry list: regenerate.
-    assert!(!passes(directory, set(CREATE_EDITED, true), false).await);
-    assert!(passes(directory, set(CREATE_EDITED, true), true).await);
-    assert!(passes(directory, set(CREATE_EDITED, true), false).await);
+    assert!(
+        !passes(
+            directory,
+            set(CREATE_EDITED, Note::Added),
+            SnapshotMode::Check
+        )
+        .await
+    );
+    assert!(
+        passes(
+            directory,
+            set(CREATE_EDITED, Note::Added),
+            SnapshotMode::Update
+        )
+        .await
+    );
+    assert!(
+        passes(
+            directory,
+            set(CREATE_EDITED, Note::Added),
+            SnapshotMode::Check
+        )
+        .await
+    );
 }
 
 #[tokio::test]
 async fn after_a_release_an_edit_fails_and_a_change_needs_a_new_entry() {
     let directory = aster_forge_test::temp::TestTempDir::new("snapshot-released");
     let directory = directory.path();
-    assert!(passes(directory, set(CREATE, false), true).await);
+    assert!(passes(directory, set(CREATE, Note::Absent), SnapshotMode::Update).await);
     stamp(directory);
     assert!(
-        passes(directory, set(CREATE, false), false).await,
+        passes(directory, set(CREATE, Note::Absent), SnapshotMode::Check).await,
         "a stamped snapshot holds"
     );
     // Editing the released entry fails, also with update and also beside a new entry.
-    for update in [false, true] {
+    for mode in [SnapshotMode::Check, SnapshotMode::Update] {
         assert!(
-            !passes(directory, set(CREATE_EDITED, false), update).await,
-            "edit, update={update}"
+            !passes(directory, set(CREATE_EDITED, Note::Absent), mode).await,
+            "edit, {mode:?}"
         );
         assert!(
-            !passes(directory, set(CREATE_EDITED, true), update).await,
-            "edit + entry, update={update}"
+            !passes(directory, set(CREATE_EDITED, Note::Added), mode).await,
+            "edit + entry, {mode:?}"
         );
     }
     // Renaming, removing or reordering a released entry fails.
     assert!(
-        !passes(directory, set(CREATE_RENAMED, false), true).await,
+        !passes(
+            directory,
+            set(CREATE_RENAMED, Note::Absent),
+            SnapshotMode::Update
+        )
+        .await,
         "renamed"
     );
     assert!(
         !passes(
             directory,
             ForgeMigrationSet::new(DOMAIN, vec![TableSpec::of::<snap::Entity>()]),
-            true
+            SnapshotMode::Update
         )
         .await,
         "removed"
     );
     // A new entry: fails until regenerated, which keeps the released schema.
-    assert!(!passes(directory, set(CREATE, true), false).await);
-    assert!(passes(directory, set(CREATE, true), true).await);
-    assert!(passes(directory, set(CREATE, true), false).await);
+    assert!(!passes(directory, set(CREATE, Note::Added), SnapshotMode::Check).await);
+    assert!(passes(directory, set(CREATE, Note::Added), SnapshotMode::Update).await);
+    assert!(passes(directory, set(CREATE, Note::Added), SnapshotMode::Check).await);
     let text = std::fs::read_to_string(snapshot(directory)).expect("snapshot");
     assert!(text.contains("-- entry com.astercosm.forge.test.snapshot/m1_create (released)\n"));
     assert!(text.contains("-- entry com.astercosm.forge.test.snapshot/m2_add_note\n"));
@@ -247,7 +311,7 @@ async fn after_a_release_an_edit_fails_and_a_change_needs_a_new_entry() {
 async fn a_table_added_after_a_release_shipped_empty() {
     let directory = aster_forge_test::temp::TestTempDir::new("snapshot-added-table");
     let directory = directory.path();
-    assert!(passes(directory, set(CREATE, false), true).await);
+    assert!(passes(directory, set(CREATE, Note::Absent), SnapshotMode::Update).await);
     stamp(directory);
     let grown = || {
         ForgeMigrationSet::new(
@@ -260,9 +324,15 @@ async fn a_table_added_after_a_release_shipped_empty() {
         .entry(CREATE)
         .entry(CREATE_EXTRA)
     };
-    assert!(!passes(directory, grown(), false).await, "no snapshot yet");
-    assert!(passes(directory, grown(), true).await, "update writes it");
-    assert!(passes(directory, grown(), false).await);
+    assert!(
+        !passes(directory, grown(), SnapshotMode::Check).await,
+        "no snapshot yet"
+    );
+    assert!(
+        passes(directory, grown(), SnapshotMode::Update).await,
+        "update writes it"
+    );
+    assert!(passes(directory, grown(), SnapshotMode::Check).await);
     let text = std::fs::read_to_string(directory.join("sqlite").join(format!("{EXTRA}.sql")))
         .expect("snapshot");
     assert!(
@@ -272,7 +342,7 @@ async fn a_table_added_after_a_release_shipped_empty() {
     // A released table's snapshot is never regenerated from scratch.
     std::fs::remove_file(snapshot(directory)).expect("remove");
     assert!(
-        !passes(directory, grown(), true).await,
+        !passes(directory, grown(), SnapshotMode::Update).await,
         "missing released snapshot"
     );
 }
@@ -281,14 +351,14 @@ async fn a_table_added_after_a_release_shipped_empty() {
 async fn a_stray_snapshot_fails() {
     let directory = aster_forge_test::temp::TestTempDir::new("snapshot-stray");
     let directory = directory.path();
-    assert!(passes(directory, set(CREATE, false), true).await);
+    assert!(passes(directory, set(CREATE, Note::Absent), SnapshotMode::Update).await);
     std::fs::write(
         directory.join("sqlite/aster_forge_gone.sql"),
         "-- current schema\n",
     )
     .expect("stray");
-    assert!(!passes(directory, set(CREATE, false), false).await);
-    assert!(!passes(directory, set(CREATE, false), true).await);
+    assert!(!passes(directory, set(CREATE, Note::Absent), SnapshotMode::Check).await);
+    assert!(!passes(directory, set(CREATE, Note::Absent), SnapshotMode::Update).await);
 }
 
 const ONE_RELEASED: &str = "-- header\n-- entry d/m1 (released)\n-- entry d/m2\n\
