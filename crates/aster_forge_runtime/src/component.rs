@@ -384,6 +384,7 @@ impl RuntimeComponentRegistry {
             // `shutdown_order` yields each index of `self.shutdown` once.
             let Some(registered) = self.shutdown.get_mut(index) else {
                 aster_forge_logging::debug!(
+                    phase_index = index,
                     "shutdown order named a phase that is not registered; it was skipped"
                 );
                 continue;

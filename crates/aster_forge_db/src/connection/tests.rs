@@ -934,9 +934,18 @@ async fn sqlite_and_single_handles_have_no_dedicated_connection() {
     assert!(single.open_dedicated().await.unwrap().is_none());
 }
 
-/// Opening the writer and attaching the reader are `Send` futures, so a product can open its
-/// database inside a task a multi-threaded runtime spawns (#688): both run in `tokio::spawn`,
-/// which does not compile for a future that holds a `!Send` value across an await.
+/// Opening the writer and attaching the reader are `Send` futures in every build, whatever
+/// backends it compiles, so a product can open its database inside a task a multi-threaded
+/// runtime spawns (#688). Compile-time: the bound on `F` fails for a future that holds a `!Send`
+/// value across an await.
+#[test]
+fn open_and_attach_are_send_futures_in_every_build() {
+    fn send_future<A, F: Future + Send>(_: impl FnOnce(A) -> F) {}
+    send_future(super::DatabaseOpen::open);
+    send_future(super::DbWriter::attach_reader);
+}
+
+/// Opening the writer and attaching the reader run inside `tokio::spawn` (#688).
 #[cfg(feature = "sqlite")]
 #[tokio::test]
 async fn a_database_opens_inside_a_spawned_task() {
