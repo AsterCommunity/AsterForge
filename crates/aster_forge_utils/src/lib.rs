@@ -3,7 +3,8 @@
 //! This crate holds small, dependency-light helpers that do not belong to a single domain module:
 //! settings whose rules are in their types (bounded numbers, on/off switches), formula-safe CSV records, HTTP range/validator handling, checked
 //! numeric conversions, path rendering helpers, loopback host detection, UUID/token helpers, RAII
-//! cleanup guards, and the one wall-clock source ([`time::TimeSource`]). The shared error type is intentionally simple so callers can map
+//! cleanup guards, the one wall-clock source ([`time::TimeSource`]), and free text as a store writes
+//! it ([`text::FreeText`]). The shared error type is intentionally simple so callers can map
 //! it into richer product errors.
 #![cfg_attr(
     not(test),
@@ -36,6 +37,7 @@ pub mod reverse_dns;
 pub mod setting;
 #[cfg(unix)]
 pub mod state_directory;
+pub mod text;
 pub mod time;
 pub mod url;
 

@@ -46,6 +46,11 @@ pub use create::{MailOutboxCreate, MailSupersede};
 use entity::{Column, Entity};
 pub use entry::{MailOutboxCreateOutcome, MailOutboxEntry};
 
+/// The largest template payload the outbox stores, in bytes: a create with more is refused before
+/// any statement ([`MailOutboxField::Payload`], [`MailOutboxFieldProblem::TooLong`]), on every
+/// backend alike. The column is `mediumtext` on `MySQL` (16 MiB).
+pub const MAIL_OUTBOX_PAYLOAD_MAX_BYTES: usize = 1024 * 1024;
+
 /// The mail domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.mail/<entry>`) and [`MailOutboxStore`]'s `ForgeStore::DOMAIN`.
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.mail");
@@ -58,6 +63,8 @@ pub enum MailOutboxField {
     RecipientAddress,
     /// The optional recipient display name.
     RecipientName,
+    /// The stored template payload (at most [`MAIL_OUTBOX_PAYLOAD_MAX_BYTES`]).
+    Payload,
 }
 
 impl std::fmt::Display for MailOutboxField {
@@ -65,6 +72,7 @@ impl std::fmt::Display for MailOutboxField {
         formatter.write_str(match self {
             Self::RecipientAddress => "mail outbox recipient address",
             Self::RecipientName => "mail outbox recipient name",
+            Self::Payload => "mail outbox payload",
         })
     }
 }

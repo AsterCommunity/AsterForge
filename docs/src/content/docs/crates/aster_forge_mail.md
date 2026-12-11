@@ -393,7 +393,7 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
   - `MailOutboxConsumer<H>`、`MailOutboxHandler`、`MailOutboxClaimed`、`MailOutboxDelivery<R>`、`MailOutboxComponent<H>`
   - `MailOutboxDispatchConfig`、`MailOutboxDispatchContext`、`MailOutboxDispatchRow`、`DispatchStats`
   - `MailOutboxRetryPolicy`、`DEFAULT_ERROR_MAX_LEN`、`DEFAULT_MARK_SENT_RETRY_DELAYS_MS`、`MAIL_OUTBOX_TAKEOVER_MARGIN`
-  - `retry_delay_secs(attempt_count)`、`truncate_error(error, max_len)`
+  - `retry_delay_secs(attempt_count)`、`MailOutboxRetryPolicy::truncate_error(error)`（按 `max_error_len` 个字符截断，NUL 换成 U+FFFD，经 `aster_forge_utils::text::FreeText`，#713）
 
 `MailTemplateCode` 是产品自己的模板 code（#181）。Forge 不列举有哪些邮件：哪些 code 存在由产品决定（产品自己的 enum 或常量），Forge 只保证 code 能在三种数据库上原样存进 `template_code` 并读回：
 
@@ -436,7 +436,7 @@ total.merge(DispatchStats {
 
 `claims_lost` 统计 sent/retry/failed 标记什么都没写（行已不带本次 claim 的 fence）的行。通常是 claim 已被别的 dispatcher 接管；但 `mark_sent` 第一次其实已提交、只是结果丢失时，带原 fence 的重试也返回 `ClaimLost` 并计入这里（行已经是 `Sent`，没有接管）。它既不是接管次数，也不是投递失败次数。
 
-`MailOutboxRetryPolicy`（`MailOutboxDispatchConfig` 的一部分）决定一次失败的投递之后怎么办，决定本身在 dispatcher 内部，不对产品公开：`error.is_permanent()`（SMTP 5yz 拒收、收件地址无法解析）时立即永久失败，不管还剩几次尝试；其余失败在 attempt count 达到 `max_attempts` 之前都按退避重试（`retry_delay_secs`，上限 30 分钟）。存下的错误是错误的固定 `Display`（类型加回复码，例如 `the SMTP server refused the mail permanently (reply 550)`），再按 `max_error_len` 截断（`truncate_error`）。邮件未配置（`MailDeliveryError::NotConfigured`）按暂时性失败处理：每一行照常重试、用完尝试次数后永久失败；产品知道邮件关闭时把 consumer 暂停（`MailOutboxHandler::concurrency()` 返回 0），行就会等着而不消耗尝试次数。
+`MailOutboxRetryPolicy`（`MailOutboxDispatchConfig` 的一部分）决定一次失败的投递之后怎么办，决定本身在 dispatcher 内部，不对产品公开：`error.is_permanent()`（SMTP 5yz 拒收、收件地址无法解析）时立即永久失败，不管还剩几次尝试；其余失败在 attempt count 达到 `max_attempts` 之前都按退避重试（`retry_delay_secs`，上限 30 分钟）。存下的错误是错误的固定 `Display`（类型加回复码，例如 `the SMTP server refused the mail permanently (reply 550)`），再按 `max_error_len` 个字符截断、NUL 换成 U+FFFD（`MailOutboxRetryPolicy::truncate_error`，#713）。邮件未配置（`MailDeliveryError::NotConfigured`）按暂时性失败处理：每一行照常重试、用完尝试次数后永久失败；产品知道邮件关闭时把 consumer 暂停（`MailOutboxHandler::concurrency()` 返回 0），行就会等着而不消耗尝试次数。
 
 ### Dispatch Loop
 

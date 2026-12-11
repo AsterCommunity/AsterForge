@@ -48,9 +48,13 @@ where
     column
 }
 
-/// Builds a non-null JSON-text column for a migration's final schema.
+/// Builds a non-null JSON-text column for a migration's final schema, in the large size class
+/// ([`crate::ddl::large_text`]): `mediumtext` on `MySQL` (16,777,215 bytes; its `text` holds
+/// 65,535), `text` on `PostgreSQL` (1 GB) and `SQLite`.
 ///
-/// `MySQL` TEXT defaults are omitted for compatibility; `PostgreSQL` and `SQLite` receive `{}`.
+/// `MySQL` text defaults are omitted for compatibility; `PostgreSQL` and `SQLite` receive `{}`.
+/// A column a released migration created with this helper before #713 is a `MySQL` `text`: a
+/// product raises it with a migration of its own.
 pub fn json_text_column_for_final_schema<T: IntoIden>(
     manager: &SchemaManager<'_>,
     name: T,
@@ -62,8 +66,7 @@ fn json_text_column_for_final_schema_backend<T: IntoIden>(
     backend: DatabaseBackend,
     name: T,
 ) -> ColumnDef {
-    let mut column = ColumnDef::new(name);
-    column.text();
+    let mut column = ColumnDef::new_with_type(name, crate::ddl::large_text_type(backend));
 
     if backend == DatabaseBackend::MySql {
         column.not_null();
@@ -71,13 +74,6 @@ fn json_text_column_for_final_schema_backend<T: IntoIden>(
         column.not_null().default("{}");
     }
 
-    column
-}
-
-/// Builds a nullable JSON-text column suitable for a later data backfill.
-pub fn nullable_json_text_column_for_backfill<T: IntoIden>(name: T) -> ColumnDef {
-    let mut column = ColumnDef::new(name);
-    column.text().null();
     column
 }
 
@@ -176,7 +172,7 @@ mod tests {
                 ExampleTable::Options,
             ),
         );
-        assert!(mysql.contains("text NOT NULL"));
+        assert!(mysql.contains("mediumtext NOT NULL"), "{mysql}");
         assert!(!mysql.contains("DEFAULT"));
 
         for backend in [DatabaseBackend::Postgres, DatabaseBackend::Sqlite] {
@@ -184,17 +180,25 @@ mod tests {
                 backend,
                 json_text_column_for_final_schema_backend(backend, ExampleTable::Options),
             );
-            assert!(sql.contains("NOT NULL"));
+            assert!(sql.contains("text NOT NULL"), "{sql}");
+            assert!(!sql.contains("mediumtext"), "{sql}");
             assert!(sql.contains("DEFAULT '{}'"));
         }
     }
 
     #[test]
-    fn nullable_json_backfill_column_stays_nullable() {
+    fn a_large_text_for_a_backfill_stays_nullable() {
         let sql = create_table_sql(
             DatabaseBackend::Postgres,
-            nullable_json_text_column_for_backfill(ExampleTable::Options),
+            crate::ddl::large_text(DatabaseBackend::Postgres, ExampleTable::Options),
         );
+        assert!(sql.contains("\"options\" text"), "{sql}");
         assert!(!sql.contains("NOT NULL"));
+        let mysql = create_table_sql(
+            DatabaseBackend::MySql,
+            crate::ddl::large_text(DatabaseBackend::MySql, ExampleTable::Options),
+        );
+        assert!(mysql.contains("`options` mediumtext"), "{mysql}");
+        assert!(!mysql.contains("NOT NULL"), "{mysql}");
     }
 }

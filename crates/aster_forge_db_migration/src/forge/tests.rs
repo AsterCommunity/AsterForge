@@ -180,3 +180,31 @@ fn binary_keys_are_valid_column_definitions() {
         "{sqlite}"
     );
 }
+
+/// The text size classes (#713): a short text is `varchar(n)` everywhere, a large text is
+/// `mediumtext` on `MySQL`, where `text` holds 65,535 bytes, and `text` elsewhere.
+#[test]
+fn text_size_classes_render_per_backend() {
+    let table = |backend| {
+        Table::create()
+            .table(Alias::new("aster_forge_docs"))
+            .col(ddl::short_text("title", 255).not_null())
+            .col(ddl::large_text(backend, "body").not_null())
+            .to_owned()
+    };
+    let mysql = table(DatabaseBackend::MySql).to_string(MysqlQueryBuilder);
+    assert!(mysql.contains("`title` varchar(255) NOT NULL"), "{mysql}");
+    assert!(mysql.contains("`body` mediumtext NOT NULL"), "{mysql}");
+    let postgres = table(DatabaseBackend::Postgres).to_string(PostgresQueryBuilder);
+    assert!(
+        postgres.contains("\"title\" varchar(255) NOT NULL"),
+        "{postgres}"
+    );
+    assert!(postgres.contains("\"body\" text NOT NULL"), "{postgres}");
+    let sqlite = table(DatabaseBackend::Sqlite).to_string(SqliteQueryBuilder);
+    assert!(
+        sqlite.contains("\"title\" varchar(255) NOT NULL"),
+        "{sqlite}"
+    );
+    assert!(sqlite.contains("\"body\" text NOT NULL"), "{sqlite}");
+}

@@ -5,6 +5,7 @@
 //! userinfo retrieval, safe endpoint diagnostics, and JSON claim extraction with dotted-path and
 //! JSON-pointer support.
 
+use aster_forge_utils::text::FreeText;
 use async_trait::async_trait;
 use base64::Engine as _;
 use rand::RngExt;
@@ -560,7 +561,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| super::truncate_to_utf8_boundary(&value, OAUTH2_SNAPSHOT_MAX_LEN))
+        .map(|value| FreeText::bytes(&value, OAUTH2_SNAPSHOT_MAX_LEN).into_string())
 }
 
 #[cfg(test)]
