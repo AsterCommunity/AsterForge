@@ -51,15 +51,9 @@ async fn restricted_session(
     flag: &str,
     restriction: Restriction,
 ) -> String {
-    let account = create_with(
-        db,
-        store,
-        username,
-        &format!("{username}@example.com"),
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let account = create_with(db, store, username, &format!("{username}@example.com"))
+        .await
+        .account();
     execute(
         db,
         &format!(
@@ -141,15 +135,9 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
         ("david", "status = 'disabled'"),
         ("erinn", "email_standing = 'awaiting_activation'"),
     ] {
-        let account = create_with(
-            &db,
-            &store,
-            username,
-            &format!("{username}@example.com"),
-            NewStanding::Assumed,
-        )
-        .await
-        .account();
+        let account = create_with(&db, &store, username, &format!("{username}@example.com"))
+            .await
+            .account();
         browsers.push(live_session(&db, &account, T0).await.0.access_token);
         bearers.push(bearer_session(&db, &account, T0, KEEP).await.1);
         execute(
