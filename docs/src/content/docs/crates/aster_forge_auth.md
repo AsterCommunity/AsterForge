@@ -1062,7 +1062,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: Skipped |
 | any live | refused: Skipped |
 
-#### FinishAccessReview
+#### FinishAccessReview (in a session opened by PasswordReset)
 
 | State | Outcome |
 | --- | --- |
@@ -1072,6 +1072,18 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
 | live: Active, Unchecked / Assumed / Proven, access review Done | refused: NothingToDo |
 | live: Active, Unchecked / Assumed / Proven, access review Due | → access review Done; write FinishAccessReview; sessions CarryOver; audit access_review_finished |
+| live: Disabled | refused: MayNotSignIn |
+
+#### FinishAccessReview (in a session opened by SignIn)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, access review Done | refused: NothingToDo |
+| live: Active, Unchecked / Assumed / Proven, access review Due | refused: NotTheResetSession |
 | live: Disabled | refused: MayNotSignIn |
 
 <!-- lifecycle-table:end -->

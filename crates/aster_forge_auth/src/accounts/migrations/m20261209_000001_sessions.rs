@@ -80,7 +80,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(
             ColumnDef::new(Alias::new(names::SESSION_OPENED_BY_RESET))
                 .boolean()
-                .not_null(),
+                .not_null()
+                .default(false),
         )
         .check(kind_check())
         .to_owned()

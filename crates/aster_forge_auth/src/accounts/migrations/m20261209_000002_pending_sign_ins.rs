@@ -66,7 +66,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(
             ColumnDef::new(Alias::new(names::PENDING_OPENED_BY_RESET))
                 .boolean()
-                .not_null(),
+                .not_null()
+                .default(false),
         )
         .to_owned()
 }

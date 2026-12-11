@@ -771,6 +771,12 @@ async fn access_review_contract(backend: Backend) {
         backend,
     ))
     .await;
+    Box::pin(access_review::another_session_cannot_finish_the_review(
+        backend,
+    ))
+    .await;
+    Box::pin(access_review::a_second_reset_moves_the_review_to_its_session(backend)).await;
+    Box::pin(access_review::a_reset_sign_in_waiting_for_its_code_stays_the_resets(backend)).await;
 }
 
 /// The flows' futures fit the stack budget (`flows/stack.rs`).
