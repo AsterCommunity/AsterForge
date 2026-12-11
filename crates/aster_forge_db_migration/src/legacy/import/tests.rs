@@ -1,7 +1,9 @@
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::sql::Nulls;
-use super::{DerivedColumn, DerivedValue, LegacyImport, LegacyImportError};
+use super::{
+    ByteLimit, DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, OversizedValue,
+};
 
 const CASE_INSENSITIVE: [DatabaseBackend; 2] = [DatabaseBackend::Sqlite, DatabaseBackend::MySql];
 
@@ -118,6 +120,99 @@ fn computed_columns_are_not_derived_in_sql() {
             import.source_value(backend, "digest"),
             format!("s.{}", super::sql::quote(backend, "digest")),
             "{backend:?}"
+        );
+    }
+}
+
+/// The refusal names each row, its length and the limit, and tells the operator what to do; it
+/// never contains the value.
+#[test]
+fn an_oversized_value_is_named_without_its_value() {
+    let error = LegacyImportError::TooLong {
+        legacy_table: "system_config".to_owned(),
+        target: "aster_forge_system_config",
+        column: "value",
+        named_by: "key",
+        max_bytes: 65_535,
+        values: vec![
+            OversizedValue {
+                row: "mail_template".to_owned(),
+                bytes: 70_000,
+            },
+            OversizedValue {
+                row: "site_banner".to_owned(),
+                bytes: 65_536,
+            },
+        ],
+    };
+    assert_eq!(
+        error.to_string(),
+        "system_config.value holds values longer than the 65535 bytes aster_forge_system_config \
+         stores (key 'mail_template' is 70000 bytes, key 'site_banner' is 65536 bytes); shorten \
+         them in system_config and run the migration again"
+    );
+}
+
+const fn limit(column: &'static str, named_by: &'static str) -> ByteLimit {
+    ByteLimit {
+        column,
+        max_bytes: 8,
+        named_by,
+    }
+}
+
+/// A byte limit names copied (optional ones included) or SQL-derived columns only: a computed
+/// column or one the import does not know is refused before anything is read.
+#[test]
+fn byte_limits_name_mapped_columns() {
+    const MAPPED: [&[ByteLimit]; 3] = [
+        &[limit("name", "name")],
+        &[limit("thing_key", "name")],
+        &[limit("note", "thing_key")],
+    ];
+    const UNMAPPED: [(&[ByteLimit], &str); 3] = [
+        (&[limit("digest", "name")], "digest"),
+        (&[limit("name", "unknown")], "unknown"),
+        (&[limit("old_id", "name")], "old_id"),
+    ];
+    let base = || {
+        LegacyImport::new("legacy_things", "aster_forge_things", &["name"], &["id"])
+            .optional_columns(&["note"])
+            .derived_columns(&[
+                DerivedColumn {
+                    column: "thing_key",
+                    value: DerivedValue::PrefixedText {
+                        prefix: "legacy:",
+                        from: "old_id",
+                    },
+                },
+                DerivedColumn {
+                    column: "digest",
+                    value: DerivedValue::ComputedBytes {
+                        from: &["name"],
+                        compute: |_| Ok(Vec::new()),
+                    },
+                },
+            ])
+    };
+    let backend = DatabaseBackend::Postgres;
+    for limits in MAPPED {
+        base()
+            .byte_limits(limits)
+            .check_limits_mapped(backend)
+            .expect("mapped");
+    }
+    for (limits, unmapped) in UNMAPPED {
+        let error = base()
+            .byte_limits(limits)
+            .check_limits_mapped(backend)
+            .expect_err("unmapped");
+        assert!(
+            matches!(
+                &error,
+                LegacyImportError::UnmappedByteLimit { column, .. } if *column == unmapped
+            ),
+            "{error:?}"
         );
     }
 }

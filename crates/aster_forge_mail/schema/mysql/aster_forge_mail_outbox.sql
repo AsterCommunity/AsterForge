@@ -17,7 +17,7 @@ item `id` bigint NOT NULL AUTO_INCREMENT
 item `idempotency_key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `last_error` text
 item `next_attempt_at` datetime(6) NOT NULL
-item `payload_json` text NOT NULL
+item `payload_json` mediumtext NOT NULL
 item `processing_started_at` datetime(6) DEFAULT NULL
 item `request_digest` binary(32) NOT NULL
 item `sent_at` datetime(6) DEFAULT NULL

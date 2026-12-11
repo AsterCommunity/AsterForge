@@ -1,6 +1,7 @@
 //! Fitting free text into its columns (#457). Clients choose these values, so refusing one would
 //! let a client keep its action out of the audit log, or fail the product's operation.
 
+use aster_forge_utils::text::FreeText;
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -71,41 +72,26 @@ impl AuditLogTruncation {
     }
 }
 
-/// Replaces every NUL of `text`; whether there was one.
-fn replace_nul(text: &mut String) -> bool {
-    let found = text.contains('\0');
-    if found {
-        *text = text.replace('\0', "\u{FFFD}");
-    }
-    found
-}
-
-/// The characters `value` had, if it had to change.
+/// The characters `value` had, if it had to change ([`FreeText::chars`]).
 fn fit_text(value: &mut Option<String>, max_characters: usize) -> Option<u64> {
-    let text = value.as_mut()?;
-    let replaced = replace_nul(text);
-    let cut = text.char_indices().nth(max_characters).map(|(at, _)| at);
-    if !replaced && cut.is_none() {
-        return None;
-    }
-    let characters = text.chars().count();
-    if let Some(at) = cut {
-        text.truncate(at);
-        // The record waits in memory; a client chose how much was cut.
-        text.shrink_to_fit();
-    }
-    Some(characters as u64)
+    let fitted = FreeText::chars(value.as_deref()?, max_characters);
+    let characters = fitted.original_len()?;
+    *value = Some(fitted.into_string());
+    Some(u64::try_from(characters).unwrap_or(u64::MAX))
 }
 
-/// The bytes `details` had, if they had to change.
+/// The bytes `details` had, if they had to change: NUL replaced ([`FreeText::bytes`]), and
+/// details over [`AUDIT_LOG_DETAILS_MAX_BYTES`] replaced whole by a marker (cutting JSON would
+/// break it).
 fn fit_details(details: &mut Option<String>) -> Option<u64> {
-    let text = details.as_mut()?;
-    let bytes = text.len();
-    let replaced = replace_nul(text);
-    if text.len() > AUDIT_LOG_DETAILS_MAX_BYTES {
-        *text = format!(r#"{{"truncated":true,"original_bytes":{bytes}}}"#);
-    } else if !replaced {
-        return None;
+    let text = details.as_deref()?;
+    let bytes = u64::try_from(text.len()).unwrap_or(u64::MAX);
+    let fitted = FreeText::bytes(text, usize::MAX);
+    if fitted.as_str().len() > AUDIT_LOG_DETAILS_MAX_BYTES {
+        *details = Some(format!(r#"{{"truncated":true,"original_bytes":{bytes}}}"#));
+    } else {
+        fitted.original_len()?;
+        *details = Some(fitted.into_string());
     }
-    Some(bytes as u64)
+    Some(bytes)
 }

@@ -414,7 +414,8 @@ async fn a_released_claims_error_respects_the_error_cap() {
         [(
             2,
             0,
-            crate::truncate_error("mail outbox claim released unsent", 16)
+            crate::MailOutboxRetryPolicy::new(3, 16)
+                .truncate_error("mail outbox claim released unsent")
         )]
     );
     assert_eq!(retried[0].2.chars().count(), 16);

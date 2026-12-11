@@ -64,8 +64,33 @@ Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
 cutover: stop old instances before the new one migrates. (#139)
 
+The `system_config` adoption stops on a legacy value over 65,535 bytes (possible only on
+`PostgreSQL` and `SQLite`): the error names the key, its length and the cap; shorten it in
+`system_config` and run the migrations again (#713).
+
 ### Added
 
+- **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
+  `aster_forge_utils`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
+  `ddl::large_text(backend, column)` / `ddl::large_text_type(backend)` (`mediumtext` on `MySQL`,
+  16,777,215 bytes; `text` elsewhere; nullable unless `.not_null()`) join `ddl::binary_key`; the
+  `ddl` module documents each class's limit per backend. `testing::EntityTable::large_text(column)`
+  declares a large text for the schema-equals-entity check.
+  `aster_forge_utils::text::FreeText::{chars, bytes}` is the one way a store writes free text:
+  NUL (which `PostgreSQL` refuses in text) becomes U+FFFD, the text is cut at a character boundary
+  to its column's limit in characters or bytes, and `original_len()` reports what changed. The
+  audit store's NUL and length fitting and external auth's provider snapshots go through it.
+  `aster_forge_mail`: a payload over 1 MiB is refused before any statement
+  (`MailOutboxField::Payload`, `MailOutboxFieldProblem::TooLong`), and `payload_json` is a large
+  text. `aster_forge_config`: a value over 65,535 bytes is refused before it is written
+  (`SystemConfigStoreError::ValueTooLarge`), so every backend refuses it alike; the legacy
+  `system_config` import refuses one the same way (below). `aster_forge_db_migration`:
+  `LegacyImport::byte_limits(&[ByteLimit { column, max_bytes, named_by }])` refuses legacy values
+  longer than the Forge column stores (measured as the copy writes them, derived columns
+  included; a limit naming an unmapped column is `LegacyImportError::UnmappedByteLimit`) before
+  anything changes
+  (`LegacyImportError::TooLong`, listing each row's `named_by` value and length as
+  `OversizedValue`s), so an import never cuts a value.
 - **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
   `sessions.count_live_in(conn, SessionCredential::Browser)` and
   `count_live_in(conn, SessionCredential::Bearer)` return how many sessions `Sessions::live`
@@ -2030,6 +2055,31 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`json_text_column_for_final_schema` is large text, and `nullable_json_text_column_for_backfill`
+  is gone (breaking, `aster_forge_db_migration`, #713)** — the final-schema helper creates
+  `mediumtext` on `MySQL` (16 MiB) instead of `text` (64 KiB, whose strict mode fails a longer
+  write); a backfill's nullable first step is `ddl::large_text(backend, name)`. A product
+  migration released before this creates the new type on a fresh install while an upgraded
+  database keeps its `text`: raise those columns with a product migration. AsterDrive:
+  `storage_policy_credentials.metadata`, `storage_policy_authorization_flows.context` and
+  `storage_connector_application_configs.metadata` (`external_auth_providers.options` stays `text`
+  on a fresh install too: its migration's `enforce_provider_options_not_null` modifies it back).
+- **Config values are capped at 65,535 bytes on every backend (breaking, `aster_forge_config`,
+  #713)** — `SystemConfigStoreError` gains `ValueTooLarge { key, max_bytes }` (no
+  `#[non_exhaustive]`: products keep their exhaustive matches and map it to a validation error).
+  `upsert_in`/`upsert`, `rewrite_value_in` (only a rewrite that changes the value; a stored value
+  it leaves unchanged passes whatever its length) and `ensure_system_value_if_missing` refuse a value over `SYSTEM_CONFIG_VALUE_MAX_BYTES` before it
+  is written. `MySQL` already refused it in strict mode; on `PostgreSQL` and `SQLite` a longer
+  value was stored before. The legacy `system_config` import fails on such a value, naming its key,
+  its length and the cap: shorten it in `system_config` and run the migration again.
+  A registry default over the cap is the registry's mistake: `ensure_defaults` returns
+  `InvalidRegistry` with `ConfigValueProblem::TooLarge` (a new variant), not `ValueTooLarge`.
+  `LegacyImportError` gains `TooLong` and `UnmappedByteLimit`. `aster_forge_mail`: a payload over 1 MiB
+  (`MAIL_OUTBOX_PAYLOAD_MAX_BYTES`) is refused as `MailOutboxField::Payload` /
+  `MailOutboxFieldProblem::TooLong`.
+- **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::
+  truncate_error` cuts through `aster_forge_utils::text::FreeText`, which also replaces NUL;
+  external auth's provider snapshots replace NUL the same way.
 - **Metrics and middleware flags are enums (breaking, #687)** — `MetricsRecorder` takes
   `record_http_stream_failure(.., failure: StreamFailure::{Cancelled, Transport})` instead of
   `cancelled: bool`, and `role_readiness(RoleReadiness::{Ready, NotReady})` instead of `ready: bool`
