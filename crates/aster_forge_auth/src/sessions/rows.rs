@@ -4,7 +4,10 @@ use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, QueryFilter as _};
+use sea_orm::{
+    ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
+    QueryFilter as _,
+};
 
 use super::SessionCredential;
 use super::entity::{self as session, Column};
@@ -81,14 +84,53 @@ pub(super) fn current_pair(row: &session::Model) -> Option<CurrentPair> {
     })
 }
 
-/// Whether `row` is a live session of `account` at `now`: not revoked, not expired, issued at the
-/// account's current version, and the account may sign in.
+/// Whether `row` itself is live at `now`: not revoked, and not past its refresh expiry. The
+/// session's half of [`is_live`]; [`live_rows`] is the same in SQL and [`ended_rows`] its
+/// negation, so change the three together.
+fn row_live(row: &session::Model, now: DateTime<Utc>) -> bool {
+    row.revoked_at.is_none() && now < row.refresh_expires_at
+}
+
+/// The rows [`row_live`] accepts at `now`, in SQL: every read and revoke of live rows starts here.
+pub(super) fn live_rows(now: DateTime<Utc>) -> Condition {
+    Condition::all()
+        .add(Column::RevokedAt.is_null())
+        .add(Column::RefreshExpiresAt.gt(now))
+}
+
+/// The rows [`row_live`] refuses at `now`, in SQL: what the cleanup deletes. A revoked row stays
+/// revoked, and an expired one can no longer be refreshed, so an ended row never lives again.
+pub(super) fn ended_rows(now: DateTime<Utc>) -> Condition {
+    Condition::any()
+        .add(Column::RevokedAt.is_not_null())
+        .add(Column::RefreshExpiresAt.lte(now))
+}
+
+/// Whether `row` is a live session of `account` at `now`: the row is live ([`row_live`]), issued
+/// at the account's current version, and the account may sign in. [`count_live`] is the same rule
+/// in SQL: change the two together (`tests/sessions/count.rs` runs each clause through both).
 pub(super) fn is_live(row: &session::Model, account: &Account, now: DateTime<Utc>) -> bool {
     row.account_id == account.id().get()
-        && row.revoked_at.is_none()
-        && now < row.refresh_expires_at
+        && row_live(row, now)
         && u64::try_from(row.session_version).ok() == Some(account.session_version().value())
         && account.may_sign_in()
+}
+
+/// How many sessions of `credential` are live at `now`, by [`is_live`]'s rule in one statement on
+/// `conn`: the row is live ([`live_rows`]), and its account is live, may sign in and is still at
+/// the session's version (the account's half is `accounts::rows`', since its entity is private
+/// there).
+pub(super) async fn count_live(
+    conn: &impl ConnectionTrait,
+    credential: SessionCredential,
+    now: DateTime<Utc>,
+) -> Result<u64> {
+    Ok(session::Entity::find()
+        .filter(Column::Kind.eq(credential_name(credential)))
+        .filter(live_rows(now))
+        .filter(crate::accounts::rows::of_accounts_at_their_version())
+        .count(conn)
+        .await?)
 }
 
 /// Locks the session row `id` (`FOR UPDATE` on `PostgreSQL` and `MySQL`; `SQLite` holds the
@@ -123,10 +165,7 @@ pub(super) async fn revoke_live(
     now: DateTime<Utc>,
     which: LiveOf<'_>,
 ) -> Result<u64> {
-    let mut live = Condition::all()
-        .add(Column::AccountId.eq(account.get()))
-        .add(Column::RevokedAt.is_null())
-        .add(Column::RefreshExpiresAt.gt(now));
+    let mut live = live_rows(now).add(Column::AccountId.eq(account.get()));
     match which {
         LiveOf::Every => {}
         LiveOf::BrowserBut(except) => {

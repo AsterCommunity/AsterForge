@@ -64,6 +64,8 @@ bearer 会话（启动器）和浏览器会话在同一张表里，用 `kind` �
 
 `SessionTokens::new` 在启动时用一对探针 token 做签发再验证的往返，签发器和验证器的 domain 或 key 不一致就拒绝启动（`SessionTokensError`）；不要把它改回不检查的构造函数。`revoke_others_in`、`sign_out_in` 只接受 `HeldSession`（账号锁和它的活会话是一个值），不要加回分别传锁和会话的签名。
 
+会话行自己的有效条件（未吊销、未过期）只有一份：`sessions/rows.rs` 里的 `row_live`（Rust）、`live_rows`（SQL，计数、列表、吊销、bearer 上限都从它出发）和 `ended_rows`（它的否定，清理用），三者并排写、一起改。`Sessions::count_live_in` 是 `is_live` 的 SQL 形式：会话那一半是 `live_rows`，账号那一半在 `accounts/rows.rs` 的 `of_accounts_at_their_version`（从 `live()` 出发，邮箱状态的白名单由穷举的 `StandingKind::may_sign_in` 从 `StandingKind::ALL` 筛出；`StandingKind` 和 `ALL` 由 `list.rs` 里的 `standing_kinds!` 从同一份变体列表生成，新状态不会漏在 `ALL` 外面，也必须在 `may_sign_in` 里表态；不要手写黑名单，也不要把 `ALL` 改回手写数组），`tests/sessions/count.rs` 让每个条件单独决定一个会话。不要给计数另写一套“有效”（比如只看吊销和过期），也不要让它固定读 store 自己的连接：产品传 reader 或只读快照。
+
 会话证明只能从 `Sessions::live` 的结果造出来；不要加回从 token 和账号直接造证明的构造函数，也不要给产品签 token 的公开入口。
 
 产品配置里的时长和数量一律是 `aster_forge_utils::setting::Bounded<B>`（#475，#478 起与产品的有界设置同一个类型）：新设置在 `setting.rs` 加一个标记类型（`Bounds` 的范围和 `NAME`、越界常量的 compile_fail doctest、`setting/tests.rs` 里的范围断言），不要让公开 API 接收裸秒数或裸数量、加 `from_secs(u32) -> Result` 之类的第二个运行期入口，或用声明宏生成 newtype。签发时长只随每次签发传入（`TokenLifetimes`），不要放回 `JwtDomain`。

@@ -1,6 +1,12 @@
 //! PROPFIND `propname`: RFC 4918 §9.1 returns property names only, so the provider is asked for
 //! exactly the value groups some name depends on, and the response bytes stay fixed.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A product snapshot that only answers the value groups the requirements selected, as a product

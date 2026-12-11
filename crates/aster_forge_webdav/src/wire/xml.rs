@@ -550,7 +550,8 @@ fn parse_expand_property_selection<S: AsRef<[u8]>>(
         .map(|child| {
             parse_expand_property_selection(
                 child,
-                depth + 1,
+                // At most `maximum_depth` (checked on entry), so this never saturates.
+                depth.saturating_add(1),
                 maximum_depth,
                 maximum_properties,
                 count,

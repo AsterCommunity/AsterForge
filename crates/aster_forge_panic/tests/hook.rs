@@ -1,5 +1,12 @@
 //! Panic-hook contracts: install outcomes, output policies, diagnostic sinks, report
 //! writing, and resilience to closed or broken stderr streams.
+#![expect(
+    clippy::exit,
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 use aster_forge_panic::{
     DiagnosticSink, InstallOutcome, PanicHookConfig, PanicOutput, PublicDiagnostic, ReportWriter,
     StderrFallback, install_panic_hook,

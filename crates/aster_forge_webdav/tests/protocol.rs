@@ -1,5 +1,7 @@
 //! Contract tests for protocol methods: request headers, preconditions, and method dispatch tables.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::collections::HashMap;
 use std::sync::Mutex;
 

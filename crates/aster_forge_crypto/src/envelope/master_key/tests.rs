@@ -1,3 +1,8 @@
+#![expect(
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "test code: a panic fails the test"
+)]
 use super::*;
 
 const KEY: &str = "forge-secret-envelope-test-master-key";

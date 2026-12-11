@@ -35,6 +35,11 @@ pub use tls::require_tls;
 
 #[cfg(test)]
 mod test_support {
+    #![expect(
+        clippy::arithmetic_side_effects,
+        reason = "test code: a panic fails the test"
+    )]
+
     /// A token in the test URLs, which no rendering of an error may show.
     pub const CANARY: &str = "canary-token";
 

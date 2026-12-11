@@ -1,3 +1,8 @@
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::{REVERSE_DNS_MAX_LEN, REVERSE_DNS_MAX_SEGMENT_LEN, ReverseDns, ReverseDnsError};
 
 const FORGE: ReverseDns = ReverseDns::new("com.astercosm.forge");

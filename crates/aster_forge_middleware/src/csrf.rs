@@ -484,16 +484,30 @@ pub(crate) fn request_origin(scheme: &str, host: &str) -> Result<String> {
         "request host is too long",
         CsrfErrorKind::RequestHostInvalid,
     )?;
-    normalize_origin(
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
+                  nothing a caller branches on, and the request's value never reaches the error \
+                  (R1)"
+    )]
+    let origin = normalize_origin(
         &format!("{scheme}://{host}"),
         CsrfErrorKind::RequestHostInvalid,
     )
-    .map_err(|_| CsrfError::new(CsrfErrorKind::RequestHostInvalid, "invalid request host"))
+    .map_err(|_| CsrfError::new(CsrfErrorKind::RequestHostInvalid, "invalid request host"))?;
+    Ok(origin)
 }
 
 fn normalize_origin(origin: &str, kind: CsrfErrorKind) -> Result<String> {
-    aster_forge_utils::url::normalize_origin(origin, false)
-        .map_err(|_| CsrfError::new(kind, "invalid origin"))
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
+                  nothing a caller branches on, and the request's value never reaches the error \
+                  (R1)"
+    )]
+    let origin = aster_forge_utils::url::normalize_origin(origin, false)
+        .map_err(|_| CsrfError::new(kind, "invalid origin"))?;
+    Ok(origin)
 }
 
 fn origin_is_trusted(origin: &str, request_origin: &str, public_site_origins: &[String]) -> bool {
@@ -530,13 +544,12 @@ fn ensure_value_len(
 }
 
 fn origin_from_url(url: &str) -> Result<String> {
-    let scheme_end = url.find("://").ok_or_else(|| {
+    let (scheme, rest) = url.split_once("://").ok_or_else(|| {
         CsrfError::new(
             CsrfErrorKind::RequestSchemeInvalid,
             "invalid Referer header",
         )
     })?;
-    let scheme = &url[..scheme_end];
     ensure_value_len(
         scheme,
         MAX_REQUEST_SCHEME_LEN,
@@ -544,13 +557,9 @@ fn origin_from_url(url: &str) -> Result<String> {
         CsrfErrorKind::RequestSchemeInvalid,
     )?;
 
-    let authority_start = scheme_end + 3;
-    let authority_tail = &url[authority_start..];
-    let authority_end = authority_tail
-        .char_indices()
-        .find_map(|(idx, ch)| matches!(ch, '/' | '?' | '#').then_some(authority_start + idx))
-        .unwrap_or(url.len());
-    let authority = &url[authority_start..authority_end];
+    let authority = rest
+        .split_once(['/', '?', '#'])
+        .map_or(rest, |(authority, _)| authority);
     ensure_value_len(
         authority,
         MAX_REFERER_AUTHORITY_LEN,
@@ -558,7 +567,13 @@ fn origin_from_url(url: &str) -> Result<String> {
         CsrfErrorKind::RequestRefererInvalid,
     )?;
 
-    normalize_origin(
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`CsrfError` is a kind and fixed text by design; the origin parser's error adds \
+                  nothing a caller branches on, and the request's value never reaches the error \
+                  (R1)"
+    )]
+    let origin = normalize_origin(
         &format!("{}://{}", scheme.to_ascii_lowercase(), authority),
         CsrfErrorKind::RequestRefererInvalid,
     )
@@ -567,7 +582,8 @@ fn origin_from_url(url: &str) -> Result<String> {
             CsrfErrorKind::RequestRefererInvalid,
             "invalid Referer header",
         )
-    })
+    })?;
+    Ok(origin)
 }
 
 /// Compares decoded double-submit values in constant time for equal-length tokens.

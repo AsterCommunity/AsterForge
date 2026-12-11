@@ -205,7 +205,9 @@ fn expand_response_item<'a, P: DavExpandPropertyProvider, C: DavCancellation>(
                             provider,
                             value,
                             selection,
-                            depth + 1,
+                            // At most `maximum_expansion_depth` (checked on entry), so this
+                            // never saturates.
+                            depth.saturating_add(1),
                             limits,
                             cancellation,
                             state,
@@ -376,7 +378,19 @@ fn value_error(error: &XmlError) -> DavExpandPropertyError {
             | XmlSafetyError::TooDeep
             | XmlSafetyError::TooManyNamespaces,
         ) => DavMultiStatusErrorKind::OutputLimitExceeded,
-        _ => DavMultiStatusErrorKind::Xml,
+        XmlError::Safety(
+            XmlSafetyError::InvalidPolicy
+            | XmlSafetyError::ExternalEntity
+            | XmlSafetyError::TooManyElements
+            | XmlSafetyError::TooManyAttributes
+            | XmlSafetyError::TextTooLarge
+            | XmlSafetyError::TooManyEvents
+            | XmlSafetyError::InvalidEncoding
+            | XmlSafetyError::Malformed,
+        )
+        | XmlError::InvalidXml(_)
+        | XmlError::InvalidData(_)
+        | XmlError::Io(_) => DavMultiStatusErrorKind::Xml,
     })
 }
 

@@ -5,6 +5,11 @@
 //! statements of a path walk, and stamps each target with the number of the resolution that made
 //! it. The lock reads then show which resolution they were given.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;

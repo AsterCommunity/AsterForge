@@ -1,5 +1,11 @@
 //! Well-formedness rules of XML 1.0 (Fifth Edition) and Namespaces in XML 1.0 that every
 //! complete-document entry point enforces: the event scanner, the arena DOM and the stream reader.
+
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::io::{BufReader, Cursor};
 
 use aster_forge_xml::{

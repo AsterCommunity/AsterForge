@@ -1,4 +1,8 @@
 //! QQ Connect's replies: errors arrive with HTTP 200 and a numeric code.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 use crate::ProviderFailure;

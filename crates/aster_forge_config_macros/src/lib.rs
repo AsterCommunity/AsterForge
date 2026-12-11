@@ -47,14 +47,14 @@ fn expand(input: DeriveInput) -> syn::Result<proc_macro2::TokenStream> {
     let fields = match input.data {
         Data::Struct(data) => match data.fields {
             Fields::Named(fields) => fields.named,
-            _ => {
+            Fields::Unnamed(_) | Fields::Unit => {
                 return Err(syn::Error::new_spanned(
                     name,
                     "ValidateConfig requires a struct with named fields",
                 ));
             }
         },
-        _ => {
+        Data::Enum(_) | Data::Union(_) => {
             return Err(syn::Error::new_spanned(
                 name,
                 "ValidateConfig requires a struct",

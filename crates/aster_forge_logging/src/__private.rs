@@ -24,13 +24,12 @@ pub const fn name_is_allowed(name: &str) -> bool {
 #[must_use]
 pub const fn alias_refusal(name: &str) -> &'static str {
     let name = unraw(name);
-    let aliases = crate::fields::ALIASES;
-    let mut index = 0;
-    while index < aliases.len() {
-        if bytes_equal(aliases[index].name().as_bytes(), name) {
-            return aliases[index].refusal();
+    let mut aliases = crate::fields::ALIASES;
+    while let [alias, rest @ ..] = aliases {
+        if bytes_equal(alias.name().as_bytes(), name) {
+            return alias.refusal();
         }
-        index += 1;
+        aliases = rest;
     }
     ""
 }
@@ -40,13 +39,12 @@ pub const fn alias_refusal(name: &str) -> &'static str {
 #[must_use]
 pub const fn duration_unit_is_allowed(name: &str) -> bool {
     let name = unraw(name);
-    let suffixes = crate::fields::REFUSED_DURATION_SUFFIXES;
-    let mut index = 0;
-    while index < suffixes.len() {
-        if ends_with(name, suffixes[index].as_bytes()) {
+    let mut suffixes = crate::fields::REFUSED_DURATION_SUFFIXES;
+    while let [suffix, rest @ ..] = suffixes {
+        if ends_with(name, suffix.as_bytes()) {
             return false;
         }
-        index += 1;
+        suffixes = rest;
     }
     true
 }
@@ -65,48 +63,48 @@ const fn unraw(name: &str) -> &[u8] {
 }
 
 const fn contains(list: &[&str], name: &[u8]) -> bool {
-    let mut index = 0;
-    while index < list.len() {
-        if bytes_equal(list[index].as_bytes(), name) {
+    let mut list = list;
+    while let [entry, rest @ ..] = list {
+        if bytes_equal(entry.as_bytes(), name) {
             return true;
         }
-        index += 1;
+        list = rest;
     }
     false
 }
 
 const fn ends_with(name: &[u8], suffix: &[u8]) -> bool {
-    if name.len() < suffix.len() {
-        return false;
+    match name.split_at_checked(name.len().saturating_sub(suffix.len())) {
+        Some((_, tail)) => bytes_equal(tail, suffix),
+        None => false,
     }
-    let (_, tail) = name.split_at(name.len() - suffix.len());
-    bytes_equal(tail, suffix)
 }
 
 /// Whether `message` is a plain literal: no `{` or `}`, so no placeholder or inline capture.
 #[must_use]
 pub const fn message_is_plain(message: &str) -> bool {
-    let bytes = message.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == b'{' || bytes[index] == b'}' {
+    let mut bytes = message.as_bytes();
+    while let [byte, rest @ ..] = bytes {
+        if *byte == b'{' || *byte == b'}' {
             return false;
         }
-        index += 1;
+        bytes = rest;
     }
     true
 }
 
 const fn bytes_equal(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
+    let (mut left, mut right) = (left, right);
+    loop {
+        match (left, right) {
+            ([], []) => return true,
+            ([left_byte, left_rest @ ..], [right_byte, right_rest @ ..]) => {
+                if *left_byte != *right_byte {
+                    return false;
+                }
+                (left, right) = (left_rest, right_rest);
+            }
+            ([], [_, ..]) | ([_, ..], []) => return false,
         }
-        index += 1;
     }
-    true
 }

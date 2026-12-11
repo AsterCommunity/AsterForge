@@ -48,6 +48,11 @@ impl ReportWriter for PrivateReportWriter {
             .file
             .as_ref()
             .ok_or_else(|| io::Error::other("private report unavailable"))?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the `TryLockError` holds the file's guard, which cannot become an \
+                      `io::Error` source"
+        )]
         let mut file = file
             .try_lock()
             .map_err(|_| io::Error::new(io::ErrorKind::WouldBlock, "private report busy"))?;
@@ -77,7 +82,7 @@ fn open_private(path: &Path) -> io::Result<File> {
         let name = match component {
             Component::RootDir | Component::CurDir => continue,
             Component::Normal(name) => name,
-            _ => return Err(invalid()),
+            Component::Prefix(_) | Component::ParentDir => return Err(invalid()),
         };
         if components.peek().is_some() {
             directory = fs::openat(&directory, name, flags, Mode::empty())?;

@@ -461,11 +461,7 @@ where
     }
 
     fn validate_namespace_item(&self, item: &LinuxNamespaceItem) -> Result<()> {
-        item.mutation_intent()
-            .validate_for_persistence()
-            .map_err(|_| LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "namespace item returned an invalid mutation intent",
-            })?;
+        item.mutation_intent().validate_for_persistence()?;
         if item.item().is_root()
             || item.item().key() != item.inode_record().key()
             || item.inode_record().inode() == crate::LINUX_ROOT_INODE
@@ -557,11 +553,7 @@ where
         let item = created.item();
         let record = created.inode_record();
         let intent = created.mutation_intent();
-        intent.validate_for_persistence().map_err(|_| {
-            LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "namespace store returned an invalid durable mutation intent",
-            }
-        })?;
+        intent.validate_for_persistence()?;
         if item.kind() != CloudItemKind::File || item.is_root() {
             return Err(LinuxCloudFilesError::InvalidBackendResponse {
                 reason: "namespace store create did not return a non-root regular file",

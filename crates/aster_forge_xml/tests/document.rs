@@ -1,4 +1,11 @@
 //! Document tree contract tests: arena structure, namespaces, spans, and lookup.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Arc;
 
 use aster_forge_xml::{

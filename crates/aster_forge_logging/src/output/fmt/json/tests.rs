@@ -1,4 +1,5 @@
 //! The JSON line format: tracing-subscriber's shape, plus error source chains.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use std::io;
 use std::sync::{Arc, Mutex, PoisonError};

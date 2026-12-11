@@ -214,20 +214,13 @@ where
                 reason: "content chunk offset is outside the planned file",
             });
         }
-        let length = maximum_length.get().min(plan.size - offset);
-        let range = ByteRange::new(offset, length).map_err(|_| {
-            MacosBridgeError::InvalidBackendResponse {
-                reason: "content chunk range exceeded the planned file",
-            }
-        })?;
+        // `offset < plan.size`, checked above.
+        let length = maximum_length.get().min(plan.size.saturating_sub(offset));
+        let range = ByteRange::new(offset, length)?;
         let request =
             ContentReadRequest::range(plan.key.clone(), plan.revision.clone(), plan.size, range);
         let response = self.backend.read_content(&request).await?;
-        request.validate_response(&response).map_err(|_| {
-            MacosBridgeError::InvalidBackendResponse {
-                reason: "content response violated the requested revision or chunk extent",
-            }
-        })?;
+        request.validate_response(&response)?;
         let (_, response_offset, bytes, _) = response.into_parts();
         Ok(MacosFetchedContentChunk {
             offset: response_offset,

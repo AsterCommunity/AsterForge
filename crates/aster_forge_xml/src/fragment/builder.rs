@@ -55,6 +55,8 @@ struct Root {
     namespace: Option<String>,
 }
 
+/// The counts saturate: each is compared with a policy limit far below `usize::MAX`
+/// (`check_limits`, `finish`), so a saturated count is refused like any count over its limit.
 impl FragmentBuilder {
     pub(crate) fn new(policy: XmlSafetyPolicy, outer_bindings: bool) -> Self {
         Self {
@@ -92,15 +94,15 @@ impl FragmentBuilder {
     ) -> Result<(), XmlError> {
         self.close_start_tag();
         self.end_run();
-        self.depth += 1;
-        self.elements += 1;
-        self.events += 1;
+        self.depth = self.depth.saturating_add(1);
+        self.elements = self.elements.saturating_add(1);
+        self.events = self.events.saturating_add(1);
         let name = start.name().into_inner();
         let prefix = split_qualified_name(name).0.unwrap_or("");
         self.xml.push('<');
         self.xml.push_str(name);
 
-        let mut attributes = 0;
+        let mut attributes = 0_usize;
         let mut has_language = false;
         let mut own_namespace = None;
         for attribute in start.attributes() {
@@ -111,7 +113,7 @@ impl FragmentBuilder {
                 .normalized_value(XmlVersion::Explicit1_0)
                 .map_err(|error| XmlError::from(XmlSyntaxError::parser(error)))?;
             push_attribute(&mut self.xml, attribute_name, &value)?;
-            attributes += 1;
+            attributes = attributes.saturating_add(1);
             has_language |= attribute_name == "xml:lang";
             if let Some(declared) = namespace_declaration_prefix(attribute_name) {
                 self.declared.push((self.depth, declared.to_owned()));
@@ -185,15 +187,15 @@ impl FragmentBuilder {
             };
             if let Some(reference) = reference {
                 self.xml.push_str(reference);
-                self.events += 1;
+                self.events = self.events.saturating_add(1);
             } else {
                 self.xml.push(character);
-                self.events += usize::from(!self.literal);
+                self.events = self.events.saturating_add(usize::from(!self.literal));
             }
             self.literal = reference.is_none();
             self.hoist_word(character, &outer)?;
             self.brackets = if character == ']' {
-                self.brackets + 1
+                self.brackets.saturating_add(1)
             } else {
                 0
             };
@@ -211,9 +213,11 @@ impl FragmentBuilder {
         self.close_start_tag();
         self.end_literal();
         // A reader counts a CRLF as the line feed it stands for (XML 1.0 §2.11).
-        let text_bytes = content.len() - content.matches("\r\n").count();
+        let text_bytes = content
+            .len()
+            .saturating_sub(content.matches("\r\n").count());
         self.text_bytes = self.text_bytes.saturating_add(text_bytes);
-        self.events += 1;
+        self.events = self.events.saturating_add(1);
         for character in content.chars() {
             self.hoist_word(character, &outer)?;
         }
@@ -233,7 +237,7 @@ impl FragmentBuilder {
             self.xml.push_str("</");
             self.xml.push_str(name);
             self.xml.push('>');
-            self.events += 1;
+            self.events = self.events.saturating_add(1);
         }
         self.end_run();
         while self
@@ -259,16 +263,19 @@ impl FragmentBuilder {
             .take()
             .filter(|_| self.depth == 0)
             .ok_or(XmlSafetyError::Malformed)?;
-        let mut root_attributes = root.attributes + self.hoisted_prefixes.len();
+        let mut root_attributes = root.attributes.saturating_add(self.hoisted_prefixes.len());
         if !root.has_language
             && let Some(language) = language()
         {
             push_attribute(&mut self.hoisted, "xml:lang", language)?;
-            root_attributes += 1;
+            root_attributes = root_attributes.saturating_add(1);
         }
         self.check_limits()?;
         self.shape.attributes = self.shape.attributes.max(root_attributes);
-        self.shape.namespace_bindings += self.hoisted_prefixes.len();
+        self.shape.namespace_bindings = self
+            .shape
+            .namespace_bindings
+            .saturating_add(self.hoisted_prefixes.len());
         if self.shape.depth > self.policy.max_depth {
             return Err(XmlSafetyError::TooDeep.into());
         }

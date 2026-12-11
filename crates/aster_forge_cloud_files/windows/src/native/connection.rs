@@ -212,6 +212,11 @@ impl WindowsSyncRootConnection {
         if self.disconnect_state == DisconnectState::Disconnected {
             return Ok(WindowsDisconnectOutcome::AlreadyDisconnected);
         }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "`false` means the session was closing already, which is where disconnecting \
+                      leaves it"
+        )]
         let _ = self.session.begin_closing();
         if let Some(context) = self.context.as_ref() {
             // Closing ingress independently releases the bounded-channel sender even when CFAPI

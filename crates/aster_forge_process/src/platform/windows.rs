@@ -49,7 +49,13 @@ unsafe impl Sync for OwnedHandle {}
 impl Drop for OwnedHandle {
     fn drop(&mut self) {
         // SAFETY: this handle is owned here and closed exactly once.
-        unsafe { CloseHandle(self.0) }.ok();
+        let closed = unsafe { CloseHandle(self.0) };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drop has no caller to report to, and a handle that failed to close is not \
+                      retried"
+        )]
+        let _ = closed;
     }
 }
 

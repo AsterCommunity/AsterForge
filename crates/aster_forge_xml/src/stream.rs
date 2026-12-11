@@ -13,7 +13,7 @@ mod namespaces;
 
 use self::namespaces::StreamNamespaces;
 use crate::fragment::FragmentBuilder;
-use crate::namespaces::NamespaceTable;
+use crate::namespaces::{NamespaceTable, UnboundPrefix};
 use crate::syntax::{
     check_character_data, check_declaration_is_first, check_text_outside_root, configure_reader,
     content_outside_root, decode_reference, map_quick_xml_error, unbound_prefix,
@@ -152,7 +152,8 @@ impl<'a> Iterator for StreamAttributes<'a> {
             .get(self.cached_index)
             .and_then(|cached| {
                 if cached.index == index {
-                    self.cached_index += 1;
+                    // At most one step per cached value, so this never saturates.
+                    self.cached_index = self.cached_index.saturating_add(1);
                     Some(cached.value.as_str())
                 } else {
                     None
@@ -189,7 +190,7 @@ impl<'a> StreamAttribute<'a> {
         let namespace = self
             .namespaces
             .attribute_namespace(qualified)
-            .map_err(|_| unbound_prefix())?;
+            .map_err(|UnboundPrefix| unbound_prefix())?;
         Ok(StreamName {
             qualified,
             local,
@@ -464,7 +465,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                     .namespaces
                     .table()
                     .element_namespace(end.name().into_inner())
-                    .map_err(|_| unbound_prefix())?;
+                    .map_err(|UnboundPrefix| unbound_prefix())?;
                 end_element(&mut self.state);
                 Ok(XmlStreamEvent::End(StreamEnd {
                     raw: end,
@@ -557,9 +558,15 @@ impl<R: BufRead> XmlStreamReader<R> {
                 XmlStreamEvent::Start(_) => {
                     nested = nested.checked_add(1).ok_or(XmlSafetyError::TooDeep)?;
                 }
-                XmlStreamEvent::End(_) => nested -= 1,
+                // `nested` is positive inside the loop, so this never saturates.
+                XmlStreamEvent::End(_) => nested = nested.saturating_sub(1),
                 XmlStreamEvent::Eof => return Err(XmlSafetyError::Malformed.into()),
-                _ => {}
+                XmlStreamEvent::Empty(_)
+                | XmlStreamEvent::Text(_)
+                | XmlStreamEvent::CData(_)
+                | XmlStreamEvent::Comment(_)
+                | XmlStreamEvent::ProcessingInstruction(_)
+                | XmlStreamEvent::Declaration => {}
             }
         }
         Ok(())
@@ -669,7 +676,9 @@ fn count_event(state: &mut StreamState, event: &Event<'_>) -> Result<(), XmlErro
     if state.events >= state.policy.max_events {
         return Err(XmlSafetyError::TooManyEvents.into());
     }
-    state.events += 1;
+    // Below the limit (checked above), so this never saturates; likewise the depth and the
+    // element count in `begin_element`.
+    state.events = state.events.saturating_add(1);
     Ok(())
 }
 
@@ -686,11 +695,11 @@ fn begin_element<'a>(
     if state.depth >= state.policy.max_depth {
         return Err(XmlSafetyError::TooDeep.into());
     }
-    let depth = state.depth + 1;
+    let depth = state.depth.saturating_add(1);
     if state.elements >= state.policy.max_elements {
         return Err(XmlSafetyError::TooManyElements.into());
     }
-    state.elements += 1;
+    state.elements = state.elements.saturating_add(1);
     namespaces.open_element(&start, state.policy.max_attributes_per_element)?;
     if empty {
         namespaces.close_after_event();
@@ -717,7 +726,9 @@ fn begin_element<'a>(
 }
 
 fn end_element(state: &mut StreamState) {
-    state.depth -= 1;
+    // An end tag closes an open element (the reader checks end names), so the depth is positive
+    // and this never saturates.
+    state.depth = state.depth.saturating_sub(1);
     if state.depth == 0 {
         state.root_complete = true;
     }
@@ -733,10 +744,12 @@ fn text_event<'a>(
 }
 
 fn count_text(state: &mut StreamState, value: &str) -> Result<(), XmlError> {
-    let remaining = state.policy.max_text_bytes - state.text_bytes;
+    // `text_bytes` never exceeds the limit (checked below before it grows), so neither operation
+    // saturates.
+    let remaining = state.policy.max_text_bytes.saturating_sub(state.text_bytes);
     if value.len() > remaining {
         return Err(XmlSafetyError::TextTooLarge.into());
     }
-    state.text_bytes += value.len();
+    state.text_bytes = state.text_bytes.saturating_add(value.len());
     Ok(())
 }

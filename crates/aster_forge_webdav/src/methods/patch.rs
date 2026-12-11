@@ -103,7 +103,10 @@ where
         {
             precondition
         }
-        _ => return method_not_allowed_response(snapshot),
+        DavPrivateUpdateRangeCapability::XUpdateRange { .. }
+        | DavPrivateUpdateRangeCapability::Disabled => {
+            return method_not_allowed_response(snapshot);
+        }
     };
     let head = request.head();
     let headers = head.method_headers();
@@ -163,7 +166,9 @@ where
     }
     let mode = match write_condition(headers, head.if_header.as_ref(), true) {
         WriteCondition::ReplaceUnchanged => DavWriteMode::ReplaceUnchanged(&metadata),
-        _ => DavWriteMode::ReplaceOnly,
+        WriteCondition::CreateOrReplace
+        | WriteCondition::CreateOnly
+        | WriteCondition::ReplaceOnly => DavWriteMode::ReplaceOnly,
     };
     let options = DavWriteOptions {
         expected_length: None,
@@ -215,6 +220,11 @@ fn parse_update_range(
     }
     let length = match headers.get(CONTENT_LENGTH).map(HeaderValue::to_str) {
         None => return Err(no_store_empty_response(StatusCode::LENGTH_REQUIRED)),
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` \
+                      only say the value is malformed"
+        )]
         Some(Ok(value)) => value
             .trim()
             .parse::<u64>()
@@ -225,6 +235,11 @@ fn parse_update_range(
     let (Some(value), None) = (values.next(), values.next()) else {
         return Err(bad_update_range("Invalid X-Update-Range header"));
     };
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` only \
+                  say the value is malformed"
+    )]
     let value = value
         .to_str()
         .map_err(|_| bad_update_range("Invalid X-Update-Range header"))?
@@ -242,6 +257,11 @@ fn parse_update_range(
         .ok_or_else(|| bad_update_range("Invalid X-Update-Range header"))?;
     let unsatisfiable = || no_store_empty_response(StatusCode::RANGE_NOT_SATISFIABLE);
     let number = |digits: &str| {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a malformed header is a fixed 400 message; `ParseIntError` and `ToStrError` \
+                      only say the value is malformed"
+        )]
         digits
             .parse::<u64>()
             .map_err(|_| bad_update_range("Invalid X-Update-Range header"))
@@ -259,7 +279,7 @@ fn parse_update_range(
             let (first, last) = (number(first)?, number(last)?);
             // "the end offset must be greater or equal to the start offset" (checked_sub), and
             // the range's length is the content's.
-            if length == 0 || last.checked_sub(first) != Some(length - 1) {
+            if length == 0 || last.checked_sub(first) != length.checked_sub(1) {
                 return Err(unsatisfiable());
             }
             DavRangeStart::At(first)

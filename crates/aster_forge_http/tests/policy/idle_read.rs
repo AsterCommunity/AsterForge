@@ -7,6 +7,12 @@
 //! for it, so the elapsed time the client sees is exactly the time the test advanced, whatever the
 //! machine's load.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;

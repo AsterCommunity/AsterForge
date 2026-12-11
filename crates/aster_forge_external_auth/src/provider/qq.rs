@@ -185,12 +185,19 @@ fn qq_problem(reply: &ErrorReply<'_>) -> ProviderProblem {
     match QQ_CODES.iter().find(|(code, _)| reply.error == Some(*code)) {
         Some((_, QqMeaning::Means(error_code))) => reply.with_code(Some(*error_code)),
         Some((code, QqMeaning::Configuration)) => reply.misconfigured(Some(*code)),
-        None => match rfc_problem(reply) {
-            ProviderProblem::Refused {
-                error_code: None | Some(OAuth2ErrorCode::Other),
-            } => reply.misconfigured(None),
-            problem => problem,
-        },
+        None => {
+            let problem = rfc_problem(reply);
+            if matches!(
+                problem,
+                ProviderProblem::Refused {
+                    error_code: None | Some(OAuth2ErrorCode::Other),
+                }
+            ) {
+                reply.misconfigured(None)
+            } else {
+                problem
+            }
+        }
     }
 }
 
@@ -581,18 +588,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| truncate_to_utf8_boundary(&value, QQ_SNAPSHOT_MAX_LEN))
-}
-
-fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
-    if value.len() <= max_len {
-        return value.to_string();
-    }
-    let mut end = max_len;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
+        .map(|value| super::truncate_to_utf8_boundary(&value, QQ_SNAPSHOT_MAX_LEN))
 }
 
 /// QQ's provider configuration with its reply rules.

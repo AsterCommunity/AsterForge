@@ -2,6 +2,12 @@
 //! self-contained, nullable `next_cursor`, inside the envelope (which renders the page without
 //! its generic arguments, as Drive's audit-log lists do) and as a page utoipa composes itself.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::{CursorPage, IdCursor};
 use crate::response::{ApiResponse, ApiResponseCode};
 use serde::Serialize;

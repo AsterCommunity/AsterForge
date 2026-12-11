@@ -352,19 +352,28 @@ impl MetricHandle {
             .filter(|(_, value)| !value.is_empty())
             .map(|(key, value)| {
                 if self.inner.descriptor.integer_labels.contains(key) {
-                    value
+                    #[expect(
+                        clippy::map_err_ignore,
+                        reason = "a label that is no integer is `InvalidLabels` without its value \
+                                  (R1)"
+                    )]
+                    let value = value
                         .parse::<i64>()
-                        .map(|value| KeyValue::new(*key, value))
-                        .map_err(|_| MetricError::InvalidLabels)
+                        .map_err(|_| MetricError::InvalidLabels)?;
+                    Ok(KeyValue::new(*key, value))
                 } else {
                     Ok(KeyValue::new(*key, (*value).to_owned()))
                 }
             })
             .collect::<MetricResult<_>>()?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`try_update` fails with the unchanged count, not a cause"
+        )]
         self.inner
             .series_count
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {
-                (current < self.inner.limits.max_total_series).then_some(current + 1)
+                (current < self.inner.limits.max_total_series).then_some(current.saturating_add(1))
             })
             .map_err(|_| MetricError::SeriesLimit)?;
         let instrument = match &self.inner.instrument {
@@ -509,6 +518,10 @@ impl ProductCounter {
         }
         let series = self.handle.series(labels)?;
         if let BoundInstrument::Counter(counter) = &series.instrument {
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "`try_update` fails with the unchanged count, not a cause"
+            )]
             series
                 .counter
                 .try_update(Ordering::Relaxed, Ordering::Relaxed, |current| {

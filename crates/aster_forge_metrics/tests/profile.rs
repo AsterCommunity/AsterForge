@@ -1,5 +1,9 @@
 //! Versioned wire-profile contract tests: cumulative snapshots, translated names, attribute
 //! collision rejection, and request-guard boundaries on the Prometheus exporter.
+#![cfg_attr(
+    feature = "backend-prometheus",
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
 #![cfg(feature = "backend-prometheus")]
 use aster_forge_metrics::*;
 use std::time::Duration;

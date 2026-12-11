@@ -329,19 +329,18 @@ pub const fn is_public_asset_url(value: &str) -> bool {
 
 /// `str::starts_with`, in `const`.
 const fn starts_with(text: &str, prefix: &str) -> bool {
-    let text = text.as_bytes();
-    let prefix = prefix.as_bytes();
-    if prefix.len() > text.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < prefix.len() {
-        if text[index] != prefix[index] {
-            return false;
+    let mut text = text.as_bytes();
+    let mut prefix = prefix.as_bytes();
+    loop {
+        match (prefix, text) {
+            ([], _) => return true,
+            ([expected, prefix_rest @ ..], [byte, text_rest @ ..]) if *expected == *byte => {
+                prefix = prefix_rest;
+                text = text_rest;
+            }
+            _ => return false,
         }
-        index += 1;
     }
-    true
 }
 
 #[cfg(test)]

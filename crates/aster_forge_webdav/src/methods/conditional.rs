@@ -153,6 +153,11 @@ pub fn plan_http_conditionals(
         && resource.exists
         && let Some(last_modified) = resource.last_modified
     {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`InvalidHttpDate`, the only failure of `validate_http_date`, says the \
+                      product's time has no HTTP date, which `InvalidRepresentation` states"
+        )]
         http_validators::validate_http_date(last_modified)
             .map_err(|_| DavConditionalPlanError::InvalidRepresentation)?;
         if http_validators::http_date_epoch_seconds(last_modified)
@@ -191,6 +196,11 @@ pub fn plan_http_conditionals(
         && resource.exists
         && let Some(last_modified) = resource.last_modified
     {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`InvalidHttpDate`, the only failure of `validate_http_date`, says the \
+                      product's time has no HTTP date, which `InvalidRepresentation` states"
+        )]
         http_validators::validate_http_date(last_modified)
             .map_err(|_| DavConditionalPlanError::InvalidRepresentation)?;
         if http_validators::http_date_epoch_seconds(last_modified)

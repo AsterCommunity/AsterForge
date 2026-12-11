@@ -1,7 +1,8 @@
 //! Linux adapter errors and their portable errno classifications.
 
 use aster_forge_cloud_files_core::{
-    CloudBackendError, CloudBackendErrorKind, CloudFilesStoreError, CloudFilesStoreErrorKind,
+    CloudBackendError, CloudBackendErrorKind, CloudFilesCoreError, CloudFilesStoreError,
+    CloudFilesStoreErrorKind,
 };
 
 /// Result returned by the Linux cloud-files adapter.
@@ -102,6 +103,11 @@ pub enum LinuxCloudFilesError {
         /// Stable validation reason.
         reason: &'static str,
     },
+    /// A backend response or a stored intent failed a core cloud-files contract check (a content
+    /// response for another revision or extent, an intent that cannot be persisted); the core
+    /// error names the rule.
+    #[error(transparent)]
+    Core(#[from] CloudFilesCoreError),
     /// The product-owned backend reported a classified failure.
     #[error(transparent)]
     Backend(#[from] CloudBackendError),
@@ -140,7 +146,8 @@ impl LinuxCloudFilesError {
             | Self::MissingInodeRecord
             | Self::HandleExhausted
             | Self::InvalidConfiguration { .. }
-            | Self::InvalidBackendResponse { .. } => LinuxErrorCode::Io,
+            | Self::InvalidBackendResponse { .. }
+            | Self::Core(_) => LinuxErrorCode::Io,
         }
     }
 }

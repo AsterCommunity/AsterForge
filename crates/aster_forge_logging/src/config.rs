@@ -221,7 +221,7 @@ impl LoggingConfig {
         }
         for (index, target) in self.targets.keys().enumerate() {
             check_module_path(target).map_err(|problem| LoggingConfigError::InvalidTarget {
-                position: index + 1,
+                position: index.saturating_add(1),
                 problem,
             })?;
         }

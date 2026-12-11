@@ -103,43 +103,37 @@ fn requested_preferences(headers: &HeaderMap) -> DavPreferenceSet {
         let Ok(value) = value.to_str() else {
             continue;
         };
-        let mut start = 0;
-        let mut quoted = false;
-        let mut escaped = false;
-        for (index, byte) in value.bytes().enumerate() {
-            if escaped {
-                escaped = false;
-            } else if quoted && byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                quoted = !quoted;
-            } else if byte == b',' && !quoted {
-                add_requested_preference(&value[start..index], &mut requested);
-                start = index + 1;
-            }
+        for preference in value.split(unquoted(',')) {
+            add_requested_preference(preference, &mut requested);
         }
-        add_requested_preference(&value[start..], &mut requested);
     }
     requested
 }
 
-fn add_requested_preference(value: &str, requested: &mut DavPreferenceSet) {
+/// A pattern matching `delimiter` outside quoted strings, where a backslash escapes the next
+/// character. It reads the text in order, once, as `split` and `split_once` do.
+fn unquoted(delimiter: char) -> impl FnMut(char) -> bool {
     let mut quoted = false;
     let mut escaped = false;
-    let mut end = value.len();
-    for (index, byte) in value.bytes().enumerate() {
+    move |character| {
         if escaped {
             escaped = false;
-        } else if quoted && byte == b'\\' {
+        } else if quoted && character == '\\' {
             escaped = true;
-        } else if byte == b'"' {
+        } else if character == '"' {
             quoted = !quoted;
-        } else if byte == b';' && !quoted {
-            end = index;
-            break;
+        } else {
+            return character == delimiter && !quoted;
         }
+        false
     }
-    let preference = value[..end].trim();
+}
+
+fn add_requested_preference(value: &str, requested: &mut DavPreferenceSet) {
+    let preference = value
+        .split_once(unquoted(';'))
+        .map_or(value, |(preference, _)| preference)
+        .trim();
     if preference.eq_ignore_ascii_case("return=minimal") {
         *requested = requested.union(DavPreferenceSet::RETURN_MINIMAL);
     } else if preference.eq_ignore_ascii_case("return=representation") {

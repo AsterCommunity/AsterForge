@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_logging::{FailureEdge, Level};
 

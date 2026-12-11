@@ -1,4 +1,7 @@
 //! End-to-end parse, traversal, and round-trip contract tests.
+
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::io::{self, Cursor, Write};
 
 use aster_forge_xml::{

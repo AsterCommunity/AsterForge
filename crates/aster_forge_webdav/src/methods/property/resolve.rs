@@ -241,6 +241,11 @@ pub(super) const BASE_LIVE_PROPERTIES: [DavLiveProperty; 10] = [
     DavLiveProperty::SupportedLock,
 ];
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the arms name the properties the engine requires itself; every other property of the \
+              catalog, and any added to it, is an extension value the product supplies"
+)]
 fn add_requirement(
     snapshot: &DavCapabilitySnapshot,
     requested: &DavRequestedProperty,
@@ -380,6 +385,11 @@ enum NameSource {
     ExtensionValue,
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the arms name the properties the engine names itself; every other property of the \
+              catalog, and any added to it, is an extension value the product supplies"
+)]
 fn name_source(snapshot: &DavCapabilitySnapshot, property: DavLiveProperty) -> NameSource {
     match property {
         DavLiveProperty::CreationDate => {
@@ -493,6 +503,11 @@ fn resolve_requested_property<V: DavLivePropertyValueSnapshot>(
     )
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the arms name the properties the engine renders itself; every other property of the \
+              catalog, and any added to it, is an extension value the product supplies"
+)]
 fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
     values: &V,
     metadata: LiveMetadata<'_>,
@@ -504,7 +519,9 @@ fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
         DavLiveProperty::GetContentLanguage => metadata.content_language.map_or(0, str::len),
         DavLiveProperty::GetContentType => metadata.content_type.map_or(0, str::len),
         // Rendering adds the two quotes of an opaque-tag (RFC 9110 §8.8.3).
-        DavLiveProperty::GetEtag => metadata.etag.map_or(0, |value| value.as_str().len() + 2),
+        DavLiveProperty::GetEtag => metadata
+            .etag
+            .map_or(0, |value| value.as_str().len().saturating_add(2)),
         DavLiveProperty::SyncToken => values.sync_token().map_or(0, str::len),
         DavLiveProperty::AddMember => values.add_member_href().map_or(0, str::len),
         _ => 0,
@@ -521,6 +538,11 @@ fn check_property_source_size<V: DavLivePropertyValueSnapshot>(
     Ok(())
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "the arms name the properties the engine renders itself; every other property of the \
+              catalog, and any added to it, is an extension value the product supplies"
+)]
 fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
     snapshot: &DavCapabilitySnapshot,
     values: &V,
@@ -554,6 +576,11 @@ fn resolve_live_property<V: DavLivePropertyValueSnapshot>(
         DavLiveProperty::GetLastModified => match metadata.last_modified {
             Some(value) => Some(dav_property_text_element(
                 requested,
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "`InvalidHttpDate` is the only failure of `try_format_http_date`, \
+                              which `InvalidRepresentation` names with the property"
+                )]
                 http_validators::try_format_http_date(value)
                     .map_err(|_| DavLivePropertyError::InvalidRepresentation { property })?,
             )),

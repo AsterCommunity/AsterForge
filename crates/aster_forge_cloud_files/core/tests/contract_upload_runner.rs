@@ -1,4 +1,10 @@
 //! Upload runner generation, cache key, and intent snapshot boundary contracts.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 
 mod support;
 

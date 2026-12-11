@@ -1,4 +1,8 @@
 //! Integration coverage for the default `path` macro expansion.
+#![cfg_attr(
+    all(debug_assertions, feature = "openapi"),
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
 
 #[aster_forge_api_docs_macros::path(
     get,

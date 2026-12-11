@@ -3,6 +3,8 @@
 //! [`RotatingFile`](super::rotating::RotatingFile) names its files with them and the cleanup
 //! recognises its own rotated files by them.
 
+use std::num::NonZeroU64;
+
 use crate::Rotation;
 
 /// The names a rotating output writes, and how its dates are spelled.
@@ -65,12 +67,20 @@ impl RotatedName {
     }
 
     /// The seconds in one rotation period (UTC).
-    pub(crate) fn period_seconds(&self) -> u64 {
-        if self.hourly { 3_600 } else { 86_400 }
+    pub(crate) const fn period_seconds(&self) -> NonZeroU64 {
+        const HOUR: NonZeroU64 = NonZeroU64::new(3_600).unwrap();
+        const DAY: NonZeroU64 = NonZeroU64::new(86_400).unwrap();
+        if self.hourly { HOUR } else { DAY }
     }
 
     /// The date key of the file open at `seconds` since the epoch (UTC): the same
     /// value [`date_key`](Self::date_key) reads back from that file's name.
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "Hinnant's `civil_from_days` over `seconds / 86_400 < 2^48` days: every \
+                  difference is non-negative by the algorithm, and the largest value, the key, \
+                  stays below 2^60"
+    )]
     pub(crate) fn key_at(&self, seconds: u64) -> u64 {
         let days = seconds / 86_400;
         let hour = if self.hourly {
@@ -100,6 +110,10 @@ impl RotatedName {
 
 /// `text` as a sortable `YYYYMMDDHH` when it is a valid date in the rotation's format:
 /// `YYYY-MM-DD`, or `YYYY-MM-DD-HH` when hourly.
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "the parts are at most four and two digits, so the key stays below 10^10"
+)]
 fn date_key(text: &str, hourly: bool) -> Option<u64> {
     let mut parts = text.split('-');
     let year = number(parts.next()?, 4)?;

@@ -47,6 +47,11 @@ impl ProcessTree {
 
 impl Drop for ProcessTree {
     fn drop(&mut self) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "drop has no caller to report to; `run` reports its kill failure as the \
+                      outcome's cleanup error before the tree drops"
+        )]
         let _ = self.start_kill();
     }
 }

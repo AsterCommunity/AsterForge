@@ -1,5 +1,7 @@
 //! Contract tests for directory traversal: page limits, enumeration ordering, and cursor behavior.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::HashSet;
 use std::collections::VecDeque;

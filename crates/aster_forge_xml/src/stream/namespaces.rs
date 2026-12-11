@@ -6,7 +6,7 @@ use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
 
 use super::CachedAttributeValue;
-use crate::namespaces::{NamespaceTable, has_duplicate_name};
+use crate::namespaces::{NamespaceTable, UnboundPrefix, has_duplicate_name};
 use crate::syntax::{
     check_attribute_text, check_namespace_binding, duplicate_attribute, invalid_name,
     namespace_declaration_prefix, qualified_name_parts, split_qualified_name, unbound_prefix,
@@ -130,7 +130,7 @@ impl StreamNamespaces {
         let namespace = self
             .table
             .element_namespace(start.name().into_inner())
-            .map_err(|_| unbound_prefix())?;
+            .map_err(|UnboundPrefix| unbound_prefix())?;
         let mut expanded_names = Vec::new();
         for (index, attribute) in start.attributes().enumerate() {
             let attribute =

@@ -1,4 +1,11 @@
 //! Compatibility contract tests against the `xmltree` reference parser.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_xml::{BorrowedDocument, ElementRef, NodeRef};
 use quick_xml::Reader;
 use quick_xml::events::Event;

@@ -150,16 +150,21 @@ impl TestDatabase {
 /// `<prefix>_` and 16 random hex digits: unique across tests, processes and runs.
 #[cfg(any(feature = "mysql", feature = "postgres"))]
 fn unique_name(prefix: &str) -> String {
-    let nonce = aster_forge_utils::id::new_uuid().replace('-', "");
-    format!("{prefix}_{}", &nonce[..16])
+    let nonce: String = aster_forge_utils::id::new_uuid()
+        .chars()
+        .filter(|digit| *digit != '-')
+        .take(16)
+        .collect();
+    format!("{prefix}_{nonce}")
 }
 
 pub(crate) async fn connect_with_retry(database_url: &str, service: &str) -> DatabaseConnection {
-    let deadline = tokio::time::Instant::now() + Duration::from_mins(1);
+    const READY_BUDGET: Duration = Duration::from_mins(1);
+    let started = tokio::time::Instant::now();
     loop {
         match Database::connect(database_url).await {
             Ok(database) => return database,
-            Err(error) if tokio::time::Instant::now() >= deadline => {
+            Err(error) if started.elapsed() >= READY_BUDGET => {
                 panic!("{service} test database did not become ready: {error}")
             }
             Err(_) => tokio::time::sleep(Duration::from_millis(500)).await,
