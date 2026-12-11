@@ -138,7 +138,7 @@ impl Made {
 /// Creates an account in its own transaction.
 pub async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccount<'_>) -> Made {
     with_transaction(&AuthConnection::new(db), async |auth| {
-        Ok::<_, AccountStoreError>(match create_account(&store, auth, new).await? {
+        Ok::<_, AccountStoreError>(match create_account(store, auth, new).await? {
             Created::Held(held) => Made::New(held.account().clone()),
             Created::UsernameTaken => Made::UsernameTaken,
             Created::EmailTaken(_) => Made::EmailTaken,

@@ -2,20 +2,36 @@
 //! own (a real product locks and reads its profile row in `lock_profile_in`), mails nothing, and
 //! writes the audit entries the flows name.
 
-use aster_forge_audit::AuditLogCreate;
+use std::error::Error;
+use std::sync::Arc;
+
+use aster_forge_audit::{AuditLogCreate, AuditLogStore};
 use aster_forge_auth::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
 use aster_forge_auth::accounts::{Account, DeletedAccount};
-use aster_forge_auth::flows::{
-    AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, MailFlow, MailPolicy,
-    PasswordSignIn,
+use aster_forge_auth::credentials::{
+    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
+    PasswordHashRuntime,
 };
+use aster_forge_auth::flows::{
+    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
+    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+};
+use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::stage::{Account as AccountStage, Identity};
 use aster_forge_auth::verification::{
-    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy,
-    CooldownPeriod, Lifetime, TokenTtl,
+    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
+    CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
 use aster_forge_auth::{AccountId, AuthTxn};
+use aster_forge_cache::{CacheMetrics, MemoryCache};
+use aster_forge_crypto::MasterKey;
+use aster_forge_db::DbHandles;
+use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_mail::MailOutboxCreate;
+use aster_forge_tasks::TaskWakeup;
+use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::time::TimeSource;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
@@ -175,19 +191,59 @@ impl AccountHooks for Product {
     }
 }
 
-/// The flows' policy: password sign-in on, one mail of each kind a minute.
+/// The product's account flows over `ready` (migrated with the account, verification, mail and
+/// audit sets), and the password hasher their verifier uses. A product loads its master key and
+/// spawns the flows' worker, which delivers their mail; this example mails nothing.
 ///
 /// # Errors
 ///
-/// When a bound is out of range (it isn't here).
-pub fn policy() -> Result<FlowPolicy, Box<dyn std::error::Error>> {
-    let allowance = || -> Result<Allowance, Box<dyn std::error::Error>> {
+/// A store whose tables `ready` lacks, or a verifier that refuses to start.
+pub async fn flows(
+    ready: &ForgeReady,
+    db: &sea_orm::DatabaseConnection,
+    no_second: NoSecondFactors,
+    source: Arc<dyn TimeSource>,
+) -> Result<(AccountFlows<Product>, PasswordHashRuntime), Box<dyn Error>> {
+    let master = MasterKey::generate();
+    let stores = FlowStores::connect(
+        ready,
+        TokenKeys::derive(&master),
+        CooldownKey::derive(&master),
+        RuntimeId::generate(),
+        &AuditLogStore::connect(ready, DbHandles::single(db.clone()))?,
+        SecondFactors::None(no_second),
+    )?;
+    let hasher = PasswordHashRuntime::new(PasswordHashConcurrency::new::<1>());
+    let credentials = CredentialVerifier::new(
+        hasher.clone(),
+        LoginBackoff::new(
+            Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+            ReverseDns::new("com.example.product.login"),
+            LoginBackoffPolicy::default(),
+            source,
+        ),
+        UsernamePolicy::ASCII_4_TO_16,
+    )
+    .await?;
+    let (flows, _worker) = AccountFlows::new(
+        stores,
+        credentials,
+        Product,
+        policy()?,
+        TaskWakeup::default(),
+    );
+    Ok((flows, hasher))
+}
+
+/// The flows' policy: password sign-in on, one mail of each kind a minute.
+fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
+    let allowance = || -> Result<Allowance, Box<dyn Error>> {
         Ok(Allowance::new(&[AllowanceWindow::new(
             AllowanceCount::try_from(1_u64)?,
             CooldownPeriod::try_from(60_u64)?,
         )])?)
     };
-    let mail = || -> Result<MailPolicy, Box<dyn std::error::Error>> {
+    let mail = || -> Result<MailPolicy, Box<dyn Error>> {
         Ok(MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
             allowance()?,

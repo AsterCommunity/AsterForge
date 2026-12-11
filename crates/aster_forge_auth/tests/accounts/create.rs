@@ -362,7 +362,7 @@ async fn create_on(db: &DatabaseConnection, store: &AccountStore, username: &str
     );
     with_transaction(&AuthConnection::new(db), async |auth| {
         let created = create_account(
-            &store,
+            store,
             auth,
             NewAccount {
                 username: &username,

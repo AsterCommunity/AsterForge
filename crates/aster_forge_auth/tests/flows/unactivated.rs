@@ -537,7 +537,7 @@ async fn claimed_only(accounts: &AccountStore, db: &DatabaseConnection, name: &s
     let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
     with_transaction(&AuthConnection::new(db), async |auth| {
         let created = create_account(
-            &accounts,
+            accounts,
             auth,
             NewAccount {
                 username: &username,

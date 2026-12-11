@@ -514,7 +514,7 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
     let password = hasher().hash_password("pw").await.expect("hash");
     with_transaction(&AuthConnection::new(db), async |auth| {
         let created = create_account(
-            &store,
+            store,
             auth,
             NewAccount {
                 username: &username,
