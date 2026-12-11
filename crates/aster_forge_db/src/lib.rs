@@ -51,7 +51,7 @@ pub use connection::{
 };
 pub use driver::{DriverCode, DriverError, DriverStage, SqlState};
 pub use metrics::{
-    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric, DbQueryOutcome,
     SharedDbMetricsRecorder,
 };
 pub use sql::ExecuteSql;
@@ -368,6 +368,15 @@ fn database_error_kind_from_signals(
     }
 }
 
+/// What a transaction's deadline cut ([`DbError::PastDeadline`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeadlineCut {
+    /// A statement (or the wait for one): the transaction rolled back.
+    Statement,
+    /// The `COMMIT` in flight: the outcome is unknown.
+    Commit,
+}
+
 /// Errors returned by database helpers at run time: statements, transactions, pools.
 ///
 /// Opening a database fails with a [`DbOpenError`] instead (#611): configuration, connection and
@@ -392,14 +401,15 @@ pub enum DbError {
     CommitOutcomeUnknown(#[source] DriverError),
     /// The transaction passed the deadline of its
     /// [`RetryConfig::within`](crate::retry::RetryConfig::within): its statement in flight was
-    /// cancelled on the server and it rolled back, or, with `commit_in_flight`, its `COMMIT` was
-    /// in flight and the outcome is unknown. Never retried.
+    /// cancelled on the server and it rolled back, or, with [`DeadlineCut::Commit`], its `COMMIT`
+    /// was in flight and the outcome is unknown. Never retried.
     #[error("the database transaction passed its {} ms deadline", .deadline.as_millis())]
     PastDeadline {
         /// The deadline.
         deadline: std::time::Duration,
-        /// The deadline cut the `COMMIT`: the transaction may have committed.
-        commit_in_flight: bool,
+        /// What the deadline cut: a statement (the transaction rolled back) or the `COMMIT` (it
+        /// may have committed).
+        cut: DeadlineCut,
     },
     /// A store inferred a failure class from what the database returned without an error (a
     /// key taken when the insert ran and its row gone at the read that followed): no driver error
@@ -678,11 +688,11 @@ impl DbError {
             },
             Self::CommitOutcomeUnknown(_)
             | Self::PastDeadline {
-                commit_in_flight: true,
+                cut: DeadlineCut::Commit,
                 ..
             } => DbErrorKind::OutcomeUnknown,
             Self::PastDeadline {
-                commit_in_flight: false,
+                cut: DeadlineCut::Statement,
                 ..
             }
             | Self::Inferred { .. } => DbErrorKind::RolledBack,

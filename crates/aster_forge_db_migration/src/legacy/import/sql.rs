@@ -6,6 +6,24 @@ use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, ExecResult, V
 
 use super::LegacyImport;
 
+/// Whether a comparison treats two `NULL`s as equal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Nulls {
+    /// Two `NULL`s compare equal (`<=>`, `IS NOT DISTINCT FROM`, `IS`).
+    Equal,
+    /// `NULL` equals nothing (`=`).
+    Distinct,
+}
+
+/// Which source rows [`LegacyImport::source_rows`] selects.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SourceRows {
+    /// Every legacy row.
+    All,
+    /// Only the rows already in the target.
+    InTarget,
+}
+
 impl LegacyImport {
     /// `t.<key>` equals its source value for every primary key column: `s.<key>`, or the value
     /// derived from `s` for a derived key column (a [`DerivedValue::Column`] key compares with
@@ -14,17 +32,17 @@ impl LegacyImport {
         self.key
             .iter()
             .map(|column| {
-                self.derived_match(backend, column, false)
-                    .unwrap_or_else(|| equal(backend, column, false))
+                self.derived_match(backend, column, Nulls::Distinct)
+                    .unwrap_or_else(|| equal(backend, column, Nulls::Distinct))
             })
             .collect::<Vec<_>>()
             .join(" AND ")
     }
 
     /// `FROM <source> s`, optionally only the rows already in the target.
-    pub(super) fn source_rows(&self, backend: DatabaseBackend, present_in_target: bool) -> String {
+    pub(super) fn source_rows(&self, backend: DatabaseBackend, rows_of: SourceRows) -> String {
         let rows = format!("FROM {} s", quote(backend, &self.legacy_table));
-        if present_in_target {
+        if rows_of == SourceRows::InTarget {
             format!(
                 "{rows} WHERE EXISTS (SELECT 1 FROM {} t WHERE {})",
                 quote(backend, self.target),
@@ -61,35 +79,30 @@ impl LegacyImport {
 }
 
 /// `t.<column>` equals `s.<column>`, optionally treating two `NULL`s as equal.
-pub(super) fn equal(backend: DatabaseBackend, column: &str, null_safe: bool) -> String {
+pub(super) fn equal(backend: DatabaseBackend, column: &str, nulls: Nulls) -> String {
     let column = quote(backend, column);
     equal_to(
         backend,
         &format!("t.{column}"),
         &format!("s.{column}"),
-        null_safe,
+        nulls,
     )
 }
 
 /// `left` equals `right`, optionally treating two `NULL`s as equal. On `MySQL` both sides are
 /// compared as bytes: the Forge key columns are binary-collated while legacy tables use the server
 /// default, and comparing two columns of different collations is an error there.
-pub(super) fn equal_to(
-    backend: DatabaseBackend,
-    left: &str,
-    right: &str,
-    null_safe: bool,
-) -> String {
-    match (backend, null_safe) {
-        (DatabaseBackend::MySql, true) => {
+pub(super) fn equal_to(backend: DatabaseBackend, left: &str, right: &str, nulls: Nulls) -> String {
+    match (backend, nulls) {
+        (DatabaseBackend::MySql, Nulls::Equal) => {
             format!("CAST({left} AS BINARY) <=> CAST({right} AS BINARY)")
         }
-        (DatabaseBackend::MySql, false) => {
+        (DatabaseBackend::MySql, Nulls::Distinct) => {
             format!("CAST({left} AS BINARY) = CAST({right} AS BINARY)")
         }
-        (DatabaseBackend::Postgres, true) => format!("{left} IS NOT DISTINCT FROM {right}"),
-        (_, true) => format!("{left} IS {right}"),
-        (_, false) => format!("{left} = {right}"),
+        (DatabaseBackend::Postgres, Nulls::Equal) => format!("{left} IS NOT DISTINCT FROM {right}"),
+        (_, Nulls::Equal) => format!("{left} IS {right}"),
+        (_, Nulls::Distinct) => format!("{left} = {right}"),
     }
 }
 

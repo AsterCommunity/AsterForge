@@ -212,11 +212,14 @@ async fn on_databases(
 
 /// Three fresh databases on a shared container for `scenario`, dropped afterwards.
 #[cfg(feature = "database-container-tests")]
-async fn on_container(postgres: bool, scenario: impl AsyncFnOnce(&[DatabaseConnection; 3])) {
+async fn on_container(
+    backend: DatabaseBackend,
+    scenario: impl AsyncFnOnce(&[DatabaseConnection; 3]),
+) {
     let suite = TestContainerSuite::new(SUITE);
     let mut handles = Vec::new();
     for _ in 0..3 {
-        handles.push(if postgres {
+        handles.push(if backend == DatabaseBackend::Postgres {
             TestDatabase::postgres(&suite, "add_columns").await
         } else {
             TestDatabase::mysql(&suite, "add_columns").await
@@ -347,47 +350,51 @@ async fn sqlite_interrupted_after_everything() {
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_fresh() {
-    on_container(true, fresh).await;
+    on_container(DatabaseBackend::Postgres, fresh).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_upgrade_with_an_old_writer() {
-    on_container(true, upgrade_with_an_old_writer).await;
+    on_container(DatabaseBackend::Postgres, upgrade_with_an_old_writer).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_interrupted_after_a_column_then_down() {
-    on_container(true, interrupted_after_a_column_then_down).await;
+    on_container(
+        DatabaseBackend::Postgres,
+        interrupted_after_a_column_then_down,
+    )
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn postgres_interrupted_after_everything() {
-    on_container(true, interrupted_after_everything).await;
+    on_container(DatabaseBackend::Postgres, interrupted_after_everything).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_fresh() {
-    on_container(false, fresh).await;
+    on_container(DatabaseBackend::MySql, fresh).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_upgrade_with_an_old_writer() {
-    on_container(false, upgrade_with_an_old_writer).await;
+    on_container(DatabaseBackend::MySql, upgrade_with_an_old_writer).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_interrupted_after_a_column_then_down() {
-    on_container(false, interrupted_after_a_column_then_down).await;
+    on_container(DatabaseBackend::MySql, interrupted_after_a_column_then_down).await;
 }
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
 async fn mysql_interrupted_after_everything() {
-    on_container(false, interrupted_after_everything).await;
+    on_container(DatabaseBackend::MySql, interrupted_after_everything).await;
 }

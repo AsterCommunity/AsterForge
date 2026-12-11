@@ -1,7 +1,7 @@
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_test::database::TestDatabase;
 
-use super::{ForgeMigrationsError, ensure_off};
+use super::{ForeignKeyEnforcement, ForgeMigrationsError, ensure_off};
 
 /// The run refuses a migration connection that enforces foreign keys: one the pool opened after
 /// `ForeignKeysOff::begin` turned them off on its predecessor.
@@ -18,8 +18,7 @@ async fn a_connection_that_enforces_foreign_keys_is_refused() {
         matches!(
             error,
             ForgeMigrationsError::SqliteForeignKeyState {
-                requested: false,
-                actual: true
+                requested: ForeignKeyEnforcement::Off
             }
         ),
         "{error:?}"

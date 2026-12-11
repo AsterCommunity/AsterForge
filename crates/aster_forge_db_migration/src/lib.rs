@@ -36,12 +36,12 @@ pub use coordination::{
 pub use forge::ddl;
 pub use forge::{
     AddForgeColumns, AddedColumn, CreateForgeTable, FORGE_ENTRY_NAME_MAX_LEN,
-    FORGE_MIGRATION_TABLE, ForeignKeyViolation, ForeignKeyViolations, ForgeForeignKey,
-    ForgeHistory, ForgeIndex, ForgeMigrationSet, ForgeMigrations, ForgeMigrationsAssemblyError,
-    ForgeMigrationsError, ForgeMigrationsErrorKind, ForgeMigrationsPending, ForgeTableName,
-    ProductHistory, ProductHistoryGap, UnanchoredProductHistory, UnknownForgeMigrations,
-    UnknownProductMigrations, UpgradeFloor, inspect_forge_history, inspect_product_history,
-    run_product_migrations,
+    FORGE_MIGRATION_TABLE, ForeignKeyEnforcement, ForeignKeyViolation, ForeignKeyViolations,
+    ForgeForeignKey, ForgeHistory, ForgeIndex, ForgeMigrationSet, ForgeMigrations,
+    ForgeMigrationsAssemblyError, ForgeMigrationsError, ForgeMigrationsErrorKind,
+    ForgeMigrationsPending, ForgeTableName, ProductHistory, ProductHistoryGap,
+    UnanchoredProductHistory, UnknownForgeMigrations, UnknownProductMigrations, UpgradeFloor,
+    inspect_forge_history, inspect_product_history, run_product_migrations,
 };
 pub use product::byte_exact::{
     ByteExactColumns, ByteExactColumnsError, ByteExactProblem, PreparedByteExact,

@@ -57,9 +57,16 @@ fn id_column() -> ColumnDef {
         .to_owned()
 }
 
-async fn create_tables(db: &DatabaseConnection, owners: bool) {
+/// Whether [`create_tables`] creates the owners table too.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owners {
+    Created,
+    Missing,
+}
+
+async fn create_tables(db: &DatabaseConnection, owners: Owners) {
     let manager = SchemaManager::new(db);
-    if owners {
+    if owners == Owners::Created {
         manager
             .create_table(
                 Table::create()
@@ -128,7 +135,7 @@ async fn drop_tables(db: &DatabaseConnection) {
 /// Each missing parent is listed once, ascending; a row without a parent needs none; nothing is
 /// copied and the legacy table stays. With every parent present, the import copies all rows.
 async fn missing_parents_are_refused_first(db: &DatabaseConnection) {
-    create_tables(db, true).await;
+    create_tables(db, Owners::Created).await;
     add_owners(db, &[2]).await;
     let manager = SchemaManager::new(db);
     let error = children_import()
@@ -158,7 +165,7 @@ async fn missing_parents_are_refused_first(db: &DatabaseConnection) {
 
 /// Without the parent table every parent is missing.
 async fn a_missing_parent_table_misses_every_parent(db: &DatabaseConnection) {
-    create_tables(db, false).await;
+    create_tables(db, Owners::Missing).await;
     let error = children_import()
         .run(&SchemaManager::new(db))
         .await

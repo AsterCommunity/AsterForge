@@ -35,7 +35,7 @@ async fn split_handles(scope: &str) -> (SqliteTestDatabase, DbHandles) {
         .attach_reader()
         .await
         .expect("sqlite reader pool should connect");
-    assert!(handles.sqlite_read_write_split());
+    assert!(handles.is_sqlite_read_write_split());
     (database, handles)
 }
 

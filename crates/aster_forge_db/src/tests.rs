@@ -502,14 +502,14 @@ fn kind_says_whether_the_work_may_have_been_applied() {
         },
         DbError::PastDeadline {
             deadline: std::time::Duration::from_millis(5),
-            commit_in_flight: false,
+            cut: crate::DeadlineCut::Statement,
         },
     ] {
         assert_eq!(error.kind(), DbErrorKind::RolledBack, "{error:?}");
     }
     let error = DbError::PastDeadline {
         deadline: std::time::Duration::from_millis(5),
-        commit_in_flight: true,
+        cut: crate::DeadlineCut::Commit,
     };
     assert_eq!(error.kind(), DbErrorKind::OutcomeUnknown, "{error:?}");
     // A statement failure the server did not answer may have followed an applied write.

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
-use crate::DbError;
+use crate::{DbError, DeadlineCut};
 
 /// How long a transaction whose statement was cancelled gets to fail and roll back before the
 /// runner drops it: the backstop for a cancel that did not arrive.
@@ -226,9 +226,10 @@ impl Cut {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = session;
     }
 
-    /// The attempt in flight is committing (`true`) or not.
-    pub(super) fn committing(&self, committing: bool) {
-        self.committing.store(committing, Ordering::Relaxed);
+    /// What the deadline would cut now: the attempt's `COMMIT` or one of its statements.
+    pub(super) fn at(&self, stage: DeadlineCut) {
+        self.committing
+            .store(stage == DeadlineCut::Commit, Ordering::Relaxed);
     }
 
     /// The deadline passed: marks it, and gives the session to cancel.
@@ -249,7 +250,7 @@ impl Cut {
     pub(super) fn past_rolled_back(&self) -> DbError {
         DbError::PastDeadline {
             deadline: self.deadline,
-            commit_in_flight: false,
+            cut: DeadlineCut::Statement,
         }
     }
 
@@ -257,7 +258,11 @@ impl Cut {
     pub(super) fn past(&self) -> DbError {
         DbError::PastDeadline {
             deadline: self.deadline,
-            commit_in_flight: self.committing.load(Ordering::Relaxed),
+            cut: if self.committing.load(Ordering::Relaxed) {
+                DeadlineCut::Commit
+            } else {
+                DeadlineCut::Statement
+            },
         }
     }
 }

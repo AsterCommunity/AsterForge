@@ -2030,6 +2030,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **Database flags are enums (breaking, #687)** — `aster_forge_db::DbError::PastDeadline` carries
+  `cut: DeadlineCut::{Statement, Commit}` instead of `commit_in_flight: bool`.
+  `DbQueryMetric::outcome: DbQueryOutcome::{Succeeded, Failed}` replaces `failed: bool`, in the
+  field and in `DbQueryMetric::new`. In `aster_forge_db_migration`,
+  `MigrationLockOptions::with_postgres_transaction(bool)` is `without_postgres_transaction()` (the
+  callback transaction stays the default), and `ForgeMigrationsError::SqliteForeignKeyState`
+  carries `requested: ForeignKeyEnforcement::{On, Off}` (the connection reports the other one)
+  instead of two bools. `DbHandles::sqlite_read_write_split()` is `is_sqlite_read_write_split()`.
+  Behind `test-support`, `aster_forge_db::testing::interleave::InterleaveError::TaskTimeout`
+  carries `future: AbortedFuture::{Dropped, NotDropped}` instead of `dropped: bool`.
 - **Buffered writer reports are enums (breaking, #687)** — `aster_forge_runtime::BufferStopReport`
   carries `drain: DrainDeadline::{Met, Elapsed}` instead of `deadline_elapsed: bool`, and
   `BufferedWriterSnapshot` carries `direct_commit: CommitRisk::{Clear, MayHaveCommitted}` instead of

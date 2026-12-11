@@ -107,7 +107,7 @@ where
             Ok(value) => return Ok(value),
             Err(error) => error,
         };
-        if let Some(refusal) = refusal(retry, config, error.is_retryable()) {
+        if let Some(refusal) = refusal(retry, config, || error.is_retryable()) {
             aster_forge_logging::debug!(
                 operation,
                 attempt = retry.saturating_add(1),
@@ -189,10 +189,10 @@ impl Refusal {
 
 /// Whether the failed attempt number `retry` (0-based) runs again: the budget is checked before
 /// the error.
-fn refusal(retry: u32, config: &RetryConfig, retryable: bool) -> Option<Refusal> {
+fn refusal(retry: u32, config: &RetryConfig, retryable: impl FnOnce() -> bool) -> Option<Refusal> {
     if retry >= config.max_retries {
         Some(Refusal::BudgetSpent)
-    } else if retryable {
+    } else if retryable() {
         None
     } else {
         Some(Refusal::NotRetryable)

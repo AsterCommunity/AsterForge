@@ -145,7 +145,7 @@ pub enum InterleaveError {
     #[error(
         "task `{task}` did not finish within {timeout:?} ({}){}",
         describe_paused(.paused),
-        describe_undropped(*.spawned, *.dropped)
+        describe_undropped(*.spawned, *.future)
     )]
     TaskTimeout {
         /// Label of the task.
@@ -154,16 +154,16 @@ pub enum InterleaveError {
         timeout: Duration,
         /// Tasks paused when the wait gave up, including this one if it was.
         paused: Vec<PausedTask>,
-        /// How the task was spawned, which decides what `dropped: false`
-        /// means.
+        /// How the task was spawned, which decides what
+        /// [`AbortedFuture::NotDropped`] means.
         spawned: TaskSpawn,
         /// Whether the aborted future was dropped, releasing what it held,
-        /// within a second timeout. `false` means a poll did not yield (for
+        /// within a second timeout. [`AbortedFuture::NotDropped`] means a poll did not yield (for
         /// example blocking code), so the task may still be running; for a
         /// [`TaskSpawn::Local`] task it also means that its `LocalSet` is not
         /// running, typically because the test joins the task outside
         /// [`LocalSet::run_until`](tokio::task::LocalSet::run_until).
-        dropped: bool,
+        future: AbortedFuture,
     },
     /// The task panicked. The panic hook already printed its message and location to the test's
     /// output, as for any panic; the error does not copy the payload.
@@ -211,11 +211,22 @@ pub enum TaskSpawn {
     Local,
 }
 
-fn describe_undropped(spawned: TaskSpawn, dropped: bool) -> &'static str {
-    match (dropped, spawned) {
-        (true, _) => "",
-        (false, TaskSpawn::Runtime) => "; its future was still running after the abort",
-        (false, TaskSpawn::Local) => {
+/// Whether a timed-out task's aborted future was dropped ([`InterleaveError::TaskTimeout`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AbortedFuture {
+    /// The future was dropped, releasing what it held.
+    Dropped,
+    /// The future was not dropped within the timeout.
+    NotDropped,
+}
+
+fn describe_undropped(spawned: TaskSpawn, future: AbortedFuture) -> &'static str {
+    match (future, spawned) {
+        (AbortedFuture::Dropped, _) => "",
+        (AbortedFuture::NotDropped, TaskSpawn::Runtime) => {
+            "; its future was still running after the abort"
+        }
+        (AbortedFuture::NotDropped, TaskSpawn::Local) => {
             "; its future was not dropped after the abort: a poll did not yield, or its \
              `LocalSet` is not running (join a local task inside the `LocalSet`)"
         }

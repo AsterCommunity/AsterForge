@@ -7,8 +7,8 @@
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db_migration::{
-    CreateForgeTable, FORGE_MIGRATION_TABLE, ForeignKeyViolation, ForgeMigrationSet,
-    ForgeMigrations, ForgeMigrationsError, ForgeTableName, MigrationLockOptions,
+    CreateForgeTable, FORGE_MIGRATION_TABLE, ForeignKeyEnforcement, ForeignKeyViolation,
+    ForgeMigrationSet, ForgeMigrations, ForgeMigrationsError, ForgeTableName, MigrationLockOptions,
     run_product_migrations,
 };
 use aster_forge_test::database::TestDatabase;
@@ -164,19 +164,22 @@ impl MigratorTrait for OrphanOnCreate {
     }
 }
 
-async fn foreign_keys_enabled(db: &DatabaseConnection) -> bool {
-    scalar(db, "PRAGMA foreign_keys").await != 0
+async fn foreign_keys(db: &DatabaseConnection) -> ForeignKeyEnforcement {
+    if scalar(db, "PRAGMA foreign_keys").await == 0 {
+        ForeignKeyEnforcement::Off
+    } else {
+        ForeignKeyEnforcement::On
+    }
 }
 
-async fn set_foreign_keys(db: &DatabaseConnection, enabled: bool) {
-    db.execute_sql(if enabled {
-        "PRAGMA foreign_keys = ON"
-    } else {
-        "PRAGMA foreign_keys = OFF"
+async fn set_foreign_keys(db: &DatabaseConnection, setting: ForeignKeyEnforcement) {
+    db.execute_sql(match setting {
+        ForeignKeyEnforcement::On => "PRAGMA foreign_keys = ON",
+        ForeignKeyEnforcement::Off => "PRAGMA foreign_keys = OFF",
     })
     .await
     .expect("set foreign keys");
-    assert_eq!(foreign_keys_enabled(db).await, enabled);
+    assert_eq!(foreign_keys(db).await, setting);
 }
 
 async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
@@ -238,11 +241,11 @@ async fn before_the_rebuild(db: &DatabaseConnection) {
 /// the connection's foreign-key setting is what it was, either way.
 #[tokio::test]
 async fn a_parent_table_rebuild_keeps_its_children_and_restores_the_setting() {
-    for enabled in [true, false] {
+    for setting in [ForeignKeyEnforcement::On, ForeignKeyEnforcement::Off] {
         let database = TestDatabase::sqlite("sqlite-step");
         let db = database.connect().await;
         before_the_rebuild(&db).await;
-        set_foreign_keys(&db, enabled).await;
+        set_foreign_keys(&db, setting).await;
 
         run_product_migrations::<Rebuilt>(
             &db,
@@ -263,7 +266,7 @@ async fn a_parent_table_rebuild_keeps_its_children_and_restores_the_setting() {
         );
         assert_eq!(scalar(&db, "SELECT COUNT(*) FROM parent").await, 1);
         assert_eq!(foreign_key_check_rows(&db).await, 0);
-        assert_eq!(foreign_keys_enabled(&db).await, enabled, "restored");
+        assert_eq!(foreign_keys(&db).await, setting, "restored");
         drop(db);
         database.cleanup().await;
     }
@@ -276,7 +279,11 @@ async fn a_failed_rebuild_rolls_back_and_restores_the_setting() {
     let database = TestDatabase::sqlite("sqlite-step");
     let db = database.connect().await;
     before_the_rebuild(&db).await;
-    assert!(foreign_keys_enabled(&db).await, "SQLx enables them");
+    assert_eq!(
+        foreign_keys(&db).await,
+        ForeignKeyEnforcement::On,
+        "SQLx enables them"
+    );
 
     let error = run_product_migrations::<BrokenRebuild>(
         &db,
@@ -302,7 +309,11 @@ async fn a_failed_rebuild_rolls_back_and_restores_the_setting() {
     );
     assert!(!has_table(&db, "parent_rebuild").await, "rolled back");
     assert!(!applied(&db, REBUILD).await);
-    assert!(foreign_keys_enabled(&db).await, "restored");
+    assert_eq!(
+        foreign_keys(&db).await,
+        ForeignKeyEnforcement::On,
+        "restored"
+    );
     drop(db);
     database.cleanup().await;
 }
@@ -315,11 +326,11 @@ async fn an_existing_violation_rolls_the_run_back_and_is_reported() {
     let database = TestDatabase::sqlite("sqlite-step");
     let db = database.connect().await;
     before_the_rebuild(&db).await;
-    set_foreign_keys(&db, false).await;
+    set_foreign_keys(&db, ForeignKeyEnforcement::Off).await;
     db.execute_sql("INSERT INTO child (id, parent_id) VALUES (11, 999)")
         .await
         .expect("an orphan child row");
-    set_foreign_keys(&db, true).await;
+    set_foreign_keys(&db, ForeignKeyEnforcement::On).await;
 
     let error = run_product_migrations::<Rebuilt>(
         &db,
@@ -355,7 +366,11 @@ async fn an_existing_violation_rolls_the_run_back_and_is_reported() {
         1,
         "the existing violation is left as it was"
     );
-    assert!(foreign_keys_enabled(&db).await, "restored");
+    assert_eq!(
+        foreign_keys(&db).await,
+        ForeignKeyEnforcement::On,
+        "restored"
+    );
 
     db.execute_sql("DELETE FROM child WHERE id = 11")
         .await
@@ -399,7 +414,11 @@ async fn a_violation_rolls_back_the_forge_entries_too() {
     for table in [FORGE_TABLE, FORGE_MIGRATION_TABLE, "parent", "child"] {
         assert!(!has_table(&db, table).await, "{table} rolled back");
     }
-    assert!(foreign_keys_enabled(&db).await, "restored");
+    assert_eq!(
+        foreign_keys(&db).await,
+        ForeignKeyEnforcement::On,
+        "restored"
+    );
     drop(db);
     database.cleanup().await;
 }
@@ -420,11 +439,11 @@ async fn no_product_migration_no_foreign_key_check() {
     )
     .await
     .expect("current");
-    set_foreign_keys(&db, false).await;
+    set_foreign_keys(&db, ForeignKeyEnforcement::Off).await;
     db.execute_sql("INSERT INTO child (id, parent_id) VALUES (12, 999)")
         .await
         .expect("an orphan child row");
-    set_foreign_keys(&db, true).await;
+    set_foreign_keys(&db, ForeignKeyEnforcement::On).await;
 
     run_product_migrations::<Rebuilt>(
         &db,
@@ -437,7 +456,7 @@ async fn no_product_migration_no_foreign_key_check() {
     .await
     .expect("nothing to apply, nothing checked");
     assert_eq!(foreign_key_check_rows(&db).await, 1);
-    assert!(foreign_keys_enabled(&db).await);
+    assert_eq!(foreign_keys(&db).await, ForeignKeyEnforcement::On);
     drop(db);
     database.cleanup().await;
 }

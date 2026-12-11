@@ -74,6 +74,15 @@ impl DbQueryKind {
     }
 }
 
+/// Whether a query the driver ran succeeded ([`DbQueryMetric::outcome`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DbQueryOutcome {
+    /// The statement returned without an error.
+    Succeeded,
+    /// The statement failed.
+    Failed,
+}
+
 /// One executed query, without its SQL text or parameters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DbQueryMetric {
@@ -81,8 +90,8 @@ pub struct DbQueryMetric {
     pub backend: DbMetricBackend,
     /// Low-cardinality query kind.
     pub kind: DbQueryKind,
-    /// Whether the query failed.
-    pub failed: bool,
+    /// Whether the query succeeded.
+    pub outcome: DbQueryOutcome,
     /// Query duration observed by the database driver.
     pub elapsed: Duration,
 }
@@ -93,13 +102,13 @@ impl DbQueryMetric {
     pub const fn new(
         backend: DbMetricBackend,
         kind: DbQueryKind,
-        failed: bool,
+        outcome: DbQueryOutcome,
         elapsed: Duration,
     ) -> Self {
         Self {
             backend,
             kind,
-            failed,
+            outcome,
             elapsed,
         }
     }
@@ -109,7 +118,11 @@ impl DbQueryMetric {
         Self::new(
             DbMetricBackend::of(info.statement.db_backend),
             DbQueryKind::of_sql(&info.statement.sql),
-            info.failed,
+            if info.failed {
+                DbQueryOutcome::Failed
+            } else {
+                DbQueryOutcome::Succeeded
+            },
             info.elapsed,
         )
     }

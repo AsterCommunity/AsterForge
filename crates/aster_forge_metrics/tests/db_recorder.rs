@@ -7,7 +7,7 @@
 #![cfg(feature = "db")]
 use aster_forge_db::DbMetricsRecorder;
 #[cfg(feature = "backend-prometheus")]
-use aster_forge_db::{DbMetricBackend, DbPoolMetric, DbQueryKind, DbQueryMetric};
+use aster_forge_db::{DbMetricBackend, DbPoolMetric, DbQueryKind, DbQueryMetric, DbQueryOutcome};
 use aster_forge_metrics::*;
 #[cfg(feature = "backend-prometheus")]
 use std::time::Duration;
@@ -84,13 +84,13 @@ async fn queries_and_pools_are_recorded_under_the_v1_names_and_labels() {
     db.record_db_query(&DbQueryMetric::new(
         DbMetricBackend::Postgres,
         DbQueryKind::Select,
-        false,
+        DbQueryOutcome::Succeeded,
         Duration::from_millis(250),
     ));
     db.record_db_query(&DbQueryMetric::new(
         DbMetricBackend::MySql,
         DbQueryKind::Ddl,
-        true,
+        DbQueryOutcome::Failed,
         Duration::from_millis(5),
     ));
     db.record_db_pool(&DbPoolMetric {
