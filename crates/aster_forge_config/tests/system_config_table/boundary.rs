@@ -1,4 +1,9 @@
 //! The write boundary: verbatim writes, validation, transactions, audit redaction and notifications.
+#![expect(
+    clippy::map_err_ignore,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

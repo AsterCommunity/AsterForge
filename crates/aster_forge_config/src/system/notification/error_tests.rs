@@ -1,4 +1,5 @@
 //! The notification error chain: typed sources, nothing secret in any link.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use tokio::sync::broadcast;
 

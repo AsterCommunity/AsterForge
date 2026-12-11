@@ -855,7 +855,7 @@ async fn ensure_defaults_in(
 ) -> Result<(SeedReport, Vec<&'static str>)> {
     // One delete per key, so the log names the keys that were stored, not every deprecated key.
     // Keys compare byte for byte, so only the listed spellings are deleted.
-    let mut deprecated_deleted = 0;
+    let mut deprecated_deleted: u64 = 0;
     let mut deleted_keys = Vec::new();
     for &key in config.deprecated_keys {
         #[expect(
@@ -874,7 +874,7 @@ async fn ensure_defaults_in(
         }
     }
 
-    let mut inserted = 0;
+    let mut inserted: usize = 0;
     for seed in seeds {
         let Some(definition) = config.registry.get(&seed.key) else {
             // Seeds come from the registry, so every seed key is registered.
