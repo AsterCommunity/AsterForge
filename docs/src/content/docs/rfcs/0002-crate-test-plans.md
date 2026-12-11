@@ -9,7 +9,7 @@ title: "RFC 0002：在 Cargo 元数据中声明 crate 的测试计划"
 | 日期 | 2026-12-03 |
 | 跟踪 issue | [#195](https://github.com/AsterCommunity/AsterForge/issues/195) |
 | 相关 | RFC 0001（#178）、#171、#166、#173、#175 |
-| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job；2026-12-06：回写第 3 阶段（#266、#267）：隐式的 `feature-builds` 测试集在每个 PR 上检查各 crate 关闭默认 feature、以及每个 feature 单独开启时能否编译；全量验证改由 crate 测试运行这些配置的测试，不再整个 workspace 跑一次 `cargo hack`；覆盖率的 feature 列表取自不需要服务、在 Linux 上运行测试的测试集；2026-12-07：第 2 阶段完成：`aster_forge_db` 最后三个容器测试 target（`credentialed_databases`、`forge_store_backends`、`transaction_backends`）声明为 `services` 测试集，守卫的 `UNCOVERED` 清单清空；所有阶段完成 |
+| 修订 | 2026-12-03：第 1 阶段实现回写字段改动（`tests` 可以写 `lib`，新增 `test-args`、`examples`，`checks` 增加 `doctest`，`toolchain` 可以钉 nightly 日期，`services` 只能在 Linux 上）；未决问题 2 已解决：一个 job 对应“包 × 系统 × 工具链”，测试集作为其中的步骤；“不靠运行就能通过的一律失败”扩展到没写 `tests` 时按 feature 构建出的每个 target（#200 review）；同日：macOS 的 job 每次运行合并为每个工具链一个批处理 job；2026-12-06：回写第 3 阶段（#266、#267）：隐式的 `feature-builds` 测试集在每个 PR 上检查各 crate 关闭默认 feature、以及每个 feature 单独开启时能否编译；全量验证改由 crate 测试运行这些配置的测试，不再整个 workspace 跑一次 `cargo hack`；覆盖率的 feature 列表取自不需要服务、在 Linux 上运行测试的测试集；2026-12-07：第 2 阶段完成：`aster_forge_db` 最后三个容器测试 target（`credentialed_databases`、`forge_store_backends`、`transaction_backends`）声明为 `services` 测试集，守卫的 `UNCOVERED` 清单清空；所有阶段完成；2026-12-11（#678）：通用检查也在 MSRV 上用全部兼容 feature 跑文档测试，MSRV 上的每个文档测试步骤都检查 `compile_fail,` 后写的错误码（rustdoc 只在 nightly 构建中检查：`scripts/ci/rustdoc-error-codes.sh` 用指名该 crate 的 `RUSTC_BOOTSTRAP` 运行 rustdoc，Windows 除外） |
 
 ## 摘要
 
@@ -82,7 +82,9 @@ services = ["postgres", "mysql"]
 | `toolchain` | `stable`、`msrv`、`nightly`，或者钉住日期的 `nightly-YYYY-MM-DD` | `stable` |
 | `script` | 确实无法用上面字段表达的检查（Miri、fuzz 构建、macOS Swift、平台崩溃测试），指向仓库内的脚本；它仍然登记在元数据里，能被发现、被守卫检查 | 无 |
 
-**每个 crate 都会自动执行的通用检查不需要声明**：默认 feature 的 test 和 clippy、去掉互斥组后的全 feature clippy、MSRV check、docs.rs rustdoc。
+**每个 crate 都会自动执行的通用检查不需要声明**：默认 feature 的 test 和 clippy、去掉互斥组后的全 feature clippy、MSRV check、MSRV 上去掉互斥组后的全 feature 文档测试、docs.rs rustdoc。
+
+**在 MSRV 上运行文档测试时检查 `compile_fail` 的错误码**（#678）。正式版的 rustdoc（stable 或 MSRV）不检查 `compile_fail,` 后面写的错误码（`E0451`、`E0624` 等），只有 nightly 构建才检查；正式版对 `compile_fail` 文档测试只要编译出错就算通过，拼写错误、路径挪走也算。在 crate 的 MSRV 上跑文档测试时，运行脚本把 `scripts/ci/rustdoc-error-codes.sh` 作为 `RUSTDOC` 交给 cargo，它用指名被测 crate 的 `RUSTC_BOOTSTRAP` 运行 rustdoc，于是钉住的工具链就会检查错误码。不把它设在 cargo 命令上，因为关注 `RUSTC_BOOTSTRAP` 的构建脚本会让所有依赖重新编译。只在 MSRV 上检查，因为错误码会随版本变化（1.94 把找不到类型的 `E0412` 并进了 `E0425`）：文档测试的错误码只随 MSRV 升级而改，不随新的 stable 而改。其他工具链上的文档测试步骤，以及 Windows 上的（没有运行包装脚本的 `sh`），不检查错误码。
 
 **有 feature 的 crate 还会运行隐式的 `feature-builds` 测试集**（#266）：分别在关闭默认 feature、以及每个 feature 单独开启时执行 `cargo check --all-targets`，即 `cargo hack --each-feature` 构建的那些配置。如果某个配置开启的 feature 与默认构建或前面某个配置相同，就跳过；同时开启同一 `exclusive-features` 组里两个成员的配置也跳过。某个配置失败后其余配置照常检查，最后列出所有失败的配置。全量验证把这些配置连同全部兼容 feature 一起作为测试运行（`feature-tests`，#267）。
 

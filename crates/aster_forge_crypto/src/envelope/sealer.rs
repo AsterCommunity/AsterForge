@@ -23,7 +23,7 @@ impl SecretContext {
     /// A context from a literal. Declare contexts as constants; an empty
     /// context in a `const` fails compilation:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// use aster_forge_crypto::SecretContext;
     /// const EMPTY: SecretContext = SecretContext::new("");
     /// ```

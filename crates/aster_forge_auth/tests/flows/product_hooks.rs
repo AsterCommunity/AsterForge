@@ -3,6 +3,15 @@
 
 use super::*;
 
+/// The answer of a product that allows when `allowed`.
+const fn permission(allowed: bool) -> Permission {
+    if allowed {
+        Permission::Allowed
+    } else {
+        Permission::Refused
+    }
+}
+
 impl AccountHooks for Hooks {
     type Error = HookFailed;
     type Profile = ();
@@ -145,6 +154,15 @@ impl AccountHooks for Hooks {
                 .expect("audited")
                 .push((action, account.status()));
         }
+        if let (AccountEvent::Administered(action), AuditedAccount::Deleted(account)) =
+            (audit.event(), audit.account())
+        {
+            self.0
+                .audited_deleted
+                .lock()
+                .expect("audited")
+                .push((action, account.username().to_owned()));
+        }
         if self.0.audit_off.load(Ordering::SeqCst) {
             return Ok(None);
         }
@@ -168,13 +186,13 @@ impl AccountHooks for Hooks {
         _txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         _target: &Account,
-    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+    ) -> impl Future<Output = Result<Permission, HookFailed>> + Send {
         self.0
             .admin_asked
             .lock()
             .expect("asked")
             .push((actor, AdminAction::Delete));
-        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
+        std::future::ready(Ok(permission(!self.0.refuse_admin.load(Ordering::SeqCst))))
     }
 
     /// Refuses while `refuse_admin` is set.
@@ -183,13 +201,13 @@ impl AccountHooks for Hooks {
         _txn: &AuthTxn<'_, AccountStage>,
         actor: Option<AccountId>,
         _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+    ) -> impl Future<Output = Result<Permission, HookFailed>> + Send {
         self.0
             .admin_asked
             .lock()
             .expect("asked")
             .push((actor, AdminAction::ReleaseName));
-        std::future::ready(Ok(!self.0.refuse_admin.load(Ordering::SeqCst)))
+        std::future::ready(Ok(permission(!self.0.refuse_admin.load(Ordering::SeqCst))))
     }
 
     /// Records what it was asked; refuses everything while `refuse_admin` is set.
@@ -199,7 +217,7 @@ impl AccountHooks for Hooks {
         actor: Option<AccountId>,
         _target: &Account,
         change: &AdminChange<'_>,
-    ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
+    ) -> impl Future<Output = Result<Permission, HookFailed>> + Send {
         self.0
             .admin_asked
             .lock()
@@ -208,7 +226,7 @@ impl AccountHooks for Hooks {
         let refused = self.0.refuse_admin.load(Ordering::SeqCst)
             || (matches!(change, AdminChange::Rename(_))
                 && self.0.refuse_rename.load(Ordering::SeqCst));
-        std::future::ready(Ok(!refused))
+        std::future::ready(Ok(permission(!refused)))
     }
 
     /// Refuses every new address while `refuse_address` is set.
@@ -307,7 +325,7 @@ impl AccountHooks for Hooks {
         &self,
         txn: &AuthTxn<'_, AccountStage>,
         account: &Account,
-    ) -> Result<bool, HookFailed> {
+    ) -> Result<ExpiredRegistration, HookFailed> {
         if self
             .0
             .fail_removal
@@ -326,10 +344,10 @@ impl AccountHooks for Hooks {
                 ))
                 .await
                 .map_err(|_| HookFailed { retryable: false })?;
-            return Ok(false);
+            return Ok(ExpiredRegistration::Keep);
         }
         self.0.removed.lock().expect("removed").push(account.id());
-        Ok(true)
+        Ok(ExpiredRegistration::Remove)
     }
 
     fn is_retryable(&self, error: &HookFailed) -> bool {

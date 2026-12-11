@@ -13,8 +13,9 @@ Each workspace crate declares its extra CI test sets in its own manifest:
     os = ["linux", "macos", "windows"]
 
 Every crate also runs the implicit `generic` set: the MSRV check, tests and Clippy with
-default features, Clippy with every compatible feature (exclusive groups respected) and
-rustdoc as docs.rs builds it. A crate with features also runs the implicit `feature-builds`
+default features, MSRV doctests and Clippy with every compatible feature (exclusive groups
+respected) and rustdoc as docs.rs builds it. A doctest run on the MSRV checks the error code
+written after `compile_fail,` (rustdoc-error-codes.sh). A crate with features also runs the implicit `feature-builds`
 set: `cargo check --all-targets` with no default features and with each feature on its own,
 the configurations `cargo hack --each-feature` builds. Full Validation runs `feature-tests`
 instead, which tests those configurations and every compatible feature together. The fields
@@ -44,6 +45,8 @@ import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+# Cargo's rustdoc for doctest steps: it makes rustdoc check `compile_fail` error codes (#678).
+DOCTEST_RUSTDOC = HERE / "rustdoc-error-codes.sh"
 RFC = "RFC 0002"
 GENERIC = "generic"
 # Implicit feature-configuration sets: PR CI checks each configuration builds, Full Validation tests it.
@@ -503,11 +506,31 @@ def cargo(tc: str, command: str, package: dict, args: list[str], **step) -> dict
     return {"argv": ["cargo", f"+{tc}", command, "--locked", "-p", package["name"], *args], **step}
 
 
+def doctests(tc: str, package: dict, features: list[str]) -> dict:
+    """`cargo test --doc`; on the crate's MSRV, rustdoc also checks the error code after each
+    `compile_fail,` (#678).
+
+    A release rustdoc does not check the code (only a nightly build does) and passes a
+    `compile_fail` doctest on any compile error; the wrapper makes it
+    check the code for this crate. Only the pinned MSRV checks: codes move between releases
+    (1.94 folded E0412, a missing type, into E0425). Windows has no `sh` for the
+    wrapper; the Linux jobs check the codes.
+    """
+    checked = tc == package.get("rust_version") and HOST != "windows"
+    # RUSTC_BOOTSTRAP names a crate as rustc does: the library target's name (`[lib] name`, or
+    # the package name with `-` as `_`), never the package name.
+    env = {"RUSTDOC": str(DOCTEST_RUSTDOC), "ASTER_FORGE_DOCTEST_CRATE": lib_name(package)} if checked else {}
+    return cargo(tc, "test", package, [*features, "--doc"], **({"env": env} if env else {}))
+
+
 def generic_steps(package: dict) -> list[dict]:
     compat = feature_args(package, {**DEFAULTS, "all-features": True})
-    steps = [cargo(package["rust_version"], "check", package, ["--all-targets"])] if package.get("rust_version") else []
+    msrv = package.get("rust_version")
+    steps = [cargo(msrv, "check", package, ["--all-targets"])] if msrv else []
     steps += [
         cargo("stable", "test", package, ["--all-targets"], count=gated_tests(package, DEFAULTS)),
+        # Only a library has doctests; `cargo test --doc` refuses a crate without one.
+        *([doctests(msrv or "stable", package, compat)] if lib_name(package) else []),
         cargo("stable", "clippy", package, ["--all-targets", "--", "-D", "warnings"]),
         cargo("stable", "clippy", package, ["--all-targets", *compat, "--", "-D", "warnings"]),
     ]
@@ -561,7 +584,7 @@ def steps(package: dict, plan: dict, root: Path, consumer: Path) -> list[dict]:
         )
         run += [cargo(tc, "run", package, [*features, "--example", e]) for e in plan["examples"]]
     if "doctest" in plan["checks"]:
-        run.append(cargo(tc, "test", package, [*features, "--doc"]))
+        run.append(doctests(tc, package, features))
     if "clippy" in plan["checks"]:
         run.append(cargo(tc, "clippy", package, [*features, "--all-targets", "--", "-D", "warnings"]))
     if "doc" in plan["checks"]:

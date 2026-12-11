@@ -10,7 +10,7 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 use super::password::StoredHashCheck;
 #[cfg(doc)]
 use crate::credentials::ExactIdentifier;
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 use crate::credentials::PasswordHash;
 use crate::credentials::{
     CredentialIdentifier, InputBytes, LoginBackoff, LoginBackoffDecision, LoginBackoffKey,
@@ -367,21 +367,21 @@ impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
 }
 
 /// A new password's hash that the verifier made, within the password limit a sign-in checks
-/// ([`CredentialVerifier::hash_new_password`]): the only kind of hash an account's password is set
-/// to (a reset, an administrator's temporary password), so no account gets a password its
-/// sign-in would refuse unhashed. `Debug` hides it. Feature `flows`: only the account flows set a
-/// password.
-#[cfg(feature = "flows")]
+/// (`CredentialVerifier::hash_new_password`, feature `flows`): the only kind of hash an
+/// account's password is set to (a reset, an administrator's temporary password), so no account
+/// gets a password its sign-in would refuse unhashed. `Debug` hides it. Only the account flows
+/// make one; the account lifecycle names it (`accounts`).
+#[cfg(feature = "accounts")]
 pub struct NewPasswordHash(PasswordHash);
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 impl NewPasswordHash {
     pub(crate) const fn hash(&self) -> &PasswordHash {
         &self.0
     }
 }
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 impl std::fmt::Debug for NewPasswordHash {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("NewPasswordHash(..)")

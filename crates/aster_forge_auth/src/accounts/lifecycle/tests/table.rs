@@ -1,0 +1,497 @@
+//! The documentation's transition table, rendered from [`next`]: each event with its facts
+//! answered, the states grouped by what it does to them.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use super::super::*;
+
+const START: &str = "<!-- lifecycle-table:start -->";
+const END: &str = "<!-- lifecycle-table:end -->";
+const UPDATE: &str = "ASTER_FORGE_UPDATE_LIFECYCLE_TABLE";
+
+/// Compares the table in the crate's documentation page with the one rendered now; with
+/// `ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1`, writes it.
+///
+/// The page is found from `CARGO_MANIFEST_DIR` in the workspace (`../../docs/...`): this test runs
+/// in the repository, not from a packaged crate, which ships no docs.
+pub(super) fn check(changes: &[AdminChange<'_>]) {
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/src/content/docs/crates/aster_forge_auth.md"
+    ));
+    // LF whatever the checkout made of the page (`.gitattributes` asks for LF; a local
+    // `core.autocrlf` may not).
+    let page = std::fs::read_to_string(path)
+        .expect("the documentation page")
+        .replace("\r\n", "\n");
+    let (Some(start), Some(end)) = (page.find(START), page.find(END)) else {
+        panic!("{} has no {START} … {END} section", path.display());
+    };
+    let rendered = render(changes);
+    let current = &page[start + START.len()..end];
+    if std::env::var(UPDATE).is_ok_and(|value| value == "1") {
+        let updated = format!("{}{START}{rendered}{}", &page[..start], &page[end..]);
+        std::fs::write(path, updated).expect("written");
+        return;
+    }
+    assert!(
+        current == rendered,
+        "the lifecycle table in {} is not the code's: regenerate it with {UPDATE}=1",
+        path.display()
+    );
+}
+
+/// What a table row answers when [`next`] asks; a question without an answer here is the
+/// row's outcome.
+#[derive(Clone, Copy, Default)]
+struct Answers {
+    permission: Option<Permission>,
+    claim: Option<NameClaim>,
+    address: Option<AddressCheck>,
+    removal: Option<SecondFactorsRemoval>,
+    unactivated: Option<ExpiredRegistration>,
+}
+
+impl Answers {
+    const fn allowed() -> Self {
+        Self {
+            permission: Some(Permission::Allowed),
+            claim: None,
+            address: None,
+            removal: None,
+            unactivated: None,
+        }
+    }
+
+    const fn refused() -> Self {
+        Self {
+            permission: Some(Permission::Refused),
+            ..Self::allowed()
+        }
+    }
+
+    /// Answers `need`, or names it when this row has no answer.
+    fn answer(self, need: Need<'_, '_>) -> Result<(), &'static str> {
+        fn give<T>(
+            ask: Ask<'_, T>,
+            value: Option<T>,
+            name: &'static str,
+        ) -> Result<(), &'static str> {
+            let value = value.ok_or(name)?;
+            ask.answer(value);
+            Ok(())
+        }
+        match need {
+            Need::MayAdminister { ask, .. } => give(ask, self.permission, "MayAdminister"),
+            Need::MayDelete(ask) => give(ask, self.permission, "MayDelete"),
+            Need::MayReleaseName(ask) => give(ask, self.permission, "MayReleaseName"),
+            Need::ClaimName { ask, .. } => give(ask, self.claim, "ClaimName"),
+            Need::CheckAddress { ask, .. } => give(ask, self.address, "CheckAddress"),
+            Need::RemoveSecondFactors(ask) => give(ask, self.removal, "RemoveSecondFactors"),
+            Need::RemoveUnactivated(ask) => give(ask, self.unactivated, "RemoveUnactivated"),
+        }
+    }
+}
+
+/// A row of the table: its title, the event, and what it answers.
+type Row<'a> = (String, Event<'a>, Answers);
+
+/// The events of the table, each with its answers and its title.
+fn events<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Row<'a>> {
+    let mut events = administered(changes);
+    events.extend(upkeep());
+    events
+}
+
+/// Each administrative change alone, the product allowing it, each fact every way.
+fn administered<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Row<'a>> {
+    let mut events = Vec::new();
+    let allowed = Answers::allowed();
+    for change in changes {
+        let single = std::slice::from_ref(change);
+        let title = format!("Administer: {}", describe(change));
+        let facts: Vec<(&str, Answers)> = match change {
+            AdminChange::Rename(_) => [
+                ("the name is free", NameClaim::Free),
+                ("the name is the account's", NameClaim::Same),
+                ("the name is taken", NameClaim::Taken),
+            ]
+            .into_iter()
+            .map(|(fact, claim)| {
+                (
+                    fact,
+                    Answers {
+                        claim: Some(claim),
+                        ..allowed
+                    },
+                )
+            })
+            .collect(),
+            AdminChange::Email(_) => [
+                ("the address is free", AddressCheck::Free),
+                ("the address is the account's", AddressCheck::Same),
+                ("the address is taken", AddressCheck::Taken),
+            ]
+            .into_iter()
+            .map(|(fact, address)| {
+                (
+                    fact,
+                    Answers {
+                        address: Some(address),
+                        ..allowed
+                    },
+                )
+            })
+            .collect(),
+            AdminChange::RemoveSecondFactor => [
+                ("some removed", SecondFactorsRemoval::Removed),
+                ("none there", SecondFactorsRemoval::NoneFound),
+            ]
+            .into_iter()
+            .map(|(fact, removal)| {
+                (
+                    fact,
+                    Answers {
+                        removal: Some(removal),
+                        ..allowed
+                    },
+                )
+            })
+            .collect(),
+            _ => vec![("", allowed)],
+        };
+        for (fact, answers) in facts {
+            let title = if fact.is_empty() {
+                title.clone()
+            } else {
+                format!("{title} ({fact})")
+            };
+            events.push((title, Event::Administer(AdminBatch::new(single)), answers));
+        }
+    }
+    events.push((
+        "Administer: RequirePasswordChange, declined by the product (any declined change is \
+         refused the same way, audited as itself)"
+            .to_owned(),
+        Event::Administer(AdminBatch::new(&changes[..1])),
+        Answers::refused(),
+    ));
+    events
+}
+
+/// The deletion, the release of a name, the upkeep's removal and the access review.
+fn upkeep<'a>() -> Vec<Row<'a>> {
+    let mut events = Vec::new();
+    for (name, title) in [
+        (NameAfterDeletion::Reserve, "Delete, the name reserved"),
+        (NameAfterDeletion::Release, "Delete, the name released"),
+    ] {
+        events.push((
+            title.to_owned(),
+            Event::Delete {
+                name,
+                allowed: None,
+            },
+            Answers::allowed(),
+        ));
+    }
+    events.push((
+        "Delete, declined by the product".to_owned(),
+        Event::Delete {
+            name: NameAfterDeletion::Reserve,
+            allowed: None,
+        },
+        Answers::refused(),
+    ));
+    events.push((
+        "ReleaseName".to_owned(),
+        Event::ReleaseName { allowed: None },
+        Answers::allowed(),
+    ));
+    events.push((
+        "ReleaseName, declined by the product".to_owned(),
+        Event::ReleaseName { allowed: None },
+        Answers::refused(),
+    ));
+    for (holder, unactivated, title) in [
+        (
+            Holder::None,
+            None,
+            "RemoveUnactivated: no live account has the name",
+        ),
+        (
+            Holder::Named,
+            None,
+            "RemoveUnactivated: the account named, its window over, removal asked",
+        ),
+        (
+            Holder::Named,
+            Some(ExpiredRegistration::Remove),
+            "RemoveUnactivated: the product removes it",
+        ),
+        (
+            Holder::Named,
+            Some(ExpiredRegistration::Keep),
+            "RemoveUnactivated: the product keeps it",
+        ),
+        (
+            Holder::Renamed,
+            None,
+            "RemoveUnactivated: the account was renamed meanwhile",
+        ),
+    ] {
+        events.push((
+            title.to_owned(),
+            Event::RemoveUnactivated {
+                holder,
+                remove: None,
+            },
+            Answers {
+                unactivated,
+                ..Answers::default()
+            },
+        ));
+    }
+    events.push((
+        "FinishAccessReview".to_owned(),
+        Event::FinishAccessReview,
+        Answers::default(),
+    ));
+    events
+}
+
+/// What `event` does to an account in `state`, `answers` given as it asks: one cell.
+fn decided(state: State, event: &Event<'_>, answers: Answers) -> String {
+    let mut event = event.clone();
+    loop {
+        match next(state, &mut event) {
+            Decision::Need(need) => {
+                if let Err(asked) = answers.answer(need) {
+                    return format!("needs {asked}");
+                }
+            }
+            decision => return outcome(state, &decision),
+        }
+    }
+}
+
+fn describe(change: &AdminChange<'_>) -> String {
+    match change {
+        AdminChange::RequirePasswordChange => "RequirePasswordChange".to_owned(),
+        AdminChange::TemporaryPassword(_, ways) => format!("TemporaryPassword({ways:?})"),
+        AdminChange::Status(status) => format!("Status({status:?})"),
+        AdminChange::EndSessions => "EndSessions".to_owned(),
+        AdminChange::Activate => "Activate".to_owned(),
+        AdminChange::RemoveSecondFactor => "RemoveSecondFactor".to_owned(),
+        AdminChange::Rename(_) => "Rename".to_owned(),
+        AdminChange::Email(_) => "Email".to_owned(),
+    }
+}
+
+/// The whole table: one section per event.
+fn render(changes: &[AdminChange<'_>]) -> String {
+    let mut out = String::from("\n");
+    for (title, event, answers) in events(changes) {
+        let mut groups: BTreeMap<String, Vec<State>> = BTreeMap::new();
+        for state in super::states() {
+            groups
+                .entry(decided(state, &event, answers))
+                .or_default()
+                .push(state);
+        }
+        let _ = writeln!(out, "\n#### {title}\n");
+        out.push_str("| State | Outcome |\n| --- | --- |\n");
+        let mut rows: Vec<(String, String)> = Vec::new();
+        for (outcome, states) in groups {
+            for row in rows_of(&states) {
+                rows.push((row, outcome.clone()));
+            }
+        }
+        rows.sort();
+        for (row, outcome) in rows {
+            let _ = writeln!(out, "| {row} | {outcome} |");
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// A decision, as one cell (a question is [`decided`]'s).
+fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
+    match decision {
+        Decision::Need(_) => "needs an answer".to_owned(),
+        Decision::Refused(refusal) => {
+            let mut cell = format!("refused: {:?}", refusal.reason);
+            for audit in &refusal.audits {
+                let _ = write!(cell, "; audit {}", audit.event.as_str());
+            }
+            cell
+        }
+        Decision::Next(transition) => {
+            let mut parts = vec![changed(before, transition.state)];
+            let effects = &transition.effects;
+            if !effects.writes.is_empty() {
+                let writes: Vec<String> = effects.writes.iter().map(write_name).collect();
+                parts.push(format!("write {}", writes.join(", ")));
+            }
+            if let Some(sessions) = effects.sessions {
+                parts.push(format!("sessions {sessions:?}"));
+            }
+            match effects.second_factors {
+                FactorRemoval::Keep => {}
+                FactorRemoval::Remove => parts.push("second factors removed".to_owned()),
+                FactorRemoval::Removed => {
+                    parts.push("second factors removed (as asked)".to_owned());
+                }
+            }
+            if effects.allowances == Allowances::Delete {
+                parts.push("allowances cleared".to_owned());
+            }
+            if !effects.links.is_empty() {
+                parts.push(format!("links {:?}", effects.links));
+            }
+            if !effects.hooks.is_empty() {
+                parts.push(format!("hooks {:?}", effects.hooks));
+            }
+            for audit in &effects.audits {
+                match audit.notice {
+                    Some(notice) => parts.push(format!(
+                        "audit {} with notice {notice:?}",
+                        audit.event.as_str()
+                    )),
+                    None => parts.push(format!("audit {}", audit.event.as_str())),
+                }
+            }
+            if effects.end != End::Keep {
+                parts.push(format!("end {:?}", effects.end));
+            }
+            parts.retain(|part| !part.is_empty());
+            parts.join("; ")
+        }
+    }
+}
+
+fn write_name(write: &Write<'_>) -> String {
+    match write {
+        Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
+        Write::Rename(_) => "Rename".to_owned(),
+        Write::Email { standing, .. } => format!("Email({standing:?})"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// What changed from `before` to `after`.
+fn changed(before: State, after: State) -> String {
+    match (before, after) {
+        (State::Live(before), State::Live(after)) => {
+            let mut parts = Vec::new();
+            if before.status != after.status {
+                parts.push(format!("→ {:?}", after.status));
+            }
+            if before.standing != after.standing {
+                parts.push(format!("→ {:?}", after.standing));
+            }
+            if before.password != after.password {
+                parts.push(format!("→ password {:?}", after.password));
+            }
+            if before.email_change != after.email_change {
+                parts.push(format!("→ email change {:?}", after.email_change));
+            }
+            if before.access_review != after.access_review {
+                parts.push(format!("→ access review {:?}", after.access_review));
+            }
+            if parts.is_empty() {
+                "state unchanged".to_owned()
+            } else {
+                parts.join(", ")
+            }
+        }
+        (before, after) if before == after => "state unchanged".to_owned(),
+        (_, after) => format!("→ {after:?}"),
+    }
+}
+
+/// The dimensions of a live state, as rendered values, for grouping.
+fn dims(live: Live) -> [String; 5] {
+    [
+        format!("{:?}", live.status),
+        format!("{:?}", live.standing),
+        format!("{:?}", live.password),
+        format!("email change {:?}", live.email_change),
+        format!("access review {:?}", live.access_review),
+    ]
+}
+
+/// Every value of each dimension, in order.
+fn universe() -> [Vec<String>; 5] {
+    let mut all: [Vec<String>; 5] = Default::default();
+    for state in super::states() {
+        if let State::Live(live) = state {
+            for (index, value) in dims(live).into_iter().enumerate() {
+                if !all[index].contains(&value) {
+                    all[index].push(value);
+                }
+            }
+        }
+    }
+    all
+}
+
+/// `states` as few rows as it takes: products of value sets, "any" for a whole dimension.
+fn rows_of(states: &[State]) -> Vec<String> {
+    let mut rows: Vec<String> = states
+        .iter()
+        .filter(|state| !matches!(state, State::Live(_)))
+        .map(|state| format!("{state:?}"))
+        .collect();
+    let live: Vec<[String; 5]> = states
+        .iter()
+        .filter_map(|state| match state {
+            State::Live(live) => Some(dims(*live)),
+            State::Absent | State::Deleted(_) => None,
+        })
+        .collect();
+    if !live.is_empty() {
+        factor(&live, &universe(), &mut rows);
+    }
+    rows
+}
+
+fn factor(set: &[[String; 5]], universe: &[Vec<String>; 5], rows: &mut Vec<String>) {
+    let projections: Vec<Vec<String>> = (0..5)
+        .map(|dim| {
+            universe[dim]
+                .iter()
+                .filter(|value| set.iter().any(|state| &state[dim] == *value))
+                .cloned()
+                .collect()
+        })
+        .collect();
+    let product: usize = projections.iter().map(Vec::len).product();
+    if product == set.len() {
+        let cells: Vec<String> = projections
+            .iter()
+            .enumerate()
+            .filter(|(dim, values)| values.len() < universe[*dim].len())
+            .map(|(_, values)| values.join(" / "))
+            .collect();
+        rows.push(if cells.is_empty() {
+            "any live".to_owned()
+        } else {
+            format!("live: {}", cells.join(", "))
+        });
+        return;
+    }
+    let dim = (0..5)
+        .find(|&dim| projections[dim].len() > 1)
+        .expect("a set that is not a product varies somewhere");
+    for value in &projections[dim] {
+        let part: Vec<[String; 5]> = set
+            .iter()
+            .filter(|state| &state[dim] == value)
+            .cloned()
+            .collect();
+        factor(&part, universe, rows);
+    }
+}

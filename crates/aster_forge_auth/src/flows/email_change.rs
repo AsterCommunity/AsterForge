@@ -3,6 +3,8 @@
 //! [`AccountFlows::request_email_change`], [`AccountFlows::resend_email_change`],
 //! [`AccountFlows::cancel_email_change`], [`AccountFlows::confirm_email_change`].
 
+use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::AddressStanding;
 use std::time::Duration;
 
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
@@ -11,8 +13,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{
-    AccountEvent, AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, LinkMail,
-    MailFlow,
+    AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow,
 };
 use super::policy::purpose;
 use super::{AccountFlows, Inner};
@@ -590,7 +591,7 @@ impl<H: AccountHooks> Inner<H> {
         let former = account.email().to_owned();
         if self
             .accounts
-            .set_email_in(&mut held, &address, true)
+            .set_email_in(&mut held, &address, AddressStanding::Proven)
             .await?
             == AddressWrite::Taken
         {

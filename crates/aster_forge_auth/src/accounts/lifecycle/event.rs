@@ -1,0 +1,281 @@
+//! What happens to an account: [`Event`], with the facts a decision needs ([`Need`]).
+
+use aster_forge_validation::email::NormalizedEmail;
+use aster_forge_validation::identity::username::Username;
+
+use super::audit::AdminAction;
+use crate::accounts::AccountStatus;
+use crate::credentials::NewPasswordHash;
+
+/// A change of an account, or an attempt at one. The facts a decision needs that the account's
+/// row doesn't hold (the product's answer, whether a name is free) are fields, unknown until the
+/// flow learns them: [`super::next`] asks for each ([`Decision::Need`](super::Decision::Need)),
+/// in the order the flow must learn them, and only when the decision depends on it.
+#[derive(Clone, Debug)]
+pub enum Event<'a> {
+    /// A batch of administrative changes (`AccountFlows::administer_in`).
+    Administer(AdminBatch<'a>),
+    /// An administrator deletes the account (`AccountFlows::delete_account_in`).
+    Delete {
+        /// What happens to its name.
+        name: NameAfterDeletion,
+        /// The product's `may_delete_in`.
+        allowed: Option<Permission>,
+    },
+    /// An administrator releases a deleted account's name
+    /// (`AccountFlows::release_deleted_name_in`).
+    ReleaseName {
+        /// The product's `may_release_name_in`.
+        allowed: Option<Permission>,
+    },
+    /// The upkeep removes an expired registration hold
+    /// (`AccountFlows::delete_unactivated`): the state is the account the hold's
+    /// name named, locked, or [`super::State::Absent`].
+    RemoveUnactivated {
+        /// Whose the hold's name is, as the read before the lock and the lock found it.
+        holder: Holder,
+        /// The product's `remove_unactivated_in`.
+        remove: Option<ExpiredRegistration>,
+    },
+    /// The product finished the account's access review
+    /// ([`crate::accounts::AccountStore::finish_access_review_in`]).
+    FinishAccessReview,
+}
+
+/// A product's answer to whether a change may be made (`AccountHooks::may_administer_in`,
+/// `may_delete_in`, `may_release_name_in`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Permission {
+    /// The change may be made.
+    Allowed,
+    /// The product refuses it: the refusal is audited.
+    Refused,
+}
+
+/// A product's answer for an account whose registration window ended unactivated
+/// (`AccountHooks::remove_unactivated_in`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExpiredRegistration {
+    /// The account is removed and its name's hold released.
+    Remove,
+    /// The account stays (and keeps its hold).
+    Keep,
+}
+
+/// Whose an expired registration hold's name is: what the upkeep's read before the lock found,
+/// and whether the account the lock found still has the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holder {
+    /// The read found no live account with the name (the state is
+    /// [`super::State::Absent`]).
+    None,
+    /// The read found a live account with the name, and the lock found it (or found it gone:
+    /// deleted meanwhile) still named so.
+    Named,
+    /// The account the read found has another name at the lock: this hold is not its name's.
+    Renamed,
+}
+
+/// Whether removing an account's second factors removed any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SecondFactorsRemoval {
+    /// It had some, and they are removed.
+    Removed,
+    /// It had none.
+    NoneFound,
+}
+
+/// The slot of an [`Event`] a [`Need`] asks the flow to fill: answer it, and decide again.
+/// Only [`super::next`] makes one, borrowing the exact slot of the event it decides, so an
+/// answer can't go to another change, another event, or be of the wrong kind.
+#[derive(Debug)]
+pub struct Ask<'e, T>(&'e mut Option<T>);
+
+impl<'e, T> Ask<'e, T> {
+    pub(super) const fn new(slot: &'e mut Option<T>) -> Self {
+        Self(slot)
+    }
+
+    /// Answers the question: the event holds `value` for the next decision.
+    pub fn answer(self, value: T) {
+        *self.0 = Some(value);
+    }
+}
+
+/// What a decision waits for, with the event's slot for the answer ([`Ask`]): learn it, answer,
+/// and decide again.
+#[derive(Debug)]
+pub enum Need<'e, 'a> {
+    /// The product's `may_administer_in` for `change`, one of the batch's.
+    MayAdminister {
+        /// The change.
+        change: &'a AdminChange<'a>,
+        /// The answer's slot.
+        ask: Ask<'e, Permission>,
+    },
+    /// Claim `username`, a rename's (a registration's claim: it locks the name's hold row), and
+    /// tell whether it is taken.
+    ClaimName {
+        /// The new name.
+        username: &'a Username,
+        /// The answer's slot.
+        ask: Ask<'e, NameClaim>,
+    },
+    /// Whether `address`, an email change's, is the account's own, else whether another live
+    /// account has it, by a locking read.
+    CheckAddress {
+        /// The new address.
+        address: &'a NormalizedEmail,
+        /// The answer's slot.
+        ask: Ask<'e, AddressCheck>,
+    },
+    /// Remove the account's second factors and tell whether there were any. Asked only once
+    /// nothing can refuse the batch any more.
+    RemoveSecondFactors(Ask<'e, SecondFactorsRemoval>),
+    /// The product's `may_delete_in`.
+    MayDelete(Ask<'e, Permission>),
+    /// The product's `may_release_name_in`.
+    MayReleaseName(Ask<'e, Permission>),
+    /// The product's `remove_unactivated_in`.
+    RemoveUnactivated(Ask<'e, ExpiredRegistration>),
+}
+
+/// A batch of administrative changes and what the flow learned about each.
+#[derive(Clone, Debug)]
+pub struct AdminBatch<'a> {
+    pub(super) changes: &'a [AdminChange<'a>],
+    /// One for each change, in the changes' order.
+    pub(super) facts: Vec<ChangeFacts>,
+    pub(super) second_factors: Option<SecondFactorsRemoval>,
+}
+
+/// What the flow learned about one change of a batch.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ChangeFacts {
+    pub(super) allowed: Option<Permission>,
+    /// A rename's.
+    pub(super) claim: Option<NameClaim>,
+    /// An email change's.
+    pub(super) address: Option<AddressCheck>,
+}
+
+/// What a rename's claim of its name found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameClaim {
+    /// The account already has the name.
+    Same,
+    /// A registration holds it, or another account (live or deleted) has it.
+    Taken,
+    /// Claimed for this account.
+    Free,
+}
+
+/// What an email change's check of its address found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AddressCheck {
+    /// The account already has the address.
+    Same,
+    /// Another live account has it.
+    Taken,
+    /// Free.
+    Free,
+}
+
+impl<'a> AdminBatch<'a> {
+    /// `changes`, nothing learned yet.
+    #[must_use]
+    pub fn new(changes: &'a [AdminChange<'a>]) -> Self {
+        Self {
+            changes,
+            facts: vec![ChangeFacts::default(); changes.len()],
+            second_factors: None,
+        }
+    }
+
+    /// The changes.
+    #[must_use]
+    pub const fn changes(&self) -> &'a [AdminChange<'a>] {
+        self.changes
+    }
+}
+
+/// An administrative change of an account, for `AccountFlows::administer_in`. Exhaustive: the
+/// product's `may_administer_in` matches every change, so a new one is a compile error there, not
+/// a change it allows unread.
+#[derive(Clone, Copy, Debug)]
+pub enum AdminChange<'a> {
+    /// A password change is due: the account is signed out everywhere (its session version
+    /// moves), its next sessions are restricted to the change (`Restriction::MustChangePassword`;
+    /// `PasswordChangeProof` takes them, nothing else does), and a launcher gets no bearer
+    /// session.
+    RequirePasswordChange,
+    /// A temporary password the administrator chose, hashed outside the lock by the product's
+    /// verifier (`CredentialVerifier::hash_new_password`,
+    /// within the password limit a sign-in checks, so the account can't be locked by an over-long
+    /// one): set, a password change due, signed out everywhere, every
+    /// outstanding reset link ended, and the "password changed" notice mailed.
+    /// [`OtherWaysIn::Remove`] also removes what gives access without a sign-in. The standing
+    /// stays: an account awaiting activation still can't sign in, so batch
+    /// [`AdminChange::Activate`] with it. A disabled account is refused.
+    TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
+    /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
+    /// link. Already in that status: nothing to do.
+    Status(AccountStatus),
+    /// "Sign out everywhere": the session version moves.
+    EndSessions,
+    /// An account awaiting activation becomes assumed (an administrator waives the proof of the
+    /// address) and leaves its registration window. Any other: nothing to do.
+    Activate,
+    /// The account's second factors are removed (its TOTP secret, an enrolment, its recovery
+    /// codes), the session version moves and a notice is mailed. None: nothing to do.
+    RemoveSecondFactor,
+    /// Another username, claimed exactly as a registration claims one: a name another account
+    /// (live or deleted) has, or a registration holds, is taken. An account awaiting activation
+    /// is not renamed (its name is held for its registration window): activate it first.
+    Rename(&'a Username),
+    /// Another address, claimed by a locking read (another live account's is
+    /// `AdminOutcome::EmailTaken`): assumed (an administrator can waive the proof, not supply
+    /// it; an account awaiting activation keeps that standing), nothing pending, every
+    /// session ended, the reset and email-change links ended, a notice to the former address
+    /// (`FlowMail::EmailChanged`).
+    Email(&'a NormalizedEmail),
+}
+
+/// With [`AdminChange::TemporaryPassword`]: whether the account keeps the other ways in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OtherWaysIn {
+    /// Passkeys, app passwords, linked logins stay.
+    Keep,
+    /// Removed, as on the reset of an unproven account
+    /// (`AccountHooks::remove_credentials_in`); second factors stay.
+    Remove,
+}
+
+impl AdminChange<'_> {
+    /// The change's action.
+    #[must_use]
+    pub const fn action(&self) -> AdminAction {
+        match self {
+            Self::RequirePasswordChange => AdminAction::RequirePasswordChange,
+            Self::TemporaryPassword(..) => AdminAction::TemporaryPassword,
+            Self::Status(AccountStatus::Active) => AdminAction::Enable,
+            Self::Status(AccountStatus::Disabled) => AdminAction::Disable,
+            Self::EndSessions => AdminAction::EndSessions,
+            Self::Activate => AdminAction::Activate,
+            Self::RemoveSecondFactor => AdminAction::RemoveSecondFactor,
+            Self::Rename(_) => AdminAction::Rename,
+            Self::Email(_) => AdminAction::Email,
+        }
+    }
+}
+
+/// With `AccountFlows::delete_account_in`: what happens to the deleted account's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NameAfterDeletion {
+    /// Kept by the deleted account: nobody registers it again, so history keeps naming one
+    /// account. Released later with `AccountFlows::release_deleted_name_in`.
+    Reserve,
+    /// Free from the commit on: the deleted account is named `~<id>`, which no username policy
+    /// parses.
+    Release,
+}

@@ -1,6 +1,7 @@
 //! The external sign-in kernel (K7) on `SQLite`, `PostgreSQL` and `MySQL`: what a callback decides,
 //! the provider's lock, the silent proof, and two first callbacks at once.
 
+use crate::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -10,11 +11,11 @@ use crate::credentials::{
     PasswordHashRuntime,
 };
 use crate::flows::{
-    AccountFlows, AccountHooks, AdminChange, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
+    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
-use crate::stage::{Account as AccountStage, Flow, Holder, Identity};
+use crate::stage::{Account as AccountStage, Flow, Identity};
 use crate::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
@@ -27,7 +28,7 @@ use aster_forge_crypto::{
 };
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::transaction::{TransactionRef, with_transaction};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
@@ -38,7 +39,7 @@ use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
 
 use super::{
     AccountCreation, BrowserProofs, ExternalFlows, ExternalHooks, ExternalRejection,
-    ExternalSignIn, ExternalStores, LoginCallback, ProviderLock, ProviderPolicy, SignedInHow,
+    ExternalSignIn, ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
 };
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
@@ -77,6 +78,10 @@ struct Sent {
 }
 
 /// The test product: one implementation of both hook traits, its state shared by every clone.
+///
+/// Every async hook is an `async fn`, as a product writes it (#690): a hook whose signature a
+/// product cannot implement that way (one that names a lock-stage generic, or borrows something
+/// not known to be `Sync` across the future) fails to compile here. Keep them `async fn`.
 #[derive(Clone, Default)]
 struct Product(Arc<State>);
 
@@ -91,27 +96,35 @@ impl std::fmt::Display for Failed {
 
 impl std::error::Error for Failed {}
 
+/// The await point of a test hook, with its arguments (the transaction among them) held across it,
+/// where a product runs its own statements: the hook's future must be `Send` with them.
+async fn held_across_an_await() {
+    tokio::task::yield_now().await;
+}
+
 impl AccountHooks for Product {
     type Error = Failed;
     type Profile = ();
     type Context = &'static str;
 
-    fn lock_profile_in(
+    async fn lock_profile_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
-    ) -> impl Future<Output = Result<Option<()>, Failed>> + Send {
-        std::future::ready(Ok(Some(())))
+    ) -> Result<Option<()>, Failed> {
+        held_across_an_await().await;
+        Ok(Some(()))
     }
 
-    fn admits_in(
+    async fn admits_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
         _profile: &(),
         _flow: MailFlow,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(true))
+    ) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        Ok(true)
     }
 
     fn flow_mail(
@@ -164,37 +177,41 @@ impl AccountHooks for Product {
         }))
     }
 
-    fn remove_unactivated_in(
+    async fn remove_unactivated_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> Result<ExpiredRegistration, Failed> {
+        held_across_an_await().await;
+        Ok(ExpiredRegistration::Keep)
     }
 
-    fn remove_credentials_in(
+    async fn remove_credentials_in(
         &self,
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
-    ) -> impl Future<Output = Result<(), Failed>> + Send {
-        std::future::ready(Ok(()))
+    ) -> Result<(), Failed> {
+        held_across_an_await().await;
+        Ok(())
     }
 
-    fn account_deleted_in(
+    async fn account_deleted_in(
         &self,
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
-    ) -> impl Future<Output = Result<(), Failed>> + Send {
-        std::future::ready(Ok(()))
+    ) -> Result<(), Failed> {
+        held_across_an_await().await;
+        Ok(())
     }
 
-    fn admits_new_address_in(
+    async fn admits_new_address_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _account: &Account,
         _address: &NormalizedEmail,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(true))
+    ) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        Ok(true)
     }
 
     async fn account_created_in(
@@ -217,49 +234,54 @@ impl AccountHooks for Product {
         Ok(())
     }
 
-    fn account_recovered_in(
+    async fn account_recovered_in(
         &self,
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
         _credentials_removed: bool,
-    ) -> impl Future<Output = Result<(), Failed>> + Send {
-        std::future::ready(Ok(()))
+    ) -> Result<(), Failed> {
+        held_across_an_await().await;
+        Ok(())
     }
 
-    fn email_code_factor_in(
+    async fn email_code_factor_in(
         &self,
         _txn: &AuthTxn<'_, Flow>,
         _account: &Account,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        Ok(false)
     }
 
-    fn may_delete_in(
+    async fn may_delete_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &Account,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> Result<Permission, Failed> {
+        held_across_an_await().await;
+        Ok(Permission::Refused)
     }
 
-    fn may_release_name_in(
+    async fn may_release_name_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> Result<Permission, Failed> {
+        held_across_an_await().await;
+        Ok(Permission::Refused)
     }
 
-    fn may_administer_in(
+    async fn may_administer_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,
         _actor: Option<AccountId>,
         _target: &Account,
         _change: &AdminChange<'_>,
-    ) -> impl Future<Output = Result<bool, Failed>> + Send {
-        std::future::ready(Ok(false))
+    ) -> Result<Permission, Failed> {
+        held_across_an_await().await;
+        Ok(Permission::Refused)
     }
 
     fn is_retryable(&self, _error: &Failed) -> bool {
@@ -270,14 +292,14 @@ impl AccountHooks for Product {
 impl ExternalHooks for Product {
     /// The provider as the test set it now, for any provider id (nothing to lock: the product's
     /// row is the state).
-    fn lock_provider_in<H: Holder>(
+    async fn lock_provider_in(
         &self,
-        _txn: &AuthTxn<'_, crate::stage::Provider, H>,
+        _txn: TransactionRef<'_>,
         _provider: ProviderId,
-        _mode: ProviderLock,
-    ) -> impl Future<Output = Result<Option<ProviderPolicy>, Failed>> + Send {
+    ) -> Result<Option<ProviderPolicy>, Failed> {
+        held_across_an_await().await;
         self.0.provider_locks.fetch_add(1, Ordering::SeqCst);
-        std::future::ready(Ok(self.0.policy.lock().expect("policy").clone()))
+        Ok(self.0.policy.lock().expect("policy").clone())
     }
 }
 

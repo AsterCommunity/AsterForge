@@ -2,13 +2,14 @@
 //! [`AccountFlows::create_from_provider_in`] and [`AccountFlows::prove_through_provider_in`],
 //! crate-private, so only the kernel, which judged the provider under its lock, calls them.
 
+use crate::accounts::lifecycle::AccountEvent;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
 use super::AccountFlows;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountEvent, AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
+use super::hooks::{AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
 use crate::AuthTxn;
 use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, NewStanding};
 use crate::stage::{NoAccount, Open};
