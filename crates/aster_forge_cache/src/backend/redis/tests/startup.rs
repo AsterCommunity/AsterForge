@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::*;
 
 /// An `INFO memory` reply with the given `maxmemory` and `maxmemory_policy` lines (`None`

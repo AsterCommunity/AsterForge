@@ -1,5 +1,10 @@
 //! Takeovers: the new claimant is recorded and the old one cannot overwrite it.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// What the first claimant's delivery does once the takeover is delivering.

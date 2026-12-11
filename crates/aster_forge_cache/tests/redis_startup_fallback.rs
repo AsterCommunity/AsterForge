@@ -3,6 +3,12 @@
 //! A real Redis behind a local forwarder that closes every connection until after construction
 //! stands in for "Redis comes back".
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;

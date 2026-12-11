@@ -108,6 +108,10 @@ impl LegacyImport {
             .chain([format!("{key_value} AS {}", quote(backend, key))])
             .collect::<Vec<_>>()
             .join(", ");
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+        )]
         let from = match backend {
             DatabaseBackend::Postgres => "$1",
             _ => "?",
@@ -171,7 +175,7 @@ impl LegacyImport {
             }
             update.and_where(Expr::col(Alias::new(*key)).eq(id));
             if db.execute(&update).await?.rows_affected() != 1 {
-                unfilled += 1;
+                unfilled = u64::saturating_add(unfilled, 1);
             }
         }
         Ok(unfilled)

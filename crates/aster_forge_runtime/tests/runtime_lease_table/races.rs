@@ -1,5 +1,11 @@
 //! Driver races on `PostgreSQL` and `MySQL` (feature `database-container-tests`).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_test::database::TestDatabase;

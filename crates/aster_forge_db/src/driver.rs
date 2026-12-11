@@ -227,6 +227,10 @@ impl std::fmt::Debug for DriverError {
 impl std::error::Error for DriverError {}
 
 /// The class of a driver error, named by Forge from its variants alone.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DbErr` is `#[non_exhaustive]`: the ORM's own errors share the class a variant sea-orm adds later gets"
+)]
 fn class(error: &DbErr) -> &'static str {
     match error {
         DbErr::ConnectionAcquire(sea_orm::ConnAcquireErr::Timeout) => "pool timed out",
@@ -255,6 +259,10 @@ fn runtime_class(error: &sea_orm::RuntimeErr) -> &'static str {
 }
 
 #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`sqlx::Error` is `#[non_exhaustive]` with feature-gated variants; the rest are driver errors"
+)]
 fn sqlx_class(error: &sea_orm::sqlx::Error) -> &'static str {
     use sea_orm::sqlx::Error;
 
@@ -277,6 +285,13 @@ fn sqlx_class(error: &sea_orm::sqlx::Error) -> &'static str {
 }
 
 /// The SQLSTATE, native error number or socket error kind of a driver error, at any stage.
+#[cfg_attr(
+    any(feature = "sqlite", feature = "postgres", feature = "mysql"),
+    expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`sqlx::Error` is `#[non_exhaustive]` with feature-gated variants; only database and socket errors carry a code"
+    )
+)]
 fn native_code(error: &DbErr) -> Option<DriverCode> {
     #[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
     {

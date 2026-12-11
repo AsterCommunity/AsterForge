@@ -236,7 +236,9 @@ impl StartupReport {
             {
                 Some((phase.name, error))
             }
-            _ => None,
+            StartupPhaseStatus::Succeeded
+            | StartupPhaseStatus::Failed(_)
+            | StartupPhaseStatus::SkippedAfterFailure(_) => None,
         })
     }
 

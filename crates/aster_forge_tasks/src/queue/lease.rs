@@ -324,8 +324,8 @@ impl LeaseTtl {
     #[must_use]
     pub const fn secs<const N: u32>() -> Self {
         const { assert!(N > 0, "a task lease lasts at least one second") };
-        // `N - 1` cannot underflow: the assertion above refuses `N == 0` at compile time.
-        Self(NonZeroU32::MIN.saturating_add(N - 1))
+        // The assertion above refuses `N == 0` at compile time, so `N - 1` never saturates.
+        Self(NonZeroU32::MIN.saturating_add(N.saturating_sub(1)))
     }
 
     /// A lease of `secs` whole seconds, for a value known only at run time (a deserialized

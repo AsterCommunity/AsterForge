@@ -5,6 +5,10 @@
 
 // The SQLite case needs `sqlite`, the container cases `database-container-tests` (#293).
 #![cfg(any(feature = "sqlite", feature = "database-container-tests"))]
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::lock::{ensure_locked, insert_locked};

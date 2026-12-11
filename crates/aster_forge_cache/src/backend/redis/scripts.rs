@@ -206,6 +206,10 @@ pub(super) fn gcra_script() -> String {
 }
 
 /// Decodes the script's reply.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the conversion error says only that the reply is out of range, which `CorruptState` states"
+)]
 pub(super) fn gcra_decision_from_reply(
     reply: Option<(i64, i64)>,
 ) -> std::result::Result<GcraDecision, GcraError> {

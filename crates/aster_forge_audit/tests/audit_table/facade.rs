@@ -1,5 +1,11 @@
 //! Round trips, counts, retention, cursor pages, invalid requests and product transactions.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// Every field at its limit and extreme ids read back unchanged, each row dated with the store

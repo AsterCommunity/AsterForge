@@ -48,7 +48,7 @@ impl CacheGroup {
     /// A root group named by code.
     #[must_use]
     pub fn new(root: &'static str) -> Self {
-        let mut encoded = Vec::with_capacity(8 + root.len());
+        let mut encoded = Vec::with_capacity(root.len().saturating_add(8));
         push_segment(&mut encoded, root);
         let ends = Arc::from([encoded.len()]);
         Self {
@@ -62,10 +62,15 @@ impl CacheGroup {
     #[must_use]
     pub fn child(&self, segment: impl std::fmt::Display) -> Self {
         let text = segment.to_string();
-        let mut encoded = Vec::with_capacity(self.encoded.len() + 8 + text.len());
+        let mut encoded = Vec::with_capacity(
+            self.encoded
+                .len()
+                .saturating_add(8)
+                .saturating_add(text.len()),
+        );
         encoded.extend_from_slice(&self.encoded);
         push_segment(&mut encoded, &text);
-        let mut ends = Vec::with_capacity(self.ends.len() + 1);
+        let mut ends = Vec::with_capacity(self.ends.len().saturating_add(1));
         ends.extend_from_slice(&self.ends);
         ends.push(encoded.len());
         Self {
@@ -83,6 +88,10 @@ impl CacheGroup {
 
     /// The encoding of each level, root first: the identity of its generation.
     #[cfg(feature = "memory")]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every end is the length `encoded` had when that level was pushed, and `encoded` only grows"
+    )]
     pub(crate) fn levels(&self) -> impl ExactSizeIterator<Item = &[u8]> + '_ {
         self.ends.iter().map(|end| &self.encoded[..*end])
     }
@@ -95,6 +104,10 @@ impl CacheGroup {
 
     /// The encoding of the root level.
     #[cfg(feature = "redis")]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "every end is the length `encoded` had when that level was pushed, and `encoded` only grows"
+    )]
     pub(crate) fn root_level(&self) -> &[u8] {
         let end = self.ends.first().copied().unwrap_or(self.encoded.len());
         &self.encoded[..end]
@@ -103,7 +116,12 @@ impl CacheGroup {
     /// The identity of the entry `leaf` in this group.
     #[cfg(feature = "memory")]
     pub(crate) fn entry(&self, leaf: &str) -> Vec<u8> {
-        let mut entry = Vec::with_capacity(self.encoded.len() + 8 + leaf.len());
+        let mut entry = Vec::with_capacity(
+            self.encoded
+                .len()
+                .saturating_add(8)
+                .saturating_add(leaf.len()),
+        );
         entry.extend_from_slice(&self.encoded);
         push_segment(&mut entry, leaf);
         entry

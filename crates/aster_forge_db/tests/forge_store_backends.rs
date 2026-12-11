@@ -6,6 +6,11 @@
 //! store's unqualified SQL resolves it (the `PostgreSQL` search path, the current `MySQL`
 //! database). The tables are test tables created with plain SQL, not Forge tables.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 

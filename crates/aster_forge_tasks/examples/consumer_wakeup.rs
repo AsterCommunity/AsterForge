@@ -1,6 +1,11 @@
 //! Run with `RUST_LOG=info,aster_forge_tasks=trace` and `--features runtime-component`.
 //! The in-memory queue stands in for product persistence; it is not a durable store.
 
+#![expect(
+    clippy::map_err_ignore,
+    reason = "a poisoned lock's error carries the guard, not a cause to keep"
+)]
+
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

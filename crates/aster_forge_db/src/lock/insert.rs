@@ -93,6 +93,10 @@ where
         let insert = A::Entity::insert(row);
         let generated =
             <<A::Entity as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::auto_increment();
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "`DatabaseBackend` is `#[non_exhaustive]`: PostgreSQL and SQLite take the standard `ON CONFLICT DO NOTHING`, as a backend sea-orm adds later does"
+        )]
         let on_conflict = match txn.get_database_backend() {
             DatabaseBackend::MySql if generated => Some(
                 OnConflict::new()

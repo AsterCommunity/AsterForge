@@ -57,6 +57,10 @@ pub(crate) struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, 
 /// [`scheduled_claim_renew_interval`] ticks, so a task that outlives `claim_ttl` is not reclaimed
 /// and executed twice by another runtime. Renewal failures never abort the task body: a lost
 /// claim only stops the renewal loop, and completion still guards on ownership.
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 pub(crate) async fn run_scheduled_periodic_task<
     Name,
     State,
@@ -130,6 +134,10 @@ pub(crate) async fn run_scheduled_periodic_task<
 /// leave one renewal before expiry. The floor keeps `tokio::time::interval`
 /// away from a zero period for pathological TTLs.
 #[must_use]
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "a `Duration` divided by a nonzero constant cannot panic"
+)]
 pub(crate) fn scheduled_claim_renew_interval(claim_ttl: Duration) -> Duration {
     (claim_ttl / 3).max(Duration::from_millis(10))
 }
@@ -188,6 +196,10 @@ pub(crate) async fn run_scheduled_claim_renewal_loop<Store>(
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 async fn run_scheduled_periodic_iteration<
     Name,
     State,

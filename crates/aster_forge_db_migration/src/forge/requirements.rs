@@ -61,8 +61,9 @@ impl<'a> Order<'a, '_> {
         }
         if let Some(start) = self.path.iter().position(|domain| **domain == set.domain) {
             return Err(ForgeMigrationsAssemblyError::RequirementCycle(
-                self.path[start..]
+                self.path
                     .iter()
+                    .skip(start)
                     .map(|domain| (*domain).clone())
                     .collect(),
             ));

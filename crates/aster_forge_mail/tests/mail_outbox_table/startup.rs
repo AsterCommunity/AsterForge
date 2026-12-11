@@ -1,5 +1,10 @@
 //! Startup: the mail set makes the store ready, and broken or foreign schemas refuse to start.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// An empty database plus the mail set gives a `ForgeReady` the store connects from, and the

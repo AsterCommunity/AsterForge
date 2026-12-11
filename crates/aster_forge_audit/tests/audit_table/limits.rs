@@ -1,5 +1,11 @@
 //! Field limits on every backend, fresh reads, snapshots and driver errors.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// Free text, and the column that marks it, on every backend: values exactly at their limits in

@@ -215,7 +215,10 @@ impl Counters {
         if conflicts == 0 {
             return;
         }
-        let total = self.key_conflicts.fetch_add(conflicts, Ordering::Relaxed) + conflicts;
+        let total = self
+            .key_conflicts
+            .fetch_add(conflicts, Ordering::Relaxed)
+            .saturating_add(conflicts);
         {
             let mut logged = self
                 .key_conflict_logged
@@ -526,7 +529,10 @@ pub async fn finish_audit<T, E: std::error::Error + 'static>(
     let now = Instant::now();
     let deadline = now.checked_add(drain_timeout);
     let report = writer.stop(deadline.unwrap_or(now)).await;
-    let remaining = report.snapshot.queued + report.snapshot.direct_pending;
+    let remaining = report
+        .snapshot
+        .queued
+        .saturating_add(report.snapshot.direct_pending);
     match crate::preserve_unconfirmed(writer, directory) {
         Ok(Some(path)) => Err(AuditFinishError::Preserved {
             path,
@@ -555,7 +561,9 @@ fn classify_failure(error: AuditLogStoreError) -> WriteFailure<AuditLogStoreErro
                     (WriteFailureClass::UnknownCommit, driver.code())
                 }
                 DbError::Driver(driver) => (WriteFailureClass::NotCommitted, driver.code()),
-                _ => (WriteFailureClass::NotCommitted, None),
+                DbError::PastDeadline { .. } | DbError::Inferred { .. } => {
+                    (WriteFailureClass::NotCommitted, None)
+                }
             };
             let reason = match (error, error.database_error_kind()) {
                 // The insert skipped a row whose key no stored row holds.

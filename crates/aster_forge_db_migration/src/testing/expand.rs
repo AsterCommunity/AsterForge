@@ -1,5 +1,12 @@
 //! [`assert_expand_only`]: the rendered DDL of an [`AddForgeColumns`] entry is an expand step.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 

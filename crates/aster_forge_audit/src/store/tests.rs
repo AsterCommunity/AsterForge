@@ -1,6 +1,12 @@
 //! Store logic that needs no database: entries, request validation and batch folding. The
 //! store's queries run against real databases in `tests/audit_table.rs`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use chrono::{TimeZone, Utc};
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;

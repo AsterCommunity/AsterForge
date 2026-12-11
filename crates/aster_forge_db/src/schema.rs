@@ -688,8 +688,10 @@ impl<'db> SchemaPreflight<'db> {
     /// column of every store, or the catalog failure.
     pub async fn run(self) -> Result<ForgeReady, SchemaPreflightError> {
         for (index, store) in self.stores.iter().enumerate() {
-            if self.stores[..index]
+            if self
+                .stores
                 .iter()
+                .take(index)
                 .any(|earlier| earlier.id == store.id)
             {
                 return Err(SchemaPreflightError::DuplicateStore(store.name));

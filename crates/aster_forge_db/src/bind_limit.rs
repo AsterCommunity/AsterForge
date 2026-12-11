@@ -19,6 +19,10 @@ use sea_orm::DatabaseBackend;
 ///
 /// A backend sea-orm adds later gets `SQLite`'s limit, the smallest known one.
 #[must_use]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub const fn max_bind_parameters(backend: DatabaseBackend) -> usize {
     match backend {
         DatabaseBackend::Postgres | DatabaseBackend::MySql => 65_535,
@@ -37,7 +41,12 @@ pub const fn items_per_statement(
     backend: DatabaseBackend,
     parameters_per_item: NonZeroUsize,
 ) -> NonZeroUsize {
-    match NonZeroUsize::new(max_bind_parameters(backend) / parameters_per_item.get()) {
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "the divisor is a NonZeroUsize, and the `Div<NonZeroUsize>` impl is not const"
+    )]
+    let items = max_bind_parameters(backend) / parameters_per_item.get();
+    match NonZeroUsize::new(items) {
         Some(items) => items,
         None => NonZeroUsize::MIN,
     }

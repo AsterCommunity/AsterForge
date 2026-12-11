@@ -71,7 +71,10 @@ impl ForgeTableName {
             "a Forge table name starts with `aster_forge_`"
         );
         assert!(
-            name.len() + PRIMARY_KEY_SUFFIX.len() <= FORGE_IDENTIFIER_MAX_LEN,
+            matches!(
+                name.len().checked_add(PRIMARY_KEY_SUFFIX.len()),
+                Some(len) if len <= FORGE_IDENTIFIER_MAX_LEN
+            ),
             "a Forge table name and its `<table>_pkey` fit PostgreSQL's 63 bytes"
         );
         Self(name)
@@ -142,13 +145,13 @@ impl ForgeIndex {
             "a Forge index name fits PostgreSQL's 63 bytes"
         );
         assert!(!columns.is_empty(), "a Forge index has a column");
-        let mut column = 0;
-        while column < columns.len() {
+        let mut rest = columns;
+        while let [column, tail @ ..] = rest {
             assert!(
-                !columns[column].is_empty() && columns[column].len() <= FORGE_IDENTIFIER_MAX_LEN,
+                !column.is_empty() && column.len() <= FORGE_IDENTIFIER_MAX_LEN,
                 "a Forge index column name fits PostgreSQL's 63 bytes"
             );
-            column += 1;
+            rest = tail;
         }
         Self {
             name,
@@ -300,16 +303,14 @@ impl ForgeForeignKey {
 
 /// `name` starts with `prefix`, byte for byte (`str::starts_with` is not a `const fn`).
 const fn starts_with(name: &str, prefix: &str) -> bool {
-    let (name, prefix) = (name.as_bytes(), prefix.as_bytes());
-    if name.len() < prefix.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < prefix.len() {
-        if name[index] != prefix[index] {
-            return false;
+    let (mut name, mut prefix) = (name.as_bytes(), prefix.as_bytes());
+    loop {
+        match (name, prefix) {
+            (_, []) => return true,
+            ([byte, name_rest @ ..], [expected, prefix_rest @ ..]) if *byte == *expected => {
+                (name, prefix) = (name_rest, prefix_rest);
+            }
+            _ => return false,
         }
-        index += 1;
     }
-    true
 }

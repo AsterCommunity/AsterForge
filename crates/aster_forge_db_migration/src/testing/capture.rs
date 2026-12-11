@@ -11,6 +11,13 @@
 //! row counter, and on `SQLite` the spelling (case, quoting, whitespace, comments, `IF NOT
 //! EXISTS`, a bare `NULL` column constraint) and the order of the column definitions.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::string_slice,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt;
 

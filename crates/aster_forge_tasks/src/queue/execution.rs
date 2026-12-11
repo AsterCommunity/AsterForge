@@ -423,6 +423,10 @@ where
     clippy::too_many_lines,
     reason = "Heartbeat shutdown, lease fencing, retry, and permanent failure form one claimed-task state transition."
 )]
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 async fn complete_claimed_task<Store, Task, Kind, RetryDelayFn>(
     store: &Store,
     task: &Task,
@@ -588,6 +592,10 @@ where
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 async fn cancellation_outcome<Store, Task, Kind>(
     store: &Store,
     task: &Task,
