@@ -22,22 +22,22 @@ item `failure_retry` varchar(8) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin D
 item `finished_at` datetime(6) DEFAULT NULL
 item `id` bigint NOT NULL AUTO_INCREMENT
 item `kind` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
-item `last_error` text
+item `last_error` mediumtext
 item `last_heartbeat_at` datetime(6) DEFAULT NULL
 item `lease_expires_at` datetime(6) DEFAULT NULL
 item `namespace` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `next_run_at` datetime(6) NOT NULL
-item `payload_json` text NOT NULL
+item `payload_json` mediumtext NOT NULL
 item `processing_started_at` datetime(6) DEFAULT NULL
 item `processing_token` bigint NOT NULL
 item `progress_current` bigint NOT NULL
 item `progress_total` bigint NOT NULL
-item `result_json` text
+item `result_json` mediumtext
 item `started_at` datetime(6) DEFAULT NULL
-item `state_json` text
+item `state_json` mediumtext
 item `status_text` varchar(255) DEFAULT NULL
 item `status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
-item `steps_json` text
+item `steps_json` mediumtext
 item `subject` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `target` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `updated_at` datetime(6) NOT NULL
