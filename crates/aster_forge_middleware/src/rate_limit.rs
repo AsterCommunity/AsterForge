@@ -31,8 +31,6 @@ pub use metrics::{
     RateLimitEvent, RateLimitMetrics, RateLimitMetricsRecorder, RateLimitOutcome, RateLimitSource,
 };
 pub(crate) use tier::TierLimiter;
-#[cfg(test)]
-pub(crate) use tier::tests::{memory_limiter, tier as test_tier};
 pub use tier::{RateLimitKey, RateLimitTier};
 
 #[cfg(feature = "actix")]

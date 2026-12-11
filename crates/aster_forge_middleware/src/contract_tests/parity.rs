@@ -372,7 +372,7 @@ fn csrf_double_submit_decides_alike() {
 }
 
 fn one_per_minute() -> crate::rate_limit::RateLimitTier {
-    crate::rate_limit::test_tier(
+    crate::rate_limit::tier::tests::tier(
         GcraLimitConfig::new(NonZeroU64::new(60).unwrap(), NonZeroU32::new(1).unwrap()).unwrap(),
     )
 }
@@ -387,7 +387,7 @@ async fn ip_rate_limits_key_and_reject_alike() {
     let seen_axum: Arc<Mutex<Vec<RateLimitRejection>>> = Arc::default();
     let record = Arc::clone(&seen_actix);
     let actix_config = crate::rate_limit::actix::build_ip_rate_limit_config_with_rejection_response(
-        &crate::rate_limit::memory_limiter(),
+        &crate::rate_limit::tier::tests::memory_limiter(),
         one_per_minute(),
         trusted(),
         move |rejection, mut response| {
@@ -404,7 +404,7 @@ async fn ip_rate_limits_key_and_reject_alike() {
     let record = Arc::clone(&seen_axum);
     let axum_config = crate::rate_limit::axum::IpRateLimitConfig::new(
         crate::rate_limit::RateLimitEnforcement::Enforced,
-        &crate::rate_limit::memory_limiter(),
+        &crate::rate_limit::tier::tests::memory_limiter(),
         one_per_minute(),
         trusted(),
         move |rejection| {

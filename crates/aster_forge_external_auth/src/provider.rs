@@ -22,8 +22,6 @@ pub use kind::{
     parse_external_auth_provider_options, serialize_external_auth_provider_options,
 };
 pub use registry::{ExternalAuthProviderRegistry, default_registry};
-#[cfg(all(test, any(feature = "oauth2", feature = "oidc")))]
-pub(crate) use test_support::tests_for_transport_config;
 
 #[cfg(feature = "github")]
 pub mod github;

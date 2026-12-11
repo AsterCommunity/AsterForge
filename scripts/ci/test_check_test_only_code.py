@@ -27,9 +27,6 @@ def sites(source: str, path: str = LIB) -> list[str]:
         "#[cfg(test)]\nmod tests { fn helper() {} #[cfg(test)] const X: u8 = 1; }\n",
         '#[cfg(all(test, feature = "sqlite"))]\npub(crate) mod tests;\n',
         "mod tests {\n    #![cfg(test)]\n    fn helper() {}\n}\n",
-        "#[cfg(test)]\nuse batch::StoredBatch;\n",
-        "#[cfg(test)]\npub(crate) use tier::tests::{memory_limiter, tier as test_tier};\n",
-        "#[cfg(all(test, unix))]\nuse file_access::{FileAccess, OpenReason};\n",
         # A test function is test code, and so is everything inside it.
         "#[test]\nfn works() { #[cfg(test)] let x = 1; if cfg!(test) {} }\n",
         "#[tokio::test]\nasync fn works() { #[cfg(test)] let x = 1; }\n",
@@ -41,7 +38,10 @@ def sites(source: str, path: str = LIB) -> list[str]:
         "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n#![cfg_attr(test, allow(dead_code))]\n",
         '#[cfg_attr(feature = "x", cfg(test))]\nfn either() {}\n',
         # A module or `use` at module level, also in an inline module and through `cfg_attr`.
-        "mod inner {\n    #[cfg(test)]\n    use super::fixture;\n    #[cfg(test)]\n    mod tests;\n}\n",
+        "mod inner {\n    #[cfg(test)]\n    mod tests;\n}\n",
+        # Options that never leave code out of the tests.
+        '#[cfg(any(test, all(unix, feature = "x")))]\nfn compiled_for_tests_too() {}\n',
+        "#[cfg(all(unix, not(miri)))]\nfn platform() {}\n",
         "#[cfg_attr(test, cfg(all()))]\nmod tests;\n",
         # A whole macro behind a cfg that also holds outside tests; a macro that generates a test module.
         '#[cfg(any(test, feature = "test-support"))]\nmacro_rules! pause { () => {}; }\n',
@@ -92,7 +92,18 @@ def test_allowed(source):
         ("fn f() {\n    #[cfg(test)]\n    use fake::Clock;\n}\n", "use_declaration in f"),
         ("fn f() {\n    #[cfg(test)]\n    mod m {}\n}\n", "mod f::m"),
         # Code the tests skip: an implementation swapped out, a check left out.
-        ("#[cfg(test)]\nuse fake::Clock;\n#[cfg(not(test))]\nuse real::Clock;\n", "use_declaration in the file"),
+        # No test-only `use` anywhere: test modules import by path.
+        ("#[cfg(test)]\nuse batch::StoredBatch;\n", "use_declaration in the file"),
+        ("#[cfg(all(test, unix))]\npub(crate) use tier::tests::memory_limiter;\n", "use_declaration in the file"),
+        ("mod inner {\n    #[cfg(test)]\n    use super::fixture;\n}\n", "use_declaration in inner"),
+        ("macro_rules! m { () => { #[cfg(test)] use fake::Clock; }; }\n", "#[cfg] in macro tokens in the file"),
+        # Skipped by tests under some assignment of the other options.
+        ("#[cfg(not(all(test, unix)))]\nfn real() {}\n", "fn real"),
+        ("#[cfg(not(all(test, debug_assertions)))]\nfn real() {}\n", "fn real"),
+        ("#[cfg(any(not(test), miri))]\nfn real() {}\n", "fn real"),
+        ("fn f() {\n    if cfg!(any(not(test), miri)) {}\n}\n", "cfg!(test) in f"),
+        ("#[cfg_attr(debug_assertions, cfg(not(test)))]\nfn real() {}\n", "fn real"),
+        ('#[cfg_attr(test, cfg(feature = "never"))]\nfn real() {}\n', "fn real"),
         ("#[cfg(not(test))]\nfn only_outside_tests() {}\n", "fn only_outside_tests"),
         ("fn f() -> R {\n    #[cfg(not(test))]\n    check()?;\n    Ok(())\n}\n", "expression_statement in f"),
         ('#[cfg(not(any(test, feature = "test-support")))]\nmacro_rules! hook { () => {}; }\n', "macro hook"),
@@ -128,6 +139,21 @@ def test_refused(source, site):
     assert sites(source) == [site]
 
 
+def test_a_cfg_test_pair_fails_on_both_sides():
+    source = "#[cfg(all(test, unix))]\nuse fake::Clock;\n#[cfg(not(all(test, unix)))]\nuse real::Clock;\n"
+    assert sites(source) == ["use_declaration in the file", "use_declaration in the file"]
+
+
+def test_a_macro_generated_test_module_body_is_test_code():
+    source = (
+        "macro_rules! m { () => {\n"
+        "    #[cfg(test)]\n"
+        "    mod generated_tests { #[cfg(test)] fn helper() { assert!(cfg!(test)); } }\n"
+        "}; }\n"
+    )
+    assert sites(source) == []
+
+
 def test_a_finding_names_its_line():
     assert guard.findings({LIB: "fn a() {}\n\n#[cfg(test)]\nfn helper() {}\n"}) == [(LIB, 3, "fn helper")]
 
@@ -146,13 +172,35 @@ def test_the_files_of_a_test_module_are_test_code():
     assert [path for path, _, _ in guard.findings(files)] == ["crates/aster_forge_x/src/store/production.rs"]
 
 
-def test_a_path_attribute_is_followed():
+def test_a_path_attribute_exempts_only_its_file():
     helper = "#[cfg(test)]\nfn helper() {}\n"
     files = {
         "crates/aster_forge_x/src/cursor.rs": '#[cfg(test)]\n#[path = "cursor/openapi_tests.rs"]\nmod openapi;\n',
         "crates/aster_forge_x/src/cursor/openapi_tests.rs": helper,
+        # Not a directory: a file next to it is still judged.
+        "crates/aster_forge_x/src/cursor/openapi_tests/more.rs": helper,
     }
-    assert guard.findings(files) == []
+    assert guard.findings(files) == [("crates/aster_forge_x/src/cursor/openapi_tests/more.rs", 1, "fn helper")]
+
+
+def test_a_file_declared_by_a_test_and_a_production_module_fails():
+    files = {
+        LIB: '#[cfg(test)]\n#[path = "store.rs"]\nmod store_tests;\nmod store;\n',
+        "crates/aster_forge_x/src/store.rs": "#[cfg(test)]\nfn helper() {}\n",
+    }
+    assert guard.findings(files) == [(LIB, 4, "mod store declares test file crates/aster_forge_x/src/store.rs")]
+    files = {
+        LIB: "#[cfg(test)]\nmod tests;\nmod real;\n",
+        "crates/aster_forge_x/src/real.rs": '#[path = "tests/hidden.rs"]\nmod hidden;\n',
+    }
+    # A production module whose `#[path]` reaches into a test module's directory.
+    assert guard.findings(files) == [
+        (
+            "crates/aster_forge_x/src/real.rs",
+            2,
+            "mod hidden declares test file crates/aster_forge_x/src/tests/hidden.rs",
+        )
+    ]
 
 
 def test_a_test_file_is_test_code():
@@ -207,6 +255,17 @@ FROZEN_PENDING = {
     ("crates/aster_forge_auth/src/verification/migrations/names.rs", "const COOLDOWN_COLUMNS"),
     ("crates/aster_forge_tasks/src/scheduled/migrations/names.rs", "const COLUMNS"),
 }
+
+
+def test_the_allowed_pause_point_stays_a_no_op():
+    from rust_syntax import compact, descendants, parse
+
+    source = (HERE.parents[1] / "crates/aster_forge_db/src/pause_point.rs").read_text(encoding="utf-8")
+    macros = [compact(node) for node in descendants(parse(source).root_node, "macro_definition")]
+    assert macros == [
+        "macro_rules!pause_point{($point:literal$(,)?)=>{$crate::testing::interleave::pause($point).await};}",
+        "macro_rules!pause_point{($point:literal$(,)?)=>{{const _:&str=$point;}};}",
+    ]
 
 
 FROZEN_ALLOWED = {("crates/aster_forge_db/src/pause_point.rs", "macro pause_point")}

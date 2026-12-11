@@ -1,31 +1,41 @@
 #!/usr/bin/env python3
 """No test-only code inside production code (#490, root AGENTS.md "Rust Conventions").
 
-In every crate's `src/` and in the service template (rendered as cargo-generate would), a `cfg`
-that makes code differ between test and production builds is judged:
+In every crate's `src/` and in the service template (rendered as cargo-generate would), every
+`cfg` is judged by when the code it guards is compiled, in test builds against non-test builds,
+under every truth assignment of its other options (`unix`, `feature = "x"`, `debug_assertions`):
 
-- one that holds only in a test build (`#[cfg(test)]`, `#[cfg(all(test, ..))]`,
-  `#[cfg(not(not(test)))]`) may only sit on a module (`#[cfg(test)] mod tests;`) or on a `use`
-  that brings something into scope for the test modules, both at module level (in a file or an
-  inline module's body, never in a function);
-- one that never holds in a test build (`#[cfg(not(test))]`, `#[cfg(not(any(test, ..)))]`) is
-  production code the tests skip, and fails everywhere;
-- `#[cfg_attr(P, ..)]` with either kind of `P` may only add lint attributes (`expect`, `allow`,
-  `warn`, `deny`, `forbid`); a `cfg` or `cfg_attr` nested in it is judged with both predicates;
-- `cfg!(P)` with either kind of `P` fails, also as `std::cfg!` and inside another macro's
-  arguments.
+- **Test-only** (absent from every non-test build: `test`, `all(test, ..)`, `not(not(test))`):
+  allowed only as `#[cfg(..)] mod <name>` at module level (in a file or an inline module's body)
+  or inside a macro's tokens. A `use`, an item, a field, a statement or a module inside a
+  function fails. Test modules import what they need by path: a test-only `use` could shadow a
+  production name.
+- **Skipped by tests** (present in some non-test build and absent from the test build with the
+  same other options: `not(test)`, `not(all(test, unix))`, `any(not(test), miri)`): fails
+  everywhere. Code the tests don't compile is code they don't test.
+- A `cfg_attr` whose attributes are all lints (`expect`, `allow`, `warn`, `deny`, `forbid`)
+  changes no code and is never a finding. Any other attribute a test-dependent `cfg_attr` adds
+  is judged like a `cfg`: `cfg_attr(P, cfg(Q))` keeps the code where `not(P) or Q`, and nested
+  `cfg_attr`s combine their predicates.
+- `cfg!(P)` is judged the same way, also as `std::cfg!`, inside another macro's arguments and
+  in `macro_rules!` bodies.
+- Inner attributes (`#![..]`) and attributes inside a macro's tokens (`thread_local!`,
+  `tokio::select!` arms, `macro_rules!` bodies) are judged too, except inside a `#[cfg(test)] mod
+  name { .. }` a macro generates, which is test code.
 
-Everywhere else such a `cfg` fails: on a function, method, constant, static, type, impl or
-macro, on a field, variant, parameter, match arm, struct literal field or statement, as an inner
-attribute (`#![..]`), and inside a macro's tokens (`thread_local!`, `tokio::select!` arms,
-`macro_rules!` bodies). A test helper lives in its test module; a behaviour is proven from
-outside, or through a value the caller passes in. A `cfg` that holds in some builds of both
-kinds (`any(test, feature = "test-support")`, `any(windows, test)`) is production code compiled
+A `cfg` that holds in some test and some non-test builds without ever leaving code out of the
+tests (`any(test, feature = "test-support")`, `any(windows, test)`) is production code compiled
 for tests too, and is not a finding.
 
 Code that is already test code is not judged: files a test-only `mod x;` declares (and the files
-they declare), files with `#![cfg(test)]`, and everything inside a test-only module, function or
-other item.
+under its directory), the single file a test module's `#[path = ".."]` names, files with
+`#![cfg(test)]`, and everything inside a test-only module, function or other item. A file that a
+test module's `#[path]` names and a production module also declares (or that lies under a test
+module's directory) fails.
+
+Scope: the guard stops mistakes and the usual mock patterns (a test-only method or field, a
+`cfg(test)`/`cfg(not(test))` pair swapping an implementation, a check left out under test). It
+does not stop deliberate obfuscation; review covers that (root AGENTS.md, 2026-12-11).
 
 The sites still to remove are listed in PENDING, one entry per `(file, site)` with the reason and
 the issue or PR that removes it; ALLOWED holds the sites that stay, with their reason. An entry
@@ -33,7 +43,7 @@ whose site is gone fails, so it is removed in the PR that removes the site;
 test_check_test_only_code.py freezes both tables, so they only shrink.
 
 The check reads the tree-sitter-rust syntax tree (`rust_syntax`): attributes and macro calls are
-nodes, and inside macro arguments the attribute and `cfg!` tokens are matched, so comments and
+nodes, and inside macro tokens the attribute and `cfg!` tokens are matched, so comments and
 string literals are never code. A file the grammar does not parse fails.
 
     uv run --locked scripts/ci/check-test-only-code.py [--root <repository>]
@@ -42,9 +52,11 @@ string literals are never code. A file the grammar does not parse fails.
 from __future__ import annotations
 
 import argparse
+import itertools
 import subprocess
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 import service_template
 from rust_syntax import (
@@ -52,7 +64,6 @@ from rust_syntax import (
     UnparsableSource,
     attribute_arguments,
     attribute_path,
-    cfg_value,
     descendants,
     enclosing_scopes,
     is_test_file,
@@ -69,15 +80,16 @@ from tree_sitter import Node
 HOW = "move it into the test module, or prove the behaviour from outside (#490)"
 FOLDERS = ("crates/*/src/*.rs", "crates/**/src/**/*.rs", "templates/**/src/**/*.rs")
 
-# Where a `cfg` that holds only in test builds may stay: a module, and a `use` for the test
-# modules, at module level.
-ALLOWED_TARGETS = frozenset({"mod_item", "use_declaration"})
 # Attributes a test-dependent `cfg_attr` may add: lints change no code.
 LINTS = frozenset({"allow", "expect", "warn", "deny", "forbid"})
 # An attribute inside these nodes belongs to the node itself (`S { #[cfg(test)] a: 0 }`).
 OWNING_PARENTS = frozenset({"field_initializer", "match_arm"})
+# More options than this in one predicate are not enumerated; such a predicate is judged as if
+# every option could go either way together, which only finds more.
+MAX_OPTIONS = 12
 
-# (file, site) -> why it stays. Frozen: only shrinks.
+# (file, site) -> why it stays. Frozen: only shrinks. test_check_test_only_code.py pins the
+# `pause_point!` no-op's body, so the entry cannot grow code.
 ALLOWED: dict[tuple[str, str], str] = {
     ("crates/aster_forge_db/src/pause_point.rs", "macro pause_point"): (
         "the pause points' no-op expansion outside test and test-support builds, the counterpart of the hook #490 keeps"
@@ -128,28 +140,75 @@ PENDING: dict[tuple[str, str], str] = {
 }
 
 
-# A condition: the value of the `cfg`s around some code in a test build and in a non-test build
-# (`True`, `False`, or `None` when other options decide).
-Condition = tuple[bool | None, bool | None]
-ALWAYS: Condition = (True, True)
+# ---------------------------------------------------------------------------
+# Predicates
 
 
-def conjoin(one: bool | None, other: bool | None) -> bool | None:
-    """Three-valued `and`."""
-    if one is False or other is False:
-        return False
-    return True if one and other else None
+class Predicate(NamedTuple):
+    """A `cfg` predicate: `op` is `test`, `option` (`name` is its text), `all`, `any`, `not`, or
+    `true`; `args` its operands."""
+
+    op: str
+    name: str = ""
+    args: tuple[Predicate, ...] = ()
 
 
-def disjoin(one: bool | None, other: bool | None) -> bool | None:
-    """Three-valued `or`."""
-    if one is True or other is True:
-        return True
-    return False if one is False and other is False else None
+TRUE = Predicate("true")
+TEST = Predicate("test")
 
 
-def negate(value: bool | None) -> bool | None:
-    return None if value is None else not value
+def predicate(tokens: list[Node]) -> Predicate:
+    """The predicate written as `tokens` (one top-level group of a `cfg(..)`)."""
+    if len(tokens) == 1 and tokens[0].type == "identifier" and text(tokens[0]) == "test":
+        return TEST
+    if len(tokens) == 2 and tokens[0].type == "identifier" and tokens[1].type == "token_tree":
+        operator = text(tokens[0])
+        if operator in ("all", "any", "not"):
+            args = tuple(predicate(group) for group in token_groups(tokens[1]))
+            if operator != "not" or len(args) == 1:
+                return Predicate(operator, args=args)
+    return Predicate("option", name=" ".join(text(token) for token in tokens))
+
+
+def options(value: Predicate) -> set[str]:
+    if value.op == "option":
+        return {value.name}
+    return set().union(*map(options, value.args)) if value.args else set()
+
+
+def holds(value: Predicate, test: bool, assignment: dict[str, bool]) -> bool:
+    if value.op == "test":
+        return test
+    if value.op == "option":
+        return assignment[value.name]
+    if value.op == "all":
+        return all(holds(arg, test, assignment) for arg in value.args)
+    if value.op == "any":
+        return any(holds(arg, test, assignment) for arg in value.args)
+    if value.op == "not":
+        return not holds(value.args[0], test, assignment)
+    return True
+
+
+def assignments(value: Predicate) -> list[dict[str, bool]]:
+    """Every truth assignment of the predicate's options."""
+    names = sorted(options(value))
+    if len(names) > MAX_OPTIONS:
+        names = names[:MAX_OPTIONS]
+    choices = itertools.product((False, True), repeat=len(names))
+    return [dict(zip(names, choice, strict=True)) for choice in choices]
+
+
+def test_only(value: Predicate) -> bool:
+    """Absent from every non-test build."""
+    return not any(holds(value, False, assignment) for assignment in assignments(value))
+
+
+def skipped_by_tests(value: Predicate) -> bool:
+    """Present in some non-test build and absent from the test build with the same options."""
+    return any(
+        holds(value, False, assignment) and not holds(value, True, assignment) for assignment in assignments(value)
+    )
 
 
 def attribute_parts(tokens: list[Node]) -> tuple[str, Node | None]:
@@ -158,39 +217,45 @@ def attribute_parts(tokens: list[Node]) -> tuple[str, Node | None]:
     name = ""
     for token in tokens:
         if token.type in ("token_tree", "="):
-            arguments = token if token.type == "token_tree" else None
-            return name, arguments
+            return name, token if token.type == "token_tree" else None
         name += text(token)
     return name, None
 
 
-def effects(name: str, arguments: Node | None, condition: Condition = ALWAYS) -> list[tuple[Condition, str]]:
-    """`(condition, kind)` for what an attribute applied under `condition` does, `kind` being
-    `cfg`, `lint` or `other`. For `cfg(Q)` the condition is when the code is compiled: always
-    where the attribute does not apply, else where `Q` holds (`cfg_attr(P, cfg(Q))` keeps the code
-    where `not(P) or Q`); for the others it is when the attribute applies. A `cfg_attr(P, ..)`
-    applies each of its attributes where `P` also holds, recursively."""
+def effects(name: str, arguments: Node | None, applies: Predicate = TRUE) -> list[tuple[Predicate, str]]:
+    """`(predicate, kind)` for what an attribute that applies where `applies` holds does, `kind`
+    being `cfg`, `lint` or `other`. For a `cfg(Q)` the predicate is where the code is compiled
+    (`not(applies) or Q`); for the others it is where the attribute applies. A `cfg_attr(P, ..)`
+    applies its attributes where `P` also holds, recursively."""
     groups = token_groups(arguments) if arguments is not None else []
     if name == "cfg" and len(groups) == 1:
-        kept = tuple(
-            disjoin(negate(applies), cfg_value(groups[0], test))
-            for applies, test in zip(condition, (True, False), strict=True)
+        kept = (
+            predicate(groups[0])
+            if applies == TRUE
+            else Predicate("any", args=(Predicate("not", args=(applies,)), predicate(groups[0])))
         )
         return [(kept, "cfg")]
     if name == "cfg_attr" and len(groups) >= 2:
-        inner = tuple(
-            conjoin(applies, cfg_value(groups[0], test)) for applies, test in zip(condition, (True, False), strict=True)
-        )
+        inner = Predicate("all", args=(applies, predicate(groups[0])))
         return [found for group in groups[1:] for found in effects(*attribute_parts(group), inner)]
-    return [(condition, "lint" if name in LINTS else "other")]
+    return [(applies, "lint" if name in LINTS else "other")]
 
 
-def requires_test(condition: Condition) -> bool:
-    return condition[1] is False
+def judged(found: list[tuple[Predicate, str]], test_module: bool) -> bool:
+    """Whether an attribute with these effects is a finding; `test_module` when it sits on a
+    module declared at module level, or before `mod` in a macro's tokens."""
+    for value, kind in found:
+        if kind == "lint" or value == TRUE:
+            continue
+        if skipped_by_tests(value):
+            return True
+        if test_only(value) and not (kind == "cfg" and test_module):
+            return True
+    return False
 
 
-def excludes_test(condition: Condition) -> bool:
-    return condition[0] is False
+# ---------------------------------------------------------------------------
+# Where code is
 
 
 def is_module_level(node: Node) -> bool:
@@ -200,23 +265,6 @@ def is_module_level(node: Node) -> bool:
         parent.type == "source_file"
         or (parent.type == "declaration_list" and parent.parent is not None and parent.parent.type == "mod_item")
     )
-
-
-def judged(found: list[tuple[Condition, str]], allowed_target: bool) -> bool:
-    """Whether an attribute with these effects is a finding; `allowed_target` when it sits on a
-    module or `use` at module level."""
-    for condition, kind in found:
-        requires, excludes = requires_test(condition), excludes_test(condition)
-        if not (requires or excludes) or kind == "lint":
-            continue
-        if requires and not excludes and kind == "cfg" and allowed_target:
-            continue
-        return True
-    return False
-
-
-def is_allowed_target(target: Node | None) -> bool:
-    return target is not None and target.type in ALLOWED_TARGETS and is_module_level(target)
 
 
 def in_test_code(node: Node) -> bool:
@@ -249,29 +297,35 @@ def path_attribute(node: Node) -> str | None:
     return None
 
 
-def module_files(path: str, node: Node) -> tuple[str, ...]:
-    """The file and the directory of `mod x;` declared at `node` in `path`: next to a crate root
-    (`lib.rs`, `main.rs`), else under the directory named after the declaring file, inside its
-    inline modules; with `#[path = ".."]` (test modules only, RFC 0004), the file it names,
-    relative to the declaring file's directory. `src/` has no `mod.rs`."""
+class Declared(NamedTuple):
+    """The files of one `mod x;`: its file, and its directory unless `#[path]` names the file."""
+
+    file: str
+    directory: str | None
+
+
+def module_files(path: str, node: Node) -> Declared:
+    """Where `mod x;` declared at `node` in `path` lives: next to a crate root (`lib.rs`,
+    `main.rs`), else under the directory named after the declaring file, inside its inline
+    modules; with `#[path = ".."]` (test modules only, RFC 0004), the one file it names, relative
+    to the declaring file's directory. `src/` has no `mod.rs`."""
     directory, file = path.rsplit("/", 1)
     named = path_attribute(node)
     if named is not None and not inline_modules(node):
-        target = f"{directory}/{named}"
-        return target, f"{target.removesuffix('.rs')}/"
+        return Declared(f"{directory}/{named}", None)
     if file not in ("lib.rs", "main.rs"):
         directory = f"{directory}/{file.removesuffix('.rs')}"
     module = "/".join([*inline_modules(node), name_of(node)])
-    return f"{directory}/{module}.rs", f"{directory}/{module}/"
+    return Declared(f"{directory}/{module}.rs", f"{directory}/{module}/")
 
 
-def test_module_files(path: str, root: Node) -> list[str]:
-    """The files and directories of the test-only `mod x;` declarations in a file."""
-    found = []
-    for module in descendants(root, "mod_item"):
-        if module.child_by_field_name("body") is None and in_test_code(module):
-            found.extend(module_files(path, module))
-    return found
+def declarations(path: str, root: Node) -> list[tuple[Node, Declared, bool]]:
+    """`(node, files, test)` for every `mod x;` in a file."""
+    return [
+        (module, module_files(path, module), in_test_code(module))
+        for module in descendants(root, "mod_item")
+        if module.child_by_field_name("body") is None
+    ]
 
 
 def target_of(attribute_item: Node) -> Node | None:
@@ -300,8 +354,6 @@ ITEM_KINDS = {
     "enum_variant": "variant",
     "mod_item": "mod",
 }
-
-
 SCOPES = frozenset({"function_item", "impl_item", "mod_item", "trait_item"})
 TYPES = frozenset({"struct_item", "enum_item", "union_item"})
 
@@ -331,18 +383,12 @@ def site(target: Node) -> str:
     return f"{target.type} in {'::'.join(scopes) or 'the file'}"
 
 
-def cfg_macro_arguments(root: Node) -> list[Node]:
-    """The argument token tree of every `cfg!(..)` call (also `std::cfg!`): a call of its own, and
-    one inside another macro's tokens (`assert!(cfg!(test))`, `vec![cfg!(test)]`)."""
-    found = []
-    for arguments in descendants(root, "token_tree"):
-        bang = arguments.prev_sibling
-        name = bang.prev_sibling if bang is not None else None
-        if bang is None or bang.type != "!" or name is None:
-            continue
-        if name.type in ("identifier", "scoped_identifier") and text(name).rsplit("::", 1)[-1] == "cfg":
-            found.append(arguments)
-    return found
+def scope_text(node: Node) -> str:
+    return "::".join(enclosing_scopes(node, SCOPES)) or "the file"
+
+
+# ---------------------------------------------------------------------------
+# Macro tokens
 
 
 def token_attributes(root: Node) -> list[tuple[Node, str, Node | None]]:
@@ -362,9 +408,9 @@ def token_attributes(root: Node) -> list[tuple[Node, str, Node | None]]:
     return found
 
 
-def token_target_is_module(tree: Node) -> bool:
-    """Whether the tokens after an attribute written as tokens start a `mod` or `use` (other
-    attributes and a visibility skipped): a macro that generates a test module."""
+def token_module(tree: Node) -> Node | None:
+    """When the tokens after an attribute written as tokens declare a module (`mod name;` or
+    `mod name { .. }`, other attributes and a visibility skipped), its `mod` token; else None."""
     token = tree.next_sibling
     while token is not None:
         if token.type in COMMENTS or token.type == "#" or text(token) == "pub":
@@ -372,12 +418,33 @@ def token_target_is_module(tree: Node) -> bool:
         elif token.type == "token_tree" and token.children and token.children[0].type in ("[", "("):
             token = token.next_sibling
         else:
-            return text(token) in ("mod", "use")
-    return False
+            name = token.next_sibling
+            return token if text(token) == "mod" and name is not None and name.type == "identifier" else None
+    return None
 
 
-def scope_text(node: Node) -> str:
-    return "::".join(enclosing_scopes(node, SCOPES)) or "the file"
+def token_module_body(module: Node) -> Node | None:
+    """The `{ .. }` body after `mod name` in a macro's tokens, or None for `mod name;`."""
+    body = module.next_sibling.next_sibling if module.next_sibling is not None else None
+    return body if body is not None and body.type == "token_tree" and body.children[0].type == "{" else None
+
+
+def cfg_macro_arguments(root: Node) -> list[Node]:
+    """The argument token tree of every `cfg!(..)` call (also `std::cfg!`): a call of its own, and
+    one inside another macro's tokens (`assert!(cfg!(test))`, `vec![cfg!(test)]`)."""
+    found = []
+    for arguments in descendants(root, "token_tree"):
+        bang = arguments.prev_sibling
+        name = bang.prev_sibling if bang is not None else None
+        if bang is None or bang.type != "!" or name is None:
+            continue
+        if name.type in ("identifier", "scoped_identifier") and text(name).rsplit("::", 1)[-1] == "cfg":
+            found.append(arguments)
+    return found
+
+
+# ---------------------------------------------------------------------------
+# The check
 
 
 def violations(path: str, root: Node) -> list[tuple[int, str]]:
@@ -389,7 +456,8 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
         target = target_of(attribute_item)
         attributes = [child for child in attribute_item.named_children if child.type == "attribute"]
         effect = [e for a in attributes for e in effects(attribute_path(a), attribute_arguments(a))]
-        if judged(effect, is_allowed_target(target)):
+        test_module = target is not None and target.type == "mod_item" and is_module_level(target)
+        if judged(effect, test_module):
             found.append((line(attribute_item), site(target) if target is not None else "attribute"))
     for attribute_item in descendants(root, "inner_attribute_item"):
         if in_test_code(attribute_item.parent):
@@ -398,29 +466,60 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
         effect = [e for a in attributes for e in effects(attribute_path(a), attribute_arguments(a))]
         if judged(effect, False):
             found.append((line(attribute_item), f"inner attribute in {scope_text(attribute_item)}"))
+    # A `#[cfg(test)] mod name { .. }` a macro generates is test code: nothing inside is judged.
+    test_bodies: list[Node] = []
+    token_findings = []
     for tree, name, arguments in token_attributes(root):
-        if not in_test_code(tree) and judged(effects(name, arguments), token_target_is_module(tree)):
-            found.append((line(tree), f"#[{name}] in macro tokens in {scope_text(tree)}"))
-    for arguments in cfg_macro_arguments(root):
-        if in_test_code(arguments):
+        if in_test_code(tree):
             continue
-        groups = token_groups(arguments)
-        if len(groups) == 1 and judged(effects("cfg", arguments), False):
+        effect = effects(name, arguments)
+        module = token_module(tree)
+        if judged(effect, module is not None):
+            token_findings.append((tree, f"#[{name}] in macro tokens in {scope_text(tree)}"))
+        elif module is not None and any(kind == "cfg" and test_only(value) for value, kind in effect):
+            body = token_module_body(module)
+            if body is not None:
+                test_bodies.append(body)
+
+    def in_test_body(node: Node) -> bool:
+        return any(body.start_byte <= node.start_byte and node.end_byte <= body.end_byte for body in test_bodies)
+
+    found += [(line(tree), where) for tree, where in token_findings if not in_test_body(tree)]
+    for arguments in cfg_macro_arguments(root):
+        if in_test_code(arguments) or in_test_body(arguments):
+            continue
+        if len(token_groups(arguments)) == 1 and judged(effects("cfg", arguments), False):
             found.append((line(arguments), f"cfg!(test) in {scope_text(arguments)}"))
     return sorted(found)
 
 
 def findings(sources: dict[str, str]) -> list[tuple[str, int, str]]:
-    """`(file, line, site)` for every test-only `cfg` outside test code. Raises
-    `rust_syntax.UnparsableSource` for a file the grammar does not parse."""
+    """`(file, line, site)` for every test-dependent `cfg` outside test code, and for every file
+    both a test module and a production module declare. Raises `rust_syntax.UnparsableSource` for
+    a file the grammar does not parse."""
     trees = {path: parse_checked(path, source) for path, source in sources.items()}
-    test_prefixes = tuple(prefix for path, tree in trees.items() for prefix in test_module_files(path, tree.root_node))
+    declared = {path: declarations(path, tree.root_node) for path, tree in trees.items()}
+    test_files, test_directories = set(), []
+    for modules in declared.values():
+        for _, files, test in modules:
+            if test:
+                test_files.add(files.file)
+                if files.directory is not None:
+                    test_directories.append(files.directory)
+    under_test = tuple(test_directories)
+
+    def is_test_path(path: str) -> bool:
+        return path in test_files or path.startswith(under_test)
+
     found = []
     for path, tree in sorted(trees.items()):
-        if path.startswith(test_prefixes) or is_test_file(tree):
+        if is_test_path(path) or is_test_file(tree):
             continue
         found.extend((path, number, where) for number, where in violations(path, tree.root_node))
-    return found
+        for module, files, test in declared[path]:
+            if not test and is_test_path(files.file):
+                found.append((path, line(module), f"mod {name_of(module)} declares test file {files.file}"))
+    return sorted(found)
 
 
 def tracked_sources(root: Path) -> dict[str, str]:
