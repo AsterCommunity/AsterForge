@@ -4,7 +4,7 @@
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 
-use crate::accounts::{Account, AccountStore, AdminHeld, Held, Result};
+use crate::accounts::{Account, AccountStore, AdminActor, AdminHeld, Held, Result};
 #[cfg(feature = "flows")]
 use crate::accounts::{DeletedAdminHeld, DeletedHeld};
 use crate::stage::{NoAccount, Open};
@@ -107,7 +107,7 @@ impl AccountStore {
                 locked_at: Some(locked_at),
             } => AdminLock::Held(AdminHeld::new(
                 Held::new(auth.account_locked(target), account, locked_at),
-                actor,
+                AdminActor::of(actor),
             )),
             Judged::Locked { .. } => AdminLock::NotFound,
         })
@@ -149,7 +149,7 @@ impl AccountStore {
                 locked_at: Some(locked_at),
             } => DeletedAdminLock::Held(DeletedAdminHeld::new(
                 DeletedHeld::new(auth.account_locked(target), account, locked_at),
-                actor,
+                AdminActor::of(actor),
             )),
             Judged::Locked { .. } => DeletedAdminLock::NotDeleted,
         })
@@ -250,7 +250,7 @@ impl AccountStore {
         recency: Recency,
     ) -> Result<ActorLock> {
         let Actor::Session(proof) = by else {
-            return Ok(ActorLock::Locked(None));
+            return Ok(ActorLock::Locked(AdminActor::Offline));
         };
         let session = proof.proven();
         let txn = auth.transaction();
@@ -261,7 +261,7 @@ impl AccountStore {
         };
         Ok(
             if session_holds(&txn, &actor, session, locked_at, recency).await? {
-                ActorLock::Locked(Some(actor.id()))
+                ActorLock::Locked(AdminActor::Account(actor.id()))
             } else {
                 ActorLock::SignInAgain
             },
@@ -272,8 +272,8 @@ impl AccountStore {
 /// What [`AccountStore::lock_actor_in`] found.
 #[cfg(feature = "flows")]
 pub(crate) enum ActorLock {
-    /// The actor, locked (`None` for [`Actor::Offline`]).
-    Locked(Option<AccountId>),
+    /// The actor, locked (none for [`Actor::Offline`]).
+    Locked(AdminActor),
     /// The actor's session has ended, is not as recent as asked, or the actor may no longer sign
     /// in.
     SignInAgain,

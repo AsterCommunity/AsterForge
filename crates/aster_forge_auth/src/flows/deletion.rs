@@ -87,7 +87,13 @@ impl<H: AccountHooks> AccountFlows<H> {
                             ask.answer(
                                 inner
                                     .hooks
-                                    .may_delete_in(held.auth(), actor, held.account())
+                                    .may_administer_in(
+                                        held.auth().transaction(),
+                                        actor,
+                                        AdminRequest::Delete {
+                                            target: held.account(),
+                                        },
+                                    )
                                     .await
                                     .map_err(FlowError::Hook)?,
                             );
@@ -109,7 +115,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 let refused = transition.effects.audits_only();
                 (
                     refused,
-                    inner.execute_in(held, actor, transition, Some(context)),
+                    inner.execute_in(held, actor.account(), transition, Some(context)),
                 )
             };
             match run.await? {
@@ -158,7 +164,13 @@ impl<H: AccountHooks> AccountFlows<H> {
                             ask.answer(
                                 inner
                                     .hooks
-                                    .may_release_name_in(held.auth(), held.actor(), held.target())
+                                    .may_administer_in(
+                                        held.auth().transaction(),
+                                        held.actor(),
+                                        AdminRequest::ReleaseName {
+                                            target: held.target(),
+                                        },
+                                    )
                                     .await
                                     .map_err(FlowError::Hook)?,
                             );

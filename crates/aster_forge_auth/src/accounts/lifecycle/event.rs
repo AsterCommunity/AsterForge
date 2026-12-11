@@ -16,20 +16,25 @@ pub enum Event<'a> {
     /// An administrator, or the server's command line, creates an account
     /// (`AccountFlows::create_account_in`): from [`super::State::Absent`] only. The insert is the
     /// transition's write: the store answers a taken name or address there, without a read first.
-    Create(&'a NewAccount<'a>),
+    Create {
+        /// The new account.
+        new: &'a NewAccount<'a>,
+        /// The product's `may_administer_in` (`AdminRequest::Create`).
+        allowed: Option<Permission>,
+    },
     /// A batch of administrative changes (`AccountFlows::administer_in`).
     Administer(AdminBatch<'a>),
     /// An administrator deletes the account (`AccountFlows::delete_account_in`).
     Delete {
         /// What happens to its name.
         name: NameAfterDeletion,
-        /// The product's `may_delete_in`.
+        /// The product's `may_administer_in` (`AdminRequest::Delete`).
         allowed: Option<Permission>,
     },
     /// An administrator releases a deleted account's name
     /// (`AccountFlows::release_deleted_name_in`).
     ReleaseName {
-        /// The product's `may_release_name_in`.
+        /// The product's `may_administer_in` (`AdminRequest::ReleaseName`).
         allowed: Option<Permission>,
     },
     /// The upkeep removes an expired registration hold
@@ -71,8 +76,8 @@ pub enum SessionOrigin {
     PasswordReset,
 }
 
-/// A product's answer to whether a change may be made (`AccountHooks::may_administer_in`,
-/// `may_delete_in`, `may_release_name_in`).
+/// A product's answer to whether an administrative request may be made
+/// (`AccountHooks::may_administer_in`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
     /// The change may be made.
@@ -135,7 +140,7 @@ impl<'e, T> Ask<'e, T> {
 /// and decide again.
 #[derive(Debug)]
 pub enum Need<'e, 'a> {
-    /// The product's `may_administer_in` for `change`, one of the batch's.
+    /// The product's `may_administer_in` (`AdminRequest::Change`) for `change`, one of the batch's.
     MayAdminister {
         /// The change.
         change: &'a AdminChange<'a>,
@@ -161,9 +166,11 @@ pub enum Need<'e, 'a> {
     /// Remove the account's second factors and tell whether there were any. Asked only once
     /// nothing can refuse the batch any more.
     RemoveSecondFactors(Ask<'e, SecondFactorsRemoval>),
-    /// The product's `may_delete_in`.
+    /// The product's `may_administer_in` (`AdminRequest::Create`).
+    MayCreate(Ask<'e, Permission>),
+    /// The product's `may_administer_in` (`AdminRequest::Delete`).
     MayDelete(Ask<'e, Permission>),
-    /// The product's `may_release_name_in`.
+    /// The product's `may_administer_in` (`AdminRequest::ReleaseName`).
     MayReleaseName(Ask<'e, Permission>),
     /// The product's `remove_unactivated_in`.
     RemoveUnactivated(Ask<'e, ExpiredRegistration>),

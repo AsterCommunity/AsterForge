@@ -398,7 +398,7 @@ impl<H: AccountHooks> Inner<H> {
                 let entry = FlowAudit {
                     event: audit.event,
                     account: AuditedAccount::Deleted(held.target()),
-                    actor: held.actor(),
+                    actor: held.actor().account(),
                     repeat: false,
                     key: &key,
                 };

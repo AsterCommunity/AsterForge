@@ -3,6 +3,8 @@
 /// Which administrative change, for the audit ([`AccountEvent::Administered`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
+    /// The account's creation (`AccountFlows::create_account_in`).
+    Create,
     /// `AdminChange::RequirePasswordChange`.
     RequirePasswordChange,
     /// `AdminChange::TemporaryPassword`.
@@ -32,6 +34,7 @@ impl AdminAction {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
+            Self::Create => "admin_created",
             Self::RequirePasswordChange => "admin_password_change_required",
             Self::TemporaryPassword => "admin_temporary_password_set",
             Self::Enable => "admin_enabled",
@@ -50,6 +53,7 @@ impl AdminAction {
     #[must_use]
     pub const fn refused_as_str(self) -> &'static str {
         match self {
+            Self::Create => "admin_created_refused",
             Self::RequirePasswordChange => "admin_password_change_required_refused",
             Self::TemporaryPassword => "admin_temporary_password_set_refused",
             Self::Enable => "admin_enabled_refused",
@@ -65,7 +69,8 @@ impl AdminAction {
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
+        Self::Create,
         Self::RequirePasswordChange,
         Self::TemporaryPassword,
         Self::Enable,
@@ -146,13 +151,8 @@ pub enum AccountEvent {
     /// change pending now, or the new address was taken meanwhile).
     EmailChangeRefused,
     /// An administrator, or the server's command line, created the account
-    /// (`AccountFlows::create_account_in`): active, assumed, with a password. `FlowAudit::actor`
-    /// is who (`None` for the command line). Nothing refuses a creation but its policy and its
-    /// answers (a taken name or address, a session to sign in again), none audited, so it has
-    /// no refusal event.
-    CreatedByAdministrator,
-    /// An administrator changed the account (`AccountFlows::administer_in`), deleted it or
-    /// released its name; `FlowAudit::actor` is who (`None` for the server's command line).
+    /// (`AccountFlows::create_account_in`), changed it (`AccountFlows::administer_in`), deleted it
+    /// or released its name; `FlowAudit::actor` is who (`None` for the command line).
     Administered(AdminAction),
     /// An administrative change was refused: the product's
     /// `AccountHooks::may_administer_in` declined it, or the account takes no such change
@@ -184,7 +184,6 @@ impl AccountEvent {
             Self::CreatedThroughProvider => "created_through_provider",
             Self::ProvenThroughProvider => "proven_through_provider",
             Self::IdentityLinked => "identity_linked",
-            Self::CreatedByAdministrator => "admin_created",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }
