@@ -28,8 +28,8 @@ impl Frames {
         id
     }
 
-    /// Whether frame `id` has failed. An id from another arena counts as failed, so a step
-    /// never runs on a state it cannot see.
+    /// Whether frame `id` has failed. An id past the end counts as failed, so a step never runs
+    /// on a state it cannot see.
     pub(super) fn failed(&self, id: FrameId) -> bool {
         self.0.get(id.0).is_none_or(|frame| frame.failed)
     }
@@ -65,7 +65,8 @@ mod tests {
     }
 
     #[test]
-    fn an_id_from_another_arena_counts_as_failed() {
+    fn an_id_past_the_end_counts_as_failed() {
+        // An id past the end of `frames`; only another arena can make one.
         let mut other = Frames::default();
         other.push(None);
         let foreign = other.push(None);

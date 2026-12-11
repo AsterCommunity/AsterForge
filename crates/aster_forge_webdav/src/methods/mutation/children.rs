@@ -13,7 +13,10 @@ use crate::{
     },
 };
 
-use aster_forge_logging::{FailureEdge, debug, warn};
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use aster_forge_logging::{debug, warn};
 
 use super::executor::propagate_frame_failure;
 use super::{
@@ -272,9 +275,7 @@ pub(super) fn record_directory_read_failure(
         ChildReadError::Page(DavDirectoryReadError::Backend(error)) => error.kind,
         ChildReadError::InvalidChildName(error) => {
             // The backend broke its contract; the rule names no member, so it is safe to log.
-            // One warning for each process: the backend keeps listing the same member.
-            static INVALID_NAME: FailureEdge = FailureEdge::new();
-            if INVALID_NAME.failed() {
+            if INVALID_NAME_WARNINGS.due(Instant::now()) {
                 warn!(
                     error = &error as &dyn std::error::Error,
                     "a backend listed a collection member whose name no WebDAV path accepts; the \
@@ -297,6 +298,40 @@ pub(super) fn record_directory_read_failure(
     failures.push(backend_failure(path, kind));
 }
 
+/// A backend that lists an invalid member name keeps listing it on every walk of the collection,
+/// so the log gets at most one WARN per [`WarnWindow::PERIOD`] for it, and DEBUG in between. The
+/// window re-arms, so a backend that is still broken an hour later warns again, unlike a one-way
+/// switch that would stay silent for the rest of the process.
+static INVALID_NAME_WARNINGS: WarnWindow = WarnWindow::new();
+
+/// At most one `true` per [`Self::PERIOD`] of the monotonic clock.
+struct WarnWindow {
+    last: Mutex<Option<Instant>>,
+}
+
+impl WarnWindow {
+    /// How long a WARN silences the next ones.
+    const PERIOD: Duration = Duration::from_secs(3600);
+
+    const fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Whether an occurrence at `now` is logged at WARN (`true`) or DEBUG (`false`).
+    fn due(&self, now: Instant) -> bool {
+        // A poisoned lock only means another thread panicked while it held the timestamp,
+        // which stays valid.
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = last.is_none_or(|warned| now.saturating_duration_since(warned) >= Self::PERIOD);
+        if due {
+            *last = Some(now);
+        }
+        due
+    }
+}
+
 pub(super) fn stop_from_traversal(error: DavTraversalError) -> DavMutationStop {
     match error.kind {
         DavTraversalErrorKind::Cancelled => DavMutationStop::Cancelled,
@@ -307,3 +342,6 @@ pub(super) fn stop_from_traversal(error: DavTraversalError) -> DavMutationStop {
         | DavTraversalErrorKind::DepthLimitExceeded => DavMutationStop::InsufficientStorage,
     }
 }
+
+#[cfg(test)]
+mod tests;

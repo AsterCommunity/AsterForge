@@ -442,8 +442,8 @@ fn stream_error_in<'a, E: Error + 'static>(error: &'a (dyn Error + 'static)) -> 
 async fn a_failing_response_stream_keeps_its_typed_error_in_the_body_error() {
     use aster_forge_webdav::ports::backend::{DavBackendError, DavBackendErrorKind};
     use aster_forge_webdav::wire::multistatus::{
-        DavMultiStatusError, DavMultiStatusLimits, DavMultiStatusSourceError,
-        multistatus_stream_response,
+        DavMultiStatusError, DavMultiStatusErrorKind, DavMultiStatusLimits,
+        DavMultiStatusSourceError, multistatus_stream_response,
     };
     use aster_forge_webdav::wire::response::{DavResponse, DavResponseBody};
 
@@ -467,5 +467,5 @@ async fn a_failing_response_stream_keeps_its_typed_error_in_the_body_error() {
         .await
         .expect_err("a failing Multi-Status stream ends the body with an error");
     let found = stream_error_in::<DavMultiStatusError>(&error).expect("typed Multi-Status error");
-    assert_eq!(found.to_string(), "Multi-Status source was cancelled");
+    assert_eq!(found.kind, DavMultiStatusErrorKind::Cancelled);
 }

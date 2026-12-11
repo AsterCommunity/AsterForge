@@ -105,7 +105,7 @@ const _: () = {
     let mut rest: &[DavExtensionPackage] = &DavExtensionPackage::ALL;
     while let [package, tail @ ..] = rest {
         assert!(
-            DESCRIPTORS[package.index()].package as usize == *package as usize,
+            DESCRIPTORS[package.index()].package.index() == package.index(),
             "a package's index holds another package's descriptor"
         );
         rest = tail;
