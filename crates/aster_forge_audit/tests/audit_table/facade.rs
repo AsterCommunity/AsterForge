@@ -511,14 +511,15 @@ pub(super) async fn retention_deletes_in_bounded_batches(backend: Backend) {
 }
 
 /// A row another transaction holds is skipped, not waited for: the call deletes every other
-/// expired row, including those after it in the order, and the held row stays for a later tick.
+/// expired row, including those after it in the order and past the first batch (a full batch
+/// that skipped a row is not the end), and the held row stays for a later tick.
 /// `PostgreSQL` and `MySQL` only: on `SQLite` a held write lock blocks every writer.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn retention_skips_a_held_row(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let start = at(10, 0);
-    let rows: Vec<_> = (0..20_i64)
+    let rows: Vec<_> = (0..300_i64)
         .map(|offset| (request("login"), start + Duration::microseconds(offset)))
         .collect();
     store
@@ -555,7 +556,7 @@ pub(super) async fn retention_skips_a_held_row(backend: Backend) {
     })
     .await
     .expect("the holder commits");
-    assert_eq!(deleted, 19, "every expired row but the held one");
+    assert_eq!(deleted, 299, "every expired row but the held one");
     assert_eq!(count_rows(&db, TABLE).await, 1, "the held row stays");
     holder.close().await.expect("close the holder");
     db.close().await.expect("close");
