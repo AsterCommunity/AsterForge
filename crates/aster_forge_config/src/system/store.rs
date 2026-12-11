@@ -8,7 +8,7 @@ use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
@@ -21,16 +21,18 @@ use crate::system::registry::{ConfigSeedRecord, StoreRegistry};
 use crate::{
     ConfigCoreError,
     system::{
-        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType,
-        ConfigVisibility, StorageValue, SystemConfigEntry,
+        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigVisibility,
+        StorageValue, SystemConfigEntry,
     },
 };
 
 pub(crate) mod entity;
+mod rows;
 #[cfg(feature = "test-support")]
 mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
+use rows::{custom_row, seed_row, system_row};
 
 /// The config domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.config/<entry>`) and [`SystemConfigStore`]'s `ForgeStore::DOMAIN`.
@@ -949,74 +951,6 @@ async fn ensure_defaults_in(
 fn key_not_found(key: &str) -> SystemConfigStoreError {
     SystemConfigStoreError::KeyNotFound {
         key: key.to_owned(),
-    }
-}
-
-/// Inserts `row` unless its key exists; returns whether it inserted.
-fn system_row(
-    definition: &ConfigDefinition,
-    value: String,
-    now: DateTime<Utc>,
-    updated_by: Option<i64>,
-) -> ActiveModel {
-    ActiveModel {
-        key: Set(definition.key().to_owned()),
-        value: Set(value),
-        value_type: Set(definition.value_type()),
-        requires_restart: Set(definition.requires_restart()),
-        is_sensitive: Set(definition.is_sensitive()),
-        source: Set(ConfigSource::System),
-        visibility: Set(definition.visibility()),
-        namespace: Set(String::new()),
-        category: Set(definition.category().to_owned()),
-        description: Set(definition.description().to_owned()),
-        updated_at: Set(now),
-        updated_by: Set(updated_by),
-        ..Default::default()
-    }
-}
-
-/// A seed's row, dated at the epoch until it is stamped after its insert.
-fn seed_row(seed: ConfigSeedRecord) -> ActiveModel {
-    ActiveModel {
-        key: Set(seed.key),
-        value: Set(seed.value),
-        value_type: Set(seed.value_type),
-        requires_restart: Set(seed.requires_restart),
-        is_sensitive: Set(seed.is_sensitive),
-        source: Set(seed.source),
-        visibility: Set(seed.visibility),
-        namespace: Set(String::new()),
-        category: Set(seed.category),
-        description: Set(seed.description),
-        updated_at: Set(DateTime::UNIX_EPOCH),
-        updated_by: Set(None),
-        ..Default::default()
-    }
-}
-
-fn custom_row(
-    key: &str,
-    value: String,
-    visibility: ConfigVisibility,
-    is_sensitive: bool,
-    now: DateTime<Utc>,
-    updated_by: Option<i64>,
-) -> ActiveModel {
-    ActiveModel {
-        key: Set(key.to_owned()),
-        value: Set(value),
-        value_type: Set(ConfigValueType::String),
-        requires_restart: Set(false),
-        is_sensitive: Set(is_sensitive),
-        source: Set(ConfigSource::Custom),
-        visibility: Set(visibility),
-        namespace: Set(String::new()),
-        category: Set(String::new()),
-        description: Set(String::new()),
-        updated_at: Set(now),
-        updated_by: Set(updated_by),
-        ..Default::default()
     }
 }
 
