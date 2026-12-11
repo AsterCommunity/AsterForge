@@ -751,11 +751,11 @@ async fn refresh(db: DatabaseConnection, snapshot: Arc<PolicySnapshot>, user: i6
   ```
 - **超时**：测试侧的等待（`reached()`、`join()`）受场景超时约束（默认 `DEFAULT_TIMEOUT` = 10 秒，
   `with_timeout` 可改），需要 Tokio 时间驱动（`#[tokio::test]` 默认开启）。`reached()` 超时返回 `NotReached`；
-  `join()` 超时返回 `TaskTimeout`：先 abort 任务，再最多等一个超时窗口让 future 被 drop，`dropped` 字段说明是否
-  已 drop，`spawned`（`TaskSpawn::Runtime` / `TaskSpawn::Local`）说明任务怎么 spawn 的。只有 `dropped: true`
+  `join()` 超时返回 `TaskTimeout`：先 abort 任务，再最多等一个超时窗口让 future 被 drop，`future: AbortedFuture::{Dropped, NotDropped}`
+  说明是否已 drop，`spawned`（`TaskSpawn::Runtime` / `TaskSpawn::Local`）说明任务怎么 spawn 的。只有 `AbortedFuture::Dropped`
   时任务持有的资源才已释放；`LocalSet` 没在运行时（例如把本地任务带出 `run_until` 再 `join`）本地任务同样无法被
   drop，错误文本会点明；在一次 poll 里阻塞、不让出的任务无法被 drop，报告
-  `false`。两者都写明
+  `NotDropped`。两者都写明
   点名或任务名，并列出此刻停在哪些点上的任务。停住的任务本身没有超时，它一直等测试放行。
   没有仍在运行的场景任务时 `reached()` 立即返回 `Unreachable`，不等超时。
 - **释放与生命周期**：`reached()` 按到达顺序认领下一次暂停，返回的 `Paused` 在 `release()` 或被 drop 时放行。

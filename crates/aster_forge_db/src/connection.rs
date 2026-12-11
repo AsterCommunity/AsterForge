@@ -539,9 +539,9 @@ impl DbHandles {
         &self.reader
     }
 
-    /// Returns whether `SQLite` writer and reader use separate pools.
+    /// Whether `SQLite` writer and reader use separate pools.
     #[must_use]
-    pub fn sqlite_read_write_split(&self) -> bool {
+    pub fn is_sqlite_read_write_split(&self) -> bool {
         self.sqlite_read_write_split
     }
 

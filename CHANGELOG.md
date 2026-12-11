@@ -2035,7 +2035,9 @@ cutover: stop old instances before the new one migrates. (#139)
   `MigrationLockOptions::with_postgres_transaction(bool)` is `without_postgres_transaction()` (the
   callback transaction stays the default), and `ForgeMigrationsError::SqliteForeignKeyState`
   carries `requested: ForeignKeyEnforcement::{On, Off}` (the connection reports the other one)
-  instead of two bools.
+  instead of two bools. `DbHandles::sqlite_read_write_split()` is `is_sqlite_read_write_split()`.
+  Behind `test-support`, `aster_forge_db::testing::interleave::InterleaveError::TaskTimeout`
+  carries `future: AbortedFuture::{Dropped, NotDropped}` instead of `dropped: bool`.
 
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into

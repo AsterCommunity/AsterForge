@@ -39,21 +39,14 @@ pub struct EntityTable {
     checks: Vec<Check>,
 }
 
-/// Whether an index or a column's constraint is unique.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Uniqueness {
-    Unique,
-    NotUnique,
-}
+pub(super) use crate::forge::identifier::Uniqueness;
 
-impl Uniqueness {
-    /// The uniqueness of a column `spec` (sea-query keeps it as a flag).
-    const fn of(spec: &ColumnSpec) -> Self {
-        if spec.unique {
-            Self::Unique
-        } else {
-            Self::NotUnique
-        }
+/// The uniqueness of a column `spec` (sea-query keeps it as a flag).
+const fn uniqueness_of(spec: &ColumnSpec) -> Uniqueness {
+    if spec.unique {
+        Uniqueness::Unique
+    } else {
+        Uniqueness::NotUnique
     }
 }
 
@@ -141,7 +134,7 @@ impl EntityTable {
                 &column.get_column_name(),
                 column.get_column_type().cloned(),
                 spec,
-                Uniqueness::of(spec),
+                uniqueness_of(spec),
             )
         });
         assert_eq!(
@@ -213,7 +206,7 @@ impl EntityTable {
             };
             kind = Some(crate::ddl::binary_key_type(backend, length));
         }
-        if Uniqueness::of(column.get_column_spec()) == Uniqueness::Unique {
+        if uniqueness_of(column.get_column_spec()) == Uniqueness::Unique {
             assert!(
                 self.indexes.iter().any(|index| {
                     index.uniqueness == Uniqueness::Unique && index.columns == [name.as_str()]

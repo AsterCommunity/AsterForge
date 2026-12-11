@@ -130,12 +130,21 @@ fn lock_session(stage: DriverStage) -> impl FnOnce(DbErr) -> MigrationLockError 
     move |error| MigrationLockError::Database(DriverError::new(stage, error))
 }
 
+/// How the `PostgreSQL` migration callback runs on the locked session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PostgresCallback {
+    /// In one transaction, rolled back on failure (the default).
+    InTransaction,
+    /// Without an outer transaction ([`MigrationLockOptions::without_postgres_transaction`]).
+    Direct,
+}
+
 /// Stable cross-process migration lock configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationLockOptions {
     namespace: String,
     postgres_advisory_key: i64,
-    postgres_transaction: bool,
+    postgres_callback: PostgresCallback,
     mysql_timeout_seconds: u64,
     upgrade_floor: Option<UpgradeFloor>,
     existing_install_markers: &'static [&'static str],
@@ -151,7 +160,7 @@ impl MigrationLockOptions {
         Self {
             postgres_advisory_key: stable_advisory_key(&namespace),
             namespace,
-            postgres_transaction: true,
+            postgres_callback: PostgresCallback::InTransaction,
             mysql_timeout_seconds: DEFAULT_MYSQL_LOCK_TIMEOUT_SECONDS,
             upgrade_floor: None,
             existing_install_markers: &[],
@@ -174,7 +183,7 @@ impl MigrationLockOptions {
     /// The dedicated session still owns the migration lock.
     #[must_use]
     pub const fn without_postgres_transaction(mut self) -> Self {
-        self.postgres_transaction = false;
+        self.postgres_callback = PostgresCallback::Direct;
         self
     }
 

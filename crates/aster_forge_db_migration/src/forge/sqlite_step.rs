@@ -46,8 +46,7 @@ pub enum ForeignKeyEnforcement {
 
 impl ForeignKeyEnforcement {
     /// The other setting.
-    #[must_use]
-    pub const fn other(self) -> Self {
+    pub(super) const fn other(self) -> Self {
         match self {
             Self::On => Self::Off,
             Self::Off => Self::On,

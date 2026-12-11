@@ -106,3 +106,22 @@ fn kind_names_are_stable() {
     );
     assert_eq!(ForgeMigrationsErrorKind::Failed.as_str(), "failed");
 }
+
+/// The message names the setting the connection kept: the other one than requested.
+#[test]
+fn a_foreign_key_state_names_both_settings() {
+    assert_eq!(
+        ForgeMigrationsError::SqliteForeignKeyState {
+            requested: ForeignKeyEnforcement::Off,
+        }
+        .to_string(),
+        "the SQLite foreign-key setting stayed on after requesting off"
+    );
+    assert_eq!(
+        ForgeMigrationsError::SqliteForeignKeyState {
+            requested: ForeignKeyEnforcement::On,
+        }
+        .to_string(),
+        "the SQLite foreign-key setting stayed off after requesting on"
+    );
+}
