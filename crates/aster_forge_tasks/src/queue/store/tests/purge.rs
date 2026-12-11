@@ -15,6 +15,7 @@ use crate::queue::store::query::TaskListFilter;
 pub(super) async fn contract(backend: Backend) {
     retention_removes_only_old_finished_tasks(backend).await;
     undecodable_tasks_take_no_place_in_the_purge(backend).await;
+    many_undecodable_tasks_never_stop_the_purge(backend).await;
 }
 
 /// Undecodable finished tasks older than the healthy ones take no place in `limit`: the purge never
@@ -207,6 +208,66 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
             .await
             .expect("find")
             .is_some()
+    );
+    tasks.close().await;
+}
+
+/// More undecodable finished tasks (300) than a purge passes over, all older than a healthy one:
+/// the purge never selects them, so it reaches and deletes the healthy task.
+async fn many_undecodable_tasks_never_stop_the_purge(backend: Backend) {
+    use crate::queue::store::entity::task::{ActiveModel, Entity};
+    use aster_forge_db::ExecuteSql as _;
+    use sea_orm::{ActiveValue, EntityTrait as _};
+
+    let tasks = Tasks::open(backend).await;
+    let template = tasks.enqueue(at(0), task("render")).await;
+    let canceled = tasks
+        .at(at(10))
+        .apply(&NAMESPACE, template.row.id, &TaskChange::RequestCancel)
+        .await
+        .expect("cancel");
+    let Applied::Written { task: canceled, .. } = canceled else {
+        panic!("{canceled:?}")
+    };
+    let mut corrupt = canceled.row.clone();
+    corrupt.attempt_count = -1;
+    let rows = (0..300).map(|_| {
+        let mut row: ActiveModel = corrupt.clone().into();
+        row.id = ActiveValue::NotSet;
+        row
+    });
+    Entity::insert_many(rows)
+        .exec(&tasks.db)
+        .await
+        .expect("corrupt rows");
+    let healthy = tasks.enqueue(at(0), task("render")).await;
+    tasks
+        .at(at(20))
+        .apply(&NAMESPACE, healthy.row.id, &TaskChange::RequestCancel)
+        .await
+        .expect("cancel");
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET attempt_count = -1 WHERE id = {}",
+            template.row.id
+        ))
+        .await
+        .expect("corrupt the first too");
+    let purged = tasks
+        .at(at(1_000))
+        .purge_finished(&NAMESPACE, Duration::from_secs(1), 1)
+        .await
+        .expect("purge");
+    assert_eq!(purged, 1);
+    assert!(
+        tasks
+            .store
+            .find(&NAMESPACE, healthy.row.id)
+            .await
+            .expect("find")
+            .is_none(),
+        "the healthy task was purged"
     );
     tasks.close().await;
 }

@@ -19,6 +19,7 @@ pub(super) async fn contract(backend: Backend) {
     claims_stay_in_their_namespace_and_kinds(backend).await;
     an_idle_poll_writes_nothing(backend).await;
     undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend).await;
+    refused_candidates_ahead_do_not_stop_the_claim(backend).await;
 }
 
 /// Only due tasks, the oldest due first, at most the free local workers; the lane's row is
@@ -315,5 +316,37 @@ async fn undecodable_tasks_past_the_bind_limit_never_starve_the_lane(backend: Ba
         .await
         .expect("list");
     assert_eq!(page.tasks.len() + page.undecodable.len(), 5);
+    tasks.close().await;
+}
+
+/// Due tasks the lifecycle refuses to claim (their token column is exhausted), more than a page of
+/// candidates, ahead of a healthy one: each page goes on after the last row of the one before, so
+/// the claim reaches the healthy task instead of reading the first page again.
+async fn refused_candidates_ahead_do_not_stop_the_claim(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+
+    let tasks = Tasks::open(backend).await;
+    for _ in 0..40 {
+        tasks.enqueue(at(0), task("render")).await;
+    }
+    let healthy = tasks.enqueue(at(1), task("render")).await;
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET processing_token = {} WHERE id < {}",
+            i64::MAX,
+            healthy.row.id
+        ))
+        .await
+        .expect("exhausted tokens");
+    let claimed = tasks
+        .at(at(5))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [healthy.row.id]
+    );
     tasks.close().await;
 }
