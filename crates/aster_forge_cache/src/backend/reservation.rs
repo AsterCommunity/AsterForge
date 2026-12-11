@@ -42,6 +42,15 @@ impl ReservationState {
     }
 }
 
+/// Whether [`ReservationSet::reserve`] took the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reservation {
+    /// The key is reserved for this caller.
+    Reserved,
+    /// Another caller holds it, or the set is full.
+    Refused,
+}
+
 impl ReservationSet {
     pub fn new(default_ttl: u64) -> Self {
         Self {
@@ -50,17 +59,17 @@ impl ReservationSet {
         }
     }
 
-    pub fn reserve(&self, key: &str, ttl_secs: Option<u64>) -> bool {
+    pub fn reserve(&self, key: &str, ttl_secs: Option<u64>) -> Reservation {
         let now = Instant::now();
         let mut state = self.state();
         state.expire(now);
         if state.entries.contains_key(key) || state.entries.len() >= RESERVATION_MAX_ENTRIES {
-            return false;
+            return Reservation::Refused;
         }
         let expires = self.expires_at(now, ttl_secs);
         state.entries.insert(key.to_owned(), expires);
         state.expirations.insert((expires, key.to_owned()));
-        true
+        Reservation::Reserved
     }
 
     fn state(&self) -> MutexGuard<'_, ReservationState> {
@@ -83,7 +92,7 @@ impl ReservationSet {
         key: &'a str,
         ttl_secs: Option<u64>,
     ) -> Option<ReservationGuard<'a>> {
-        if !self.reserve(key, ttl_secs) {
+        if self.reserve(key, ttl_secs) == Reservation::Refused {
             return None;
         }
         Some(ReservationGuard {
@@ -138,7 +147,7 @@ impl Drop for ReservationGuard<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::ReservationSet;
+    use super::{Reservation, ReservationSet};
     use std::sync::Arc;
 
     #[tokio::test]
@@ -156,7 +165,7 @@ mod tests {
             .await
             .into_iter()
             .map(|result| result.expect("reservation task should not panic"))
-            .filter(|inserted| *inserted)
+            .filter(|reserved| *reserved == Reservation::Reserved)
             .count();
 
         assert_eq!(successes, 1);
@@ -165,20 +174,35 @@ mod tests {
     #[test]
     fn remove_allows_new_reservation() {
         let reservations = ReservationSet::new(60);
-        assert!(reservations.reserve("nonce", Some(60)));
-        assert!(!reservations.reserve("nonce", Some(60)));
+        assert_eq!(
+            reservations.reserve("nonce", Some(60)),
+            Reservation::Reserved
+        );
+        assert_eq!(
+            reservations.reserve("nonce", Some(60)),
+            Reservation::Refused
+        );
 
         reservations.remove("nonce");
-        assert!(reservations.reserve("nonce", Some(60)));
+        assert_eq!(
+            reservations.reserve("nonce", Some(60)),
+            Reservation::Reserved
+        );
     }
 
     #[test]
     fn zero_ttl_reservation_expires_with_its_value() {
         let reservations = ReservationSet::new(60);
-        assert!(reservations.reserve("nonce", Some(0)));
+        assert_eq!(
+            reservations.reserve("nonce", Some(0)),
+            Reservation::Reserved
+        );
         // The value this reservation protected expired at insert, so the key must be
         // re-reservable immediately.
-        assert!(reservations.reserve("nonce", Some(0)));
+        assert_eq!(
+            reservations.reserve("nonce", Some(0)),
+            Reservation::Reserved
+        );
     }
 
     #[test]
@@ -211,30 +235,39 @@ mod tests {
     fn saturation_rejection_and_removal_preserve_capacity() {
         let reservations = ReservationSet::new(60);
         for i in 0..super::RESERVATION_MAX_ENTRIES {
-            assert!(reservations.reserve(&format!("live:{i}"), None));
+            assert_eq!(
+                reservations.reserve(&format!("live:{i}"), None),
+                Reservation::Reserved
+            );
         }
         for _ in 0..100 {
-            assert!(!reservations.reserve("absent", None));
+            assert_eq!(reservations.reserve("absent", None), Reservation::Refused);
         }
-        assert!(!reservations.reserve("live:0", None));
+        assert_eq!(reservations.reserve("live:0", None), Reservation::Refused);
         reservations.remove("live:0");
-        assert!(reservations.reserve("replacement", None));
+        assert_eq!(
+            reservations.reserve("replacement", None),
+            Reservation::Reserved
+        );
         reservations.remove("live:1");
-        assert!(reservations.reserve("live:1", None));
-        assert!(!reservations.reserve("replacement", None));
+        assert_eq!(reservations.reserve("live:1", None), Reservation::Reserved);
+        assert_eq!(
+            reservations.reserve("replacement", None),
+            Reservation::Refused
+        );
     }
 
     #[test]
     fn expired_reservations_and_removed_keys_do_not_leave_stale_deadlines() {
         let reservations = ReservationSet::new(60);
         for _ in 0..10_000 {
-            assert!(reservations.reserve("zero", Some(0)));
+            assert_eq!(reservations.reserve("zero", Some(0)), Reservation::Reserved);
             reservations.remove("zero");
         }
-        assert!(reservations.reserve("zero", None));
-        assert!(!reservations.reserve("zero", None));
+        assert_eq!(reservations.reserve("zero", None), Reservation::Reserved);
+        assert_eq!(reservations.reserve("zero", None), Reservation::Refused);
         reservations.remove("zero");
-        assert!(reservations.reserve("zero", None));
+        assert_eq!(reservations.reserve("zero", None), Reservation::Reserved);
     }
     #[test]
     #[ignore = "controlled before/after CPU measurement"]
@@ -245,11 +278,14 @@ mod tests {
     fn measure_saturated_reservation_workload() {
         let reservations = ReservationSet::new(60);
         for i in 0..super::RESERVATION_MAX_ENTRIES {
-            assert!(reservations.reserve(&format!("key{i}"), None));
+            assert_eq!(
+                reservations.reserve(&format!("key{i}"), None),
+                Reservation::Reserved
+            );
         }
         let start = std::time::Instant::now();
         for _ in 0..256 {
-            assert!(!reservations.reserve("absent", None));
+            assert_eq!(reservations.reserve("absent", None), Reservation::Refused);
         }
         println!("cache_saturated_us={}", start.elapsed().as_micros());
     }

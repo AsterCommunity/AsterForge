@@ -50,18 +50,18 @@ fn allprop_prefers_live_values_over_duplicate_dead_properties() {
 #[test]
 fn standard_live_properties_are_protected_but_unknown_dead_properties_are_not() {
     let snapshot = live_snapshot();
-    assert!(is_protected_live_property(
-        &snapshot,
-        &dav_property("quota-used-bytes")
-    ));
-    assert!(is_protected_live_property(
-        &snapshot,
-        &dav_property("getetag")
-    ));
-    assert!(!is_protected_live_property(
-        &snapshot,
-        &property("color", Some("urn:test"), Some("x"))
-    ));
+    assert_eq!(
+        live_property_protection(&snapshot, &dav_property("quota-used-bytes")),
+        DavPropertyProtection::Protected
+    );
+    assert_eq!(
+        live_property_protection(&snapshot, &dav_property("getetag")),
+        DavPropertyProtection::Protected
+    );
+    assert_eq!(
+        live_property_protection(&snapshot, &property("color", Some("urn:test"), Some("x"))),
+        DavPropertyProtection::Writable
+    );
 
     let mut acl = DavCapabilityDeclaration::new(
         DavResourceState::Principal,
@@ -71,8 +71,9 @@ fn standard_live_properties_are_protected_but_unknown_dead_properties_are_not() 
     acl.extensions = DavExtensionSet::from_packages(&[DavExtensionPackage::AccessControl]);
     let acl = plan_capabilities::<Unlimited>(acl).expect("ACL snapshot");
     for product_selectable in ["group-member-set", "owner", "group"] {
-        assert!(
-            !is_protected_live_property(&acl, &dav_property(product_selectable)),
+        assert_eq!(
+            live_property_protection(&acl, &dav_property(product_selectable)),
+            DavPropertyProtection::Writable,
             "RFC 3744 leaves {product_selectable} protection to the server"
         );
     }
@@ -80,7 +81,10 @@ fn standard_live_properties_are_protected_but_unknown_dead_properties_are_not() 
 
 #[test]
 fn atomic_proppatch_and_response_helpers_preserve_existing_error_boundaries() {
-    let success = plan_atomic_proppatch([false, false]);
+    let success = plan_atomic_proppatch([
+        DavPropertyProtection::Writable,
+        DavPropertyProtection::Writable,
+    ]);
     assert!(success.apply);
     assert_eq!(
         success.outcomes,
@@ -90,7 +94,11 @@ fn atomic_proppatch_and_response_helpers_preserve_existing_error_boundaries() {
         ]
     );
 
-    let rejected = plan_atomic_proppatch([false, true, false]);
+    let rejected = plan_atomic_proppatch([
+        DavPropertyProtection::Writable,
+        DavPropertyProtection::Protected,
+        DavPropertyProtection::Writable,
+    ]);
     assert!(!rejected.apply);
     assert_eq!(
         rejected.outcomes,

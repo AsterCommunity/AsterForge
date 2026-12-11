@@ -73,9 +73,17 @@ enum FakeInfo {
     Hangs,
 }
 
+/// Whether the fake fails a class of calls from now on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Faults {
+    Injected,
+    Cleared,
+}
+
 impl FakeRedisClient {
-    fn set_fail_operations(&self, fail: bool) {
-        self.fail_operations.store(fail, Ordering::SeqCst);
+    fn set_fail_operations(&self, faults: Faults) {
+        self.fail_operations
+            .store(faults == Faults::Injected, Ordering::SeqCst);
     }
 
     fn script_info(&self, section: &'static str, reply: FakeInfo) {
@@ -85,8 +93,9 @@ impl FakeRedisClient {
             .insert(section, reply);
     }
 
-    fn set_fail_command_errors(&self, fail: bool) {
-        self.fail_command_errors.store(fail, Ordering::SeqCst);
+    fn set_fail_command_errors(&self, faults: Faults) {
+        self.fail_command_errors
+            .store(faults == Faults::Injected, Ordering::SeqCst);
     }
 
     fn insert(&self, key: &str, value: &[u8]) {

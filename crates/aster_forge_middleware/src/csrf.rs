@@ -505,8 +505,11 @@ fn normalize_origin(origin: &str, kind: CsrfErrorKind) -> Result<String> {
                   nothing a caller branches on, and the request's value never reaches the error \
                   (R1)"
     )]
-    let origin = aster_forge_utils::url::normalize_origin(origin, false)
-        .map_err(|_| CsrfError::new(kind, "invalid origin"))?;
+    let origin = aster_forge_utils::url::normalize_origin(
+        origin,
+        aster_forge_utils::url::OriginWildcard::Refused,
+    )
+    .map_err(|_| CsrfError::new(kind, "invalid origin"))?;
     Ok(origin)
 }
 

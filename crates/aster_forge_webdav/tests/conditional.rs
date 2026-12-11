@@ -7,6 +7,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_utils::http_validators::Existence;
 use std::time::{Duration, UNIX_EPOCH};
 
 use aster_forge_webdav::{
@@ -41,7 +42,7 @@ fn tag(value: &'static str) -> &'static DavEntityTag {
 
 fn mapped(etag: Option<&'static str>) -> DavConditionalResource<'static> {
     DavConditionalResource {
-        exists: true,
+        existence: Existence::Exists,
         etag: etag.map(tag),
         last_modified: Some(modified()),
     }
@@ -274,7 +275,7 @@ fn invalid_or_repeated_date_fields_are_ignored_per_rfc_9110() {
     }
 
     let without_modified = DavConditionalResource {
-        exists: true,
+        existence: Existence::Exists,
         etag: Some(tag("v1")),
         last_modified: None,
     };
@@ -353,7 +354,7 @@ fn retrieval_methods_return_not_modified_for_a_fresh_if_modified_since() {
 #[test]
 fn http_dates_compare_at_one_second_resolution_and_validate_metadata_only_when_needed() {
     let exact = DavConditionalResource {
-        exists: true,
+        existence: Existence::Exists,
         etag: None,
         last_modified: Some(UNIX_EPOCH + Duration::from_millis(1_999)),
     };
@@ -369,7 +370,7 @@ fn http_dates_compare_at_one_second_resolution_and_validate_metadata_only_when_n
     );
 
     let pre_epoch = DavConditionalResource {
-        exists: true,
+        existence: Existence::Exists,
         etag: Some(tag("v1")),
         last_modified: Some(UNIX_EPOCH - Duration::from_secs(2)),
     };
@@ -390,7 +391,7 @@ fn http_dates_compare_at_one_second_resolution_and_validate_metadata_only_when_n
     ));
 
     let after_http_date_range = DavConditionalResource {
-        exists: true,
+        existence: Existence::Exists,
         etag: None,
         last_modified: Some(UNIX_EPOCH + Duration::from_hours(70_389_528)),
     };

@@ -2,6 +2,7 @@
 
 use aster_forge_validation::identity::login::LoginIdentifier;
 
+use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, LoginAccount};
 use crate::credentials::VerifiedCredential;
 use crate::{AccountId, SessionVersion};
@@ -28,8 +29,9 @@ pub enum PasskeyVerification {
     PresenceOnly,
 }
 
-/// A first factor passed: the account, the session version it passed at, and what it proves on
-/// its own. It starts a sign-in
+/// A first factor passed: the account, the session version it passed at, what it proves on its
+/// own, and whether a password reset gave it (the session it opens is then the reset's, the one
+/// that may finish the access review). It starts a sign-in
 /// ([`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor)) that
 /// only the second-factor step completes, and nothing else.
 ///
@@ -46,6 +48,7 @@ pub struct FirstFactor {
     pub(super) account: AccountId,
     pub(super) session_version: SessionVersion,
     pub(super) factors: Factors,
+    pub(super) origin: SessionOrigin,
 }
 
 impl FirstFactor {
@@ -54,7 +57,11 @@ impl FirstFactor {
     /// factor.
     #[must_use]
     pub const fn password(verified: &VerifiedCredential<LoginAccount, LoginIdentifier>) -> Self {
-        Self::of(verified.account().account(), Factors::FirstOnly)
+        Self::of(
+            verified.account().account(),
+            Factors::FirstOnly,
+            SessionOrigin::SignIn,
+        )
     }
 
     /// The product verified a passkey assertion of `account`. **Forge does not verify `WebAuthn`
@@ -73,6 +80,7 @@ impl FirstFactor {
                 PasskeyVerification::UserVerified => Factors::Both,
                 PasskeyVerification::PresenceOnly => Factors::FirstOnly,
             },
+            SessionOrigin::SignIn,
         )
     }
 
@@ -86,15 +94,15 @@ impl FirstFactor {
     #[must_use]
     #[cfg(feature = "external")]
     pub(crate) const fn provider(account: &Account) -> Self {
-        Self::of(account, Factors::FirstOnly)
+        Self::of(account, Factors::FirstOnly, SessionOrigin::SignIn)
     }
 
     /// A password reset just set the account's password, by a mailed link (the account flows'
     /// reset confirmation): one factor, as a password sign-in would be, at the version the reset
-    /// moved to.
+    /// moved to. The session it opens is the reset's ([`SessionOrigin::PasswordReset`]).
     #[cfg(feature = "flows")]
     pub(crate) const fn after_reset(account: &Account) -> Self {
-        Self::of(account, Factors::FirstOnly)
+        Self::of(account, Factors::FirstOnly, SessionOrigin::PasswordReset)
     }
 
     /// A registration just created the account with the password the registrant chose (the
@@ -102,14 +110,15 @@ impl FirstFactor {
     /// password sign-in would be, without hashing the password a second time.
     #[cfg(feature = "flows")]
     pub(crate) const fn after_registration(account: &Account) -> Self {
-        Self::of(account, Factors::FirstOnly)
+        Self::of(account, Factors::FirstOnly, SessionOrigin::SignIn)
     }
 
-    const fn of(account: &Account, factors: Factors) -> Self {
+    const fn of(account: &Account, factors: Factors, origin: SessionOrigin) -> Self {
         Self {
             account: account.id(),
             session_version: account.session_version(),
             factors,
+            origin,
         }
     }
 

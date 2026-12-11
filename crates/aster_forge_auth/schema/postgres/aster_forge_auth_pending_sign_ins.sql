@@ -11,6 +11,7 @@ column account_id bigint NOT NULL
 column created_at timestamp with time zone NOT NULL
 column expires_at timestamp with time zone NOT NULL
 column id character varying(64) NOT NULL COLLATE "C"
+column opened_by_reset boolean NOT NULL DEFAULT false
 column session_version bigint NOT NULL
 column token_hash character varying(64) NOT NULL COLLATE "C"
 constraint aster_forge_auth_pending_sign_ins_pkey PRIMARY KEY (id)

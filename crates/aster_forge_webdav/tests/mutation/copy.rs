@@ -4,6 +4,7 @@
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
+use aster_forge_utils::http_validators::Existence;
 
 #[test]
 fn directory_backend_failure_prunes_copy_subtree_and_continues_sibling() {
@@ -302,7 +303,7 @@ fn rfc4331_6_a_copy_over_quota_answers_507_with_quota_not_exceeded() {
                 source_kind: DavResourceKind::File,
                 destination: Some(DavPath::new("/copy.txt").unwrap()),
                 destination_kind: None,
-                destination_existed: false,
+                destination_before: Existence::Missing,
                 overwrite: DavOverwrite::Allowed,
                 depth: DavTreeDepth::Infinity,
             },

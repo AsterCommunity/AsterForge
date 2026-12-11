@@ -82,6 +82,11 @@ pub fn short_text(column: &'static str, max_chars: u32) -> ColumnDef {
 /// backfills it and then makes it `NOT NULL` takes this column for the first step (the
 /// final schema's column with its portable default is
 /// [`crate::json_text_column_for_final_schema`]).
+///
+/// `column` is any [`IntoIden`], unlike the other size classes' `&'static str`: product migrations
+/// name their columns with `DeriveIden` enums (`Files::Metadata`) or `Alias`es built at runtime,
+/// and the backfill step above is one of them, while Forge's own entries pass string constants
+/// (which are `IntoIden` too).
 #[must_use]
 pub fn large_text<T: IntoIden>(backend: DatabaseBackend, column: T) -> ColumnDef {
     ColumnDef::new_with_type(column, large_text_type(backend))

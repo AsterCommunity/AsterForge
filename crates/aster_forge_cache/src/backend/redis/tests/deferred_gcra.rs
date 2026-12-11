@@ -18,7 +18,7 @@ fn started_on_local_fallback() -> (
 ) {
     let (mut cache, redis, recorder) = cache_with_recorder();
     cache.failure_policy = CacheBackendFailurePolicy::FallbackToMemory;
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     open_fallback_circuit(&cache);
     (cache, redis, recorder)
 }
@@ -88,7 +88,7 @@ fn lines_at(logs: &aster_forge_logging::test_support::CapturedLogs, level: &str)
 #[tokio::test]
 async fn an_unavailable_redis_stops_the_limiter_unless_the_cache_started_on_its_fallback() {
     let (cache, redis, recorder) = cache_with_recorder();
-    redis.set_fail_operations(true);
+    redis.set_fail_operations(Faults::Injected);
     assert!(matches!(
         cache
             .check_gcra_support(RedisEvictionPolicy::RequireNoEviction)
@@ -160,7 +160,7 @@ async fn a_redis_that_comes_back_fit_takes_over_gcra_without_a_restart() {
         ]
     );
 
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     expire_cooldown(&cache);
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
     let source = logs.capture_future(acquire(&cache)).await;
@@ -191,7 +191,7 @@ async fn a_redis_that_comes_back_unfit_keeps_gcra_on_the_fallback_until_fixed() 
         .expect("deferred");
     let _ = events(&recorder);
 
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     redis.script_info("server", FakeInfo::Reply("redis_version:4.0.14\r\n".into()));
     expire_cooldown(&cache);
     let logs = aster_forge_logging::test_support::CapturedLogs::new();
@@ -248,7 +248,7 @@ async fn the_health_check_reruns_the_owed_checks() {
         Err(CacheError::RedisFallbackMode { .. })
     ));
 
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     redis.script_info("server", FakeInfo::Denied);
     expire_cooldown(&cache);
     assert!(matches!(
@@ -297,7 +297,7 @@ async fn each_limiter_follows_its_own_eviction_policy() {
         }
         let _ = events(&recorder);
 
-        redis.set_fail_operations(false);
+        redis.set_fail_operations(Faults::Cleared);
         redis.script_info(
             "memory",
             FakeInfo::Reply("maxmemory:1048576\r\nmaxmemory_policy:allkeys-lru\r\n".into()),
@@ -357,7 +357,7 @@ async fn an_acquisition_during_a_rerun_takes_the_fallback() {
         .await
         .expect("deferred");
     let _ = events(&recorder);
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     expire_cooldown(&cache);
 
     // Another call holds the checks while it reruns them.
@@ -394,7 +394,7 @@ async fn an_acquisition_during_a_rerun_after_a_failure_counts_an_unfit_redis() {
         .check_gcra_support(RedisEvictionPolicy::RequireNoEviction)
         .await
         .expect("deferred");
-    redis.set_fail_operations(false);
+    redis.set_fail_operations(Faults::Cleared);
     redis.script_info("server", FakeInfo::Reply("redis_version:4.0.14\r\n".into()));
     expire_cooldown(&cache);
     assert_eq!(acquire(&cache).await, GcraSource::LocalFallback);

@@ -10,6 +10,8 @@ use std::time::SystemTime;
 
 use bytes::Bytes;
 
+use aster_forge_utils::http_validators::Existence;
+
 use crate::{
     discovery::capability::{
         DavCapabilityDeclaration, DavCapabilityProvider, DavCapabilitySnapshot, DavClass1Profile,
@@ -266,7 +268,7 @@ fn ordinary_put_selects_replace_create_modes_and_expected_length_precedence() {
     headers.insert("X-Expected-Entity-Length", HeaderValue::from_static("8"));
     let plan =
         plan_put_request(&snapshot, &headers, DavPutResourceState::Missing).expect("PUT plan");
-    assert!(!plan.resource_existed);
+    assert_eq!(plan.resource_before, Existence::Missing);
     assert_eq!(plan.content_length_hint, Some(8));
     assert_eq!(plan.write, DavPutWritePlan::Replace);
 
@@ -319,49 +321,50 @@ fn put_requires_the_method_and_rejects_undeclared_partial_write_headers() {
 /// form of the same guard (RFC 4918 §10.4); a tagged list binds nothing.
 #[test]
 fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
+    use Existence::{Exists, Missing};
     for (headers, if_header, exists, expected) in [
-        (&[][..], None, true, WriteCondition::CreateOrReplace),
-        (&[][..], None, false, WriteCondition::CreateOrReplace),
+        (&[][..], None, Exists, WriteCondition::CreateOrReplace),
+        (&[][..], None, Missing, WriteCondition::CreateOrReplace),
         (
             &[(IF_MATCH, "*")][..],
             None,
-            true,
+            Exists,
             WriteCondition::ReplaceOnly,
         ),
         (
             &[(IF_MATCH, "\"v1\"")][..],
             None,
-            true,
+            Exists,
             WriteCondition::ReplaceUnchanged,
         ),
         (
             &[(IF_MATCH, "\"v0\", \"v1\"")][..],
             None,
-            true,
+            Exists,
             WriteCondition::ReplaceUnchanged,
         ),
         (
             &[(IF_NONE_MATCH, "*")][..],
             None,
-            false,
+            Missing,
             WriteCondition::CreateOnly,
         ),
         (
             &[(IF_NONE_MATCH, "\"v0\"")][..],
             None,
-            true,
+            Exists,
             WriteCondition::ReplaceUnchanged,
         ),
         (
             &[(IF_NONE_MATCH, "\"v0\"")][..],
             None,
-            false,
+            Missing,
             WriteCondition::CreateOnly,
         ),
         (
             &[(IF_UNMODIFIED_SINCE, "Fri, 01 Jan 2100 00:00:00 GMT")][..],
             None,
-            true,
+            Exists,
             WriteCondition::ReplaceUnchanged,
         ),
         (
@@ -370,31 +373,31 @@ fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
                 (IF_UNMODIFIED_SINCE, "Fri, 01 Jan 2100 00:00:00 GMT"),
             ][..],
             None,
-            true,
+            Exists,
             WriteCondition::ReplaceUnchanged,
         ),
         (
             &[][..],
             Some("([\"v1\"])"),
-            true,
+            Exists,
             WriteCondition::ReplaceUnchanged,
         ),
         (
             &[][..],
             Some("(Not [\"v0\"])"),
-            false,
+            Missing,
             WriteCondition::CreateOnly,
         ),
         (
             &[][..],
             Some("(<urn:uuid:lock>)"),
-            true,
+            Exists,
             WriteCondition::CreateOrReplace,
         ),
         (
             &[][..],
             Some("</webdav/other> ([\"v1\"])"),
-            true,
+            Exists,
             WriteCondition::CreateOrReplace,
         ),
     ] {
@@ -412,7 +415,7 @@ fn rfc9110_13_1_put_binds_its_write_to_the_evaluated_state() {
         assert_eq!(
             write_condition(&map, if_header.as_ref(), exists),
             expected,
-            "{headers:?} {if_header:?} exists: {exists}"
+            "{headers:?} {if_header:?} {exists:?}"
         );
     }
 }
@@ -430,7 +433,7 @@ fn partial_put_parses_exact_inclusive_ranges_without_allocating_a_body() {
         let plan =
             plan_put_request(&snapshot, &headers, existing(Some("v1"))).expect("valid partial PUT");
         assert_eq!(plan.content_length_hint, Some(length));
-        assert!(plan.resource_existed);
+        assert_eq!(plan.resource_before, Existence::Exists);
         assert!(matches!(
             plan.write,
             DavPutWritePlan::Partial(partial)

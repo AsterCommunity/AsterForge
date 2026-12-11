@@ -3,6 +3,7 @@
 //! member's non-collection path, never the collection alias that was just deleted.
 
 use super::*;
+use aster_forge_utils::http_validators::Existence;
 
 fn transfer(commands: &[DavMutationCommand]) -> &DavMutationCommand {
     commands
@@ -28,7 +29,7 @@ fn rfc4918_9_8_4_file_replacing_the_request_collection_targets_the_file_path() {
                 source_kind: DavResourceKind::File,
                 destination: Some(DavPath::new("/to/").unwrap()),
                 destination_kind: Some(DavResourceKind::Collection),
-                destination_existed: true,
+                destination_before: Existence::Exists,
                 overwrite: DavOverwrite::Allowed,
                 depth: DavTreeDepth::Infinity,
             },
@@ -86,7 +87,7 @@ fn file_cannot_replace_the_mount_root() {
             source_kind: DavResourceKind::File,
             destination: Some(DavPath::root()),
             destination_kind: Some(DavResourceKind::Collection),
-            destination_existed: true,
+            destination_before: Existence::Exists,
             overwrite: DavOverwrite::Allowed,
             depth: DavTreeDepth::Infinity,
         },
@@ -116,7 +117,7 @@ fn file_replacement_deletes_destination_collection_postorder_before_transfer() {
                 source_kind: DavResourceKind::File,
                 destination: Some(DavPath::new("/to/").unwrap()),
                 destination_kind: Some(DavResourceKind::Collection),
-                destination_existed: true,
+                destination_before: Existence::Exists,
                 overwrite: DavOverwrite::Allowed,
                 depth: DavTreeDepth::Zero,
             },
@@ -169,7 +170,7 @@ fn failed_collection_replacement_does_not_transfer_file() {
                 source_kind: DavResourceKind::File,
                 destination: Some(DavPath::new("/to/").unwrap()),
                 destination_kind: Some(DavResourceKind::Collection),
-                destination_existed: true,
+                destination_before: Existence::Exists,
                 overwrite: DavOverwrite::Allowed,
                 depth: DavTreeDepth::Zero,
             },

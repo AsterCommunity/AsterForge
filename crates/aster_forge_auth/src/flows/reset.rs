@@ -70,7 +70,10 @@ pub struct ResetDone {
 impl ResetDone {
     /// The new password as a first factor, as a password sign-in would give: sign the user in
     /// with it (`AccountStore::lock_first_factor`, then the second factor, which a reset keeps).
-    /// The new session is restricted to `Restriction::ReviewAccess` until the review is done.
+    /// The new session is restricted to `Restriction::ReviewAccess` until the review is done,
+    /// and it is the reset's (`SessionOrigin::PasswordReset`, kept through a second factor
+    /// awaited in a later request): only it finishes the review
+    /// (`AccountFlows::finish_access_review`).
     #[must_use]
     pub const fn first_factor(&self) -> FirstFactor {
         self.first_factor

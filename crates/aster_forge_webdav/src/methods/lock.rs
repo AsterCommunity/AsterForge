@@ -6,6 +6,7 @@
 //! decide who may use a lock, call the product's [`DavLockSystem`], and answer every outcome with
 //! the status RFC 4918 gives it. The product implements the lock port and nothing else.
 
+use aster_forge_utils::http_validators::Existence;
 use std::time::{Duration, SystemTime};
 
 use http::header::{CACHE_CONTROL, CONTENT_TYPE};
@@ -147,7 +148,9 @@ where
                 Err(error) => return backend_error_response(&error),
             };
             return match refresh_lock(lock_system, target, &token, timeout, &credentials).await {
-                Ok(lock) => lock_success_response(&lock, now, StatusCode::OK, prefix, false),
+                Ok(lock) => {
+                    lock_success_response(&lock, now, StatusCode::OK, prefix, LockGrant::Refresh)
+                }
                 Err(DavLockError::TokenMismatch) => lock_condition_response(
                     StatusCode::PRECONDITION_FAILED,
                     &DavErrorCondition::LockTokenMatchesRequestUri,
@@ -195,13 +198,12 @@ where
         Ok(result) => lock_success_response(
             &result.lock,
             now,
-            if result.resource_existed {
-                StatusCode::OK
-            } else {
-                StatusCode::CREATED
+            match result.resource_before {
+                Existence::Exists => StatusCode::OK,
+                Existence::Missing => StatusCode::CREATED,
             },
             prefix,
-            true,
+            LockGrant::New,
         ),
         Err(DavLockError::Conflict { lock_root })
             if is_inside(target.path().as_str(), lock_root.as_str()) =>
@@ -638,12 +640,20 @@ pub fn write_error_response(prefix: &str, error: &DavWriteError) -> DavResponse 
     }
 }
 
+/// What a successful LOCK did: only a new lock answers with its token in `Lock-Token`
+/// (RFC 4918 §9.10.1); a refresh names the lock in the `If` header it came with (§9.10.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LockGrant {
+    New,
+    Refresh,
+}
+
 fn lock_success_response(
     lock: &DavLock,
     now: SystemTime,
     status: StatusCode,
     prefix: &str,
-    include_lock_token_header: bool,
+    grant: LockGrant,
 ) -> DavResponse {
     let Ok(body) = dav_lock_response_element(&[active_lock(lock, now, prefix)]).to_bytes() else {
         return no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR);
@@ -656,7 +666,7 @@ fn lock_success_response(
     response
         .headers
         .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    if include_lock_token_header {
+    if grant == LockGrant::New {
         // RFC 4918 §10.5: `Lock-Token = "Lock-Token" ":" Coded-URL`.
         let Ok(value) = HeaderValue::from_str(&format!("<{}>", lock.token)) else {
             return no_store_empty_response(StatusCode::INTERNAL_SERVER_ERROR);

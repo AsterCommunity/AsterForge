@@ -10,6 +10,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_utils::http_validators::Existence;
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -299,7 +300,7 @@ impl<T: DavTarget> DavLockSystem for Locks<T> {
                     scope: request.scope(),
                     depth: request.depth(),
                 },
-                resource_existed: true,
+                resource_before: Existence::Exists,
             })
         })
     }

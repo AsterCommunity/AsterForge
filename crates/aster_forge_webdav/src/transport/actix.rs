@@ -99,7 +99,11 @@ pub fn request_target<'a>(
             .headers()
             .get_all(actix_web::http::header::HOST)
             .map(actix_header::HeaderValue::as_bytes),
-        request.app_config().secure(),
+        if request.app_config().secure() {
+            http::uri::Scheme::HTTPS
+        } else {
+            http::uri::Scheme::HTTP
+        },
     )?;
     DavRequestHead::parse_target(&uri, mount_path, &origin)
 }

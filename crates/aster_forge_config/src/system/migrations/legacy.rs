@@ -22,8 +22,10 @@
 //! products' shipped migrations, together with `aster_forge_db_migration::legacy`; remove when
 //! every product has squashed its migration history into a baseline (#399).
 
-use aster_forge_db_migration::legacy::LegacyImport;
+use aster_forge_db_migration::legacy::{ByteLimit, LegacyImport};
 use sea_orm_migration::sea_orm::DatabaseBackend;
+
+use crate::system::SYSTEM_CONFIG_VALUE_MAX_BYTES;
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,
 };
@@ -155,7 +157,10 @@ pub fn create_system_config_key_unique_index() -> IndexCreateStatement {
 }
 
 /// `system_config` into `aster_forge_system_config`, keeping the ids (the `PostgreSQL` sequence
-/// moves past them). Call [`LegacyImport::run`] from a product migration;
+/// moves past them). A legacy value over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (a `PostgreSQL` or
+/// `SQLite` `text` holds more) fails the import before anything changes, naming its key, its
+/// length and the limit, for the operator to shorten it: the store would refuse every write of
+/// it later, and the import never cuts a value. Call [`LegacyImport::run`] from a product migration;
 /// [`LegacyImport::from_table`] reads another legacy table name.
 #[must_use]
 pub fn import() -> LegacyImport {
@@ -181,6 +186,11 @@ pub fn import() -> LegacyImport {
     )
     .unique_keys(&[&[SYSTEM_CONFIG_KEY_COLUMN]])
     .serial(SYSTEM_CONFIG_ID_COLUMN)
+    .byte_limits(&[ByteLimit {
+        column: SYSTEM_CONFIG_VALUE_COLUMN,
+        max_bytes: SYSTEM_CONFIG_VALUE_MAX_BYTES,
+        named_by: SYSTEM_CONFIG_KEY_COLUMN,
+    }])
 }
 
 fn system_config_table() -> Alias {

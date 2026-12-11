@@ -90,13 +90,15 @@ fn hash_of(token: &str) -> String {
     aster_forge_crypto::sha256_hex(token.as_bytes())
 }
 
-/// Starts a pending sign-in of `account` at its version, at `now`, in `txn` (the account is held),
+/// Starts a pending sign-in of `account` at its version, at `now`, opened as `origin` says, in
+/// `txn` (the account is held),
 /// then deletes the account's oldest pending sign-ins beyond [`PENDING_SIGN_INS_KEPT`].
 #[cfg(feature = "mfa")]
 pub(crate) async fn start(
     txn: &impl InTransaction,
     account: &crate::accounts::Account,
     now: DateTime<Utc>,
+    origin: crate::accounts::lifecycle::SessionOrigin,
 ) -> Result<PendingToken, DbError> {
     // Read from a signed 64-bit column and never moved past it: the error is unreachable short of
     // a corrupt row.
@@ -118,6 +120,7 @@ pub(crate) async fn start(
         session_version: Set(version),
         created_at: Set(now),
         expires_at: Set(now + lifetime),
+        opened_by_reset: Set(origin == crate::accounts::lifecycle::SessionOrigin::PasswordReset),
     })
     .exec_without_returning(txn)
     .await?;

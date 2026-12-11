@@ -100,11 +100,18 @@ pub trait CacheBackend: Send + Sync {
     /// observable result matches deleting the key (Redis rejects `SETEX 0`; backends
     /// normalize the contract instead of issuing an invalid command).
     async fn set_bytes(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>);
-    /// Writes a raw byte value only when the key is absent.
+    /// Writes a raw byte value only when the key is absent, claiming it for this caller:
+    /// [`SetIfAbsent::Claimed`] when this call wrote it, else [`SetIfAbsent::NotClaimed`] (a live
+    /// value, an insert in flight, or a full local reservation set; see the enum).
     ///
-    /// With a TTL of `0` the value expires immediately, so the call reports whether a
-    /// live value existed and retains nothing either way.
-    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool;
+    /// With a TTL of `0` the value expires immediately: the call reports whether a live value
+    /// existed, and a `Claimed` keeps nothing.
+    async fn set_bytes_if_absent(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> SetIfAbsent;
     /// Atomically adds `delta` to the counter stored at `key` and returns the new value.
     ///
     /// Counters are stored as canonical decimal integers (the representation of Redis
@@ -219,7 +226,7 @@ pub trait CacheBackend: Send + Sync {
     async fn lookup_in_group(&self, group: &CacheGroup, leaf: &str) -> GroupLookup;
     /// Stores `value` for the entry `fill` came from, with the TTL of
     /// [`set_bytes`](Self::set_bytes) (`None` the default, `Some(0)` removes the entry). Returns
-    /// whether it was stored.
+    /// whether it was stored ([`FillOutcome`]).
     ///
     /// It is a compare-and-set: it stores nothing when, since the lookup, the entry's groups were
     /// invalidated, the entry was deleted or filled by another fill, or about a minute passed
@@ -227,7 +234,12 @@ pub trait CacheBackend: Send + Sync {
     /// before the load is in the value, and a change committed after it is followed by its
     /// invalidation, which voids the fill. A fill issued by another kind of backend, or by another memory store,
     /// stores nothing; a Redis fill may be used by any instance on the same Redis.
-    async fn fill_in_group(&self, fill: GroupFill, value: Vec<u8>, ttl_secs: Option<u64>) -> bool;
+    async fn fill_in_group(
+        &self,
+        fill: GroupFill,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> FillOutcome;
     /// Removes the entries `leaves` of `group`, and voids the fills of lookups that read them.
     async fn delete_in_group(&self, group: &CacheGroup, leaves: &[&str]);
     /// Invalidates every entry of `group` and of every group under it, at a cost independent of
@@ -235,6 +247,51 @@ pub trait CacheBackend: Send + Sync {
     /// entries tagged with it, and fills of earlier lookups store nothing. The entries are not
     /// touched; they expire by their own TTL.
     async fn invalidate_group(&self, group: &CacheGroup);
+}
+
+/// Whether a read found a value: only for the TRACE line of a lookup.
+#[cfg(feature = "memory")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lookup {
+    Hit,
+    Miss,
+}
+
+#[cfg(feature = "memory")]
+impl Lookup {
+    pub(crate) const fn of<T>(value: Option<&T>) -> Self {
+        match value {
+            Some(_) => Self::Hit,
+            None => Self::Miss,
+        }
+    }
+}
+
+/// Whether [`CacheBackend::set_bytes_if_absent`] claimed the key for this caller. It fails
+/// closed: whenever this call cannot tell that it is the first writer, the answer is
+/// `NotClaimed`, so a nonce, a replay guard or a slot claim never acts twice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "only a `Claimed` caller may act as the key's first writer"]
+pub enum SetIfAbsent {
+    /// The key was absent and this call wrote the value. With a TTL of `0` the value expires at
+    /// once, so the claim keeps nothing.
+    Claimed,
+    /// This call did not claim the key, and wrote nothing: a live value is there, another insert
+    /// of the key is in flight, or the local reservation set (the memory backend and the Redis
+    /// backend's local fallback) is full.
+    NotClaimed,
+}
+
+/// What a group fill ([`CacheBackend::fill_in_group`], [`CacheExt::fill`]) did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a fill may store nothing; a caller that needs the value cached checks"]
+pub enum FillOutcome {
+    /// The value is stored for the entry the lookup came from.
+    Stored,
+    /// Nothing was stored: the fill was voided (an invalidation, a delete, another fill, an
+    /// expired miss marker, a fill from another store), the backend failed, or the value did not
+    /// serialize.
+    NotStored,
 }
 
 /// Convenience methods for JSON serialization and deserialization.
@@ -269,13 +326,14 @@ pub trait CacheExt {
     ) -> impl std::future::Future<Output = GroupLookup<T>> + Send;
 
     /// Serializes and stores a value with a fill from [`lookup`](Self::lookup)
-    /// ([`CacheBackend::fill_in_group`]); `false` when it was not stored.
+    /// ([`CacheBackend::fill_in_group`]); [`FillOutcome::NotStored`] also when the value does not
+    /// serialize.
     fn fill<T: Serialize + Send + Sync>(
         &self,
         fill: GroupFill,
         value: &T,
         ttl_secs: Option<u64>,
-    ) -> impl std::future::Future<Output = bool> + Send;
+    ) -> impl std::future::Future<Output = FillOutcome> + Send;
 }
 
 impl CacheExt for dyn CacheBackend {
@@ -312,10 +370,10 @@ impl CacheExt for dyn CacheBackend {
         fill: GroupFill,
         value: &T,
         ttl_secs: Option<u64>,
-    ) -> bool {
+    ) -> FillOutcome {
         match serde_json::to_vec(value) {
             Ok(bytes) => self.fill_in_group(fill, bytes, ttl_secs).await,
-            Err(_) => false,
+            Err(_) => FillOutcome::NotStored,
         }
     }
 }
