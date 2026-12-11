@@ -90,6 +90,6 @@ pub use migrations::migrations;
 pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
 #[cfg(feature = "flows")]
 pub(crate) use model::{NewRow, RowStanding};
-pub use store::{ACCOUNTS_DOMAIN, AccountStore};
 #[cfg(feature = "flows")]
-pub(crate) use store::{CreatedRow, registration_end};
+pub(crate) use store::CreatedRow;
+pub use store::{ACCOUNTS_DOMAIN, AccountStore};

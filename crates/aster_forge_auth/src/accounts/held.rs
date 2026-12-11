@@ -110,7 +110,7 @@ impl<'t> TakenAddress<'t> {
         self.auth
     }
 
-    /// The witness, for the product's own SQL in the refused registration's transaction.
+    /// The witness, for the product's own SQL in the refused creation's transaction.
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
     pub const fn auth(&self) -> &AuthTxn<'t, stage::Open, stage::NoAccount> {
         &self.auth

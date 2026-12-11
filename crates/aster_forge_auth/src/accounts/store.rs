@@ -7,8 +7,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 #[cfg(feature = "flows")]
-use chrono::TimeDelta;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
 use super::error::{AccountStoreError, Result};
@@ -186,7 +185,7 @@ impl AccountStore {
     /// A row awaiting activation ([`RowStanding::AwaitingActivation`]) gets a registration
     /// window: it ends one window after the claim ([`Account::registration_expires_at`]), and the
     /// claimed name is held until the same end, exactly as `AccountFlows::register_in` holds the
-    /// name of a registration with a taken address (from the `claimed_at` it gets back). Both
+    /// name of a registration with a taken address (the end [`CreatedRow::EmailTaken`] carries). Both
     /// registrations then free their name in one way only: when
     /// `AccountFlows::delete_unactivated` deletes that hold, in the transaction that removes the
     /// account if it never activated.
@@ -195,6 +194,13 @@ impl AccountStore {
         auth: AuthTxn<'t, Open, NoAccount>,
         new: NewRow<'_>,
     ) -> Result<CreatedRow<'t>> {
+        #[cfg_attr(
+            not(feature = "flows"),
+            expect(
+                unused_variables,
+                reason = "only a registration's window starts at the claim"
+            )
+        )]
         let claimed_at =
             match holds::claim(&auth.transaction(), &self.clock, new.username.as_str()).await? {
                 Claim::Free(at) => at,
@@ -221,16 +227,17 @@ impl AccountStore {
                 rows::Insert::UsernameTaken => CreatedRow::UsernameTaken(auth),
                 rows::Insert::EmailTaken => CreatedRow::EmailTaken {
                     taken: TakenAddress { auth },
-                    claimed_at,
+                    #[cfg(feature = "flows")]
+                    registration_ends,
                 },
             },
         )
     }
 
     /// Holds the username a registration with a taken address claimed, in its transaction, until
-    /// `until`: the end of the registration window from the claim ([`registration_end`] of the
-    /// `claimed_at` [`Self::create_row`] gave back), the same end, computed the same way, as the
-    /// window and the hold of an account a registration with a free address creates. `create`
+    /// `until`: the end of the registration window from the claim that [`Self::create_row`]
+    /// computed and gave back, the same end as the window and the hold of an account a
+    /// registration with a free address creates. `create`
     /// answers [`Created::UsernameTaken`] for the name until `AccountFlows::delete_unactivated`
     /// deletes the hold once it expired, the one way either registration's name is freed. One
     /// update of the row the claim locked.
@@ -574,22 +581,17 @@ pub(crate) enum CreatedRow<'t> {
     ),
     EmailTaken {
         taken: TakenAddress<'t>,
-        /// When the name was claimed: a registration's window, and its hold, start then.
-        #[cfg_attr(
-            not(feature = "flows"),
-            expect(
-                dead_code,
-                reason = "only a registration (the account flows) holds the name"
-            )
-        )]
-        claimed_at: DateTime<Utc>,
+        /// The end of a registration's window from the claim, awaiting activation: until when
+        /// the account flows hold the name. `None` for a row that awaits nothing.
+        #[cfg(feature = "flows")]
+        registration_ends: Option<DateTime<Utc>>,
     },
 }
 
 /// The end of a registration window of `window` that starts at `claimed_at`, as the store can
 /// write it: the account's [`Account::registration_expires_at`] and its name's hold alike.
 #[cfg(feature = "flows")]
-pub(crate) fn registration_end(
+fn registration_end(
     claimed_at: DateTime<Utc>,
     window: crate::shared::setting::RegistrationWindow,
 ) -> Result<DateTime<Utc>> {

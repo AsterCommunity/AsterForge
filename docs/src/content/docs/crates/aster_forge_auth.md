@@ -1111,12 +1111,12 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O7 | 注册：之后再注册同名时的回答 | 防 | 两种情况都把名字占到窗口结束，都回答"用户名已被占用" | #585 |
 | O8 | 清理：名字被释放的时间 | 防 | 只有一条释放路径，按 (held_until, username) 排序，等锁而不是跳过 | #585 第二、三轮审查 |
 | O8r | 清理：等账号锁超时，这一轮整体结束，后面的名字留到下一轮 | 防 | 每次释放受 `DeliveryDeadline` 限制，超时由服务器端取消，这一轮以 `PastDeadline` 结束并记一条带阶段的 WARN；注册者够得着的路径都不会持有已过窗口账号的锁（见 O9），所以这种结束不取决于账号主人 | #602：`a_release_waits_no_longer_than_the_deadline` |
-| O9 | 注册者能否把这种差别"推"出来（发起请求去占锁、制造积压） | 防 | 每个流程（重置、重发激活、地址被占用的通知）在锁账号之前先预检窗口，窗口已过的账号直接拒绝，锁下再判一次；带过期链接的激活在锁之前拒绝；登录找不到待激活账号；释放时等锁；`limit` 按名字计数。剩余的一处：用已被占用的地址注册时，`create` 对地址主人的账号行加共享锁直到注册事务结束，这段时长由产品的注册事务决定，产品必须让它也受同一个 `DeliveryDeadline` 限制（`RetryConfig::within`，见 flows 文档的注册示例） | #585；#602：`a_held_account_delays_the_release_without_skipping` |
+| O9 | 注册者能否把这种差别"推"出来（发起请求去占锁、制造积压） | 防 | 每个流程（重置、重发激活、地址被占用的通知）在锁账号之前先预检窗口，窗口已过的账号直接拒绝，锁下再判一次；带过期链接的激活在锁之前拒绝；登录找不到待激活账号；释放时等锁；`limit` 按名字计数。剩余的一处：用已被占用的地址注册时，`register_in` 的插入对地址主人的账号行加共享锁直到注册事务结束，这段时长由产品的注册事务决定，产品必须让它也受同一个 `DeliveryDeadline` 限制（`RetryConfig::within`，见 flows 文档的注册示例） | #585；#602：`a_held_account_delays_the_release_without_skipping` |
 | O10 | 邮件轰炸受害者 | 防 | 每个流程一个额度槽；"地址已被占用"提醒走独立额度，不消耗主人的激活邮件额度 | verification cooldowns |
 | O11 | 报错里回显输入 | 防 | 报错不带输入（#528），`StrEnumError` | config/macros 测试 |
 | O12 | 猜验证链接 | 防 | 高熵 secret，库里只存 keyed hash；失效链接直接拒绝，不算哈希 | `LinkSecret`（`LinkSecret::parse`、`VerificationTokenStore::find_link`） |
 | O13 | TOTP 重放 / 猜码 | 防，有剩余风险 | 单调递增的 `last_used_step`；剩余风险等价于一次猜测，受尝试预算约束 | crate 文档 TOTP 段 |
-| O14 | 重新打开首装 | 防 | first_account 只写一行、永不删除；第一个账号的 `create` 或导入在同一个事务里写入 | #585 |
+| O14 | 重新打开首装 | 防 | first_account 只写一行、永不删除；第一个账号的 `register_in`、`create` 或导入在同一个事务里写入 | #585 |
 | O15 | 会话撤销后仍然可用 | 防 | `Sessions::live` 每次请求都读 session 行 | sessions 测试 |
 | O16 | 注册路径上用户名是否存在 | **不防** | 答案必须交给注册者本人（§1）；登录路径由 O1–O3 保护 | — |
 | O17 | 数据库容量、连接耗尽这类 DoS | **不防（交给产品限流和部署）** | auth 只保证不会因此泄漏账号信息（O2 的等待语义） | — |
