@@ -81,7 +81,7 @@ pub(super) async fn a_batch_is_applied_in_order(backend: Backend) {
             15,
             &[
                 AdminChange::EndSessions,
-                AdminChange::RequirePasswordChange,
+                AdminChange::PasswordChange(PasswordChangeDue::Required),
                 AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep),
             ]
         )

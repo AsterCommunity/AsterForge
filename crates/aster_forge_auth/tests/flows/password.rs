@@ -197,9 +197,14 @@ pub(super) async fn a_restricted_session_goes_on_unrestricted(backend: Backend) 
     let sessions = sessions(&world).await;
     let (flows, _worker) = world.flows();
     assert_eq!(
-        administer(&world, &flows, 32, AdminChange::RequirePasswordChange)
-            .await
-            .0,
+        administer(
+            &world,
+            &flows,
+            32,
+            AdminChange::PasswordChange(PasswordChangeDue::Required)
+        )
+        .await
+        .0,
         AdminOutcome::Done
     );
     let (token, restriction) = sign_in(&world, &sessions, 32).await;
