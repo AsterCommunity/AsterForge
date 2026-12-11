@@ -104,6 +104,8 @@ def test_allowed(source):
         ("fn f() {\n    if cfg!(any(not(test), miri)) {}\n}\n", "cfg!(test) in f"),
         ("#[cfg_attr(debug_assertions, cfg(not(test)))]\nfn real() {}\n", "fn real"),
         ('#[cfg_attr(test, cfg(feature = "never"))]\nfn real() {}\n', "fn real"),
+        # A test-only `#[path]` swaps the module's file under test.
+        ('#[cfg_attr(test, path = "fake.rs")]\nmod clock;\n', "mod clock"),
         ("#[cfg(not(test))]\nfn only_outside_tests() {}\n", "fn only_outside_tests"),
         ("fn f() -> R {\n    #[cfg(not(test))]\n    check()?;\n    Ok(())\n}\n", "expression_statement in f"),
         ('#[cfg(not(any(test, feature = "test-support")))]\nmacro_rules! hook { () => {}; }\n', "macro hook"),
@@ -154,6 +156,25 @@ def test_a_macro_generated_test_module_body_is_test_code():
     assert sites(source) == []
 
 
+def test_a_predicate_over_the_option_limit_fails_with_its_line():
+    options = ", ".join(f'feature = "f{index:02}"' for index in range(13))
+    with pytest.raises(guard.PredicateTooLarge, match=r"lib\.rs:2: a cfg predicate with 13 options"):
+        guard.findings({LIB: f"fn a() {{}}\n#[cfg(any(test, {options}))]\nfn compiled_for_tests_too() {{}}\n"})
+    twelve = ", ".join(f'feature = "f{index:02}"' for index in range(12))
+    assert sites(f"#[cfg(any(test, {twelve}))]\nfn compiled_for_tests_too() {{}}\n") == []
+
+
+def test_main_reports_a_predicate_over_the_limit(tmp_path, capsys):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    source = tmp_path / LIB
+    source.parent.mkdir(parents=True)
+    options = ", ".join(f'feature = "f{index:02}"' for index in range(13))
+    source.write_text(f"#[cfg(any(test, {options}))]\nfn f() {{}}\n", encoding="utf-8")
+    subprocess.run(["git", "add", LIB], cwd=tmp_path, check=True)
+    assert guard.main(["--root", str(tmp_path)]) == 1
+    assert f"{LIB}:1: a cfg predicate with 13 options" in capsys.readouterr().err
+
+
 def test_a_finding_names_its_line():
     assert guard.findings({LIB: "fn a() {}\n\n#[cfg(test)]\nfn helper() {}\n"}) == [(LIB, 3, "fn helper")]
 
@@ -193,6 +214,27 @@ def test_a_file_declared_by_a_test_and_a_production_module_fails():
         LIB: "#[cfg(test)]\nmod tests;\nmod real;\n",
         "crates/aster_forge_x/src/real.rs": '#[path = "tests/hidden.rs"]\nmod hidden;\n',
     }
+    # Through `..` and `./` too: paths are normalized.
+    for production in (
+        '#[path = "../src/tests/fixtures.rs"]\nmod hidden;\n',
+        '#[path = "./tests/fixtures.rs"]\nmod hidden;\n',
+    ):
+        found = guard.findings(
+            {LIB: "#[cfg(test)]\nmod tests;\nmod real;\n", "crates/aster_forge_x/src/real.rs": production}
+        )
+        assert found == [
+            (
+                "crates/aster_forge_x/src/real.rs",
+                2,
+                "mod hidden declares test file crates/aster_forge_x/src/tests/fixtures.rs",
+            )
+        ], production
+    # A test module's `./` path and a production module naming the same file normally.
+    same = {
+        LIB: '#[cfg(test)]\n#[path = "./store.rs"]\nmod store_tests;\nmod store;\n',
+        "crates/aster_forge_x/src/store.rs": "fn real() {}\n",
+    }
+    assert guard.findings(same) == [(LIB, 4, "mod store declares test file crates/aster_forge_x/src/store.rs")]
     # A production module whose `#[path]` reaches into a test module's directory.
     assert guard.findings(files) == [
         (

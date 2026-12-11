@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import posixpath
 import subprocess
 import sys
 from pathlib import Path
@@ -84,9 +85,19 @@ FOLDERS = ("crates/*/src/*.rs", "crates/**/src/**/*.rs", "templates/**/src/**/*.
 LINTS = frozenset({"allow", "expect", "warn", "deny", "forbid"})
 # An attribute inside these nodes belongs to the node itself (`S { #[cfg(test)] a: 0 }`).
 OWNING_PARENTS = frozenset({"field_initializer", "match_arm"})
-# More options than this in one predicate are not enumerated; such a predicate is judged as if
-# every option could go either way together, which only finds more.
+# The most options one predicate may name: each one doubles the assignments to check. A predicate
+# with more fails the check with its file and line (`PredicateTooLarge`), whatever it says.
 MAX_OPTIONS = 12
+
+
+class PredicateTooLarge(Exception):
+    """A `cfg` predicate with more than `MAX_OPTIONS` options: the guard does not enumerate it, so
+    it fails, naming the file and line."""
+
+    def __init__(self, options: int, path: str = "", line: int = 0) -> None:
+        super().__init__(f"{path}:{line}: a cfg predicate with {options} options (more than {MAX_OPTIONS}); split it")
+        self.options = options
+
 
 # (file, site) -> why it stays. Frozen: only shrinks. test_check_test_only_code.py pins the
 # `pause_point!` no-op's body, so the entry cannot grow code.
@@ -194,7 +205,7 @@ def assignments(value: Predicate) -> list[dict[str, bool]]:
     """Every truth assignment of the predicate's options."""
     names = sorted(options(value))
     if len(names) > MAX_OPTIONS:
-        names = names[:MAX_OPTIONS]
+        raise PredicateTooLarge(len(names))
     choices = itertools.product((False, True), repeat=len(names))
     return [dict(zip(names, choice, strict=True)) for choice in choices]
 
@@ -308,15 +319,17 @@ def module_files(path: str, node: Node) -> Declared:
     """Where `mod x;` declared at `node` in `path` lives: next to a crate root (`lib.rs`,
     `main.rs`), else under the directory named after the declaring file, inside its inline
     modules; with `#[path = ".."]` (test modules only, RFC 0004), the one file it names, relative
-    to the declaring file's directory. `src/` has no `mod.rs`."""
+    to the declaring file's directory. Paths are normalized (`./`, `..`), as the tracked file names
+    are. `src/` has no `mod.rs`."""
     directory, file = path.rsplit("/", 1)
     named = path_attribute(node)
     if named is not None and not inline_modules(node):
-        return Declared(f"{directory}/{named}", None)
+        return Declared(posixpath.normpath(f"{directory}/{named}"), None)
     if file not in ("lib.rs", "main.rs"):
         directory = f"{directory}/{file.removesuffix('.rs')}"
     module = "/".join([*inline_modules(node), name_of(node)])
-    return Declared(f"{directory}/{module}.rs", f"{directory}/{module}/")
+    base = posixpath.normpath(f"{directory}/{module}")
+    return Declared(f"{base}.rs", f"{base}/")
 
 
 def declarations(path: str, root: Node) -> list[tuple[Node, Declared, bool]]:
@@ -448,7 +461,21 @@ def cfg_macro_arguments(root: Node) -> list[Node]:
 
 
 def violations(path: str, root: Node) -> list[tuple[int, str]]:
-    """`(line, site)` for each test-dependent `cfg` outside test code in one file."""
+    """`(line, site)` for each test-dependent `cfg` outside test code in one file. Raises
+    `PredicateTooLarge`, with the file and line, for a predicate with too many options."""
+
+    def judged_at(node: Node, effect: list[tuple[Predicate, str]], test_module: bool) -> bool:
+        try:
+            return judged(effect, test_module)
+        except PredicateTooLarge as error:
+            raise PredicateTooLarge(error.options, path, line(node)) from None
+
+    def test_only_at(node: Node, value: Predicate) -> bool:
+        try:
+            return test_only(value)
+        except PredicateTooLarge as error:
+            raise PredicateTooLarge(error.options, path, line(node)) from None
+
     found = []
     for attribute_item in descendants(root, "attribute_item"):
         if in_test_code(attribute_item.parent):
@@ -457,14 +484,14 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
         attributes = [child for child in attribute_item.named_children if child.type == "attribute"]
         effect = [e for a in attributes for e in effects(attribute_path(a), attribute_arguments(a))]
         test_module = target is not None and target.type == "mod_item" and is_module_level(target)
-        if judged(effect, test_module):
+        if judged_at(attribute_item, effect, test_module):
             found.append((line(attribute_item), site(target) if target is not None else "attribute"))
     for attribute_item in descendants(root, "inner_attribute_item"):
         if in_test_code(attribute_item.parent):
             continue
         attributes = [child for child in attribute_item.named_children if child.type == "attribute"]
         effect = [e for a in attributes for e in effects(attribute_path(a), attribute_arguments(a))]
-        if judged(effect, False):
+        if judged_at(attribute_item, effect, False):
             found.append((line(attribute_item), f"inner attribute in {scope_text(attribute_item)}"))
     # A `#[cfg(test)] mod name { .. }` a macro generates is test code: nothing inside is judged.
     test_bodies: list[Node] = []
@@ -474,9 +501,9 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
             continue
         effect = effects(name, arguments)
         module = token_module(tree)
-        if judged(effect, module is not None):
+        if judged_at(tree, effect, module is not None):
             token_findings.append((tree, f"#[{name}] in macro tokens in {scope_text(tree)}"))
-        elif module is not None and any(kind == "cfg" and test_only(value) for value, kind in effect):
+        elif module is not None and any(kind == "cfg" and test_only_at(tree, value) for value, kind in effect):
             body = token_module_body(module)
             if body is not None:
                 test_bodies.append(body)
@@ -488,7 +515,7 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
     for arguments in cfg_macro_arguments(root):
         if in_test_code(arguments) or in_test_body(arguments):
             continue
-        if len(token_groups(arguments)) == 1 and judged(effects("cfg", arguments), False):
+        if len(token_groups(arguments)) == 1 and judged_at(arguments, effects("cfg", arguments), False):
             found.append((line(arguments), f"cfg!(test) in {scope_text(arguments)}"))
     return sorted(found)
 
@@ -496,8 +523,9 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
 def findings(sources: dict[str, str]) -> list[tuple[str, int, str]]:
     """`(file, line, site)` for every test-dependent `cfg` outside test code, and for every file
     both a test module and a production module declare. Raises `rust_syntax.UnparsableSource` for
-    a file the grammar does not parse."""
-    trees = {path: parse_checked(path, source) for path, source in sources.items()}
+    a file the grammar does not parse and `PredicateTooLarge` for a predicate it does not
+    enumerate. File names are normalized like the files modules declare."""
+    trees = {posixpath.normpath(path): parse_checked(path, source) for path, source in sources.items()}
     declared = {path: declarations(path, tree.root_node) for path, tree in trees.items()}
     test_files, test_directories = set(), []
     for modules in declared.values():
@@ -569,7 +597,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         found = findings(tracked_sources(args.root.resolve()))
-    except UnparsableSource as error:
+    except (UnparsableSource, PredicateTooLarge) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     failures, notes = errors(found, PENDING, ALLOWED)
