@@ -23,10 +23,10 @@
 //! impl CountBounds for RetentionDays {}
 //!
 //! define_config_registry! {
-//!     pub static REGISTRY: ConfigRegistry<Product> = [STORAGE];
+//!     pub static REGISTRY: ConfigRegistry<Product> = [Storage];
 //! }
 //! define_config_group! {
-//!     pub group STORAGE: ConfigGroup<Product>;
+//!     pub group Storage: ConfigGroup<Product>;
 //!     pub const TRASH_RETENTION_DAYS: Bounded<RetentionDays> =
 //!         ("trash_retention_days", Bounded::new::<7>)
 //!             .i18n("trash_retention_label", "trash_retention_desc")
@@ -64,7 +64,7 @@ use aster_forge_validation::email::policy::EmailPolicyList;
 use crate::{
     BoxedError, ConfigValueProblem,
     system::{
-        ConfigDeclaration, ConfigDefinition, ConfigGroupMember, ConfigReadError, ConfigValueLookup,
+        ConfigDeclaration, ConfigDefinition, ConfigGroup, ConfigReadError, ConfigValueLookup,
         ConfigValueType,
     },
 };
@@ -149,10 +149,10 @@ impl SettingValue for EmailPolicyList {
 /// use aster_forge_config::system::{SealedSecret, SettingValue};
 ///
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+///     static REGISTRY: ConfigRegistry<Product> = [Settings];
 /// }
 /// aster_forge_config::define_config_group! {
-///     group SETTINGS: ConfigGroup<Product>;
+///     group Settings: ConfigGroup<Product>;
 ///     const SIGNING_KEY: SealedSecret = ("signing_key", SealedSecret::default);
 /// }
 /// # fn main() {
@@ -272,17 +272,17 @@ impl SettingValue for StringList {
 /// ```compile_fail,E0277
 /// use aster_forge_config::system::SyncRuntimeConfig;
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+///     static REGISTRY: ConfigRegistry<Product> = [Settings];
 /// }
 /// aster_forge_config::define_config_group! {
-///     group SETTINGS: ConfigGroup<Product>;
+///     group Settings: ConfigGroup<Product>;
 ///     const SECURITY: bool = ("smtp_security", || true);
 /// }
 /// aster_forge_config::define_config_registry! {
-///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [SHADOW_SETTINGS];
+///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [ShadowSettings];
 /// }
 /// aster_forge_config::define_config_group! {
-///     group SHADOW_SETTINGS: ConfigGroup<Shadow>;
+///     group ShadowSettings: ConfigGroup<Shadow>;
 ///     const SHADOW: String = ("smtp_security", String::new);
 /// }
 /// fn main() {
@@ -297,17 +297,17 @@ impl SettingValue for StringList {
 /// ```
 /// use aster_forge_config::system::SyncRuntimeConfig;
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+///     static REGISTRY: ConfigRegistry<Product> = [Settings];
 /// }
 /// aster_forge_config::define_config_group! {
-///     group SETTINGS: ConfigGroup<Product>;
+///     group Settings: ConfigGroup<Product>;
 ///     const SECURITY: bool = ("smtp_security", || true);
 /// }
 /// aster_forge_config::define_config_registry! {
-///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [SHADOW_SETTINGS];
+///     static SHADOW_REGISTRY: ConfigRegistry<Shadow> = [ShadowSettings];
 /// }
 /// aster_forge_config::define_config_group! {
-///     group SHADOW_SETTINGS: ConfigGroup<Shadow>;
+///     group ShadowSettings: ConfigGroup<Shadow>;
 ///     const SHADOW: String = ("smtp_security", String::new);
 /// }
 /// fn main() {
@@ -315,126 +315,6 @@ impl SettingValue for StringList {
 ///     let cache = SyncRuntimeConfig::<Product>::load_at_startup(Vec::new()).into_config();
 ///     let _ = SECURITY.read(&*cache);
 /// }
-/// ```
-///
-/// Nor can any code but a group's declaration make a key of it, wherever it sits: minting takes
-/// the group's token, whose field is private to the module the group's macro generates, and the
-/// registry's grant to that token ([`ConfigGroupMember`](crate::system::ConfigGroupMember)). Not
-/// in the module that declares the group:
-///
-/// ```compile_fail,E0603
-/// use aster_forge_config::system::ConfigKey;
-/// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
-/// }
-/// aster_forge_config::define_config_group! {
-///     pub group SETTINGS: ConfigGroup<Product>;
-///     pub const SITE_NAME: String = ("site_name", String::new);
-/// }
-/// const SHADOW: ConfigKey<String, Product> =
-///     ConfigKey::__declare(&SETTINGS::GroupToken(()), "site_name", String::new);
-/// # fn main() {}
-/// ```
-///
-/// (given a token, the same call compiles there:)
-///
-/// ```
-/// use aster_forge_config::system::ConfigKey;
-/// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
-/// }
-/// aster_forge_config::define_config_group! {
-///     pub group SETTINGS: ConfigGroup<Product>;
-///     pub const SITE_NAME: String = ("site_name", String::new);
-/// }
-/// const fn shadow(token: &SETTINGS::GroupToken) -> ConfigKey<String, Product> {
-///     ConfigKey::__declare(token, "site_name", String::new)
-/// }
-/// # fn main() {}
-/// ```
-///
-/// Not in a module inside it:
-///
-/// ```compile_fail,E0603
-/// use aster_forge_config::system::ConfigKey;
-/// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
-/// }
-/// aster_forge_config::define_config_group! {
-///     pub group SETTINGS: ConfigGroup<Product>;
-///     pub const SITE_NAME: String = ("site_name", String::new);
-/// }
-/// mod inner {
-///     use super::ConfigKey;
-///     pub const SHADOW: ConfigKey<String, super::Product> =
-///         ConfigKey::__declare(&super::SETTINGS::GroupToken(()), "site_name", String::new);
-/// }
-/// # fn main() {}
-/// ```
-///
-/// (given a token, the same call compiles there:)
-///
-/// ```
-/// use aster_forge_config::system::ConfigKey;
-/// aster_forge_config::define_config_registry! {
-///     pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
-/// }
-/// aster_forge_config::define_config_group! {
-///     pub group SETTINGS: ConfigGroup<Product>;
-///     pub const SITE_NAME: String = ("site_name", String::new);
-/// }
-/// mod inner {
-///     use super::ConfigKey;
-///     pub const fn shadow(token: &super::SETTINGS::GroupToken) -> ConfigKey<String, super::Product> {
-///         ConfigKey::__declare(token, "site_name", String::new)
-///     }
-/// }
-/// # fn main() {}
-/// ```
-///
-/// Nor in another crate (a doctest is one), or a sibling module:
-///
-/// ```compile_fail,E0603
-/// use aster_forge_config::system::ConfigKey;
-/// mod product {
-///     aster_forge_config::define_config_registry! {
-///         pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
-///     }
-///     aster_forge_config::define_config_group! {
-///         pub group SETTINGS: ConfigGroup<Product>;
-///         pub const SITE_NAME: String = ("site_name", String::new);
-///     }
-/// }
-/// mod sibling {
-///     use super::{ConfigKey, product};
-///     pub const SHADOW: ConfigKey<String, product::Product> =
-///         ConfigKey::__declare(&product::SETTINGS::GroupToken(()), "site_name", String::new);
-/// }
-/// # fn main() {}
-/// ```
-///
-/// (given a token, the same call compiles there: making the token is what fails above:)
-///
-/// ```
-/// use aster_forge_config::system::ConfigKey;
-/// mod product {
-///     aster_forge_config::define_config_registry! {
-///         pub static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
-///     }
-///     aster_forge_config::define_config_group! {
-///         pub group SETTINGS: ConfigGroup<Product>;
-///         pub const SITE_NAME: String = ("site_name", String::new);
-///     }
-/// }
-/// mod sibling {
-///     use super::{ConfigKey, product};
-///     pub const fn shadow(
-///         token: &product::SETTINGS::GroupToken,
-///     ) -> ConfigKey<String, product::Product> {
-///         ConfigKey::__declare(token, "site_name", String::new)
-///     }
-/// }
-/// # fn main() {}
 /// ```
 pub struct ConfigKey<T, R> {
     key: &'static str,
@@ -453,19 +333,12 @@ impl<T: SettingValue, R> ConfigKey<T, R> {
         }
     }
 
-    /// The key [`define_config_group!`](crate::define_config_group) declares; only the macro
-    /// calls it (an exported macro expands in the product's crate, so this cannot be
-    /// crate-private). It takes the group's token, which only the group macro's output can make,
-    /// and reads the grant of the registry of `R` to that token, which only the registry's
-    /// declaration can make ([`ConfigGroupMember`](crate::system::ConfigGroupMember)).
+    /// The key [`define_config_group!`](crate::define_config_group) declares in the group `G`;
+    /// only the macro calls it (an exported macro expands in the product's crate, so this cannot
+    /// be crate-private). `G` must be a group the registry of `R` lists ([`ConfigGroup`]).
     #[doc(hidden)]
     #[must_use]
-    pub const fn __declare<G: ConfigGroupMember<R>>(
-        _token: &G,
-        key: &'static str,
-        default: fn() -> T,
-    ) -> Self {
-        crate::system::GroupGrant::confirm(G::GRANT);
+    pub const fn __declare<G: ConfigGroup<R>>(key: &'static str, default: fn() -> T) -> Self {
         Self::new(key, default)
     }
 

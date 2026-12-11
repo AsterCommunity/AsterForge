@@ -87,10 +87,10 @@ fn validate_dependency(
 }
 
 aster_forge_config::define_config_registry! {
-    static REGISTRY: ConfigRegistry<Registry> = [SETTINGS];
+    static REGISTRY: ConfigRegistry<Registry> = [Settings];
 }
 aster_forge_config::define_config_group! {
-    group SETTINGS: ConfigGroup<Registry>;
+    group Settings: ConfigGroup<Registry>;
     const TTL_SETTING: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()))
         .validated_with(validate_dependency);
     /// Read by the validator only to record that it ran.
@@ -291,10 +291,10 @@ fn custom_scalar_path_preserves_values_and_leaves_domain_rules_to_product() {
 }
 
 aster_forge_config::define_config_registry! {
-    static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator> = [WITHOUT_VALIDATOR_SETTINGS];
+    static WITHOUT_VALIDATOR: ConfigRegistry<WithoutValidator> = [WithoutValidatorSettings];
 }
 aster_forge_config::define_config_group! {
-    group WITHOUT_VALIDATOR_SETTINGS: ConfigGroup<WithoutValidator>;
+    group WithoutValidatorSettings: ConfigGroup<WithoutValidator>;
     const UNVALIDATED_TTL: Ttl = ("ttl", || Ttl::Valid(Bounded::secs::<5>()));
 }
 
@@ -340,10 +340,10 @@ fn array_and_boolean_structure_boundaries_match_registered_types() {
 }
 
 aster_forge_config::define_config_registry! {
-    static BOOLEANS: ConfigRegistry<Booleans> = [BOOLEANS_SETTINGS];
+    static BOOLEANS: ConfigRegistry<Booleans> = [BooleansSettings];
 }
 aster_forge_config::define_config_group! {
-    group BOOLEANS_SETTINGS: ConfigGroup<Booleans>;
+    group BooleansSettings: ConfigGroup<Booleans>;
     const SWITCH: Switch = ("boolean", || Switch::from(false));
     const STRICT: bool = ("strict", || false);
 }
@@ -351,10 +351,10 @@ aster_forge_config::define_config_group! {
 // The same keys read with the other boolean type, as a product that changed a setting's type
 // would: each type takes the stored form.
 aster_forge_config::define_config_registry! {
-    static RETYPED: ConfigRegistry<Retyped> = [RETYPED_SETTINGS];
+    static RETYPED: ConfigRegistry<Retyped> = [RetypedSettings];
 }
 aster_forge_config::define_config_group! {
-    group RETYPED_SETTINGS: ConfigGroup<Retyped>;
+    group RetypedSettings: ConfigGroup<Retyped>;
     const SWITCH_AS_BOOL: bool = ("boolean", || false);
     const STRICT_AS_SWITCH: Switch = ("strict", || Switch::from(false));
 }

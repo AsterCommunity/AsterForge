@@ -2014,28 +2014,22 @@ cutover: stop old instances before the new one migrates. (#139)
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.
   `define_config_registry!` declares the marker and lists the groups,
-  `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::SITE, auth::AUTH, mail::MAIL];`,
+  `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [site::Site, auth::Auth, mail::Mail];`,
   and each domain module declares its keys with `define_config_group!` (`use super::Product;`,
-  then `pub group AUTH: ConfigGroup<Product>;` and the keys, written as before; the group is a
-  module the registry lists by path, not a value). The registry holds
-  every group's definitions in the listed order and refuses, at compile time, a duplicate key
-  within a group or across groups and a blank key. Keys can no longer be written inside
-  `define_config_registry!`: a small registry lists one group declared beside it. The seal of
-  #613 holds across modules: a group mints keys only with the registry's grant
-  (`ConfigGroupMember<R>`, whose `GroupGrant<R, Self>` is made only from a marker value, so only
-  the registry's declaration grants, and only the groups it lists) and only with its own token,
-  private to the module the group macro generates. A group its registry doesn't list, a
-  self-made or copied grant, a grant that never yields a value, and a token made outside the
-  group's declaration all fail to compile (`compile_fail` doctests E0277, E0423, E0603, E0308, E0080,
-  each with a compiling twin). The registry grants the token at each path it lists, so it lists
-  only `define_config_group!` groups: a hand-written token it lists is the registry owner's own
-  code, outside the seal like a `__` function. The registry takes each group's declarations from the token it grants
-  (`ConfigGroupDeclarations<R>`), so a listed path names one group for both, and a key declared
-  private is reachable only where it is declared. New public items: `ConfigGroup<R>`,
-  `ConfigGroupMember<R>`, `ConfigGroupDeclarations<R>`, `GroupGrant<R, G>`. **Migration:** turn the registry's body into one or more groups
-  (`define_config_group! { pub group NAME: ConfigGroup<Product>; <keys> }`) and list them
-  (`= [NAME, ..]`); a path in a key's type or default that starts with `super::` or `self::`
-  is imported first, because the group's keys are declared two modules down.
+  then `pub group Auth: ConfigGroup<Product>;` and the keys, written as before). A group is a
+  unit struct the registry lists by path; its keys are constants of the declaring module, at
+  the visibility written. The registry holds every group's definitions in the listed order and
+  refuses, at compile time, a duplicate key within a group or across groups, a blank key, and a
+  group it does not list (whose keys would otherwise read their defaults forever). Keys can no
+  longer be written inside `define_config_registry!`: a small registry lists one group declared
+  beside it. The macros guard against mistakes, not against the product's own code calling the
+  `#[doc(hidden)]` `__` functions on purpose, so the marker-value seal of #613 is gone:
+  `ConfigRegistry::__from_macro` and `ConfigKey::__declare` take no marker value, and the
+  marker is a plain unit struct declared beside the registry. New public items: the
+  `define_config_group!` macro and the trait `ConfigGroup<R>` ("the registry of `R` lists this
+  group", implemented only by the registry macro). **Migration:** turn the registry's body into
+  one or more groups (`define_config_group! { pub group Name: ConfigGroup<Product>; <keys> }`)
+  and list them (`= [Name, ..]`).
 - **The account lifecycle is one explicit state machine (#676, part 1)** —
   `aster_forge_auth::accounts::lifecycle`: an account's `State` (absent, live or deleted; a live
   account's status, standing with its registration window, password, pending address and due
@@ -2349,15 +2343,13 @@ cutover: stop old instances before the new one migrates. (#139)
   - A setting is declared only in a `define_config_group!` its registry lists (the groups entry
     above), and is bound to its registry:
     `pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [..];` declares the registry and its marker
-    type `Product` (in a hidden module the macro generates, so declare a registry at module
-    level, not in a function body), and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
+    type `Product`, and `pub const SITE_NAME: String = ("site_name", default).in_category("site")…;`
     in a group declares `pub const SITE_NAME: ConfigKey<String, Product>`. A key reads only
     `ConfigValueLookup<Product>`: `SyncRuntimeConfig<Product>`, `SyncConfigSnapshot<Product>` and
     `CONFIG_REGISTRY.lookup(test_data)` (the `HashMap` / `BTreeMap` / closure lookups are gone),
     so a key that another registry declares over the same stored key, with another type, does not
-    read this cache. `ConfigKey::new` is no longer public; the macros' `ConfigKey::__declare` and
-    `ConfigRegistry::__from_macro` (`#[doc(hidden)]`) take a group token the registry granted and
-    a marker value, which only the declarations can make. Validators and key-taking helpers name the marker; the store,
+    read this cache. `ConfigKey::new` is no longer public; keys are declared only through the
+    group macro. Validators and key-taking helpers name the marker; the store,
     the sync runtime and `DerivedConfig<D>` do not. Validators are `ConfigDependencyValidator<R>`; the definition's builder
     methods (`in_category`, `validated_with`, ...) are on `ConfigDeclaration<R>`, and
     `ConfigDefinition` holds the metadata; `ConfigRegistry::definitions()` is an iterator. The list

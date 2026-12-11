@@ -147,10 +147,10 @@ fn value_types_match_the_settings() {
 }
 
 aster_forge_config::define_config_registry! {
-    static REGISTRY: ConfigRegistry<Registry> = [SETTINGS];
+    static REGISTRY: ConfigRegistry<Registry> = [Settings];
 }
 aster_forge_config::define_config_group! {
-    group SETTINGS: ConfigGroup<Registry>;
+    group Settings: ConfigGroup<Registry>;
     const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
 }
 
@@ -184,10 +184,10 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
 }
 
 aster_forge_config::define_config_registry! {
-    static MAIL_SETTINGS: ConfigRegistry<MailSettings> = [MAIL];
+    static MAIL_SETTINGS: ConfigRegistry<MailSettings> = [Mail];
 }
 aster_forge_config::define_config_group! {
-    group MAIL: ConfigGroup<MailSettings>;
+    group Mail: ConfigGroup<MailSettings>;
     const SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     const PORT: crate::SmtpPort = ("mail_smtp_port", || crate::DEFAULT_MAIL_SMTP_PORT);
     const SECURITY: aster_forge_utils::setting::Switch = ("mail_security", || aster_forge_utils::setting::Switch::from(crate::DEFAULT_MAIL_SECURITY));

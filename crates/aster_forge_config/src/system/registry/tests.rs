@@ -4,8 +4,8 @@ use std::fmt;
 use std::str::FromStr;
 
 use super::{
-    CheckedValue, ConfigDeclaration, ConfigDefinition, ConfigGroup, ConfigRegistry,
-    ConfigSeedRecord, ConfigValueLookup, ConfigValueType, CustomValue, StorageValue,
+    CheckedValue, ConfigDeclaration, ConfigDefinition, ConfigRegistry, ConfigSeedRecord,
+    ConfigValueLookup, ConfigValueType, CustomValue, StorageValue,
 };
 use crate::{
     ConfigCoreError, ConfigValueProblem,
@@ -23,17 +23,13 @@ struct Test;
 /// empty keys are the cases under test).
 macro_rules! hand_built {
     ($declarations:expr $(,)?) => {
-        ConfigRegistry::__from_macro(&Test, const { &[ConfigGroup::__from_macro($declarations)] })
+        ConfigRegistry::<Test>::__from_macro(const { &[$declarations] })
     };
 }
 
 /// The key check over groups of `declarations`, as a registry runs it at compile time.
 fn check_keys(groups: &[&'static [ConfigDeclaration<Test>]]) {
-    let groups: Vec<_> = groups
-        .iter()
-        .map(|group| ConfigGroup::__from_macro(group))
-        .collect();
-    crate::__assert_unique_config_definition_keys(&groups);
+    crate::__assert_unique_config_definition_keys(groups);
 }
 
 /// A product's own refusal, carried as the source of [`ConfigCoreError::RejectedValue`].
@@ -168,8 +164,7 @@ fn registry_finds_definitions_by_key() {
 #[test]
 fn static_key_validation_accepts_empty_and_single_definition_lists() {
     const _: () = crate::__assert_unique_config_definition_keys::<Test>(&[]);
-    const _: () =
-        crate::__assert_unique_config_definition_keys(&[ConfigGroup::__from_macro(&[PRIMARY])]);
+    const _: () = crate::__assert_unique_config_definition_keys(&[&[PRIMARY]]);
     check_keys(&[]);
     check_keys(&[&[]]);
     check_keys(&[&[], &[]]);
@@ -187,8 +182,7 @@ fn static_key_validation_distinguishes_lengths_bytes_and_unicode() {
         keyed("\u{e9}"),
         keyed("\u{ea}"),
     ];
-    const _: () =
-        crate::__assert_unique_config_definition_keys(&[ConfigGroup::__from_macro(DEFINITIONS)]);
+    const _: () = crate::__assert_unique_config_definition_keys(&[DEFINITIONS]);
     check_keys(&[DEFINITIONS]);
     check_keys(&[&DEFINITIONS[..3], &[], &DEFINITIONS[3..]]);
 }
@@ -478,10 +472,10 @@ fn registry_builds_normalized_default_seed_records() {
 }
 
 crate::define_config_registry! {
-    static SEALED: ConfigRegistry<Sealed> = [SEALED_SETTINGS];
+    static SEALED: ConfigRegistry<Sealed> = [SealedSettings];
 }
 crate::define_config_group! {
-    group SEALED_SETTINGS: ConfigGroup<Sealed>;
+    group SealedSettings: ConfigGroup<Sealed>;
     const SIGNING_KEY: crate::system::SealedSecret =
         ("signing_key", crate::system::SealedSecret::default);
 }

@@ -348,10 +348,10 @@ Forge 承接：
 
 ```rust
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [SITE];
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [Site];
 }
 aster_forge_config::define_config_group! {
-    pub group SITE: ConfigGroup<Product>;
+    pub group Site: ConfigGroup<Product>;
     pub const BRANDING_TITLE: DisplayText<Title> = ("branding_title", || const { DisplayText::from_static("Aster") })
         .in_category("site.branding")
         .visible_to(ConfigVisibility::Public);

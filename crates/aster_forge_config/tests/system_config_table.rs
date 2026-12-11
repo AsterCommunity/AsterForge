@@ -96,10 +96,10 @@ fn require_enabled(
 }
 
 aster_forge_config::define_config_registry! {
-    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry> = [WRITE_SETTINGS];
+    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry> = [WriteSettings];
 }
 aster_forge_config::define_config_group! {
-    group WRITE_SETTINGS: ConfigGroup<WriteRegistry>;
+    group WriteSettings: ConfigGroup<WriteRegistry>;
     /// A sensitive bounded number with a dependency on `enabled`: the write boundary's subject.
     /// Its rows are written by the tests, never seeded.
     const TTL_SETTING: Bounded<TtlBounds> = ("ttl", Bounded::secs::<5>)
@@ -120,10 +120,10 @@ fn site_name() -> String {
 
 aster_forge_config::define_config_registry! {
     /// Plain seeded definitions, and a deprecated key the seeding deletes.
-    static SEED_REGISTRY: ConfigRegistry<SeedRegistry> = [SEED_SETTINGS];
+    static SEED_REGISTRY: ConfigRegistry<SeedRegistry> = [SeedSettings];
 }
 aster_forge_config::define_config_group! {
-    group SEED_SETTINGS: ConfigGroup<SeedRegistry>;
+    group SeedSettings: ConfigGroup<SeedRegistry>;
     const SITE_NAME_SETTING: String = ("site_name", site_name)
         .in_category("site")
         .described("The site name")

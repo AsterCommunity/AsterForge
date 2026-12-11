@@ -8,14 +8,14 @@ use crate::system::ConfigValueLookup;
 mod product {
     crate::define_config_registry! {
         /// The product's settings, declared by its domains.
-        pub static REGISTRY: ConfigRegistry<Product> = [site::SITE, auth::AUTH, mail::MAIL];
+        pub static REGISTRY: ConfigRegistry<Product> = [site::Site, auth::Auth, mail::Mail];
     }
 
     pub mod site {
         use super::Product;
 
         crate::define_config_group! {
-            pub group SITE: ConfigGroup<Product>;
+            pub group Site: ConfigGroup<Product>;
             pub const SITE_NAME: String = ("site_name", || "Aster".to_owned()).in_category("site");
             pub const SIGNUP_OPEN: bool = ("signup_open", || true).in_category("site");
         }
@@ -50,7 +50,7 @@ mod product {
         struct SignupClosed;
 
         crate::define_config_group! {
-            pub(in crate::system::registry::tests) group AUTH: ConfigGroup<Product>;
+            pub(in crate::system::registry::tests) group Auth: ConfigGroup<Product>;
             pub const INVITE_ONLY: Switch = ("invite_only", || Switch::from(false))
                 .validated_with(needs_signup);
         }
@@ -60,7 +60,7 @@ mod product {
         use super::Product;
 
         crate::define_config_group! {
-            pub(crate) group MAIL: ConfigGroup<Product>;
+            pub(crate) group Mail: ConfigGroup<Product>;
             pub const SENDER: String = ("mail_sender", String::new).in_category("mail");
         }
     }

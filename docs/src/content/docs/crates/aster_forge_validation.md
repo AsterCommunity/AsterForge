@@ -147,10 +147,10 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 
 ```rust
 aster_forge_config::define_config_registry! {
-    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [AUTH];
+    pub static CONFIG_REGISTRY: ConfigRegistry<Product> = [Auth];
 }
 aster_forge_config::define_config_group! {
-    pub group AUTH: ConfigGroup<Product>;
+    pub group Auth: ConfigGroup<Product>;
     pub const AUTH_LOCAL_EMAIL_ALLOWLIST: EmailPolicyList =
         ("auth_local_email_allowlist", EmailPolicyList::default);
 }

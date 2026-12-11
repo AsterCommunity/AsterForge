@@ -113,10 +113,10 @@ impl<R> ConfigValueLookup<R> for SyncConfigSnapshot<R> {
 /// use aster_forge_utils::setting::Switch;
 ///
 /// aster_forge_config::define_config_registry! {
-///     static REGISTRY: ConfigRegistry<Product> = [SETTINGS];
+///     static REGISTRY: ConfigRegistry<Product> = [Settings];
 /// }
 /// aster_forge_config::define_config_group! {
-///     group SETTINGS: ConfigGroup<Product>;
+///     group Settings: ConfigGroup<Product>;
 ///     const SIGNUP_OPEN: Switch = ("signup_open", || Switch::from(false));
 /// }
 ///
