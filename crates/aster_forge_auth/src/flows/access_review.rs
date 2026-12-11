@@ -124,8 +124,11 @@ impl<H: AccountHooks> Inner<H> {
         .await;
         // A notice the transition queued committed, or may have: wake the outbox consumer (the
         // finish queues none today; the lifecycle decides that, not this flow).
+        let unknown = |error: &aster_forge_db::DbError| {
+            error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown
+        };
         if matches!(&finished, Ok((_, Mailed::Yes)))
-            || matches!(&finished, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
+            || matches!(&finished, Err(FlowError::Database(error)) if unknown(error))
         {
             self.mail_wakeup.notify();
         }

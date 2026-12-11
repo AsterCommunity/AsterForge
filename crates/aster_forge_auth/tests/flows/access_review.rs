@@ -710,8 +710,8 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     nothing_finished(&world, 49, 1).await;
     assert_eq!(
         restriction_of(&sessions, &completed.access_token).await,
-        Some(Restriction::ReviewAccess),
-        "the session is as it was"
+        Some(Restriction::None),
+        "the session is as it was (opened before the review was made due)"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;

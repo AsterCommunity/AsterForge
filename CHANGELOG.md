@@ -2107,8 +2107,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `credentials::NewPasswordHash` is compiled with `accounts`; `FlowError::LifecycleMismatch` is
   new (a decision a flow can't carry out: a Forge bug, the transaction rolls back).
 - **Finishing the access review issues a normal session (#689)** — after a password reset the
-  review session (`Restriction::ReviewAccess`) had no way out: `AccountStore::finish_access_review_in`
-  cleared the account's flag, but nothing replaced the restricted session and a refresh kept its
+  review session (`Restriction::ReviewAccess`) had no way out:
+  `AccountStore::finish_access_review_in` cleared the account's flag, but nothing replaced the restricted session and a refresh kept its
   restriction, so every route answered "access review required" until the user signed in again.
   New `AccountFlows::finish_access_review(&Sessions, &AccessReviewProof, lifetimes, ctx) ->
   AccessReviewFinish` (`Finished(IssuedSession)`, `NothingToDo`, `SignInAgain`), the one entry:
@@ -2120,23 +2120,29 @@ cutover: stop old instances before the new one migrates. (#139)
   an account that may not sign in is refused (`lifecycle::Reason::MayNotSignIn`, new). Only the
   session the reset opened may finish (47): `ResetDone::first_factor` marks the session it opens
   (`opened_by_reset` on the session row, and on the pending sign-in while a second factor is
-  awaited; `SessionOrigin`, `HeldSession::origin`), and a session not opened by the reset is
-  answered `NotTheResetSession` with nothing written; a second reset moves the version, so only
+  awaited; `SessionOrigin`, `HeldSession::origin`); a second reset moves the version, so only
   its own session finishes. **While the review is due no other sign-in opens a session** (47,
   2026-12-11): the lifecycle's new `Event::SignIn` refuses a first factor that is not the reset's
   (a password, a passkey, an external provider; email codes are a second factor only) with
   `lifecycle::Reason::AccessReviewInProgress`, answered `SignInLock::AccessReviewInProgress` by
-  `lock_first_factor` and `ContinuedLock::AccessReviewInProgress` by `continue_sign_in` (which
-  deletes the pending row); the reset's version move ended every earlier session, so the reset's
-  session is the account's only one until the review is finished.
+  `lock_first_factor`; the reset's version move ended every earlier session and pending sign-in,
+  so the reset's session is the account's only one until the review is finished. A session or a
+  pending sign-in the reset did not open meeting a due review (only a hand edit of the database
+  makes one) is a Forge bug: `finish_access_review` answers `FlowError::LifecycleMismatch`, and
+  `continue_sign_in` deletes the row and answers `AccountStoreError::LifecycleMismatch`. **An
+  administrator's temporary password also ends a due review** (47): the administrator vouches for
+  the account, `AdminChange::TemporaryPassword` clears the flag with the password, and
+  `AccountEvent::AccessReviewFinished` is audited beside it with the administrator as the actor;
+  every session ends as before, and the account signs in with the temporary password restricted
+  to the password change. Any other administrative change that ends the sessions leaves the
+  review due, so the reset's session ends and the owner resets again.
   **Breaking for the unreleased API:** `AccountStore::finish_access_review_in` is removed;
   `AccountEvent` gains `AccessReviewFinished`, `lifecycle::Sessions` gains `CarryOver`,
-  `lifecycle::Reason` gains `MayNotSignIn`, `NotTheResetSession` and `AccessReviewInProgress`,
-  `lifecycle::Event` gains `SignIn`, `SignInLock` and `ContinuedLock` gain
-  `AccessReviewInProgress`, and
+  `lifecycle::Reason` gains `MayNotSignIn` and `AccessReviewInProgress`,
+  `lifecycle::Event` gains `SignIn`, `SignInLock` gains `AccessReviewInProgress`, and
   `Event::FinishAccessReview` carries the session's `SessionOrigin` (exhaustive
-  matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is now returned by the
-  sign-in locks (a lifecycle decision a sign-in can't take, a Forge bug).
+  matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is now
+  returned by the sign-in locks (a lifecycle decision a sign-in can't take, a Forge bug).
 
 - **Cloud-files adapters keep the core contract error (breaking, #688)** —
   `LinuxCloudFilesError` and `MacosBridgeError` gain a `Core(CloudFilesCoreError)` variant (as

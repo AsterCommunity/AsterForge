@@ -312,12 +312,12 @@ async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
     else {
         panic!("linked");
     };
+    let before = footprint(&world, rita.id()).await;
     assert_eq!(lock(first_factor).await, "access_review_in_progress");
-    assert!(
-        account_by(&world, "rita@mail.example")
-            .await
-            .access_review_due(),
-        "nothing written"
+    assert_eq!(
+        footprint(&world, rita.id()).await,
+        before,
+        "nothing written: no session, no pending sign-in, no version move, no audit"
     );
     world
         .db
@@ -332,6 +332,36 @@ async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
     assert_eq!(lock(first_factor).await, "pending");
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// What a sign-in of `id` could leave: its session version, its sessions, its pending sign-ins,
+/// its audit entries.
+async fn footprint(world: &World, id: AccountId) -> (i64, i64, i64, i64) {
+    let id = id.get();
+    (
+        scalar(
+            world,
+            format!("SELECT session_version FROM aster_forge_auth_accounts WHERE id = {id}"),
+        )
+        .await,
+        scalar(
+            world,
+            format!("SELECT COUNT(*) FROM aster_forge_auth_sessions WHERE account_id = {id}"),
+        )
+        .await,
+        scalar(
+            world,
+            format!(
+                "SELECT COUNT(*) FROM aster_forge_auth_pending_sign_ins WHERE account_id = {id}"
+            ),
+        )
+        .await,
+        scalar(
+            world,
+            format!("SELECT COUNT(*) FROM aster_forge_audit_logs WHERE user_id = {id}"),
+        )
+        .await,
+    )
 }
 
 pub(super) async fn contract(backend: Backend) {

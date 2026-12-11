@@ -19,8 +19,9 @@ impl Sessions {
     /// carries `held`'s own session over to the new version: its row gets the version, the
     /// restriction the held account has now (a due password change first, then a due access
     /// review: one no longer due lifts its restriction, one still due keeps it) and a new pair
-    /// living `lifetimes`, which it returns. The old pair names the old version, so it no longer works;
-    /// its refresh token is refused as ended, not as reused. The session's sign-in time stays.
+    /// living `lifetimes`, which it returns. The old pair names the old version, so it no longer
+    /// works; its refresh token is refused as ended, not as reused. The session's sign-in time
+    /// stays.
     ///
     /// One mechanism for "everything else ends": the version, which the products' own
     /// version-bound credentials (a WOPI token, a launcher's token) check too; revoking the other
