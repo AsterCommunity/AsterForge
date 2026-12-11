@@ -2002,9 +2002,11 @@ cutover: stop old instances before the new one migrates. (#139)
 - **The account lifecycle is one explicit state machine (#676, part 1)** —
   `aster_forge_auth::accounts::lifecycle`: an account's `State` (absent, live or deleted; a live
   account's status, standing with its registration window, password, pending address and due
-  review), every `Event`, and the one transition function `next(state, &event) -> Decision`
+  review), every `Event`, and the one transition function `next(state, &mut event) -> Decision`
   (`Next(Transition { state, effects })`, `Refused(Refusal { reason, audits })`, or
-  `Need(fact)`, asked one at a time in the order the flow learns it). `Effects` is laid out in
+  `Need(fact)`, asked one at a time in the order the flow learns it; a `Need` lends the event's
+  slot for its answer as an `Ask`, and `ask.answer(value)` writes only that slot, of that type,
+  so `next` changes nothing else of the event). `Effects` is laid out in
   the lock order, and the account flows' executor is the only writer besides two facts that
   write as they are learned, as before (a rename's name claim, the second factors' removal);
   it checks the account is then in the decided state. This part routes the
