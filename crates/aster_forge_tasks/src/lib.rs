@@ -34,6 +34,8 @@
 )]
 
 mod error;
+#[cfg(feature = "migrations")]
+mod migrations;
 mod queue;
 mod runtime;
 mod scheduled;
@@ -74,6 +76,8 @@ pub use queue::spec::{
     BackgroundTaskSpec, ErasedBackgroundTaskSpec, TaskProcessFuture, TaskSpecAdapter,
     decode_payload_as, decode_result_as, serialize_payload, serialize_result,
 };
+#[cfg(feature = "store")]
+pub use queue::store::{TaskField, TaskFieldProblem, TaskStore, TaskStoreError};
 pub use queue::steps::{
     TaskStepInfo, TaskStepSpec, TaskStepStatus, initial_task_steps_from_specs,
     mark_active_step_failed, set_task_step_active, set_task_step_skipped, set_task_step_succeeded,
@@ -100,7 +104,7 @@ pub use scheduled::key::{
 };
 pub use scheduled::metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, RuntimeTaskName};
 #[cfg(feature = "migrations")]
-pub use scheduled::migrations::{legacy, migrations};
+pub use migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use scheduled::schedule::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
 #[cfg(feature = "runtime")]

@@ -232,8 +232,9 @@ impl TaskState {
         }
     }
 
-    /// Whether a worker with `token` still holds the task for an outcome.
-    fn held(&self, token: ProcessingToken) -> Result<(), TaskRefusal> {
+    /// Whether a worker with `token` still holds the task for an outcome: the executor's
+    /// refusal of a worker event, and the product transaction's fence.
+    pub(crate) fn held(&self, token: ProcessingToken) -> Result<(), TaskRefusal> {
         if token != self.token {
             return Err(TaskRefusal::Stale);
         }
