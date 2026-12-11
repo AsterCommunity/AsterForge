@@ -27,7 +27,7 @@ use crate::{
 /// An API value of a registered setting in its storage shape, for the request path: refused
 /// for a setting stored sealed, whose value the product seals first.
 fn request_storage(definition: &ConfigDefinition, value: &ConfigValue) -> Result<String> {
-    if definition.is_sealed {
+    if definition.sensitivity == DefinitionSensitivity::Sealed {
         return Err(ConfigCoreError::SealedSetting {
             key: definition.key.to_owned(),
         });
@@ -173,8 +173,7 @@ pub struct ConfigDefinition {
     label_i18n_key: &'static str,
     description_i18n_key: &'static str,
     requires_restart: bool,
-    is_sensitive: bool,
-    is_sealed: bool,
+    sensitivity: DefinitionSensitivity,
     visibility: ConfigVisibility,
     category: &'static str,
     description: &'static str,
@@ -182,11 +181,12 @@ pub struct ConfigDefinition {
 
 impl ConfigDefinition {
     /// The definition of `setting`, stored under `key` as `value_type`, with the default
-    /// metadata; a sealed setting (`SettingValue::SEALED`) is sensitive.
+    /// metadata; a sealed setting (`SettingValue::SEALED`) is
+    /// [`DefinitionSensitivity::Sealed`], which is sensitive.
     pub(crate) const fn of(
         key: &'static str,
         value_type: ConfigValueType,
-        sealed: bool,
+        sensitivity: DefinitionSensitivity,
         setting: &'static dyn StoredSetting,
     ) -> Self {
         Self {
@@ -196,8 +196,7 @@ impl ConfigDefinition {
             label_i18n_key: "",
             description_i18n_key: "",
             requires_restart: false,
-            is_sensitive: sealed,
-            is_sealed: sealed,
+            sensitivity,
             visibility: ConfigVisibility::Private,
             category: "",
             description: "",
@@ -243,7 +242,10 @@ impl ConfigDefinition {
     /// Whether the value is redacted in presentation and audit output.
     #[must_use]
     pub const fn is_sensitive(&self) -> bool {
-        self.is_sensitive
+        matches!(
+            self.sensitivity,
+            DefinitionSensitivity::Sensitive | DefinitionSensitivity::Sealed
+        )
     }
 
     /// Whether the value is stored sealed (its setting type is
@@ -251,7 +253,7 @@ impl ConfigDefinition {
     /// product writes it as an envelope through [`ConfigRegistry::normalize_value`].
     #[must_use]
     pub const fn is_sealed(&self) -> bool {
-        self.is_sealed
+        matches!(self.sensitivity, DefinitionSensitivity::Sealed)
     }
 
     /// Who may read the value.
@@ -352,7 +354,10 @@ impl<R> ConfigDeclaration<R> {
     /// The value is redacted in presentation and audit output.
     #[must_use]
     pub const fn sensitive(mut self) -> Self {
-        self.definition.is_sensitive = true;
+        // A sealed setting stays sealed: sealed is the stronger form of sensitive.
+        if matches!(self.definition.sensitivity, DefinitionSensitivity::Plain) {
+            self.definition.sensitivity = DefinitionSensitivity::Sensitive;
+        }
         self
     }
 
@@ -378,12 +383,25 @@ impl std::fmt::Debug for ConfigDefinition {
             .field("key", &self.key)
             .field("value_type", &self.value_type)
             .field("requires_restart", &self.requires_restart)
-            .field("is_sensitive", &self.is_sensitive)
-            .field("is_sealed", &self.is_sealed)
+            .field("sensitivity", &self.sensitivity)
             .field("visibility", &self.visibility)
             .field("category", &self.category)
             .finish_non_exhaustive()
     }
+}
+
+/// How a definition's value is protected; sealed implies sensitive, so the two can't disagree.
+/// Crate-private: products declare it with [`ConfigDeclaration::sensitive`] and the setting's
+/// type (`SettingValue::SEALED`), and read it with [`ConfigDefinition::is_sensitive`] and
+/// [`ConfigDefinition::is_sealed`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DefinitionSensitivity {
+    /// Shown and audited as it is.
+    Plain,
+    /// Redacted in presentation and audit output.
+    Sensitive,
+    /// Stored sealed, and redacted.
+    Sealed,
 }
 
 /// Seed row produced from a registry definition.
@@ -742,7 +760,7 @@ impl<R: 'static> ConfigRegistry<R> {
 
         config.value_type = definition.value_type;
         config.requires_restart = definition.requires_restart;
-        config.is_sensitive = definition.is_sensitive;
+        config.is_sensitive = definition.is_sensitive();
         config.visibility = definition.visibility;
         config.category = definition.category.to_string();
         config.description = definition.description.to_string();
@@ -778,7 +796,7 @@ impl<R: 'static> ConfigRegistry<R> {
                 value: normalized,
                 value_type: definition.value_type,
                 requires_restart: definition.requires_restart,
-                is_sensitive: definition.is_sensitive,
+                is_sensitive: definition.is_sensitive(),
                 source: ConfigSource::System,
                 visibility: definition.visibility,
                 category: definition.category.to_string(),

@@ -1,6 +1,7 @@
 //! How much a sign-in's claims vouch for an address (D5, R10, O45).
 
 use super::*;
+use crate::flow::EmailVerification;
 
 const TENANT_ID: &str = "11111111-2222-3333-4444-555555555555";
 const OTHER_TENANT_ID: &str = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
@@ -33,23 +34,30 @@ fn policy(kind: ExternalAuthProviderKind) -> Policy {
     }
 }
 
-fn profile(verified: bool, tenant: Option<&str>) -> ExternalAuthProfile {
-    member(verified, tenant, true)
+fn profile(verification: EmailVerification, tenant: Option<&str>) -> ExternalAuthProfile {
+    member(verification, tenant, Edov::Verified)
+}
+
+/// The `xms_edov` claim of a tenant's member: the tenant verified the address's domain, or not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edov {
+    Verified,
+    Absent,
 }
 
 /// A profile from `tenant`, its domain verified by the tenant (`xms_edov` of a member) or not.
 fn member(
-    verified: bool,
+    verification: EmailVerification,
     tenant: Option<&str>,
-    domain_owner_verified: bool,
+    edov: Edov,
 ) -> ExternalAuthProfile {
     let mut profile = ExternalAuthProfile::new(
         format!("https://login.microsoftonline.com/{TENANT_ID}/v2.0"),
         "subject".to_owned(),
     );
-    profile.email_verified = verified;
+    profile.email_verification = verification;
     profile.tenant = tenant.map(|tenant| MicrosoftTenantId(tenant.to_owned()));
-    profile.domain_owner_verified = domain_owner_verified;
+    profile.domain_owner_verified = edov == Edov::Verified;
     profile
 }
 
@@ -65,26 +73,29 @@ fn a_verified_flag_counts_only_where_it_means_something() {
     let mail = email("ann@mail.example");
     let oidc = policy(ExternalAuthProviderKind::Oidc);
     assert_eq!(
-        oidc.evidence(&profile(true, None), corp),
+        oidc.evidence(&profile(EmailVerification::Verified, None), corp),
         Evidence::Authoritative
     );
     assert_eq!(
-        oidc.evidence(&profile(true, None), mail),
+        oidc.evidence(&profile(EmailVerification::Verified, None), mail),
         Evidence::Verified
     );
-    assert_eq!(oidc.evidence(&profile(false, None), corp), Evidence::None);
+    assert_eq!(
+        oidc.evidence(&profile(EmailVerification::Unverified, None), corp),
+        Evidence::None
+    );
     for kind in [
         ExternalAuthProviderKind::Microsoft,
         ExternalAuthProviderKind::Qq,
     ] {
         let policy = policy(kind);
         assert_eq!(
-            policy.evidence(&profile(true, None), corp),
+            policy.evidence(&profile(EmailVerification::Verified, None), corp),
             Evidence::None,
             "{kind:?}"
         );
         assert_eq!(
-            policy.evidence(&profile(true, None), mail),
+            policy.evidence(&profile(EmailVerification::Verified, None), mail),
             Evidence::None,
             "{kind:?}"
         );
@@ -100,26 +111,38 @@ fn a_trusted_tenant_vouches_only_for_its_own_tokens() {
     let mut microsoft = policy(ExternalAuthProviderKind::Microsoft);
     microsoft.trusted_tenant = Some(MicrosoftTenantId(TENANT_ID.to_owned()));
     assert_eq!(
-        microsoft.evidence(&profile(false, Some(TENANT_ID)), corp),
+        microsoft.evidence(
+            &profile(EmailVerification::Unverified, Some(TENANT_ID)),
+            corp
+        ),
         Evidence::Authoritative
     );
     assert_eq!(
-        microsoft.evidence(&profile(false, Some(OTHER_TENANT_ID)), corp),
+        microsoft.evidence(
+            &profile(EmailVerification::Unverified, Some(OTHER_TENANT_ID)),
+            corp
+        ),
         Evidence::None,
         "another tenant's token"
     );
     assert_eq!(
-        microsoft.evidence(&profile(false, None), corp),
+        microsoft.evidence(&profile(EmailVerification::Unverified, None), corp),
         Evidence::None,
         "no tenant"
     );
     assert_eq!(
-        microsoft.evidence(&member(false, Some(TENANT_ID), false), corp),
+        microsoft.evidence(
+            &member(EmailVerification::Unverified, Some(TENANT_ID), Edov::Absent),
+            corp
+        ),
         Evidence::None,
         "the tenant's token for a guest, or without xms_edov"
     );
     assert_eq!(
-        microsoft.evidence(&profile(false, Some(TENANT_ID)), email("ann@mail.example")),
+        microsoft.evidence(
+            &profile(EmailVerification::Unverified, Some(TENANT_ID)),
+            email("ann@mail.example")
+        ),
         Evidence::None,
         "outside the authoritative domains"
     );
@@ -130,7 +153,7 @@ fn a_trusted_tenant_vouches_only_for_its_own_tokens() {
     };
     qq.kind = ExternalAuthProviderKind::Qq;
     assert_eq!(
-        qq.evidence(&profile(true, Some(TENANT_ID)), corp),
+        qq.evidence(&profile(EmailVerification::Verified, Some(TENANT_ID)), corp),
         Evidence::None,
         "QQ never vouches"
     );

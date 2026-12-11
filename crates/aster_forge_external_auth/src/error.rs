@@ -2,7 +2,7 @@
 
 use std::fmt;
 
-use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind};
+use crate::provider::{ExternalAuthProtocol, ExternalAuthProviderKind, ProviderEndpoint};
 
 mod provider;
 
@@ -26,7 +26,8 @@ pub type Result<T> = std::result::Result<T, ExternalAuthError>;
 ///   While an administrator saves or tests a provider this is a validation failure; during a
 ///   sign-in it means the stored provider row is unusable (a configuration failure).
 /// - [`ExternalAuthError::DriverNotRegistered`] and
-///   [`ExternalAuthError::DriverDescriptorMismatch`]: the product's registry setup.
+///   [`ExternalAuthError::DriverDescriptorMismatch`] and
+///   [`ExternalAuthError::DriverRequiresUnsupportedEndpoint`]: the product's registry setup.
 /// - [`ExternalAuthError::ProtocolMismatch`]: the stored provider row names the wrong protocol.
 /// - [`ExternalAuthError::Provider`]: the identity provider failed or refused; branch on
 ///   [`ProviderFailure::class`] (unavailable, refused sign-in, or a wrong reply or
@@ -58,6 +59,19 @@ pub enum ExternalAuthError {
         kind: ExternalAuthProviderKind,
         /// The kind its descriptor names.
         described: ExternalAuthProviderKind,
+    },
+    /// A driver's descriptor requires a manual endpoint but takes no manual endpoints
+    /// (`manual_endpoint_configuration_supported` is false): no administrator could save the
+    /// provider.
+    #[error(
+        "the external auth provider driver for {kind} requires {} but takes no manual endpoints",
+        endpoint.field()
+    )]
+    DriverRequiresUnsupportedEndpoint {
+        /// The kind the driver reports.
+        kind: ExternalAuthProviderKind,
+        /// The endpoint it requires.
+        endpoint: ProviderEndpoint,
     },
     /// A provider is configured with a protocol its driver does not use.
     #[error(
@@ -103,6 +117,9 @@ impl ExternalAuthError {
             Self::InvalidInput { .. } => "invalid_input",
             Self::DriverNotRegistered { .. } => "driver_not_registered",
             Self::DriverDescriptorMismatch { .. } => "driver_descriptor_mismatch",
+            Self::DriverRequiresUnsupportedEndpoint { .. } => {
+                "driver_requires_unsupported_endpoint"
+            }
             Self::ProtocolMismatch { .. } => "protocol_mismatch",
             Self::Provider(_) => "provider",
             Self::InvalidStored { .. } => "invalid_stored",

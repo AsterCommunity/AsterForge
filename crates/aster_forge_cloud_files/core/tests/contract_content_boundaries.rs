@@ -7,10 +7,10 @@ use aster_forge_cloud_files_core::{
     ContentCacheWriteState, ContentEvictionBlocker, ContentEvictionDecision, ContentEvictionIntent,
     ContentEvictionOperationId, ContentEvictionPhysicalEffect, ContentEvictionPlan,
     ContentEvictionRecord, ContentEvictionRecordTransition, ContentEvictionState,
-    ContentEvictionTarget, ContentLeaseCounts, ContentLeaseId, ContentLeaseKind, ContentRangeSet,
-    ContentRevision, ContentStorageEntry, ContentStorageMode, DirtyContentTransition,
-    LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
-    PlatformMaterializationState, SessionGeneration,
+    ContentEvictionTarget, ContentLeaseCounts, ContentLeaseId, ContentLeaseKind, ContentPin,
+    ContentRangeSet, ContentRevision, ContentStorageEntry, ContentStorageMode,
+    DirtyContentTransition, LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
+    PlatformMaterializationState, SessionGeneration, StoreWriteStatus,
 };
 
 fn scope() -> CloudScope {
@@ -96,53 +96,61 @@ fn cache_and_operation_identities_expose_exact_values_and_empty_fields() {
 fn sparse_range_set_normalizes_before_after_duplicate_contained_covering_and_bridge_inserts() {
     let mut ranges = ContentRangeSet::new();
     assert_eq!(ranges.ranges(), []);
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(10, 2), 20)
-            .expect("insert should succeed")
+            .expect("insert should succeed"),
+        StoreWriteStatus::Applied
     );
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(2, 2), 20)
-            .expect("insert should succeed")
+            .expect("insert should succeed"),
+        StoreWriteStatus::Applied
     );
     assert_eq!(ranges.ranges(), &[range(2, 2), range(10, 2)]);
 
-    assert!(
-        !ranges
+    assert_eq!(
+        ranges
             .insert(range(2, 2), 20)
-            .expect("duplicate should succeed")
+            .expect("duplicate should succeed"),
+        StoreWriteStatus::AlreadyApplied
     );
-    assert!(
-        !ranges
+    assert_eq!(
+        ranges
             .insert(range(3, 1), 20)
-            .expect("contained should succeed")
+            .expect("contained should succeed"),
+        StoreWriteStatus::AlreadyApplied
     );
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(1, 5), 20)
-            .expect("covering insert should succeed")
+            .expect("covering insert should succeed"),
+        StoreWriteStatus::Applied
     );
     assert_eq!(ranges.ranges(), &[range(1, 5), range(10, 2)]);
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(6, 4), 20)
-            .expect("bridge insert should succeed")
+            .expect("bridge insert should succeed"),
+        StoreWriteStatus::Applied
     );
     assert_eq!(ranges.ranges(), &[range(1, 11)]);
     assert!(ranges.covers(range(2, 9)));
     assert!(!ranges.covers(range(0, 1)));
     assert!(!ranges.is_complete(20));
 
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(0, 1), 20)
-            .expect("prefix insert should succeed")
+            .expect("prefix insert should succeed"),
+        StoreWriteStatus::Applied
     );
-    assert!(
+    assert_eq!(
         ranges
             .insert(range(12, 8), 20)
-            .expect("suffix insert should succeed")
+            .expect("suffix insert should succeed"),
+        StoreWriteStatus::Applied
     );
     assert_eq!(ranges.ranges(), &[range(0, 20)]);
     assert!(ranges.is_complete(20));
@@ -154,7 +162,10 @@ fn sparse_range_set_normalizes_before_after_duplicate_contained_covering_and_bri
 #[test]
 fn sparse_range_set_rejects_exactly_one_byte_beyond_total_size() {
     let mut ranges = ContentRangeSet::new();
-    assert!(ranges.insert(range(9, 1), 10).is_ok());
+    assert_eq!(
+        ranges.insert(range(9, 1), 10),
+        Ok(StoreWriteStatus::Applied)
+    );
     assert_eq!(
         ranges.insert(range(10, 1), 10),
         Err(CloudFilesCoreError::InvalidContentStorageState {
@@ -213,20 +224,23 @@ fn owned_range_and_platform_observation_paths_are_idempotent_and_mode_checked() 
             reason: "platform-managed content has no provider cache ranges",
         })
     );
-    assert!(
+    assert_eq!(
         platform
             .observe_platform_materialization(PlatformMaterializationState::Partial)
-            .expect("platform observation should succeed")
+            .expect("platform observation should succeed"),
+        StoreWriteStatus::Applied
     );
-    assert!(
-        !platform
+    assert_eq!(
+        platform
             .observe_platform_materialization(PlatformMaterializationState::Partial)
-            .expect("duplicate observation should succeed")
+            .expect("duplicate observation should succeed"),
+        StoreWriteStatus::AlreadyApplied
     );
-    assert!(
+    assert_eq!(
         platform
             .observe_platform_materialization(PlatformMaterializationState::Complete)
-            .expect("platform observation should succeed")
+            .expect("platform observation should succeed"),
+        StoreWriteStatus::Applied
     );
 
     let mut provider = ContentStorageEntry::new(
@@ -234,15 +248,17 @@ fn owned_range_and_platform_observation_paths_are_idempotent_and_mode_checked() 
         ContentStorageMode::ProviderManaged,
         8,
     );
-    assert!(
+    assert_eq!(
         provider
             .record_provider_range(range(0, 8))
-            .expect("provider range should succeed")
+            .expect("provider range should succeed"),
+        StoreWriteStatus::Applied
     );
-    assert!(
-        !provider
+    assert_eq!(
+        provider
             .record_provider_range(range(2, 2))
-            .expect("contained range should succeed")
+            .expect("contained range should succeed"),
+        StoreWriteStatus::AlreadyApplied
     );
     assert_eq!(
         provider.observe_platform_materialization(PlatformMaterializationState::Complete),
@@ -256,13 +272,24 @@ fn owned_range_and_platform_observation_paths_are_idempotent_and_mode_checked() 
 fn pin_and_dirty_transitions_are_idempotent_monotonic_and_item_scoped() {
     let mut entry =
         ContentStorageEntry::new(cache_key("file"), ContentStorageMode::ProviderManaged, 16);
-    assert!(entry.set_pinned(true).expect("pin should succeed"));
-    assert!(
-        !entry
-            .set_pinned(true)
-            .expect("duplicate pin should succeed")
+    assert_eq!(
+        entry
+            .set_pinned(ContentPin::Pinned)
+            .expect("pin should succeed"),
+        StoreWriteStatus::Applied
     );
-    assert!(entry.set_pinned(false).expect("unpin should succeed"));
+    assert_eq!(
+        entry
+            .set_pinned(ContentPin::Pinned)
+            .expect("duplicate pin should succeed"),
+        StoreWriteStatus::AlreadyApplied
+    );
+    assert_eq!(
+        entry
+            .set_pinned(ContentPin::Unpinned)
+            .expect("unpin should succeed"),
+        StoreWriteStatus::Applied
+    );
 
     assert_eq!(
         entry.mark_dirty(snapshot("other", 1, "local://other/1")),
@@ -376,16 +403,18 @@ fn every_lease_kind_increments_and_decrements_its_exact_counter() {
     for (index, (kind, expected)) in kinds.into_iter().enumerate() {
         let lease =
             ContentLeaseId::new(format!("lease-{index}")).expect("lease fixture should be valid");
-        assert!(
+        assert_eq!(
             entry
                 .acquire_lease(lease.clone(), kind)
-                .expect("lease should acquire")
+                .expect("lease should acquire"),
+            StoreWriteStatus::Applied
         );
         assert_eq!(entry.lease_counts(), expected);
-        assert!(
-            !entry
+        assert_eq!(
+            entry
                 .acquire_lease(lease.clone(), kind)
-                .expect("duplicate should succeed")
+                .expect("duplicate should succeed"),
+            StoreWriteStatus::AlreadyApplied
         );
         let other_kind = if kind == ContentLeaseKind::Open {
             ContentLeaseKind::Read
@@ -398,11 +427,15 @@ fn every_lease_kind_increments_and_decrements_its_exact_counter() {
                 reason: "content lease id already has another kind",
             })
         );
-        assert!(entry.release_lease(&lease).expect("lease should release"));
-        assert!(
-            !entry
+        assert_eq!(
+            entry.release_lease(&lease).expect("lease should release"),
+            StoreWriteStatus::Applied
+        );
+        assert_eq!(
+            entry
                 .release_lease(&lease)
-                .expect("missing release should succeed")
+                .expect("missing release should succeed"),
+            StoreWriteStatus::AlreadyApplied
         );
         assert_eq!(entry.lease_counts(), ContentLeaseCounts::default());
     }
@@ -420,7 +453,7 @@ fn eviction_reservation_fences_new_pin_and_dirty_blockers() {
     ));
 
     assert_eq!(
-        entry.set_pinned(true),
+        entry.set_pinned(ContentPin::Pinned),
         Err(CloudFilesCoreError::InvalidContentStorageState {
             reason: "content cannot become pinned during eviction",
         })
@@ -505,7 +538,9 @@ fn cache_write_reservations_count_independently_and_block_eviction_until_all_com
 #[test]
 fn all_blockers_are_reported_once_in_stable_order_and_reservation_fences_new_work() {
     let mut entry = ContentStorageEntry::new(cache_key("file"), ContentStorageMode::Hybrid, 16);
-    entry.set_pinned(true).expect("pin should succeed");
+    entry
+        .set_pinned(ContentPin::Pinned)
+        .expect("pin should succeed");
     entry
         .mark_dirty(snapshot("file", 1, "local://file/1"))
         .expect("dirty snapshot should persist");

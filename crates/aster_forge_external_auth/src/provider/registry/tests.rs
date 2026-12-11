@@ -302,3 +302,164 @@ fn default_registry_is_singleton() {
 
     assert_eq!(first, second);
 }
+
+#[test]
+fn descriptor_requirement_follows_the_descriptor_flags() {
+    use crate::provider::{ProviderEndpoint, normalize::EndpointRequirement};
+
+    let discovered = TestOidcDriver.descriptor();
+    assert_eq!(
+        discovered.requirement(ProviderEndpoint::Issuer),
+        EndpointRequirement::Required
+    );
+    for endpoint in [
+        ProviderEndpoint::Authorization,
+        ProviderEndpoint::Token,
+        ProviderEndpoint::Userinfo,
+    ] {
+        assert_eq!(
+            discovered.requirement(endpoint),
+            EndpointRequirement::Unsupported
+        );
+    }
+
+    let manual = ExternalAuthProviderDescriptor {
+        issuer_url_required: false,
+        manual_endpoint_configuration_supported: true,
+        authorization_url_required: true,
+        token_url_required: true,
+        userinfo_url_required: false,
+        ..TestOidcDriver.descriptor()
+    };
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Issuer),
+        EndpointRequirement::Optional
+    );
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Authorization),
+        EndpointRequirement::Required
+    );
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Token),
+        EndpointRequirement::Required
+    );
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Userinfo),
+        EndpointRequirement::Optional
+    );
+
+    let closed = ExternalAuthProviderDescriptor {
+        manual_endpoint_configuration_supported: false,
+        ..manual
+    };
+    assert_eq!(
+        closed.requirement(ProviderEndpoint::Issuer),
+        EndpointRequirement::Optional,
+        "an issuer is never refused"
+    );
+}
+
+/// A driver whose descriptor is whatever the test gives it.
+struct DescribedDriver(ExternalAuthProviderDescriptor);
+
+#[async_trait]
+impl ExternalAuthProviderDriver for DescribedDriver {
+    fn kind(&self) -> ExternalAuthProviderKind {
+        self.0.kind
+    }
+
+    fn descriptor(&self) -> ExternalAuthProviderDescriptor {
+        self.0.clone()
+    }
+
+    async fn start_authorization(
+        &self,
+        _provider: &ExternalAuthProviderConfig,
+        _redirect_uri: &str,
+    ) -> Result<ExternalAuthAuthorizationStart> {
+        unreachable!("registry tests only inspect driver registration")
+    }
+
+    async fn exchange_callback(
+        &self,
+        _provider: &ExternalAuthProviderConfig,
+        _callback: ExternalAuthCallback,
+    ) -> Result<ExternalAuthProfile> {
+        unreachable!("registry tests only inspect driver registration")
+    }
+
+    async fn test_provider(
+        &self,
+        _provider: &ExternalAuthProviderConfig,
+    ) -> Result<ExternalAuthProviderTestResult> {
+        unreachable!("registry tests only inspect driver registration")
+    }
+}
+
+/// A descriptor that requires a manual endpoint but takes none is refused at registration,
+/// naming the endpoint, and the registry is unchanged; the same requirement with manual
+/// endpoints taken registers.
+#[test]
+fn registry_refuses_a_required_endpoint_that_cannot_be_set() {
+    use crate::provider::ProviderEndpoint;
+
+    let closed = ExternalAuthProviderDescriptor {
+        manual_endpoint_configuration_supported: false,
+        authorization_url_required: false,
+        token_url_required: false,
+        userinfo_url_required: false,
+        ..TestOidcDriver.descriptor()
+    };
+    for endpoint in [
+        ProviderEndpoint::Authorization,
+        ProviderEndpoint::Token,
+        ProviderEndpoint::Userinfo,
+    ] {
+        let mut descriptor = closed.clone();
+        match endpoint {
+            ProviderEndpoint::Authorization => descriptor.authorization_url_required = true,
+            ProviderEndpoint::Token => descriptor.token_url_required = true,
+            ProviderEndpoint::Userinfo => descriptor.userinfo_url_required = true,
+            ProviderEndpoint::Issuer => unreachable!("not a manual endpoint"),
+        }
+        let mut registry = ExternalAuthProviderRegistry {
+            drivers: HashMap::new(),
+        };
+        let error = registry
+            .register(DescribedDriver(descriptor.clone()))
+            .expect_err("a required endpoint nobody can set");
+        assert!(
+            matches!(
+                error,
+                ExternalAuthError::DriverRequiresUnsupportedEndpoint {
+                    kind: ExternalAuthProviderKind::Oidc,
+                    endpoint: refused,
+                } if refused == endpoint
+            ),
+            "{error:?}"
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the external auth provider driver for oidc requires {} but takes no manual \
+                 endpoints",
+                endpoint.field()
+            )
+        );
+        assert!(!registry.contains(ExternalAuthProviderKind::Oidc));
+
+        descriptor.manual_endpoint_configuration_supported = true;
+        registry
+            .register(DescribedDriver(descriptor))
+            .expect("settable, so it can be required");
+    }
+}
+
+/// Every built-in descriptor passes the registration check.
+#[test]
+fn every_builtin_descriptor_is_consistent() {
+    for descriptor in default_registry().descriptors() {
+        ExternalAuthProviderRegistry::validate_driver_descriptor(descriptor.kind, &descriptor)
+            .unwrap_or_else(|error| panic!("{:?}: {error}", descriptor.kind));
+    }
+}

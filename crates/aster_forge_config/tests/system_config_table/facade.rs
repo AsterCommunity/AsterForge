@@ -281,7 +281,7 @@ pub(super) async fn transactional_writes(backend: Backend) {
     })
     .await
     .expect("rewrite");
-    assert!(rewritten);
+    assert_eq!(rewritten, ValueRewrite::Rewritten);
     let after = store.find("site_name").await.expect("find").expect("row");
     assert_eq!(after.value, "VALUE");
     assert_eq!(
@@ -305,11 +305,12 @@ pub(super) async fn transactional_writes(backend: Backend) {
         .delete_custom_in(&txn, "custom.private")
         .await
         .expect("delete");
-    assert!(
+    assert_eq!(
         store
             .rewrite_value_in(&txn, "site_secret", |_| { Some("rewritten".to_owned()) })
             .await
-            .expect("rewrite")
+            .expect("rewrite"),
+        ValueRewrite::Rewritten
     );
     transaction::rollback(txn).await.expect("rollback");
     assert_eq!(store.list_all().await.expect("list"), snapshot);
@@ -383,10 +384,11 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
     let rewritten = "rewritten".to_owned();
     with_transaction(&db, async |txn| {
         assert_eq!(store.lock_key_in(txn, "foo").await?.value, "foo");
-        assert!(
+        assert_eq!(
             store
                 .rewrite_value_in(txn, "site_name", |_| Some(rewritten))
-                .await?
+                .await?,
+            ValueRewrite::Rewritten
         );
         store.delete_custom_in(txn, "FOO").await
     })
@@ -531,7 +533,7 @@ pub(super) async fn every_write_path_stops_at_the_cap(backend: Backend) {
         })
         .await
         .expect("an unchanged value over the cap is no error");
-        assert!(!rewritten);
+        assert_eq!(rewritten, ValueRewrite::AlreadyStored);
         assert_eq!(
             store
                 .find("site_name")

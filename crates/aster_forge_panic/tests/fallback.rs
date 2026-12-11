@@ -11,7 +11,7 @@
 )]
 use aster_forge_panic::{
     DiagnosticSink, InstallOutcome, LOCATABLE_BACKTRACE_FRAMES, PanicHookConfig, PanicOutput,
-    PublicDiagnostic, ReportWriter, StderrFallback, install_panic_hook,
+    PrivateReport, PublicDiagnostic, ReportWriter, StderrFallback, install_panic_hook,
 };
 use aster_forge_test::temp::TestTempDir;
 use std::io::{self, Write};
@@ -90,7 +90,7 @@ impl DiagnosticSink for JsonSink {
         writeln!(
             io::stderr(),
             "{}",
-            serde_json::json!({"code": "internal_error", "report_written": event.report_written})
+            serde_json::json!({"code": "internal_error", "report_written": event.report == PrivateReport::Written})
         )
     }
 }
