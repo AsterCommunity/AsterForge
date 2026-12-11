@@ -60,11 +60,14 @@ fn runtime_cors() -> RuntimeCors {
                 let state = req.app_data::<web::Data<AppState>>().ok_or_else(|| {
                     actix_web::error::ErrorInternalServerError("missing example state")
                 })?;
-                state
-                    .cors
-                    .read()
-                    .map(|policy| Arc::clone(&policy))
-                    .map_err(|_| actix_web::error::ErrorInternalServerError("policy unavailable"))
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "a poisoned lock's error holds the guard, which cannot become a source"
+                )]
+                let policy = state.cors.read().map_err(|_| {
+                    actix_web::error::ErrorInternalServerError("policy unavailable")
+                })?;
+                Ok(Arc::clone(&policy))
             },
             |path| path == "/health",
             |error| cors_error(&error),

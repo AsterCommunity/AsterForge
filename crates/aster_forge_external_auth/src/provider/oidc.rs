@@ -409,7 +409,11 @@ pub(super) fn discovery_failed(
         openidconnect::DiscoveryError::Validation(_) => ProviderProblem::IssuerMismatch,
         // `Response` with a success status (a wrong content type), `Parse`, `UrlParse`, `Other`
         // and any variant `openidconnect` adds (the enum is non-exhaustive).
-        _ => ProviderProblem::InvalidResponse,
+        openidconnect::DiscoveryError::Other(_)
+        | openidconnect::DiscoveryError::Parse(_)
+        | openidconnect::DiscoveryError::Response(..)
+        | openidconnect::DiscoveryError::UrlParse(_)
+        | _ => ProviderProblem::InvalidResponse,
     };
     ProviderFailure::new(step, problem).with_raw(error).into()
 }
@@ -438,7 +442,9 @@ pub(super) async fn exchange_code(
             openidconnect::RequestTokenError::Request(failure) => failure.into(),
             // `TokenEndpointClient` passes on success replies only, so this one is not a token
             // response.
-            error => ProviderFailure::new(
+            error @ (openidconnect::RequestTokenError::ServerResponse(_)
+            | openidconnect::RequestTokenError::Parse(..)
+            | openidconnect::RequestTokenError::Other(_)) => ProviderFailure::new(
                 ProviderStep::TokenExchange,
                 ProviderProblem::InvalidResponse,
             )
@@ -475,17 +481,6 @@ fn invalid_claim(claim: &'static str) -> ExternalAuthError {
     )
 }
 
-fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
-    if value.len() <= max_len {
-        return value.to_string();
-    }
-    let mut end = max_len;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
-}
-
 fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
     value
         .map(|value| {
@@ -496,7 +491,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| truncate_to_utf8_boundary(&value, OIDC_SNAPSHOT_MAX_LEN))
+        .map(|value| super::truncate_to_utf8_boundary(&value, OIDC_SNAPSHOT_MAX_LEN))
 }
 
 pub(super) fn profile_from_id_token(
@@ -518,6 +513,11 @@ pub(super) fn profile_from_id_token(
         .map(|email| email.as_str().trim().to_string())
         .filter(|email| !email.is_empty());
     if let Some(email) = email.as_deref() {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the email's validation error holds the claim's value, which never reaches an \
+                      error (R1)"
+        )]
         aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 
@@ -542,6 +542,11 @@ pub(super) fn profile_from_id_token(
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 mod injected_transport_tests {
     use super::*;
     use crate::provider::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, serve_once};

@@ -1,5 +1,10 @@
 //! Tier mode selection, the shared mode's decisions, outage behaviour, logging, metrics and key
 //! hashing, on deterministic stand-ins for the cache (the Redis set runs the real one).
+#![expect(
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::{NonZeroU32, NonZeroU64};

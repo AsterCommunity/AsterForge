@@ -444,6 +444,11 @@ fn collection_created_response(
     path: &DavPath,
 ) -> Result<DavResponse, DavMutationResponseError> {
     let mut response = no_store_empty_response(StatusCode::CREATED);
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidHeaderValue` only says the href is no header value, which the unit error \
+                  states"
+    )]
     let location = HeaderValue::from_str(&href_for_dav_path(prefix, path))
         .map_err(|_| DavMutationResponseError)?;
     response.headers.insert(CONTENT_LOCATION, location);

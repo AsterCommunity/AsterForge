@@ -14,6 +14,10 @@
 //! assert_eq!(events[0].field("attempt"), Some("2"));
 //! assert!(!logs.text().contains("password"));
 //! ```
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::fmt::Write as _;
 use std::future::Future;

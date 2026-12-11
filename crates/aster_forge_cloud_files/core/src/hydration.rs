@@ -518,18 +518,21 @@ fn aligned_extent(
     total_size: u64,
     alignment: Alignment,
 ) -> HydrationResult<(u64, u64)> {
-    let alignment = alignment.get();
-    let aligned_start = start / alignment * alignment;
+    let divisor = alignment.non_zero();
+    // Rounding down to a multiple of the alignment never exceeds `start`.
+    let aligned_start = start.saturating_sub(start % divisor);
     if end == total_size {
         return Ok((aligned_start, total_size));
     }
-    let remainder = end % alignment;
+    let remainder = end % divisor;
     let aligned_end = if remainder == 0 {
         end
     } else {
-        end.checked_add(alignment - remainder).ok_or_else(|| {
-            CloudFilesCoreError::invalid_byte_range("aligned hydration range exceeds u64")
-        })?
+        // `remainder < alignment`, so the padding is at least one byte.
+        end.checked_add(divisor.get().saturating_sub(remainder))
+            .ok_or_else(|| {
+                CloudFilesCoreError::invalid_byte_range("aligned hydration range exceeds u64")
+            })?
     };
     Ok((aligned_start, aligned_end.min(total_size)))
 }
@@ -559,7 +562,16 @@ impl WaiterInner {
             Ordering::Acquire,
         ) {
             Ok(_) => {
-                if let Some(sender) = lock(&self.cancel_tx).take() {
+                // Take the sender out first so the mutex is released before the receiver's task
+                // is woken.
+                let sender = lock(&self.cancel_tx).take();
+                if let Some(sender) = sender {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "`Err` means the receiver is gone: the waiter's read already \
+                                  finished or was dropped, so the cancellation has nothing left \
+                                  to stop"
+                    )]
                     let _ = sender.send(());
                 }
                 self.release_work();

@@ -121,7 +121,14 @@ impl From<DavBackendError> for DavLockError {
         match error.kind {
             DavBackendErrorKind::Forbidden => Self::Forbidden,
             DavBackendErrorKind::StorageLimit => Self::LimitExceeded,
-            _ => Self::Backend(error),
+            DavBackendErrorKind::NotFound
+            | DavBackendErrorKind::Conflict
+            | DavBackendErrorKind::AlreadyExists
+            | DavBackendErrorKind::QuotaExceeded
+            | DavBackendErrorKind::PayloadTooLarge
+            | DavBackendErrorKind::InvalidInput
+            | DavBackendErrorKind::Unsupported
+            | DavBackendErrorKind::Internal => Self::Backend(error),
         }
     }
 }

@@ -1,6 +1,13 @@
 //! A backend that stores nothing, the capabilities it declares, and the request parts every
 //! scenario builds.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "bench code: a panic fails the bench"
+)]
+
 use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};

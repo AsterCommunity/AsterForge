@@ -3,6 +3,12 @@
 //! All combinations of one and two locks, and of three shared or exclusive locks that are either
 //! Alice's with a submitted token or Bob's, over a small tree.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::ports::credential::DavLockFacts;
 
 use super::*;

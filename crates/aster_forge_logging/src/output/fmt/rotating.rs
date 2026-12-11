@@ -9,6 +9,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -146,6 +147,10 @@ impl RotatingFile {
 
 /// A failure goes to stderr: the writer cannot log through the subscriber it serves.
 fn report(message: std::fmt::Arguments<'_>) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "stderr is the last resort: a failed report has nowhere left to go"
+    )]
     let _ = writeln!(io::stderr(), "aster_forge_logging: {message}");
 }
 
@@ -160,8 +165,10 @@ impl Write for RotatingFile {
 }
 
 /// The first multiple of `period` after `now`.
-fn next_boundary(now: u64, period: u64) -> u64 {
-    (now / period).saturating_add(1).saturating_mul(period)
+fn next_boundary(now: u64, period: NonZeroU64) -> u64 {
+    (now / period)
+        .saturating_add(1)
+        .saturating_mul(period.get())
 }
 
 /// Seconds since the epoch: the one clock read of the file outputs, once per write.

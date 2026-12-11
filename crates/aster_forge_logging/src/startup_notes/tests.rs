@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::StartupNotes;
 use crate::Level;
 use crate::test_support::CapturedLogs;

@@ -1,4 +1,5 @@
 //! Shared hydration work: concurrent waiters, overlapping ranges and work identity.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

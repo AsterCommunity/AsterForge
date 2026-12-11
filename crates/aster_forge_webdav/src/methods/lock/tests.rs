@@ -1,5 +1,7 @@
 //! Rendering a stored lock as a `DAV:activelock`: the one path, [`active_lock`].
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::time::{Duration, SystemTime};
 
 use aster_forge_xml::{BorrowedDocument, ElementRef};

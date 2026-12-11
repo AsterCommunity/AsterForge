@@ -225,9 +225,12 @@ impl ContentCacheWriteRecord {
             ContentCacheWriteState::Completed => {
                 Ok(ContentCacheWriteRecordTransition::AlreadyApplied)
             }
-            _ => Err(CloudFilesCoreError::invalid_content_cache_write(
-                "cache write completion requires committed coverage",
-            )),
+            ContentCacheWriteState::IntentPersisted
+            | ContentCacheWriteState::PhysicalBytesCommitted => {
+                Err(CloudFilesCoreError::invalid_content_cache_write(
+                    "cache write completion requires committed coverage",
+                ))
+            }
         }
     }
 }

@@ -381,6 +381,11 @@ impl WindowsFetchDataWaiterRegistry {
         let mut targets = Vec::new();
         {
             let mut state = lock(&self.state);
+            #[expect(
+                clippy::iter_over_hash_type,
+                reason = "the due waiters are counted, not ordered: the cancellation order does \
+                          not change the outcome"
+            )]
             for waiters in state.waiters.values_mut() {
                 for waiter in waiters {
                     if waiter.terminal.watchdog_timed_out() || !waiter.watchdog.is_due(now) {
@@ -394,9 +399,15 @@ impl WindowsFetchDataWaiterRegistry {
         let mut outcome = WindowsFetchDataWatchdogOutcome::default();
         for cancellation in targets {
             match cancellation.cancel() {
-                HydrationCancellationOutcome::Cancelled => outcome.cancelled += 1,
-                HydrationCancellationOutcome::AlreadyCancelled => outcome.already_cancelled += 1,
-                HydrationCancellationOutcome::AlreadyCompleted => outcome.already_completed += 1,
+                HydrationCancellationOutcome::Cancelled => {
+                    outcome.cancelled = outcome.cancelled.saturating_add(1);
+                }
+                HydrationCancellationOutcome::AlreadyCancelled => {
+                    outcome.already_cancelled = outcome.already_cancelled.saturating_add(1);
+                }
+                HydrationCancellationOutcome::AlreadyCompleted => {
+                    outcome.already_completed = outcome.already_completed.saturating_add(1);
+                }
             }
         }
         let mut state = lock(&self.state);
@@ -537,8 +548,8 @@ fn callback_range(range: crate::WindowsCallbackRange, file_size: u64) -> Result<
             reason: "cancellation range must not be empty",
         });
     }
-    let end = range.offset() + length;
-    if end > file_size {
+    let end = range.offset().checked_add(length);
+    if end.is_none_or(|end| end > file_size) {
         return Err(WindowsCloudFilesError::InvalidCallbackSnapshot {
             reason: "cancellation range exceeds callback file size",
         });

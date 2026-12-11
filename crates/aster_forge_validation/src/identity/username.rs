@@ -77,14 +77,13 @@ impl UsernamePolicy {
             max_len <= MAX_USERNAME_LEN,
             "username policy needs max_len <= MAX_USERNAME_LEN"
         );
-        let bytes = extra.as_bytes();
-        let mut index = 0;
-        while index < bytes.len() {
+        let mut rest = extra.as_bytes();
+        while let [byte, tail @ ..] = rest {
             assert!(
-                bytes[index].is_ascii_punctuation() && bytes[index] != b'@' && bytes[index] != b'~',
+                byte.is_ascii_punctuation() && *byte != b'@' && *byte != b'~',
                 "username policy extras must be ASCII punctuation other than '@' and '~'"
             );
-            index += 1;
+            rest = tail;
         }
         Self {
             min_len,
@@ -205,9 +204,10 @@ impl UsernamePolicy {
             .chars()
             .next()
             .map_or_else(String::new, String::from);
-        let stem_max = self
-            .max_len
-            .checked_sub(suffix.len() + separator.len())
+        let stem_max = suffix
+            .len()
+            .checked_add(separator.len())
+            .and_then(|taken| self.max_len.checked_sub(taken))
             .filter(|&room| room > 0)?;
         let base = base.as_str();
         let stem = match base.get(..stem_max) {

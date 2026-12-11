@@ -204,18 +204,27 @@ pub fn dehydrate_placeholder(
                     reason: "partial dehydrate range must be aligned to 4096 bytes",
                 });
             }
-            (
-                i64::try_from(range.offset()).map_err(|_| {
-                    WindowsCloudFilesError::InvalidFetchTransfer {
-                        reason: "dehydrate offset exceeds signed CFAPI boundary",
-                    }
-                })?,
-                i64::try_from(range.length()).map_err(|_| {
-                    WindowsCloudFilesError::InvalidFetchTransfer {
-                        reason: "dehydrate length exceeds signed CFAPI boundary",
-                    }
-                })?,
-            )
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "`TryFromIntError` says only that the value does not fit, which the error \
+                          says"
+            )]
+            let offset = i64::try_from(range.offset()).map_err(|_| {
+                WindowsCloudFilesError::InvalidFetchTransfer {
+                    reason: "dehydrate offset exceeds signed CFAPI boundary",
+                }
+            })?;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "`TryFromIntError` says only that the value does not fit, which the error \
+                          says"
+            )]
+            let length = i64::try_from(range.length()).map_err(|_| {
+                WindowsCloudFilesError::InvalidFetchTransfer {
+                    reason: "dehydrate length exceeds signed CFAPI boundary",
+                }
+            })?;
+            (offset, length)
         }
         None => (0, -1),
     };
@@ -248,6 +257,10 @@ pub fn create_placeholders(
     base_directory: &Path,
     placeholders: &[WindowsPlaceholder],
 ) -> Result<WindowsPlaceholderBatchOutcome> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     let _count = u32::try_from(placeholders.len())
         .map_err(|_| WindowsCloudFilesError::PlaceholderBatchTooLarge)?;
     let base_directory = wide_null(base_directory.as_os_str())?;
@@ -315,6 +328,10 @@ pub fn register_sync_root(
     registration.validate_for_platform(platform)?;
 
     let sync_root_identity = registration.sync_root_identity().as_bytes();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     let sync_root_identity_len = u32::try_from(sync_root_identity.len()).map_err(|_| {
         WindowsCloudFilesError::SyncRootIdentityTooLarge {
             actual: sync_root_identity.len(),
@@ -322,6 +339,10 @@ pub fn register_sync_root(
         }
     })?;
     let root_file_identity = registration.root_file_identity();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     let root_file_identity_len = u32::try_from(root_file_identity.len()).map_err(|_| {
         WindowsCloudFilesError::FileIdentityTooLarge {
             actual: root_file_identity.len(),
@@ -361,6 +382,10 @@ fn native_entry(
 ) -> Result<CF_PLACEHOLDER_CREATE_INFO> {
     let metadata = placeholder.metadata();
     let times = metadata.times();
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
     let identity_len = u32::try_from(placeholder.identity().len()).map_err(|_| {
         WindowsCloudFilesError::FileIdentityTooLarge {
             actual: placeholder.identity().len(),
@@ -479,8 +504,13 @@ fn native_registration_options(options: WindowsSyncRootRegistrationOptions) -> C
 }
 
 fn native_struct_size<T>(structure: &'static str) -> Result<u32> {
-    u32::try_from(size_of::<T>())
-        .map_err(|_| WindowsCloudFilesError::NativeStructureSizeOverflow { structure })
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` says only that the value does not fit, which the error says"
+    )]
+    let size = u32::try_from(size_of::<T>())
+        .map_err(|_| WindowsCloudFilesError::NativeStructureSizeOverflow { structure })?;
+    Ok(size)
 }
 
 fn wide_null(value: &OsStr) -> Result<Vec<u16>> {

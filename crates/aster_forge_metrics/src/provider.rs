@@ -156,6 +156,11 @@ impl MetricsProviderBuilder {
             ));
         }
         let registry = prometheus::Registry::new();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`MetricError` keeps no third-party error (R4); the variant classifies the \
+                      failure"
+        )]
         let reader = opentelemetry_prometheus::exporter()
             .with_registry(registry.clone())
             .with_resource_selector(opentelemetry_prometheus::ResourceSelector::All)
@@ -410,6 +415,10 @@ impl MetricsProvider {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(MetricError::Closed);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryAcquireError` says only that no permit is free, which `Busy` says"
+        )]
         let permit = self
             .inner
             .gather_limit
@@ -423,15 +432,35 @@ impl MetricsProvider {
                 bytes: Vec::new(),
                 remaining: max_bytes,
             };
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the encoder's error (or the exposition limit) names nothing beyond \
+                          `Export`, and `MetricError` keeps no third-party error (R4)"
+            )]
             prometheus::TextEncoder::new()
                 .encode(&registry.gather(), &mut buffer)
                 .map_err(|_| MetricError::Export)?;
-            String::from_utf8(buffer.bytes).map_err(|_| MetricError::Export)
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "`FromUtf8Error` holds the exposition bytes, which never go into an error"
+            )]
+            let text = String::from_utf8(buffer.bytes).map_err(|_| MetricError::Export)?;
+            Ok::<_, MetricError>(text)
         });
-        tokio::time::timeout(timeout, task)
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`Elapsed` says only that the deadline passed, which `Timeout` says"
+        )]
+        let joined = tokio::time::timeout(timeout, task)
             .await
-            .map_err(|_| MetricError::Timeout)?
-            .map_err(|_| MetricError::Export)?
+            .map_err(|_| MetricError::Timeout)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a `JoinError` is the blocking task's panic or cancellation, whose payload \
+                      cannot become a source"
+        )]
+        let text = joined.map_err(|_| MetricError::Export)??;
+        Ok(text)
     }
 
     /// Idempotent shutdown. If the caller times out, the job retains its permit;
@@ -440,9 +469,14 @@ impl MetricsProvider {
     /// # Errors
     /// Returns an error on concurrent lifecycle operations, timeout or SDK shutdown failure.
     pub async fn shutdown(&self, timeout: Duration) -> MetricResult<()> {
-        if let Some(result) = self.inner.shutdown_result.lock().clone() {
+        let finished = self.inner.shutdown_result.lock().clone();
+        if let Some(result) = finished {
             return result;
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryAcquireError` says only that no permit is free, which `Busy` says"
+        )]
         let permit = self
             .inner
             .lifecycle_limit
@@ -454,16 +488,31 @@ impl MetricsProvider {
         let result_slot = self.inner.shutdown_result.clone();
         let task = tokio::task::spawn_blocking(move || {
             let _permit = permit;
+            #[expect(
+                clippy::map_err_ignore,
+                reason = "the SDK's error carries its own message text, which never goes into an \
+                          error (R1, R4)"
+            )]
             let result = sdk
                 .shutdown_with_timeout(timeout)
                 .map_err(|_| MetricError::Shutdown);
             *result_slot.lock() = Some(result.clone());
             result
         });
-        tokio::time::timeout(timeout, task)
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`Elapsed` says only that the deadline passed, which `Timeout` says"
+        )]
+        let joined = tokio::time::timeout(timeout, task)
             .await
-            .map_err(|_| MetricError::Timeout)?
-            .map_err(|_| MetricError::Shutdown)?
+            .map_err(|_| MetricError::Timeout)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a `JoinError` is the blocking task's panic or cancellation, whose payload \
+                      cannot become a source"
+        )]
+        joined.map_err(|_| MetricError::Shutdown)??;
+        Ok(())
     }
 
     /// Returns the shutdown outcome once a shutdown has completed; `None` before that.
@@ -478,6 +527,10 @@ impl MetricsProvider {
         if self.inner.closed.load(Ordering::Acquire) {
             return Err(MetricError::Closed);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryAcquireError` says only that no permit is free, which `Busy` says"
+        )]
         let permit = self
             .inner
             .lifecycle_limit
@@ -487,12 +540,28 @@ impl MetricsProvider {
         let sdk = self.inner.sdk.clone();
         let task = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            sdk.force_flush().map_err(|_| MetricError::Export)
+            sdk.force_flush()
         });
-        tokio::time::timeout(timeout, task)
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`Elapsed` says only that the deadline passed, which `Timeout` says"
+        )]
+        let joined = tokio::time::timeout(timeout, task)
             .await
-            .map_err(|_| MetricError::Timeout)?
-            .map_err(|_| MetricError::Export)?
+            .map_err(|_| MetricError::Timeout)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a `JoinError` is the blocking task's panic or cancellation, whose payload \
+                      cannot become a source"
+        )]
+        let flushed = joined.map_err(|_| MetricError::Export)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the SDK's error carries its own message text, which never goes into an error \
+                      (R1, R4)"
+        )]
+        flushed.map_err(|_| MetricError::Export)?;
+        Ok(())
     }
 }
 
@@ -578,7 +647,9 @@ fn validate(descriptor: &MetricDescriptor) -> MetricResult<()> {
             .buckets
             .iter()
             .any(|value| !value.is_finite() || *value < 0.0)
-        || descriptor.buckets.windows(2).any(|pair| pair[0] >= pair[1])
+        || !descriptor
+            .buckets
+            .is_sorted_by(|lower, upper| lower < upper)
     {
         return Err(MetricError::InvalidDescriptor);
     }
@@ -598,7 +669,8 @@ impl std::io::Write for LimitedBuffer {
             return Err(std::io::Error::other("exposition limit"));
         }
         self.bytes.extend_from_slice(bytes);
-        self.remaining -= bytes.len();
+        // Checked against `remaining` above.
+        self.remaining = self.remaining.saturating_sub(bytes.len());
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {

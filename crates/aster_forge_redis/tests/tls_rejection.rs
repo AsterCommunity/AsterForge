@@ -3,6 +3,13 @@
 //! `RedisDriverError` that is not `is_unavailable`, while a refused port is. Products fall back
 //! (cache `FallbackToMemory`) only on unavailability, so a bad certificate must not look like a
 //! Redis outage.
+#![cfg_attr(
+    feature = "rustls-aws-lc-rs",
+    expect(
+        clippy::let_underscore_must_use,
+        reason = "test code: a panic fails the test"
+    )
+)]
 #![cfg(feature = "rustls-aws-lc-rs")]
 
 use std::sync::Arc;

@@ -1,4 +1,5 @@
 //! Tests of the generic `OAuth2` driver.
+#![expect(clippy::future_not_send, reason = "test code: a panic fails the test")]
 
 use super::*;
 use crate::{ExternalAuthFieldProblem, ProviderProblem, ProviderStep};

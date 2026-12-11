@@ -67,7 +67,10 @@ pub struct TrackingAlloc;
 #[cfg(not(feature = "jemalloc"))]
 #[inline]
 fn record_alloc(size: usize) {
-    let current = ALLOCATED.fetch_add(size, Ordering::Relaxed) + size;
+    // The live total stays below `isize::MAX`; `wrapping_add` mirrors `fetch_add`, which wraps.
+    let current = ALLOCATED
+        .fetch_add(size, Ordering::Relaxed)
+        .wrapping_add(size);
     PEAK.fetch_max(current, Ordering::Relaxed);
 }
 
@@ -115,8 +118,8 @@ unsafe impl GlobalAlloc for TrackingAlloc {
         let new_ptr = unsafe { System.realloc(ptr, layout, new_size) };
         if !new_ptr.is_null() {
             match new_size.cmp(&layout.size()) {
-                std::cmp::Ordering::Greater => record_alloc(new_size - layout.size()),
-                std::cmp::Ordering::Less => record_dealloc(layout.size() - new_size),
+                std::cmp::Ordering::Greater => record_alloc(new_size.abs_diff(layout.size())),
+                std::cmp::Ordering::Less => record_dealloc(layout.size().abs_diff(new_size)),
                 std::cmp::Ordering::Equal => {}
             }
         }

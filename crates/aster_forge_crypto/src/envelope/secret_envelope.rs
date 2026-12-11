@@ -51,8 +51,18 @@ pub fn decrypt_secret(
     }
     let (nonce, ciphertext) = split(envelope)?;
     let cipher = cipher(master_key, context)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a malformed envelope reports no detail: no oracle for an attacker probing \
+                  envelopes"
+    )]
     let nonce =
         AesNonce::try_from(nonce.as_slice()).map_err(|_| CryptoError::InvalidSecretEnvelope)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`aead::Error` is opaque on purpose: a failed decryption reports no detail (no \
+                  oracle)"
+    )]
     cipher
         .decrypt(
             &nonce,
@@ -70,9 +80,21 @@ fn cipher(master_key: &[u8], context: &[u8]) -> Result<Aes256Gcm> {
     }
     let hkdf = Hkdf::<Sha256>::new(None, master_key);
     let mut key = [0_u8; KEY_LEN];
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "HKDF's `InvalidLength` says only that the output length was wrong, which the \
+                  variant says; key material never reaches an error"
+    )]
     hkdf.expand(context, &mut key)
         .map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)?;
-    Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the cipher's `InvalidLength` says only that the key length was wrong, which the \
+                  variant says; key material never reaches an error"
+    )]
+    let cipher =
+        Aes256Gcm::new_from_slice(&key).map_err(|_| CryptoError::SecretEnvelopeKeyDerivation)?;
+    Ok(cipher)
 }
 
 fn encrypt_secret_with_nonce(
@@ -82,12 +104,26 @@ fn encrypt_secret_with_nonce(
     plaintext: &[u8],
     nonce: &[u8],
 ) -> Result<String> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromSliceError` says only that the caller's nonce has the wrong length, \
+                  which is all the variant needs to say"
+    )]
     let nonce: [u8; NONCE_LEN] = nonce
         .try_into()
         .map_err(|_| CryptoError::InvalidSecretEnvelopePolicy)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "the nonce has its fixed length here, so the conversion error is unreachable and \
+                  carries nothing"
+    )]
     let nonce = AesNonce::try_from(nonce.as_slice())
         .map_err(|_| CryptoError::InvalidSecretEnvelopePolicy)?;
     let cipher = cipher(master_key, context)?;
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`aead::Error` is opaque on purpose: a failed encryption reports no detail"
+    )]
     let ciphertext = cipher
         .encrypt(
             &nonce,
@@ -105,6 +141,7 @@ fn encrypt_secret_with_nonce(
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::*;
 

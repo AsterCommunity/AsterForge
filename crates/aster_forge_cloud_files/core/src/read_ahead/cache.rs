@@ -197,7 +197,8 @@ impl SharedCache {
             }
             match self.prefetches.compare_exchange_weak(
                 current,
-                current + 1,
+                // Below `max_prefetches`, checked above, so the increment never saturates.
+                current.saturating_add(1),
                 Ordering::AcqRel,
                 Ordering::Acquire,
             ) {

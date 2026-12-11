@@ -96,6 +96,7 @@ impl axum::body::HttpBody for ObservedBody {
 }
 
 #[cfg(test)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
 
     #[tokio::test]

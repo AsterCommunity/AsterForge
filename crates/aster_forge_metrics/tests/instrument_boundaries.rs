@@ -1,5 +1,9 @@
 //! Boundary tests for typed instruments: noop rejection, kind conversions, label validation,
 //! series budgets, and shared-series recording behavior.
+#![cfg_attr(
+    feature = "backend-prometheus",
+    expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")
+)]
 use aster_forge_metrics::*;
 use std::time::Duration;
 

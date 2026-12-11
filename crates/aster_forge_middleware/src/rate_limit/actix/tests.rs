@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::{
     RateLimit, RateLimitKeyExtractor, RateLimiterConfig, TrustedProxies,
     TrustedProxyIpKeyExtractor, build_ip_rate_limit_config,

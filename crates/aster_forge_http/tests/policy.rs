@@ -1,5 +1,8 @@
 //! Contract tests for client policy: proxy and pinned-DNS precedence, idle-read timers,
 //! TLS trust roots and hostname validation, and blocking-factory identity selection.
+
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 #[path = "policy/idle_read.rs"]
 mod idle_read;
 mod support;

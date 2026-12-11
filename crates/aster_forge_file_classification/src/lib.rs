@@ -361,12 +361,9 @@ pub fn parse_file_category(raw: &str) -> Result<FileCategory> {
 #[must_use]
 pub fn extension_from_name(name: &str) -> Option<String> {
     let trimmed = name.trim();
-    let dot = trimmed.rfind('.')?;
-    if dot == 0 || dot + 1 >= trimmed.len() {
-        return None;
-    }
-    let extension = &trimmed[dot + 1..];
-    if extension.is_empty()
+    let (stem, extension) = trimmed.rsplit_once('.')?;
+    if stem.is_empty()
+        || extension.is_empty()
         || extension.len() > MAX_EXTENSION_LEN
         || !extension.chars().all(|ch| ch.is_ascii_alphanumeric())
     {
@@ -448,28 +445,8 @@ fn classify_mime(mime_type: &str) -> FileCategory {
     }
 }
 
-const fn contains(values: &[&str], needle: &str) -> bool {
-    let mut index = 0;
-    while index < values.len() {
-        if values[index].len() == needle.len() {
-            let a = values[index].as_bytes();
-            let b = needle.as_bytes();
-            let mut byte_index = 0;
-            let mut equal = true;
-            while byte_index < a.len() {
-                if a[byte_index] != b[byte_index] {
-                    equal = false;
-                    break;
-                }
-                byte_index += 1;
-            }
-            if equal {
-                return true;
-            }
-        }
-        index += 1;
-    }
-    false
+fn contains(values: &[&str], needle: &str) -> bool {
+    values.contains(&needle)
 }
 
 #[cfg(test)]

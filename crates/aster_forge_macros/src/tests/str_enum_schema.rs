@@ -3,6 +3,7 @@
 //! `str_enum!` generates from each value, so the schema's `enum` is the declared values, also
 //! where a value is not its variant's snake case. This test is the template the products'
 //! fixtures copy.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use serde_json::Value;
 use utoipa::{PartialSchema, ToSchema};

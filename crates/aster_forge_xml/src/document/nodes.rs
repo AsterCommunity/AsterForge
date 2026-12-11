@@ -30,7 +30,9 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
     /// Returns the parent element, or `None` for the document root.
     #[must_use]
     pub fn parent(self) -> Option<ElementRef<'document, S>> {
-        self.document.nodes[self.id.index()]
+        self.document
+            .nodes
+            .get(self.id.index())?
             .parent
             .map(|id| ElementRef {
                 document: self.document,
@@ -79,7 +81,7 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
         let Some(range) = data.source.as_range(self.document.source().len()) else {
             return &[];
         };
-        &self.document.source()[range]
+        self.document.source().get(range).unwrap_or(&[])
     }
 
     /// Resolves the prefix of `qualified_name`, or the default namespace for a name without one,
@@ -111,8 +113,7 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
             .unwrap_or(0..0);
         Attributes {
             element: self,
-            next: range.start,
-            end: range.end,
+            indices: range,
         }
     }
 
@@ -137,7 +138,11 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
     pub fn children(self) -> Children<'document, S> {
         Children {
             document: self.document,
-            next: self.document.nodes[self.id.index()].first_child,
+            next: self
+                .document
+                .nodes
+                .get(self.id.index())
+                .and_then(|node| node.first_child),
         }
     }
 
@@ -185,13 +190,13 @@ impl<'document, S: AsRef<[u8]>> ElementRef<'document, S> {
     pub fn text(self) -> Option<Cow<'document, str>> {
         let mut values = self.children().filter_map(|node| match node {
             NodeRef::Text(text) | NodeRef::CData(text) => Some(text),
-            _ => None,
+            NodeRef::Element(_) | NodeRef::Comment(_) | NodeRef::ProcessingInstruction(_) => None,
         });
         let first = values.next()?;
         match values.next() {
             None => Some(Cow::Borrowed(first)),
             Some(second) => {
-                let mut output = String::with_capacity(first.len() + second.len());
+                let mut output = String::with_capacity(first.len().saturating_add(second.len()));
                 output.push_str(first);
                 output.push_str(second);
                 values.for_each(|value| output.push_str(value));
@@ -243,7 +248,11 @@ impl<'document, S: AsRef<[u8]>> Iterator for Children<'document, S> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let id = self.next?;
-        self.next = self.document.nodes[id.index()].next_sibling;
+        self.next = self
+            .document
+            .nodes
+            .get(id.index())
+            .and_then(|node| node.next_sibling);
         self.document.node(id)
     }
 }
@@ -259,7 +268,10 @@ impl<'document, S: AsRef<[u8]>> Iterator for ChildElements<'document, S> {
     fn next(&mut self) -> Option<Self::Item> {
         self.children.find_map(|node| match node {
             NodeRef::Element(element) => Some(element),
-            _ => None,
+            NodeRef::Text(_)
+            | NodeRef::CData(_)
+            | NodeRef::Comment(_)
+            | NodeRef::ProcessingInstruction(_) => None,
         })
     }
 }
@@ -276,7 +288,9 @@ impl<'document, S: AsRef<[u8]>> Iterator for DescendantElements<'document, S> {
         let element = self.stack.pop()?;
         let child_start = self.stack.len();
         self.stack.extend(element.child_elements());
-        self.stack[child_start..].reverse();
+        if let Some(children) = self.stack.get_mut(child_start..) {
+            children.reverse();
+        }
         Some(element)
     }
 }
@@ -284,20 +298,14 @@ impl<'document, S: AsRef<[u8]>> Iterator for DescendantElements<'document, S> {
 /// Iterator over an element's written attributes in source order.
 pub struct Attributes<'document, S> {
     element: ElementRef<'document, S>,
-    next: u32,
-    end: u32,
+    indices: std::ops::Range<u32>,
 }
 
 impl<'document, S: AsRef<[u8]>> Iterator for Attributes<'document, S> {
     type Item = AttributeRef<'document, S>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.next >= self.end {
-            return None;
-        }
-        let index = self.next;
-        self.next += 1;
-        Some(AttributeRef {
+        self.indices.next().map(|index| AttributeRef {
             element: self.element,
             index,
         })

@@ -86,7 +86,16 @@ impl TestProcess {
         let Some(mut child) = self.child.take() else {
             return;
         };
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort teardown, also run from drop: the child may have exited already, \
+                      and nobody is left to report to"
+        )]
         let _ = child.kill();
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort teardown, also run from drop: the wait only reaps the child"
+        )]
         let _ = child.wait();
     }
 
@@ -110,14 +119,14 @@ impl TestProcess {
             self.name
         );
 
-        let deadline = Instant::now() + timeout;
+        let started = Instant::now();
         loop {
             match child.try_wait() {
                 Ok(Some(_)) => {
                     self.child.take();
                     return true;
                 }
-                Ok(None) if Instant::now() < deadline => {
+                Ok(None) if started.elapsed() < timeout => {
                     std::thread::sleep(Duration::from_millis(25));
                 }
                 Ok(None) => return false,
@@ -186,7 +195,8 @@ fn read_log_tail(path: &Path) -> String {
         return format!("<failed to read log: {error}>");
     }
     let start = bytes.len().saturating_sub(16 * 1024);
-    String::from_utf8_lossy(&bytes[start..]).into_owned()
+    // `start <= bytes.len()`, so the tail always exists.
+    String::from_utf8_lossy(bytes.get(start..).unwrap_or_default()).into_owned()
 }
 
 #[cfg(test)]

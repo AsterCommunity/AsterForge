@@ -129,7 +129,7 @@ impl StartupNotes {
                 Severity::Warn if crate::enabled!(WARN) => {
                     crate::warn!(note = %text, "noted before logging started");
                 }
-                _ => unlogged.push((severity, text)),
+                Severity::Info | Severity::Warn => unlogged.push((severity, text)),
             }
         }
         self.notes = unlogged;
@@ -146,6 +146,10 @@ impl Drop for StartupNotes {
         }
         let mut stderr = std::io::stderr().lock();
         for (severity, text) in &self.notes {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a drop must not panic, and stderr is the last place to report to"
+            )]
             let _ = writeln!(stderr, "{}: {text}", severity.level());
         }
     }

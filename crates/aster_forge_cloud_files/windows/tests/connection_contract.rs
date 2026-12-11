@@ -1,4 +1,5 @@
 //! Windows connection snapshot and session generation contracts.
+#![expect(clippy::map_err_ignore, reason = "test code: a panic fails the test")]
 
 use std::{
     ffi::OsString,

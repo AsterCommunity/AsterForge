@@ -1,3 +1,4 @@
+#![expect(clippy::map_err_ignore, reason = "test code: a panic fails the test")]
 use std::sync::Arc;
 
 use aster_forge_cloud_files_core::{

@@ -29,7 +29,8 @@ pub(super) fn dav_hrefs(
                 if open.is_none() && depth > 0 && tag.name().matches("href", Some("DAV:")) {
                     open = Some((depth, start, String::new()));
                 }
-                depth += 1;
+                // The reader's depth limit bounds this, so it never saturates.
+                depth = depth.saturating_add(1);
                 None
             }
             XmlStreamEvent::Empty(tag) => {
@@ -61,12 +62,17 @@ pub(super) fn dav_hrefs(
 }
 
 fn position<R: BufRead>(reader: &XmlStreamReader<R>) -> Result<usize, XmlError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` only says the position exceeds `usize`, which `InputTooLarge` \
+                  states"
+    )]
     usize::try_from(reader.position()).map_err(|_| XmlSafetyError::InputTooLarge.into())
 }
 
 fn push_direct_text(open: &mut Option<(usize, usize, String)>, depth: usize, value: &str) {
     if let Some((href, _, text)) = open
-        && *href + 1 == depth
+        && depth.checked_sub(1) == Some(*href)
     {
         text.push_str(value);
     }

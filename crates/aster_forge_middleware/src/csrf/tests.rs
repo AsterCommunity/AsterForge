@@ -1,3 +1,8 @@
+#![expect(
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "test code: a panic fails the test"
+)]
 use super::*;
 #[test]
 fn token_comparison_checks_every_byte_and_public_length() {

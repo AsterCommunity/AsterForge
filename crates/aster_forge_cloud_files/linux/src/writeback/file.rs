@@ -137,8 +137,14 @@ where
                 if size == 0 || offset >= logical_size {
                     return Ok(Bytes::new());
                 }
-                let expected = u64::from(size).min(logical_size - offset);
+                // `offset < logical_size` here.
+                let expected = u64::from(size).min(logical_size.saturating_sub(offset));
                 let bytes = self.inner.store.read(&session, offset, size).await?;
+                #[expect(
+                    clippy::map_err_ignore,
+                    reason = "`TryFromIntError` says only that the length does not fit, which the \
+                              reason says"
+                )]
                 let actual = u64::try_from(bytes.len()).map_err(|_| {
                     LinuxCloudFilesError::InvalidBackendResponse {
                         reason: "writeback read length cannot be represented as u64",
@@ -170,6 +176,11 @@ where
         offset: u64,
         bytes: Bytes,
     ) -> Result<u32> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`TryFromIntError` says only that the length does not fit, which the reason \
+                      says"
+        )]
         let byte_count =
             u32::try_from(bytes.len()).map_err(|_| LinuxCloudFilesError::InvalidConfiguration {
                 reason: "FUSE write length cannot be represented as u32",

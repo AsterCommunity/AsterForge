@@ -1,4 +1,8 @@
 //! Recorder fixture shared by transport tests.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 use aster_forge_metrics::{MetricsRecorder, SharedMetricsRecorder};
 use std::sync::{Arc, Mutex};
 #[derive(Clone, Debug, PartialEq)]

@@ -139,6 +139,11 @@ impl MetricsBasicAuth {
     /// the request needs exactly one well-formed `Authorization: Basic` header whose password
     /// verifies against the configured hash and whose username matches. A saturated password
     /// budget or any verification failure denies the request.
+    #[expect(
+        clippy::future_not_send,
+        reason = "an actix handler step: `HttpRequest` is `!Send`, and actix runs each request on \
+                  its own worker thread"
+    )]
     pub async fn authorize(&self, request: &HttpRequest) -> bool {
         if !self.config.enabled {
             return true;
@@ -149,12 +154,12 @@ impl MetricsBasicAuth {
         // Password first: a wrong username must cost the same Argon2 work as a wrong password.
         match self
             .runtime
-            .try_verify_password(credentials.password(), &self.config.password_hash)
+            .try_verify_password(&credentials.password, &self.config.password_hash)
             .await
         {
             Ok(verification) => {
                 let username_matches = aster_forge_crypto::constant_time_eq(
-                    credentials.username().as_bytes(),
+                    credentials.username.as_bytes(),
                     self.config.username.as_bytes(),
                 );
                 verification.is_valid() && username_matches
@@ -190,10 +195,10 @@ fn unauthorized(challenge: HeaderValue) -> HttpResponse {
         .finish()
 }
 
-/// Decoded `user:password` pair from one `Authorization: Basic` header.
+/// Decoded `user:password` pair from one `Authorization: Basic` header, split at the first `:`.
 struct BasicCredentials {
-    decoded: String,
-    separator: usize,
+    username: String,
+    password: String,
 }
 
 impl BasicCredentials {
@@ -212,9 +217,8 @@ impl BasicCredentials {
         if !scheme.eq_ignore_ascii_case("Basic") || encoded.is_empty() {
             return None;
         }
-        let decoded = String::from_utf8(BASE64_STANDARD.decode(encoded).ok()?).ok()?;
-        let separator = decoded.find(':')?;
-        let (username, password) = (&decoded[..separator], &decoded[separator + 1..]);
+        let mut decoded = String::from_utf8(BASE64_STANDARD.decode(encoded).ok()?).ok()?;
+        let (username, password) = decoded.split_once(':')?;
         if username.len() > MAX_USERNAME_LEN
             || password.len() > MAX_PASSWORD_LEN
             || username.chars().any(char::is_control)
@@ -222,15 +226,14 @@ impl BasicCredentials {
         {
             return None;
         }
-        Some(Self { decoded, separator })
-    }
-
-    fn username(&self) -> &str {
-        &self.decoded[..self.separator]
-    }
-
-    fn password(&self) -> &str {
-        &self.decoded[self.separator + 1..]
+        let username_len = username.len();
+        let password = password.to_owned();
+        // The username is the prefix before the `:`, so the cut is a character boundary.
+        decoded.truncate(username_len);
+        Some(Self {
+            username: decoded,
+            password,
+        })
     }
 }
 

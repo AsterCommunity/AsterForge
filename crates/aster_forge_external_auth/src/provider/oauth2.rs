@@ -426,6 +426,11 @@ pub(super) fn profile_from_userinfo(
         .map(|email| email.trim().to_string())
         .filter(|email| !email.is_empty());
     if let Some(email) = email.as_deref() {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the email's validation error holds the claim's value, which never reaches an \
+                      error (R1)"
+        )]
         aster_forge_validation::email::validate_email(email).map_err(|_| invalid_claim("email"))?;
     }
 
@@ -507,7 +512,7 @@ fn extract_claim_string(value: &Value, claim: &str) -> Option<String> {
     extract_claim_value(value, claim).and_then(|value| match value {
         Value::String(value) => Some(value.trim().to_string()),
         Value::Number(value) => Some(value.to_string()),
-        _ => None,
+        Value::Null | Value::Bool(_) | Value::Array(_) | Value::Object(_) => None,
     })
 }
 
@@ -516,7 +521,9 @@ fn extract_claim_bool(value: &Value, claim: &str) -> Option<bool> {
         Value::Bool(value) => Some(*value),
         Value::String(value) if value.eq_ignore_ascii_case("true") => Some(true),
         Value::String(value) if value.eq_ignore_ascii_case("false") => Some(false),
-        _ => None,
+        Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) | Value::Object(_) => {
+            None
+        }
     })
 }
 
@@ -543,17 +550,6 @@ fn validate_required_claim(value: &str, claim: &'static str, max_len: usize) -> 
     Ok(value.trim().to_string())
 }
 
-fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
-    if value.len() <= max_len {
-        return value.to_string();
-    }
-    let mut end = max_len;
-    while !value.is_char_boundary(end) {
-        end -= 1;
-    }
-    value[..end].to_string()
-}
-
 fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
     value
         .map(|value| {
@@ -564,7 +560,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| truncate_to_utf8_boundary(&value, OAUTH2_SNAPSHOT_MAX_LEN))
+        .map(|value| super::truncate_to_utf8_boundary(&value, OAUTH2_SNAPSHOT_MAX_LEN))
 }
 
 #[cfg(test)]

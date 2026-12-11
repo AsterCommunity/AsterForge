@@ -3,24 +3,37 @@
 //! `aster_forge_mail`) check when a constant is compiled, and what
 //! `aster_forge_config::define_config_registry!` checks of a key.
 
-/// The scalar value that starts at `index` of `bytes` (UTF-8, from a `str`) and its width in
-/// bytes.
-const fn decode(bytes: &[u8], index: usize) -> (char, usize) {
-    let lead = bytes[index] as u32;
-    let (width, mut scalar) = match lead {
-        0x00..=0x7f => (1, lead),
-        0xc0..=0xdf => (2, lead & 0x1f),
-        0xe0..=0xef => (3, lead & 0x0f),
-        _ => (4, lead & 0x07),
-    };
-    let mut continuation = 1;
-    while continuation < width {
-        scalar = (scalar << 6) | (bytes[index + continuation] as u32 & 0x3f);
-        continuation += 1;
+/// The first scalar value of `bytes` (UTF-8, from a `str`) and the bytes after it, or `None` when
+/// `bytes` is empty.
+///
+/// A `str` holds only complete, valid sequences; a byte that starts none (which no `str` has)
+/// reads as U+FFFD and is skipped alone, so the walk always ends.
+const fn next_char(bytes: &[u8]) -> Option<(char, &[u8])> {
+    const fn tail(byte: u8) -> u32 {
+        (byte & 0x3f) as u32
     }
+    let (scalar, rest) = match bytes {
+        [] => return None,
+        [lead @ 0x00..=0x7f, rest @ ..] => (*lead as u32, rest),
+        [lead @ 0xc0..=0xdf, first, rest @ ..] => {
+            ((((*lead & 0x1f) as u32) << 6) | tail(*first), rest)
+        }
+        [lead @ 0xe0..=0xef, first, second, rest @ ..] => (
+            (((*lead & 0x0f) as u32) << 12) | (tail(*first) << 6) | tail(*second),
+            rest,
+        ),
+        [lead @ 0xf0..=0xf7, first, second, third, rest @ ..] => (
+            (((*lead & 0x07) as u32) << 18)
+                | (tail(*first) << 12)
+                | (tail(*second) << 6)
+                | tail(*third),
+            rest,
+        ),
+        [_, rest @ ..] => (char::REPLACEMENT_CHARACTER as u32, rest),
+    };
     match char::from_u32(scalar) {
-        Some(character) => (character, width),
-        None => (char::REPLACEMENT_CHARACTER, width),
+        Some(character) => Some((character, rest)),
+        None => Some((char::REPLACEMENT_CHARACTER, rest)),
     }
 }
 
@@ -32,16 +45,14 @@ const fn is_control(character: char) -> bool {
 /// Whether `text` is unchanged by `str::trim`: it neither starts nor ends with whitespace.
 #[must_use]
 pub const fn is_trimmed(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
+    let mut rest = text.as_bytes();
     let mut last = None;
-    while index < bytes.len() {
-        let (character, width) = decode(bytes, index);
-        if index == 0 && character.is_whitespace() {
+    while let Some((character, tail)) = next_char(rest) {
+        if last.is_none() && character.is_whitespace() {
             return false;
         }
         last = Some(character);
-        index += width;
+        rest = tail;
     }
     match last {
         Some(character) => !character.is_whitespace(),
@@ -52,14 +63,12 @@ pub const fn is_trimmed(text: &str) -> bool {
 /// Whether `str::trim` leaves nothing of `text`: it is empty or only whitespace.
 #[must_use]
 pub const fn is_blank(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let (character, width) = decode(bytes, index);
+    let mut rest = text.as_bytes();
+    while let Some((character, tail)) = next_char(rest) {
         if !character.is_whitespace() {
             return false;
         }
-        index += width;
+        rest = tail;
     }
     true
 }
@@ -67,14 +76,12 @@ pub const fn is_blank(text: &str) -> bool {
 /// Whether `text` holds a whitespace character (`char::is_whitespace`).
 #[must_use]
 pub(crate) const fn has_whitespace(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let (character, width) = decode(bytes, index);
+    let mut rest = text.as_bytes();
+    while let Some((character, tail)) = next_char(rest) {
         if character.is_whitespace() {
             return true;
         }
-        index += width;
+        rest = tail;
     }
     false
 }
@@ -82,14 +89,12 @@ pub(crate) const fn has_whitespace(text: &str) -> bool {
 /// Whether `text` holds a control character (`char::is_control`).
 #[must_use]
 pub(crate) const fn has_control(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        let (character, width) = decode(bytes, index);
+    let mut rest = text.as_bytes();
+    while let Some((character, tail)) = next_char(rest) {
         if is_control(character) {
             return true;
         }
-        index += width;
+        rest = tail;
     }
     false
 }

@@ -6,6 +6,13 @@
 //! because `aster_forge_tls` guarantees that exactly one provider is compiled in. Before the
 //! first connection there is no default; after it there is. This is the only test in its binary,
 //! so no other test can derive the default first.
+#![cfg_attr(
+    feature = "rustls-aws-lc-rs",
+    expect(
+        clippy::arithmetic_side_effects,
+        reason = "test code: a panic fails the test"
+    )
+)]
 #![cfg(feature = "rustls-aws-lc-rs")]
 
 use std::sync::Arc;

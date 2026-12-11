@@ -189,6 +189,12 @@ pub async fn run(
         let (status, (), (), ()) = tokio::join!(
             async {
                 let status = child.wait_direct().await;
+                // Kill the descendants still holding the pipes, so the captures finish.
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "an early kill; the kill after the join reports its own failure as \
+                              the outcome's cleanup error"
+                )]
                 let _ = child.start_kill();
                 status
             },
@@ -262,12 +268,19 @@ async fn capture(
         match stream.read(&mut buffer).await {
             Ok(0) => break,
             Ok(size) => {
-                let keep = size.min(limit.saturating_sub(saved.bytes.len()));
-                if keep > 0 {
-                    on_chunk(kind, &buffer[..keep]);
+                // A reader that reports more bytes than the buffer holds broke `AsyncRead`.
+                let Some(read) = buffer.get(..size) else {
+                    saved.read_error = Some(io::ErrorKind::InvalidData);
+                    break;
+                };
+                // Up to the bytes left under the limit, or the whole read when it fits.
+                let remaining = limit.saturating_sub(saved.bytes.len());
+                let kept = read.get(..remaining).unwrap_or(read);
+                if !kept.is_empty() {
+                    on_chunk(kind, kept);
                 }
-                saved.bytes.extend_from_slice(&buffer[..keep]);
-                saved.truncated |= keep < size;
+                saved.bytes.extend_from_slice(kept);
+                saved.truncated |= kept.len() < read.len();
             }
             Err(error) => {
                 saved.read_error = Some(error.kind());

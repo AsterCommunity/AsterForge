@@ -246,12 +246,21 @@ pub fn install_panic_hook(config: PanicHookConfig) -> InstallOutcome {
                             StderrFallback::FullReport => notice.push_str(&report),
                         }
                     }
-                    // One write keeps the block whole; a closed or broken
-                    // stderr is ignored and never changes the exit path.
+                    // One write keeps the block whole.
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "a closed or broken stderr is ignored and never changes the \
+                                  exit path"
+                    )]
                     let _ = io::stderr().write_all(notice.as_bytes());
                 }
                 PanicOutput::Silent => {}
                 PanicOutput::Sink(sink) => {
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "inside the panic hook a failed sink has nowhere to report, and \
+                                  it must not change the exit path"
+                    )]
                     let _ = sink.emit(&diagnostic);
                 }
             }
@@ -273,7 +282,8 @@ fn utc_timestamp() -> String {
     let now = std::time::SystemTime::now();
     let nanos = match now.duration_since(std::time::UNIX_EPOCH) {
         Ok(duration) => i128::try_from(duration.as_nanos()),
-        Err(error) => i128::try_from(error.duration().as_nanos()).map(|nanos| -nanos),
+        // Exact: a non-negative `i128` always has a negation.
+        Err(error) => i128::try_from(error.duration().as_nanos()).map(i128::saturating_neg),
     };
     nanos.map_or_else(|_| "<timestamp unavailable>".into(), format_timestamp)
 }
@@ -428,14 +438,16 @@ impl<'a> BoundedBacktrace<'a> {
                 if frames == max_frames && cut.is_none() {
                     cut = Some(offset);
                 }
-                frames += 1;
+                frames = frames.saturating_add(1);
             }
-            offset += line.len();
+            // The offsets sum line lengths of `backtrace`, so they stay within its length.
+            offset = offset.saturating_add(line.len());
         }
-        match cut {
-            Some(cut) => Self {
-                kept: &backtrace[..cut],
-                omitted: frames - max_frames,
+        // `cut` is the start of a line, so it is a character boundary.
+        match cut.and_then(|cut| backtrace.split_at_checked(cut)) {
+            Some((kept, _)) => Self {
+                kept,
+                omitted: frames.saturating_sub(max_frames),
             },
             None => Self {
                 kept: backtrace,
@@ -453,6 +465,7 @@ fn is_frame_header(line: &str) -> bool {
 }
 
 #[cfg(test)]
+#[expect(clippy::string_slice, reason = "test code: a panic fails the test")]
 mod tests {
     use crate::{
         BoundedBacktrace, LOCATABLE_BACKTRACE_FRAMES, LocatableContext, format_location,

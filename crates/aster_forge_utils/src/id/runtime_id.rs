@@ -38,10 +38,11 @@ impl RuntimeId {
     /// never contains `value`.
     pub fn parse(value: &str) -> Result<Self, RuntimeIdError> {
         let valid = value.len() == Self::BYTES
-            && value.starts_with(PREFIX)
-            && value.as_bytes()[PREFIX.len()..]
-                .iter()
-                .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+            && value.strip_prefix(PREFIX).is_some_and(|digits| {
+                digits
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            });
         if valid {
             Ok(Self(value.to_owned()))
         } else {

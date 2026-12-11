@@ -89,19 +89,31 @@ impl ContentRangeSet {
             return Ok(false);
         }
 
-        let first_merged = self
+        let split = || {
+            CloudFilesCoreError::invalid_content_storage(
+                "cached range partition point is outside the range set",
+            )
+        };
+        let (before, rest) = self
             .ranges
-            .partition_point(|existing| existing.end_exclusive() < range.offset());
-        let next_unmerged = first_merged
-            + self.ranges[first_merged..]
-                .partition_point(|existing| existing.offset() <= range.end_exclusive());
-        let merged_ranges = &self.ranges[first_merged..next_unmerged];
-        let merged_ranges = merged_ranges.iter().copied();
-        let combined = merged_ranges.fold(range, ByteRange::covering);
+            .split_at_checked(
+                self.ranges
+                    .partition_point(|existing| existing.end_exclusive() < range.offset()),
+            )
+            .ok_or_else(split)?;
+        let (merged_ranges, after) = rest
+            .split_at_checked(
+                rest.partition_point(|existing| existing.offset() <= range.end_exclusive()),
+            )
+            .ok_or_else(split)?;
+        let combined = merged_ranges
+            .iter()
+            .copied()
+            .fold(range, ByteRange::covering);
         let mut merged = Vec::with_capacity(self.ranges.len().saturating_add(1));
-        merged.extend_from_slice(&self.ranges[..first_merged]);
+        merged.extend_from_slice(before);
         merged.push(combined);
-        merged.extend_from_slice(&self.ranges[next_unmerged..]);
+        merged.extend_from_slice(after);
         if merged.len() > Self::MAX_RANGES {
             return Err(CloudFilesCoreError::invalid_content_storage(
                 "provider cache range fragmentation exceeds the supported limit",

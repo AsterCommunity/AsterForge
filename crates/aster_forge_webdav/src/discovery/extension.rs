@@ -9,9 +9,27 @@ mod protocol;
 use catalog::DESCRIPTORS;
 pub use protocol::{DavLiveProperty, DavReportType};
 
-/// Closed set of RFC extension packages understood by the protocol engine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DavExtensionPackage {
+/// Declares [`DavExtensionPackage`] and its `ALL` from one list, so `ALL` holds every variant, in
+/// declaration order: `ALL[i] as usize == i`.
+macro_rules! extension_packages {
+    ($($(#[$meta:meta])* $variant:ident,)+) => {
+        /// Closed set of RFC extension packages understood by the protocol engine.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum DavExtensionPackage {
+            $($(#[$meta])* $variant,)+
+        }
+
+        impl DavExtensionPackage {
+            /// Number of packages.
+            pub(crate) const COUNT: usize = [$(Self::$variant),+].len();
+
+            /// Packages in canonical discovery and validation order.
+            pub const ALL: [Self; Self::COUNT] = [$(Self::$variant),+];
+        }
+    };
+}
+
+extension_packages! {
     /// RFC 3744 access control.
     AccessControl,
     /// RFC 3253 section 3 version-control.
@@ -59,65 +77,43 @@ pub enum DavExtensionPackage {
 }
 
 impl DavExtensionPackage {
-    /// Packages in canonical discovery and validation order.
-    pub const ALL: [Self; 22] = [
-        Self::AccessControl,
-        Self::VersionControl,
-        Self::CheckoutInPlace,
-        Self::VersionHistory,
-        Self::Workspace,
-        Self::Update,
-        Self::Label,
-        Self::WorkingResource,
-        Self::Merge,
-        Self::Baseline,
-        Self::Activity,
-        Self::VersionControlledCollection,
-        Self::Search,
-        Self::Quota,
-        Self::CollectionSync,
-        Self::ExtendedMkcol,
-        Self::CurrentPrincipal,
-        Self::OrderedCollections,
-        Self::RedirectReferences,
-        Self::Bindings,
-        Self::AddMember,
-        Self::Prefer,
-    ];
-
-    const fn index(self) -> u32 {
-        match self {
-            Self::AccessControl => 0,
-            Self::VersionControl => 1,
-            Self::CheckoutInPlace => 2,
-            Self::VersionHistory => 3,
-            Self::Workspace => 4,
-            Self::Update => 5,
-            Self::Label => 6,
-            Self::WorkingResource => 7,
-            Self::Merge => 8,
-            Self::Baseline => 9,
-            Self::Activity => 10,
-            Self::VersionControlledCollection => 11,
-            Self::Search => 12,
-            Self::Quota => 13,
-            Self::CollectionSync => 14,
-            Self::ExtendedMkcol => 15,
-            Self::CurrentPrincipal => 16,
-            Self::OrderedCollections => 17,
-            Self::RedirectReferences => 18,
-            Self::Bindings => 19,
-            Self::AddMember => 20,
-            Self::Prefer => 21,
-        }
+    /// The package's position in [`Self::ALL`] and in `DESCRIPTORS`.
+    const fn index(self) -> usize {
+        self as usize
     }
 
     /// Returns the static RFC descriptor for this package.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`DESCRIPTORS` has one entry per package, and the const assertion below proves \
+                  that the entry at each package's index describes that package"
+    )]
     pub const fn descriptor(self) -> &'static DavExtensionDescriptor {
-        &DESCRIPTORS[self.index() as usize]
+        &DESCRIPTORS[self.index()]
     }
 }
+
+// `DESCRIPTORS` has `COUNT` entries (its type says so), and `ALL` holds every package
+// (`extension_packages!`), so this walks every package and proves that `descriptor` finds the
+// package's own descriptor. A package added without its descriptor at its index fails the build.
+#[expect(
+    clippy::indexing_slicing,
+    reason = "const evaluation: an index out of range fails the build"
+)]
+const _: () = {
+    let mut rest: &[DavExtensionPackage] = &DavExtensionPackage::ALL;
+    while let [package, tail @ ..] = rest {
+        assert!(
+            DESCRIPTORS[package.index()].package.index() == package.index(),
+            "a package's index holds another package's descriptor"
+        );
+        rest = tail;
+    }
+};
+
+// A `DavExtensionSet` holds one bit per package.
+const _: () = assert!(DavExtensionPackage::COUNT <= u32::BITS as usize);
 
 /// Allocation-free set of extension packages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -134,10 +130,10 @@ impl DavExtensionSet {
     #[must_use]
     pub const fn from_packages(packages: &[DavExtensionPackage]) -> Self {
         let mut set = Self::empty();
-        let mut index = 0;
-        while index < packages.len() {
-            set = set.with(packages[index]);
-            index += 1;
+        let mut rest = packages;
+        while let [package, tail @ ..] = rest {
+            set = set.with(*package);
+            rest = tail;
         }
         set
     }
@@ -183,7 +179,7 @@ impl DavExtensionSet {
     pub const fn iter(self) -> DavExtensionSetIter {
         DavExtensionSetIter {
             set: self,
-            index: 0,
+            remaining: &DavExtensionPackage::ALL,
         }
     }
 }
@@ -192,18 +188,18 @@ impl DavExtensionSet {
 #[derive(Debug, Clone)]
 pub struct DavExtensionSetIter {
     set: DavExtensionSet,
-    index: usize,
+    /// The packages not visited yet, in [`DavExtensionPackage::ALL`] order.
+    remaining: &'static [DavExtensionPackage],
 }
 
 impl Iterator for DavExtensionSetIter {
     type Item = DavExtensionPackage;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.index < DavExtensionPackage::ALL.len() {
-            let package = DavExtensionPackage::ALL[self.index];
-            self.index += 1;
-            if self.set.contains(package) {
-                return Some(package);
+        while let [package, rest @ ..] = self.remaining {
+            self.remaining = rest;
+            if self.set.contains(*package) {
+                return Some(*package);
             }
         }
         None
@@ -219,10 +215,10 @@ impl DavResourceStateSet {
     #[must_use]
     pub const fn from_states(states: &[DavResourceState]) -> Self {
         let mut bits = 0u16;
-        let mut index = 0;
-        while index < states.len() {
-            bits |= 1u16 << resource_index(states[index]);
-            index += 1;
+        let mut rest = states;
+        while let [state, tail @ ..] = rest {
+            bits |= 1u16 << resource_index(*state);
+            rest = tail;
         }
         Self(bits)
     }

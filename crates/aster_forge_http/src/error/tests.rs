@@ -1,6 +1,12 @@
 //! Each transport kind from a real reqwest failure, with fixed `Display` and `Debug` and the URL
 //! kept out of every rendering and of the source chain.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::error::Error as _;
 use std::time::Duration;
 

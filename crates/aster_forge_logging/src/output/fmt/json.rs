@@ -79,6 +79,10 @@ where
             }
             SerializeMap::end(map)
         };
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`fmt::Error` is a unit struct with no room for a source"
+        )]
         write().map_err(|_| fmt::Error)?;
         writeln!(writer)
     }
