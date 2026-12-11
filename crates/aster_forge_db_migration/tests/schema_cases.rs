@@ -317,6 +317,27 @@ mod keyed {
     impl ActiveModelBehavior for ActiveModel {}
 }
 
+/// `id`, a text body and a `varchar(64)` title.
+mod documented {
+    use sea_orm::entity::prelude::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq, DeriveEntityModel)]
+    #[sea_orm(table_name = "aster_forge_documented")]
+    pub struct Model {
+        #[sea_orm(primary_key)]
+        pub id: i64,
+        #[sea_orm(column_type = "Text")]
+        pub body: String,
+        #[sea_orm(column_type = "String(StringLen::N(64))")]
+        pub title: String,
+    }
+
+    #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
+    pub enum Relation {}
+
+    impl ActiveModelBehavior for ActiveModel {}
+}
+
 const KEY_INDEX: &str = "idx_aster_forge_keyed_key";
 
 /// Whether the check rejects `migrated` against `tables`: it panics on a mismatch.
@@ -624,4 +645,131 @@ async fn mysql_rejects(sql: &str, tables: fn() -> Vec<EntityTable>) -> bool {
     migrated_database.cleanup().await;
     expected_database.cleanup().await;
     refused
+}
+
+/// The documented table as a migration creates it on `backend`: `body` with `ddl::large_text`.
+fn documented_sql(backend: sea_orm_migration::sea_orm::DatabaseBackend) -> String {
+    use aster_forge_db_migration::ddl;
+    use sea_orm_migration::prelude::{
+        Alias, ColumnDef, MysqlQueryBuilder, SqliteQueryBuilder, Table,
+    };
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    let table = Table::create()
+        .table(Alias::new("aster_forge_documented"))
+        .col(
+            ColumnDef::new(Alias::new("id"))
+                .big_integer()
+                .not_null()
+                .auto_increment()
+                .primary_key(),
+        )
+        .col(ddl::large_text(backend, "body").not_null())
+        .col(ddl::short_text("title", 64).not_null())
+        .to_owned();
+    if backend == DatabaseBackend::MySql {
+        table.to_string(MysqlQueryBuilder)
+    } else {
+        table.to_string(SqliteQueryBuilder)
+    }
+}
+
+/// The documented table with `body` declared a large text.
+fn documented_large() -> Vec<EntityTable> {
+    vec![EntityTable::of::<documented::Entity>().large_text("body")]
+}
+
+/// `large_text` declares a large text column: the declared table matches what `ddl::large_text`
+/// creates. A declaration naming no entity column, or a column that is not a text, is refused.
+#[tokio::test]
+async fn large_text_declaration() {
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    let sql = documented_sql(DatabaseBackend::Sqlite);
+    assert!(!sqlite_rejects(&sql, documented_large).await, "declared");
+    let refusal = sqlite_refusal(&sql, || {
+        vec![EntityTable::of::<documented::Entity>().large_text("summary")]
+    })
+    .await;
+    assert!(
+        refusal.contains("large_text(summary) names no entity column"),
+        "{refusal}"
+    );
+    let refusal = sqlite_refusal(&sql, || {
+        vec![EntityTable::of::<documented::Entity>().large_text("title")]
+    })
+    .await;
+    assert!(
+        refusal.contains("large_text(title) is a") && refusal.contains("column, not a text"),
+        "{refusal}"
+    );
+}
+
+/// The panic message the check refuses a `SQLite` database migrated by `sql` with.
+async fn sqlite_refusal(sql: &str, tables: fn() -> Vec<EntityTable>) -> String {
+    let ((migrated, _migrated_database), (expected, _expected_database)) =
+        (sqlite().await, sqlite().await);
+    migrated.execute_sql(sql).await.expect("migrated");
+    let error = tokio::spawn(async move {
+        assert_schema_equals_entities(&migrated, &expected, ForgeMigrations::new(), tables()).await;
+    })
+    .await
+    .expect_err("refused");
+    let payload = error.into_panic();
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|text| (*text).to_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// On `MySQL` a large text is `mediumtext`, which the entity cannot express: `large_text`
+/// declares it, and the column holds a value over a `text`'s 65,535 bytes.
+#[cfg(feature = "database-container-tests")]
+#[tokio::test]
+async fn mysql_large_text_declaration() {
+    use sea_orm_migration::sea_orm::DatabaseBackend;
+
+    let large = documented_sql(DatabaseBackend::MySql);
+    let plain = large.replace("mediumtext", "text");
+    assert!(
+        !mysql_rejects(&large, documented_large).await,
+        "declared and migrated mediumtext"
+    );
+    assert!(
+        mysql_rejects(&large, || vec![EntityTable::of::<documented::Entity>()]).await,
+        "migrated mediumtext, not declared"
+    );
+    assert!(
+        mysql_rejects(&plain, documented_large).await,
+        "declared, migrated text"
+    );
+
+    let suite = TestContainerSuite::new(SUITE);
+    let database = TestDatabase::mysql(&suite, "schema_large").await;
+    let db = database.connect().await;
+    db.execute_sql(&large).await.expect("migrated");
+    let body = "x".repeat(70_000);
+    db.execute_sql(&format!(
+        "INSERT INTO aster_forge_documented (body, title) VALUES ('{body}', 't')"
+    ))
+    .await
+    .expect("70 KB into a mediumtext");
+    let stored: String = db
+        .query_one_raw(sea_orm_migration::sea_orm::Statement::from_string(
+            DatabaseBackend::MySql,
+            "SELECT body FROM aster_forge_documented",
+        ))
+        .await
+        .expect("read")
+        .expect("row")
+        .try_get_by_index(0)
+        .expect("body");
+    assert_eq!(stored.len(), 70_000);
+    db.close().await.expect("close");
+    database.cleanup().await;
 }
