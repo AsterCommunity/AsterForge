@@ -159,6 +159,8 @@ jobs:
         run: uv run --locked scripts/ci/check-file-length.py
       - name: Public path policy (RFC 0004)
         run: uv run --locked scripts/ci/check-public-paths.py
+      - name: Test-only code policy (#490)
+        run: uv run --locked scripts/ci/check-test-only-code.py
 
   crate-tests:
     name: Crate tests

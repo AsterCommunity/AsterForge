@@ -6,7 +6,8 @@
 //! timeout) shows where a writer contends: it fails soon instead of waiting on, so no test sleeps
 //! or races.
 
-use super::super::{begin_read_snapshot, begin_write, commit, rollback, with_read_snapshot};
+use super::super::snapshot::begin_read_snapshot;
+use super::super::{begin_write, commit, rollback, with_read_snapshot};
 use super::super::{with_transaction, with_transaction_effects};
 use crate::ExecuteSql as _;
 use crate::connection::DatabaseConfig;

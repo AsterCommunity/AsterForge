@@ -5,17 +5,13 @@ fn redis_availability_skips_until_cooldown_expires() {
     let availability = RedisAvailability::default();
     let now = Instant::now();
 
-    assert!(availability.unavailable_for(now).is_none());
+    assert!(availability.admit(now).is_ok());
     assert!(availability.mark_failure(now, Duration::from_secs(5)));
     assert_eq!(
-        availability.unavailable_for(now + Duration::from_secs(2)),
+        availability.admit(now + Duration::from_secs(2)).err(),
         Some(Duration::from_secs(3))
     );
-    assert!(
-        availability
-            .unavailable_for(now + Duration::from_secs(6))
-            .is_none()
-    );
+    assert!(availability.admit(now + Duration::from_secs(6)).is_ok());
 }
 
 #[test]
@@ -24,7 +20,9 @@ fn redis_availability_reports_recovery_once() {
     let now = Instant::now();
 
     assert!(availability.mark_failure(now, Duration::from_secs(5)));
-    let epoch = availability.epoch();
+    let epoch = availability
+        .admit(now + Duration::from_secs(5))
+        .expect("the cooldown has passed: a probe is admitted");
     assert!(availability.mark_success(epoch));
     assert!(!availability.mark_success(epoch));
 }
@@ -101,7 +99,7 @@ fn a_stale_success_cannot_close_a_newer_opening() {
         "stale: sent before the outage"
     );
     assert_eq!(
-        availability.unavailable_for(now),
+        availability.admit(now).err(),
         Some(Duration::from_secs(5)),
         "the cooldown holds"
     );
@@ -109,20 +107,12 @@ fn a_stale_success_cannot_close_a_newer_opening() {
     let probe = availability.admit(now + Duration::from_secs(6)).unwrap();
     assert!(!availability.mark_failure(now + Duration::from_secs(6), Duration::from_secs(5)));
     assert!(!availability.mark_success(probe));
-    assert!(
-        availability
-            .unavailable_for(now + Duration::from_secs(7))
-            .is_some()
-    );
+    assert!(availability.admit(now + Duration::from_secs(7)).is_err());
     // The next probe is current and closes it, once.
     let current = availability.admit(now + Duration::from_secs(12)).unwrap();
     assert!(availability.mark_success(current));
     assert!(!availability.mark_success(current));
-    assert!(
-        availability
-            .unavailable_for(now + Duration::from_secs(12))
-            .is_none()
-    );
+    assert!(availability.admit(now + Duration::from_secs(12)).is_ok());
 }
 
 /// A timeout opens the circuit with its own reason.
@@ -161,7 +151,7 @@ async fn command_errors_are_counted_per_operation_and_leave_the_circuit_closed()
         ]
     );
     assert!(
-        cache.redis_unavailable_for().is_none(),
+        redis_unavailable_for(&cache).is_none(),
         "the circuit stays closed"
     );
 }

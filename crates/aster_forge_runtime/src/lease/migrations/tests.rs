@@ -18,16 +18,23 @@ use super::{legacy, m20261204_000001_runtime_leases, migrations, names};
 use crate::RuntimeLeaseDbStore;
 use crate::lease::store::entity;
 
+/// Every column, in table order.
+const COLUMNS: &[&str] = &[
+    names::ID,
+    names::OWNER_ID,
+    names::EXPIRES_AT,
+    names::LAST_RENEWED_AT,
+    names::CREATED_AT,
+    names::UPDATED_AT,
+    names::GENERATION,
+];
+
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 #[test]
 fn the_entity_uses_the_migration_names() {
     let spec = TableSpec::of::<entity::Entity>();
     assert_eq!(spec.table(), names::TABLE);
-    assert_eq!(
-        spec.columns(),
-        names::COLUMNS,
-        "entity columns, in table order"
-    );
+    assert_eq!(spec.columns(), COLUMNS, "entity columns, in table order");
 }
 
 /// The set is the runtime domain's, declares exactly the store's tables, and its entry names are a

@@ -39,12 +39,6 @@ pub(super) struct RedisAvailability {
 }
 
 impl RedisAvailability {
-    /// How long operations still skip Redis; `None` once they may reach it.
-    #[cfg(test)]
-    pub(super) fn unavailable_for(&self, now: Instant) -> Option<Duration> {
-        self.admit(now).err()
-    }
-
     /// Admits an operation to Redis, returning the epoch it runs in, or how long the circuit
     /// stays open.
     pub(super) fn admit(&self, now: Instant) -> std::result::Result<CircuitEpoch, Duration> {
@@ -84,12 +78,6 @@ impl RedisAvailability {
             return false;
         }
         std::mem::take(state) != CircuitState::Closed
-    }
-
-    /// The current epoch, for tests that close the circuit by hand.
-    #[cfg(test)]
-    pub(super) fn epoch(&self) -> CircuitEpoch {
-        CircuitEpoch(self.lock_state().1)
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, (CircuitState, u64)> {

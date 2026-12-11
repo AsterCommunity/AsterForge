@@ -336,7 +336,8 @@ async fn gcra_buckets_are_out_of_reach_of_the_byte_api() {
     let cache = MemoryCache::new(3_600, crate::CacheMetrics::disabled());
     let clock = crate::rate::gcra::tests::manual_clock(T0);
     let limit = gcra_limit(Duration::from_mins(1), 1);
-    let ready = crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction);
+    let ready =
+        crate::rate::limiter::tests::gcra_ready(crate::RedisEvictionPolicy::RequireNoEviction);
     let acquire =
         || cache.gcra_acquire(&ready, "bucket", limit, &clock, crate::GcraFallback::Refuse);
     assert!(acquire().await.unwrap().is_allowed());
@@ -382,7 +383,9 @@ async fn gcra_capacity_is_set_at_construction() {
         assert!(
             cache
                 .gcra_acquire(
-                    &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
+                    &crate::rate::limiter::tests::gcra_ready(
+                        crate::RedisEvictionPolicy::RequireNoEviction
+                    ),
                     key,
                     limit,
                     &clock,
@@ -396,7 +399,9 @@ async fn gcra_capacity_is_set_at_construction() {
     assert_eq!(
         cache
             .gcra_acquire(
-                &crate::GcraReady::for_tests(crate::RedisEvictionPolicy::RequireNoEviction),
+                &crate::rate::limiter::tests::gcra_ready(
+                    crate::RedisEvictionPolicy::RequireNoEviction
+                ),
                 "c",
                 limit,
                 &clock,

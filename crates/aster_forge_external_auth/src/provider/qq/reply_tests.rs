@@ -17,7 +17,7 @@ async fn run(step: ProviderStep, body: &str) -> Result<String> {
         body.len()
     ))
     .await;
-    let mut provider = crate::provider::tests_for_transport_config();
+    let mut provider = crate::provider::test_support::tests_for_transport_config();
     provider.provider_kind = ExternalAuthProviderKind::Qq;
     provider.token_url = Some(format!("{url}/token"));
     provider.userinfo_url = Some(format!("{url}/user"));
@@ -238,7 +238,7 @@ async fn a_failed_request_keeps_the_access_token_out_of_raw() {
         serve_once(CUT_OFF).await,
         serve_once(CUT_OFF_ERROR).await,
     ] {
-        let mut provider = crate::provider::tests_for_transport_config();
+        let mut provider = crate::provider::test_support::tests_for_transport_config();
         provider.provider_kind = ExternalAuthProviderKind::Qq;
         provider.token_url = Some(format!("{origin}/oauth2.0/token"));
         let failure = failure(fetch_qq_openid(&client, &provider, "canary-access-token").await);
