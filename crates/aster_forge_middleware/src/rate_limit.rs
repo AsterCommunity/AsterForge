@@ -25,14 +25,18 @@ use std::time::Duration;
 mod metrics;
 mod tier;
 
+/// The rate-limit fixtures every test module of the crate uses, imported by path.
+#[cfg(test)]
+pub(crate) mod fixtures {
+    pub(crate) use super::tier::tests::{memory_limiter, tier};
+}
+
 #[cfg(feature = "metrics")]
 pub use metrics::RateLimitClientMetrics;
 pub use metrics::{
     RateLimitEvent, RateLimitMetrics, RateLimitMetricsRecorder, RateLimitOutcome, RateLimitSource,
 };
 pub(crate) use tier::TierLimiter;
-#[cfg(test)]
-pub(crate) use tier::tests::{memory_limiter, tier as test_tier};
 pub use tier::{RateLimitKey, RateLimitTier};
 
 #[cfg(feature = "actix")]

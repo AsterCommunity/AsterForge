@@ -236,12 +236,6 @@ pub struct GcraReady {
 }
 
 impl GcraReady {
-    /// A proof for this crate's unit tests, which drive backends directly.
-    #[cfg(all(test, feature = "memory"))]
-    pub(crate) const fn for_tests(eviction: RedisEvictionPolicy) -> Self {
-        Self { eviction }
-    }
-
     /// The eviction policy of the limiter that holds this proof.
     #[cfg_attr(
         not(feature = "redis"),
@@ -376,11 +370,17 @@ impl std::fmt::Debug for GcraLimiter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{GcraLimitConfig, RedisEvictionPolicy};
     use crate::{GcraLimit, GcraLimitError, MAX_GCRA_SPAN};
     use std::num::{NonZeroU32, NonZeroU64};
     use std::time::Duration;
+
+    /// A proof for this crate's unit tests that drive a backend directly, without a limiter.
+    #[cfg(feature = "memory")]
+    pub(crate) const fn gcra_ready(eviction: RedisEvictionPolicy) -> super::GcraReady {
+        super::GcraReady { eviction }
+    }
 
     fn config(seconds: u64, burst: u32) -> Result<GcraLimitConfig, GcraLimitError> {
         GcraLimitConfig::new(

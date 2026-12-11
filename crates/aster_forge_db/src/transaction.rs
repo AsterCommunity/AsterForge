@@ -81,8 +81,6 @@ pub use in_transaction::{InTransaction, TransactionRef};
 pub use retry::{
     Attempt, AttemptFuture, with_transaction_effects_retrying, with_transaction_retrying,
 };
-#[cfg(all(test, feature = "sqlite"))]
-use snapshot::begin_read_snapshot;
 pub use snapshot::{ReadSnapshot, with_read_snapshot};
 pub use source::{Fresh, TransactionSource};
 
@@ -162,8 +160,6 @@ mod sealed {
             Some(self)
         }
     }
-    #[cfg(all(test, feature = "sqlite"))]
-    impl Sealed for super::tests::rollback_failure::Scripted {}
 }
 
 /// How a transaction boundary ended, as far as the client can know.
