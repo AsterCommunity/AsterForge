@@ -1,5 +1,6 @@
 //! The legacy (pre-`aster_forge_`) `scheduled_tasks` table and its import into
-//! `aster_forge_scheduled_tasks` (feature `migrations`).
+//! `aster_forge_scheduled_tasks`, and the products' `background_tasks` tables and their import
+//! into `aster_forge_tasks` ([`import_tasks`], #695) (feature `migrations`).
 //!
 //! **Frozen.** Before Forge owned the table in its own migration set, products created
 //! `scheduled_tasks` in their own migrations with builders Forge exported. This module keeps
@@ -38,6 +39,10 @@ use sea_orm_migration::sea_orm::sea_query::{
 use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, DbErr};
 
 use crate::{ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError};
+
+mod tasks;
+
+pub use tasks::{LEGACY_SCHEDULED_RUN_KIND, LegacyTaskTable, SubjectColumn, import_tasks};
 
 /// Scheduled task table name.
 pub const SCHEDULED_TASKS_TABLE: &str = "scheduled_tasks";
