@@ -36,10 +36,12 @@ manifest, so a panic change also verifies the generated service, while an
 unrelated Cloud Files change does not.
 
 `workflows/public-api.yml` (`Public API Count`, #691) is report-only: on a pull request that
-changes a crate's `src/`, it runs `scripts/ci/public-api-count.py <crate> --base <merge base>`
-for each such crate on a pinned nightly and writes the tables to the job summary. It never fails
-the run, and PR Gate does not wait for it (it is not in `.github/aster-automation.json`). Bump
-its nightly together with the script when rustdoc's JSON format changes.
+changes a crate's `src/` or `Cargo.toml`, it runs `scripts/ci/public-api-count.py <crate> --base
+<merge base>` for each such crate and writes the tables to the job summary. It never fails the
+run, and PR Gate does not wait for it (it is not in `.github/aster-automation.json`). The nightly
+and the rustdoc JSON format it reads are pinned in one place, `NIGHTLY` and `FORMAT_VERSION` at the
+top of the script; the job reads `NIGHTLY` from there. Bump both together when rustdoc's format
+changes: the script refuses any other format.
 
 ## Crate test plans (RFC 0002)
 

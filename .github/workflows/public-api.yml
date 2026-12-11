@@ -1,14 +1,16 @@
 name: Public API Count
 
-# Report-only (#691): for each crate whose src/ the pull request changes, the change of its public
-# surface (scripts/ci/public-api-count.py --base <merge base>) goes to the job summary. Not
+# Report-only (#691): for each crate whose src/ or Cargo.toml the pull request changes, its public
+# surface change (scripts/ci/public-api-count.py --base <merge base>) goes to the job summary. Not
 # listed in .github/aster-automation.json, so PR Gate does not wait for it, and it never fails
-# the run. rustdoc's JSON format changes between nightlies, so the toolchain is pinned.
+# the run. rustdoc's JSON format changes between nightlies, so the toolchain is pinned, in one
+# place: `NIGHTLY` in scripts/ci/public-api-count.py, which this job reads.
 on:
   pull_request:
     branches: [master]
     paths:
       - 'crates/**/src/**'
+      - 'crates/**/Cargo.toml'
       - 'scripts/ci/public-api-count.py'
       - '.github/workflows/public-api.yml'
 
@@ -18,12 +20,6 @@ concurrency:
 
 permissions:
   contents: read
-
-env:
-  NIGHTLY: nightly-2026-04-12
-  # Every cargo call, the script's `cargo metadata` included, uses the pinned nightly instead of
-  # installing rust-toolchain.toml's channel too.
-  RUSTUP_TOOLCHAIN: nightly-2026-04-12
 
 jobs:
   count:
@@ -36,6 +32,14 @@ jobs:
           persist-credentials: false
           # The merge base and the temporary base worktree need the history.
           fetch-depth: 0
+      # Every later cargo call, the script's `cargo metadata` included, uses the pinned nightly
+      # instead of installing rust-toolchain.toml's channel too.
+      - name: Read the nightly pin
+        run: |
+          nightly=$(sed -n 's/^NIGHTLY = "\(.*\)"$/\1/p' scripts/ci/public-api-count.py)
+          [ -n "$nightly" ] || { echo "no NIGHTLY in scripts/ci/public-api-count.py"; exit 1; }
+          echo "NIGHTLY=$nightly" >> "$GITHUB_ENV"
+          echo "RUSTUP_TOOLCHAIN=$nightly" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -45,13 +49,14 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           base=$(git merge-base "$BASE_SHA" HEAD)
-          metadata=$(cargo "+$NIGHTLY" metadata --locked --no-deps --format-version 1)
-          git diff --name-only "$base" HEAD -- 'crates/**/src/**' | sed -E 's#/src/.*##' | sort -u |
+          metadata=$(cargo metadata --locked --no-deps --format-version 1)
+          git diff --no-renames --name-only "$base" HEAD -- 'crates/**/src/**' 'crates/**/Cargo.toml' |
+            sed -E 's#/(src/.*|Cargo\.toml)$##' | sort -u |
             while read -r dir; do
               crate=$(jq -r --arg manifest "$PWD/$dir/Cargo.toml" \
                 '.packages[] | select(.manifest_path == $manifest) | .name' <<<"$metadata")
               [ -n "$crate" ] || continue
-              uv run --locked scripts/ci/public-api-count.py "$crate" --base "$base" --toolchain "$NIGHTLY" \
+              uv run --locked scripts/ci/public-api-count.py "$crate" --base "$base" \
                 >> "$GITHUB_STEP_SUMMARY" || echo "public-api-count failed for $crate" >> "$GITHUB_STEP_SUMMARY"
               echo >> "$GITHUB_STEP_SUMMARY"
             done
