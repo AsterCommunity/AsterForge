@@ -435,59 +435,13 @@ pub(super) async fn a_creation_meeting_the_release_of_its_name_is_retryable(back
         .await
         .expect("hold the session row");
 
-    let flows_on = async |db: &DatabaseConnection| {
-        let ready = ready_on(db, &world.clock).await;
-        AccountFlows::new(
-            flow_stores(&ready, db),
-            world.credentials.clone(),
-            world.hooks.clone(),
-            policy(PasswordSignIn::Enabled),
-            world.mail_wakeup.clone(),
-        )
-    };
-    let (creating, _creating_worker) = flows_on(&creation_db).await;
-    let (removing, _removing_worker) = flows_on(&removal_db).await;
-    let username = UsernamePolicy::ASCII_4_TO_16
-        .parse("user9")
-        .expect("username");
-    let email = NormalizedEmail::parse("other@example.com").expect("address");
-    let password = hasher().hash_password(PASSWORD).await.expect("hash");
+    let (creating, _creating_worker) = flows_on(&world, &creation_db).await;
+    let (removing, _removing_worker) = flows_on(&world, &removal_db).await;
     let creation_session = Session::of(&creation_db)
         .await
         .unwrap()
         .expect("not SQLite");
-    let mut creation = tokio::spawn({
-        let creation_db = creation_db.clone();
-        async move {
-            with_transaction(&AuthConnection::new(&creation_db), async |auth| {
-                let new = NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &password,
-                    must_change_password: false,
-                };
-                Ok::<_, FlowError<HookFailed>>(
-                    match creating
-                        .create_account_in(
-                            auth,
-                            &Actor::Session(&proof),
-                            new,
-                            Recency::Any,
-                            &"admin",
-                        )
-                        .await?
-                    {
-                        Created::UsernameTaken => "taken",
-                        Created::Held(_) | Created::EmailTaken(_) | Created::SignInAgain => {
-                            "answered otherwise"
-                        }
-                    },
-                )
-            })
-            .await
-            .map_err(|error| error.is_retryable(|_| false))
-        }
-    });
+    let mut creation = tokio::spawn(create_own_name(creating, creation_db.clone(), proof));
     wait_for_lock_waiter(
         &world.db,
         &[creation_session],
@@ -539,6 +493,59 @@ pub(super) async fn a_creation_meeting_the_release_of_its_name_is_retryable(back
     removal_db.close().await.expect("close");
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// The account flows of the world on `db`, a connection of their own.
+#[cfg(feature = "database-container-tests")]
+async fn flows_on(
+    world: &World,
+    db: &DatabaseConnection,
+) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
+    let ready = ready_on(db, &world.clock).await;
+    AccountFlows::new(
+        flow_stores(&ready, db),
+        world.credentials.clone(),
+        world.hooks.clone(),
+        policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
+    )
+}
+
+/// user9, signed in as `proof`, creates an account named user9 on `db`: `Ok("taken")`, or
+/// whether the error is retryable.
+#[cfg(feature = "database-container-tests")]
+async fn create_own_name(
+    flows: AccountFlows<Hooks>,
+    db: DatabaseConnection,
+    proof: SessionProof,
+) -> Result<&'static str, bool> {
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("user9")
+        .expect("username");
+    let email = NormalizedEmail::parse("other@example.com").expect("address");
+    let password = hasher().hash_password(PASSWORD).await.expect("hash");
+    let by = Actor::Session(&proof);
+    with_transaction(&AuthConnection::new(&db), async |auth| {
+        let new = NewAccount {
+            username: &username,
+            email: &email,
+            password: &password,
+            must_change_password: false,
+        };
+        Ok::<_, FlowError<HookFailed>>(
+            match flows
+                .create_account_in(auth, &by, new, Recency::Any, &"admin")
+                .await?
+            {
+                Created::UsernameTaken => "taken",
+                Created::Held(_) | Created::EmailTaken(_) | Created::SignInAgain => {
+                    "answered otherwise"
+                }
+            },
+        )
+    })
+    .await
+    .map_err(|error| error.is_retryable(|_| false))
 }
 
 /// Whether a hold (not a claim's placeholder) is on `name`.
