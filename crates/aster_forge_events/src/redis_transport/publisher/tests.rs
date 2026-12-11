@@ -1,6 +1,11 @@
 //! The kept connection against a minimal Redis on a local socket, which counts connections and
 //! can go silent, hang up or refuse `PUBLISH` on the ones it already has.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
