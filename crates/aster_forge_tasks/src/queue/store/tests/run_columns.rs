@@ -22,7 +22,9 @@ pub(super) async fn contract(backend: Backend) {
     a_release_and_an_acknowledgement_clear_the_run(backend).await;
     a_manual_retry_starts_the_run_over(backend).await;
     text_and_json_fit_every_backend(backend).await;
-    json_over_the_limit_is_refused_before_the_write(backend).await;
+    json_over_the_limit_is_refused_before_a_task_is_queued(backend).await;
+    json_over_the_limit_is_refused_before_a_run_writes(backend).await;
+    a_manual_retry_over_the_limit_is_refused(backend).await;
     a_refused_change_takes_no_lock(backend).await;
     a_reclaim_clears_the_last_workers_text(backend).await;
 }
@@ -375,22 +377,31 @@ async fn text_and_json_fit_every_backend(backend: Backend) {
     tasks.close().await;
 }
 
-/// A payload, output, saved state or steps over 4 MiB is refused as `TooLarge` before any
-/// statement: nothing is queued, and the task is unchanged.
-async fn json_over_the_limit_is_refused_before_the_write(backend: Backend) {
-    use crate::queue::store::{TaskField, TaskFieldProblem, TaskStoreError};
+const JSON_LIMIT: usize = 4 * 1024 * 1024;
+
+/// Whether `error` refuses `expected` as over the JSON limit.
+fn too_large(
+    error: &crate::queue::store::TaskStoreError,
+    expected: crate::queue::store::TaskField,
+) -> bool {
+    use crate::queue::store::{TaskFieldProblem, TaskStoreError};
+
+    matches!(
+        error,
+        TaskStoreError::InvalidEntry {
+            field,
+            problem: TaskFieldProblem::TooLarge { max_bytes: 4_194_304 },
+        } if *field == expected
+    )
+}
+
+/// A payload or steps over 4 MiB is refused as `TooLarge` before any statement: nothing is
+/// queued.
+async fn json_over_the_limit_is_refused_before_a_task_is_queued(backend: Backend) {
+    use crate::queue::store::TaskField;
 
     let tasks = Tasks::open(backend).await;
-    let over = "x".repeat(4 * 1024 * 1024 + 1);
-    let too_large = |error: &TaskStoreError, expected: TaskField| {
-        matches!(
-            error,
-            TaskStoreError::InvalidEntry {
-                field,
-                problem: TaskFieldProblem::TooLarge { max_bytes: 4_194_304 },
-            } if *field == expected
-        )
-    };
+    let over = "x".repeat(JSON_LIMIT + 1);
     let store = tasks.at(at(0));
     let error = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
         store
@@ -408,6 +419,58 @@ async fn json_over_the_limit_is_refused_before_the_write(backend: Backend) {
     .expect_err("too large");
     assert!(too_large(&error, TaskField::Payload), "{error:?}");
 
+    let store = tasks.at(at(5));
+    let error = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
+        store
+            .enqueue_in(
+                txn,
+                &NAMESPACE,
+                NewTaskRow {
+                    steps_json: Some(over.clone()),
+                    ..task("render")
+                },
+            )
+            .await
+    })
+    .await
+    .expect_err("too large");
+    assert!(
+        too_large(&error, TaskField::Steps),
+        "enqueue steps: {error:?}"
+    );
+    let error = tasks
+        .store
+        .ensure(
+            &NAMESPACE,
+            NewTaskRow {
+                target: Some("t"),
+                payload_json: over.clone(),
+                ..task("render")
+            },
+        )
+        .await
+        .expect_err("too large");
+    assert!(
+        too_large(&error, TaskField::Payload),
+        "ensure payload: {error:?}"
+    );
+    assert_eq!(
+        sea_orm::PaginatorTrait::count(Entity::find(), &tasks.db)
+            .await
+            .expect("count"),
+        0,
+        "nothing was queued"
+    );
+    tasks.close().await;
+}
+
+/// An output, saved state or steps over 4 MiB is refused as `TooLarge` before any statement:
+/// the task is unchanged.
+async fn json_over_the_limit_is_refused_before_a_run_writes(backend: Backend) {
+    use crate::queue::store::TaskField;
+
+    let tasks = Tasks::open(backend).await;
+    let over = "x".repeat(JSON_LIMIT + 1);
     tasks.enqueue(at(0), task("render")).await;
     let claimed = claim_one(&tasks, at(1), "render").await;
     let before = tasks.row(claimed.row.id).await;
@@ -484,6 +547,18 @@ async fn json_over_the_limit_is_refused_before_the_write(backend: Backend) {
         before,
         "nothing was written"
     );
+    tasks.close().await;
+}
+
+/// A manual retry's initial steps over 4 MiB are refused as `TooLarge` before any statement: the
+/// failed task is unchanged.
+async fn a_manual_retry_over_the_limit_is_refused(backend: Backend) {
+    use crate::queue::store::TaskField;
+
+    let tasks = Tasks::open(backend).await;
+    let over = "x".repeat(JSON_LIMIT + 1);
+    tasks.enqueue(at(0), task("render")).await;
+    let claimed = claim_one(&tasks, at(1), "render").await;
     write(
         &tasks,
         at(3),
@@ -519,41 +594,6 @@ async fn json_over_the_limit_is_refused_before_the_write(backend: Backend) {
         tasks.row(claimed.row.id).await,
         failed,
         "nothing was written"
-    );
-    let store = tasks.at(at(5));
-    let error = aster_forge_db::transaction::with_transaction(&tasks.db, async |txn| {
-        store
-            .enqueue_in(
-                txn,
-                &NAMESPACE,
-                NewTaskRow {
-                    steps_json: Some(over.clone()),
-                    ..task("render")
-                },
-            )
-            .await
-    })
-    .await
-    .expect_err("too large");
-    assert!(
-        too_large(&error, TaskField::Steps),
-        "enqueue steps: {error:?}"
-    );
-    let error = tasks
-        .store
-        .ensure(
-            &NAMESPACE,
-            NewTaskRow {
-                target: Some("t"),
-                payload_json: over.clone(),
-                ..task("render")
-            },
-        )
-        .await
-        .expect_err("too large");
-    assert!(
-        too_large(&error, TaskField::Payload),
-        "ensure payload: {error:?}"
     );
     tasks.close().await;
 }
