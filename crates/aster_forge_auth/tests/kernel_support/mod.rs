@@ -213,7 +213,7 @@ pub async fn signed_in(
     with_transaction(&AuthConnection::new(db), async |auth| {
         Ok::<_, AccountStoreError>(match store.lock_first_factor(auth, by).await? {
             SignInLock::Pending(pending) => Some(pending.account().clone()),
-            SignInLock::Refused => None,
+            SignInLock::Refused | SignInLock::AccessReviewInProgress => None,
         })
     })
     .await

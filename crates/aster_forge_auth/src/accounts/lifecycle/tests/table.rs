@@ -260,6 +260,13 @@ fn upkeep<'a>() -> Vec<Row<'a>> {
             Answers::default(),
         ));
     }
+    for origin in [SessionOrigin::PasswordReset, SessionOrigin::SignIn] {
+        events.push((
+            format!("SignIn (started by {origin:?})"),
+            Event::SignIn { origin },
+            Answers::default(),
+        ));
+    }
     events
 }
 

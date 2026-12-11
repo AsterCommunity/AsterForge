@@ -55,15 +55,25 @@ async fn sign_in_by(world: &World, sessions: &Sessions, factor: FirstFactor) -> 
     .expect("issue")
 }
 
-/// What a launcher's sign-in of `id` gets (a passkey, both factors): a bearer session (`None`),
-/// or the restriction that refuses it.
-async fn launcher_sign_in(world: &World, sessions: &Sessions, id: i64) -> Option<Restriction> {
+/// What a launcher's sign-in gets.
+#[derive(Debug, PartialEq, Eq)]
+enum Launcher {
+    /// A bearer session.
+    Issued,
+    /// The passkey's sign-in waits for the access review a reset made due.
+    AccessReviewInProgress,
+}
+
+/// What a launcher's sign-in of `id` gets (a passkey, both factors).
+async fn launcher_sign_in(world: &World, sessions: &Sessions, id: i64) -> Launcher {
     let account = find_account(world, id).await;
     let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
-            panic!("the account may sign in");
+        let pending = match accounts.lock_first_factor(auth, &factor).await? {
+            SignInLock::Pending(pending) => pending,
+            SignInLock::AccessReviewInProgress => return Ok(Launcher::AccessReviewInProgress),
+            SignInLock::Refused => panic!("the account may sign in"),
         };
         let SignInDecision::Completed(signed_in) =
             step(world, &store, pending, SecondFactorInput::None, &budget)
@@ -73,15 +83,13 @@ async fn launcher_sign_in(world: &World, sessions: &Sessions, id: i64) -> Option
             panic!("a passkey with user verification signs in");
         };
         let lifetime = TokenLifetime::secs::<86_400>();
-        Ok::<_, AccountStoreError>(
-            match sessions
-                .issue_bearer_in(signed_in, lifetime, BearerSessions::new::<10>())
-                .await?
-            {
-                BearerIssue::Issued(..) => None,
-                BearerIssue::Restricted(_, restriction) => Some(restriction),
-            },
-        )
+        let BearerIssue::Issued(..) = sessions
+            .issue_bearer_in(signed_in, lifetime, BearerSessions::new::<10>())
+            .await?
+        else {
+            panic!("an unrestricted account gets its bearer session");
+        };
+        Ok::<_, AccountStoreError>(Launcher::Issued)
     })
     .await
     .expect("launcher sign-in")
@@ -234,7 +242,7 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
     assert!(SessionProof::new(&live).is_err(), "not a full session yet");
     assert_eq!(
         Box::pin(launcher_sign_in(&world, &sessions, 41)).await,
-        Some(Restriction::ReviewAccess),
+        Launcher::AccessReviewInProgress,
         "no launcher while the review is due"
     );
     let audited_before = world.audits().await.len();
@@ -265,7 +273,7 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
     assert!(!account.access_review_due(), "stored");
     assert_eq!(
         Box::pin(launcher_sign_in(&world, &sessions, 41)).await,
-        None,
+        Launcher::Issued,
         "the launcher signs in after the review"
     );
     assert_eq!(

@@ -85,9 +85,29 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                 })
             }
         }
+        (State::Live(live), Event::SignIn { origin }) => {
+            if !live.may_sign_in() {
+                refused(Reason::MayNotSignIn)
+            } else if live.access_review == AccessReview::Due
+                && *origin != SessionOrigin::PasswordReset
+            {
+                // Until the review is finished the reset's session is the account's only one: a
+                // passkey or a linked login of someone else's opens none beside it.
+                refused(Reason::AccessReviewInProgress)
+            } else {
+                // Nothing is written here: the second-factor step opens the session.
+                Decision::Next(Transition {
+                    state: State::Live(live),
+                    effects: Effects::default(),
+                })
+            }
+        }
         (
             State::Absent | State::Deleted(_),
-            Event::Administer(_) | Event::Delete { .. } | Event::FinishAccessReview { .. },
+            Event::Administer(_)
+            | Event::Delete { .. }
+            | Event::FinishAccessReview { .. }
+            | Event::SignIn { .. },
         )
         | (State::Absent | State::Live(_), Event::ReleaseName { .. }) => refused(Reason::NoAccount),
     }

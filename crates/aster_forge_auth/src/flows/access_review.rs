@@ -26,11 +26,12 @@ pub enum AccessReviewFinish {
     /// No review is due (finished before, or never made due): nothing was written, and the
     /// session goes on with the pair it has.
     NothingToDo,
-    /// A review is due, but this session was not opened by the password reset that made it due
-    /// (a passkey or a linked login signed in during the review): only the reset's session
-    /// finishes the review. Nothing was written: this session stays restricted, and the reset's
-    /// session is untouched. Tell the user to finish from the session they reset in, or to reset
-    /// again (a new reset's session then finishes it).
+    /// A review is due, but this session was not opened by the password reset that made it due:
+    /// only the reset's session finishes the review. While the review is due no other sign-in
+    /// opens a session (`SignInLock::AccessReviewInProgress`), and the reset ended every earlier
+    /// one, so this answers only a session that should not exist. Nothing was written: no session
+    /// of the account changes. Tell the user to finish from the session they reset in, or to
+    /// reset again (a new reset's session then finishes it).
     NotTheResetSession,
     /// The session ended, the account may no longer sign in, or its sessions were ended since
     /// the proof was made (a finish of the same review that came first among them: its pair is

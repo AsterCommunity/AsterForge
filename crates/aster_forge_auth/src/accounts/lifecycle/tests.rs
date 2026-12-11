@@ -140,6 +140,12 @@ fn events<'a>() -> Vec<Event<'a>> {
         Event::FinishAccessReview {
             session: SessionOrigin::SignIn,
         },
+        Event::SignIn {
+            origin: SessionOrigin::PasswordReset,
+        },
+        Event::SignIn {
+            origin: SessionOrigin::SignIn,
+        },
         Event::ReleaseName { allowed: None },
     ];
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
@@ -279,7 +285,9 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::RemoveUnactivated { .. } | Event::FinishAccessReview { .. } => Vec::new(),
+        Event::RemoveUnactivated { .. }
+        | Event::FinishAccessReview { .. }
+        | Event::SignIn { .. } => Vec::new(),
     }
 }
 
@@ -608,4 +616,44 @@ async fn a_batch_is_applied_in_the_canonical_order() {
             AdminAction::EndSessions,
         ]
     );
+}
+
+/// While the access review is due, only the reset's sign-in goes on (47, 2026-12-11): any other
+/// is refused with its own reason, so the reset's session stays the account's only one. A sign-in
+/// that goes on writes nothing; an account that may not sign in, or none, opens no session.
+#[test]
+fn only_the_resets_sign_in_goes_on_while_the_review_is_due() {
+    for state in states() {
+        for origin in [SessionOrigin::PasswordReset, SessionOrigin::SignIn] {
+            let decision = next(state, &mut Event::SignIn { origin });
+            let expected = match state {
+                State::Live(live) if !live.may_sign_in() => Some(Reason::MayNotSignIn),
+                State::Live(live)
+                    if live.access_review == AccessReview::Due
+                        && origin == SessionOrigin::SignIn =>
+                {
+                    Some(Reason::AccessReviewInProgress)
+                }
+                State::Live(_) => None,
+                State::Absent | State::Deleted(_) => Some(Reason::NoAccount),
+            };
+            match (decision, expected) {
+                (Decision::Next(transition), None) => {
+                    assert_eq!(transition.state, state, "{state:?} / {origin:?}");
+                    assert_eq!(
+                        transition.effects,
+                        Effects::default(),
+                        "{state:?} / {origin:?}"
+                    );
+                }
+                (Decision::Refused(refusal), Some(reason)) => {
+                    assert_eq!(refusal.reason, reason, "{state:?} / {origin:?}");
+                    assert!(refusal.audits.is_empty(), "{state:?} / {origin:?}");
+                }
+                (decision, expected) => {
+                    panic!("{state:?} / {origin:?}: {decision:?}, expected {expected:?}")
+                }
+            }
+        }
+    }
 }

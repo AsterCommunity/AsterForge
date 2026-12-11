@@ -31,7 +31,7 @@ impl<'t> SignedIn<'t> {
     /// How the session it issues is opened: by a sign-in, or by a password reset's first factor
     /// (that session alone may finish the access review).
     #[must_use]
-    pub const fn origin(&self) -> SessionOrigin {
+    pub(crate) const fn origin(&self) -> SessionOrigin {
         self.origin
     }
 

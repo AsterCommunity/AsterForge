@@ -2,8 +2,8 @@
 //! token, and a confirmation in place, each under the account's lock.
 
 use crate::AuthTxn;
-use crate::accounts::lifecycle::SessionOrigin;
-use crate::accounts::{AccountStore, Result};
+use crate::accounts::lifecycle::{self, Decision, Event, Live, Reason, SessionOrigin, State};
+use crate::accounts::{AccountStore, Held, Result};
 use crate::sessions::proof::sealed::Proven as _;
 use crate::sessions::{PendingLookup, SessionProof, live_row};
 use crate::stage::{self, NoAccount, Open};
@@ -21,6 +21,11 @@ pub enum SignInLock<'t> {
     /// The account is gone, disabled or awaiting activation, or its sessions were ended
     /// after the factor passed. Nothing was written.
     Refused,
+    /// The account's access review, which a password reset made due, is not finished, and this
+    /// factor is not the reset's: until the review is finished the reset's session is the
+    /// account's only one. Nothing was written. Tell the user to finish the review in the session
+    /// they reset the password in, or to reset it again.
+    AccessReviewInProgress,
 }
 
 /// What [`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)
@@ -34,6 +39,22 @@ pub enum ContinuedLock<'t> {
     /// The token is unknown or used, the sign-in expired, the account's sessions were ended since
     /// the first factor passed, or it may no longer sign in: sign in again. Nothing was written.
     SignInAgain,
+    /// The account's access review is due and this sign-in is not the password reset's, as
+    /// [`SignInLock::AccessReviewInProgress`]. The pending row is deleted in this transaction
+    /// (it could only complete into a second session beside the reset's): commit.
+    AccessReviewInProgress,
+}
+
+/// Whether a sign-in started `origin`'s way goes on for the account `held` locks: the account
+/// lifecycle's [`Event::SignIn`], decided under the lock.
+fn sign_in_goes_on<S>(held: &Held<'_, S>, origin: SessionOrigin) -> Option<Reason> {
+    let state = State::Live(Live::of(held.account(), held.locked_at()));
+    match lifecycle::next(state, &mut Event::SignIn { origin }) {
+        Decision::Next(_) => None,
+        Decision::Refused(refusal) => Some(refusal.reason),
+        // `SignIn` asks for no fact: treat an unexpected need as a refusal, never as a sign-in.
+        Decision::Need(_) => Some(Reason::MayNotSignIn),
+    }
 }
 
 /// What [`AccountStore::reverify`](crate::accounts::AccountStore::reverify) decided.
@@ -52,8 +73,11 @@ pub enum ReverifyLock<'t> {
 impl AccountStore {
     /// Locks the account a first factor passed for, to sign it in in this transaction. It is
     /// [`SignInLock::Refused`] when the account may not sign in, or its session version moved
-    /// since the factor passed; otherwise [`SignInLock::Pending`], which signs nobody in until the
-    /// second-factor step completes it in this transaction ([`PendingSignIn`]).
+    /// since the factor passed; [`SignInLock::AccessReviewInProgress`] when the account's access
+    /// review is due and the factor is not the password reset's (a password, a passkey, an
+    /// external provider), decided by the account lifecycle ([`Event::SignIn`]); otherwise
+    /// [`SignInLock::Pending`], which signs nobody in until the second-factor step completes it in
+    /// this transaction ([`PendingSignIn`]).
     ///
     /// A product that answers "activate your account first" reads
     /// [`Account::standing`](crate::accounts::Account::standing) before this.
@@ -71,10 +95,14 @@ impl AccountStore {
                 .hold_signed_in(auth, by.account, by.session_version)
                 .await?
             {
-                Some(held) => SignInLock::Pending(PendingSignIn::new(
-                    held,
-                    NewSession::new(by.factors, by.origin),
-                )),
+                Some(held) => match sign_in_goes_on(&held, by.origin) {
+                    None => SignInLock::Pending(PendingSignIn::new(
+                        held,
+                        NewSession::new(by.factors, by.origin),
+                    )),
+                    Some(Reason::AccessReviewInProgress) => SignInLock::AccessReviewInProgress,
+                    Some(_) => SignInLock::Refused,
+                },
                 None => SignInLock::Refused,
             },
         )
@@ -95,7 +123,10 @@ impl AccountStore {
     ///   "sign out everywhere");
     /// - the account may no longer sign in.
     ///
-    /// In the last three the row can never complete, so it is deleted in this transaction, with
+    /// It is [`ContinuedLock::AccessReviewInProgress`] when the account's access review is due and
+    /// the row is not the password reset's sign-in ([`Event::SignIn`]).
+    ///
+    /// In the last three, and the review's case, the row can never complete, so it is deleted in this transaction, with
     /// the product's extras: commit, and the token then finds nothing.
     ///
     /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at the `Flow`
@@ -139,6 +170,13 @@ impl AccountStore {
         } else {
             SessionOrigin::SignIn
         };
+        if let Some(reason) = sign_in_goes_on(&held, origin) {
+            crate::sessions::pending::delete(&txn, &row.id).await?;
+            return Ok(match reason {
+                Reason::AccessReviewInProgress => ContinuedLock::AccessReviewInProgress,
+                _ => ContinuedLock::SignInAgain,
+            });
+        }
         Ok(ContinuedLock::Pending(PendingSignIn::new(
             held,
             Continued::new(row.id, origin),

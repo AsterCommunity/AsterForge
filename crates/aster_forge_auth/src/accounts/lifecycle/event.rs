@@ -43,14 +43,21 @@ pub enum Event<'a> {
         /// How the session it is asked in was opened, as its row says under the account's lock.
         session: SessionOrigin,
     },
+    /// A first factor asks to open a session (`AccountStore::lock_first_factor`), or a pending
+    /// sign-in is continued to its second factor (`AccountStore::continue_sign_in`): while the
+    /// access review a password reset made due runs, only the reset's sign-in may.
+    SignIn {
+        /// How the sign-in was started: its first factor's, or its pending row's.
+        origin: SessionOrigin,
+    },
 }
 
 /// How a browser session was opened, kept on its row (and on a sign-in waiting for its second
 /// factor): by a sign-in, or by the first factor a password reset gave
-/// (`ResetDone::first_factor`). Only the latter may finish the access review that reset made
-/// due ([`Event::FinishAccessReview`]): a session someone opened in the review window another
-/// way (a passkey, a linked login) can't end it. A second reset moves the session version, so
-/// the sessions an earlier reset opened end with it.
+/// (`ResetDone::first_factor`). While the access review that reset made due runs, only the
+/// latter signs in ([`Event::SignIn`]) and only its session finishes the review
+/// ([`Event::FinishAccessReview`]). A second reset moves the session version, so the sessions an
+/// earlier reset opened end with it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SessionOrigin {
     /// A sign-in: a password, a passkey, an external provider.

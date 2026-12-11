@@ -71,12 +71,17 @@ pub enum Reason {
     Kept,
     /// No such account (a live one, or for [`super::Event::ReleaseName`] a deleted one).
     NoAccount,
-    /// The account may not sign in (disabled, or awaiting activation): an event its owner makes
-    /// in a session ([`super::Event::FinishAccessReview`]) has no session to go on.
+    /// The account may not sign in (disabled, or awaiting activation): a sign-in
+    /// ([`super::Event::SignIn`]) opens no session, and an event its owner makes in a session
+    /// ([`super::Event::FinishAccessReview`]) has no session to go on.
     MayNotSignIn,
     /// The access review is asked to finish in a session the password reset did not open
     /// ([`super::SessionOrigin::SignIn`]): only the reset's session may finish it.
     NotTheResetSession,
+    /// A sign-in other than the password reset's while the access review that reset made due
+    /// runs ([`super::Event::SignIn`]): until the review is finished, the reset's session is the
+    /// only one the account has. Finish the review in it, or reset the password again.
+    AccessReviewInProgress,
 }
 
 /// What a transition writes, in the lock order: each field at its stage, in the order the
