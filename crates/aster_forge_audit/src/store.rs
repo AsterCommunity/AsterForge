@@ -455,30 +455,31 @@ impl AuditLogStore {
         let mut left = limit.get();
         while left > 0 {
             let batch = left.min(AUDIT_DELETE_BATCH);
-            let (read, removed) = transaction::with_transaction(&self.db, async |txn| {
-                let ids: Vec<i64> = Entity::find()
-                    .select_only()
-                    .column(Column::Id)
-                    .filter(Column::CreatedAt.lt(cutoff))
-                    .order_by_asc(Column::CreatedAt)
-                    .order_by_asc(Column::Id)
-                    .limit(u64::from(batch))
-                    .into_tuple()
-                    .all(txn)
-                    .await
-                    .map_err(database)?;
-                if ids.is_empty() {
-                    return Ok((0, 0));
-                }
-                let read = u32::try_from(ids.len()).unwrap_or(batch);
-                let removed = KeyOrdered::rows(Entity::find().filter(Column::Id.is_in(ids)))
-                    .skip_locked()
-                    .delete(txn)
-                    .await
-                    .map_err(database)?;
-                Ok((read, removed))
-            })
-            .await?;
+            let (read, removed) =
+                transaction::with_transaction(&self.db, async |txn| -> Result<(u32, u64)> {
+                    let ids: Vec<i64> = Entity::find()
+                        .select_only()
+                        .column(Column::Id)
+                        .filter(Column::CreatedAt.lt(cutoff))
+                        .order_by_asc(Column::CreatedAt)
+                        .order_by_asc(Column::Id)
+                        .limit(u64::from(batch))
+                        .into_tuple()
+                        .all(txn)
+                        .await
+                        .map_err(database)?;
+                    if ids.is_empty() {
+                        return Ok((0, 0));
+                    }
+                    let read = u32::try_from(ids.len()).unwrap_or(batch);
+                    let removed = KeyOrdered::rows(Entity::find().filter(Column::Id.is_in(ids)))
+                        .skip_locked()
+                        .delete(txn)
+                        .await
+                        .map_err(database)?;
+                    Ok((read, removed))
+                })
+                .await?;
             deleted = deleted.saturating_add(removed);
             // A short read: no expired row is left. A batch that deleted nothing is held whole by
             // another transaction (an overlapping cleanup deleting the same rows): reading it again
