@@ -666,14 +666,14 @@ fn writes_invariants(
 ) {
     for write in &effects.writes {
         match *write {
-            Write::PasswordChangeDue { to } => {
+            Write::PasswordDue { to } => {
                 assert_eq!(after.password, to, "{}", context());
             }
             Write::TemporaryPassword(_) => {
                 // A waiver after it in the batch leaves it set, no change due.
                 let waived = effects
                     .writes
-                    .contains(&Write::PasswordChangeDue { to: Password::Set });
+                    .contains(&Write::PasswordDue { to: Password::Set });
                 let expected = if waived {
                     Password::Set
                 } else {
@@ -824,10 +824,11 @@ fn only_the_resets_sign_in_goes_on_while_the_review_is_due() {
 }
 
 /// The administrator's waiver of a password change (47, #720), unconditional: from every live
-/// state, a due change is cleared (the password stays, set or not), the sessions end and the
-/// waiver is audited; with none due, nothing to do. After a temporary password in the same
-/// batch, the temporary password stays and no change is due: it signs in unrestricted (unless an
-/// access review is due).
+/// state, a due change is cleared (the password stays, set or not), the sessions end, the
+/// waiver is audited and the next sessions are not restricted to the change (a due access review
+/// still restricts them to it); with none due, nothing to do. After a temporary password in the
+/// same batch, the temporary password stays, no change is due and a due review ends (the
+/// temporary password ends it): it signs in unrestricted.
 #[tokio::test]
 async fn a_waiver_clears_a_due_change_and_keeps_the_password() {
     let inputs = inputs().await;
@@ -877,7 +878,7 @@ async fn a_waiver_clears_a_due_change_and_keeps_the_password() {
                 transition
                     .effects
                     .writes
-                    .contains(&Write::PasswordChangeDue { to: expected }),
+                    .contains(&Write::PasswordDue { to: expected }),
                 "{}",
                 context()
             );

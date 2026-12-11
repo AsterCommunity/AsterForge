@@ -12,7 +12,7 @@ use super::*;
 
 /// Runs `changes` on `target` from the command line, in its own transaction: the batch's outcome
 /// and what it wrote.
-async fn run(
+pub(super) async fn run(
     world: &World,
     flows: &AccountFlows<Hooks>,
     target: i64,
@@ -165,6 +165,13 @@ pub(super) async fn a_refused_batch_writes_nothing(backend: Backend) {
         (
             vec![AdminChange::Rename(&renamed), AdminChange::Rename(&other)],
             "two renames",
+        ),
+        (
+            vec![
+                AdminChange::PasswordChange(PasswordChangeDue::Required),
+                AdminChange::PasswordChange(PasswordChangeDue::Waived),
+            ],
+            "a password change both required and waived",
         ),
         (
             vec![

@@ -234,8 +234,8 @@ impl<'a> AdminBatch<'a> {
 #[derive(Clone, Copy, Debug)]
 pub enum AdminChange<'a> {
     /// Whether a password change is due, as the administrator sets it (#720): see
-    /// [`PasswordChangeDue`]. Either way the account is signed out everywhere (its session
-    /// version moves).
+    /// [`PasswordChangeDue`]. When it writes, the account is signed out everywhere (its session
+    /// version moves); a waiver with no change due writes nothing.
     PasswordChange(PasswordChangeDue),
     /// A temporary password the administrator chose, hashed outside the lock by the product's
     /// verifier (`CredentialVerifier::hash_new_password`,
@@ -287,7 +287,11 @@ pub enum PasswordChangeDue {
     Required,
     /// Not due any more (47, #720: the administrator's call, unconditionally): the password
     /// stays as it is, so after [`AdminChange::TemporaryPassword`] the temporary password signs
-    /// in with no restriction. No change due: nothing to do.
+    /// in without the password-change restriction. A due access review still restricts the next
+    /// sessions to it (`Restriction::ReviewAccess`), unless the same batch's temporary password
+    /// ended it: that result is intended (47); a product that doesn't want it refuses the waiver
+    /// in `AccountHooks::may_administer_in` when the target's `access_review_due()`. No change
+    /// due: nothing to do.
     Waived,
 }
 

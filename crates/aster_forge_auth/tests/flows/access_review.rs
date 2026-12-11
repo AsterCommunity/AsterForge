@@ -32,7 +32,7 @@ use super::*;
 const RESET_TO: &str = "the password the reset set";
 
 /// Resets the password of `id` by a mailed link: the first factor that signs the user in.
-async fn reset(world: &World, flows: &AccountFlows<Hooks>, id: i64) -> FirstFactor {
+pub(super) async fn reset(world: &World, flows: &AccountFlows<Hooks>, id: i64) -> FirstFactor {
     let link = reset_link(world, &format!("user{id}@example.com")).await;
     let PasswordReset::Reset(done) = confirm_reset(flows, &link, RESET_TO).await else {
         panic!("a live link resets");
@@ -42,7 +42,11 @@ async fn reset(world: &World, flows: &AccountFlows<Hooks>, id: i64) -> FirstFact
 }
 
 /// Signs in with `factor` (no second factor), as a product does after a reset: the new session.
-async fn sign_in_by(world: &World, sessions: &Sessions, factor: FirstFactor) -> IssuedSession {
+pub(super) async fn sign_in_by(
+    world: &World,
+    sessions: &Sessions,
+    factor: FirstFactor,
+) -> IssuedSession {
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
@@ -127,7 +131,7 @@ async fn finish_by(
 }
 
 /// The restriction of the live session of `token`, `None` when it no longer works.
-async fn restriction_of(sessions: &Sessions, token: &str) -> Option<Restriction> {
+pub(super) async fn restriction_of(sessions: &Sessions, token: &str) -> Option<Restriction> {
     sessions
         .live(token)
         .await
@@ -536,7 +540,7 @@ async fn nothing_finished(world: &World, id: i64, version: u64) {
 }
 
 /// The first factor of `id`'s password, as the product's verifier accepts it.
-async fn password_factor(world: &World, id: i64, password: &str) -> FirstFactor {
+pub(super) async fn password_factor(world: &World, id: i64, password: &str) -> FirstFactor {
     let name = format!("user{id}");
     let outcome = world
         .credentials

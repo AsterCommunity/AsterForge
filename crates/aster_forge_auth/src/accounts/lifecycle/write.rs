@@ -32,7 +32,7 @@ impl AccountStore {
         match write {
             // The insert gives the lock: it is never a write of a held account.
             Write::Create { .. } => return Err(AccountStoreError::LifecycleMismatch),
-            Write::PasswordChangeDue { to } => {
+            Write::PasswordDue { to } => {
                 row(held, RowWrite::MustChangePassword(to.must_change())).await?;
                 held.held_mut().password = *to;
             }

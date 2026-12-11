@@ -147,7 +147,7 @@ pub enum Write<'a> {
     /// A password change made due or waived: the password becomes `to`, which differs from it
     /// only in whether a change is due (`Temporary` or `NoneMustChange` when required, `Set` or
     /// `None` when waived).
-    PasswordChangeDue {
+    PasswordDue {
         /// The password after it.
         to: Password,
     },

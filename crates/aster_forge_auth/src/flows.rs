@@ -98,7 +98,7 @@
 //! | Change | Writes | Ends | Mail |
 //! |---|---|---|---|
 //! | [`AdminChange::PasswordChange`] `(Required)` | a password change due | every session; new ones restricted to the change | none |
-//! | [`AdminChange::PasswordChange`] `(Waived)` | no change due (none due: nothing to do) | every session; new ones unrestricted | none |
+//! | [`AdminChange::PasswordChange`] `(Waived)` | no change due (none due: nothing to do) | every session; new ones not restricted to the change (a due access review still restricts them) | none |
 //! | [`AdminChange::TemporaryPassword`] | the hash, a change due | every session, the reset links, with [`OtherWaysIn::Remove`] the product's credentials | "password changed" |
 //! | [`AdminChange::Status`] | the status | every session; disabling, the reset links | none |
 //! | [`AdminChange::EndSessions`] | nothing | every session | none |

@@ -205,7 +205,7 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
                 // The password stays, set or not; only whether a change is due follows `due`.
                 let required = matches!(due, PasswordChangeDue::Required);
                 state.password = Password::of(state.password.is_set(), required);
-                Write::PasswordChangeDue { to: state.password }
+                Write::PasswordDue { to: state.password }
             }
             AdminChange::TemporaryPassword(hash, _) => {
                 state.password = Password::Temporary;
@@ -237,7 +237,8 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
         effects.writes.push(write);
     }
     // A temporary password ends a due access review (47, #689): the administrator vouches for the
-    // account, which still changes the password at its next sign-in. Any other change that ends
+    // account, which then changes the password at its next sign-in, unless the same batch waives
+    // the change (47, #720: intended), when it signs in unrestricted. Any other change that ends
     // the sessions leaves the review due, and the reset's session ends with the rest: the owner
     // resets again.
     let temporary = written
