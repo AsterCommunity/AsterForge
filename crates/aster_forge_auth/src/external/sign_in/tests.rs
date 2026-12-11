@@ -1,18 +1,18 @@
 //! The external sign-in kernel (K7) on `SQLite`, `PostgreSQL` and `MySQL`: what a callback decides,
 //! the provider's lock, the silent proof, and two first callbacks at once.
 
-use crate::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
+use crate::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::accounts::{Account, AccountStore, DeletedAccount, EmailStanding};
+use crate::accounts::{Account, AccountStore, AdminActor, EmailStanding};
 use crate::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
 };
 use crate::flows::{
-    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
+    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::{Account as AccountStage, Flow, Identity};
@@ -166,10 +166,10 @@ impl AccountHooks for Product {
     ) -> Result<Option<AuditLogCreate>, Failed> {
         Ok(Some(AuditLogCreate {
             idempotency_key: audit.idempotency_key().clone(),
-            user_id: audit.account().id().get(),
+            user_id: audit.account().id().map_or(0, AccountId::get),
             action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),
-            entity_id: Some(audit.account().id().get()),
+            entity_id: audit.account().id().map(AccountId::get),
             entity_name: None,
             details: None,
             ip_address: None,
@@ -253,32 +253,11 @@ impl AccountHooks for Product {
         Ok(false)
     }
 
-    async fn may_delete_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-    ) -> Result<Permission, Failed> {
-        held_across_an_await().await;
-        Ok(Permission::Refused)
-    }
-
-    async fn may_release_name_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &DeletedAccount,
-    ) -> Result<Permission, Failed> {
-        held_across_an_await().await;
-        Ok(Permission::Refused)
-    }
-
     async fn may_administer_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-        _change: &AdminChange<'_>,
+        _txn: TransactionRef<'_>,
+        _actor: AdminActor,
+        _request: AdminRequest<'_>,
     ) -> Result<Permission, Failed> {
         held_across_an_await().await;
         Ok(Permission::Refused)

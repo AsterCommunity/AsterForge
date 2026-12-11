@@ -50,7 +50,7 @@ pub(super) async fn administer_with(
             match store.lock_for_admin(auth, by, target, recency).await? {
                 AdminLock::Held(held) => Admin::Held {
                     target: held.target().clone(),
-                    actor: held.actor(),
+                    actor: held.actor().account(),
                     witness: held.auth().account(),
                 },
                 AdminLock::SignInAgain => Admin::SignInAgain,

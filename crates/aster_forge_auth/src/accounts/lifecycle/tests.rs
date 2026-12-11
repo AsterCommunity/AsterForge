@@ -219,9 +219,10 @@ fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
         Need::MayAdminister { ask, .. } if declined_before => {
             pick(ask, &[Permission::Allowed], choice)
         }
-        Need::MayAdminister { ask, .. } | Need::MayDelete(ask) | Need::MayReleaseName(ask) => {
-            pick(ask, &permissions, choice)
-        }
+        Need::MayAdminister { ask, .. }
+        | Need::MayCreate(ask)
+        | Need::MayDelete(ask)
+        | Need::MayReleaseName(ask) => pick(ask, &permissions, choice),
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -284,7 +285,11 @@ fn every(
     for state in states() {
         let events = events()
             .into_iter()
-            .chain(creations.iter().map(Event::Create))
+            .chain(
+                creations
+                    .iter()
+                    .map(|new| Event::Create { new, allowed: None }),
+            )
             .chain(
                 batches
                     .iter()
@@ -304,10 +309,10 @@ fn every(
 fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
     match event {
         Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
+        Event::Create { .. } => vec![AdminAction::Create],
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::Create(_)
-        | Event::RemoveUnactivated { .. }
+        Event::RemoveUnactivated { .. }
         | Event::FinishAccessReview { .. }
         | Event::SignIn { .. } => Vec::new(),
     }
@@ -368,7 +373,7 @@ fn transition_invariants(
 ) {
     let effects = &transition.effects;
     // Only a creation makes an account live from none, and a creation only that.
-    if let Event::Create(new) = event {
+    if let Event::Create { new, .. } = event {
         creation_invariants(state, new, transition, context);
         return;
     }
@@ -573,7 +578,7 @@ fn creation_invariants(
             writes: vec![Write::Create {
                 must_change_password: new.must_change_password,
             }],
-            audits: vec![Audit::of(AccountEvent::CreatedByAdministrator)],
+            audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
             ..Effects::default()
         },
         "{}",

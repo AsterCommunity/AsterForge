@@ -7,7 +7,7 @@ use std::future::Future;
 use super::AccountFlows;
 use super::error::FlowError;
 use super::execute::Executed;
-use super::hooks::AccountHooks;
+use super::hooks::{AccountHooks, AdminRequest};
 use crate::accounts::lifecycle::{
     self, Decision, DeletedName, Effects, Event, Live, NameAfterDeletion, Need, Reason, State,
     Transition,

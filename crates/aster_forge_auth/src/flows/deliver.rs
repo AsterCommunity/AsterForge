@@ -553,9 +553,9 @@ impl<H: AccountHooks> Inner<H> {
     /// The audit row of `audit`, composed by the product and written by Forge in `txn`, under the
     /// event's own key. `None` from the product (its audit scope declines the entry) writes
     /// nothing, and the transaction goes on.
-    pub(super) async fn audit_in<S>(
+    pub(super) async fn audit_in<S, A>(
         &self,
-        txn: &AuthTxn<'_, S>,
+        txn: &AuthTxn<'_, S, A>,
         audit: &FlowAudit<'_>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {

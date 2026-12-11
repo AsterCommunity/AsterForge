@@ -243,8 +243,8 @@ pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRe
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{
-    AccountHooks, AddressNotice, AdminRequest, AuditedAccount, CodeMail, ExternalStepMail, FlowAudit,
-    FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
+    AccountHooks, AddressNotice, AdminRequest, AuditedAccount, CodeMail, ExternalStepMail,
+    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{

@@ -6,15 +6,15 @@ use std::error::Error;
 use std::sync::Arc;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogStore};
-use aster_forge_auth::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
-use aster_forge_auth::accounts::{Account, DeletedAccount};
+use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
+use aster_forge_auth::accounts::{Account, AdminActor};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
+    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::stage::{Account as AccountStage, Identity};
@@ -27,6 +27,7 @@ use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
 use aster_forge_db::DbHandles;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+use aster_forge_db::transaction::TransactionRef;
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::id::RuntimeId;
@@ -89,7 +90,7 @@ impl AccountHooks for Product {
             user_id: audit.actor().map_or(0, AccountId::get),
             action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),
-            entity_id: Some(audit.account().id().get()),
+            entity_id: audit.account().id().map(AccountId::get),
             entity_name: None,
             details: None,
             ip_address: None,
@@ -158,30 +159,12 @@ impl AccountHooks for Product {
         std::future::ready(Ok(()))
     }
 
-    fn may_delete_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-    ) -> impl Future<Output = Result<Permission, NoMail>> + Send {
-        std::future::ready(Ok(Permission::Allowed))
-    }
-
-    fn may_release_name_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<Permission, NoMail>> + Send {
-        std::future::ready(Ok(Permission::Allowed))
-    }
-
+    /// One rule for every administrator's request; this product lets its route guard decide.
     fn may_administer_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-        _change: &AdminChange<'_>,
+        _txn: TransactionRef<'_>,
+        _actor: AdminActor,
+        _request: AdminRequest<'_>,
     ) -> impl Future<Output = Result<Permission, NoMail>> + Send {
         std::future::ready(Ok(Permission::Allowed))
     }

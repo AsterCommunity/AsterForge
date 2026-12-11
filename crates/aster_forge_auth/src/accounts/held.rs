@@ -97,6 +97,9 @@ pub enum Created<'t> {
     /// The acting administrator's session has ended, its sign-in is not as recent as the
     /// product asked, or it may no longer sign in. Nothing was written.
     SignInAgain,
+    /// The product's `AccountHooks::may_administer_in` refused it (`AdminRequest::Create`):
+    /// audited, nothing else written (the name not claimed).
+    Refused,
 }
 
 /// A creation whose address a live account has, in the creating transaction, which claimed its
