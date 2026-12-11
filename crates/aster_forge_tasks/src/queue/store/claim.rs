@@ -110,7 +110,7 @@ impl TaskStore {
                     Err(error) => {
                         aster_forge_logging::warn!(
                             task_id = id,
-                            error = %error,
+                            error = &error as &dyn std::error::Error,
                             "a task that does not decode was set aside by the claim"
                         );
                         continue;
