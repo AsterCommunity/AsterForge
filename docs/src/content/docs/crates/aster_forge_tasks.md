@@ -120,7 +120,7 @@ claim 先锁 lane 行，锁后读时钟，统计该 lane 各 kind 仍持有有�
 
 锁顺序：lane 行先于任务行，任务行先于产品事务里碰的产品行。
 
-`TaskStoreError`：`InvalidEntry { field: TaskField, problem: TaskFieldProblem }`（空的 display name；空或超过 191 字符的 dedupe key / target / subject；payload、输出、saved state 或 steps 超过 4 MiB 时为 `TooLarge`，在任何语句之前拒绝；名字、状态文本、错误码和失败消息经 `aster_forge_db::text::FreeText` 按列截断、NUL 换成 U+FFFD，不拒绝）、`Clock`、`AfterInsert`（行已写入但打时间戳失败，回滚）、`CorruptRow { id, column }`、`Database`。
+`TaskStoreError`：`InvalidEntry { field: TaskField, problem: TaskFieldProblem }`（空的 display name；空或超过 191 字符的 dedupe key / target / subject；payload、输出、saved state 或 steps 超过 4 MiB 时为 `TooLarge`，在任何语句之前拒绝；名字、状态文本、错误码和失败消息经 `aster_forge_utils::text::FreeText` 按列截断、NUL 换成 U+FFFD，不拒绝）、`Clock`、`AfterInsert`（行已写入但打时间戳失败，回滚）、`CorruptRow { id, column }`、`Database`。
 
 ### 旧表导入
 

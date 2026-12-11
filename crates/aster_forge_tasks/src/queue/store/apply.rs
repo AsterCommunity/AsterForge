@@ -17,10 +17,10 @@ use std::time::Duration;
 
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::retry::RetryConfig;
-use aster_forge_db::text::FreeText;
 use aster_forge_db::transaction::{Attempt, InTransaction, with_transaction_retrying};
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::text::FreeText;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};

@@ -17,9 +17,9 @@ use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
-use aster_forge_db::text::FreeText;
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::text::FreeText;
 use aster_forge_utils::time::TimestampProblem;
 use sea_orm::DatabaseConnection;
 

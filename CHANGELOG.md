@@ -94,7 +94,7 @@ cutover: stop old instances before the new one migrates. (#139)
   purge logs when the namespace's count of such rows changes. A missing lane row is created
   in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
   claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
-  free text goes through `aster_forge_db::text::FreeText`; the JSON and message columns are
+  free text goes through `aster_forge_utils::text::FreeText`; the JSON and message columns are
   `ddl::large_text` (`mediumtext` on `MySQL`), and `TaskStore` needs a `max_allowed_packet` of
   16 MiB. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
   rows written outside the store and database failures. The product-facing queue (task kinds,
