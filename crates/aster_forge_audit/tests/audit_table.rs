@@ -339,6 +339,7 @@ async fn contract(backend: Backend) {
     facade_round_trip(backend).await;
     counts_at_their_bounds(backend).await;
     retention_deletes_strictly_older_rows(backend).await;
+    retention_deletes_in_bounded_batches(backend).await;
     cursor_pages_filter_and_clamp(backend).await;
     cursor_pages_follow_every_order(backend).await;
     a_rebuilt_cursor_continues_the_order(backend).await;
@@ -491,8 +492,8 @@ use csv_export::{
 };
 use facade::{
     a_create_is_stamped_after_its_insert, counts_at_their_bounds, cursor_pages_filter_and_clamp,
-    facade_round_trip, invalid_requests_write_nothing, retention_deletes_strictly_older_rows,
-    writes_follow_the_product_transaction,
+    facade_round_trip, invalid_requests_write_nothing, retention_deletes_in_bounded_batches,
+    retention_deletes_strictly_older_rows, writes_follow_the_product_transaction,
 };
 #[cfg(feature = "database-container-tests")]
 use idempotency::a_retry_in_an_older_snapshot;

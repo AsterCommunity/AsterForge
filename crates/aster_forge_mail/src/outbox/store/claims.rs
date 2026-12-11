@@ -194,20 +194,20 @@ impl MailOutboxStore {
             .add(claimable_condition(now));
         let claimed = update_row(&self.db, listed.id, fence, |update| {
             update
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Processing.to_value()),
-            )
-            .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
-            .col_expr(Column::ClaimStaleAt, Expr::value(Some(claim_stale_at)))
-            .col_expr(Column::UpdatedAt, Expr::value(now))
-            .col_expr(Column::StateVersion, Expr::value(state_version))
-            // For operators only: the fence is the version alone, so a takeover by this same
-            // instance still ends the earlier claim.
-            .col_expr(
-                Column::ClaimedBy,
-                Expr::value(Some(ClaimantColumn(self.instance.clone()))),
-            )
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Processing.to_value()),
+                )
+                .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
+                .col_expr(Column::ClaimStaleAt, Expr::value(Some(claim_stale_at)))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+                .col_expr(Column::StateVersion, Expr::value(state_version))
+                // For operators only: the fence is the version alone, so a takeover by this same
+                // instance still ends the earlier claim.
+                .col_expr(
+                    Column::ClaimedBy,
+                    Expr::value(Some(ClaimantColumn(self.instance.clone()))),
+                )
         })
         .await?;
         if claimed != 1 {
@@ -242,26 +242,26 @@ impl MailOutboxStore {
     ) -> Result<MailOutboxMark> {
         let marked = update_row(&self.db, fence.id, fence.held(), |update| {
             update
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Sent.to_value()),
-            )
-            .col_expr(Column::SentAt, Expr::value(Some(sent_at)))
-            .col_expr(
-                Column::ProcessingStartedAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(
-                Column::ClaimStaleAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(Column::LastError, Expr::value(Option::<String>::None))
-            .col_expr(
-                Column::PayloadJson,
-                Expr::value(StoredMailPayload::CLEARED_JSON),
-            )
-            .col_expr(Column::UpdatedAt, Expr::value(sent_at))
-            .col_expr(Column::StateVersion, Expr::value(fence.released()))
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Sent.to_value()),
+                )
+                .col_expr(Column::SentAt, Expr::value(Some(sent_at)))
+                .col_expr(
+                    Column::ProcessingStartedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(
+                    Column::ClaimStaleAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::LastError, Expr::value(Option::<String>::None))
+                .col_expr(
+                    Column::PayloadJson,
+                    Expr::value(StoredMailPayload::CLEARED_JSON),
+                )
+                .col_expr(Column::UpdatedAt, Expr::value(sent_at))
+                .col_expr(Column::StateVersion, Expr::value(fence.released()))
         })
         .await?;
         Ok(mark(marked))
@@ -278,23 +278,23 @@ impl MailOutboxStore {
     ) -> Result<MailOutboxMark> {
         let marked = update_row(&self.db, fence.id, fence.held(), |update| {
             update
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Retry.to_value()),
-            )
-            .col_expr(Column::AttemptCount, Expr::value(attempt_count))
-            .col_expr(Column::NextAttemptAt, Expr::value(next_attempt_at))
-            .col_expr(
-                Column::ProcessingStartedAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(
-                Column::ClaimStaleAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(Column::LastError, Expr::value(Some(last_error)))
-            .col_expr(Column::UpdatedAt, Expr::value(now))
-            .col_expr(Column::StateVersion, Expr::value(fence.released()))
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Retry.to_value()),
+                )
+                .col_expr(Column::AttemptCount, Expr::value(attempt_count))
+                .col_expr(Column::NextAttemptAt, Expr::value(next_attempt_at))
+                .col_expr(
+                    Column::ProcessingStartedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(
+                    Column::ClaimStaleAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::LastError, Expr::value(Some(last_error)))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+                .col_expr(Column::StateVersion, Expr::value(fence.released()))
         })
         .await?;
         Ok(mark(marked))
@@ -311,27 +311,27 @@ impl MailOutboxStore {
     ) -> Result<MailOutboxMark> {
         let marked = update_row(&self.db, fence.id, fence.held(), |update| {
             update
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Failed.to_value()),
-            )
-            .col_expr(Column::AttemptCount, Expr::value(attempt_count))
-            .col_expr(Column::NextAttemptAt, Expr::value(failed_at))
-            .col_expr(
-                Column::ProcessingStartedAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(
-                Column::ClaimStaleAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(Column::LastError, Expr::value(Some(last_error)))
-            .col_expr(
-                Column::PayloadJson,
-                Expr::value(StoredMailPayload::CLEARED_JSON),
-            )
-            .col_expr(Column::UpdatedAt, Expr::value(failed_at))
-            .col_expr(Column::StateVersion, Expr::value(fence.released()))
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Failed.to_value()),
+                )
+                .col_expr(Column::AttemptCount, Expr::value(attempt_count))
+                .col_expr(Column::NextAttemptAt, Expr::value(failed_at))
+                .col_expr(
+                    Column::ProcessingStartedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(
+                    Column::ClaimStaleAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::LastError, Expr::value(Some(last_error)))
+                .col_expr(
+                    Column::PayloadJson,
+                    Expr::value(StoredMailPayload::CLEARED_JSON),
+                )
+                .col_expr(Column::UpdatedAt, Expr::value(failed_at))
+                .col_expr(Column::StateVersion, Expr::value(fence.released()))
         })
         .await?;
         Ok(mark(marked))

@@ -940,7 +940,8 @@ async fn ensure_defaults_in(
     // at a time, in key order, still carrying a retired key under the lock. The keys read first
     // name the ones that were stored in the log, not every deprecated key. Keys compare byte for
     // byte, so only the listed spellings are deleted.
-    let (deprecated_deleted, deleted_keys) = delete_retired_keys(txn, config.deprecated_keys).await?;
+    let (deprecated_deleted, deleted_keys) =
+        delete_retired_keys(txn, config.deprecated_keys).await?;
 
     let mut inserted: usize = 0;
     for seed in seeds {

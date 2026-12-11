@@ -510,11 +510,16 @@ async fn release_lease(
     fence: &RuntimeLeaseFence,
     now: DateTime<Utc>,
 ) -> aster_forge_db::Result<()> {
-    update_row(db, fence.lease_id.as_str(), fence_condition(fence), |update| {
-        update
-            .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
-            .col_expr(Column::UpdatedAt, Expr::value(now))
-    })
+    update_row(
+        db,
+        fence.lease_id.as_str(),
+        fence_condition(fence),
+        |update| {
+            update
+                .col_expr(Column::ExpiresAt, Expr::value(released_expires_at()))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+        },
+    )
     .await?;
 
     Ok(())

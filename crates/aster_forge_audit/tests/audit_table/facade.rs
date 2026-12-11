@@ -6,6 +6,8 @@
     reason = "test code: a panic fails the test"
 )]
 
+use std::num::NonZeroU32;
+
 use super::*;
 
 /// Every field at its limit and extreme ids read back unchanged, each row dated with the store
@@ -159,8 +161,8 @@ pub(super) async fn counts_at_their_bounds(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Retention deletes the rows created strictly before the store's reading minus the retention,
-/// in one statement; a retention reaching back before the Unix epoch deletes nothing, and a
+/// Retention deletes the rows created strictly before the store's reading minus the retention;
+/// a retention reaching back before the Unix epoch deletes nothing, and a
 /// reading no backend stores deletes nothing and is `Clock`.
 pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
     use chrono::TimeZone as _;
@@ -182,14 +184,14 @@ pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
     assert!(matches!(
         store
             .at(before_epoch)
-            .delete_expired(std::time::Duration::ZERO)
+            .delete_expired(std::time::Duration::ZERO, NonZeroU32::MAX)
             .await,
         Err(AuditLogStoreError::Clock(_))
     ));
     assert_eq!(
         store
             .at(start + Duration::days(1))
-            .delete_expired(std::time::Duration::MAX)
+            .delete_expired(std::time::Duration::MAX, NonZeroU32::MAX)
             .await
             .expect("delete nothing"),
         0,
@@ -198,8 +200,20 @@ pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
     // Ninety days after `start`, a ninety-day retention reaches back exactly to `start`.
     let retention = std::time::Duration::from_hours(90 * 24);
     let later = store.at(start + Duration::days(90));
-    assert_eq!(later.delete_expired(retention).await.expect("delete"), 1);
-    assert_eq!(later.delete_expired(retention).await.expect("again"), 0);
+    assert_eq!(
+        later
+            .delete_expired(retention, NonZeroU32::MAX)
+            .await
+            .expect("delete"),
+        1
+    );
+    assert_eq!(
+        later
+            .delete_expired(retention, NonZeroU32::MAX)
+            .await
+            .expect("again"),
+        0
+    );
     assert_eq!(
         count_rows(&db, TABLE).await,
         1,
@@ -432,6 +446,63 @@ pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
         "read after the insert, not when the create started"
     );
     assert_eq!(stored_entries(&store).await, [entry]);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Retention deletes at most `limit` rows per call, oldest first, in batches of 256 keys: a call
+/// over more than one batch deletes them all, a call that deletes fewer than `limit` has left no
+/// expired row, and the rows inside the retention stay.
+pub(super) async fn retention_deletes_in_bounded_batches(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    let start = at(10, 0);
+    // 300 expired rows (more than one batch), one microsecond apart, and one fresh row.
+    let mut rows: Vec<_> = (0..300_i64)
+        .map(|offset| (request("login"), start + Duration::microseconds(offset)))
+        .collect();
+    rows.push((request("login"), start + Duration::days(2)));
+    store
+        .create_many(accepted(rows).await)
+        .await
+        .expect("fixtures");
+    let retention = std::time::Duration::from_hours(24);
+    let later = store.at(start + Duration::days(2));
+    let limit = |rows: u32| NonZeroU32::new(rows).expect("non-zero");
+
+    // The limit holds, and the oldest rows go first.
+    assert_eq!(
+        later
+            .delete_expired(retention, limit(10))
+            .await
+            .expect("ten"),
+        10
+    );
+    let oldest = later
+        .count_created_between_with_actions(start, start + Duration::microseconds(10), &["login"])
+        .await
+        .expect("count the oldest");
+    assert_eq!(oldest, 0, "the ten oldest rows went first");
+    // Past one batch: 256 then 34, in one call.
+    assert_eq!(
+        later
+            .delete_expired(retention, limit(1000))
+            .await
+            .expect("the rest"),
+        290
+    );
+    assert_eq!(
+        later
+            .delete_expired(retention, limit(1000))
+            .await
+            .expect("none left"),
+        0
+    );
+    assert_eq!(
+        count_rows(&db, TABLE).await,
+        1,
+        "the row inside the retention stays"
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }
