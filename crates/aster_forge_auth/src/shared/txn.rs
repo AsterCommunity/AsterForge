@@ -164,7 +164,8 @@ impl Precedes<Identity> for Provider {}
 ///
 /// ```compile_fail,E0451
 /// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open}};
-/// # fn build(txn: &sea_orm::DatabaseTransaction) {
+/// # use aster_forge_db::transaction::TransactionRef;
+/// # fn build(txn: TransactionRef<'_>) {
 /// let _forged = AuthTxn::<Open, NoAccount> { txn, holder: NoAccount, stage: std::marker::PhantomData };
 /// # }
 /// ```
@@ -200,7 +201,7 @@ impl Precedes<Identity> for Provider {}
 /// # }
 /// ```
 ///
-/// ```compile_fail,E0308
+/// ```compile_fail,E0599
 /// # use aster_forge_auth::{AuthTxn, stage::Account};
 /// # fn order(account: AuthTxn<'_, Account>) {
 /// let _kept: AuthTxn<'_, Account> = account.clone();

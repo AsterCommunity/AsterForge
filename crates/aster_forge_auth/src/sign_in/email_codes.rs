@@ -33,7 +33,10 @@ use crate::verification::VerificationTokenStore;
 /// ```
 ///
 /// ```compile_fail,E0451
-/// let _ = aster_forge_auth::sign_in::EmailCodes { offered: None };
+/// # fn forge(account: aster_forge_auth::AccountId) {
+/// // The sign-in id's type is crate-private: no value of it can be named here.
+/// let _ = aster_forge_auth::sign_in::EmailCodes { account, sign_in: todo!(), offered: None };
+/// # }
 /// ```
 pub struct EmailCodes<'a> {
     account: AccountId,
