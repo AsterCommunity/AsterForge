@@ -133,6 +133,8 @@ Adding or changing a public API normally requires documentation updates. Each cr
 
 When code and documentation disagree, determine whether the code is wrong or the documentation is stale. Do not update only one side by reflex.
 
+A PR that changes a public API a product implements or names (a hook trait, a generic parameter or lock-stage type in a signature, a required feature) states in its body which [adoption cost](docs/src/content/docs/en/adoption-cost.md) measure it changes and why, and updates the measured product's table once the change reaches that product (#691).
+
 The documentation site is Astro Starlight under `docs/` (content in `docs/src/content/docs/`, Chinese at the root and English under `en/`; pages missing in English fall back to the Chinese page). Run `bun run docs:build` in `docs/` after documentation changes: it validates Markdown links and runs `scripts/check-routes.mjs` (every page and legacy URL resolves, every crate links to docs.rs). The Rust API reference is docs.rs, not this site:
 
 - A new or removed workspace crate must be registered in `docs/src/lib/crates.ts`; the build fails when the list drifts from the Cargo workspace or from the `crates/*.md` guide pages.
