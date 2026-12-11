@@ -24,7 +24,7 @@ pub const MAX_LOGIN_BACKOFF_DOUBLINGS: u32 = 16;
 const IPV6_SOURCE_NETWORK_MASK: u128 = u128::MAX << 64;
 
 /// The default attempt bucket of each identifier: 5 attempts at once, then one every 2 seconds
-/// (the bucket AsterYggdrasil kept in front of `authenticate`).
+/// (the bucket the Yggdrasil product kept in front of `authenticate`).
 const DEFAULT_ACCOUNT_LIMIT: GcraLimitConfig = account_limit(2, 5);
 
 #[expect(
