@@ -76,14 +76,14 @@ pub enum IfStateCondition {
     Token {
         /// Submitted lock token value.
         value: String,
-        /// Whether the condition is negated with `Not`.
+        /// Whether the condition holds on a match or, with `Not`, on no match.
         sense: IfConditionSense,
     },
     /// An entity-tag condition.
     Etag {
         /// Submitted entity-tag value.
         value: String,
-        /// Whether the condition is negated with `Not`.
+        /// Whether the condition holds on a match or, with `Not`, on no match.
         sense: IfConditionSense,
     },
 }

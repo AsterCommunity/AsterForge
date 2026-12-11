@@ -18,7 +18,8 @@ use http::{HeaderMap, HeaderValue, StatusCode};
 use crate::methods::lock::{enforce_parent_unlocked, enforce_unlocked, write_error_response};
 use crate::methods::patch::{DavWritePreconditionError, enforce_write_precondition};
 use crate::methods::resource::{
-    enforce_parent_collection, parent_collection_error_response, resolve_parent,
+    created_or_replaced, enforce_parent_collection, parent_collection_error_response,
+    resolve_parent,
 };
 use crate::ports::backend::{
     DavBackendError, DavBackendErrorKind, DavEntityTag, DavLockSystem, DavMetaData,
@@ -556,10 +557,11 @@ pub(crate) fn put_success_response(
     prefix: &str,
     path: &DavPath,
 ) -> Result<DavResponse, DavPutResponseError> {
-    if plan.resource_before == Existence::Exists {
-        return Ok(DavResponse::empty(StatusCode::NO_CONTENT));
+    let status = created_or_replaced(plan.resource_before);
+    let mut response = DavResponse::empty(status);
+    if status != StatusCode::CREATED {
+        return Ok(response);
     }
-    let mut response = DavResponse::empty(StatusCode::CREATED);
     #[expect(
         clippy::map_err_ignore,
         reason = "`InvalidHeaderValue` only says the href is no header value, which the unit error \

@@ -2035,7 +2035,8 @@ cutover: stop old instances before the new one migrates. (#139)
   `if_none_match_header_matches`, `if_match_headers_match` and `if_none_match_headers_match` take
   `resource: Existence` instead of `resource_exists: bool` and return `EtagMatch` (the `_headers_`
   forms `Option<EtagMatch>`, `None` without the header) instead of `bool` / `Option<bool>`;
-  `if_match_headers_have_strong_tag` returns `Option<IfMatchStrength>`.
+  `if_match_headers_have_strong_tag` is renamed `if_match_headers_strength` and returns
+  `Option<IfMatchStrength>`.
   `aster_forge_utils::url::normalize_origin` and `normalize_origin_with_additional_schemes` take
   `OriginWildcard::{Allowed, Refused}` instead of `allow_wildcard: bool`. In
   `aster_forge_webdav`, every "did it exist" flag is an `Existence` named for when it was observed:
@@ -2047,7 +2048,7 @@ cutover: stop old instances before the new one migrates. (#139)
   `path::child_relative_path` take a `DavResourceKind` instead of `is_collection: bool`.
   `IfStateCondition::{Token, Etag}` carry `sense: IfConditionSense::{Matches, Not}` instead of
   `negated: bool`. `DavStreamOutcome::{Cancelled, Failed}` and `DavMultiStatusProgress` carry
-  `response: DavResponseStart::{NotStarted, Started}` instead of `response_started: bool`.
+  `response_start: DavResponseStart::{NotStarted, Started}` instead of `response_started: bool`.
   `plan_atomic_proppatch` takes `DavPropertyProtection::{Protected, Writable}` items, and
   `is_protected_live_property` is replaced by `live_property_protection`, which returns one.
 

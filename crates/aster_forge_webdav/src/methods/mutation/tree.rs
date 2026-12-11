@@ -30,8 +30,8 @@ pub struct DavTreeTransfer<'a> {
 pub enum DavTreeTransferOutcome {
     /// The complete transfer committed.
     Committed {
-        /// Whether the transfer replaced an existing destination: 204 instead of 201 (RFC 4918
-        /// §9.8.5 and §9.9.4).
+        /// Whether the destination existed before the transfer: `Exists` (the transfer replaced
+        /// it) is 204, `Missing` is 201 (RFC 4918 §9.8.5 and §9.9.4).
         destination_before: Existence,
     },
     /// Nothing was written, and the transfer runs node by node instead.

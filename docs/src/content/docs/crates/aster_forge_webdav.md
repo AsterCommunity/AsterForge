@@ -658,7 +658,7 @@ let response = aster_forge_webdav::wire::multistatus::multistatus_stream_respons
 `DavMultiStatusError` 保留 item/property/output limit、source backend failure、取消、XML 和
 sink write failure 分类，并携带 `DavMultiStatusProgress`。stream 在取得第一个有效 item 前先
 轮询 source，因此首项前的 backend failure 或 cancellation 明确标记为
-`response = DavResponseStart::NotStarted`；一旦 body chunk 已交给 transport，后续错误标记为部分响应，只能
+`response_start = DavResponseStart::NotStarted`；一旦 body chunk 已交给 transport，后续错误标记为部分响应，只能
 终止 stream。完整文档 helper 尚未交给 transport，调用方仍可在自己的 response boundary 映射
 完整错误响应。
 

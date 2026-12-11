@@ -193,7 +193,7 @@ WebDAV 或内部传输协议应在自己的响应边界映射错误和选择读�
 - `try_format_entity_tag(value)`
 - `if_match_header_matches(raw, resource, current_etag)`、`if_none_match_header_matches(raw, resource, current_etag)`：`resource` 是 `Existence::{Exists, Missing}`，结果是 `EtagMatch::{Matched, NotMatched}`
 - `if_match_headers_match`、`if_none_match_headers_match`：同上，作用于整个 `HeaderMap`；没有该 header 时返回 `None`
-- `if_match_headers_have_strong_tag`：`IfMatchStrength::{StrongTag, NoStrongTag}`，没有 `If-Match` 时返回 `None`
+- `if_match_headers_strength`：`IfMatchStrength::{StrongTag, NoStrongTag}`，没有 `If-Match` 时返回 `None`
 
 该模块实现 transport-neutral 的 HTTP conditional request 基础语义：`If-Match` 使用强
 ETag 比较，`If-None-Match` 使用弱比较，二者都支持 `*`；有界空成员会被忽略，零成员

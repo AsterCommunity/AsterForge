@@ -122,12 +122,12 @@ pub enum DavStreamOutcome {
     /// Stream was cancelled before or while draining.
     Cancelled {
         /// Whether response bytes had already started reaching the client.
-        response: DavResponseStart,
+        response_start: DavResponseStart,
     },
     /// Stream terminated with an error before or while draining.
     Failed {
         /// Whether response bytes had already started reaching the client.
-        response: DavResponseStart,
+        response_start: DavResponseStart,
     },
 }
 

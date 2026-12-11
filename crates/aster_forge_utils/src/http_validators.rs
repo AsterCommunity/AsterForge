@@ -32,7 +32,7 @@ pub enum EtagMatch {
 }
 
 /// Whether an `If-Match` field names at least one strong entity-tag
-/// ([`if_match_headers_have_strong_tag`]).
+/// ([`if_match_headers_strength`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IfMatchStrength {
     /// At least one listed tag is strong.
@@ -187,7 +187,7 @@ pub fn if_match_headers_match(
 ///
 /// Returns [`HttpValidatorError::InvalidEtagList`] when the combined `If-Match` value is malformed
 /// or exceeds the parser's element limit.
-pub fn if_match_headers_have_strong_tag(
+pub fn if_match_headers_strength(
     headers: &HeaderMap,
 ) -> Result<Option<IfMatchStrength>, HttpValidatorError> {
     let Some(raw) = combined_header_bytes(headers, IF_MATCH) else {
@@ -436,7 +436,7 @@ mod tests {
     use super::{
         EtagMatch, Existence, HttpValidatorError, IfMatchStrength, MAX_ETAG_LIST_ELEMENTS,
         MAX_HTTP_DATE_EPOCH_SECONDS, http_date_epoch_seconds, if_match_header_matches,
-        if_match_headers_have_strong_tag, if_match_headers_match, if_none_match_header_matches,
+        if_match_headers_match, if_match_headers_strength, if_none_match_header_matches,
         if_none_match_headers_match, parse_http_date, try_format_entity_tag, try_format_http_date,
         validate_http_date,
     };
@@ -475,7 +475,7 @@ mod tests {
     #[test]
     fn strong_if_match_detection_distinguishes_tags_wildcard_and_absence() {
         let mut headers = HeaderMap::new();
-        assert_eq!(if_match_headers_have_strong_tag(&headers), Ok(None));
+        assert_eq!(if_match_headers_strength(&headers), Ok(None));
 
         for (raw, expected) in [
             ("*", IfMatchStrength::NoStrongTag),
@@ -485,15 +485,12 @@ mod tests {
             ("\"strong\"", IfMatchStrength::StrongTag),
         ] {
             headers.insert(IF_MATCH, HeaderValue::from_str(raw).expect("If-Match"));
-            assert_eq!(
-                if_match_headers_have_strong_tag(&headers),
-                Ok(Some(expected))
-            );
+            assert_eq!(if_match_headers_strength(&headers), Ok(Some(expected)));
         }
 
         headers.insert(IF_MATCH, HeaderValue::from_static("bare-etag"));
         assert_eq!(
-            if_match_headers_have_strong_tag(&headers),
+            if_match_headers_strength(&headers),
             Err(HttpValidatorError::InvalidEtagList)
         );
     }

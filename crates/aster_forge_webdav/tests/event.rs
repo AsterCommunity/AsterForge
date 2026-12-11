@@ -118,7 +118,7 @@ fn completed_event_preserves_every_typed_observation_without_string_payloads() {
         backend_call_count: Some(7),
         protocol_failure: Some(DavProtocolFailureClass::Transport),
         stream: Some(DavStreamOutcome::Failed {
-            response: DavResponseStart::Started,
+            response_start: DavResponseStart::Started,
         }),
     };
     let event = DavEvent::completed_with_observations(
@@ -145,16 +145,16 @@ fn stream_and_protocol_failure_enums_cover_all_observation_classes() {
         [
             DavStreamOutcome::Completed,
             DavStreamOutcome::Cancelled {
-                response: DavResponseStart::NotStarted,
+                response_start: DavResponseStart::NotStarted,
             },
             DavStreamOutcome::Cancelled {
-                response: DavResponseStart::Started,
+                response_start: DavResponseStart::Started,
             },
             DavStreamOutcome::Failed {
-                response: DavResponseStart::NotStarted,
+                response_start: DavResponseStart::NotStarted,
             },
             DavStreamOutcome::Failed {
-                response: DavResponseStart::Started,
+                response_start: DavResponseStart::Started,
             },
         ]
         .len(),

@@ -89,7 +89,7 @@ impl Default for DavMultiStatusLimits {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DavMultiStatusProgress {
     /// Whether at least one body chunk was handed to the transport already.
-    pub response: DavResponseStart,
+    pub response_start: DavResponseStart,
     /// Number of `<D:response>` items fully serialized before the stop.
     pub emitted_items: usize,
     /// Number of XML bytes written to the sink before the stop.
@@ -401,7 +401,7 @@ impl Stream for StreamingMultiStatus {
     fn poll_next(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         loop {
             if let Some(chunk) = self.pending.pop_front() {
-                self.progress.response = DavResponseStart::Started;
+                self.progress.response_start = DavResponseStart::Started;
                 self.progress.emitted_bytes =
                     self.progress.emitted_bytes.saturating_add(chunk.len());
                 return Poll::Ready(Some(Ok(chunk)));
@@ -432,7 +432,7 @@ impl Stream for StreamingMultiStatus {
                     };
                     let result = writer.append(item);
                     if let Err(mut error) = result {
-                        error.progress.response = self.progress.response;
+                        error.progress.response_start = self.progress.response_start;
                         error.progress.emitted_bytes = self.progress.emitted_bytes;
                         self.done = true;
                         self.writer = None;
@@ -460,7 +460,7 @@ impl Stream for StreamingMultiStatus {
                             self.done = true;
                         }
                         Err(mut error) => {
-                            error.progress.response = self.progress.response;
+                            error.progress.response_start = self.progress.response_start;
                             error.progress.emitted_bytes = self.progress.emitted_bytes;
                             self.done = true;
                             return Poll::Ready(Some(Err(error)));
@@ -588,7 +588,7 @@ fn writer_progress<W: Write>(
 ) -> DavMultiStatusProgress {
     let emitted_bytes = writer.get_ref().written;
     DavMultiStatusProgress {
-        response: if emitted_bytes == 0 {
+        response_start: if emitted_bytes == 0 {
             DavResponseStart::NotStarted
         } else {
             DavResponseStart::Started

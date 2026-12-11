@@ -45,7 +45,7 @@ pub(crate) fn enforce_write_precondition(
     if policy == DavWritePrecondition::Optional {
         return Ok(());
     }
-    match http_validators::if_match_headers_have_strong_tag(headers) {
+    match http_validators::if_match_headers_strength(headers) {
         Ok(Some(IfMatchStrength::StrongTag)) => Ok(()),
         Ok(Some(IfMatchStrength::NoStrongTag) | None) => Err(DavWritePreconditionError::Required),
         Err(_) => Err(DavWritePreconditionError::Protocol(
