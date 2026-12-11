@@ -1999,22 +1999,9 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
-- **The account lifecycle is one explicit state machine (#676, part 1)** —
-  `aster_forge_auth::accounts::lifecycle`: an account's `State` (absent, live or deleted; a live
-  account's status, standing with its registration window, password, pending address and due
-  review), every `Event`, and the one transition function `next(state, &event) -> Decision`
-  (`Next(Transition { state, effects })`, `Refused(Refusal { reason, audits })`, or
-  `Need(fact)`, asked one at a time in the order the flow learns it). `Effects` is laid out in
-  the lock order, and the account flows' executor is the only writer besides two facts that
-  write as they are learned, as before (a rename's name claim, the second factors' removal);
-  it checks the account is then in the decided state. This part routes the
-  administration (`administer_in`), the deletion, the release of a name, the removal of an
-  account that never activated and the end of an access review through it, with behaviour
-  unchanged; the documentation's transition table is rendered from `next`.
-  **Breaking for the unreleased API:** `AdminChange`, `OtherWaysIn`, `AdminAction`,
-  `AccountEvent` and `NameAfterDeletion` move from `flows` to `accounts::lifecycle`;
-  `credentials::NewPasswordHash` is compiled with `accounts`; `FlowError::LifecycleMismatch` is
-  new (a decision a flow can't carry out: a Forge bug, the transaction rolls back).
+- **`AuditRecoveryError::InvalidKey` keeps the rule the key broke (breaking, #688)** — the variant
+  gains `problem: IdempotencyKeyError`, its `#[source]`, in place of dropping the parse error; a
+  pattern that names its fields adds `problem` or `..`.
 
 - **One way to configure a lease; the lease and schedule stores are the database stores (breaking,
   #640)** — `RuntimeLeaseConfig`'s fields are private: build it with `new(lease_id, owner_id)`

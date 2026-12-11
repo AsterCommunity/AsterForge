@@ -9,7 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use aster_forge_runtime::BufferedWriterState;
-use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -167,6 +167,9 @@ pub enum AuditRecoveryError {
     InvalidKey {
         /// The record's position in the file, from 0.
         index: usize,
+        /// The rule the key broke.
+        #[source]
+        problem: IdempotencyKeyError,
     },
     /// A record's time is not an RFC 3339 timestamp.
     #[error("audit recovery record {index} has an unreadable time")]
@@ -203,6 +206,10 @@ pub enum AuditRecoveryError {
 /// # Errors
 ///
 /// [`AuditRecoveryError`] for the first problem found; nothing is returned then.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "chrono's parse error is a third-party type a public error does not carry (R4), and it says only that the text is not RFC 3339"
+)]
 pub fn recovered(path: &Path) -> Result<Vec<AuditRecord>, AuditRecoveryError> {
     let bytes = std::fs::read(path).map_err(AuditRecoveryError::Read)?;
     let malformed = |error: serde_json::Error| AuditRecoveryError::Malformed {
@@ -225,7 +232,7 @@ pub fn recovered(path: &Path) -> Result<Vec<AuditRecord>, AuditRecoveryError> {
         .enumerate()
         .map(|(index, record)| {
             let idempotency_key = IdempotencyKey::parse(&record.idempotency_key)
-                .map_err(|_| AuditRecoveryError::InvalidKey { index })?;
+                .map_err(|problem| AuditRecoveryError::InvalidKey { index, problem })?;
             let created_at = DateTime::parse_from_rfc3339(&record.created_at)
                 .map_err(|_| AuditRecoveryError::UnreadableTime { index })?
                 .with_timezone(&Utc);
