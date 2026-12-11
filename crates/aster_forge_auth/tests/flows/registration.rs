@@ -302,6 +302,42 @@ async fn lock_factor(world: &World, factor: FirstFactor) -> Option<AccountId> {
     .expect("lock")
 }
 
+/// The first factor of an assumed registration of "bobby" whose transaction then rolled back:
+/// the product's own write failed after `register_in`.
+async fn rolled_back_factor(world: &World, flows: &AccountFlows<Hooks>) -> FirstFactor {
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("bobby")
+        .expect("username");
+    let email = NormalizedEmail::parse("bobby@example.com").expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    let rolled_back = std::sync::Mutex::new(None);
+    let refused = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let new = NewRegistration {
+            username: &username,
+            email: &email,
+            password: &hash,
+            standing: NewStanding::Assumed,
+        };
+        if let Registration::Created {
+            then: AfterRegistration::SignIn(factor),
+            ..
+        } = flows
+            .register_in(auth, new)
+            .await
+            .map_err(NotRegistered::Flow)?
+        {
+            *rolled_back.lock().expect("factor") = Some(factor);
+        }
+        Err::<(), _>(NotRegistered::ProductFailed)
+    })
+    .await;
+    assert!(matches!(refused, Err(NotRegistered::ProductFailed)));
+    rolled_back
+        .into_inner()
+        .expect("factor")
+        .expect("a first factor before the rollback")
+}
+
 /// An assumed registration's first factor signs the new account in without a second hash
 /// (#682): it locks as a password sign-in's would, for the new account at its first session
 /// version. A registration awaiting activation gets its mail instead (`register_as`). A factor of
@@ -333,37 +369,7 @@ pub(super) async fn an_assumed_registration_signs_in_with_its_first_factor(backe
     );
 
     // Rolled back: the factor names an account that never committed.
-    let username = UsernamePolicy::ASCII_4_TO_16
-        .parse("bobby")
-        .expect("username");
-    let email = NormalizedEmail::parse("bobby@example.com").expect("address");
-    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
-    let rolled_back = std::sync::Mutex::new(None);
-    let refused = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let new = NewRegistration {
-            username: &username,
-            email: &email,
-            password: &hash,
-            standing: NewStanding::Assumed,
-        };
-        if let Registration::Created {
-            then: AfterRegistration::SignIn(factor),
-            ..
-        } = flows
-            .register_in(auth, new)
-            .await
-            .map_err(NotRegistered::Flow)?
-        {
-            *rolled_back.lock().expect("factor") = Some(factor);
-        }
-        Err::<(), _>(NotRegistered::ProductFailed)
-    })
-    .await;
-    assert!(matches!(refused, Err(NotRegistered::ProductFailed)));
-    let factor = rolled_back
-        .into_inner()
-        .expect("factor")
-        .expect("a first factor before the rollback");
+    let factor = rolled_back_factor(&world, &flows).await;
     assert_eq!(
         lock_factor(&world, factor).await,
         None,
