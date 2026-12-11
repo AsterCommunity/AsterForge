@@ -10,7 +10,7 @@ use futures::FutureExt;
 use tokio::time::Instant;
 
 use super::log::FailureReport;
-use super::retry::{Alert, LaneFailure, Reported, Turn, delay};
+use super::retry::{Alert, LaneEnd, LaneFailure, Reported, RetryPace, Turn, delay};
 use super::{
     BufferedWriterEvent, BufferedWriterState, CommitRisk, Core, RecordAdmission, SinkReplay,
     WriteFailure, WriteFailureCause, WriteFailureClass,
@@ -27,6 +27,14 @@ pub(super) enum Lane {
 }
 
 impl Lane {
+    /// The other lane: the one a writer prefers after this one ran.
+    pub(super) const fn other(self) -> Self {
+        match self {
+            Self::Batch => Self::Direct,
+            Self::Direct => Self::Batch,
+        }
+    }
+
     const fn as_str(self) -> &'static str {
         match self {
             Self::Batch => "batch",
@@ -74,10 +82,7 @@ async fn run<T: Clone + Send + 'static, E: Send + Sync + 'static>(core: &Core<T,
             }
             continue;
         };
-        preferred = match lane {
-            Lane::Direct => Lane::Batch,
-            Lane::Batch => Lane::Direct,
-        };
+        preferred = lane.other();
         let count = items.len();
         let limit = match core.replay {
             // No limit only past the end of time, which a monotonic clock never reaches.
@@ -237,7 +242,7 @@ impl<T, E> Core<T, E> {
                     failure.clone(),
                     count,
                     self.replay,
-                    lifecycle,
+                    RetryPace::of(lifecycle),
                 );
                 if failure.class == WriteFailureClass::UnknownCommit {
                     state.may_have_committed = state.may_have_committed.max(count);
@@ -290,7 +295,7 @@ impl<T, E> Core<T, E> {
                     failure.clone(),
                     1,
                     self.replay,
-                    lifecycle,
+                    RetryPace::of(lifecycle),
                 );
                 if failure.class == WriteFailureClass::UnknownCommit {
                     pending.commit = CommitRisk::MayHaveCommitted;
@@ -340,15 +345,15 @@ impl<T, E> Core<T, E> {
                     failure,
                     1,
                     self.replay,
-                    BufferedWriterState::Draining,
+                    RetryPace::Soon,
                 ));
             }
             // No worker is left to run a scheduled retry.
             let reports = state
                 .failures()
                 .filter_map(|(lane, failure)| {
-                    let news = failure.end();
-                    news.then(|| FailureReport::new(Alert::Warn, lane.as_str(), failure))
+                    (failure.end() == LaneEnd::News)
+                        .then(|| FailureReport::new(Alert::Warn, lane.as_str(), failure))
                 })
                 .collect::<Vec<_>>();
             state.lifecycle = BufferedWriterState::Stopped;

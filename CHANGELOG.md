@@ -2030,7 +2030,7 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **Buffered writer reports are enums (breaking, #687)** — `aster_forge_runtime::BufferStopReport`
   carries `drain: DrainDeadline::{Met, Elapsed}` instead of `deadline_elapsed: bool`, and
-  `BufferedWriterSnapshot` carries `direct_commit: CommitRisk::{None, MayHaveCommitted}` instead of
+  `BufferedWriterSnapshot` carries `direct_commit: CommitRisk::{Clear, MayHaveCommitted}` instead of
   `direct_may_have_committed: bool`. `aster_forge_audit::AuditWriterPhaseError::DrainIncomplete`
   carries the same `drain: DrainDeadline`.
 

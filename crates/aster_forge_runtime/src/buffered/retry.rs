@@ -73,6 +73,35 @@ pub(super) struct LaneFailure<E> {
     panic_logged: bool,
 }
 
+/// When a failed lane retries ([`LaneFailure::after`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RetryPace {
+    /// After the jittered exponential delay.
+    Backoff,
+    /// After the shortest wait: a draining writer has little time left.
+    Soon,
+}
+
+impl RetryPace {
+    /// The pace of a writer in `lifecycle`.
+    pub(super) fn of(lifecycle: BufferedWriterState) -> Self {
+        if lifecycle == BufferedWriterState::Draining {
+            Self::Soon
+        } else {
+            Self::Backoff
+        }
+    }
+}
+
+/// Whether ending a lane's retries is news ([`LaneFailure::end`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LaneEnd {
+    /// Its retries ended, or its write was interrupted: log it.
+    News,
+    /// It was blocked, and reported when it failed.
+    AlreadyReported,
+}
+
 /// Whether a failure was already reported another way ([`LaneFailure::alert`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reported {
@@ -83,14 +112,13 @@ pub(super) enum Reported {
 
 impl<E> LaneFailure<E> {
     /// The failure of an attempt, the next one of `previous`'s hold if there is one. Only an
-    /// unknown commit of a sink that must not write it again is final. A draining writer has
-    /// little time left, so it retries after the shortest wait.
+    /// unknown commit of a sink that must not write it again is final. `pace` is when it retries.
     pub(super) fn after(
         previous: Option<&Self>,
         failure: WriteFailure<E>,
         records: usize,
         replay: SinkReplay,
-        lifecycle: BufferedWriterState,
+        pace: RetryPace,
     ) -> Self {
         let now = Instant::now();
         let failures = previous
@@ -105,7 +133,7 @@ impl<E> LaneFailure<E> {
             since: previous.map_or(now, |previous| previous.since),
             retry: repeatable.then(|| BufferedWriterRetry {
                 failures,
-                next_attempt_at: retry_at(now, lifecycle, failures),
+                next_attempt_at: retry_at(now, pace, failures),
             }),
             announced: previous.is_some_and(|previous| previous.announced),
             last_error: previous.and_then(|previous| previous.last_error),
@@ -119,9 +147,9 @@ impl<E> LaneFailure<E> {
     }
 
     /// How loud this failure is. [`Reported::Elsewhere`] is a failure already reported another
-    /// way: returned to its caller, or while the batch limit still recovers from an earlier one. A long hold is
-    /// an ERROR only once a single record failed too, which rules out the batch's size. A write
-    /// the writer's end interrupted is reported by [`Self::end`].
+    /// way: returned to its caller, or while the batch limit still recovers from an earlier one.
+    /// A long hold is an ERROR only once a single record failed too, which rules out the batch's
+    /// size. A write the writer's end interrupted is reported by [`Self::end`].
     pub(super) fn alert(&mut self, reported: Reported, lifecycle: BufferedWriterState) -> Alert {
         let draining = lifecycle == BufferedWriterState::Draining;
         let now = Instant::now();
@@ -159,10 +187,14 @@ impl<E> LaneFailure<E> {
         )
     }
 
-    /// Ends the retries with the writer. Whether that is news: a blocked lane was reported when
-    /// it failed.
-    pub(super) fn end(&mut self) -> bool {
-        self.retry.take().is_some() || self.interrupted()
+    /// Ends the retries with the writer, and says whether that is news: a blocked lane was
+    /// reported when it failed.
+    pub(super) fn end(&mut self) -> LaneEnd {
+        if self.retry.take().is_some() || self.interrupted() {
+            LaneEnd::News
+        } else {
+            LaneEnd::AlreadyReported
+        }
     }
 
     /// Makes a scheduled retry due now.
@@ -181,17 +213,16 @@ impl<E> LaneFailure<E> {
     }
 }
 
-/// When the retry after `failures` failures is due: at once while draining, otherwise after
-/// [`delay`].
+/// When the retry after `failures` failures is due: after the shortest wait for
+/// [`RetryPace::Soon`], otherwise after [`delay`].
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "an instant read now plus a delay capped at `MAX_DELAY` (5 s) cannot overflow"
 )]
-fn retry_at(now: Instant, lifecycle: BufferedWriterState, failures: u32) -> Instant {
-    now + if lifecycle == BufferedWriterState::Draining {
-        INITIAL_DELAY
-    } else {
-        delay(failures)
+fn retry_at(now: Instant, pace: RetryPace, failures: u32) -> Instant {
+    now + match pace {
+        RetryPace::Soon => INITIAL_DELAY,
+        RetryPace::Backoff => delay(failures),
     }
 }
 
@@ -228,8 +259,6 @@ impl BatchLimit {
         self.current
     }
 
-    /// Whether a failure may still be the last one's: the limit is reduced, or just grew back to
-    /// a size that may fail again.
     /// Whether a batch failure now is already reported: the limit still recovers from an
     /// earlier one, which was.
     pub(super) const fn reported(&self) -> Reported {

@@ -307,11 +307,10 @@ pub struct BufferedWriterSnapshot<E> {
 
 /// Whether a failed write may have committed: a sink attempt whose outcome is unknown
 /// ([`WriteFailureClass::UnknownCommit`]) leaves its records possibly in the database.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommitRisk {
     /// No attempt may have committed (or none failed).
-    #[default]
-    None,
+    Clear,
     /// Some attempt may have committed, whatever the last failure says.
     MayHaveCommitted,
 }
@@ -501,7 +500,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                 record: Admitted::now(item),
                 reply: Some(send),
                 failure: None,
-                commit: CommitRisk::None,
+                commit: CommitRisk::Clear,
             });
             receive
         };
@@ -670,7 +669,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
             direct_commit: state
                 .direct
                 .as_ref()
-                .map_or(CommitRisk::None, |direct| direct.commit),
+                .map_or(CommitRisk::Clear, |direct| direct.commit),
         }
     }
 

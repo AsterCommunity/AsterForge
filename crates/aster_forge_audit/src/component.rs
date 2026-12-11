@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use aster_forge_runtime::{CommitRisk, DrainDeadline};
+use aster_forge_runtime::{BufferStopReport, CommitRisk, DrainDeadline};
 use aster_forge_runtime::{
     PhaseError, RuntimeComponentBundle, RuntimeComponentKind, RuntimeComponentRegistry,
     StartupPhaseFailurePolicy, WriteFailureClass,
 };
 use tokio::time::Instant;
 
-use crate::{AuditLogCreate, AuditRecordError, AuditWriter};
+use crate::{AuditLogCreate, AuditLogStoreError, AuditRecordError, AuditWriter};
 
 /// Stable component name of the audit runtime component: name it among the dependencies of the
 /// database component, which must close after the writer drained.
@@ -268,19 +268,30 @@ async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), Phas
     if remaining == 0 {
         return Ok(());
     }
-    Err(AuditWriterPhaseError::DrainIncomplete {
+    Err(drain_incomplete(remaining, report).into())
+}
+
+/// What a drain that left `remaining` records unconfirmed reports: each lane's failure class,
+/// `UnknownCommit` once any of its attempts may have committed, whatever the last one says.
+fn drain_incomplete(
+    remaining: usize,
+    report: BufferStopReport<AuditLogStoreError>,
+) -> AuditWriterPhaseError {
+    let snapshot = report.snapshot;
+    AuditWriterPhaseError::DrainIncomplete {
         remaining,
         drain: report.drain,
-        batch_failure: if report.snapshot.batch_may_have_committed > 0 {
+        batch_failure: if snapshot.batch_may_have_committed > 0 {
             Some(WriteFailureClass::UnknownCommit)
         } else {
-            report.snapshot.batch_failure.map(|failure| failure.class)
+            snapshot.batch_failure.map(|failure| failure.class)
         },
-        direct_failure: if report.snapshot.direct_commit == CommitRisk::MayHaveCommitted {
-            Some(WriteFailureClass::UnknownCommit)
-        } else {
-            report.snapshot.direct_failure.map(|failure| failure.class)
+        direct_failure: match snapshot.direct_commit {
+            CommitRisk::MayHaveCommitted => Some(WriteFailureClass::UnknownCommit),
+            CommitRisk::Clear => snapshot.direct_failure.map(|failure| failure.class),
         },
     }
-    .into())
 }
+
+#[cfg(test)]
+mod tests;
