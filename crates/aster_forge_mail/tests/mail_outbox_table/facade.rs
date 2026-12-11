@@ -104,6 +104,16 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
             MailOutboxField::RecipientName,
             MailOutboxFieldProblem::TooLong { max_bytes: 255 },
         ),
+        (
+            MailOutboxCreate {
+                payload_json: StoredMailPayload::from(long("p", MAIL_OUTBOX_PAYLOAD_MAX_BYTES + 1)),
+                ..request("x@example.com")
+            },
+            MailOutboxField::Payload,
+            MailOutboxFieldProblem::TooLong {
+                max_bytes: MAIL_OUTBOX_PAYLOAD_MAX_BYTES,
+            },
+        ),
     ] {
         let error = enqueue(&store, &db, invalid).await.expect_err("invalid");
         assert!(
@@ -115,6 +125,23 @@ pub(super) async fn invalid_requests_write_nothing(backend: Backend) {
         );
     }
     assert_eq!(count_rows(&db, TABLE).await, 0);
+    // At the cap, the payload is stored and read back whole on every backend: 1 MiB is over a
+    // `MySQL` `text` (64 KiB), so the column is `mediumtext`.
+    let at_cap = long("p", MAIL_OUTBOX_PAYLOAD_MAX_BYTES);
+    let created = enqueue(
+        &store,
+        &db,
+        MailOutboxCreate {
+            payload_json: StoredMailPayload::from(at_cap.clone()),
+            ..request("x@example.com")
+        },
+    )
+    .await
+    .expect("a payload at the cap");
+    let MailOutboxCreateOutcome::Created(entry) = created else {
+        panic!("created");
+    };
+    assert_eq!(fresh_entry(&db, entry.id).await.payload_json.0, at_cap);
     db.close().await.expect("close");
     database.cleanup().await;
 }

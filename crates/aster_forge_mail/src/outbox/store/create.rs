@@ -13,8 +13,8 @@ use super::digest::{REQUEST_DIGEST_BYTES, RequestFields, request_digest};
 use super::entity::{ActiveModel, Column, Entity, KeyColumn};
 use super::supersede::{SUPERSEDE_KEY_BYTES, supersede_key};
 use super::{
-    MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxStoreError, Result,
-    database,
+    MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField,
+    MailOutboxStoreError, Result, database,
 };
 use crate::{MailOutboxFieldProblem, MailOutboxStatus, MailTemplateCode, StoredMailPayload};
 
@@ -333,6 +333,11 @@ fn validate_create(request: &MailOutboxCreate) -> Result<()> {
             MAIL_OUTBOX_TO_NAME_MAX_LEN,
         )?;
     }
+    validate_max_len(
+        MailOutboxField::Payload,
+        &request.payload_json.0,
+        MAIL_OUTBOX_PAYLOAD_MAX_BYTES,
+    )?;
     // The template code is valid by construction (`MailTemplateCode`).
     Ok(())
 }
