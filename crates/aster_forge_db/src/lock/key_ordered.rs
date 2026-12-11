@@ -185,7 +185,7 @@ where
             let mut written = 0;
             for key in keys {
                 let row = key_condition::<E>(key).add(recheck.clone());
-                if skip && !lock_unless_held::<E>(txn, row.clone()).await? {
+                if skip && lock_unless_held::<E>(txn, row.clone()).await? == Probe::Skipped {
                     continue;
                 }
                 written = u64::saturating_add(
@@ -262,12 +262,20 @@ fn key_condition<E: EntityTrait>(key: Key<E>) -> Condition {
         })
 }
 
-/// Locks the row `row` names with `FOR UPDATE SKIP LOCKED`: whether it is now locked (`false`
-/// when another transaction holds it, or it no longer matches).
+/// What [`lock_unless_held`] found.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Probe {
+    /// The row is now locked by this transaction.
+    Locked,
+    /// Another transaction holds it, or it no longer matches: skip it.
+    Skipped,
+}
+
+/// Locks the row `row` names with `FOR UPDATE SKIP LOCKED`.
 async fn lock_unless_held<E: EntityTrait>(
     txn: &impl InTransaction,
     row: Condition,
-) -> Result<bool, DbErr> {
+) -> Result<Probe, DbErr> {
     #[expect(
         clippy::disallowed_methods,
         reason = "KeyOrdered's own skip-locked probe: it reads only the key columns (into_tuple), and the witness is the KeyOrdered write that follows in this transaction"
@@ -280,7 +288,11 @@ async fn lock_unless_held<E: EntityTrait>(
         .into_tuple()
         .one(txn)
         .await?;
-    Ok(locked.is_some())
+    Ok(if locked.is_some() {
+        Probe::Locked
+    } else {
+        Probe::Skipped
+    })
 }
 
 // They open SQLite databases.

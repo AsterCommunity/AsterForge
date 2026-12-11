@@ -1,7 +1,7 @@
 //! `db.client.*` instruments recorded through `aster_forge_db`'s metrics hook (feature `db`).
 use crate::{MetricResult, MetricsProvider};
 use aster_forge_db::{
-    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric, DbQueryOutcome,
 };
 use std::sync::Arc;
 
@@ -63,7 +63,14 @@ impl DbMetricsRecorder for DbClientMetrics {
             | DbQueryKind::Other => "_OTHER",
         };
         self.metrics.operation_duration.observe(
-            &[backend, operation, if metric.failed { "other" } else { "" }],
+            &[
+                backend,
+                operation,
+                match metric.outcome {
+                    DbQueryOutcome::Failed => "other",
+                    DbQueryOutcome::Succeeded => "",
+                },
+            ],
             metric.elapsed.as_secs_f64(),
         );
     }

@@ -124,12 +124,13 @@ fn record_cache_contract(provider: &MetricsProvider) {
 fn record_db_contract(provider: &MetricsProvider) {
     use aster_forge_db::{
         DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+        DbQueryOutcome,
     };
     let recorder = DbClientMetrics::new(provider).unwrap();
     recorder.record_db_query(&DbQueryMetric::new(
         DbMetricBackend::Postgres,
         DbQueryKind::Select,
-        false,
+        DbQueryOutcome::Succeeded,
         Duration::from_millis(2),
     ));
     recorder.record_db_pool(&DbPoolMetric {

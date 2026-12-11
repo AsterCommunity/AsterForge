@@ -471,8 +471,8 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
         .execute_sql("CREATE TABLE samples (value BIGINT)")
         .await
         .unwrap();
-    let options = MigrationLockOptions::new("forge:postgres:concurrent-index")
-        .with_postgres_transaction(false);
+    let options =
+        MigrationLockOptions::new("forge:postgres:concurrent-index").without_postgres_transaction();
     let entered = Arc::new(Notify::new());
     let build = Arc::new(Notify::new());
     let holder_db = database.clone();
@@ -542,7 +542,7 @@ async fn postgres_waiting_migrator_does_not_block_concurrent_index_and_cancellat
     // Default callback transaction still rolls back on failure.
     let error = with_migration_lock(
         &database,
-        &options.clone().with_postgres_transaction(true),
+        &MigrationLockOptions::new("forge:postgres:concurrent-index"),
         |connection| {
             Box::pin(async move {
                 connection

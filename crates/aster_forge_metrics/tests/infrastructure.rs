@@ -7,7 +7,7 @@
 #![cfg(feature = "backend-prometheus")]
 #[cfg(feature = "db")]
 use aster_forge_db::{
-    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric,
+    DbMetricBackend, DbMetricsRecorder, DbPoolMetric, DbQueryKind, DbQueryMetric, DbQueryOutcome,
 };
 use aster_forge_metrics::*;
 use std::time::Duration;
@@ -171,11 +171,11 @@ async fn database_attributes_normalize_backends_operations_and_omit_success_erro
             DbQueryKind::Ddl,
             DbQueryKind::Other,
         ] {
-            for failed in [false, true] {
+            for outcome in [DbQueryOutcome::Succeeded, DbQueryOutcome::Failed] {
                 recorder.record_db_query(&DbQueryMetric::new(
                     backend,
                     kind,
-                    failed,
+                    outcome,
                     Duration::from_millis(125),
                 ));
             }

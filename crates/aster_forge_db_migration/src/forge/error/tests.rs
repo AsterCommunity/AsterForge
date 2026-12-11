@@ -3,7 +3,7 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use sea_orm_migration::sea_orm::{DbBackend, DbErr};
 
 use super::*;
-use crate::forge::{ForeignKeyViolation, ForgeMigrationsAssemblyError};
+use crate::forge::{ForeignKeyEnforcement, ForeignKeyViolation, ForgeMigrationsAssemblyError};
 
 fn driver() -> DriverError {
     DriverError::new(
@@ -73,8 +73,7 @@ fn every_variant_has_its_documented_kind() {
         (ForgeMigrationsError::SqliteForeignKeys(driver()), Failed),
         (
             ForgeMigrationsError::SqliteForeignKeyState {
-                requested: true,
-                actual: false,
+                requested: ForeignKeyEnforcement::On,
             },
             Failed,
         ),
@@ -106,4 +105,23 @@ fn kind_names_are_stable() {
         "misconfigured"
     );
     assert_eq!(ForgeMigrationsErrorKind::Failed.as_str(), "failed");
+}
+
+/// The message names the setting the connection kept: the other one than requested.
+#[test]
+fn a_foreign_key_state_names_both_settings() {
+    assert_eq!(
+        ForgeMigrationsError::SqliteForeignKeyState {
+            requested: ForeignKeyEnforcement::Off,
+        }
+        .to_string(),
+        "the SQLite foreign-key setting stayed on after requesting off"
+    );
+    assert_eq!(
+        ForgeMigrationsError::SqliteForeignKeyState {
+            requested: ForeignKeyEnforcement::On,
+        }
+        .to_string(),
+        "the SQLite foreign-key setting stayed off after requesting on"
+    );
 }

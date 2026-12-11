@@ -3,7 +3,7 @@
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::{DatabaseBackend, QueryResult, TransactionTrait};
 
-use sql::{execute, quote};
+use sql::{SourceRows, execute, quote};
 
 mod check;
 mod copy;
@@ -262,10 +262,18 @@ impl LegacyImport {
 
         let transaction = db.begin().await?;
         let total = self
-            .count(&transaction, backend, &self.source_rows(backend, false))
+            .count(
+                &transaction,
+                backend,
+                &self.source_rows(backend, SourceRows::All),
+            )
             .await?;
         let already_present = self
-            .count(&transaction, backend, &self.source_rows(backend, true))
+            .count(
+                &transaction,
+                backend,
+                &self.source_rows(backend, SourceRows::InTarget),
+            )
             .await?;
         let expected = total.saturating_sub(already_present);
         let computed = self.compute_values(&transaction, backend).await?;
@@ -288,8 +296,12 @@ impl LegacyImport {
             });
         }
         let missing = total.saturating_sub(
-            self.count(&transaction, backend, &self.source_rows(backend, true))
-                .await?,
+            self.count(
+                &transaction,
+                backend,
+                &self.source_rows(backend, SourceRows::InTarget),
+            )
+            .await?,
         );
         if missing != 0 {
             transaction.rollback().await?;

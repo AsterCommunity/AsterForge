@@ -121,7 +121,7 @@ async fn split_sqlite_pools_report_held_writer_and_independent_reader_limits() {
     let database = SqliteTestDatabase::new("metrics-split-pools");
     let recorder = Arc::new(Capture::default());
     let handles = open_with(database.url(), 3, &recorder).await;
-    assert!(handles.sqlite_read_write_split());
+    assert!(handles.is_sqlite_read_write_split());
     let transaction = handles.writer().begin().await.unwrap();
     // SQLx may return from pool construction while a background connection is still being
     // returned. Establish the fixture's idle reader state before asserting its sampled usage.
