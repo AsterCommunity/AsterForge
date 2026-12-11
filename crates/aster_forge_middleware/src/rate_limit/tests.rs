@@ -2,7 +2,7 @@
     clippy::let_underscore_must_use,
     reason = "test code: a panic fails the test"
 )]
-use super::tier::tests::{memory_limiter, tier as test_tier};
+use super::fixtures::{memory_limiter, tier as test_tier};
 use super::*;
 use crate::rate_limit::sweep_probe::SweepProbe;
 use governor::clock::FakeRelativeClock;
