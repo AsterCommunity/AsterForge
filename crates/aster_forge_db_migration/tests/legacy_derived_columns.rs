@@ -15,7 +15,8 @@
 use aster_forge_db::ExecuteSql as _;
 
 use aster_forge_db_migration::legacy::{
-    DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome,
+    ByteLimit, DerivedColumn, DerivedValue, LegacyImport, LegacyImportError, LegacyImportOutcome,
+    OversizedValue,
 };
 use aster_forge_test::database::TestDatabase;
 use aster_forge_test::suite::TestContainerSuite;
@@ -721,6 +722,50 @@ async fn names_follow_the_backend_case_rules(db: &DatabaseConnection) {
     }
 }
 
+/// A byte limit on a derived column measures the value the copy writes (`legacy:` and the id,
+/// 8 bytes), not a legacy column of that name (there is none), and names the rows by a copied
+/// column. One byte over refuses before anything changes; at the limit the import runs.
+async fn byte_limits_measure_derived_values(db: &DatabaseConnection) {
+    create_things(db).await;
+    let error = things_import()
+        .byte_limits(&[ByteLimit {
+            column: "thing_key",
+            max_bytes: 7,
+            named_by: "name",
+        }])
+        .run(&SchemaManager::new(db))
+        .await
+        .expect_err("derived keys over the limit");
+    let LegacyImportError::TooLong { column, values, .. } = &error else {
+        panic!("expected an oversized value, got {error:?}");
+    };
+    assert_eq!(*column, "thing_key");
+    assert_eq!(
+        values,
+        &[
+            OversizedValue {
+                row: "one".to_owned(),
+                bytes: 8
+            },
+            OversizedValue {
+                row: "two".to_owned(),
+                bytes: 8
+            },
+        ]
+    );
+    assert_eq!(count(db, FORGE_THINGS).await, 0, "nothing changed");
+    things_import()
+        .byte_limits(&[ByteLimit {
+            column: "thing_key",
+            max_bytes: 8,
+            named_by: "name",
+        }])
+        .run(&SchemaManager::new(db))
+        .await
+        .expect("at the limit");
+    assert_eq!(count(db, FORGE_THINGS).await, 2);
+}
+
 #[tokio::test]
 async fn sqlite_derived_columns() {
     derived_columns_on(TestDatabase::sqlite("forge-derived-columns")).await;
@@ -729,6 +774,7 @@ async fn sqlite_derived_columns() {
 async fn derived_columns_on(database: TestDatabase) {
     let db = database.connect().await;
     derived_columns(&db).await;
+    byte_limits_measure_derived_values(&db).await;
     mapped_primary_key(&db).await;
     names_follow_the_backend_case_rules(&db).await;
     db.close().await.expect("close");

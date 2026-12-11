@@ -327,6 +327,14 @@ pub enum ConfigValueProblem {
     /// A JSON array given for a key whose type is not an array.
     #[error("must not be an array")]
     ArrayNotSupported,
+    /// Longer than a config row stores: a registry default over `SYSTEM_CONFIG_VALUE_MAX_BYTES`
+    /// (feature `store`), reported as the store's `InvalidRegistry` (a written value over it is
+    /// the store's `ValueTooLarge`).
+    #[error("must be at most {max_bytes} bytes")]
+    TooLarge {
+        /// The maximum length in bytes.
+        max_bytes: usize,
+    },
 }
 
 /// Why a registry definition is inconsistent.

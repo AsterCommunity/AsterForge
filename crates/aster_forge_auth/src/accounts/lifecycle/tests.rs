@@ -118,7 +118,8 @@ fn creations(inputs: &Inputs) -> Vec<NewAccount<'_>> {
 /// Every administrative change.
 fn changes(inputs: &Inputs) -> Vec<AdminChange<'_>> {
     vec![
-        AdminChange::RequirePasswordChange,
+        AdminChange::PasswordChange(PasswordChangeDue::Required),
+        AdminChange::PasswordChange(PasswordChangeDue::Waived),
         AdminChange::TemporaryPassword(&inputs.hash, OtherWaysIn::Keep),
         AdminChange::TemporaryPassword(&inputs.hash, OtherWaysIn::Remove),
         AdminChange::Status(AccountStatus::Active),
@@ -523,16 +524,23 @@ fn review_invariants(
         context()
     );
     // The administrator's end of a review leaves the account to the temporary password: every
-    // session ends, and the next one is restricted to the password change.
+    // session ends, and the next one is restricted to the password change, unless the same
+    // administrator waived the change too (47, #720: unconditional), which leaves it unrestricted.
     if finished && !by_owner {
+        let waived = batch_of(event).iter().any(|change| {
+            matches!(
+                change,
+                AdminChange::PasswordChange(PasswordChangeDue::Waived)
+            )
+        });
+        let (password, restriction) = if waived {
+            (Password::Set, Restriction::None)
+        } else {
+            (Password::Temporary, Restriction::MustChangePassword)
+        };
         assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
-        assert_eq!(after.password, Password::Temporary, "{}", context());
-        assert_eq!(
-            after.restriction(),
-            Restriction::MustChangePassword,
-            "{}",
-            context()
-        );
+        assert_eq!(after.password, password, "{}", context());
+        assert_eq!(after.restriction(), restriction, "{}", context());
     }
     // The audit names the end of the review once, whoever ended it.
     let audited = effects
@@ -658,11 +666,20 @@ fn writes_invariants(
 ) {
     for write in &effects.writes {
         match *write {
-            Write::RequirePasswordChange { to } => {
+            Write::PasswordDue { to } => {
                 assert_eq!(after.password, to, "{}", context());
             }
             Write::TemporaryPassword(_) => {
-                assert_eq!(after.password, Password::Temporary, "{}", context());
+                // A waiver after it in the batch leaves it set, no change due.
+                let waived = effects
+                    .writes
+                    .contains(&Write::PasswordDue { to: Password::Set });
+                let expected = if waived {
+                    Password::Set
+                } else {
+                    Password::Temporary
+                };
+                assert_eq!(after.password, expected, "{}", context());
             }
             Write::Status(status) => assert_eq!(after.status, status, "{}", context()),
             Write::Activate => assert_eq!(after.standing, Standing::Assumed, "{}", context()),
@@ -707,7 +724,8 @@ async fn a_batch_is_applied_in_the_canonical_order() {
     let all = changes(&inputs);
     let mut given = all.clone();
     given.reverse();
-    // One of each kind: a disabled account awaiting activation, enabled and activated.
+    // One of each kind (a password change required, not waived): a disabled account awaiting
+    // activation, enabled and activated.
     let kinds: Vec<AdminChange<'_>> = given
         .iter()
         .copied()
@@ -716,6 +734,7 @@ async fn a_batch_is_applied_in_the_canonical_order() {
                 change,
                 AdminChange::Status(AccountStatus::Disabled)
                     | AdminChange::TemporaryPassword(_, OtherWaysIn::Keep)
+                    | AdminChange::PasswordChange(PasswordChangeDue::Waived)
             )
         })
         .collect();
@@ -800,6 +819,91 @@ fn only_the_resets_sign_in_goes_on_while_the_review_is_due() {
                     panic!("{state:?} / {origin:?}: {decision:?}, expected {expected:?}")
                 }
             }
+        }
+    }
+}
+
+/// The administrator's waiver of a password change (47, #720), unconditional: from every live
+/// state, a due change is cleared (the password stays, set or not), the sessions end, the
+/// waiver is audited and the next sessions are not restricted to the change (a due access review
+/// still restricts them to it); with none due, nothing to do. After a temporary password in the
+/// same batch, the temporary password stays, no change is due and a due review ends (the
+/// temporary password ends it): it signs in unrestricted.
+#[tokio::test]
+async fn a_waiver_clears_a_due_change_and_keeps_the_password() {
+    let inputs = inputs().await;
+    let waived = AdminChange::PasswordChange(PasswordChangeDue::Waived);
+    let temporary = AdminChange::TemporaryPassword(&inputs.hash, OtherWaysIn::Keep);
+    for state in states() {
+        let State::Live(before) = state else {
+            continue;
+        };
+        for batch in [vec![waived], vec![waived, temporary]] {
+            let context = || format!("{state:?} / {batch:?}");
+            let mut event = Event::Administer(AdminBatch::new(&batch));
+            let decision = loop {
+                let decision = next(state, &mut event);
+                if let Decision::Need(Need::MayAdminister { ask, .. }) = decision {
+                    ask.answer(Permission::Allowed);
+                } else {
+                    break decision;
+                }
+            };
+            let with_temporary = batch.len() == 2;
+            if with_temporary && before.status == AccountStatus::Disabled {
+                assert!(matches!(decision, Decision::Refused(_)), "{}", context());
+                continue;
+            }
+            if !with_temporary && !before.password.must_change() {
+                let Decision::Refused(refusal) = decision else {
+                    panic!("nothing to waive: {}", context());
+                };
+                assert_eq!(refusal.reason, Reason::NothingToDo, "{}", context());
+                assert!(refusal.audits.is_empty(), "{}", context());
+                continue;
+            }
+            let Decision::Next(transition) = decision else {
+                panic!("waived: {}", context());
+            };
+            let State::Live(after) = transition.state else {
+                panic!("stays live: {}", context());
+            };
+            let expected = if with_temporary || before.password.is_set() {
+                Password::Set
+            } else {
+                Password::None
+            };
+            assert_eq!(after.password, expected, "{}", context());
+            assert!(
+                transition
+                    .effects
+                    .writes
+                    .contains(&Write::PasswordDue { to: expected }),
+                "{}",
+                context()
+            );
+            assert_eq!(
+                transition.effects.sessions,
+                Some(Sessions::Every),
+                "{}",
+                context()
+            );
+            assert!(
+                transition
+                    .effects
+                    .audits
+                    .contains(&Audit::of(AccountEvent::Administered(
+                        AdminAction::WaivePasswordChange
+                    ))),
+                "{}",
+                context()
+            );
+            assert_ne!(
+                after.restriction(),
+                Restriction::MustChangePassword,
+                "{}",
+                context()
+            );
         }
     }
 }

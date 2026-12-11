@@ -1,6 +1,6 @@
 //! Frozen: creates `aster_forge_mail_outbox` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, large_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -64,11 +64,9 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .string_len(255)
                 .null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::PAYLOAD_JSON))
-                .text()
-                .not_null(),
-        )
+        // A rendered template's variables, up to `MAIL_OUTBOX_PAYLOAD_MAX_BYTES` (the store refuses
+        // more before any statement): `mediumtext` on `MySQL`, whose `text` holds 65,535 bytes.
+        .col(large_text(backend, names::PAYLOAD_JSON).not_null())
         .col(
             ColumnDef::new(Alias::new(names::STATUS))
                 .string_len(16)
