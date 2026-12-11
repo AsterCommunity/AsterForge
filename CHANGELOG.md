@@ -2039,9 +2039,10 @@ cutover: stop old instances before the new one migrates. (#139)
   `ExternalIdentityStore::list_for_account(account, limit: u64, cursor: Option<&IdentityCursor>)`
   returns `IdentityPage { items, total, next_cursor }`, the total read in the same snapshot as the
   page (was `(account, after, limit: NonZeroU32)` and `{ items, next }`); `MAX_IDENTITY_PAGE` is a
-  `u64`. `AccountStore::page_deleted_in` takes `cursor: Option<&DeletedCursor>`. Every Forge list
-  is now `{ items, [unreadable], total, next_cursor }` with `limit: u64` and
-  `cursor: Option<&C>`; `AccountStore::page_in` alone counts nothing (`count_in`, #504).
+  `u64`. `AccountStore::page_deleted_in` takes `cursor: Option<&DeletedCursor>`. The auth and audit
+  store lists are now `{ items, [unreadable], total, next_cursor }` with `limit: u64` and
+  `cursor: Option<&C>`; `AccountStore::page_in` alone counts nothing (`count_in`, #504). A shared
+  page type and the config store's list follow in #728.
 - **Metrics and middleware flags are enums (breaking, #687)** — `MetricsRecorder` takes
   `record_http_stream_failure(.., failure: StreamFailure::{Cancelled, Transport})` instead of
   `cancelled: bool`, and `role_readiness(RoleReadiness::{Ready, NotReady})` instead of `ready: bool`
