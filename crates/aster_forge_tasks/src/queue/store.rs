@@ -17,10 +17,13 @@ use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_db::text::FreeText;
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use sea_orm::DatabaseConnection;
+
+use entity::task::TASK_JSON_MAX_BYTES;
 
 // The queue handle (#695 PR 2) calls the store; until then only the tests do, so outside them
 // each module's items are unused (`expect(dead_code)` at the top of each).
@@ -30,6 +33,8 @@ pub(crate) mod enqueue;
 pub(crate) mod entity;
 pub(crate) mod query;
 pub(crate) mod row;
+
+use row::SetAsideTask;
 
 /// A value of a task request that [`TaskStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -43,6 +48,14 @@ pub enum TaskField {
     Target,
     /// The product's scope key.
     Subject,
+    /// The kind's payload.
+    Payload,
+    /// The kind's output.
+    Output,
+    /// The handler's saved state.
+    State,
+    /// The steps.
+    Steps,
 }
 
 impl std::fmt::Display for TaskField {
@@ -52,6 +65,10 @@ impl std::fmt::Display for TaskField {
             Self::DedupeKey => "task dedupe key",
             Self::Target => "task target",
             Self::Subject => "task subject",
+            Self::Payload => "task payload",
+            Self::Output => "task output",
+            Self::State => "task saved state",
+            Self::Steps => "task steps",
         })
     }
 }
@@ -66,6 +83,12 @@ pub enum TaskFieldProblem {
         /// The maximum length in characters.
         max_chars: usize,
     },
+    /// The JSON is larger than a task stores (`aster_forge_tasks` stores at most 4 MiB per
+    /// payload, output, saved state or steps).
+    TooLarge {
+        /// The maximum size in bytes.
+        max_bytes: usize,
+    },
 }
 
 impl std::fmt::Display for TaskFieldProblem {
@@ -75,6 +98,7 @@ impl std::fmt::Display for TaskFieldProblem {
             Self::TooLong { max_chars } => {
                 write!(formatter, "must be at most {max_chars} characters")
             }
+            Self::TooLarge { max_bytes } => write!(formatter, "must be at most {max_bytes} bytes"),
         }
     }
 }
@@ -145,9 +169,9 @@ fn database(error: sea_orm::DbErr) -> TaskStoreError {
 /// }
 /// ```
 ///
-/// Nothing outside Forge applies a lifecycle event by id: the executor is the crate's, and a claim
-/// is not even one of its changes (only the lane's claim, under the lane's lock and quota, builds
-/// a `Claim`), so no caller can claim a task past its lane:
+/// The executor isn't reachable outside the crate. (That no caller claims a task past its lane
+/// is a property of the executor's change type, which has no `Claim` or `Purge`: only the lane's
+/// claim builds a `Claim`, under the lane's lock and quota, and only retention a `Purge`.)
 ///
 /// ```compile_fail,E0624
 /// async fn claim_past_the_lane(store: &aster_forge_tasks::TaskStore) {
@@ -167,10 +191,13 @@ pub struct TaskStore {
 }
 
 /// Built with `TaskStore::connect(&ready, instance)`: `instance` is the process's runtime id,
-/// generated once at startup with `RuntimeId::generate` and shared with the runtime lease.
+/// generated once at startup with `RuntimeId::generate` and shared with the runtime lease. On
+/// `MySQL` it needs a `max_allowed_packet` of at least 16 MiB: one write carries up to three JSON
+/// values of 4 MiB each (the server's default is 64 MiB).
 impl ForgeStore for TaskStore {
     const DOMAIN: ReverseDns = crate::DOMAIN;
     type Config = RuntimeId;
+    const MIN_ALLOWED_PACKET: u64 = 16 * 1024 * 1024;
 
     fn tables() -> Vec<TableSpec> {
         vec![
@@ -198,17 +225,27 @@ impl TaskStore {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Sets the task `id` aside because it does not decode (`error`): a claim, a purge or a
-    /// listing passes over it. Logged at WARN the first time only.
-    fn set_aside(&self, id: i64, error: &TaskStoreError) {
-        let first = self.set_aside_rows().insert(id);
+    /// Sets `task` aside because it does not decode: a claim, a purge or a listing passes over
+    /// it. Logged at WARN the first time only.
+    fn set_aside(&self, task: SetAsideTask) {
+        let first = self.set_aside_rows().insert(task.id);
         if first {
             aster_forge_logging::warn!(
-                task_id = id,
-                error = error as &dyn std::error::Error,
+                task_id = task.id,
+                column = task.column,
                 "a task that does not decode is set aside"
             );
         }
+    }
+
+    /// The tasks set aside now, for a claim or a purge to leave out of its candidates.
+    fn set_aside_ids(&self) -> Vec<i64> {
+        self.set_aside_rows().iter().copied().collect()
+    }
+
+    /// Forgets the set-aside tasks that are no longer stored (`stored` is those that are).
+    fn forget_removed(&self, stored: &BTreeSet<i64>) {
+        self.set_aside_rows().retain(|id| stored.contains(id));
     }
 
     /// The task `id` decodes: if it was set aside, it is no longer (logged at INFO).
@@ -220,23 +257,23 @@ impl TaskStore {
     }
 }
 
-/// `text` cut to at most `max_chars` characters: for operator text (a name, a progress line, an
-/// error code) that is shown, never compared.
-fn bounded(text: &str, max_chars: u32) -> String {
-    let max_chars = usize::try_from(max_chars).unwrap_or(usize::MAX);
-    text.chars().take(max_chars).collect()
+/// Operator text for a column of `width` characters ([`FreeText::chars`]: NUL replaced, cut at a
+/// character).
+fn short_text(text: &str, width: u32) -> String {
+    FreeText::chars(text, usize::try_from(width).unwrap_or(usize::MAX)).into_string()
 }
 
-/// `text` cut to at most `max_bytes` bytes, at a character boundary: for operator text stored in
-/// a column bounded in bytes (a failure message in a `MySQL` `text`).
-fn bounded_bytes(text: &str, max_bytes: usize) -> String {
-    let mut used: usize = 0;
-    text.chars()
-        .take_while(|character| {
-            used = used.saturating_add(character.len_utf8());
-            used <= max_bytes
-        })
-        .collect()
+/// Refuses a JSON value larger than a task stores ([`TASK_JSON_MAX_BYTES`]).
+fn check_json(field: TaskField, json: Option<&str>) -> Result<()> {
+    match json {
+        Some(json) if json.len() > TASK_JSON_MAX_BYTES => Err(TaskStoreError::InvalidEntry {
+            field,
+            problem: TaskFieldProblem::TooLarge {
+                max_bytes: TASK_JSON_MAX_BYTES,
+            },
+        }),
+        Some(_) | None => Ok(()),
+    }
 }
 
 #[cfg(all(test, feature = "migrations"))]

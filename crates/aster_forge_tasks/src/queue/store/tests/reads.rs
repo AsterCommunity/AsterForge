@@ -12,7 +12,8 @@ use super::*;
 use crate::TaskLifecycleState;
 use crate::queue::store::TaskStoreError;
 use crate::queue::store::apply::TaskChange;
-use crate::queue::store::query::{SetAsideTask, TaskListFilter};
+use crate::queue::store::query::TaskListFilter;
+use crate::queue::store::row::SetAsideTask;
 
 pub(super) async fn contract(backend: Backend) {
     listings_filter_and_page(backend).await;
@@ -146,8 +147,8 @@ async fn listings_filter_and_page(backend: Backend) {
 }
 
 /// A status or attempt count no Forge version writes fails the read of that task; a claim passes
-/// over it without spending a slot, a listing reports it and lists the rest, and a repaired task
-/// is claimed again.
+/// over it without spending a slot and leaves it out from then on, a listing reports it and lists
+/// the rest, and a repaired task that a read found decoding is claimed again.
 async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let broken = tasks.enqueue(at(0), task("render")).await;
@@ -231,7 +232,7 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         [broken.row.id],
         "remembered, so it is logged once"
     );
-    // Repaired, it is claimable again and no longer set aside.
+    // Repaired, a read admits it again, and it is claimable.
     tasks
         .db
         .execute_sql(&format!(
@@ -240,6 +241,19 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         ))
         .await
         .expect("repair");
+    // Set aside, it stays out of the claims until a read finds it decoding again.
+    let still_out = tasks
+        .at(at(7))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
+    assert!(still_out.is_empty(), "{still_out:?}");
+    tasks
+        .store
+        .find(&NAMESPACE, broken.row.id)
+        .await
+        .expect("find")
+        .expect("the repaired task");
     let repaired = tasks
         .at(at(7))
         .claim(&lane(&["render"], 1, None))

@@ -14,6 +14,86 @@ use crate::queue::store::query::TaskListFilter;
 
 pub(super) async fn contract(backend: Backend) {
     retention_removes_only_old_finished_tasks(backend).await;
+    set_aside_tasks_take_no_place_in_the_purge(backend).await;
+}
+
+/// Undecodable finished tasks older than the healthy ones take no place in `limit`: the purge
+/// sets them aside and deletes healthy tasks up to the limit. A set-aside task deleted by hand is
+/// forgotten by the next purge.
+async fn set_aside_tasks_take_no_place_in_the_purge(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+
+    let tasks = Tasks::open(backend).await;
+    let mut corrupt = Vec::new();
+    let mut healthy = Vec::new();
+    for second in 0..6 {
+        let queued = tasks.enqueue(at(0), task("render")).await;
+        tasks
+            .at(at(10 + second))
+            .apply(&NAMESPACE, queued.row.id, &TaskChange::RequestCancel)
+            .await
+            .expect("cancel");
+        if second < 3 {
+            corrupt.push(queued.row.id);
+        } else {
+            healthy.push(queued.row.id);
+        }
+    }
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET attempt_count = -1 WHERE id <= {}",
+            corrupt[2]
+        ))
+        .await
+        .expect("corrupt");
+    let purged = tasks
+        .at(at(1_000))
+        .purge_finished(&NAMESPACE, Duration::from_secs(1), 2)
+        .await
+        .expect("purge");
+    assert_eq!(purged, 2, "the limit is spent on healthy tasks only");
+    let purged = tasks
+        .at(at(1_000))
+        .purge_finished(&NAMESPACE, Duration::from_secs(1), 2)
+        .await
+        .expect("purge");
+    assert_eq!(purged, 1, "the last healthy task");
+    for id in &healthy {
+        assert!(
+            tasks
+                .store
+                .find(&NAMESPACE, *id)
+                .await
+                .expect("find")
+                .is_none()
+        );
+    }
+    assert_eq!(tasks.store.set_aside_rows().len(), 3);
+    tasks
+        .db
+        .execute_sql(&format!(
+            "DELETE FROM aster_forge_tasks WHERE id = {}",
+            corrupt[0]
+        ))
+        .await
+        .expect("delete");
+    tasks
+        .at(at(1_000))
+        .purge_finished(&NAMESPACE, Duration::from_secs(1), 2)
+        .await
+        .expect("purge");
+    assert_eq!(
+        tasks
+            .store
+            .set_aside_rows()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        corrupt[1..],
+        "a task no longer stored is forgotten"
+    );
+    tasks.close().await;
 }
 
 /// Tasks that finished before now − retention go, oldest first and at most `limit`; a task that

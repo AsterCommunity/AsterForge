@@ -17,6 +17,7 @@ pub(super) async fn contract(backend: Backend) {
     an_ended_lease_is_reclaimed(backend).await;
     claims_stay_in_their_namespace_and_kinds(backend).await;
     an_idle_poll_writes_nothing(backend).await;
+    many_set_aside_tasks_never_starve_the_lane(backend).await;
 }
 
 /// Only due tasks, the oldest due first, at most the free local workers; the lane's row is
@@ -254,5 +255,50 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
         );
     }
     drop(handles);
+    tasks.close().await;
+}
+
+/// More undecodable due tasks than a claim passes over (300) ahead of a healthy one: the first
+/// claim sets them all aside and claims the healthy task, and a later claim leaves them out
+/// without reading them again.
+async fn many_set_aside_tasks_never_starve_the_lane(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+
+    let tasks = Tasks::open(backend).await;
+    for _ in 0..300 {
+        tasks.enqueue(at(0), task("render")).await;
+    }
+    let healthy = tasks.enqueue(at(1), task("render")).await;
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET attempt_count = -1 WHERE id < {}",
+            healthy.row.id
+        ))
+        .await
+        .expect("corrupt");
+    let claimed = tasks
+        .at(at(5))
+        .claim(&lane(&["render"], 1, Some(1)))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [healthy.row.id]
+    );
+    assert_eq!(tasks.store.set_aside_rows().len(), 300);
+    let next = tasks.enqueue(at(6), task("render")).await;
+    let later = tasks
+        .at(at(70))
+        .claim(&lane(&["render"], 2, None))
+        .await
+        .expect("claim");
+    let mut ids: Vec<i64> = later.iter().map(|task| task.row.id).collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [healthy.row.id, next.row.id],
+        "the reclaimed and the new task; the set-aside ones stay out"
+    );
     tasks.close().await;
 }

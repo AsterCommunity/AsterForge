@@ -4,8 +4,8 @@
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
 
+use super::TaskStoreError;
 use super::entity::task::{Column, Model};
-use super::{Result, TaskStoreError};
 use crate::{ProcessingToken, TaskFailureRetry, TaskLifecycleState, TaskPhase, TaskState};
 
 /// A task row as read, with the lifecycle state its columns hold.
@@ -28,10 +28,10 @@ impl StoredTask {
     ///
     /// # Errors
     ///
-    /// [`TaskStoreError::CorruptRow`] for a status no Forge version writes, a negative attempt
-    /// count or an unknown retry decision: a value written outside the store.
-    pub(crate) fn decode(row: Model) -> Result<Self> {
-        let corrupt = |column: &'static str| TaskStoreError::CorruptRow { id: row.id, column };
+    /// The [`SetAsideTask`] of a status no Forge version writes, a negative attempt count or an
+    /// unknown retry decision: a value written outside the store.
+    pub(crate) fn decode(row: Model) -> std::result::Result<Self, SetAsideTask> {
+        let corrupt = |column: &'static str| SetAsideTask { id: row.id, column };
         let lease = row.lease_expires_at.unwrap_or(DateTime::UNIX_EPOCH);
         let finished_at = row.finished_at.unwrap_or(row.updated_at);
         let phase = match parse_status(&row.status).ok_or_else(|| corrupt("status"))? {
@@ -66,6 +66,26 @@ impl StoredTask {
             attempts,
         };
         Ok(Self { row, state })
+    }
+}
+
+/// A task whose `column` holds a value no Forge version writes (written outside the store): a
+/// claim, a purge and a listing pass over it; a read of it alone fails with
+/// [`TaskStoreError::CorruptRow`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SetAsideTask {
+    /// The task.
+    pub(crate) id: i64,
+    /// The column.
+    pub(crate) column: &'static str,
+}
+
+impl From<SetAsideTask> for TaskStoreError {
+    fn from(task: SetAsideTask) -> Self {
+        Self::CorruptRow {
+            id: task.id,
+            column: task.column,
+        }
     }
 }
 

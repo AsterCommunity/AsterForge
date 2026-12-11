@@ -8,11 +8,12 @@
     )
 )]
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::transaction::{InTransaction, with_transaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{
@@ -20,7 +21,9 @@ use sea_orm::{
 };
 
 use super::apply::{Applied, write_transition};
+use super::claim::MAX_PASSED_OVER;
 use super::entity::task::{Column, Entity};
+use super::row::SetAsideTask;
 use super::row::{StoredTask, status_str};
 use super::{Result, TaskStore, TaskStoreError, database};
 use crate::{TaskEvent, TaskLifecycleState};
@@ -34,15 +37,6 @@ pub(crate) struct TaskListing {
     pub(crate) set_aside: Vec<SetAsideTask>,
     /// The `before` of the next page: the last id read, when the page was full.
     pub(crate) next_before: Option<i64>,
-}
-
-/// A task a listing passed over because a column holds a value no Forge version writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SetAsideTask {
-    /// The task.
-    pub(crate) id: i64,
-    /// The column.
-    pub(crate) column: &'static str,
 }
 
 /// Which tasks a listing returns.
@@ -64,13 +58,24 @@ impl TaskStore {
     /// [`TaskStoreError::CorruptRow`] for a row that does not decode, and
     /// [`TaskStoreError::Database`].
     pub(crate) async fn find(&self, namespace: &ReverseDns, id: i64) -> Result<Option<StoredTask>> {
-        Entity::find_by_id(id)
+        let Some(row) = Entity::find_by_id(id)
             .filter(Column::Namespace.eq(namespace.as_str()))
             .one(&self.db)
             .await
             .map_err(database)?
-            .map(StoredTask::decode)
-            .transpose()
+        else {
+            return Ok(None);
+        };
+        match StoredTask::decode(row) {
+            Ok(task) => {
+                self.readmit(id);
+                Ok(Some(task))
+            }
+            Err(corrupt) => {
+                self.set_aside(corrupt);
+                Err(corrupt.into())
+            }
+        }
     }
 
     /// Up to `limit` tasks of `namespace` matching `filter`, newest first, with ids below
@@ -120,11 +125,9 @@ impl TaskStore {
                     self.readmit(id);
                     listing.tasks.push(task);
                 }
-                Err(error) => {
-                    self.set_aside(id, &error);
-                    if let TaskStoreError::CorruptRow { id, column } = error {
-                        listing.set_aside.push(SetAsideTask { id, column });
-                    }
+                Err(corrupt) => {
+                    self.set_aside(corrupt);
+                    listing.set_aside.push(corrupt);
                 }
             }
         }
@@ -132,9 +135,12 @@ impl TaskStore {
     }
 
     /// Deletes up to `limit` tasks of `namespace` that finished more than `retention` ago,
-    /// oldest first: each through the executor's `Purge`, under its row lock taken with
-    /// `SKIP LOCKED` (a task another transaction holds waits for the next run). Returns how many
-    /// were deleted. Product rows referencing a task (`ON DELETE CASCADE`) go with it.
+    /// oldest first: each through the lifecycle's `Purge`, under its row lock taken with
+    /// `SKIP LOCKED`. A task another transaction holds (at most 256 per run) and a task set aside
+    /// because it does not decode are left, and the purge reads further tasks instead, so
+    /// neither takes a place in `limit`. Returns how many were deleted. Product rows referencing
+    /// a task (`ON DELETE CASCADE`) go with it. Set-aside tasks that are no longer stored are
+    /// forgotten.
     ///
     /// The clock is read before the transaction, which may wait for another writer at its
     /// `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with `SKIP LOCKED`. A
@@ -166,43 +172,79 @@ impl TaskStore {
         ]
         .map(status_str);
         with_transaction(&self.db, async |txn| {
-            let candidates: Vec<i64> = Entity::find()
-                .select_only()
-                .column(Column::Id)
-                .filter(Column::Namespace.eq(namespace.as_str()))
-                .filter(Column::Status.is_in(terminal))
-                .filter(Column::FinishedAt.lt(finished_before))
-                .order_by_asc(Column::FinishedAt)
-                .order_by_asc(Column::Id)
-                .limit(limit)
-                .into_tuple()
-                .all(txn)
-                .await
-                .map_err(database)?;
+            let mut set_aside = self.set_aside_ids();
+            let mut passed_over: Vec<i64> = Vec::new();
             let mut purged: u64 = 0;
-            for id in candidates {
-                let LockedOne::Found(row) = Entity::find_by_id(id)
-                    .one_for_update_skip_locked(txn)
+            while purged < limit && passed_over.len() < MAX_PASSED_OVER {
+                let candidates: Vec<i64> = Entity::find()
+                    .select_only()
+                    .column(Column::Id)
+                    .filter(Column::Namespace.eq(namespace.as_str()))
+                    .filter(Column::Status.is_in(terminal))
+                    .filter(Column::FinishedAt.lt(finished_before))
+                    .filter(Column::Id.is_not_in(set_aside.iter().chain(&passed_over).copied()))
+                    .order_by_asc(Column::FinishedAt)
+                    .order_by_asc(Column::Id)
+                    .limit(limit.saturating_sub(purged))
+                    .into_tuple()
+                    .all(txn)
                     .await
-                    .map_err(database)?
-                else {
-                    continue;
-                };
-                let task = match StoredTask::decode(row.into_row()) {
-                    Ok(task) => task,
-                    Err(error) => {
-                        self.set_aside(id, &error);
+                    .map_err(database)?;
+                if candidates.is_empty() {
+                    break;
+                }
+                for id in candidates {
+                    let LockedOne::Found(row) = Entity::find_by_id(id)
+                        .one_for_update_skip_locked(txn)
+                        .await
+                        .map_err(database)?
+                    else {
+                        passed_over.push(id);
                         continue;
+                    };
+                    let task = match StoredTask::decode(row.into_row()) {
+                        Ok(task) => task,
+                        Err(corrupt) => {
+                            self.set_aside(corrupt);
+                            set_aside.push(id);
+                            continue;
+                        }
+                    };
+                    let purge = TaskEvent::Purge { finished_before };
+                    match write_transition(txn, task, &purge, now, |_| Vec::new()).await? {
+                        Applied::Purged => purged = purged.saturating_add(1),
+                        Applied::Written { .. } | Applied::Refused { .. } | Applied::Missing => {
+                            passed_over.push(id);
+                        }
                     }
-                };
-                let purge = TaskEvent::Purge { finished_before };
-                let applied = write_transition(txn, task, &purge, now, |_| Vec::new()).await?;
-                if applied == Applied::Purged {
-                    purged = purged.saturating_add(1);
                 }
             }
+            self.forget_removed_in(txn).await?;
             Ok(purged)
         })
         .await
+    }
+}
+
+impl TaskStore {
+    /// Forgets the set-aside tasks that are no longer stored (purged by hand, or by the product's
+    /// cascade), so the memory and the candidate exclusion do not grow with deleted rows.
+    async fn forget_removed_in(&self, txn: &impl InTransaction) -> Result<()> {
+        let remembered = self.set_aside_ids();
+        if remembered.is_empty() {
+            return Ok(());
+        }
+        let stored: BTreeSet<i64> = Entity::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Id.is_in(remembered))
+            .into_tuple::<i64>()
+            .all(txn)
+            .await
+            .map_err(database)?
+            .into_iter()
+            .collect();
+        self.forget_removed(&stored);
+        Ok(())
     }
 }

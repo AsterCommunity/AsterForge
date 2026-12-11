@@ -279,6 +279,47 @@ async fn a_claim_passes_over_a_task_another_transaction_holds(backend: Backend) 
     tasks.close().await;
 }
 
+/// Two instances' first claims on a lane without a row (`MySQL`): the first reads the missing
+/// row (a gap lock under `REPEATABLE READ`) and pauses; the second's ensure of the lane row waits
+/// for it. Neither inserts the row inside the claim's own transaction, so the first's commit lets
+/// the second through, and both claims succeed instead of one failing as a deadlock (1213).
+async fn two_first_claims_of_a_lane_do_not_deadlock(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    tasks.enqueue(at(0), task("render")).await;
+    tasks.enqueue(at(0), task("render")).await;
+    let (other_db, other, other_clock, session) = contender(&tasks).await;
+    other_clock.set(at(5));
+
+    let scenario = Scenario::new();
+    let absent = scenario.arm("tasks_claim.lane_absent").expect("arm");
+    let first = tasks.at(at(5)).clone();
+    let first = scenario.spawn("first", async move {
+        first.claim(&lane(&["render"], 1, None)).await
+    });
+    let paused = absent
+        .reached()
+        .await
+        .expect("the first claim read no lane row");
+    let request = lane(&["render"], 1, None);
+    let second = other.claim(&request);
+    tokio::pin!(second);
+    wait_for_lock_waiter(
+        &tasks.db,
+        &[session],
+        &mut second,
+        "the second claim's lane ensure waits for the first's gap lock",
+    )
+    .await;
+    paused.release();
+    // Both run on: each one's ensure may wait for the other's.
+    let (first, second) = tokio::join!(first.join(), second);
+    let first = first.expect("first task").expect("first claim");
+    let second = second.expect("second claim: no deadlock");
+    assert_eq!(first.len() + second.len(), 2, "{first:?} {second:?}");
+    other_db.close().await.expect("close");
+    tasks.close().await;
+}
+
 #[tokio::test]
 async fn postgres_races() {
     two_claims_share_one_cluster_quota(Backend::Postgres).await;
@@ -290,6 +331,7 @@ async fn postgres_races() {
 
 #[tokio::test]
 async fn mysql_races() {
+    two_first_claims_of_a_lane_do_not_deadlock(Backend::MySql).await;
     two_claims_share_one_cluster_quota(Backend::MySql).await;
     a_heartbeat_waiting_for_a_cancellation_is_refused(Backend::MySql).await;
     a_fence_holds_off_reclaims_and_cancellations(Backend::MySql).await;
