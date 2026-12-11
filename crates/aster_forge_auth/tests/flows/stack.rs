@@ -21,7 +21,7 @@ const DELETE: usize = 7700;
 /// `release_deleted_name_in`: 6872 bytes reached on 1.95.0 (stable 1.100: 6744; master there:
 /// 6768).
 const RELEASE: usize = 6900;
-/// `finish_access_review` (#689): 3976 bytes reached on 1.95.0 (stable 1.100: 3488; new). It
+/// `finish_access_review` (#689): 3992 bytes reached on 1.95.0 (stable 1.100: 3504; new). It
 /// runs its own transaction, each attempt boxed (as `change_password`), so this is what a
 /// product's handler nests.
 const FINISH_REVIEW: usize = 4000;
