@@ -43,7 +43,7 @@ async fn create(
             must_change_password,
         };
         Ok::<_, FlowError<HookFailed>>(
-            match flows.create_account_in(auth, actor, new, &"admin").await? {
+            match Box::pin(flows.create_account_in(auth, actor, new, &"admin")).await? {
                 Created::Held(created) => {
                     let locked = created.auth().account() == created.account().id();
                     Made::New(created.account().clone(), locked)
