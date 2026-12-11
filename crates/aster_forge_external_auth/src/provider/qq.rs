@@ -4,6 +4,7 @@
 //! user information. The driver keeps the QQ namespace scoped by client id and returns a normalized
 //! profile without email claims because QQ does not provide a verified email in this flow.
 
+use aster_forge_utils::text::FreeText;
 use async_trait::async_trait;
 use reqwest::header;
 use serde::Deserialize;
@@ -588,7 +589,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| super::truncate_to_utf8_boundary(&value, QQ_SNAPSHOT_MAX_LEN))
+        .map(|value| FreeText::bytes(&value, QQ_SNAPSHOT_MAX_LEN).into_string())
 }
 
 /// QQ's provider configuration with its reply rules.

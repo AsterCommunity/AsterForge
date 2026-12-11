@@ -45,9 +45,10 @@ use aster_forge_config::{
         ConfigAudience, ConfigChangeNotifier, ConfigNotification, ConfigReloadMessage,
         ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
         ConfigVisibility, DOMAIN, InMemoryConfigNotifier, PublishedReloads,
-        SYSTEM_CONFIG_PAGE_MAX_LIMIT, SeedReport, Seeded, StorageValue, SyncConfigSnapshot,
-        SyncRuntimeConfig, SystemConfigEntry, SystemConfigPageRequest, SystemConfigStore,
-        SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, migrations,
+        SYSTEM_CONFIG_PAGE_MAX_LIMIT, SYSTEM_CONFIG_VALUE_MAX_BYTES, SeedReport, Seeded,
+        StorageValue, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
+        SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
+        SystemConfigStoreError, SystemConfigUpsert, migrations,
     },
 };
 use aster_forge_db::DbError;
@@ -224,6 +225,7 @@ async fn contract(backend: Backend) {
     page_limits_at_the_cap(backend).await;
     transactional_writes(backend).await;
     keys_compare_byte_for_byte(backend).await;
+    values_stop_at_the_cap_on_every_backend(backend).await;
     reads_in_a_transaction_see_its_writes(backend).await;
     delete_any_removes_any_row(backend).await;
     a_second_holder_waits_and_reads_the_committed_value(backend).await;
@@ -337,7 +339,7 @@ use boundary::{
 };
 use facade::{
     facade_round_trip, keys_compare_byte_for_byte, page_limits_at_the_cap,
-    seeding_pages_and_audiences, transactional_writes,
+    seeding_pages_and_audiences, transactional_writes, values_stop_at_the_cap_on_every_backend,
 };
 use locking::a_second_holder_waits_and_reads_the_committed_value;
 use reads::{delete_any_removes_any_row, reads_in_a_transaction_see_its_writes};

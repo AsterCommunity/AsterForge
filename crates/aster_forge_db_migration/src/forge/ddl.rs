@@ -8,12 +8,12 @@
 //! | helper | `MySQL` | `PostgreSQL` | `SQLite` |
 //! | --- | --- | --- | --- |
 //! | [`binary_key`]`(n)`, compared | `varchar(n)`, `n` characters, byte-exact | `varchar(n)`, `n` characters, `"C"` | not enforced |
-//! | [`short_text`]`(n)`, free text | `varchar(n)`, `n` characters | `varchar(n)`, `n` characters | not enforced |
+//! | [`short_text`]`(n)`, free text | `varchar(n)`, `n` characters (`n` ≤ 16,383 under `utf8mb4`; every `varchar` of a row shares its 65,535-byte limit at up to 4 bytes per character) | `varchar(n)`, `n` characters | not enforced |
 //! | [`large_text`], free text and JSON | `mediumtext`, 16,777,215 bytes | `text`, 1 GB | `text`, 1,000,000,000 bytes (`SQLITE_MAX_LENGTH`) |
 //!
 //! `MySQL` strict mode refuses a value over its column's limit (it never cuts it), and
 //! `PostgreSQL` refuses NUL in any text column: a store writes free text through
-//! `aster_forge_db::text::FreeText`, and refuses a payload over its documented limit before the
+//! `aster_forge_utils::text::FreeText`, and refuses a payload over its documented limit before the
 //! write.
 
 use sea_orm_migration::prelude::*;
@@ -77,9 +77,14 @@ pub fn short_text(column: &'static str, max_chars: u32) -> ColumnDef {
 /// A text column for free text and JSON up to 16 MiB on every backend: `mediumtext` on `MySQL`
 /// (whose `text` holds 65,535 bytes, and whose strict mode refuses a longer value), `text`
 /// elsewhere. The store refuses or cuts values over its own documented limit below it.
+///
+/// Nullable unless the caller adds `.not_null()`: a product migration that adds a JSON column,
+/// backfills it and then makes it `NOT NULL` takes this column for the first step (the
+/// final schema's column with its portable default is
+/// [`crate::json_text_column_for_final_schema`]).
 #[must_use]
-pub fn large_text(backend: DatabaseBackend, column: &'static str) -> ColumnDef {
-    ColumnDef::new_with_type(Alias::new(column), large_text_type(backend))
+pub fn large_text<T: IntoIden>(backend: DatabaseBackend, column: T) -> ColumnDef {
+    ColumnDef::new_with_type(column, large_text_type(backend))
 }
 
 /// The column type of [`large_text`], for an [`crate::AddedColumn`]: `mediumtext` on `MySQL`,

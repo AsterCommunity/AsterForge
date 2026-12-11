@@ -393,7 +393,7 @@ fn map_mail_delivery_error(error: aster_forge_mail::MailDeliveryError) -> AsterE
   - `MailOutboxConsumer<H>`、`MailOutboxHandler`、`MailOutboxClaimed`、`MailOutboxDelivery<R>`、`MailOutboxComponent<H>`
   - `MailOutboxDispatchConfig`、`MailOutboxDispatchContext`、`MailOutboxDispatchRow`、`DispatchStats`
   - `MailOutboxRetryPolicy`、`DEFAULT_ERROR_MAX_LEN`、`DEFAULT_MARK_SENT_RETRY_DELAYS_MS`、`MAIL_OUTBOX_TAKEOVER_MARGIN`
-  - `retry_delay_secs(attempt_count)`、`MailOutboxRetryPolicy::truncate_error(error)`（按 `max_error_len` 个字符截断，NUL 换成 U+FFFD，经 `aster_forge_db::text::FreeText`，#713）
+  - `retry_delay_secs(attempt_count)`、`MailOutboxRetryPolicy::truncate_error(error)`（按 `max_error_len` 个字符截断，NUL 换成 U+FFFD，经 `aster_forge_utils::text::FreeText`，#713）
 
 `MailTemplateCode` 是产品自己的模板 code（#181）。Forge 不列举有哪些邮件：哪些 code 存在由产品决定（产品自己的 enum 或常量），Forge 只保证 code 能在三种数据库上原样存进 `template_code` 并读回：
 

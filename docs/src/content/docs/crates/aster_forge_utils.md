@@ -264,6 +264,17 @@ assert!(audit.is_within(&FORGE));
 
 `TempFileGuard` 和 `TempDirGuard` 用于测试或临时流程失败时自动清理。长期资源生命周期不要靠 RAII guard 偷偷控制，产品服务应该显式管理。
 
+### text
+
+`text::FreeText` 是 store 写自由文本列的唯一入口（#713）：
+
+- `FreeText::chars(text, n)`：按字符数截断（`varchar(n)` 列）；
+- `FreeText::bytes(text, n)`：按 UTF-8 字节截断（MySQL `text`/`mediumtext` 列）；
+- 两者都把 NUL 换成 U+FFFD（PostgreSQL 的文本列拒绝 NUL，MySQL 和 SQLite 会存进去；这里统一替换，所以同一个值在各后端读出来一样），只在字符边界截断，从不拒绝；
+- `original_len()`：文本被改过（替换了 NUL 或截断了）时返回原长度（单位与上限一致：字符或字节），没改过是 `None`，供需要记录截断元数据的 store 使用（审计的 `AuditLogTruncation`）。
+
+调用方：task store（#695）、邮件 outbox 的 `last_error`（`MailOutboxRetryPolicy::truncate_error`）、审计的 entity name / IP / user agent / details、external auth 的 provider 快照（显示名、用户名）。参与比较的列（键、查询过滤的码）不是自由文本，store 在边界上拒绝坏值，不改写。
+
 ### time
 
 Forge 唯一的墙钟来源（#219）。`TimeSource` 只被**实现**（`SystemClock`、测试的 `ManualClock`），不被直接读：Forge 和产品一律经 `aster_forge_db::clock::Clock` 读时间（#404）。`Clock` 只有两种读法：`now(&held)` 要求锁见证（锁之后读，D1），`now_unlocked(WaitBound)` 写明这次读数之前没有锁、之后的语句可能等什么。产品在启动时用 `Clock::new(time_source.clone())` 建一个句柄，克隆一份传给生成 `ForgeReady` 的调用（`run_product_migrations` 或 `SchemaPreflight::new`；没有默认时钟，#445；store 构造时经 `Verified::into_parts()` 拿到它），另一份留给自己读，整个进程读同一个来源。

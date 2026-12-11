@@ -432,7 +432,7 @@ manager
 
 `big_integer_primary_key` 统一构建 signed 64-bit、非空、自增主键。`utc_date_time_column` 在 MySQL 使用 `datetime(6)`，在 PostgreSQL 和 SQLite 使用 SeaORM 对应的带时区时间表示。
 
-`json_text_column_for_final_schema` 会避开 MySQL 不兼容的 TEXT 默认值，同时在 PostgreSQL 和 SQLite 上保留 `{}` 默认值。`nullable_json_text_column_for_backfill(manager, name)` 用于先加 nullable 列、完成数据回填、再收紧 `NOT NULL` 的分阶段 migration。两者都属于大文本尺寸档（#713）：MySQL 上是 `mediumtext`（16,777,215 字节；`text` 只有 65,535 字节，strict 模式下超长直接拒绝整条语句），其他后端是 `text`。#713 之前已发布的 migration 用它们建出的列在 MySQL 上仍是 `text`，产品需要自己的 migration 把它们升上来。
+`json_text_column_for_final_schema` 会避开 MySQL 不兼容的 TEXT 默认值，同时在 PostgreSQL 和 SQLite 上保留 `{}` 默认值。先加 nullable 列、完成数据回填、再收紧 `NOT NULL` 的分阶段 migration，第一步用 `ddl::large_text(backend, name)`（默认可空；原来的 `nullable_json_text_column_for_backfill` 已删除，#713）。两者都属于大文本尺寸档：MySQL 上是 `mediumtext`（16,777,215 字节；`text` 只有 65,535 字节，strict 模式下超长直接拒绝整条语句），其他后端是 `text`。#713 之前已发布的 migration 用它们建出的列在 MySQL 上仍是 `text`，产品需要自己的 migration 把它们升上来。
 
 ### 文本列的尺寸档（#713）
 
@@ -441,10 +441,10 @@ Forge 的 migration entry 用 `ddl` 里的 helper 建文本列，每个 helper �
 | helper | MySQL | PostgreSQL | SQLite |
 | --- | --- | --- | --- |
 | `ddl::binary_key(backend, column, n)`，参与比较的键 | `varchar(n)`，n 个字符，按字节比较 | `varchar(n)`，n 个字符，`"C"` | 不强制 |
-| `ddl::short_text(column, n)`，自由文本 | `varchar(n)`，n 个字符 | `varchar(n)`，n 个字符 | 不强制 |
+| `ddl::short_text(column, n)`，自由文本 | `varchar(n)`，n 个字符（`utf8mb4` 下 n ≤ 16,383；一行所有 `varchar` 共享 65,535 字节，每列按 4n 字节计） | `varchar(n)`，n 个字符 | 不强制 |
 | `ddl::large_text(backend, column)`，自由文本和 JSON | `mediumtext`，16,777,215 字节 | `text`，1 GB | `text`，1,000,000,000 字节 |
 
-MySQL strict 模式拒绝超过列上限的值（不会截断），PostgreSQL 的任何文本列都拒绝 NUL。所以 store 写自由文本一律经过 `aster_forge_db::text::FreeText`（NUL 换成 U+FFFD，按字符或字节在字符边界截断），把产品的大 payload 写进 large 列之前按文档上限用类型化错误拒绝。schema 校验里 `EntityTable::large_text(column)` 声明 migration 用 `large_text` 建的列（实体只能写 `Text`）。
+MySQL strict 模式拒绝超过列上限的值（不会截断），PostgreSQL 的任何文本列都拒绝 NUL。所以 store 写自由文本一律经过 `aster_forge_utils::text::FreeText`（NUL 换成 U+FFFD，按字符或字节在字符边界截断），把产品的大 payload 写进 large 列之前按文档上限用类型化错误拒绝。schema 校验里 `EntityTable::large_text(column)` 声明 migration 用 `large_text` 建的列（实体只能写 `Text`）。
 
 `drop_index_if_exists` 在 PostgreSQL 和 SQLite 使用原生 `IF EXISTS`；MySQL 会先查询 `information_schema.statistics`。`rename_mysql_index_if_exists` 仅用于 MySQL，并在源索引不存在或目标索引已经存在时保持幂等。
 
