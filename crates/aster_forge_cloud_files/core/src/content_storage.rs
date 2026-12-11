@@ -89,13 +89,23 @@ impl ContentRangeSet {
             return Ok(false);
         }
 
-        // `partition_point` returns at most the slice length, so neither split panics.
-        let (before, rest) = self.ranges.split_at(
-            self.ranges
-                .partition_point(|existing| existing.end_exclusive() < range.offset()),
-        );
+        let split = || {
+            CloudFilesCoreError::invalid_content_storage(
+                "cached range partition point is outside the range set",
+            )
+        };
+        let (before, rest) = self
+            .ranges
+            .split_at_checked(
+                self.ranges
+                    .partition_point(|existing| existing.end_exclusive() < range.offset()),
+            )
+            .ok_or_else(split)?;
         let (merged_ranges, after) = rest
-            .split_at(rest.partition_point(|existing| existing.offset() <= range.end_exclusive()));
+            .split_at_checked(
+                rest.partition_point(|existing| existing.offset() <= range.end_exclusive()),
+            )
+            .ok_or_else(split)?;
         let combined = merged_ranges
             .iter()
             .copied()

@@ -350,8 +350,7 @@ impl MemoryCreateStore {
 #[async_trait]
 #[expect(
     clippy::too_many_lines,
-    reason = "the in-memory namespace store keeps the complete durability contract in one test \
-              implementation"
+    reason = "the in-memory namespace store keeps the complete durability contract in one test implementation"
 )]
 impl LinuxNamespaceMutationStore for MemoryCreateStore {
     async fn activate_namespace(

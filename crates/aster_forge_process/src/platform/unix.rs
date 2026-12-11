@@ -1,8 +1,7 @@
 //! Unix process-group backend.
 #![expect(
     unsafe_code,
-    reason = "Calls process-wrap's unsafe `try_inner_child_mut` to wait on the direct child; \
-              process-wrap offers no safe accessor."
+    reason = "Calls process-wrap's unsafe `try_inner_child_mut` to wait on the direct child; process-wrap offers no safe accessor."
 )]
 
 use crate::ProcessSpec;

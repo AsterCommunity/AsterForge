@@ -570,11 +570,6 @@ where
         self.hydrate_item_for_write(&item, session_generation).await
     }
 
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the reason names the backend contract the response broke; the core validation \
-                  error is not kept"
-    )]
     pub(crate) async fn hydrate_item_for_write(
         &self,
         item: &CloudItem,
@@ -594,11 +589,7 @@ where
             content.size(),
         );
         let response = self.inner.backend.read_content(&request).await?;
-        request.validate_response(&response).map_err(|_| {
-            LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "write hydration violated the requested revision or complete-file extent",
-            }
-        })?;
+        request.validate_response(&response)?;
         let (_, _, bytes, _) = response.into_parts();
         Ok((
             crate::LinuxWriteOpenRequest::new(

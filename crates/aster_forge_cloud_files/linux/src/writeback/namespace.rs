@@ -460,17 +460,8 @@ where
         Ok(())
     }
 
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the reason names the backend contract the response broke; the core validation \
-                  error is not kept"
-    )]
     fn validate_namespace_item(&self, item: &LinuxNamespaceItem) -> Result<()> {
-        item.mutation_intent()
-            .validate_for_persistence()
-            .map_err(|_| LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "namespace item returned an invalid mutation intent",
-            })?;
+        item.mutation_intent().validate_for_persistence()?;
         if item.item().is_root()
             || item.item().key() != item.inode_record().key()
             || item.inode_record().inode() == crate::LINUX_ROOT_INODE
@@ -554,11 +545,6 @@ where
         Ok(())
     }
 
-    #[expect(
-        clippy::map_err_ignore,
-        reason = "the reason names the backend contract the response broke; the core validation \
-                  error is not kept"
-    )]
     fn validate_created_file(
         &self,
         created: &LinuxCreatedFile,
@@ -567,11 +553,7 @@ where
         let item = created.item();
         let record = created.inode_record();
         let intent = created.mutation_intent();
-        intent.validate_for_persistence().map_err(|_| {
-            LinuxCloudFilesError::InvalidBackendResponse {
-                reason: "namespace store returned an invalid durable mutation intent",
-            }
-        })?;
+        intent.validate_for_persistence()?;
         if item.kind() != CloudItemKind::File || item.is_root() {
             return Err(LinuxCloudFilesError::InvalidBackendResponse {
                 reason: "namespace store create did not return a non-root regular file",

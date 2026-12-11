@@ -1,6 +1,8 @@
 //! File Provider bridge errors and portable native classifications.
 
-use aster_forge_cloud_files_core::{CloudBackendError, CloudBackendErrorKind, SessionState};
+use aster_forge_cloud_files_core::{
+    CloudBackendError, CloudBackendErrorKind, CloudFilesCoreError, SessionState,
+};
 
 /// Result returned by the macOS File Provider bridge.
 pub type Result<T> = std::result::Result<T, MacosBridgeError>;
@@ -96,6 +98,10 @@ pub enum MacosBridgeError {
     /// A panic was contained at the C ABI boundary.
     #[error("panic contained at macOS bridge FFI boundary")]
     FfiPanic,
+    /// A backend response failed a core cloud-files contract check (content for another revision
+    /// or extent); the core error names the rule.
+    #[error(transparent)]
+    Core(#[from] CloudFilesCoreError),
     /// The product-owned backend reported a classified failure.
     #[error(transparent)]
     Backend(#[from] CloudBackendError),
@@ -117,6 +123,7 @@ impl MacosBridgeError {
             }
             Self::ActiveRequestCountOverflow
             | Self::InvalidBackendResponse { .. }
+            | Self::Core(_)
             | Self::FfiPanic => MacosErrorCode::Internal,
             Self::Backend(error) => backend_error_code(error.kind()),
         }

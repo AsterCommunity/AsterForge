@@ -67,8 +67,7 @@ impl SyntheticBackend {
 
     #[expect(
         clippy::too_many_lines,
-        reason = "the shared backend fixture keeps its complete capability and namespace dataset \
-                  together"
+        reason = "the shared backend fixture keeps its complete capability and namespace dataset together"
     )]
     fn fixture(profile: SyntheticProfile) -> Self {
         let namespace = CloudNamespaceId::new("synthetic-provider")

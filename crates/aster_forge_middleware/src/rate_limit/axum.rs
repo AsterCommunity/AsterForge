@@ -116,12 +116,7 @@ impl<C: Clock> IpRateLimitConfig<C> {
 
 /// Applies trusted-proxy IP limits. Missing peers/UDS share a localhost bucket and ignore headers.
 /// Products should disable IP limits or use keyed limits on UDS deployments.
-#[expect(
-    clippy::future_not_send,
-    reason = "generic over the clock `C`: the future is `Send` exactly when `C` is `Send + Sync`, \
-              as every real clock is"
-)]
-pub async fn ip_rate_limit<C: Clock>(
+pub async fn ip_rate_limit<C: Clock + Send + Sync>(
     State(config): State<IpRateLimitConfig<C>>,
     request: Request,
     next: Next,
@@ -177,12 +172,7 @@ impl<C: Clock> KeyedRateLimitConfig<C> {
     }
 }
 /// Applies a normalized string quota, preserving product key-extraction errors.
-#[expect(
-    clippy::future_not_send,
-    reason = "generic over the clock `C`: the future is `Send` exactly when `C` is `Send + Sync`, \
-              as every real clock is"
-)]
-pub async fn keyed_rate_limit<C: Clock>(
+pub async fn keyed_rate_limit<C: Clock + Send + Sync>(
     State(config): State<KeyedRateLimitConfig<C>>,
     request: Request,
     next: Next,

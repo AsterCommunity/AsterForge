@@ -9,8 +9,7 @@
     not(feature = "jemalloc"),
     expect(
         unsafe_code,
-        reason = "The tracking allocator must implement the unsafe `GlobalAlloc` trait and forward \
-                  raw pointers to `System`; the allocator contract has no safe form."
+        reason = "The tracking allocator must implement the unsafe `GlobalAlloc` trait and forward raw pointers to `System`; the allocator contract has no safe form."
     )
 )]
 #![cfg_attr(

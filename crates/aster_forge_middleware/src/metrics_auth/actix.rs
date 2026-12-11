@@ -151,18 +151,15 @@ impl MetricsBasicAuth {
         let Some(credentials) = BasicCredentials::parse(request.headers()) else {
             return false;
         };
-        let Some((username, password)) = credentials.parts() else {
-            return false;
-        };
         // Password first: a wrong username must cost the same Argon2 work as a wrong password.
         match self
             .runtime
-            .try_verify_password(password, &self.config.password_hash)
+            .try_verify_password(&credentials.password, &self.config.password_hash)
             .await
         {
             Ok(verification) => {
                 let username_matches = aster_forge_crypto::constant_time_eq(
-                    username.as_bytes(),
+                    credentials.username.as_bytes(),
                     self.config.username.as_bytes(),
                 );
                 verification.is_valid() && username_matches
@@ -198,9 +195,10 @@ fn unauthorized(challenge: HeaderValue) -> HttpResponse {
         .finish()
 }
 
-/// Decoded `user:password` pair from one `Authorization: Basic` header.
+/// Decoded `user:password` pair from one `Authorization: Basic` header, split at the first `:`.
 struct BasicCredentials {
-    decoded: String,
+    username: String,
+    password: String,
 }
 
 impl BasicCredentials {
@@ -219,7 +217,7 @@ impl BasicCredentials {
         if !scheme.eq_ignore_ascii_case("Basic") || encoded.is_empty() {
             return None;
         }
-        let decoded = String::from_utf8(BASE64_STANDARD.decode(encoded).ok()?).ok()?;
+        let mut decoded = String::from_utf8(BASE64_STANDARD.decode(encoded).ok()?).ok()?;
         let (username, password) = decoded.split_once(':')?;
         if username.len() > MAX_USERNAME_LEN
             || password.len() > MAX_PASSWORD_LEN
@@ -228,12 +226,14 @@ impl BasicCredentials {
         {
             return None;
         }
-        Some(Self { decoded })
-    }
-
-    /// The username and the password, split at the first `:`; `parse` made sure there is one.
-    fn parts(&self) -> Option<(&str, &str)> {
-        self.decoded.split_once(':')
+        let username_len = username.len();
+        let password = password.to_owned();
+        // The username is the prefix before the `:`, so the cut is a character boundary.
+        decoded.truncate(username_len);
+        Some(Self {
+            username: decoded,
+            password,
+        })
     }
 }
 

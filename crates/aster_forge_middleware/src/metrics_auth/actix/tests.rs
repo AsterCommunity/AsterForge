@@ -60,11 +60,8 @@ fn request_with(value: Option<&str>) -> HttpRequest {
 }
 
 fn parse(value: &str) -> Option<(String, String)> {
-    BasicCredentials::parse(request_with(Some(value)).headers()).and_then(|credentials| {
-        credentials
-            .parts()
-            .map(|(username, password)| (username.to_owned(), password.to_owned()))
-    })
+    BasicCredentials::parse(request_with(Some(value)).headers())
+        .map(|credentials| (credentials.username, credentials.password))
 }
 
 /// Scrape-shaped app: the downstream handler counts calls and sets its own cache policy and

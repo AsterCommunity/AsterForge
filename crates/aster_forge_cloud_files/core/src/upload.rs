@@ -515,8 +515,7 @@ impl ContentUploadRunner {
     /// operation fails.
     #[expect(
         clippy::too_many_lines,
-        reason = "the upload recovery loop keeps every durable state transition in one auditable \
-                  match"
+        reason = "the upload recovery loop keeps every durable state transition in one auditable match"
     )]
     pub async fn resume(
         &self,

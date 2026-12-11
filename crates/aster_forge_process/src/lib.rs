@@ -269,8 +269,11 @@ async fn capture(
             Ok(0) => break,
             Ok(size) => {
                 let keep = size.min(limit.saturating_sub(saved.bytes.len()));
-                // `keep <= size <= buffer.len()`: `read` never reports more than the buffer.
-                let (kept, _) = buffer.split_at(keep);
+                // A reader that reports more bytes than the buffer holds broke `AsyncRead`.
+                let Some((kept, _)) = buffer.split_at_checked(keep) else {
+                    saved.read_error = Some(io::ErrorKind::InvalidData);
+                    break;
+                };
                 if !kept.is_empty() {
                     on_chunk(kind, kept);
                 }

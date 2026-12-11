@@ -67,22 +67,26 @@ impl HmacSha256Key {
     #[cfg(feature = "master-key")]
     #[must_use]
     pub fn derive(master: &crate::MasterKey, label: &'static str) -> Self {
-        Self::padded(master.derive_subkey(label).as_slice())
+        Self::from_array(&master.derive_subkey(label))
     }
 
     /// A key from `secret`, [`Self::MIN_BYTES`] to [`Self::MAX_BYTES`] bytes; `None` for another
     /// length.
     #[must_use]
     pub fn new(secret: &[u8]) -> Option<Self> {
-        (Self::MIN_BYTES..=Self::MAX_BYTES)
-            .contains(&secret.len())
-            .then(|| Self::padded(secret))
+        if !(Self::MIN_BYTES..=Self::MAX_BYTES).contains(&secret.len()) {
+            return None;
+        }
+        let mut block = Zeroizing::new([0_u8; BLOCK_BYTES]);
+        block.get_mut(..secret.len())?.copy_from_slice(secret);
+        Some(Self(Arc::new(block)))
     }
 
-    /// `secret` (at most one block) zero-padded to the block.
-    fn padded(secret: &[u8]) -> Self {
+    /// `secret`, which its type bounds to one block, zero-padded to the block.
+    #[cfg(feature = "master-key")]
+    fn from_array<const N: usize>(secret: &[u8; N]) -> Self {
+        const { assert!(N <= BLOCK_BYTES, "an HMAC-SHA-256 key is at most one block") };
         let mut block = Zeroizing::new([0_u8; BLOCK_BYTES]);
-        // Callers pass at most one block; `zip` stops at the shorter side either way.
         for (slot, byte) in block.iter_mut().zip(secret) {
             *slot = *byte;
         }

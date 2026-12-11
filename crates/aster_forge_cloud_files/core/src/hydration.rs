@@ -566,9 +566,13 @@ impl WaiterInner {
                 // is woken.
                 let sender = lock(&self.cancel_tx).take();
                 if let Some(sender) = sender {
-                    // `Err` means the receiver is gone: the waiter's read already finished or
-                    // was dropped, so the cancellation has nothing left to stop.
-                    let (Ok(()) | Err(())) = sender.send(());
+                    #[expect(
+                        clippy::let_underscore_must_use,
+                        reason = "`Err` means the receiver is gone: the waiter's read already \
+                                  finished or was dropped, so the cancellation has nothing left \
+                                  to stop"
+                    )]
+                    let _ = sender.send(());
                 }
                 self.release_work();
                 HydrationCancellationOutcome::Cancelled

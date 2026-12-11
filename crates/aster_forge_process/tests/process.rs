@@ -10,8 +10,7 @@
     unix,
     expect(
         unsafe_code,
-        reason = "Unix fixtures call libc `close` in the child and `prctl` to scope a subreaper; \
-                  both are raw syscalls with no safe wrapper in the test dependencies."
+        reason = "Unix fixtures call libc `close` in the child and `prctl` to scope a subreaper; both are raw syscalls with no safe wrapper in the test dependencies."
     )
 )]
 
@@ -43,8 +42,7 @@ fn main() {
 
 #[expect(
     clippy::zombie_processes,
-    reason = "The fixture intentionally leaves descendants for the process-tree contract to clean \
-              up."
+    reason = "The fixture intentionally leaves descendants for the process-tree contract to clean up."
 )]
 #[expect(
     clippy::print_stdout,
@@ -153,8 +151,7 @@ fn spec(mode: &str) -> ProcessSpec {
 
 #[expect(
     clippy::too_many_lines,
-    reason = "This binary exercises the complete process lifecycle contract in one isolated \
-              fixture run."
+    reason = "This binary exercises the complete process lifecycle contract in one isolated fixture run."
 )]
 async fn check() {
     let token = CancellationToken::new();

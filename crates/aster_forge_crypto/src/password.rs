@@ -124,8 +124,7 @@ impl Default for PasswordHashWorkFactor {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[expect(
     clippy::struct_field_names,
-    reason = "The max prefix distinguishes verification ceilings from password hashing work \
-              factors."
+    reason = "The max prefix distinguishes verification ceilings from password hashing work factors."
 )]
 pub struct PasswordHashVerificationLimits {
     max_memory_kib: u32,

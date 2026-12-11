@@ -274,8 +274,7 @@ impl HydrationCapabilities {
 /// Mutation operations supported across a backend/adapter boundary.
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "mutation support is an independent capability set rather than mutually exclusive \
-              state"
+    reason = "mutation support is an independent capability set rather than mutually exclusive state"
 )]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MutationCapabilities {

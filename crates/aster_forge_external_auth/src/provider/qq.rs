@@ -588,17 +588,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| truncate_to_utf8_boundary(&value, QQ_SNAPSHOT_MAX_LEN))
-}
-
-fn truncate_to_utf8_boundary(value: &str, max_len: usize) -> String {
-    if value.len() <= max_len {
-        return value.to_string();
-    }
-    value
-        .split_at_checked(value.floor_char_boundary(max_len))
-        .map_or(value, |(head, _)| head)
-        .to_string()
+        .map(|value| super::truncate_to_utf8_boundary(&value, QQ_SNAPSHOT_MAX_LEN))
 }
 
 /// QQ's provider configuration with its reply rules.

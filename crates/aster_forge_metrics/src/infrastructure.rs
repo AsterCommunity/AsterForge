@@ -246,8 +246,7 @@ impl InfrastructureMetricSet {
 }
 #[expect(
     clippy::cast_precision_loss,
-    reason = "Prometheus gauges and histograms use f64 samples; large integer observations are \
-              diagnostic approximations."
+    reason = "Prometheus gauges and histograms use f64 samples; large integer observations are diagnostic approximations."
 )]
 fn metric_u64(value: u64) -> f64 {
     value as f64
