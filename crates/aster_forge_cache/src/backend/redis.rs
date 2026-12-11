@@ -252,11 +252,6 @@ where
         }
     }
 
-    #[cfg(test)]
-    fn redis_unavailable_for(&self) -> Option<Duration> {
-        self.availability.unavailable_for(Instant::now())
-    }
-
     /// Records a success of an operation admitted in circuit `epoch`; only a success from the
     /// current epoch can close the circuit (see [`RedisAvailability::mark_success`]).
     fn mark_redis_success(&self, operation: RedisOperation, epoch: CircuitEpoch) {

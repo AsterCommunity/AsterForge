@@ -456,3 +456,23 @@ fn only_a_member_with_a_verified_domain_vouches() {
         "only the boolean"
     );
 }
+
+/// A discovery body over the read limit is an invalid response and a body cut short a request
+/// that did not complete, as for OIDC: both come from the one transport classification.
+#[tokio::test]
+async fn discovery_classifies_the_body_like_oidc() {
+    use crate::provider::test_support::{
+        INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, discovery_problem, loopback_provider, serve_once,
+    };
+    for (response, expected) in [
+        (OVERSIZED_RESPONSE, ProviderProblem::InvalidResponse),
+        (INTERRUPTED_RESPONSE, ProviderProblem::Request),
+    ] {
+        let mut provider = loopback_provider(format!("{}/tenant/v2.0", serve_once(response).await));
+        provider.provider_kind = ExternalAuthProviderKind::Microsoft;
+        let error = discover_microsoft_provider(&provider)
+            .await
+            .expect_err("discovery fails");
+        assert_eq!(discovery_problem(&error), expected, "{error:?}");
+    }
+}

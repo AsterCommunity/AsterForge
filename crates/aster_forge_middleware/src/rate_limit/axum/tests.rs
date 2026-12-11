@@ -31,8 +31,8 @@ fn reject(rejection: RateLimitRejection) -> Response {
 fn ip_app(enforcement: RateLimitEnforcement, burst: u32, trusted: &[&str]) -> Router {
     let config = IpRateLimitConfig::new(
         enforcement,
-        &crate::rate_limit::memory_limiter(),
-        crate::rate_limit::test_tier(
+        &crate::rate_limit::fixtures::memory_limiter(),
+        crate::rate_limit::fixtures::tier(
             aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(burst).unwrap(),
@@ -148,8 +148,8 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
     .unwrap();
     let config = IpRateLimitConfig::new(
         RateLimitEnforcement::Enforced,
-        &crate::rate_limit::memory_limiter(),
-        crate::rate_limit::test_tier(
+        &crate::rate_limit::fixtures::memory_limiter(),
+        crate::rate_limit::fixtures::tier(
             aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
@@ -190,8 +190,8 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
 async fn disabled_ip_limit_never_extracts_the_peer() {
     let config = IpRateLimitConfig::new(
         RateLimitEnforcement::Disabled,
-        &crate::rate_limit::memory_limiter(),
-        crate::rate_limit::test_tier(
+        &crate::rate_limit::fixtures::memory_limiter(),
+        crate::rate_limit::fixtures::tier(
             aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
@@ -246,8 +246,8 @@ async fn concurrent_requests_share_exactly_one_burst_across_router_clones() {
 fn keyed_app(enforcement: RateLimitEnforcement) -> Router {
     let limiter = NormalizedStringRateLimiter::new(
         enforcement,
-        &crate::rate_limit::memory_limiter(),
-        crate::rate_limit::test_tier(
+        &crate::rate_limit::fixtures::memory_limiter(),
+        crate::rate_limit::fixtures::tier(
             aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
@@ -348,8 +348,8 @@ fn fake_ip_config(
     let clock = FakeRelativeClock::default();
     let config = IpRateLimitConfig::with_clock(
         RateLimitEnforcement::Enforced,
-        &crate::rate_limit::memory_limiter(),
-        crate::rate_limit::test_tier(
+        &crate::rate_limit::fixtures::memory_limiter(),
+        crate::rate_limit::fixtures::tier(
             aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(seconds_per_request).unwrap(),
                 NonZeroU32::new(burst).unwrap(),
@@ -501,8 +501,8 @@ async fn keyed_limit_sweeps_expired_keys_without_a_product_call() {
     let clock = FakeRelativeClock::default();
     let limiter = NormalizedStringRateLimiter::with_clock(
         RateLimitEnforcement::Enforced,
-        &crate::rate_limit::memory_limiter(),
-        crate::rate_limit::test_tier(
+        &crate::rate_limit::fixtures::memory_limiter(),
+        crate::rate_limit::fixtures::tier(
             aster_forge_cache::GcraLimitConfig::new(
                 NonZeroU64::new(60).unwrap(),
                 NonZeroU32::new(1).unwrap(),
