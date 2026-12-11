@@ -455,7 +455,7 @@ async fn zero_ttl_set_deletes_key_instead_of_issuing_set_ex() {
     assert_eq!(redis.delete_call_count(), 1);
     assert!(!redis.contains_key("ephemeral"));
     assert!(
-        cache.availability.admit(Instant::now()).is_ok(),
+        redis_unavailable_for(&cache).is_none(),
         "zero-TTL set must not open the fallback circuit"
     );
     assert_eq!(cache.get_bytes("ephemeral").await, None);
@@ -572,7 +572,7 @@ async fn command_error_falls_back_for_single_operation_without_opening_circuit()
         "the failed operation still falls back locally"
     );
     assert!(
-        cache.availability.admit(Instant::now()).is_ok(),
+        redis_unavailable_for(&cache).is_none(),
         "command errors must not open the fallback circuit"
     );
 
@@ -595,7 +595,7 @@ async fn transient_server_error_opens_fallback_circuit() {
         .await;
 
     assert!(
-        cache.availability.admit(Instant::now()).is_err(),
+        redis_unavailable_for(&cache).is_some(),
         "I/O errors still open the fallback circuit"
     );
 }

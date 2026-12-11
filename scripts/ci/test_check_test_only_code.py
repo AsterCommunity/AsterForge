@@ -1,6 +1,7 @@
 """Unit tests for check-test-only-code.py."""
 
 import importlib.util
+import re
 import subprocess
 from pathlib import Path
 
@@ -35,11 +36,20 @@ def sites(source: str, path: str = LIB) -> list[str]:
         # Production code also compiled for tests is not test-only.
         '#[cfg(any(test, feature = "test-support"))]\npub fn snapshot() {}\n',
         "#[cfg(any(windows, test))]\nfn begin_native() {}\n",
-        '#[cfg(not(test))]\nfn only_outside_tests() {}\n#[cfg_attr(not(test), expect(clippy::panic, reason = "x"))]\nfn f() {}\n',
-        "macro_rules! pause_point { ($p:literal) => { #[cfg(test)] let _ = $p; }; }\n",
+        # A lint `cfg_attr` changes no code, whichever way its predicate goes.
+        '#[cfg_attr(not(test), expect(clippy::panic, reason = "x"))]\nfn f() {}\n',
+        "#![cfg_attr(not(test), deny(clippy::unwrap_used))]\n#![cfg_attr(test, allow(dead_code))]\n",
+        '#[cfg_attr(feature = "x", cfg(test))]\nfn either() {}\n',
+        # A module or `use` at module level, also in an inline module and through `cfg_attr`.
+        "mod inner {\n    #[cfg(test)]\n    use super::fixture;\n    #[cfg(test)]\n    mod tests;\n}\n",
+        "#[cfg_attr(test, cfg(all()))]\nmod tests;\n",
+        # A whole macro behind a cfg that also holds outside tests; a macro that generates a test module.
+        '#[cfg(any(test, feature = "test-support"))]\nmacro_rules! pause { () => {}; }\n',
+        "macro_rules! m { () => { #[cfg(test)] mod generated_tests { #[test] fn t() {} } }; }\n",
+        "macro_rules! m { () => { #[cfg(test)] pub(crate) mod generated_tests {} }; }\n",
         # Comments and literals are not code.
         '// #[cfg(test)] fn helper() {}\nconst S: &str = "#[cfg(test)] fn helper() {}";\n',
-        'fn f() { assert!(cfg!(feature = "x")); let s = "cfg!(test)"; }\nmacro_rules! m { () => { cfg!(test) }; }\n',
+        'fn f() { assert!(cfg!(feature = "x")); let s = "cfg!(test)"; }\n',
         "#[test]\nfn works() { assert!(cfg!(test)); }\n",
     ],
 )
@@ -75,6 +85,43 @@ def test_allowed(source):
         ("fn f() {\n    if cfg!(test) {}\n}\n", "cfg!(test) in f"),
         ("fn f() -> Vec<bool> {\n    vec![cfg!(test)]\n}\n", "cfg!(test) in f"),
         ("fn f() {\n    assert!(!cfg!(all(test, unix)));\n}\n", "cfg!(test) in f"),
+        ("fn f() {\n    if std::cfg!(test) {}\n}\n", "cfg!(test) in f"),
+        ("fn f() {\n    if !cfg!(not(test)) {}\n}\n", "cfg!(test) in f"),
+        ("fn f() {\n    assert!(core::cfg!(test));\n}\n", "cfg!(test) in f"),
+        # A use or module only at module level: never swapped in, or declared, inside a function.
+        ("fn f() {\n    #[cfg(test)]\n    use fake::Clock;\n}\n", "use_declaration in f"),
+        ("fn f() {\n    #[cfg(test)]\n    mod m {}\n}\n", "mod f::m"),
+        # Code the tests skip: an implementation swapped out, a check left out.
+        ("#[cfg(test)]\nuse fake::Clock;\n#[cfg(not(test))]\nuse real::Clock;\n", "use_declaration in the file"),
+        ("#[cfg(not(test))]\nfn only_outside_tests() {}\n", "fn only_outside_tests"),
+        ("fn f() -> R {\n    #[cfg(not(test))]\n    check()?;\n    Ok(())\n}\n", "expression_statement in f"),
+        ('#[cfg(not(any(test, feature = "test-support")))]\nmacro_rules! hook { () => {}; }\n', "macro hook"),
+        ("#[cfg(not(test))]\nmod real;\n", "mod real"),
+        ("#[cfg_attr(not(test), derive(Debug))]\nstruct S;\n", "struct S"),
+        # Predicates by their meaning, and `cfg_attr` recursing into what it applies.
+        ("#[cfg(not(not(test)))]\nfn helper() {}\n", "fn helper"),
+        ("#[cfg(all(unix, not(not(test))))]\nfn helper() {}\n", "fn helper"),
+        ("#[cfg_attr(test, cfg(any()))]\nfn skipped_in_tests() {}\n", "fn skipped_in_tests"),
+        ("#[cfg_attr(not(test), cfg(any()))]\nfn only_in_tests() {}\n", "fn only_in_tests"),
+        ("#[cfg_attr(unix, cfg_attr(test, derive(Debug)))]\nstruct S;\n", "struct S"),
+        # Inner attributes.
+        ("#![cfg(not(test))]\nfn f() {}\n", "inner attribute in the file"),
+        ("fn f() {\n    #![cfg_attr(test, derive(Debug))]\n}\n", "inner attribute in f"),
+        # Attributes inside a macro's tokens.
+        (
+            "thread_local! {\n    #[cfg(test)]\n    static CALLS: Cell<u8> = Cell::new(0);\n}\n",
+            "#[cfg] in macro tokens in the file",
+        ),
+        (
+            "async fn f() {\n    tokio::select! {\n        #[cfg(test)]\n        _ = probe() => {}\n        _ = work() => {}\n    }\n}\n",
+            "#[cfg] in macro tokens in f",
+        ),
+        ("macro_rules! m { ($p:literal) => { #[cfg(test)] let _ = $p; }; }\n", "#[cfg] in macro tokens in the file"),
+        (
+            "macro_rules! m { () => { #![cfg_attr(not(test), derive(Debug))] }; }\n",
+            "#[cfg_attr] in macro tokens in the file",
+        ),
+        ("macro_rules! m { () => { cfg!(test) }; }\n", "cfg!(test) in the file"),
     ],
 )
 def test_refused(source, site):
@@ -99,6 +146,15 @@ def test_the_files_of_a_test_module_are_test_code():
     assert [path for path, _, _ in guard.findings(files)] == ["crates/aster_forge_x/src/store/production.rs"]
 
 
+def test_a_path_attribute_is_followed():
+    helper = "#[cfg(test)]\nfn helper() {}\n"
+    files = {
+        "crates/aster_forge_x/src/cursor.rs": '#[cfg(test)]\n#[path = "cursor/openapi_tests.rs"]\nmod openapi;\n',
+        "crates/aster_forge_x/src/cursor/openapi_tests.rs": helper,
+    }
+    assert guard.findings(files) == []
+
+
 def test_a_test_file_is_test_code():
     assert sites("#![cfg(test)]\n#[cfg(test)]\nfn helper() {}\n", "crates/aster_forge_x/src/support.rs") == []
 
@@ -106,6 +162,14 @@ def test_a_test_file_is_test_code():
 def test_an_unparsable_file_fails():
     with pytest.raises(guard.UnparsableSource):
         guard.findings({LIB: "fn f( {\n"})
+
+
+def test_allowed_sites_pass_and_gone_ones_fail():
+    found = [(LIB, 3, "macro hook")]
+    allowed = {(LIB, "macro hook"): "why (#1)"}
+    assert guard.errors(found, {}, allowed) == ([], [])
+    failures, _ = guard.errors([], {}, allowed)
+    assert failures == [f"ALLOWED: `macro hook` in {LIB} is gone; remove the entry (why (#1))"]
 
 
 def test_pending_sites_pass_and_gone_ones_fail():
@@ -145,11 +209,15 @@ FROZEN_PENDING = {
 }
 
 
-def test_the_pending_table_only_shrinks():
+FROZEN_ALLOWED = {("crates/aster_forge_db/src/pause_point.rs", "macro pause_point")}
+
+
+def test_the_tables_only_shrink_and_name_their_issue():
     assert set(guard.PENDING) <= FROZEN_PENDING
-    assert all("#" in reason for reason in guard.PENDING.values())
+    assert set(guard.ALLOWED) <= FROZEN_ALLOWED
+    assert all(re.search(r"#\d+", reason) for reason in guard.PENDING.values())
 
 
 def test_the_repository_passes():
     found = guard.findings(guard.tracked_sources(HERE.parents[1]))
-    assert guard.errors(found, guard.PENDING)[0] == []
+    assert guard.errors(found, guard.PENDING, guard.ALLOWED)[0] == []
