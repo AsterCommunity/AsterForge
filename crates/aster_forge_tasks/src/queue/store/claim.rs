@@ -184,8 +184,11 @@ impl TaskStore {
                 if claimed.len() >= available {
                     break;
                 }
-                match self.claim_one(txn, id, request.lease_ttl, now).await? {
-                    Candidate::Claimed(task) => claimed.push(task),
+                match self
+                    .claim_one(txn, id, request.lease_ttl, now, &mut claimed)
+                    .await?
+                {
+                    Candidate::Claimed => {}
                     Candidate::Held => passed_over.push(id),
                     Candidate::SetAside => set_aside.push(id),
                 }
@@ -194,14 +197,15 @@ impl TaskStore {
         Ok(LaneClaimed::Tasks(claimed))
     }
 
-    /// Claims the candidate `id` if no other transaction holds it, it decodes, and the lifecycle
-    /// still finds it claimable.
+    /// Claims the candidate `id` into `claimed` if no other transaction holds it, it decodes, and
+    /// the lifecycle still finds it claimable.
     async fn claim_one(
         &self,
         txn: &impl InTransaction,
         id: i64,
         lease_ttl: LeaseTtl,
         now: DateTime<Utc>,
+        claimed: &mut Vec<StoredTask>,
     ) -> Result<Candidate> {
         let LockedOne::Found(row) = task::Entity::find_by_id(id)
             .one_for_update_skip_locked(txn)
@@ -241,7 +245,10 @@ impl TaskStore {
         })
         .await?;
         Ok(match applied {
-            Applied::Written { task, .. } => Candidate::Claimed(task),
+            Applied::Written { task, .. } => {
+                claimed.push(task);
+                Candidate::Claimed
+            }
             Applied::Refused { .. } | Applied::Purged | Applied::Missing => Candidate::Held,
         })
     }
@@ -249,8 +256,8 @@ impl TaskStore {
 
 /// What a claim did with one candidate.
 enum Candidate {
-    /// Claimed.
-    Claimed(StoredTask),
+    /// Claimed (pushed to the claim's tasks).
+    Claimed,
     /// Another transaction holds it, or it is no longer claimable: passed over this time.
     Held,
     /// It does not decode: set aside.
