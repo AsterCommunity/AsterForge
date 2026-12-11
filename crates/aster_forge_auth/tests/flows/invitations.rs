@@ -147,7 +147,7 @@ async fn link_token(world: &World, id: InvitationId) -> Option<bool> {
 async fn listed(world: &World) -> Vec<Invitation> {
     world
         .accounts
-        .invitation_page_in(&world.db, 100, None)
+        .invitation_page(100, None)
         .await
         .expect("page")
         .items
@@ -501,11 +501,7 @@ pub(super) async fn the_list_pages_newest_first(backend: Backend) {
         );
     }
     ids.reverse();
-    let first = world
-        .accounts
-        .invitation_page_in(&world.db, 2, None)
-        .await
-        .expect("page");
+    let first = world.accounts.invitation_page(2, None).await.expect("page");
     assert_eq!(first.total, 3);
     assert_eq!(
         first.items.iter().map(Invitation::id).collect::<Vec<_>>(),
@@ -513,7 +509,7 @@ pub(super) async fn the_list_pages_newest_first(backend: Backend) {
     );
     let second = world
         .accounts
-        .invitation_page_in(&world.db, 2, first.next_cursor.as_ref())
+        .invitation_page(2, first.next_cursor.as_ref())
         .await
         .expect("page");
     assert_eq!(

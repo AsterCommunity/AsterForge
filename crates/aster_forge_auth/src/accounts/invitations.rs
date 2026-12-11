@@ -16,6 +16,7 @@
 
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::schema::TableSpec;
+use aster_forge_db::transaction::with_read_snapshot;
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
@@ -210,12 +211,12 @@ pub struct InvitationCursor {
     pub id: InvitationId,
 }
 
-/// A page of [`AccountStore::invitation_page_in`].
+/// A page of [`AccountStore::invitation_page`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InvitationPage {
     /// The invitations, newest first, each judged when the page was read.
     pub items: Vec<Invitation>,
-    /// Every invitation, read on the same connection as `items`; the cursor does not change it.
+    /// Every invitation, read in the same snapshot as `items`; the cursor does not change it.
     pub total: u64,
     /// Where the next page starts; `None` on the last page.
     pub next_cursor: Option<InvitationCursor>,
@@ -231,25 +232,22 @@ pub(crate) struct LockedInvitation {
 }
 
 impl AccountStore {
-    /// The invitations, newest first, and how many there are: an administrator's list. `limit`
-    /// below 1 is 1, above [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) is that maximum; `cursor` is
-    /// the previous page's [`InvitationPage::next_cursor`]. Each is judged as the page is read (a
-    /// pending one past its expiry is [`State::Expired`]). The total and the page are two reads
-    /// on `conn`: pass a read snapshot (`aster_forge_db::transaction::with_read_snapshot`) so
-    /// they agree.
+    /// The invitations, newest first, and how many there are, read in one snapshot: an
+    /// administrator's list. `limit` below 1 is 1, above
+    /// [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) is that maximum; `cursor` is the previous page's
+    /// [`InvitationPage::next_cursor`]. Each is judged as the page is read (a pending one past its
+    /// expiry is [`State::Expired`]).
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::CorruptInvitation`] for a row the store never wrote,
     /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`].
-    pub async fn invitation_page_in(
+    pub async fn invitation_page(
         &self,
-        conn: &impl ConnectionTrait,
         limit: u64,
         cursor: Option<&InvitationCursor>,
     ) -> Result<InvitationPage> {
         let limit = limit.clamp(1, PAGE_LIMIT_MAX);
-        let total = Entity::find().count(conn).await?;
         let mut query = Entity::find();
         if let Some(cursor) = cursor {
             query = query.filter(
@@ -262,11 +260,15 @@ impl AccountStore {
                     ),
             );
         }
-        let mut rows = query
+        let page = query
             .order_by_desc(Column::IssuedAt)
             .order_by_desc(Column::Id)
-            .limit(limit.saturating_add(1))
-            .all(conn)
+            .limit(limit.saturating_add(1));
+        let (total, mut rows) =
+            with_read_snapshot(&self.db, async |snapshot| -> Result<(u64, Vec<Model>)> {
+                let total = Entity::find().count(snapshot).await?;
+                Ok((total, page.all(snapshot).await?))
+            })
             .await?;
         let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
         rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));

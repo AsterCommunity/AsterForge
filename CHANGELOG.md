@@ -76,7 +76,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   URL). `AccountFlows::issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue`,
   `revoke_invitation_in(auth, &by, id) -> InvitationRevoke`, `find_invitation(token) ->
   Option<FoundInvitation>` and `accept_invitation_in(auth, found, &username, &password, ctx) ->
-  InvitationAcceptance`; `AccountStore::invitation_page_in(conn, limit, cursor) -> InvitationPage
+  InvitationAcceptance`; `AccountStore::invitation_page(limit, cursor) -> InvitationPage
   { items, total, next_cursor }`. The invitation is a row of the new table
   `aster_forge_auth_invitations` (entry `com.astercosm.forge.auth.accounts/m20261212_000001_invitations`),
   its own lifecycle (`accounts::lifecycle::invitation`, pure `next`); the account an acceptance

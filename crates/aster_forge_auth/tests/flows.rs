@@ -809,7 +809,7 @@ async fn sqlite_flows() {
     admin::an_administrator_waives_a_password_change(Backend::Sqlite).await;
     admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
-    invitations::contract(Backend::Sqlite).await;
+    Box::pin(invitations::contract(Backend::Sqlite)).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
@@ -829,7 +829,7 @@ async fn postgres_flows() {
     contract(Backend::Postgres).await;
     creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
-    invitations::contract(Backend::Postgres).await;
+    Box::pin(invitations::contract(Backend::Postgres)).await;
     access_review_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
@@ -889,7 +889,7 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
     creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
-    invitations::contract(Backend::MySql).await;
+    Box::pin(invitations::contract(Backend::MySql)).await;
     access_review_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;

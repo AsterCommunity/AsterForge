@@ -3,7 +3,7 @@
 //! link (option A: there is no invitation URL besides the mail).
 //! [`AccountFlows::issue_invitation_in`], [`AccountFlows::revoke_invitation_in`],
 //! [`AccountFlows::find_invitation`] and [`AccountFlows::accept_invitation_in`]; the list is
-//! [`AccountStore::invitation_page_in`](crate::accounts::AccountStore::invitation_page_in).
+//! [`AccountStore::invitation_page`](crate::accounts::AccountStore::invitation_page).
 //!
 //! Every decision is the invitation lifecycle's ([`invitation::next`]) or, for the account the
 //! acceptance creates, the account lifecycle's ([`Event::AcceptInvitation`]). The product keeps
@@ -218,14 +218,18 @@ impl<H: AccountHooks> AccountFlows<H> {
                 Some(_) => AddressOwner::LiveAccount,
                 None => AddressOwner::Nobody,
             };
-            let issue = match invitation::next(State::Absent, invitation::Event::Issue { address: owner }) {
+            let issue = match invitation::next(
+                State::Absent,
+                invitation::Event::Issue { address: owner },
+            ) {
                 Ok(issue) => issue,
                 Err(invitation::Reason::EmailTaken) => return Ok(InvitationIssue::EmailTaken),
                 Err(invitation::Reason::Exists | invitation::Reason::NotPending) => {
                     return Err(FlowError::LifecycleMismatch);
                 }
             };
-            if issue.effects != [Effect::Insert, Effect::MailLink] || issue.state != State::Pending {
+            if issue.effects != [Effect::Insert, Effect::MailLink] || issue.state != State::Pending
+            {
                 return Err(FlowError::LifecycleMismatch);
             }
             let token: AuthTxn<'t, Token, NoAccount> = cooldown.advance();
