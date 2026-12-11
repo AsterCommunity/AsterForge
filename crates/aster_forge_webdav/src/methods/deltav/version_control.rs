@@ -50,6 +50,10 @@ pub fn plan_version_control_request(
     snapshot: &DavCapabilitySnapshot,
     body: &[u8],
 ) -> Result<DavVersionControlPlan, DavVersionControlPlanError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "for VERSION-CONTROL, `plan_versioning_method` fails only with `MethodNotAllowed`"
+    )]
     let DavVersioningMethodPlan::VersionControl(action) =
         plan_versioning_method(snapshot, DavMethod::VersionControl)
             .map_err(|_| DavVersionControlPlanError::MethodNotAllowed)?
@@ -249,7 +253,31 @@ pub fn plan_versioning_method(
         DavMethod::Delete | DavMethod::Copy | DavMethod::Move | DavMethod::Unlock => {
             Ok(DavVersioningMethodPlan::DirectMutation)
         }
-        _ => Ok(DavVersioningMethodPlan::ReadOnly),
+        DavMethod::Options
+        | DavMethod::Propfind
+        | DavMethod::Get
+        | DavMethod::Head
+        | DavMethod::Mkcol
+        | DavMethod::Lock
+        | DavMethod::Acl
+        | DavMethod::Report
+        | DavMethod::Checkout
+        | DavMethod::Checkin
+        | DavMethod::Uncheckout
+        | DavMethod::Mkworkspace
+        | DavMethod::Update
+        | DavMethod::Label
+        | DavMethod::Merge
+        | DavMethod::BaselineControl
+        | DavMethod::Mkactivity
+        | DavMethod::Search
+        | DavMethod::Orderpatch
+        | DavMethod::Mkredirectref
+        | DavMethod::Updateredirectref
+        | DavMethod::Bind
+        | DavMethod::Unbind
+        | DavMethod::Rebind
+        | DavMethod::Post => Ok(DavVersioningMethodPlan::ReadOnly),
     }
 }
 

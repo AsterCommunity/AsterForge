@@ -1,5 +1,11 @@
 //! PUT, Content-Range PUT, sabre PATCH, LOCK, MKCOL and GET, each run once through Forge.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "bench code: a panic fails the bench"
+)]
+
 use std::future::Future;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, SystemTime};

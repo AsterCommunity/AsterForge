@@ -62,6 +62,10 @@ impl FromStr for DavRequestOrigin {
     type Err = DavRequestOriginError;
 
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`InvalidUri` only says the text is no URI, which `Invalid` states"
+        )]
         let uri: Uri = text.parse().map_err(|_| DavRequestOriginError::Invalid)?;
         let (Some(scheme), Some(authority)) = (uri.scheme(), uri.authority()) else {
             return Err(DavRequestOriginError::Invalid);
@@ -138,6 +142,11 @@ pub(crate) fn request_origin<'h>(
         if hosts.next().is_some() {
             return Err(invalid());
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "a bad `Host` is the fixed 400 message; `InvalidUri` only says it is no \
+                      authority"
+        )]
         Authority::try_from(host).map_err(|_| invalid())?
     };
     if authority.as_str().contains('@') || authority.host().is_empty() {

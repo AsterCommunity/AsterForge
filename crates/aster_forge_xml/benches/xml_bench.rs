@@ -1,5 +1,11 @@
 //! CPU benchmarks for the XML implementations relevant to Aster products.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    reason = "bench code: a panic fails the bench"
+)]
+
 mod support;
 
 use std::fmt::Write as _;

@@ -1,5 +1,7 @@
 //! DELETE: a failed collection is pruned with its subtree; its siblings and ancestors continue.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 #[test]

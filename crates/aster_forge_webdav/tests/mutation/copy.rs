@@ -1,6 +1,8 @@
 //! COPY: children are matched by name, every child name survives, and a failed directory read
 //! prunes only its own subtree.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 #[test]
@@ -168,30 +170,46 @@ fn copy_merges_source_and_destination_children_across_all_name_orderings() {
     });
 }
 
+/// A member name no path accepts fails its collection with 500 before anything is copied, and
+/// the log names the rule, never the name or the collection. Other tests in this process may have
+/// used the hourly WARN already, so any WARN or DEBUG line counts.
 #[test]
 fn recursive_copy_rejects_invalid_backend_child_names_before_mutation() {
-    futures::executor::block_on(async {
+    for name in ["invalid/name", ".."] {
+        let logs = aster_forge_logging::test_support::CapturedLogs::new();
         let enumerator = Enumerator::default()
-            .with("/source/", vec![Entry::file("invalid/name")])
+            .with("/source/", vec![Entry::file(name)])
             .with("/destination/", vec![]);
         let port = Port::default();
 
-        let outcome = execute_recursive_mutation(
-            request(DavMutationOperation::Copy),
-            &enumerator,
-            &port,
-            &DavNeverCancelled,
-            limits(16, 16, 4, 4, 8),
-        )
-        .await;
+        let outcome = logs.capture(|| {
+            futures::executor::block_on(execute_recursive_mutation(
+                request(DavMutationOperation::Copy),
+                &enumerator,
+                &port,
+                &DavNeverCancelled,
+                limits(16, 16, 4, 4, 8),
+            ))
+        });
 
-        assert_eq!(outcome.stop, None);
-        assert_eq!(outcome.failures.len(), 1);
+        assert_eq!(outcome.stop, None, "{name}");
+        assert_eq!(outcome.failures.len(), 1, "{name}");
         assert_eq!(outcome.failures[0].path().as_str(), "/source/");
+        assert_eq!(outcome.failures[0].status_code(), 500);
         let commands = port.commands();
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].step, DavMutationStepKind::PrepareCollection);
-    });
+
+        let text = logs.text();
+        let reported = text
+            .lines()
+            .filter(|line| line.starts_with("WARN ") || line.starts_with("DEBUG "))
+            .filter(|line| line.contains("invalid WebDAV child name"))
+            .count();
+        assert!(reported >= 1, "{text}");
+        assert!(!text.contains(name), "{text}");
+        assert!(!text.contains("/source"), "{text}");
+    }
 }
 
 #[test]

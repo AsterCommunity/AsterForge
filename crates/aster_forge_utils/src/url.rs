@@ -127,6 +127,11 @@ pub enum UrlParseProblem {
 
 /// The rule `url`'s parser reports, without its text.
 impl From<url::ParseError> for UrlParseProblem {
+    #[expect(
+        clippy::match_same_arms,
+        reason = "the named variants are `Other` by choice; the wildcard arm is the one \
+                  `ParseError`'s `#[non_exhaustive]` requires, for variants `url` adds later"
+    )]
     fn from(error: url::ParseError) -> Self {
         match error {
             url::ParseError::RelativeUrlWithoutBase => Self::RelativeWithoutBase,
@@ -138,6 +143,9 @@ impl From<url::ParseError> for UrlParseProblem {
                 Self::InvalidIpAddress
             }
             url::ParseError::InvalidPort => Self::InvalidPort,
+            url::ParseError::RelativeUrlWithCannotBeABaseBase
+            | url::ParseError::SetHostOnCannotBeABaseUrl
+            | url::ParseError::Overflow => Self::Other,
             // `ParseError` is non-exhaustive: rules it adds later are `Other` until named here.
             _ => Self::Other,
         }
@@ -323,6 +331,11 @@ pub fn normalize_origin_with_additional_schemes(
         return Ok("*".to_string());
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidUri` only says the origin is malformed, which `MalformedOrigin` states, \
+                  and `UtilsError` never carries the value"
+    )]
     let uri: Uri = trimmed
         .parse()
         .map_err(|_| invalid(FIELD, UrlProblem::MalformedOrigin))?;
@@ -378,6 +391,10 @@ fn parse_public_site_origin_entries(value: &str) -> Result<Vec<String>> {
     }
 
     // serde_json's message quotes parts of the value, so only the rule is reported.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "hiding is the point: serde_json's message quotes parts of the value"
+    )]
     let entries = serde_json::from_str::<Vec<String>>(trimmed)
         .map_err(|_| invalid(PUBLIC_SITE_URL, UrlProblem::NotOriginArray))?;
 
@@ -403,7 +420,10 @@ pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
 
     normalize_origin(origin, false).map_err(|error| match error {
         UtilsError::InvalidUrl { problem, .. } => invalid(PUBLIC_SITE_URL, problem),
-        other => other,
+        other @ (UtilsError::InvalidNumber { .. }
+        | UtilsError::PathOutsideBaseDir
+        | UtilsError::UniqueUuidExhausted { .. }
+        | UtilsError::ReverseDns(_)) => other,
     })
 }
 
@@ -463,6 +483,10 @@ impl std::str::FromStr for PublicSiteOrigins {
 impl std::fmt::Display for PublicSiteOrigins {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // A list of strings always serializes.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`fmt::Error` carries no source, and a list of strings always serializes"
+        )]
         let json = serde_json::to_string(&self.0).map_err(|_| std::fmt::Error)?;
         formatter.write_str(&json)
     }

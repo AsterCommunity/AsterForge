@@ -310,7 +310,7 @@ macro_rules! descriptor {
     };
 }
 
-pub(super) const DESCRIPTORS: [DavExtensionDescriptor; 22] = [
+pub(super) const DESCRIPTORS: [DavExtensionDescriptor; DavExtensionPackage::COUNT] = [
     descriptor!(
         DavExtensionPackage::AccessControl,
         "RFC 3744",

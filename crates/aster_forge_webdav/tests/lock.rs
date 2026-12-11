@@ -4,6 +4,8 @@
 //! Every test sends a request through [`lock`] or [`unlock`] to an in-memory backend that only
 //! implements the ports, and checks the response and the port calls against the cited text.
 
+#![expect(clippy::string_slice, reason = "test code: a panic fails the test")]
+
 use std::time::Duration;
 
 use aster_forge_webdav::{

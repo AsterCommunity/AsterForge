@@ -1,4 +1,7 @@
 //! Compatibility contract tests against the `roxmltree` reference parser.
+
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::collections::BTreeMap;
 
 use aster_forge_xml::{BorrowedDocument, ElementRef};

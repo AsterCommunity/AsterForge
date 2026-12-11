@@ -292,29 +292,26 @@ const fn unmapped_dispatch_methods(resource: DavResourceState) -> DavMethodSet {
     }
 }
 
-const LIVE_PROPERTY_SET_WORDS: usize = 2;
-const LIVE_PROPERTY_SET_CAPACITY: usize = LIVE_PROPERTY_SET_WORDS * u64::BITS as usize;
+const LIVE_PROPERTY_SET_CAPACITY: usize = u128::BITS as usize;
 const REPORT_SET_CAPACITY: usize = u16::BITS as usize;
 
 const _: () = assert!(DavLiveProperty::COUNT <= LIVE_PROPERTY_SET_CAPACITY);
 const _: () = assert!(DavReportType::COUNT <= REPORT_SET_CAPACITY);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct DavLivePropertySet([u64; LIVE_PROPERTY_SET_WORDS]);
+struct DavLivePropertySet(u128);
 
 impl DavLivePropertySet {
     const fn empty() -> Self {
-        Self([0; LIVE_PROPERTY_SET_WORDS])
+        Self(0)
     }
 
     fn insert(&mut self, property: DavLiveProperty) {
-        let index = property.index();
-        self.0[index / 64] |= 1u64 << (index % 64);
+        self.0 |= 1u128 << property.index();
     }
 
     const fn contains(self, property: DavLiveProperty) -> bool {
-        let index = property.index();
-        self.0[index / 64] & (1u64 << (index % 64)) != 0
+        self.0 & (1u128 << property.index()) != 0
     }
 }
 

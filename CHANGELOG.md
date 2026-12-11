@@ -7003,6 +7003,12 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Fixed
 
+- **`aster_forge_webdav`: the actix body readers classify a transport overflow like the Axum
+  adapter (#688)** — `ensure_empty_body` reported actix's `PayloadError::Overflow` as `ReadFailed`
+  and now reports `BodyNotAllowed` (that limit only trips on body data);
+  `collect_bounded_body` reported `ReadFailed` and now reports `BodyTooLarge`, as `body_stream`
+  already did. Every other payload error stays `ReadFailed`.
+
 - **Opening a database is a `Send` future (#688)** — `DatabaseOpen::open`,
   `DbWriter::attach_reader` and the reader connects held a `&dyn Error` across the retry backoff,
   so a product could not open its database inside a task a multi-threaded runtime spawns.

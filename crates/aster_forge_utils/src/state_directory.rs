@@ -131,6 +131,11 @@ impl StateDirectory {
             self.directory.sync_all()
         })();
         if result.is_err() {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best-effort cleanup of the temporary file: the caller gets the write's \
+                          error, which is the one that matters"
+            )]
             let _ = unlinkat(&self.directory, temporary.as_str(), AtFlags::empty());
         }
         result
@@ -168,6 +173,8 @@ fn validate_name(name: &str) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
     use super::*;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 

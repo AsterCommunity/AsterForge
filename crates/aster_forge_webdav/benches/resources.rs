@@ -18,6 +18,10 @@
     clippy::print_stdout,
     reason = "a resource probe prints its measurement"
 )]
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "bench code: a panic fails the bench"
+)]
 
 #[path = "resources/backend.rs"]
 mod backend;

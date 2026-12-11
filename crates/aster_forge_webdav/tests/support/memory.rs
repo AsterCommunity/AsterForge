@@ -4,6 +4,13 @@
 //! It implements only the ports, the way a product does, and records every call, so a test can
 //! show both the response and what Forge asked the backend to do.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};

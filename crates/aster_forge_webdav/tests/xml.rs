@@ -1,5 +1,11 @@
 //! Contract tests for `WebDAV` XML parsing: `PROPFIND` bodies and bounded XML document handling.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::{
     discovery::capability::{
         DavCapabilityDeclaration, DavCapabilitySnapshot, DavResourceState,

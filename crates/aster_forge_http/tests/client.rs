@@ -1,5 +1,16 @@
 //! Contract tests for the shared HTTP client: outcome observers, redirect refusal, pool
 //! reuse across clones, deadlines, streamed bodies, and distinct failure boundaries.
+
+#![expect(
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+#![cfg_attr(
+    feature = "multipart",
+    expect(clippy::string_slice, reason = "test code: a panic fails the test")
+)]
+
 mod support;
 
 use aster_forge_http::{HttpObservation, HttpObserver, HttpOutcome, HttpTransportKind};

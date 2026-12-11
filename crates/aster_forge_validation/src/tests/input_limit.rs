@@ -1,5 +1,10 @@
 //! `MAX_INPUT_BYTES`: what is refused without being read, and what it leaves room for.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use crate::email::{NormalizedEmail, ascii_domain, validate_email};
 use crate::identity::login::LoginIdentifier;
 use crate::identity::username::UsernamePolicy;

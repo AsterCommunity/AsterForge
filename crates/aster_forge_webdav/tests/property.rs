@@ -1,6 +1,12 @@
 //! Contract tests for property models:
 //! dead and live property lookup, filtering, and backend interaction.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
