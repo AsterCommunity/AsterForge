@@ -1,0 +1,33 @@
+//! The task lifecycle as one explicit state machine (#695): a task's [`TaskState`] (every stored
+//! dimension a transition reads), the [`TaskEvent`]s that change it, and the only transition
+//! function, [`TaskState::next`]. It is pure: the store's executor locks the task's row, reads its
+//! state and the clock, calls [`TaskState::next`], and writes the [`TaskTransition`] it returns;
+//! nothing else writes a task's status, token or lease.
+//!
+//! | Event | From → to | Refused |
+//! | --- | --- | --- |
+//! | `Claim` | `Pending`/`Retry` due → `Processing`, token + 1; `Processing`/`Canceling` whose lease ended → same phase, token + 1 | `NotDue`, `Leased`, `Finished`, `TokenExhausted` |
+//! | `Heartbeat`, `Progress` | `Processing` → `Processing`, lease renewed | `CancellationRequested` while `Canceling`; else `Stale` / `Finished` |
+//! | `Succeed` | `Processing` → `Succeeded` | as `Heartbeat` |
+//! | `Fail` | `Processing` → `Retry` (automatic class, attempts + 1 below the budget), else `Failed` | as `Heartbeat` |
+//! | `Release` | `Processing` → `Retry` due now, the attempt not counted | as `Heartbeat` |
+//! | `AcknowledgeCancel` | `Canceling` → `Canceled` | `NotRequested` while `Processing`; else `Stale` / `Finished` |
+//! | `RequestCancel` | `Pending`/`Retry` → `Canceled`; `Processing` → `Canceling` | `AlreadyRequested`, `Finished` |
+//! | `ManualRetry` | `Failed` (manual) → `Pending`, attempts reset | `NotRetryable`, `NotFailed` |
+//! | `Purge` | finished before the boundary → deleted | `Retained` |
+//!
+//! Products read it too: whether an action is possible for a task they show is
+//! `state.next(&event, now)`. A preview decides nothing; only the executor, under the row lock,
+//! does.
+
+mod effect;
+mod event;
+mod next;
+mod state;
+
+pub use effect::{TaskEffects, TaskEnd, TaskLeaseEffect, TaskRefusal, TaskTransition, TaskWake};
+pub use event::TaskEvent;
+pub use state::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskState};
+
+#[cfg(test)]
+mod tests;

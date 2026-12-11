@@ -64,6 +64,10 @@ pub use queue::heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
 };
 pub use queue::lease::{LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
+pub use queue::lifecycle::{
+    ProcessingToken, TaskEffects, TaskEnd, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskPhase,
+    TaskRefusal, TaskState, TaskTransition, TaskWake,
+};
 pub use queue::registry::TaskRecord;
 pub use queue::retry::{TaskRetryClass, default_task_retry_delay_secs};
 pub use queue::spec::{
