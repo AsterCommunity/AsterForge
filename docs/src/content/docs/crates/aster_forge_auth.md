@@ -679,7 +679,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **唯一入口**：`AccountFlows::finish_access_review(&Sessions, &AccessReviewProof, lifetimes, ctx) -> AccessReviewFinish`，在重置打开的那个会话里调用（产品的 `POST /auth/access-review/finish`）。`AccountStore` 上不再有结束复查的公开方法：只清标记、不换会话的话，复查会话（refresh 照抄行上的 restriction）会一直受限，用户只能登出再登录。
 - **一个事务**：`lock_session(proof, Recency::Any)` 锁住账号和会话行：会话已结束、账号不能登录、会话版本已经变了，回答 `SignInAgain`，什么都不写。然后按账号生命周期判断（`Event::FinishAccessReview`）：账号不能登录（停用、待激活）时生命周期拒绝（`Reason::MayNotSignIn`，`lock_session` 已经排除，流程回答 `SignInAgain`）；没有到期的复查回答 `NothingToDo`，什么都不写，会话照旧；**主人只能在重置打开的会话里结束复查**（47，#689）：复查期间不存在别的会话（见下一条），所以会话不是用 `ResetDone::first_factor()` 登录的（`HeldSession::origin()` 是 `SessionOrigin::SignIn`）时生命周期回答 `AccessReviewInProgress`，流程当作 Forge 的 bug 返回 `FlowError::LifecycleMismatch`，什么都不写；否则清掉 `access_review_due`，**会话版本加一**，结束其他所有会话（它们也都受复查限制）和还在等第二因子的登录，当前会话**接续到新版本**（`Sessions::CarryOver`：行上换版本、按账号现在的状态重算限制、发一对新 token，旧的一对和旧 refresh token 随旧版本失效，登录时间不变），回答 `Finished(IssuedSession)`；记 `AccountEvent::AccessReviewFinished` 审计（主人自己操作，`actor()` 是 `None`），不寄信。
 - **复查期间只有重置的登录**（47，2026-12-11）：复查到期时，`lock_first_factor` 对重置以外的第一因子（密码、passkey、外部 provider；邮件验证码只是第二因子）回答 `SignInLock::AccessReviewInProgress`，由生命周期的 `Event::SignIn` 决定，什么都不写。产品提示「请在重置密码的那个会话里完成复查，或者重新重置」。重置让会话版本加一，之前的会话和等第二因子的待定登录都已结束，所以复查期间账号只有重置打开的会话；`continue_sign_in` 遇到不是重置开始的待定登录（只有直接改库才会有）时返回 `AccountStoreError::LifecycleMismatch`，什么都不写（事务回滚，该行到期后清理）。复查结束后别的登录照常。
-- **管理员的临时密码也结束复查**（47，#689）：`AdminChange::TemporaryPassword` 在复查到期时同时清掉 `access_review_due`（管理员为账号担保），和其他审计一起记 `AccountEvent::AccessReviewFinished`，`actor()` 是管理员；会话版本照常加一，重置打开的会话也结束（之后回答 `SignInAgain`）。账号用临时密码登录，受限于必须改密码（`MustChangePassword`），不再受复查限制。只允许部分管理员担保的产品，在 `may_administer_in` 里看到 `target.access_review_due()` 时对其他管理员拒绝这项变更。管理员的其他会结束会话的变更（要求改密码、停用、结束会话、移除第二因子、改邮箱）不结束复查，重置打开的会话随之结束，别的登录仍被拒绝：主人要重新重置。
+- **管理员的临时密码也结束复查**（47，#689）：`AdminChange::TemporaryPassword` 在复查到期时同时清掉 `access_review_due`（管理员为账号担保），和其他审计一起记 `AccountEvent::AccessReviewFinished`，`actor()` 是管理员；会话版本照常加一，重置打开的会话也结束（之后回答 `SignInAgain`）。账号用临时密码登录，受限于必须改密码（`MustChangePassword`），不再受复查限制；同一批里还免除了改密码（`PasswordChange(Waived)`，#720）时，登录不受任何限制，这是预期的（47），不想要的产品在 `may_administer_in` 里看到 `target.access_review_due()` 时拒绝这项免除。只允许部分管理员担保的产品，在 `may_administer_in` 里看到 `target.access_review_due()` 时对其他管理员拒绝这项变更。管理员的其他会结束会话的变更（要求改密码、停用、结束会话、移除第二因子、改邮箱）不结束复查，重置打开的会话随之结束，别的登录仍被拒绝：主人要重新重置。
 - **限制按账号重算**：还要改密码（`must_change_password`）时新会话是 `MustChangePassword`，改完密码（`change_password`）才不受限；否则不受限。
 - **完整会话也能造 `AccessReviewProof`**：没有到期的复查时回答 `NothingToDo`。复查到期和不受限的会话不会同时存在：重置让会话版本加一，之后签发的会话都受复查限制。
 - **哪个会话是重置的**：重置的第一因子（`FirstFactor` 里带着来源）打开的会话在会话行上记 `opened_by_reset`；账号要第二因子、登录分两次请求完成时，待定登录行也记它，完成时带到会话上。refresh 和改密码的接续都保留它，bearer 会话从不是（CHECK 约束）。再次重置让会话版本加一，之前重置打开的会话结束，新一次重置打开的会话成为唯一能结束复查的会话。
@@ -688,10 +688,11 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 
 ### 管理员操作（`flows`）
 
-- **唯一入口**：`AccountFlows::administer_in(held, &[AdminChange], ctx)`，一批变更全有或全无（47，2026-12-10）：产品原来一次请求改多个字段（Drive 和 Ygg 的管理员 PATCH），现在一次调用。`held` 来自 `AccountStore::lock_for_admin`（操作者和目标按 id 顺序加锁，操作者的会话在锁下判断；产品为这批变更选 recency，比如含临时密码时用 `Recent`），在产品自己的事务里执行，由产品提交。同一种变更出现两次，或停用和临时密码同在一批，在做任何事之前就拒绝（`FlowError::ConflictingChanges`，产品的 bug）。先对每项变更问 `may_administer_in`，有一项被拒就整批拒绝；然后按固定顺序（状态、激活、改名、临时密码、要求改密码、第二因子、结束会话）在任何写入之前做完所有检查，每项检查读的是前面变更之后的账号（所以同一批里可以先激活再改名），被拒、名字被占用或待激活时什么都不写；最后按这个顺序写入，会话版本只加一次，每项变更各自写通知和审计。返回 `Administered`：锁推进到锁序的最后一段、整批的结果（`AdminOutcome::{Done, NothingToDo, UsernameTaken, AwaitsActivation, Refused}`）、写入了哪些变更（`done()`）、是否写了通知邮件（`mailed()` 为真时，产品在提交之后唤醒发件箱 consumer）。产品自己的列（角色、配额）在同一把锁下写，只在结果不是拒绝时写；Drive 的"不能把最后一个管理员降级"不是 `AdminChange`，也在这里、同一把锁下判断。没有别的公开写入口。
+- **唯一入口**：`AccountFlows::administer_in(held, &[AdminChange], ctx)`，一批变更全有或全无（47，2026-12-10）：产品原来一次请求改多个字段（Drive 和 Ygg 的管理员 PATCH），现在一次调用。`held` 来自 `AccountStore::lock_for_admin`（操作者和目标按 id 顺序加锁，操作者的会话在锁下判断；产品为这批变更选 recency，比如含临时密码时用 `Recent`），在产品自己的事务里执行，由产品提交。同一种变更出现两次，或停用和临时密码同在一批，在做任何事之前就拒绝（`FlowError::ConflictingChanges`，产品的 bug）。先对每项变更问 `may_administer_in`，有一项被拒就整批拒绝；然后按固定顺序（状态、激活、改名、改邮箱、临时密码、是否要求改密码 `PasswordChange`、第二因子、结束会话）在任何写入之前做完所有检查，每项检查读的是前面变更之后的账号（所以同一批里可以先激活再改名），被拒、名字被占用或待激活时什么都不写；最后按这个顺序写入，会话版本只加一次，每项变更各自写通知和审计。返回 `Administered`：锁推进到锁序的最后一段、整批的结果（`AdminOutcome::{Done, NothingToDo, UsernameTaken, AwaitsActivation, Refused}`）、写入了哪些变更（`done()`）、是否写了通知邮件（`mailed()` 为真时，产品在提交之后唤醒发件箱 consumer）。产品自己的列（角色、配额）在同一把锁下写，只在结果不是拒绝时写；Drive 的"不能把最后一个管理员降级"不是 `AdminChange`，也在这里、同一把锁下判断。没有别的公开写入口。
 - **产品的决定**：`may_administer_in(txn, actor, target, &change)`（异步，`Account` 阶段，没有默认实现）在锁下读角色，并做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额。`actor` 是操作者的账号 id，服务器命令行是 `None`。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `Permission::Refused`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
 - **各项变更**：
-  - `RequirePasswordChange`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。
+  - `PasswordChange(PasswordChangeDue::Required)`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。已经要求改密码时照样写一次、照样结束会话。
+  - `PasswordChange(PasswordChangeDue::Waived)`：管理员免除改密码（47，2026-12-12，#720：无条件，是管理员的决定，不是 Forge 的）。要求改密码时清掉标记、会话版本加一，所有会话结束，下一个会话不再受改密码限制（复查到期时仍受复查限制 `ReviewAccess`）；密码本身不动（没有密码的账号仍然没有）。没有要求时 `NothingToDo`，什么都不写。紧跟在 `TemporaryPassword` 之后（同一批或下一批）也照样免除：临时密码继续有效、登录不受改密码限制；复查到期时同一批的临时密码结束复查，于是登录不受任何限制。这是预期行为（47）；不想要的产品在 `may_administer_in` 里看到 `target.access_review_due()` 时拒绝这项免除。审计是自己的 `admin_password_change_waived`，不寄信。产品的 `may_administer_in` 照样能拒绝它（比如只让部分管理员免除）。两者是同一种变更（一批里只能出现一次，`AdminAction` 分成 `RequirePasswordChange` 和 `WaivePasswordChange`）；产品把 PATCH 的 `must_change_password: Option<bool>` 映射成这一个变更。
   - `TemporaryPassword(&NewPasswordHash, OtherWaysIn)`（哈希由 `CredentialVerifier::hash_new_password` 在锁外算，和登录用同一个长度上限，所以不会因为过长的临时密码把账号锁死；重置用的也是这一个入口）：写哈希、必须改密码、会话版本加一、结束未用的重置链接、寄"密码已修改"通知；地址状态不变（待激活的账号仍然不能登录，要能用就在同一批里加 `Activate`）；`OtherWaysIn::Remove` 同时经 `remove_credentials_in` 移除不用登录就能进来的东西（第二因子保留）。停用的账号拒绝（同一批里先 `Status(Active)` 就可以）。
   - `Status(Active | Disabled)`：会话版本加一；停用时结束重置链接，重新启用后之前的链接也不会复活。状态不变时什么都不做。
   - `EndSessions`：会话版本加一（"登出所有设备"）。
@@ -836,17 +837,28 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
 
-#### Administer: RequirePasswordChange
+#### Administer: PasswordChange(Required)
 
 | State | Outcome |
 | --- | --- |
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: None | → password NoneMustChange; write RequirePasswordChange { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
-| live: NoneMustChange | state unchanged; write RequirePasswordChange { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
-| live: Set | → password Temporary; write RequirePasswordChange { to: Temporary }; sessions Every; audit admin_password_change_required |
-| live: Temporary | state unchanged; write RequirePasswordChange { to: Temporary }; sessions Every; audit admin_password_change_required |
+| live: None | → password NoneMustChange; write PasswordDue { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
+| live: NoneMustChange | state unchanged; write PasswordDue { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
+| live: Set | → password Temporary; write PasswordDue { to: Temporary }; sessions Every; audit admin_password_change_required |
+| live: Temporary | state unchanged; write PasswordDue { to: Temporary }; sessions Every; audit admin_password_change_required |
+
+#### Administer: PasswordChange(Waived)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: None / Set | refused: NothingToDo |
+| live: NoneMustChange | → password None; write PasswordDue { to: None }; sessions Every; audit admin_password_change_waived |
+| live: Temporary | → password Set; write PasswordDue { to: Set }; sessions Every; audit admin_password_change_waived |
 
 #### Administer: TemporaryPassword(Keep)
 
@@ -993,7 +1005,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: NoAccount |
 | any live | refused: EmailTaken |
 
-#### Administer: RequirePasswordChange, declined by the product (any declined change is refused the same way, audited as itself)
+#### Administer: PasswordChange(Required), declined by the product (any declined change is refused the same way, audited as itself)
 
 | State | Outcome |
 | --- | --- |
@@ -1209,7 +1221,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O22 | 同一条重置链接用两次 | 防 | 链接在写入之后消费，被别人先用掉则整体回滚 | `two_confirmations_of_one_link_reset_once` |
 | O23 | 管理员变更：操作者的会话已结束、已不能登录，或无权做这项变更 | 防 | `lock_for_admin` 在锁下判断操作者的会话（`SignInAgain`）；`may_administer_in` 在同一把锁下读角色；拒绝只记 `AdministrationRefused` 审计，不写别的。建号（#709）：`create_account_in` 同样在锁下判断操作者的会话，什么都不写就回答 `SignInAgain`；谁能建号由产品路由在调用前判断（没有 hook），密码登录关闭时拒绝，建号记 `CreatedByAdministrator` | `the_product_decides_and_the_actor_is_audited`、`a_refused_batch_writes_nothing`；`tests/accounts/admin.rs` 的 `an_administrator_is_judged_and_the_target_held`、`an_administrator_may_need_a_recent_sign_in`、`an_administrator_whose_sessions_end_while_waiting_signs_in_again`；建号：`the_administrator_is_judged_and_audited`、`the_product_chooses_the_recency_of_the_sign_in`、`password_sign_in_off_refuses_a_creation` |
 | O24 | 设临时密码、停用之后，之前发出的重置链接 | 防 | 在同一个事务里结束账号的重置链接，重新启用后也不会复活。接受：设临时密码之前已经排队的重置请求仍可能在之后投递一条新链接；链接只寄到账号主人自己的邮箱，而且队列在各实例的进程内存里，跨实例清不掉 | `a_temporary_password_ends_the_reset_links`、`disabling_ends_the_reset_links` |
-| O25 | 要求改密码、设临时密码、移除第二因子之后仍在用的会话 | 防 | 会话版本加一，所有会话结束；要求改密码之后，新会话限制为 `MustChangePassword`，bearer 被拒 | `a_required_password_change_signs_out_everywhere`、`removing_second_factors_ends_sessions` |
+| O25 | 要求改密码、设临时密码、移除第二因子之后仍在用的会话 | 防 | 会话版本加一，所有会话结束（`PasswordChange(Waived)` 也是）；要求改密码之后，新会话限制为 `MustChangePassword`，bearer 被拒 | `a_required_password_change_signs_out_everywhere`、`an_administrator_waives_a_password_change`、`removing_second_factors_ends_sessions` |
 | O26 | 改名改到被保留的名字，或别的账号（包括已删除的）用过的名字 | 防 | 和注册一样先认领名字（保留也算），再用加锁的读（MySQL 不读事务快照）确认没有账号用着，已删除账号的名字也算被占用；并发改成同一个名字，后一个等前一个提交后回答 `UsernameTaken`；窗口内的待激活账号不改名 | `a_rename_claims_the_name`（含已删除账号的名字）、`concurrent_renames_to_one_name_answer_taken`（PG、MySQL） |
 | O27 | 删除账号之后还能进来：旧会话、pending sign-in、第二因子、重置链接、发送名额、产品凭据、待定的外部链接提议 | 防 | 第一步在一个事务里按锁序删掉 Forge 的这些行，并跑产品的 `remove_credentials_in`（外部身份和提议经 `ExternalIdentityStore::delete_account_in`）；账号行清掉地址和 hash、状态停用。测试证明：每张表都显式归类，Forge 删除的那些表里不再有这个账号的行，别的账号的行不受影响。剩余：只校验签名、不查库的服务在 access token 过期前仍然接受它（见会话一节） | `every_table_is_classified`、`a_deletion_leaves_nothing_that_reaches_the_account`；external_auth `deletes_replace_the_cascades` |
 | O28 | 删除提交了但清理任务没记下（内容永远留着），或清理任务记下了但删除回滚 | 防 | `account_deleted_in` 在 `delete_account_in` 的事务里插入任务行，出错整个删除回滚 | `the_purge_task_commits_with_the_deletion` |
