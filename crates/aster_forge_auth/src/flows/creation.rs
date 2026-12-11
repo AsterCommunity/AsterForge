@@ -98,20 +98,21 @@ impl<H: AccountHooks> AccountFlows<H> {
                     allowed: None,
                 };
                 let decision = loop {
-                    match lifecycle::next(State::Absent, &mut event) {
-                        Decision::Need(Need::MayCreate(ask)) => ask.answer(
-                            inner
-                                .hooks
-                                .may_administer_in(
-                                    auth.transaction(),
-                                    actor,
-                                    AdminRequest::Create { new: &new },
-                                )
-                                .await
-                                .map_err(FlowError::Hook)?,
-                        ),
-                        decision => break decision,
-                    }
+                    let decision = lifecycle::next(State::Absent, &mut event);
+                    let Decision::Need(Need::MayCreate(ask)) = decision else {
+                        break decision;
+                    };
+                    ask.answer(
+                        inner
+                            .hooks
+                            .may_administer_in(
+                                auth.transaction(),
+                                actor,
+                                AdminRequest::Create { new: &new },
+                            )
+                            .await
+                            .map_err(FlowError::Hook)?,
+                    );
                 };
                 let mut transition = match decision {
                     Decision::Next(transition) => transition,

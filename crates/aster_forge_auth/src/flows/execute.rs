@@ -18,7 +18,7 @@ use crate::accounts::{
     AccountStore, AddressWrite, AdminActor, DeletedAccount, DeletedAdminHeld, Held, NewAccount,
 };
 use crate::sessions::{HeldSession, IssuedSession, Sessions as SessionStore};
-use crate::stage::{Cooldown, Identity, Mfa, Token};
+use crate::stage::{Cooldown, Identity, Mfa, NoAccount, Open, Token};
 use crate::tokens::TokenLifetimes;
 use crate::verification::VerificationSubject;
 use crate::{AccountId, AuthTxn};
@@ -417,9 +417,9 @@ impl<H: AccountHooks> Inner<H> {
     ///
     /// A store's or a hook's error; [`FlowError::LifecycleMismatch`] for a refusal that audits
     /// anything but a refused administrator's request.
-    pub(super) async fn audit_refused_creation_in<S, A>(
+    pub(super) async fn audit_refused_creation_in(
         &self,
-        auth: &AuthTxn<'_, S, A>,
+        auth: &AuthTxn<'_, Open, NoAccount>,
         new: &NewAccount<'_>,
         actor: AdminActor,
         refusal: &Refusal,
