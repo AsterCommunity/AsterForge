@@ -1,7 +1,6 @@
 //! Counting live sessions per kind: each session `live` or `bearer` accepts is counted once, of
 //! its own kind, and every other one not at all.
 
-use aster_forge_auth::accounts::NewAccount;
 use aster_forge_auth::sessions::SessionCredential;
 
 use super::bearer::{BEARER_LIFETIME, KEEP, bearer_session};
@@ -43,6 +42,37 @@ async fn accepted(sessions: &Sessions, browsers: &[String], bearers: &[String]) 
     (count(live), count(bearer))
 }
 
+/// The access token of a session of a new account `username` whose `flag` column is set, which
+/// `live` accepts with `restriction`.
+async fn restricted_session(
+    db: &DatabaseConnection,
+    store: &AccountStore,
+    username: &str,
+    flag: &str,
+    restriction: Restriction,
+) -> String {
+    let account = create_with(
+        db,
+        store,
+        username,
+        &format!("{username}@example.com"),
+        NewStanding::Assumed,
+    )
+    .await
+    .account();
+    execute(
+        db,
+        &format!(
+            "UPDATE {TABLE} SET {flag} = TRUE WHERE id = {}",
+            account.id()
+        ),
+    )
+    .await;
+    let (tokens, request) = live_session(db, &account, T0).await;
+    assert_eq!(request.restriction(), restriction, "{username}");
+    tokens.access_token
+}
+
 /// `lifetime` before [`T0`]: a session issued then ends at `T0`.
 fn before_t0(lifetime: TokenLifetime) -> i64 {
     T0.checked_sub(lifetime.get::<i64>()).expect("in range")
@@ -79,47 +109,16 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
     browsers.push(live_session(&db, &alice, T0).await.0.access_token);
     bearers.push(bearer_session(&db, &alice, T0, KEEP).await.1);
 
-    let (username, email, password) = (
-        name("frank"),
-        address("frank@example.com"),
-        hash("pw").await,
-    );
-    let frank = create(
-        &db,
-        &store,
-        NewAccount {
-            username: &username,
-            email: &email,
-            password: &password,
-            standing: NewStanding::Assumed,
-            must_change_password: true,
-        },
-    )
-    .await
-    .account();
-    let (restricted, request) = live_session(&db, &frank, T0).await;
-    assert_eq!(request.restriction(), Restriction::MustChangePassword);
-    browsers.push(restricted.access_token);
-    let grace = create_with(
-        &db,
-        &store,
-        "grace",
-        "grace@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
-    execute(
-        &db,
-        &format!(
-            "UPDATE {TABLE} SET access_review_due = TRUE WHERE id = {}",
-            grace.id()
+    for (username, change, restriction) in [
+        (
+            "frank",
+            "must_change_password",
+            Restriction::MustChangePassword,
         ),
-    )
-    .await;
-    let (reviewing, request) = live_session(&db, &grace, T0).await;
-    assert_eq!(request.restriction(), Restriction::ReviewAccess);
-    browsers.push(reviewing.access_token);
+        ("grace", "access_review_due", Restriction::ReviewAccess),
+    ] {
+        browsers.push(restricted_session(&db, &store, username, change, restriction).await);
+    }
 
     // Ending exactly at T0. Its access token has expired by then, so `live` can't be asked.
     let _ending = live_session(&db, &alice, before_t0(LIFETIMES.refresh)).await;
