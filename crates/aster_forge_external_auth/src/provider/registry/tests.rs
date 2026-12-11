@@ -302,3 +302,59 @@ fn default_registry_is_singleton() {
 
     assert_eq!(first, second);
 }
+
+#[test]
+fn descriptor_requirement_follows_the_descriptor_flags() {
+    use crate::provider::{ProviderEndpoint, normalize::EndpointRequirement};
+
+    let discovered = TestOidcDriver.descriptor();
+    assert_eq!(
+        discovered.requirement(ProviderEndpoint::Issuer),
+        EndpointRequirement::Required
+    );
+    for endpoint in [
+        ProviderEndpoint::Authorization,
+        ProviderEndpoint::Token,
+        ProviderEndpoint::Userinfo,
+    ] {
+        assert_eq!(
+            discovered.requirement(endpoint),
+            EndpointRequirement::Unsupported
+        );
+    }
+
+    let manual = ExternalAuthProviderDescriptor {
+        issuer_url_required: false,
+        manual_endpoint_configuration_supported: true,
+        authorization_url_required: true,
+        token_url_required: true,
+        userinfo_url_required: false,
+        ..TestOidcDriver.descriptor()
+    };
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Issuer),
+        EndpointRequirement::Optional
+    );
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Authorization),
+        EndpointRequirement::Required
+    );
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Token),
+        EndpointRequirement::Required
+    );
+    assert_eq!(
+        manual.requirement(ProviderEndpoint::Userinfo),
+        EndpointRequirement::Optional
+    );
+
+    let closed = ExternalAuthProviderDescriptor {
+        manual_endpoint_configuration_supported: false,
+        ..manual
+    };
+    assert_eq!(
+        closed.requirement(ProviderEndpoint::Issuer),
+        EndpointRequirement::Optional,
+        "an issuer is never refused"
+    );
+}

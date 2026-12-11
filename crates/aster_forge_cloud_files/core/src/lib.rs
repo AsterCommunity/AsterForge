@@ -62,10 +62,10 @@ pub use content_storage::{
     ContentEvictionIntent, ContentEvictionOperationId, ContentEvictionPhysicalEffect,
     ContentEvictionPlan, ContentEvictionRecord, ContentEvictionRecordTransition,
     ContentEvictionState, ContentEvictionTarget, ContentLeaseCounts, ContentLeaseId,
-    ContentLeaseKind, ContentRangeSet, ContentStorageEntry, ContentStorageMode,
+    ContentLeaseKind, ContentPin, ContentRangeSet, ContentStorageEntry, ContentStorageMode,
     DirtyContentTransition, PlatformMaterializationState,
 };
-pub use cursor::{ChangeCursor, DirectoryCookie, PageCursor};
+pub use cursor::{ChangeCursor, DirectoryCookie, PageContinuation, PageCursor};
 pub use error::{CloudFilesCoreError, Result};
 pub use hydration::{
     HydrationCancellationHandle, HydrationCancellationOutcome, HydrationCoordinator,

@@ -8,7 +8,8 @@ use aster_forge_cloud_files_core::{
     CloudItemId, CloudItemKey, CloudItemPage, CloudNamespaceId, CloudRootId, CloudScope,
     ContentDigest, ContentDigestAlgorithm, ContentReadRange, ContentReadRequest,
     ContentReadResponse, ContentRevision, DirectoryCookie, LocalContentGeneration,
-    LocalContentReference, LocalContentSnapshot, MetadataRevision, PageCursor, RetryAdvice,
+    LocalContentReference, LocalContentSnapshot, MetadataRevision, PageContinuation, PageCursor,
+    RetryAdvice,
 };
 use bytes::Bytes;
 
@@ -258,15 +259,15 @@ fn content_metadata_item_page_and_change_batch_round_trip_all_parts() {
     let batch = ChangeBatch::new(
         vec![upsert.clone(), delete.clone()],
         ChangeCursor::from_slice(b"next-change").expect("cursor fixture should be valid"),
-        true,
+        PageContinuation::More,
     );
     assert_eq!(batch.changes(), &[upsert.clone(), delete.clone()]);
     assert_eq!(batch.next_cursor().as_bytes(), b"next-change");
     assert!(batch.has_more());
-    let (changes, cursor, has_more) = batch.into_parts();
+    let (changes, cursor, continuation) = batch.into_parts();
     assert_eq!(changes, vec![upsert, delete]);
     assert_eq!(cursor.into_bytes(), b"next-change");
-    assert!(has_more);
+    assert_eq!(continuation, PageContinuation::More);
 
     assert_eq!(
         ChangePage::ResetRequired {

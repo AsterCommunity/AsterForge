@@ -359,6 +359,16 @@ impl From<Vec<String>> for ConfigValue {
     }
 }
 
+/// Whether a value is redacted in APIs and audit logs: what an upsert asks for on a custom key
+/// (system keys take the registry's), and what presentation and audit read from a row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConfigSensitivity {
+    /// Redacted in APIs and audit logs.
+    Sensitive,
+    /// Not redacted. An upsert asking for it is refused for a row that is already sensitive.
+    NotSensitive,
+}
+
 /// A configuration value for API presentation: redacted when sensitive, and an empty value of the
 /// declared type for a malformed historical value. Products present a row with
 /// [`SystemConfigEntry::present`](crate::system::SystemConfigEntry::present), the one public way
@@ -366,13 +376,14 @@ impl From<Vec<String>> for ConfigValue {
 pub(crate) fn present_config_value(
     value_type: impl Into<ConfigValueType>,
     value: String,
-    is_sensitive: bool,
+    sensitivity: ConfigSensitivity,
     on_invalid: impl FnOnce(&ConfigCoreError),
 ) -> ConfigValue {
-    if is_sensitive {
-        ConfigValue::redacted()
-    } else {
-        ConfigValue::from_storage_lossy(value_type, value, on_invalid)
+    match sensitivity {
+        ConfigSensitivity::Sensitive => ConfigValue::redacted(),
+        ConfigSensitivity::NotSensitive => {
+            ConfigValue::from_storage_lossy(value_type, value, on_invalid)
+        }
     }
 }
 
@@ -384,13 +395,14 @@ pub(crate) fn present_config_value(
 pub fn config_value_audit_string(
     value_type: impl Into<ConfigValueType>,
     value: String,
-    is_sensitive: bool,
+    sensitivity: ConfigSensitivity,
     on_invalid: impl FnOnce(&ConfigCoreError),
 ) -> String {
-    if is_sensitive {
-        ConfigValue::REDACTED.to_string()
-    } else {
-        ConfigValue::from_storage_lossy(value_type, value, on_invalid).to_audit_string()
+    match sensitivity {
+        ConfigSensitivity::Sensitive => ConfigValue::REDACTED.to_string(),
+        ConfigSensitivity::NotSensitive => {
+            ConfigValue::from_storage_lossy(value_type, value, on_invalid).to_audit_string()
+        }
     }
 }
 

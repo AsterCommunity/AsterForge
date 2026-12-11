@@ -24,7 +24,7 @@ use aster_forge_cloud_files_core::{
     CloudMetadataBackend, CloudNamespaceId, CloudRootId, CloudScope, ContentReadRange,
     ContentReadRequest, ContentReadResponse, ContentRevision, EnumerationCapabilities,
     HydrationCapabilities, IdentityCapabilities, MetadataRevision, MutationCapabilities,
-    PageCursor, RangeHydrationCapabilities, RevisionCapabilities,
+    PageContinuation, PageCursor, RangeHydrationCapabilities, RevisionCapabilities,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -423,7 +423,11 @@ impl CloudMetadataBackend for SyntheticBackend {
         Ok(ChangePage::Batch(ChangeBatch::new(
             self.changes[offset..end].to_vec(),
             Self::encode_change_cursor(end),
-            end < self.changes.len(),
+            if end < self.changes.len() {
+                PageContinuation::More
+            } else {
+                PageContinuation::Last
+            },
         )))
     }
 }

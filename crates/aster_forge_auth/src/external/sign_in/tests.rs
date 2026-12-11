@@ -507,7 +507,11 @@ fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthPr
     let mut profile =
         ExternalAuthProfile::new("https://idp.example".to_owned(), subject.to_owned());
     profile.email = email.map(str::to_owned);
-    profile.email_verified = verified;
+    profile.email_verification = if verified {
+        aster_forge_external_auth::flow::EmailVerification::Verified
+    } else {
+        aster_forge_external_auth::flow::EmailVerification::Unverified
+    };
     profile.display_name = Some("Alice Example".to_owned());
     profile.preferred_username = Some("alice".to_owned());
     profile

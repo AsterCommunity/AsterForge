@@ -46,10 +46,10 @@ impl ContentStorageStore for MemoryContentStorageStore {
             .state
             .lock()
             .expect("memory content store mutex should not be poisoned");
-        let changed = Self::entry_mut(&mut state, key)?
+        let status = Self::entry_mut(&mut state, key)?
             .record_provider_range(range)
             .map_err(Self::transition_error)?;
-        Ok(Self::write_status(changed))
+        Ok(status)
     }
 
     async fn observe_platform_materialization(
@@ -61,25 +61,25 @@ impl ContentStorageStore for MemoryContentStorageStore {
             .state
             .lock()
             .expect("memory content store mutex should not be poisoned");
-        let changed = Self::entry_mut(&mut state, key)?
+        let status = Self::entry_mut(&mut state, key)?
             .observe_platform_materialization(materialization)
             .map_err(Self::transition_error)?;
-        Ok(Self::write_status(changed))
+        Ok(status)
     }
 
     async fn set_content_pinned(
         &self,
         key: &ContentCacheKey,
-        pinned: bool,
+        pin: ContentPin,
     ) -> StoreResult<StoreWriteStatus> {
         let mut state = self
             .state
             .lock()
             .expect("memory content store mutex should not be poisoned");
-        let changed = Self::entry_mut(&mut state, key)?
-            .set_pinned(pinned)
+        let status = Self::entry_mut(&mut state, key)?
+            .set_pinned(pin)
             .map_err(Self::transition_error)?;
-        Ok(Self::write_status(changed))
+        Ok(status)
     }
 
     async fn mark_content_dirty(
@@ -122,10 +122,10 @@ impl ContentStorageStore for MemoryContentStorageStore {
             .state
             .lock()
             .expect("memory content store mutex should not be poisoned");
-        let changed = Self::entry_mut(&mut state, key)?
+        let status = Self::entry_mut(&mut state, key)?
             .acquire_lease(lease_id, kind)
             .map_err(Self::transition_error)?;
-        Ok(Self::write_status(changed))
+        Ok(status)
     }
 
     async fn release_content_lease(
@@ -137,10 +137,10 @@ impl ContentStorageStore for MemoryContentStorageStore {
             .state
             .lock()
             .expect("memory content store mutex should not be poisoned");
-        let changed = Self::entry_mut(&mut state, key)?
+        let status = Self::entry_mut(&mut state, key)?
             .release_lease(lease_id)
             .map_err(Self::transition_error)?;
-        Ok(Self::write_status(changed))
+        Ok(status)
     }
 
     async fn begin_content_eviction(
@@ -225,9 +225,13 @@ impl ContentStorageStore for MemoryContentStorageStore {
         if let Some(after) = after_operation_id {
             records.retain(|record| record.intent().operation_id().as_str() > after);
         }
-        let has_more = records.len() > limit;
+        let continuation = if records.len() > limit {
+            PageContinuation::More
+        } else {
+            PageContinuation::Last
+        };
         records.truncate(limit);
-        Ok(RecoveryPage::new(records, has_more))
+        Ok(RecoveryPage::new(records, continuation))
     }
 
     async fn record_content_eviction_effect(

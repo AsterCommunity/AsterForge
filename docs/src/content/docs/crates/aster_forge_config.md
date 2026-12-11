@@ -272,7 +272,7 @@ if let Some(collision) = environment.collisions().next() {
 - `ConfigSource`：`system` / `custom` 来源。
 - `ConfigVisibility`：`private` / `public` / `authenticated` 可见性。
 - `SystemConfigEntry::present()`：API 展示一行配置（脱敏、lossy 读取），唯一的展示入口（#613）。
-- `config_value_audit_string()`：审计详情用脱敏和 lossy 字符串 helper。
+- `config_value_audit_string(value_type, value, sensitivity: ConfigSensitivity, on_invalid)`：审计详情用脱敏和 lossy 字符串 helper；按行脱敏时传 `SystemConfigEntry::sensitivity()`。
 - `SystemConfigEntry`：一条系统配置记录，`SystemConfigStore` 读写的、runtime 快照缓存的、管理 API 展示（`present()`）的都是它；测试 fixture 直接构造。
 - `SystemConfigStore`（feature `store`）：`aster_forge_system_config` 表的唯一入口，见[系统配置表](#系统配置表)。
 - `SyncRuntimeConfig<R>` / `SyncConfigSnapshot<R>`：基于标准库 `RwLock` 的同步热读配置缓存，唯一的 runtime cache（#613）；`R` 是它所存 registry 的标记类型，产品用一个别名 `type RuntimeConfig = SyncRuntimeConfig<Product>;`。
@@ -466,7 +466,7 @@ let saved = aster_forge_db::transaction::with_transaction(
         let audit_value = aster_forge_config::system::config_value_audit_string(
             saved.value_type,
             value.as_str().to_owned(),
-            saved.is_sensitive,
+            saved.sensitivity(),
             |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid config audit value"),
         );
         write_config_audit(txn, actor, &saved, &audit_value).await?;
@@ -535,7 +535,7 @@ system_config_store.ensure_defaults().await?;
 | `upsert_in(txn, SystemConfigUpsert)` | 产品事务 | 写入 registry 造的一个值（`StorageValue`），返回写入后的行 |
 | `upsert(SystemConfigUpsert)` | store 的连接，自带事务 | 同上，不和产品数据一起提交 |
 | `delete_custom_in(txn, key)` | 产品事务 | 删除一条 custom 行；system 行拒绝 |
-| `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 看锁住的行，返回新的存储字符串才写，store 用自己的 registry 在事务里检查，拒绝是 `RefusedValue`（#613）；返回是否写了；`updated_at`、`updated_by` 不变 |
+| `rewrite_value_in(txn, key, rewrite)` | 产品事务 | 启动时规范化存量格式：`rewrite` 看锁住的行，返回新的存储字符串才写，store 用自己的 registry 在事务里检查，拒绝是 `RefusedValue`（#613）；返回 `ValueRewrite::{Rewritten, AlreadyStored, Declined, NoRow}`；`updated_at`、`updated_by` 不变 |
 | `ensure_defaults()` | store 的连接，自带事务 | 删除 deprecated key、插入缺失默认值、修复 system 行元数据，返回 `SeedReport` |
 | `ensure_system_value_if_missing(key, value)` | store 的连接（自己的事务） | 没有这行时以这个值插入 system 行，返回 `Seeded::{Inserted, AlreadyPresent}`；值由 store 在事务里检查，有 dependency validator 才读已存行（#613） |
 
@@ -655,7 +655,7 @@ let presented = entry.present(|error| {
 let audit_value = aster_forge_config::system::config_value_audit_string(
     value_type,
     stored_value,
-    is_sensitive,
+    entry.sensitivity(),
     |error| aster_forge_logging::warn!(error = &error as &dyn std::error::Error, "invalid stored config value"),
 );
 ```

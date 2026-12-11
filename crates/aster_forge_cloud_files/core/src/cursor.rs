@@ -70,3 +70,12 @@ opaque_cursor!(
     "directory cookie",
     "Continuation token scoped to one native open-directory stream."
 );
+
+/// Whether another page follows the one a store or backend returned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PageContinuation {
+    /// Another page is available now.
+    More,
+    /// This is the last page.
+    Last,
+}

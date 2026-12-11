@@ -110,9 +110,13 @@ impl ContentUploadStore for MemoryContentStorageStore {
         if let Some(after) = after_operation_id {
             records.retain(|record| record.intent().operation_id().as_str() > after);
         }
-        let has_more = records.len() > limit;
+        let continuation = if records.len() > limit {
+            PageContinuation::More
+        } else {
+            PageContinuation::Last
+        };
         records.truncate(limit);
-        Ok(RecoveryPage::new(records, has_more))
+        Ok(RecoveryPage::new(records, continuation))
     }
 
     async fn record_content_upload_session(

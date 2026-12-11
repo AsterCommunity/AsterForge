@@ -70,6 +70,17 @@ impl fmt::Debug for ExternalAuthCallback {
     }
 }
 
+/// Whether a provider asserted a profile's email address as verified
+/// ([`ExternalAuthProfile::email_verification`]). An assertion is a claim, not proof: see
+/// [`ExternalAuthProfile::evidence`] for what it vouches for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmailVerification {
+    /// The provider says the address is verified.
+    Verified,
+    /// The provider does not say so (or the driver ignores its claim).
+    Unverified,
+}
+
 /// Normalized profile returned by an external authentication provider.
 ///
 /// `Debug` shows the identity namespace (the provider's issuer or connector) and whether the
@@ -83,7 +94,7 @@ pub struct ExternalAuthProfile {
     /// Optional email address.
     pub email: Option<String>,
     /// Whether the provider asserted the email as verified.
-    pub email_verified: bool,
+    pub email_verification: EmailVerification,
     /// Optional display name snapshot.
     pub display_name: Option<String>,
     /// Optional preferred username snapshot.
@@ -106,7 +117,7 @@ impl ExternalAuthProfile {
             identity_namespace,
             subject,
             email: None,
-            email_verified: false,
+            email_verification: EmailVerification::Unverified,
             display_name: None,
             preferred_username: None,
             tenant: None,
@@ -138,7 +149,7 @@ impl fmt::Debug for ExternalAuthProfile {
             .field("identity_namespace", &self.identity_namespace)
             .field("subject", &REDACTED)
             .field("email", &presence(self.email.as_ref()))
-            .field("email_verified", &self.email_verified)
+            .field("email_verification", &self.email_verification)
             .field("display_name", &presence(self.display_name.as_ref()))
             .field(
                 "preferred_username",

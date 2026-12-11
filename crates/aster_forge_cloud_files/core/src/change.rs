@@ -1,6 +1,8 @@
 //! Incremental backend changes, deletion tombstones, and explicit cursor resets.
 
-use crate::{ChangeCursor, CloudItem, CloudItemId, CloudItemKey, MetadataRevision};
+use crate::{
+    ChangeCursor, CloudItem, CloudItemId, CloudItemKey, MetadataRevision, PageContinuation,
+};
 
 /// One product-neutral remote change.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,17 +39,21 @@ impl CloudChange {
 pub struct ChangeBatch {
     changes: Vec<CloudChange>,
     next_cursor: ChangeCursor,
-    has_more: bool,
+    continuation: PageContinuation,
 }
 
 impl ChangeBatch {
     /// Creates a change batch. The cursor becomes active only after effects are durably replayable.
     #[must_use]
-    pub const fn new(changes: Vec<CloudChange>, next_cursor: ChangeCursor, has_more: bool) -> Self {
+    pub const fn new(
+        changes: Vec<CloudChange>,
+        next_cursor: ChangeCursor,
+        continuation: PageContinuation,
+    ) -> Self {
         Self {
             changes,
             next_cursor,
-            has_more,
+            continuation,
         }
     }
 
@@ -66,13 +72,13 @@ impl ChangeBatch {
     /// Returns whether another batch is immediately available.
     #[must_use]
     pub const fn has_more(&self) -> bool {
-        self.has_more
+        matches!(self.continuation, PageContinuation::More)
     }
 
-    /// Consumes the batch and returns its changes, next cursor, and continuation flag.
+    /// Consumes the batch and returns its changes, next cursor, and continuation.
     #[must_use]
-    pub fn into_parts(self) -> (Vec<CloudChange>, ChangeCursor, bool) {
-        (self.changes, self.next_cursor, self.has_more)
+    pub fn into_parts(self) -> (Vec<CloudChange>, ChangeCursor, PageContinuation) {
+        (self.changes, self.next_cursor, self.continuation)
     }
 }
 

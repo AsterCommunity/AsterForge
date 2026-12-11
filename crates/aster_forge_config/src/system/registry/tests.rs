@@ -106,7 +106,7 @@ const fn keyed(key: &'static str) -> ConfigDeclaration<Test> {
     ConfigDeclaration::of(ConfigDefinition::of(
         key,
         ConfigValueType::String,
-        false,
+        super::DefinitionSensitivity::Plain,
         &PRIMARY_KEY,
     ))
     .in_category("general")

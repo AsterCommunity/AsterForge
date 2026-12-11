@@ -5,17 +5,17 @@ use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 
 use super::super::{CheckedCache, SyncRuntimeConfig};
-use super::config;
+use super::{hot_config, restart_config};
 
 /// The periodic check compares every minute: a change held until restart is logged when it is
 /// loaded, not at every comparison.
 #[test]
 fn comparing_with_stored_rows_logs_nothing() {
     let runtime_config = SyncRuntimeConfig::<()>::new();
-    runtime_config.replace(vec![config("port", "80", true), config("hot", "a", false)]);
+    runtime_config.replace(vec![restart_config("port", "80"), hot_config("hot", "a")]);
     let logs = CapturedLogs::new();
     let changed = logs.capture(|| {
-        runtime_config.changed_keys(vec![config("port", "81", true), config("hot", "b", false)])
+        runtime_config.changed_keys(vec![restart_config("port", "81"), hot_config("hot", "b")])
     });
     assert_eq!(changed, ["hot"]);
     assert_eq!(logs.events().len(), 0, "{}", logs.text());
@@ -27,14 +27,14 @@ fn comparing_with_stored_rows_logs_nothing() {
 fn a_reload_logs_its_decision_without_values() {
     let runtime_config = SyncRuntimeConfig::<()>::new();
     runtime_config.replace(vec![
-        config("restart_only", "first-value", true),
-        config("hot", "first-value", false),
+        restart_config("restart_only", "first-value"),
+        hot_config("hot", "first-value"),
     ]);
     let logs = CapturedLogs::new();
     logs.capture(|| {
         runtime_config.replace(vec![
-            config("restart_only", "second-value", true),
-            config("hot", "second-value", false),
+            restart_config("restart_only", "second-value"),
+            hot_config("hot", "second-value"),
         ])
     });
     let events = logs.events();

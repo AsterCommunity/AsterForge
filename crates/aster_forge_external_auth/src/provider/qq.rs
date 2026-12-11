@@ -4,6 +4,7 @@
 //! user information. The driver keeps the QQ namespace scoped by client id and returns a normalized
 //! profile without email claims because QQ does not provide a verified email in this flow.
 
+use crate::flow::EmailVerification;
 use aster_forge_utils::text::FreeText;
 use async_trait::async_trait;
 use reqwest::header;
@@ -303,7 +304,7 @@ impl ExternalAuthProviderDriver for QqProviderDriver {
             identity_namespace: qq_identity_namespace(&provider)?,
             subject: validate_qq_openid(&openid)?,
             email: None,
-            email_verified: false,
+            email_verification: EmailVerification::Unverified,
             display_name: normalize_optional_snapshot(userinfo.nickname),
             preferred_username: None,
             tenant: None,

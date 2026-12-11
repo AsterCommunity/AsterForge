@@ -5,7 +5,7 @@ mod support;
 use aster_forge_cloud_files_core::{
     ChangeBatch, ChangeBatchId, ChangeCheckpointStore, ChangeCursor, ChangeCursorCheckpoint,
     CloudChange, CloudFilesCoreError, CloudFilesStoreError, CloudFilesStoreErrorKind, CloudItem,
-    PersistedChangeBatch, PersistedChangeBatchState, StoreWriteStatus,
+    PageContinuation, PersistedChangeBatch, PersistedChangeBatchState, StoreWriteStatus,
 };
 
 use support::{SyntheticBackend, failure_injection::FailurePoint, store::MemoryCloudFilesStore};
@@ -18,7 +18,7 @@ fn first_batch(backend: &SyntheticBackend, id: &str) -> (ChangeBatchId, Persiste
         }],
         ChangeCursor::new(format!("cursor-{id}").into_bytes())
             .expect("cursor fixture should be valid"),
-        false,
+        PageContinuation::Last,
     );
     (
         batch_id.clone(),
@@ -284,7 +284,7 @@ async fn committed_batch_identity_cannot_be_reused_for_different_content() {
         ChangeBatch::new(
             Vec::new(),
             ChangeCursor::from_slice(b"different-next").expect("cursor fixture should be valid"),
-            false,
+            PageContinuation::Last,
         ),
     );
     assert_eq!(

@@ -1,6 +1,7 @@
 //! Provider driver trait and the provider configuration and test values it takes and returns.
 
 use super::kind::{ExternalAuthProtocol, ExternalAuthProviderKind, ExternalAuthProviderOptions};
+use super::normalize::EndpointRequirement;
 use crate::flow::{
     ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile, REDACTED,
 };
@@ -42,6 +43,54 @@ pub struct ExternalAuthProviderDescriptor {
     pub supports_pkce: bool,
     /// Whether profile extraction can use an email-verified claim.
     pub supports_email_verified_claim: bool,
+}
+
+/// A URL field of a provider configuration whose presence the descriptor governs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProviderEndpoint {
+    /// `issuer_url`.
+    Issuer,
+    /// `authorization_url`.
+    Authorization,
+    /// `token_url`.
+    Token,
+    /// `userinfo_url`.
+    Userinfo,
+}
+
+impl ExternalAuthProviderDescriptor {
+    /// Whether administrators must, may, or must not set `endpoint` for this provider kind.
+    ///
+    /// Pass the answer to [`normalize_issuer_url_input`] or [`normalize_manual_endpoint_input`].
+    /// An issuer is never refused: a provider kind that does not require one still accepts it.
+    ///
+    /// [`normalize_issuer_url_input`]: super::normalize::normalize_issuer_url_input
+    /// [`normalize_manual_endpoint_input`]: super::normalize::normalize_manual_endpoint_input
+    #[must_use]
+    pub const fn requirement(&self, endpoint: ProviderEndpoint) -> EndpointRequirement {
+        let (required, settable) = match endpoint {
+            ProviderEndpoint::Issuer => (self.issuer_url_required, true),
+            ProviderEndpoint::Authorization => (
+                self.authorization_url_required,
+                self.manual_endpoint_configuration_supported,
+            ),
+            ProviderEndpoint::Token => (
+                self.token_url_required,
+                self.manual_endpoint_configuration_supported,
+            ),
+            ProviderEndpoint::Userinfo => (
+                self.userinfo_url_required,
+                self.manual_endpoint_configuration_supported,
+            ),
+        };
+        if required {
+            EndpointRequirement::Required
+        } else if settable {
+            EndpointRequirement::Optional
+        } else {
+            EndpointRequirement::Unsupported
+        }
+    }
 }
 
 /// Runtime configuration used by provider drivers.
