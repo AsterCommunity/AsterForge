@@ -31,7 +31,34 @@ pub enum StandingKind {
     Proven,
 }
 
+// A new standing stops compiling here until it is in `StandingKind::ALL` as well: the session
+// count's SQL takes its whitelist from that list.
+const _: () = match StandingKind::Proven {
+    StandingKind::AwaitingActivation
+    | StandingKind::Unchecked
+    | StandingKind::Assumed
+    | StandingKind::Proven => {}
+};
+
 impl StandingKind {
+    /// Every standing, for the SQL form of [`Self::may_sign_in`] (the session count's whitelist).
+    pub(crate) const ALL: [Self; 4] = [
+        Self::AwaitingActivation,
+        Self::Unchecked,
+        Self::Assumed,
+        Self::Proven,
+    ];
+
+    /// Whether an account with this standing may sign in (its status decides too): the one copy
+    /// of the rule, which [`EmailStanding::may_sign_in`](super::EmailStanding::may_sign_in) and
+    /// the session count's SQL both take.
+    pub(crate) const fn may_sign_in(self) -> bool {
+        match self {
+            Self::AwaitingActivation => false,
+            Self::Unchecked | Self::Assumed | Self::Proven => true,
+        }
+    }
+
     /// The stored and logged name.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

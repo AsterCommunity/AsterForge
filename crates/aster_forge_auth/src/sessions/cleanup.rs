@@ -52,12 +52,10 @@ impl Ended for session::Entity {
         session::Column::AccountId
     }
 
-    /// Revoked, or past its refresh expiry: a revoked row stays revoked, and an expired one can no
-    /// longer be refreshed.
+    /// Revoked, or past its refresh expiry ([`super::rows::ended_rows`], next to the rule it
+    /// negates).
     fn ended(now: DateTime<Utc>) -> Condition {
-        Condition::any()
-            .add(session::Column::RevokedAt.is_not_null())
-            .add(session::Column::RefreshExpiresAt.lte(now))
+        super::rows::ended_rows(now)
     }
 }
 

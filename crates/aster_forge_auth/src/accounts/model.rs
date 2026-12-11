@@ -56,10 +56,7 @@ impl EmailStanding {
     /// Whether an account with this standing may sign in (its [`AccountStatus`] decides too).
     #[must_use]
     pub const fn may_sign_in(self) -> bool {
-        match self {
-            Self::AwaitingActivation => false,
-            Self::Unchecked | Self::Assumed | Self::Proven { .. } => true,
-        }
+        self.kind().may_sign_in()
     }
 
     /// The standing without the time of the proof.

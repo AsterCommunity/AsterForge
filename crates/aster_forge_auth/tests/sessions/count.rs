@@ -1,6 +1,7 @@
 //! Counting live sessions per kind: each session `live` or `bearer` accepts is counted once, of
 //! its own kind, and every other one not at all.
 
+use aster_forge_auth::accounts::NewAccount;
 use aster_forge_auth::sessions::SessionCredential;
 
 use super::bearer::{BEARER_LIFETIME, KEEP, bearer_session};
@@ -47,27 +48,29 @@ fn before_t0(lifetime: TokenLifetime) -> i64 {
     T0.checked_sub(lifetime.get::<i64>()).expect("in range")
 }
 
-/// Both counts at `now`: browser, bearer.
+/// Both counts at `now`, on `db`: browser, bearer.
 async fn counted(db: &DatabaseConnection, now: i64) -> (u64, u64) {
     let sessions = sessions_at(db, now).await;
     (
         sessions
-            .count_live(SessionCredential::Browser)
+            .count_live_in(db, SessionCredential::Browser)
             .await
             .expect("count"),
         sessions
-            .count_live(SessionCredential::Bearer)
+            .count_live_in(db, SessionCredential::Bearer)
             .await
             .expect("count"),
     )
 }
 
-/// One live session of each kind is counted, under its own kind; besides it there is one of
-/// each kind that ended exactly at the count (and is counted a second before), one revoked, and
-/// one of each account that changed one thing: its version moved (without its rows revoked,
-/// which only raw SQL does, so the version alone decides), it was deleted, disabled, or is
-/// awaiting activation. Each case differs from a live session in one clause, so each clause
-/// alone keeps it out, and `live` and `bearer` refuse every one the count leaves out.
+/// One live session of each kind is counted, under its own kind, and so is a restricted browser
+/// session (an account that must change its password, which gets no bearer session): `live`
+/// accepts it. Besides them there is one of each kind that ended exactly at the count (and is
+/// counted a second before, when `bearer` accepts it too), one revoked, and one of each account
+/// that changed one thing: its version moved (without its rows revoked, which only raw SQL does,
+/// so the version alone decides), it was deleted, disabled, or is awaiting activation. Each case
+/// differs from a live session in one clause, so each clause alone keeps it out, and `live` and
+/// `bearer` refuse every one the count leaves out.
 pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let (mut browsers, mut bearers) = (Vec::new(), Vec::new());
@@ -75,6 +78,28 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
     let alice = alice(&db, &store).await;
     browsers.push(live_session(&db, &alice, T0).await.0.access_token);
     bearers.push(bearer_session(&db, &alice, T0, KEEP).await.1);
+
+    let (username, email, password) = (
+        name("frank"),
+        address("frank@example.com"),
+        hash("pw").await,
+    );
+    let frank = create(
+        &db,
+        &store,
+        NewAccount {
+            username: &username,
+            email: &email,
+            password: &password,
+            standing: NewStanding::Assumed,
+            must_change_password: true,
+        },
+    )
+    .await
+    .account();
+    let (restricted, request) = live_session(&db, &frank, T0).await;
+    assert_eq!(request.restriction(), Restriction::MustChangePassword);
+    browsers.push(restricted.access_token);
 
     // Ending exactly at T0. Its access token has expired by then, so `live` can't be asked.
     let _ending = live_session(&db, &alice, before_t0(LIFETIMES.refresh)).await;
@@ -117,13 +142,21 @@ pub(super) async fn the_count_is_what_live_accepts(backend: Backend) {
 
     assert_eq!(
         accepted(&sessions_at(&db, T0).await, &browsers, &bearers).await,
-        (1, 1),
-        "`live` and `bearer` accept alice's live pair only"
+        (2, 1),
+        "`live` accepts alice's and frank's restricted session, `bearer` alice's"
     );
-    assert_eq!(counted(&db, T0).await, (1, 1), "counted as they accept");
+    assert_eq!(counted(&db, T0).await, (2, 1), "counted as they accept");
+    let before = T0.checked_sub(1).expect("in range");
     assert_eq!(
-        counted(&db, T0 - 1).await,
-        (2, 2),
+        accepted(&sessions_at(&db, before).await, &[], &bearers)
+            .await
+            .1,
+        2,
+        "`bearer` accepts the bearer session ending at T0 a second before"
+    );
+    assert_eq!(
+        counted(&db, before).await,
+        (3, 2),
         "the sessions ending at T0 are live a second before, as `is_live` has it"
     );
     close(database, db).await;
