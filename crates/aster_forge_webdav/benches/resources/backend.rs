@@ -302,7 +302,7 @@ impl DavLockSystem for Sink {
         };
         std::future::ready(Ok(DavLockAcquireResult {
             lock,
-            resource_existed: true,
+            resource_before: aster_forge_utils::http_validators::Existence::Exists,
         }))
     }
 

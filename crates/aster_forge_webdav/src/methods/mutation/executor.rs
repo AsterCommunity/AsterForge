@@ -1,5 +1,6 @@
 //! The bounded, non-recursive work-stack executor for recursive mutations.
 
+use aster_forge_utils::http_validators::Existence;
 use http::StatusCode;
 
 use crate::methods::resource::is_inside;
@@ -55,7 +56,7 @@ where
     C: DavCancellation,
 {
     let operation = request.operation;
-    let destination_existed = request.destination_existed;
+    let destination_before = request.destination_before;
     let members = request.depth;
     let overwrite = request.overwrite;
     let request_target = request
@@ -77,7 +78,7 @@ where
                 operation,
                 request_target,
                 source: request_source,
-                destination_existed,
+                destination_before,
                 failures,
                 stop: Some(DavMutationStop::InsufficientStorage),
                 progress: budget.progress(),
@@ -88,7 +89,7 @@ where
                 operation,
                 request_target,
                 source: request_source,
-                destination_existed,
+                destination_before,
                 failures,
                 stop: Some(stop_from_traversal(error)),
                 progress: error.progress,
@@ -105,7 +106,7 @@ where
             operation,
             request_target,
             source: request_source,
-            destination_existed,
+            destination_before,
             failures,
             stop: None,
             progress: budget.progress(),
@@ -125,7 +126,7 @@ where
                 operation,
                 request_target,
                 source: request_source,
-                destination_existed,
+                destination_before,
                 failures,
                 stop: Some(DavMutationStop::Backend),
                 progress: budget.progress(),
@@ -133,7 +134,7 @@ where
         }
         (DavMutationOperation::Delete, kind, _, _) => Work::DeleteNode {
             path: request.source,
-            is_collection: kind == DavResourceKind::Collection,
+            kind,
             role: DavMutationTargetRole::Source,
             depth: 0,
             parent: None,
@@ -150,7 +151,7 @@ where
                     operation,
                     request_target,
                     source: request_source,
-                    destination_existed,
+                    destination_before,
                     failures,
                     stop: Some(DavMutationStop::Backend),
                     progress: budget.progress(),
@@ -191,7 +192,7 @@ where
                 operation,
                 request_target,
                 source: request_source,
-                destination_existed,
+                destination_before,
                 failures,
                 stop: Some(DavMutationStop::Backend),
                 progress: budget.progress(),
@@ -204,7 +205,7 @@ where
             operation,
             request_target: request_target.clone(),
             source: request_source.clone(),
-            destination_existed,
+            destination_before,
             failures: Vec::new(),
             stop: None,
             progress: budget.progress(),
@@ -217,9 +218,9 @@ where
         // committed, failed, or may have committed.
         match port.transfer_tree(transfer).await {
             Ok(DavTreeTransferOutcome::Declined) => {}
-            Ok(DavTreeTransferOutcome::Committed { replaced }) => {
+            Ok(DavTreeTransferOutcome::Committed { destination_before }) => {
                 budget.record_completed_mutation();
-                outcome.destination_existed = replaced;
+                outcome.destination_before = destination_before;
                 outcome.progress = budget.progress();
                 return outcome;
             }
@@ -301,7 +302,7 @@ where
                 let next = [
                     Work::DeleteNode {
                         path: collection,
-                        is_collection: true,
+                        kind: DavResourceKind::Collection,
                         role: DavMutationTargetRole::Destination,
                         depth,
                         parent: Some(frame),
@@ -426,7 +427,7 @@ where
             }
             Work::DeleteNode {
                 path,
-                is_collection: false,
+                kind: DavResourceKind::File,
                 role,
                 depth,
                 parent,
@@ -459,7 +460,7 @@ where
             }
             Work::DeleteNode {
                 path,
-                is_collection: true,
+                kind: DavResourceKind::Collection,
                 role,
                 depth,
                 parent,
@@ -493,7 +494,7 @@ where
                 for child in children {
                     next.push(Work::DeleteNode {
                         path: child.path,
-                        is_collection: child.is_collection,
+                        kind: child.kind,
                         role,
                         depth: child_depth,
                         parent: Some(frame),
@@ -608,7 +609,7 @@ where
         operation,
         request_target,
         source: request_source,
-        destination_existed,
+        destination_before,
         failures,
         stop,
         progress: budget.progress(),
@@ -629,7 +630,8 @@ fn refused_transfer(request: &DavMutationRequest) -> Option<StatusCode> {
         return Some(StatusCode::FORBIDDEN);
     }
     // RFC 4918 §9.8.4: `Overwrite: F` protects an existing destination.
-    let destination_exists = request.destination_existed || request.destination_kind.is_some();
+    let destination_exists =
+        request.destination_before == Existence::Exists || request.destination_kind.is_some();
     (request.overwrite == DavOverwrite::Forbidden && destination_exists)
         .then_some(StatusCode::PRECONDITION_FAILED)
 }

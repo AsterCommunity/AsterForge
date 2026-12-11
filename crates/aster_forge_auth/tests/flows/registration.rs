@@ -295,6 +295,9 @@ async fn lock_factor(world: &World, factor: FirstFactor) -> Option<AccountId> {
             match accounts.lock_first_factor(auth, &factor).await? {
                 SignInLock::Pending(pending) => Some(pending.account().id()),
                 SignInLock::Refused => None,
+                SignInLock::AccessReviewInProgress => {
+                    panic!("no access review is due after a registration")
+                }
             },
         )
     })

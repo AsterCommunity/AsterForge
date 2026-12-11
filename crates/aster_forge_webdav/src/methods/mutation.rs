@@ -1,5 +1,6 @@
 //! Bounded recursive COPY, MOVE, and DELETE execution.
 
+use aster_forge_utils::http_validators::Existence;
 use http::StatusCode;
 
 use crate::wire::response::{no_store_empty_response, xml_document_response};
@@ -318,7 +319,7 @@ pub trait DavMutationPort: Send + Sync {
     /// - The resource keeps its identity, with everything attached to it. Nothing is deleted.
     /// - The destination counts as unmapped, as
     ///   [`plan_copy_move_request`](crate::methods::resource::plan_copy_move_request) describes. `overwrite` does not
-    ///   matter, and the result is `Committed { replaced: false }`, 201.
+    ///   matter, and the result is `Committed { destination_before: Existence::Missing }`, 201.
     /// - The locks of the source and of its parent must be satisfied. The transfer is never
     ///   declined, because the steps would see one collection on both sides. A lock that is not
     ///   satisfied is an error.
@@ -407,7 +408,7 @@ pub struct DavMutationRequest {
     /// Protocol-visible kind of the existing destination resource, when known.
     pub destination_kind: Option<DavResourceKind>,
     /// Whether the destination resource already exists before execution.
-    pub destination_existed: bool,
+    pub destination_before: Existence,
     /// Whether the request may replace an existing destination (RFC 4918 §10.6). The planner has
     /// already rejected a destination it saw. Tree transfers and steps check again when they write,
     /// and with [`DavOverwrite::Forbidden`] no member of the destination is deleted.
@@ -443,7 +444,7 @@ pub struct DavMutationOutcome {
     /// (RFC 4918 §9.8.5, §9.9.4).
     pub source: DavPath,
     /// Whether the destination existed before execution, as a committed tree transfer saw it.
-    pub destination_existed: bool,
+    pub destination_before: Existence,
     /// Per-resource failures recorded while eligible siblings continued.
     pub failures: Vec<DavMutationFailure>,
     /// Terminal reason when execution stopped before draining its work queue.
@@ -465,7 +466,7 @@ struct Child {
     name: bytes::Bytes,
     key: bytes::Bytes,
     path: DavPath,
-    is_collection: bool,
+    kind: DavResourceKind,
 }
 
 impl Child {
@@ -499,7 +500,7 @@ enum Work {
     },
     DeleteNode {
         path: DavPath,
-        is_collection: bool,
+        kind: DavResourceKind,
         role: DavMutationTargetRole,
         depth: usize,
         parent: Option<FrameId>,
@@ -564,7 +565,7 @@ pub fn mutation_outcome_response(
     Ok(match outcome.operation {
         DavMutationOperation::Delete => delete_success_response(),
         DavMutationOperation::Copy | DavMutationOperation::Move => {
-            mutation_success_response(outcome.destination_existed)
+            mutation_success_response(outcome.destination_before)
         }
     })
 }
@@ -613,13 +614,13 @@ mod tests {
             name: bytes::Bytes::from_static(b"invalid/name"),
             key: bytes::Bytes::from_static(b"source-key"),
             path: DavPath::new("/source/item").unwrap(),
-            is_collection: false,
+            kind: DavResourceKind::File,
         };
         let destination = Child {
             name: bytes::Bytes::from_static(b"invalid/name"),
             key: bytes::Bytes::from_static(b"destination-key"),
             path: DavPath::new("/destination/item").unwrap(),
-            is_collection: false,
+            kind: DavResourceKind::File,
         };
         let mut frames = Frames::default();
         let frame = frames.push(None);

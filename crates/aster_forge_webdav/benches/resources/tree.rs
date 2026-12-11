@@ -30,6 +30,7 @@ use aster_forge_webdav::ports::backend::{
     DavBackendError, DavDirectoryEntry, DavDirectoryEnumerator, DavDirectoryPage,
     DavDirectoryPageRequest, DavLock, DavResolve, DavResolveError, DavResourceKind,
 };
+use aster_forge_webdav::wire::headers::Depth;
 use aster_forge_webdav::wire::headers::{DavOverwrite, DavTreeDepth};
 use aster_forge_webdav::wire::multistatus::{
     DavMultiStatusLimits, DavMultiStatusSourceError, multistatus_stream_response,
@@ -166,7 +167,7 @@ struct Listing {
 /// page at a time and builds one item per entry.
 struct Walk {
     tree: Arc<Tree>,
-    infinity: bool,
+    depth: Depth,
     file: DavCapabilitySnapshot,
     collection: DavCapabilitySnapshot,
     request: DavPropfindRequest,
@@ -246,7 +247,7 @@ impl Walk {
             DavPropertyMaterializationLimits::default(),
         )
         .expect("item");
-        if self.infinity && entry.meta.collection {
+        if self.depth == Depth::Infinity && entry.meta.collection {
             self.pending.push(member_path);
         }
         item
@@ -255,13 +256,14 @@ impl Walk {
 
 /// PROPFIND `allprop` over `/root/`, as a product serves it: a source stream that reads each
 /// collection page by page and builds one item per entry, handed to
-/// `multistatus_stream_response`, whose body is drained as a transport sends it. `infinity`
+/// `multistatus_stream_response`, whose body is drained as a transport sends it.
+/// `Depth::Infinity`
 /// descends into collections. Returns the port calls and the bytes of the 207 body.
-pub(super) fn propfind(tree: Tree, infinity: bool) -> (Calls, u64) {
+pub(super) fn propfind(tree: Tree, depth: Depth) -> (Calls, u64) {
     let tree = Arc::new(tree);
     let walk = Walk {
         tree: Arc::clone(&tree),
-        infinity,
+        depth,
         file: snapshot(DavResourceState::File),
         collection: snapshot(DavResourceState::Collection),
         request: DavPropfindRequest::AllProp {
@@ -319,7 +321,7 @@ pub(super) fn mutation(tree: &Tree, operation: DavMutationOperation) -> Calls {
         source_kind: DavResourceKind::Collection,
         destination,
         destination_kind: None,
-        destination_existed: false,
+        destination_before: aster_forge_utils::http_validators::Existence::Missing,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     };

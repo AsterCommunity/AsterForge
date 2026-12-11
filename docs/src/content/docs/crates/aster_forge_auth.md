@@ -358,11 +358,11 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 ```
 
 - **先查找，事务里先加锁**：按用户名、地址或 token 的 `sub` 查账号（`find_in`、`find_public_in`、`find_login_in`）放在事务之外；事务里 store 的锁是第一条语句，判断用锁下读到的行（`Held::account`）。MySQL 上更早的普通读会固定事务快照，之后的普通读看不到等锁期间提交的修改。`lock`、`lock_first_factor`、`lock_session` 和 `create` 只接受 `AuthTxn<'_, Open, NoAccount>`，返回的 `Held` 带着锁序见证和那一行，只有 store 能造出来，离不开事务回调。时钟在锁之后读一次（`Held::locked_at`）。
-- **锁**：`lock(auth, id)` 是 `Held` 或 `NotFound`，给没有会话授权的工作用（产品自己的 token 刷新在锁下再检查一次旧 token、系统任务）。`lock_first_factor(auth, &FirstFactor)` 在账号可以登录（`active`，且不在等待激活或认领）并且会话版本仍是因子通过时的版本时是 `Pending`，否则 `Refused`。`lock_session(auth, &proof, Recency)` 在锁下判断会话：版本变了、账号不能再登录、或者要求 `Recent` 而登录时间与锁后读到的时钟相差超过 `RECENT_SIGN_IN`（10 分钟，两个方向都算，容许实例间的时钟偏差；窗口在本机时钟上总是到 `signed_in_at + 10 分钟` 为止，所以别的实例时钟走快时，最长约 20 分钟真实时间内仍算 recent）时是 `SignInAgain`。`proof` 是三种证明之一（密封 trait `SessionKind`）。
+- **锁**：`lock(auth, id)` 是 `Held` 或 `NotFound`，给没有会话授权的工作用（产品自己的 token 刷新在锁下再检查一次旧 token、系统任务）。`lock_first_factor(auth, &FirstFactor)` 在账号可以登录（`active`，且不在等待激活或认领）并且会话版本仍是因子通过时的版本时是 `Pending`，否则 `Refused`；账号的访问复查到期、而因子不是重置给出的（密码、passkey、外部 provider）时是 `AccessReviewInProgress`，什么都不写（见"结束访问复查"）。生命周期给出登录不会遇到的拒绝理由时是 `AccountStoreError::LifecycleMismatch`（Forge 的 bug）。`lock_session(auth, &proof, Recency)` 在锁下判断会话：版本变了、账号不能再登录、或者要求 `Recent` 而登录时间与锁后读到的时钟相差超过 `RECENT_SIGN_IN`（10 分钟，两个方向都算，容许实例间的时钟偏差；窗口在本机时钟上总是到 `signed_in_at + 10 分钟` 为止，所以别的实例时钟走快时，最长约 20 分钟真实时间内仍算 recent）时是 `SignInAgain`。`proof` 是三种证明之一（密封 trait `SessionKind`）。
 - **第二因子由内核把关**：`lock_first_factor` 给出的 `PendingSignIn` 不让任何人登录（`must_use`，不能 `Clone`；`Flow` 阶段之前拿不到事务，产品在 `Flow` 阶段锁自己的流程行）。只有同一把账号锁下的第二因子步骤才把它变成 `SignedIn`：`MfaStore::second_factor_in(pending, SecondFactorInput, &budget, &EmailCodes)`（`SignInDecision`：`Completed`、`SecondFactorNeeded`、`Rejected`、`Limited`），没有第二因子的产品用 `NoSecondFactors::sign_in`（`NoSecondFactors::connect` 查数据库目录，Forge 的第二因子表存在就拒绝，不管组件验证了哪些表；它只在启动时判断一次，所以启用第二因子要重启所有组件）。有 TOTP 的账号在密码或只验证在场的 passkey 之后还要验证码或恢复码；带用户验证的 passkey（`PasskeyVerification::UserVerified`）算两个因子，这是产品的说法：Forge 不验证 WebAuthn 断言（#529）。签发会话只接受 `SignedIn`（`Sessions::issue_in`），产品没有别的签发入口。这个保证覆盖 TOTP、恢复码和邮件验证码（见"邮件验证码"，K6b）。丢掉 `PendingSignIn` 什么也不完成。
 - **两次请求之间的登录（pending sign-in）**：有 TOTP 的账号只给了第一因子时，`MfaStore::second_factor_in` 在同一事务里写一行 `aster_forge_auth_pending_sign_ins`，回答 `SignInDecision::SecondFactorNeeded(PendingToken)`。`PendingToken` 有 `id()`（产品的附加信息表按它存回跳路径、地址、user agent、浏览器绑定，外键 `ON DELETE CASCADE`，启动检查覆盖这张表）和 `token()`（32 个小写十六进制字符，只给客户端一次，放在绑定浏览器的 `__Host-` cookie 里，不放 URL 或请求体；Forge 只存 SHA-256）。第二次请求先在事务之外用 `sessions.find_pending(&token)` 按 hash 查行（不加锁，得到 `PendingLookup`），再在事务里调用 `accounts.continue_sign_in(auth, &found)`：第一条语句就是锁账号（版本必须还是第一因子通过时的版本、账号还能登录），再在 `Flow` 阶段按主键锁行并再检查一次（token 的 hash、账号、版本、未过期）。"在外面查、在里面先锁"和 refresh、bearer 一样：MySQL 上事务的第一次普通读会固定快照，如果先读再等账号锁，产品之后的普通读（角色、封禁）就看不到等待期间提交的修改。以下情况是 `ContinuedLock::SignInAgain`：行已经没了（另一个请求完成了它，token 只能用一次；作为超出 `PENDING_SIGN_INS_KEPT` 的最旧一行被删；被清理）、过期（`PENDING_SIGN_IN_LIFETIME`，5 分钟）、中间改过密码或"退出所有设备"、账号不能登录。后三种情况这一行再也不能完成，会在同一事务里连同产品的附加信息一起删掉（提交事务，之后这个 token 什么也查不到）。产品在 `Flow` 阶段按 `pending_id()` 读自己的附加信息，再把验证码交给 `second_factor_in`：只有账号仍有效的 TOTP 的验证码（或恢复码）能完成，完成时删掉这一行；验证码错误或额度用尽时这一行留着，可以再试，尝试次数只由账号的 `SecondFactorBudget` 限制；账号在两次请求之间没了 TOTP 时回答 `SignInDecision::SignInAgain`，不扣额度，同时删掉这一行（重新登录就不再需要验证码）。pending 的 id 不是秘密，只用来关联产品的附加信息和日志，永远不能代替 token；只有 token 能继续登录。每个账号最多留 `PENDING_SIGN_INS_KEPT`（5）行，再开一个就删掉最旧的。`FirstFactor::from_mfa_flow` 已删除。过期的行由 `sessions.delete_expired` 一起清理。
 - **在原地确认身份**：要求 `Recent` 的操作得到 `SignInAgain` 时，产品在原页面显示“确认是你”，不登出、不换 token。`reverify(auth, &SessionProof)` 在账号锁下检查会话仍有效（版本是当前版本、账号还能登录），是 `ReverifyLock::Pending`，否则 `SignInAgain`，什么都不写。接着用户给出的 `ReverifyInput` 由第二因子步骤（`MfaStore::second_factor_in` 或 `NoSecondFactors::sign_in`）在同一把锁下判断：有效的会话已经算一个因子，所以有 TOTP 的账号只用验证码（先扣一次尝试额度）或带用户验证的 passkey 确认，只给密码是 `SecondFactorNeeded`（让用户输入验证码），恢复码不接受（它是给丢了设备用的：退出后用恢复码登录）；没有第二因子的账号用密码（经 `CredentialVerifier`，带退避）或 passkey 确认，验证码不接受。只有这一步给出 `Reverified`（不能 `Clone`，`must_use`）。这一步已经把新的登录时间（锁后读到的时钟）写进这个会话的行；`Reverified` 给出锁（`held()`、`into_held()`）、会话（`session()`）和这个时间（`signed_in_at()`），产品不再写会话行。会话版本不动，所有会话都还有效。
-- **证明**：`FirstFactor` 只用于开始登录（`password(&VerifiedCredential)`、`passkey(&Account, PasskeyVerification)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行、`from_mfa_flow(id, version)`）。已登录用户做的事要 `SessionProof`：只能从 `Sessions::live` 的结果造出来（访问 token、会话行仍有效、版本是当前版本），而且会话没有 restriction。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受 `Restriction::ReviewAccess`（密码重置后复查页面用的会话；产品在它的锁下调用 `AccountStore::finish_access_review_in(&mut held)` 结束复查，此后签发的会话不再受限）。三者的登录时间都取 Forge 会话行里的登录时间（签发会话时写入，用户在原会话里再次确认身份时更新，会话版本和 token 都不变），不用每次刷新都会更新的 `iat`；会话已结束或账号已不能登录时 `live` 是 `None`，三者都造不出来。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。证明按请求从 `Sessions::live` 现造，不要留着用（后台任务、WebSocket 状态、重试）；留着的证明在 `lock_session` 下也会再锁住并读一次自己的会话行，单独登出的会话是 `SignInAgain`。
+- **证明**：`FirstFactor` 只用于开始登录（`password(&VerifiedCredential)`、`passkey(&Account, PasskeyVerification)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行、`from_mfa_flow(id, version)`）。已登录用户做的事要 `SessionProof`：只能从 `Sessions::live` 的结果造出来（访问 token、会话行仍有效、版本是当前版本），而且会话没有 restriction。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受 `Restriction::ReviewAccess`（密码重置后复查页面用的会话；复查页面的删除在它的锁下做，结束复查只经 `AccountFlows::finish_access_review`，这个会话接续到新版本：不受限，还要改密码时是 `MustChangePassword`）。三者的登录时间都取 Forge 会话行里的登录时间（签发会话时写入，用户在原会话里再次确认身份时更新，会话版本和 token 都不变），不用每次刷新都会更新的 `iat`；会话已结束或账号已不能登录时 `live` 是 `None`，三者都造不出来。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。证明按请求从 `Sessions::live` 现造，不要留着用（后台任务、WebSocket 状态、重试）；留着的证明在 `lock_session` 下也会再锁住并读一次自己的会话行，单独登出的会话是 `SignInAgain`。
 - **创建**：`create(auth, NewAccount)` 先在用户名保留表 `aster_forge_auth_username_holds` 里认领用户名（一次 upsert，锁住这一行，同名的并发 `create` 要等它；仍在保留期的用户名直接回答 `UsernameTaken`），然后不先读，直接插入账号（`insert_locked`），返回锁住的新账号（`Created::Held(NewlyCreated)`，只有创建能给出的见证），或者 `UsernameTaken`（任何账号，包括已删除的，或者保留中的用户名）、`EmailTaken(TakenAddress)`（存活账号）；两者都被占时报告用户名。被拒时除了认领留下的占位行什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只调用一次 `create`：被拒会消耗见证，事务还持有认领和占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL 或保留用户名，要尽快结束；换个候选名要开新事务。
 - **注册窗口**：`flows::RegistrationWindow`（10 分钟到 30 天）是注册等待激活的时长，属于账号流程的策略（`FlowPolicy::with_registration_window`，默认 `DEFAULT_REGISTRATION_WINDOW` 一天），`AccountStore` 没有自己的配置（`AccountStore::connect(&ready, ())`）。每次注册读当时策略里的窗口，所以 `AccountFlows::set_policy` 改了它，下一次注册就用新值；已经注册的账号和保留留着注册时写下的截止时间（#681）。用户名保留和清理从未激活的账号都用同一个截止时间，地址空闲和被占用在整个窗口里看起来一样。
 - **登录只看能登录的账号**（47，2026-12-09）：`find_login_in` 是登录的查找，只返回能登录的账号；待激活或停用的账号在这里和不存在的名字一样：验证器跑假哈希（从不验它自己的哈希）、把失败计入退避、给同样的通用回答，所以正确的密码也不会给这种账号清零退避，登录分不出它和不存在的账号。产品在登录页常驻一句"还没激活？重新发送激活邮件"，任何情况都显示。
@@ -663,7 +663,19 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 
 - **打开页面**：`preview_password_reset(link)` 只读，做和确认一样的检查（链接、账号状态、地址、窗口、密码登录开关），回答 `ResetPreview::KeepsCredentials`（地址已证明）、`RemovesCredentials`（地址未证明：重置会移除 passkey、关联登录、应用密码，第二因子保留，页面在设新密码之前就说明）或 `LinkNotValid`。产品的 `lock_profile_in`、`admits_in` 只在确认时问。
 - **确认**：`confirm_password_reset(link, new_password, ctx)` 是重置链接设密码的唯一入口。无效、过期、已用的链接，以及账号已不接受的链接（停用、地址已变、注册窗口已过、密码登录关闭），在哈希之前就回答 `LinkNotValid`；新密码超过验证器的长度上限回答 `PasswordTooLong`，也不哈希。新密码用验证器的哈希运行时在锁外哈希一次（产品先检查自己的密码规则）。然后在一个受投递时限限制的事务里锁账号，再检查一次：密码登录开关从当前策略读，所以策略关掉之后之前寄出的链接立刻失效、什么都不写（`set_policy` 不删任何东西），重新打开后仍有效的链接又能用；窗口已过的待激活账号锁前锁后都拒绝；产品的 `lock_profile_in`、`admits_in` 不通过时只记一条 `ResetRefused` 审计。通过后：设密码、清掉 `must_change_password`、地址标记为已证明（窗口内的待激活账号由此离开窗口，清理不再删除它）、访问复查到期、会话版本加一（所有会话结束）；清掉待确认的新地址；清空重置额度、消费链接（期间被别人用掉则整体回滚，回答 `LinkNotValid`），并删掉这个账号的其他所有链接和验证码（待确认的改邮箱、激活，任何用途）：重置之前签发的东西在重置之后一律失效；地址未证明的账号在锁序最后一段经 `remove_credentials_in` 移除凭据；最后写"密码已修改"通知和审计（`PasswordReset`，移除了凭据时另加 `CredentialsRemoved`），提交后唤醒发件箱 consumer。回答 `PasswordReset::Reset(ResetDone)`：`first_factor()` 是一个和密码登录一样的第一因子（继续走第二因子，重置不删第二因子），`credentials_removed()` 说明是否移除了凭据。
-- **访问复查**：重置后账号的新会话限制为 `ReviewAccess`（如果同时要改密码，`MustChangePassword` 优先），bearer 会话（启动器）被拒绝；复查页面用 `AccessReviewProof` 加锁，结束时调用 `AccountStore::finish_access_review_in`。
+- **访问复查**：重置后账号的新会话限制为 `ReviewAccess`（如果同时要改密码，`MustChangePassword` 优先），bearer 会话（启动器）被拒绝；复查页面上的删除（不认识的 passkey、应用密码等）各自在自己的请求里用 `AccessReviewProof` 加锁。结束复查见下一节。
+
+### 结束访问复查（`flows`，#689）
+
+- **唯一入口**：`AccountFlows::finish_access_review(&Sessions, &AccessReviewProof, lifetimes, ctx) -> AccessReviewFinish`，在重置打开的那个会话里调用（产品的 `POST /auth/access-review/finish`）。`AccountStore` 上不再有结束复查的公开方法：只清标记、不换会话的话，复查会话（refresh 照抄行上的 restriction）会一直受限，用户只能登出再登录。
+- **一个事务**：`lock_session(proof, Recency::Any)` 锁住账号和会话行：会话已结束、账号不能登录、会话版本已经变了，回答 `SignInAgain`，什么都不写。然后按账号生命周期判断（`Event::FinishAccessReview`）：账号不能登录（停用、待激活）时生命周期拒绝（`Reason::MayNotSignIn`，`lock_session` 已经排除，流程回答 `SignInAgain`）；没有到期的复查回答 `NothingToDo`，什么都不写，会话照旧；**主人只能在重置打开的会话里结束复查**（47，#689）：复查期间不存在别的会话（见下一条），所以会话不是用 `ResetDone::first_factor()` 登录的（`HeldSession::origin()` 是 `SessionOrigin::SignIn`）时生命周期回答 `AccessReviewInProgress`，流程当作 Forge 的 bug 返回 `FlowError::LifecycleMismatch`，什么都不写；否则清掉 `access_review_due`，**会话版本加一**，结束其他所有会话（它们也都受复查限制）和还在等第二因子的登录，当前会话**接续到新版本**（`Sessions::CarryOver`：行上换版本、按账号现在的状态重算限制、发一对新 token，旧的一对和旧 refresh token 随旧版本失效，登录时间不变），回答 `Finished(IssuedSession)`；记 `AccountEvent::AccessReviewFinished` 审计（主人自己操作，`actor()` 是 `None`），不寄信。
+- **复查期间只有重置的登录**（47，2026-12-11）：复查到期时，`lock_first_factor` 对重置以外的第一因子（密码、passkey、外部 provider；邮件验证码只是第二因子）回答 `SignInLock::AccessReviewInProgress`，由生命周期的 `Event::SignIn` 决定，什么都不写。产品提示「请在重置密码的那个会话里完成复查，或者重新重置」。重置让会话版本加一，之前的会话和等第二因子的待定登录都已结束，所以复查期间账号只有重置打开的会话；`continue_sign_in` 遇到不是重置开始的待定登录（只有直接改库才会有）时返回 `AccountStoreError::LifecycleMismatch`，什么都不写（事务回滚，该行到期后清理）。复查结束后别的登录照常。
+- **管理员的临时密码也结束复查**（47，#689）：`AdminChange::TemporaryPassword` 在复查到期时同时清掉 `access_review_due`（管理员为账号担保），和其他审计一起记 `AccountEvent::AccessReviewFinished`，`actor()` 是管理员；会话版本照常加一，重置打开的会话也结束（之后回答 `SignInAgain`）。账号用临时密码登录，受限于必须改密码（`MustChangePassword`），不再受复查限制。只允许部分管理员担保的产品，在 `may_administer_in` 里看到 `target.access_review_due()` 时对其他管理员拒绝这项变更。管理员的其他会结束会话的变更（要求改密码、停用、结束会话、移除第二因子、改邮箱）不结束复查，重置打开的会话随之结束，别的登录仍被拒绝：主人要重新重置。
+- **限制按账号重算**：还要改密码（`must_change_password`）时新会话是 `MustChangePassword`，改完密码（`change_password`）才不受限；否则不受限。
+- **完整会话也能造 `AccessReviewProof`**：没有到期的复查时回答 `NothingToDo`。复查到期和不受限的会话不会同时存在：重置让会话版本加一，之后签发的会话都受复查限制。
+- **哪个会话是重置的**：重置的第一因子（`FirstFactor` 里带着来源）打开的会话在会话行上记 `opened_by_reset`；账号要第二因子、登录分两次请求完成时，待定登录行也记它，完成时带到会话上。refresh 和改密码的接续都保留它，bearer 会话从不是（CHECK 约束）。再次重置让会话版本加一，之前重置打开的会话结束，新一次重置打开的会话成为唯一能结束复查的会话。
+- **同一个会话结束两次**：第二次用的证明还是旧版本，锁下发现版本已变，回答 `SignInAgain`（新的一对是第一次回答里的那一对）；用新的一对再调用回答 `NothingToDo`。并发的两次只有一次 `Finished`。
+- **出错**：store 或 hook 出错、在提交之前超过投递时限（`DbError::PastDeadline`，`commit_in_flight` 为假），什么都没写；`FlowError::Database(error)` 且 `error.kind() == DbErrorKind::OutcomeUnknown`（包括截止时间打断了正在执行的 `COMMIT`）时复查可能已经结束，旧的一对可能已经失效，让用户重新登录。
 
 ### 管理员操作（`flows`）
 
@@ -788,7 +800,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 账号生命周期（`accounts::lifecycle`，#676）
 
-账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。现在走 `next` 的是：管理员变更（`administer_in`）、删除账号（`delete_account_in`）、释放已删除账号的名字（`release_deleted_name_in`）、清理未激活账号（`delete_unactivated`）和完成访问复核（`AccountStore::finish_access_review_in`）；注册、激活、重置、改邮箱和外部登录还没接入，仍由各自的流程代码写（#676 第二部分）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
+账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。现在走 `next` 的是：管理员变更（`administer_in`）、删除账号（`delete_account_in`）、释放已删除账号的名字（`release_deleted_name_in`）、清理未激活账号（`delete_unactivated`）和完成访问复核（`AccountFlows::finish_access_review`，#689）；注册、激活、重置、改邮箱和外部登录还没接入，仍由各自的流程代码写（#676 第二部分）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
 
 测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话；写入和新状态一致；没有事件证明地址），不证明没接入 `next` 的流程。
 
@@ -815,8 +827,10 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: Active, None / Set / NoneMustChange | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
-| live: Active, Temporary | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Done | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Due | → password Temporary, → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
+| live: Active, Temporary, access review Done | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, Temporary, access review Due | → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
 | live: Disabled | refused: NotForThisAccount; audit admin_temporary_password_set_refused |
 
 #### Administer: TemporaryPassword(Remove)
@@ -826,8 +840,10 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: Active, None / Set / NoneMustChange | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
-| live: Active, Temporary | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Done | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Due | → password Temporary, → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
+| live: Active, Temporary, access review Done | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, Temporary, access review Due | → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
 | live: Disabled | refused: NotForThisAccount; audit admin_temporary_password_set_refused |
 
 #### Administer: Status(Active)
@@ -1054,15 +1070,52 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: Skipped |
 | any live | refused: Skipped |
 
-#### FinishAccessReview
+#### FinishAccessReview (in a session opened by PasswordReset)
 
 | State | Outcome |
 | --- | --- |
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: access review Done | refused: NothingToDo |
-| live: access review Due | → access review Done; write FinishAccessReview |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, access review Done | refused: NothingToDo |
+| live: Active, Unchecked / Assumed / Proven, access review Due | → access review Done; write FinishAccessReview; sessions CarryOver; audit access_review_finished |
+| live: Disabled | refused: MayNotSignIn |
+
+#### FinishAccessReview (in a session opened by SignIn)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, access review Done | refused: NothingToDo |
+| live: Active, Unchecked / Assumed / Proven, access review Due | refused: AccessReviewInProgress |
+| live: Disabled | refused: MayNotSignIn |
+
+#### SignIn (started by PasswordReset)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven | state unchanged |
+| live: Disabled | refused: MayNotSignIn |
+
+#### SignIn (started by SignIn)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, access review Done | state unchanged |
+| live: Active, Unchecked / Assumed / Proven, access review Due | refused: AccessReviewInProgress |
+| live: Disabled | refused: MayNotSignIn |
 
 <!-- lifecycle-table:end -->
 
@@ -1124,7 +1177,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O18 | 重置确认：回答与耗时 | 防 | 失效链接、账号已不接受的链接在哈希之前拒绝（测试用超过长度上限的新密码，回答仍是 `LinkNotValid` 而不是 `PasswordTooLong`）；有效链接只在锁外哈希一次；所有拒绝都回答 `LinkNotValid`。差别只有链接持有者（邮箱主人）看得到 | `a_refused_reset_writes_only_its_audit`、`an_unproven_reset_removes_credentials`、`password_sign_in_off_refuses_the_reset`、`a_reset_past_the_window_is_refused` |
 | O19 | 重置确认：注册窗口已过的待激活账号 | 防 | 锁前用未加锁的时钟预检、锁下按锁的时间再判，都拒绝，不等账号锁（同 O9） | `a_reset_past_the_window_is_refused` |
 | O20 | 关闭密码登录之后的旧重置链接 | 防 | 锁前、锁下都从当前策略读开关：关闭时锁前就拒绝，什么都不写；在等锁期间才关闭的，锁下拒绝，只记一条 `ResetRefused` 审计。重新打开后仍有效的链接恢复可用 | `password_sign_in_off_refuses_the_reset`、`password_sign_in_off_meanwhile_refuses` |
-| O21 | 别人注册了你的地址：你重置后对方还能进来（判别对象：账号访问权，不是邮箱） | 防 | 每次重置（不论地址是否已证明）在同一事务的 Token 阶段删掉这个账号的其他所有链接和验证码，并清掉待确认的新地址：注册者事先留着的改邮箱链接失效，拿不回账号；会话版本加一；地址未证明的账号再由 `remove_credentials_in` 移除不用登录就能进来的东西（产品在其中清掉自己表里待确认的改动）；访问复查到期前 bearer 会话被拒绝。第二因子保留（只有管理员能移除） | `links_issued_before_a_reset_die_with_it`、`an_unproven_reset_removes_credentials`、bearer 测试 |
+| O21 | 别人注册了你的地址：你重置后对方还能进来（判别对象：账号访问权，不是邮箱） | 防 | 每次重置（不论地址是否已证明）在同一事务的 Token 阶段删掉这个账号的其他所有链接和验证码，并清掉待确认的新地址：注册者事先留着的改邮箱链接失效，拿不回账号；会话版本加一；地址未证明的账号再由 `remove_credentials_in` 移除不用登录就能进来的东西（产品在其中清掉自己表里待确认的改动）；访问复查结束前 bearer 会话被拒绝。第二因子保留（只有管理员能移除） | `links_issued_before_a_reset_die_with_it`、`an_unproven_reset_removes_credentials`、bearer 测试 |
 | O22 | 同一条重置链接用两次 | 防 | 链接在写入之后消费，被别人先用掉则整体回滚 | `two_confirmations_of_one_link_reset_once` |
 | O23 | 管理员变更：操作者的会话已结束、已不能登录，或无权做这项变更 | 防 | `lock_for_admin` 在锁下判断操作者的会话（`SignInAgain`）；`may_administer_in` 在同一把锁下读角色；拒绝只记 `AdministrationRefused` 审计，不写别的 | `the_product_decides_and_the_actor_is_audited`、`a_refused_batch_writes_nothing`；`tests/accounts/admin.rs` 的 `an_administrator_is_judged_and_the_target_held`、`an_administrator_may_need_a_recent_sign_in`、`an_administrator_whose_sessions_end_while_waiting_signs_in_again` |
 | O24 | 设临时密码、停用之后，之前发出的重置链接 | 防 | 在同一个事务里结束账号的重置链接，重新启用后也不会复活。接受：设临时密码之前已经排队的重置请求仍可能在之后投递一条新链接；链接只寄到账号主人自己的邮箱，而且队列在各实例的进程内存里，跨实例清不掉 | `a_temporary_password_ends_the_reset_links`、`disabling_ends_the_reset_links` |
@@ -1167,6 +1220,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O61 | 邮箱快照被当成关联依据，或显示过时的地址 | 防 | 快照只显示，每次登录跟着 provider 刷新（没有报告就是 `NULL`），从不比较、从不按它找账号 | `the_snapshot_follows_and_never_links` |
 | O62 | 关联请求重复（丢了响应）写两次、寄两封 | 防 | 流程已消费且身份已关联到这个账号时回答 `AlreadyLinked`，什么都不写（G2） | `a_recent_session_links` |
 | O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用；到上限时 token store 读到的时间已过流程的新期限，回答"重新开始"，什么都不写 | `an_extension_stops_at_the_cap`、`the_ask_at_the_cap_starts_again` |
+| O64 | 密码重置后的访问复查期间，用别的途径（密码、passkey、关联登录，即重置以外的任何第一因子）登录，结束复查，或借此结束重置者的会话 | 防 | 复查到期期间只有重置给出的第一因子能登录：生命周期的 `Event::SignIn` 对别的第一因子回答 `AccessReviewInProgress`（`lock_first_factor` 回答 `SignInLock::AccessReviewInProgress`），什么都不写；重置让会话版本加一，之前的会话和待定登录都已结束，所以复查期间重置打开的会话是账号唯一的会话。会话行和待定登录行记 `opened_by_reset`；不是重置开始的待定登录或会话在复查期间出现（只有直接改库）时，`continue_sign_in` 返回 `LifecycleMismatch`，`finish_access_review` 返回 `FlowError::LifecycleMismatch`，都什么都不写、不结束复查（该行到期后清理）。复查只在两处结束：主人在重置打开的会话里 `finish_access_review`（会话版本加一），或管理员设临时密码（`AdminChange::TemporaryPassword`，管理员担保，会话版本加一，审计记管理员）；再次重置也让版本加一，只有新一次重置打开的会话能结束复查；复查结束后别的登录照常 | `no_other_sign_in_while_the_review_is_due`、`a_sign_in_opened_otherwise_stays_so`、`a_provider_sign_in_waits_for_the_review`、`a_second_reset_moves_the_review_to_its_session`、`a_reset_sign_in_waiting_for_its_code_stays_the_resets`、`a_temporary_password_ends_the_review`、生命周期不变量 `review_invariants` |
 
 ### 4. 数据库只读泄漏（A5）
 

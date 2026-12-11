@@ -1,5 +1,6 @@
 //! GET/HEAD download planning: conditional ranges, multi-range selection, and opening.
 
+use aster_forge_utils::http_validators::Existence;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -153,7 +154,7 @@ fn plan_response_shell(
         },
         headers,
         DavConditionalResource {
-            exists: true,
+            existence: Existence::Exists,
             etag,
             last_modified,
         },

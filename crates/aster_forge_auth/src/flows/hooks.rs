@@ -677,6 +677,10 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// batch's earlier changes leave it. One [`Permission::Refused`] refuses the whole batch: each
     /// refused change is audited ([`AccountEvent::AdministrationRefused`]) and nothing else is
     /// written.
+    ///
+    /// An [`AdminChange::TemporaryPassword`] also ends the access review a password reset made
+    /// due: a product that lets only some administrators vouch for an account under review
+    /// refuses it for the others when `target.access_review_due()`.
     fn may_administer_in(
         &self,
         txn: &AuthTxn<'_, AccountStage>,

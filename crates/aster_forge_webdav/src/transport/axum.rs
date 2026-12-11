@@ -83,7 +83,7 @@ pub fn request_target<'a>(
             .get_all(http::header::HOST)
             .iter()
             .map(HeaderValue::as_bytes),
-        false,
+        http::uri::Scheme::HTTP,
     )?;
     DavRequestHead::parse_target(&uri, mount_path, &origin)
 }

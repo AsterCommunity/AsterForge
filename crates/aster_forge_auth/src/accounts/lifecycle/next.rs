@@ -6,7 +6,7 @@ use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
 use super::effect::{Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
-use super::event::{Event, NameAfterDeletion, Need};
+use super::event::{Event, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{AccessReview, DeletedName, Live, Standing, State, Window};
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a
@@ -58,8 +58,18 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (state, Event::RemoveUnactivated { holder, remove }) => {
             remove_unactivated(state, *holder, remove)
         }
-        (State::Live(live), Event::FinishAccessReview) => {
-            if live.access_review == AccessReview::Due {
+        (State::Live(live), Event::FinishAccessReview { session }) => {
+            if !live.may_sign_in() {
+                // No session of the account is live: none to carry over.
+                refused(Reason::MayNotSignIn)
+            } else if live.access_review == AccessReview::Done {
+                refused(Reason::NothingToDo)
+            } else if *session != SessionOrigin::PasswordReset {
+                // While the review is due no sign-in but the reset's opens a session
+                // (`Event::SignIn`), and the reset ended every earlier one: a session opened
+                // another way is the sign-in's rule broken, and it finishes nothing.
+                refused(Reason::AccessReviewInProgress)
+            } else {
                 Decision::Next(Transition {
                     state: State::Live(Live {
                         access_review: AccessReview::Done,
@@ -67,16 +77,38 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                     }),
                     effects: Effects {
                         writes: vec![Write::FinishAccessReview],
+                        // The review session goes on unrestricted (unless a password change is
+                        // due); every other session, restricted to the review, ends.
+                        sessions: Some(Sessions::CarryOver),
+                        audits: vec![Audit::of(AccountEvent::AccessReviewFinished)],
                         ..Effects::default()
                     },
                 })
+            }
+        }
+        (State::Live(live), Event::SignIn { origin }) => {
+            if !live.may_sign_in() {
+                refused(Reason::MayNotSignIn)
+            } else if live.access_review == AccessReview::Due
+                && *origin != SessionOrigin::PasswordReset
+            {
+                // Until the review is finished the reset's session is the account's only one: a
+                // passkey or a linked login of someone else's opens none beside it.
+                refused(Reason::AccessReviewInProgress)
             } else {
-                refused(Reason::NothingToDo)
+                // Nothing is written here: the second-factor step opens the session.
+                Decision::Next(Transition {
+                    state: State::Live(live),
+                    effects: Effects::default(),
+                })
             }
         }
         (
             State::Absent | State::Deleted(_),
-            Event::Administer(_) | Event::Delete { .. } | Event::FinishAccessReview,
+            Event::Administer(_)
+            | Event::Delete { .. }
+            | Event::FinishAccessReview { .. }
+            | Event::SignIn { .. },
         )
         | (State::Absent | State::Live(_), Event::ReleaseName { .. }) => refused(Reason::NoAccount),
     }

@@ -9,11 +9,11 @@ use aster_forge_webdav::{
     path::{DavPath, DavPathError, child_relative_path, href_for_relative, parent_relative_path},
     ports::backend::{
         DavBackendError, DavBackendErrorKind, DavIfResourceState, DavIfStateResolver,
-        DavRequestResource, DavResolve, DavResolveError, DavTarget,
+        DavRequestResource, DavResolve, DavResolveError, DavResourceKind, DavTarget,
     },
     wire::headers::{
-        DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, Depth, IfHeader,
-        IfStateCondition, destination_relative_path, enforce_if_header, parse_copy_depth,
+        DavIfEvaluationError, DavOverwrite, DavProtocolErrorKind, Depth, IfConditionSense,
+        IfHeader, IfStateCondition, destination_relative_path, enforce_if_header, parse_copy_depth,
         parse_delete_depth, parse_if_header, parse_move_depth, parse_overwrite,
         parse_propfind_depth,
     },
@@ -210,21 +210,21 @@ fn dav_path_canonical_transformations_preserve_literal_percent_names() {
     ] {
         let child = DavPath::new("/names/")
             .expect("canonical parent")
-            .join_child(name, false)
+            .join_child(name, DavResourceKind::File)
             .expect("literal percent child");
         assert_eq!(child.as_str(), expected);
     }
 
     let collection = DavPath::new("/names/")
         .expect("canonical parent")
-        .join_child(b"%2F", true)
+        .join_child(b"%2F", DavResourceKind::Collection)
         .expect("literal percent collection");
     assert_eq!(collection.as_str(), "/names/%2F/");
     assert!(collection.is_collection());
 
     for invalid in [b"".as_slice(), b".".as_slice(), b"..".as_slice()] {
         assert_eq!(
-            root.join_child(invalid, false),
+            root.join_child(invalid, DavResourceKind::File),
             Err(DavPathError::InvalidChildName)
         );
     }
@@ -237,23 +237,24 @@ fn href_and_relative_path_helpers_preserve_collection_semantics() {
         "/webdav/folder/file%20name%252B.txt"
     );
     assert_eq!(
-        child_relative_path("/folder/", b"child", true).expect("valid child name"),
+        child_relative_path("/folder/", b"child", DavResourceKind::Collection)
+            .expect("valid child name"),
         "/folder/child/"
     );
     assert_eq!(
-        child_relative_path("/folder/", b"bad/name", false),
+        child_relative_path("/folder/", b"bad/name", DavResourceKind::File),
         Err(DavPathError::InvalidChildName)
     );
     assert_eq!(
-        child_relative_path("/folder/", b"bad\\name", false),
+        child_relative_path("/folder/", b"bad\\name", DavResourceKind::File),
         Err(DavPathError::InvalidChildName)
     );
     assert_eq!(
-        child_relative_path("/folder/", b"..", false),
+        child_relative_path("/folder/", b"..", DavResourceKind::File),
         Err(DavPathError::InvalidChildName)
     );
     assert_eq!(
-        child_relative_path("/folder/", b"bad\xffname", false),
+        child_relative_path("/folder/", b"bad\xffname", DavResourceKind::File),
         Err(DavPathError::InvalidEncoding)
     );
     assert_eq!(
@@ -446,7 +447,7 @@ fn if_header_preserves_tagged_groups_not_and_etags() {
         parsed.groups[1].lists[0].conditions,
         [IfStateCondition::Token {
             value: "urn:uuid:b".to_string(),
-            negated: true,
+            sense: IfConditionSense::Not,
         }]
     );
 }
@@ -478,7 +479,7 @@ fn if_header_accepts_case_insensitive_not_and_groups_tagged_lists() {
         parsed.groups[1].lists[0].conditions,
         [IfStateCondition::Token {
             value: "urn:uuid:b".to_string(),
-            negated: true,
+            sense: IfConditionSense::Not,
         }]
     );
 }

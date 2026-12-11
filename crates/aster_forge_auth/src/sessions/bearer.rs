@@ -157,6 +157,8 @@ impl Sessions {
             current_access_expires_at: Set(None),
             previous_refresh_jti: Set(None),
             rotated_at: Set(None),
+            // A launcher's session is no reset's: it never finishes the access review.
+            opened_by_reset: Set(false),
         })
         .exec_without_returning(&held.auth().transaction())
         .await?;

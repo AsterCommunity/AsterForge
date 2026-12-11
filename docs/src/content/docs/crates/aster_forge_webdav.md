@@ -527,7 +527,7 @@ Forge 负责：
 - `DavEvent::completed` 从 request head 生成脱敏完成事件；`DavOperationObservations` 只携带可选 bytes、range/resource/backend count、failure class 和 stream outcome，不携带 `If` token、凭据、object key 或正文。
 - PROPFIND、PROPPATCH、LOCK、REPORT、VERSION-CONTROL 的 XML 安全校验、QName 语法和未知扩展处理。
 - PROPFIND 的 allprop/include/propname/prop selector、去重和 200/404 propstat 分组。
-- PROPPATCH 的状态分组、PROPFIND/PROPPATCH XML error mapping、finite-depth 与 207 response composition。`plan_atomic_proppatch` 给出 typed `DavProppatchOutcome`：受保护属性是 `Protected`，在它的 `propstat` 里、status 之后带 `<D:error><D:cannot-modify-protected-property/></D:error>`（RFC 4918 §9.2.1、§14.22、§16；RFC 4331 §3/§4 用于 quota 属性）；其他结果是 `Status(..)`，产品自己的 403 也不带前置条件，并单独成一个 `propstat`。
+- PROPPATCH 的状态分组、PROPFIND/PROPPATCH XML error mapping、finite-depth 与 207 response composition。`plan_atomic_proppatch` 按每个属性的 `DavPropertyProtection`（标准 live 属性用 `live_property_protection` 判断）给出 typed `DavProppatchOutcome`：受保护属性是 `Protected`，在它的 `propstat` 里、status 之后带 `<D:error><D:cannot-modify-protected-property/></D:error>`（RFC 4918 §9.2.1、§14.22、§16；RFC 4331 §3/§4 用于 quota 属性）；其他结果是 `Status(..)`，产品自己的 403 也不带前置条件，并单独成一个 `propstat`。
 - typed REPORT AST、Depth 默认/显式值、snapshot gate、requested-property-driven `version-tree`
   propstat、bounded `expand-property` traversal 与 VERSION-CONTROL plan/port/response。
 - 已知 request grammar 直接遍历 `aster_forge_xml` 的 source-backed arena，不先重复 validation，也不复制整棵通用 DOM；需要持久化或回显的 owner/property 子树取成 `DavXmlFragment`（已校验的文本），不建树；`DavXmlElement` 只用于服务端自己组装的 XML。
@@ -658,7 +658,7 @@ let response = aster_forge_webdav::wire::multistatus::multistatus_stream_respons
 `DavMultiStatusError` 保留 item/property/output limit、source backend failure、取消、XML 和
 sink write failure 分类，并携带 `DavMultiStatusProgress`。stream 在取得第一个有效 item 前先
 轮询 source，因此首项前的 backend failure 或 cancellation 明确标记为
-`response_started = false`；一旦 body chunk 已交给 transport，后续错误标记为部分响应，只能
+`response_start = DavResponseStart::NotStarted`；一旦 body chunk 已交给 transport，后续错误标记为部分响应，只能
 终止 stream。完整文档 helper 尚未交给 transport，调用方仍可在自己的 response boundary 映射
 完整错误响应。
 
@@ -709,7 +709,7 @@ queued work、failure、depth 和 completed mutation 计数。取消只在仍有
 涉及 collection 的 COPY/MOVE 会先调用一次 `DavMutationPort::transfer_tree`，让 backend 用一个 commit
 完成整棵树；它不受遍历上限约束。返回值决定后续行为：
 
-- `Committed { replaced }`：全部完成，`replaced` 决定 204 或 201。
+- `Committed { destination_before }`：全部完成，`destination_before`（`Existence::Exists` 或 `Missing`）决定 204 或 201。
 - `Declined`：什么都没有写，executor 改为逐节点执行，并按实际结果生成响应：全部成功为 201 或 204，部分失败为 207。
 - `Err`：最终失败，之后不会执行任何步骤。commit 结果未知时必须返回 `Err`，不能返回 `Declined`，否则操作可能被执行两次。
 
@@ -720,7 +720,7 @@ backend 必须在第一次写入这棵树之前决定是否 `Declined`。缺少 
 逐节点执行时，MOVE 的 `PrepareCollection` 同样拒绝位于 source 之内的 destination。COPY 的不能拒绝：`Depth: 0` COPY 把 `/a/` 复制到 `/a/x/` 是合法的，而这个步骤不知道 depth。
 
 这些 403 唯一的例外是 MOVE 的 destination 用另一种写法（大小写或 Unicode 形式不同）指向 source 自己：这是原地改名，资源的 id、分享、版本和
-属性都保留。handler 把这样的 destination 当作未映射（`destination_kind: None`、`destination_existed: false`），所以
+属性都保留。handler 把这样的 destination 当作未映射（`destination_kind: None`、`destination_before: Existence::Missing`），所以
 `Overwrite: F` 也会成功，响应为 201。source 及其父集合的锁照常检查，不满足就返回错误，不能 `Declined`；锁根在被移动资源
 之内的锁会被删除，因为锁不随 MOVE 移动（§7.6）。路径文本相同仍是 403，COPY 到自己也是 403。
 

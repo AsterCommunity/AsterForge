@@ -21,9 +21,9 @@ use aster_forge_webdav::{
     methods::property::{
         DavActiveLocks, DavCurrentPrincipal, DavLivePropertyError, DavLivePropertyEvaluationError,
         DavLivePropertyProvider, DavLivePropertyRequirements, DavLivePropertyValueSnapshot,
-        DavProppatchOutcome, DavQuotaSnapshot, build_live_propfind_item,
+        DavPropertyProtection, DavProppatchOutcome, DavQuotaSnapshot, build_live_propfind_item,
         build_live_propfind_item_with_provider, build_proppatch_item, format_creation_date,
-        is_protected_live_property, live_property_requirements, plan_atomic_proppatch,
+        live_property_protection, live_property_requirements, plan_atomic_proppatch,
         property_multistatus_response, propfind_finite_depth_response, propfind_request_label,
         propfind_xml_error_response, proppatch_xml_error_response,
     },

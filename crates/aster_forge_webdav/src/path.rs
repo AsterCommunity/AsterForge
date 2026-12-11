@@ -2,6 +2,8 @@
 
 use std::str;
 
+use crate::ports::backend::DavResourceKind;
+
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 
 const DAV_HREF_PATH_SET: &AsciiSet = &CONTROLS
@@ -65,7 +67,7 @@ pub fn href_for_dav_path(prefix: &str, path: &DavPath) -> String {
 pub fn child_relative_path(
     parent: &str,
     name: &[u8],
-    is_collection: bool,
+    kind: DavResourceKind,
 ) -> Result<String, DavPathError> {
     #[expect(
         clippy::map_err_ignore,
@@ -83,7 +85,7 @@ pub fn child_relative_path(
     } else {
         format!("{parent}/{name}")
     };
-    if is_collection && !relative.ends_with('/') {
+    if kind == DavResourceKind::Collection && !relative.ends_with('/') {
         relative.push('/');
     }
     Ok(relative)
@@ -219,9 +221,9 @@ impl DavPath {
     pub fn join_child(
         &self,
         decoded_name: &[u8],
-        is_collection: bool,
+        kind: DavResourceKind,
     ) -> Result<Self, DavPathError> {
-        let canonical = child_relative_path(&self.canonical, decoded_name, is_collection)?;
+        let canonical = child_relative_path(&self.canonical, decoded_name, kind)?;
         Ok(Self { canonical })
     }
 }
