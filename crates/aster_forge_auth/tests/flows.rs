@@ -601,6 +601,7 @@ async fn contract(backend: Backend) {
     registration::registration_mails_the_link_after_the_commit(backend).await;
     registration::a_stopped_worker_still_registers_and_a_resend_mails(backend).await;
     registration::an_assumed_registration_mails_and_holds_nothing(backend).await;
+    registration::an_assumed_registration_signs_in_with_its_first_factor(backend).await;
     registration::password_sign_in_off_refuses_every_registration(backend).await;
     registration::the_registration_window_follows_the_policy(backend).await;
     registration::a_taken_address_answers_as_a_free_one(backend).await;

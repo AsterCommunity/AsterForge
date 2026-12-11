@@ -1999,6 +1999,13 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **A registration that may sign in at once returns its first factor (breaking, #682)** —
+  `Registration::Created { created, then }`: `then` is `AfterRegistration::Activation(mail)` for
+  an account awaiting activation, or `AfterRegistration::SignIn(first_factor)` for one that may
+  sign in at once (assumed): the password it registered with as a first factor, as a password
+  sign-in gives, so a product signs the new account in (`lock_first_factor`, then the second
+  factor) without hashing the password a second time. Replaces `Created { created, mail }`.
+
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
   `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so

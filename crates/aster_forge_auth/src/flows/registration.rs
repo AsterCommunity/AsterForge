@@ -14,6 +14,7 @@ use crate::AuthTxn;
 use crate::accounts::lifecycle::Live;
 use crate::accounts::{AccountStore, CreatedRow, NewRow, NewlyCreated, RowStanding};
 use crate::credentials::PasswordHash;
+use crate::sign_in::FirstFactor;
 use crate::stage::{NoAccount, Open};
 
 /// The standing a registration creates its account with: an address is proven by its owner,
@@ -50,15 +51,13 @@ pub struct NewRegistration<'a> {
 #[derive(Debug)]
 #[must_use]
 pub enum Registration<'t> {
-    /// The new account, locked: write the product's own rows of it with `created.auth()`.
-    /// Awaiting activation, `mail` is its activation mail: answer "check your mail" and queue it
-    /// after the commit ([`AccountFlows::queue_registration_mail`]). Without, the account may sign
-    /// in at once.
+    /// The new account, locked: write the product's own rows of it with `created.auth()`, then
+    /// go on as [`AfterRegistration`] says.
     Created {
         /// The new account.
         created: NewlyCreated<'t>,
-        /// Its activation mail, when it awaits activation.
-        mail: Option<RegistrationMail>,
+        /// Its activation mail, or its first factor.
+        then: AfterRegistration,
     },
     /// Awaiting activation, and a live account has the address: the name is held as a
     /// registration with a free address holds it, and the notice to the address's owner is
@@ -71,6 +70,21 @@ pub enum Registration<'t> {
     /// An account, live or deleted, has the username, or a registration holds it. Nothing but
     /// the claim's placeholder was written.
     UsernameTaken,
+}
+
+/// What follows a registration that created its account, as the account's lifecycle state
+/// says: whether it may sign in at once.
+#[derive(Debug)]
+#[must_use]
+pub enum AfterRegistration {
+    /// It awaits activation: answer "check your mail" and queue the mail after the commit
+    /// ([`AccountFlows::queue_registration_mail`]).
+    Activation(RegistrationMail),
+    /// It may sign in at once (assumed): the password it registered with as a first factor, as a
+    /// password sign-in would give, without a second hash. After the commit, sign in with it
+    /// (`AccountStore::lock_first_factor`, then the second factor) in a new transaction; a
+    /// registration that rolled back leaves no account for it to find.
+    SignIn(FirstFactor),
 }
 
 /// The mail a registration queues once its transaction committed: the new account's activation
@@ -149,13 +163,15 @@ impl<H: AccountHooks> AccountFlows<H> {
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {
                 let account = created.account();
-                let mail = (!Live::of(account, created.locked_at()).may_sign_in()).then(|| {
-                    RegistrationMail {
+                let then = if Live::of(account, created.locked_at()).may_sign_in() {
+                    AfterRegistration::SignIn(FirstFactor::after_registration(account))
+                } else {
+                    AfterRegistration::Activation(RegistrationMail {
                         flow: MailFlow::Activation,
                         target: Target::Account(account.id()),
-                    }
-                });
-                Registration::Created { created, mail }
+                    })
+                };
+                Registration::Created { created, then }
             }
             CreatedRow::UsernameTaken(_) => Registration::UsernameTaken,
             CreatedRow::EmailTaken { taken, claimed_at } => match standing {

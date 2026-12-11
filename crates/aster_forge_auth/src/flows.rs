@@ -129,25 +129,30 @@
 //! // account with a shared lock until this transaction ends, which the removal of an account past
 //! // its window waits for.
 //! let retry = RetryConfig::deadlock().within(delivery_deadline);
-//! let mail = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
+//! let then = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
 //!     let new = NewRegistration {
 //!         username: &username,
 //!         email: &email,
 //!         password: &hash,
-//!         standing: NewStanding::AwaitingActivation,
+//!         standing: NewStanding::AwaitingActivation, // `Assumed` with activation off
 //!     };
 //!     Ok(match flows.register_in(txn, new).await? {
-//!         Registration::Created { created, mail } => {
+//!         Registration::Created { created, then } => {
 //!             insert_profile(&created.auth().transaction(), created.account().id()).await?;
-//!             mail // awaiting activation: always a mail
+//!             Some(then)
 //!         }
-//!         Registration::AddressTaken(notice) => Some(notice),
-//!         // `EmailTaken` is an assumed registration's only (activation off).
+//!         Registration::AddressTaken(notice) => Some(AfterRegistration::Activation(notice)),
+//!         // `EmailTaken` is an assumed registration's only (activation off): not hidden.
 //!         Registration::UsernameTaken | Registration::EmailTaken => None,
 //!     })
 //! }), is_retryable).await?;
-//! match mail {
-//!     Some(mail) => { flows.queue_registration_mail(mail, request_info); answer_check_your_mail() }
+//! match then {
+//!     Some(AfterRegistration::Activation(mail)) => {
+//!         flows.queue_registration_mail(mail, request_info);
+//!         answer_check_your_mail()
+//!     }
+//!     // Assumed: the password it registered with, no second hash (then the second factor).
+//!     Some(AfterRegistration::SignIn(first_factor)) => sign_in_with(first_factor),
 //!     None => answer_username_taken(),
 //! }
 //!
@@ -224,7 +229,9 @@ pub use policy::{
 #[cfg(feature = "external")]
 pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
-pub use registration::{NewRegistration, NewStanding, Registration, RegistrationMail};
+pub use registration::{
+    AfterRegistration, NewRegistration, NewStanding, Registration, RegistrationMail,
+};
 pub use reset::{PasswordReset, ResetDone, ResetPreview};
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
