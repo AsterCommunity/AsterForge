@@ -524,16 +524,23 @@ fn review_invariants(
         context()
     );
     // The administrator's end of a review leaves the account to the temporary password: every
-    // session ends, and the next one is restricted to the password change.
+    // session ends, and the next one is restricted to the password change, unless the same
+    // administrator waived the change too (47, #720: unconditional), which leaves it unrestricted.
     if finished && !by_owner {
+        let waived = batch_of(event).iter().any(|change| {
+            matches!(
+                change,
+                AdminChange::PasswordChange(PasswordChangeDue::Waived)
+            )
+        });
+        let (password, restriction) = if waived {
+            (Password::Set, Restriction::None)
+        } else {
+            (Password::Temporary, Restriction::MustChangePassword)
+        };
         assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
-        assert_eq!(after.password, Password::Temporary, "{}", context());
-        assert_eq!(
-            after.restriction(),
-            Restriction::MustChangePassword,
-            "{}",
-            context()
-        );
+        assert_eq!(after.password, password, "{}", context());
+        assert_eq!(after.restriction(), restriction, "{}", context());
     }
     // The audit names the end of the review once, whoever ended it.
     let audited = effects
@@ -663,7 +670,16 @@ fn writes_invariants(
                 assert_eq!(after.password, to, "{}", context());
             }
             Write::TemporaryPassword(_) => {
-                assert_eq!(after.password, Password::Temporary, "{}", context());
+                // A waiver after it in the batch leaves it set, no change due.
+                let waived = effects
+                    .writes
+                    .contains(&Write::PasswordChangeDue { to: Password::Set });
+                let expected = if waived {
+                    Password::Set
+                } else {
+                    Password::Temporary
+                };
+                assert_eq!(after.password, expected, "{}", context());
             }
             Write::Status(status) => assert_eq!(after.status, status, "{}", context()),
             Write::Activate => assert_eq!(after.standing, Standing::Assumed, "{}", context()),

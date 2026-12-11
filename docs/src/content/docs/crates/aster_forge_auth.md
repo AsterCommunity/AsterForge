@@ -691,7 +691,8 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **唯一入口**：`AccountFlows::administer_in(held, &[AdminChange], ctx)`，一批变更全有或全无（47，2026-12-10）：产品原来一次请求改多个字段（Drive 和 Ygg 的管理员 PATCH），现在一次调用。`held` 来自 `AccountStore::lock_for_admin`（操作者和目标按 id 顺序加锁，操作者的会话在锁下判断；产品为这批变更选 recency，比如含临时密码时用 `Recent`），在产品自己的事务里执行，由产品提交。同一种变更出现两次，或停用和临时密码同在一批，在做任何事之前就拒绝（`FlowError::ConflictingChanges`，产品的 bug）。先对每项变更问 `may_administer_in`，有一项被拒就整批拒绝；然后按固定顺序（状态、激活、改名、临时密码、要求改密码、第二因子、结束会话）在任何写入之前做完所有检查，每项检查读的是前面变更之后的账号（所以同一批里可以先激活再改名），被拒、名字被占用或待激活时什么都不写；最后按这个顺序写入，会话版本只加一次，每项变更各自写通知和审计。返回 `Administered`：锁推进到锁序的最后一段、整批的结果（`AdminOutcome::{Done, NothingToDo, UsernameTaken, AwaitsActivation, Refused}`）、写入了哪些变更（`done()`）、是否写了通知邮件（`mailed()` 为真时，产品在提交之后唤醒发件箱 consumer）。产品自己的列（角色、配额）在同一把锁下写，只在结果不是拒绝时写；Drive 的"不能把最后一个管理员降级"不是 `AdminChange`，也在这里、同一把锁下判断。没有别的公开写入口。
 - **产品的决定**：`may_administer_in(txn, actor, target, &change)`（异步，`Account` 阶段，没有默认实现）在锁下读角色，并做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额。`actor` 是操作者的账号 id，服务器命令行是 `None`。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `Permission::Refused`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
 - **各项变更**：
-  - `RequirePasswordChange`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。
+  - `PasswordChange(PasswordChangeDue::Required)`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。已经要求改密码时照样写一次、照样结束会话。
+  - `PasswordChange(PasswordChangeDue::Waived)`：管理员免除改密码（47，2026-12-12，#720：无条件，是管理员的决定，不是 Forge 的）。要求改密码时清掉标记、会话版本加一，所有会话结束，下一个会话不受限；密码本身不动（没有密码的账号仍然没有）。没有要求时 `NothingToDo`，什么都不写。紧跟在 `TemporaryPassword` 之后（同一批或下一批）也照样免除：临时密码继续有效、登录不受限，同一批里结束的访问复查也一样结束；这是预期行为。审计是自己的 `admin_password_change_waived`，不寄信。产品的 `may_administer_in` 照样能拒绝它（比如只让部分管理员免除）。两者是同一种变更（一批里只能出现一次，`AdminAction` 分成 `RequirePasswordChange` 和 `WaivePasswordChange`）；产品把 PATCH 的 `must_change_password: Option<bool>` 映射成这一个变更。
   - `TemporaryPassword(&NewPasswordHash, OtherWaysIn)`（哈希由 `CredentialVerifier::hash_new_password` 在锁外算，和登录用同一个长度上限，所以不会因为过长的临时密码把账号锁死；重置用的也是这一个入口）：写哈希、必须改密码、会话版本加一、结束未用的重置链接、寄"密码已修改"通知；地址状态不变（待激活的账号仍然不能登录，要能用就在同一批里加 `Activate`）；`OtherWaysIn::Remove` 同时经 `remove_credentials_in` 移除不用登录就能进来的东西（第二因子保留）。停用的账号拒绝（同一批里先 `Status(Active)` 就可以）。
   - `Status(Active | Disabled)`：会话版本加一；停用时结束重置链接，重新启用后之前的链接也不会复活。状态不变时什么都不做。
   - `EndSessions`：会话版本加一（"登出所有设备"）。
@@ -836,17 +837,28 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
 
-#### Administer: RequirePasswordChange
+#### Administer: PasswordChange(Required)
 
 | State | Outcome |
 | --- | --- |
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: None | → password NoneMustChange; write RequirePasswordChange { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
-| live: NoneMustChange | state unchanged; write RequirePasswordChange { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
-| live: Set | → password Temporary; write RequirePasswordChange { to: Temporary }; sessions Every; audit admin_password_change_required |
-| live: Temporary | state unchanged; write RequirePasswordChange { to: Temporary }; sessions Every; audit admin_password_change_required |
+| live: None | → password NoneMustChange; write PasswordChangeDue { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
+| live: NoneMustChange | state unchanged; write PasswordChangeDue { to: NoneMustChange }; sessions Every; audit admin_password_change_required |
+| live: Set | → password Temporary; write PasswordChangeDue { to: Temporary }; sessions Every; audit admin_password_change_required |
+| live: Temporary | state unchanged; write PasswordChangeDue { to: Temporary }; sessions Every; audit admin_password_change_required |
+
+#### Administer: PasswordChange(Waived)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: None / Set | refused: NothingToDo |
+| live: NoneMustChange | → password None; write PasswordChangeDue { to: None }; sessions Every; audit admin_password_change_waived |
+| live: Temporary | → password Set; write PasswordChangeDue { to: Set }; sessions Every; audit admin_password_change_waived |
 
 #### Administer: TemporaryPassword(Keep)
 
@@ -993,7 +1005,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: NoAccount |
 | any live | refused: EmailTaken |
 
-#### Administer: RequirePasswordChange, declined by the product (any declined change is refused the same way, audited as itself)
+#### Administer: PasswordChange(Required), declined by the product (any declined change is refused the same way, audited as itself)
 
 | State | Outcome |
 | --- | --- |

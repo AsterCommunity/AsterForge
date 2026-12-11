@@ -202,13 +202,9 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
     for change in written {
         let write = match **change {
             AdminChange::PasswordChange(due) => {
-                let has_password = matches!(state.password, Password::Set | Password::Temporary);
-                state.password = match (due, has_password) {
-                    (PasswordChangeDue::Required, false) => Password::NoneMustChange,
-                    (PasswordChangeDue::Required, true) => Password::Temporary,
-                    (PasswordChangeDue::Waived, false) => Password::None,
-                    (PasswordChangeDue::Waived, true) => Password::Set,
-                };
+                // The password stays, set or not; only whether a change is due follows `due`.
+                let required = matches!(due, PasswordChangeDue::Required);
+                state.password = Password::of(state.password.is_set(), required);
                 Write::PasswordChangeDue { to: state.password }
             }
             AdminChange::TemporaryPassword(hash, _) => {
