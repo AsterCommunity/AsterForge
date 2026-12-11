@@ -1,5 +1,5 @@
 #![expect(
-    clippy::arithmetic_side_effects,
+    clippy::unchecked_time_subtraction,
     reason = "test code: a panic fails the test"
 )]
 

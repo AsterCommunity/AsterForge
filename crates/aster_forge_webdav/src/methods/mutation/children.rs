@@ -311,7 +311,7 @@ struct WarnWindow {
 
 impl WarnWindow {
     /// How long a WARN silences the next ones.
-    const PERIOD: Duration = Duration::from_secs(3600);
+    const PERIOD: Duration = Duration::from_hours(1);
 
     const fn new() -> Self {
         Self {
