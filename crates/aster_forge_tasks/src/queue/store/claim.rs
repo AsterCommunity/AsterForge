@@ -24,8 +24,7 @@ use sea_orm::{
 
 use super::apply::{Applied, write_transition};
 use super::entity::{lane, task};
-use super::quarantine::report_quarantined;
-use super::row::{StoredTask, decodable, status_str};
+use super::row::{StoredTask, latest_lease, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
 use crate::{LeaseTtl, TaskEvent, TaskLifecycleState};
@@ -73,9 +72,10 @@ impl TaskStore {
     /// transaction holds (a heartbeat, a product's cancellation or fence) or one the lifecycle
     /// refuses is passed over without taking a slot, at most 256 per claim, and the claim goes
     /// on. A row that does not decode (written outside the store) is quarantined in the claim's
-    /// transaction and never met again; a purge clears the mark once it decodes. The page's
-    /// condition keeps known-bad and token-exhausted rows out of the way ([`decodable`],
-    /// [`claimable`]).
+    /// transaction; claims skip it until a purge finds it decodable again and clears the mark.
+    /// The quota counts live leases of rows that are not quarantined, up to the longest lease
+    /// from now: a lease further out was written outside the store, so it is a candidate instead,
+    /// and quarantined when its row does not decode.
     ///
     /// # Errors
     ///
@@ -94,7 +94,7 @@ impl TaskStore {
         };
         Ok(match claimed {
             LaneClaimed::Tasks(tasks, quarantined) => {
-                report_quarantined(request.namespace, &quarantined);
+                self.announce_quarantined(request.namespace, &quarantined);
                 tasks
             }
             LaneClaimed::LaneMissing => Vec::new(),
@@ -153,15 +153,14 @@ impl TaskStore {
             .filter(of_lane(request))
             .filter(task::Column::Status.is_in(held_statuses()))
             .filter(task::Column::LeaseExpiresAt.gt(now))
+            .filter(task::Column::LeaseExpiresAt.lte(latest_lease(now)))
+            .filter(task::Column::QuarantinedAt.is_null())
             .count(txn)
             .await
             .map_err(database)?;
         let available = usize::try_from(available(request, held)).unwrap_or(usize::MAX);
         let mut candidates = Candidates::new(
-            Condition::all()
-                .add(of_lane(request))
-                .add(claimable(now))
-                .add(decodable(txn.get_database_backend())),
+            Condition::all().add(of_lane(request)).add(claimable(now)),
             task::Column::NextRunAt,
             now,
         );
@@ -239,23 +238,13 @@ fn held_statuses() -> [&'static str; 2] {
     ]
 }
 
-/// The tasks a claim may take some time: queued or held (the token-exhausted count of the purge's
-/// reconcile uses it too).
-pub(super) fn queued_or_held() -> Condition {
-    Condition::all().add(task::Column::Status.is_in([
-        status_str(TaskLifecycleState::Pending),
-        status_str(TaskLifecycleState::Retry),
-        status_str(TaskLifecycleState::Processing),
-        status_str(TaskLifecycleState::Canceling),
-    ]))
-}
-
 /// The tasks a claim at `now` may take, as [`TaskState::next`](crate::TaskState::next) decides a
 /// `Claim`: queued and due, or held under a lease that ended (an imported held task without a
-/// lease counts as ended), with a token left to take (`TokenExhausted` otherwise: a row at
-/// `i64::MAX` would be refused on every poll).
+/// lease counts as ended). A held task whose lease ends past the longest lease from now is a
+/// candidate too: its row does not decode, so the walk quarantines it instead of letting it hold
+/// a cluster slot.
 fn claimable(now: DateTime<Utc>) -> Condition {
-    let due = Condition::any()
+    Condition::any()
         .add(
             Condition::all()
                 .add(task::Column::Status.is_in([
@@ -270,12 +259,10 @@ fn claimable(now: DateTime<Utc>) -> Condition {
                 .add(
                     Condition::any()
                         .add(task::Column::LeaseExpiresAt.lte(now))
-                        .add(task::Column::LeaseExpiresAt.is_null()),
+                        .add(task::Column::LeaseExpiresAt.is_null())
+                        .add(task::Column::LeaseExpiresAt.gt(latest_lease(now))),
                 ),
-        );
-    Condition::all()
-        .add(due)
-        .add(task::Column::ProcessingToken.lt(i64::MAX))
+        )
 }
 
 /// How many tasks this claim may take: the free local workers, and no more than the cluster

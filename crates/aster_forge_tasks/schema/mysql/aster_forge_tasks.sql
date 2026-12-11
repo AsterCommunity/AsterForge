@@ -8,6 +8,7 @@
 item KEY `idx_aster_forge_tasks_due` (`namespace`,`status`,`next_run_at`)
 item KEY `idx_aster_forge_tasks_finished` (`namespace`,`finished_at`)
 item KEY `idx_aster_forge_tasks_lease` (`namespace`,`status`,`lease_expires_at`)
+item KEY `idx_aster_forge_tasks_quarantined` (`namespace`,`quarantined_at`)
 item KEY `idx_aster_forge_tasks_subject` (`namespace`,`subject`,`id`)
 item KEY `idx_aster_forge_tasks_target` (`namespace`,`kind`,`target`,`id`)
 item PRIMARY KEY (`id`)

@@ -37,6 +37,10 @@ pub(in crate::migrations) const ENTRY: CreateForgeTable = CreateForgeTable::new(
             &[names::NAMESPACE, names::FINISHED_AT],
         ),
         ForgeIndex::new(
+            names::QUARANTINED_INDEX,
+            &[names::NAMESPACE, names::QUARANTINED_AT],
+        ),
+        ForgeIndex::new(
             names::DEDUPE_UNIQUE_INDEX,
             &[names::NAMESPACE, names::DEDUPE_KEY],
         )

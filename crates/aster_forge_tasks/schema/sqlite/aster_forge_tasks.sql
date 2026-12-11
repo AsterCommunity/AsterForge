@@ -8,6 +8,7 @@
 index CREATE INDEX "idx_aster_forge_tasks_due" ON "aster_forge_tasks" ( "namespace" , "status" , "next_run_at" )
 index CREATE INDEX "idx_aster_forge_tasks_finished" ON "aster_forge_tasks" ( "namespace" , "finished_at" )
 index CREATE INDEX "idx_aster_forge_tasks_lease" ON "aster_forge_tasks" ( "namespace" , "status" , "lease_expires_at" )
+index CREATE INDEX "idx_aster_forge_tasks_quarantined" ON "aster_forge_tasks" ( "namespace" , "quarantined_at" )
 index CREATE INDEX "idx_aster_forge_tasks_subject" ON "aster_forge_tasks" ( "namespace" , "subject" , "id" )
 index CREATE INDEX "idx_aster_forge_tasks_target" ON "aster_forge_tasks" ( "namespace" , "kind" , "target" , "id" )
 index CREATE UNIQUE INDEX "idx_aster_forge_tasks_dedupe" ON "aster_forge_tasks" ( "namespace" , "dedupe_key" )

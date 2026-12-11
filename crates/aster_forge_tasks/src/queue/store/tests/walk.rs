@@ -14,6 +14,7 @@ use crate::queue::store::walk::{Candidates, MAX_PASSED_OVER};
 pub(super) async fn contract(backend: Backend) {
     a_bad_row_is_quarantined_and_the_walk_goes_on(backend).await;
     the_walk_passes_over_at_most_its_bound(backend).await;
+    a_row_flagged_after_the_page_is_skipped(backend).await;
 }
 
 /// The ids the walk over the namespace's tasks returns (no `decodable` condition), each passed
@@ -76,6 +77,42 @@ async fn the_walk_passes_over_at_most_its_bound(backend: Backend) {
     }
     let (ids, quarantined) = walk(&tasks).await;
     assert_eq!(ids, queued.get(..MAX_PASSED_OVER).expect("enough rows"));
+    assert_eq!(quarantined, Vec::<i64>::new());
+    tasks.close().await;
+}
+
+/// A row quarantined after the walk read its page (here by the walk's own transaction): the
+/// locking read re-checks the flag, so the walk neither returns it (claimed while flagged) nor
+/// quarantines it again, and goes on to the next row.
+async fn a_row_flagged_after_the_page_is_skipped(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let first = tasks.enqueue(at(0), task("render")).await;
+    let flagged = tasks.enqueue(at(1), task("render")).await;
+    let third = tasks.enqueue(at(2), task("render")).await;
+    let (ids, quarantined) = with_transaction(&tasks.db, async |txn| {
+        let mut candidates = Candidates::new(
+            Condition::all().add(Column::Namespace.eq(NAMESPACE.as_str())),
+            Column::NextRunAt,
+            at(5),
+        );
+        let mut ids = Vec::new();
+        while let Some(task) = candidates.next(txn, 1).await? {
+            ids.push(task.row.id);
+            if task.row.id == first.row.id {
+                txn.execute_sql(&format!(
+                    "UPDATE aster_forge_tasks SET quarantined_at = updated_at WHERE id = {}",
+                    flagged.row.id
+                ))
+                .await
+                .expect("flag");
+            }
+            candidates.pass_over();
+        }
+        Ok::<_, TaskStoreError>((ids, candidates.into_quarantined()))
+    })
+    .await
+    .expect("walk");
+    assert_eq!(ids, [first.row.id, third.row.id]);
     assert_eq!(quarantined, Vec::<i64>::new());
     tasks.close().await;
 }

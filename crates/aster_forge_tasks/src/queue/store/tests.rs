@@ -126,20 +126,48 @@ impl Tasks {
         &self.store
     }
 
-    /// What the last purge of `namespace` counted as set aside.
-    fn set_aside(&self, namespace: &ReverseDns) -> super::SetAside {
+    /// How many quarantined tasks of `namespace` this store last reported.
+    fn quarantined_count(&self, namespace: &ReverseDns) -> u64 {
         self.store
             .reports
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(namespace)
-            .map(|report| report.set_aside)
-            .unwrap_or_default()
+            .map_or(0, |report| report.quarantined)
     }
 
-    /// How many tasks of `namespace` the last purge of it counted as set aside, for any reason.
-    fn undecodable(&self, namespace: &ReverseDns) -> u64 {
-        self.set_aside(namespace).total()
+    /// Inserts `count` copies of `row` (new ids, the same values) in batches, returning their ids
+    /// in order: for tests that need many rows ahead of a healthy one.
+    async fn insert_copies(&self, row: &Model, count: usize) -> Vec<i64> {
+        use super::entity::task::{ActiveModel, Column};
+        use sea_orm::{
+            ActiveValue, ColumnTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
+        };
+
+        let before = row.id;
+        let mut written = 0;
+        while written < count {
+            let batch = (count - written).min(500);
+            let rows = (0..batch).map(|_| {
+                let mut copy: ActiveModel = row.clone().into();
+                copy.id = ActiveValue::NotSet;
+                copy
+            });
+            Entity::insert_many(rows)
+                .exec(&self.db)
+                .await
+                .expect("copies");
+            written += batch;
+        }
+        Entity::find()
+            .select_only()
+            .column(Column::Id)
+            .filter(Column::Id.gt(before))
+            .order_by_asc(Column::Id)
+            .into_tuple()
+            .all(&self.db)
+            .await
+            .expect("copy ids")
     }
 
     /// Whether the task `id` is quarantined, read without decoding the row.

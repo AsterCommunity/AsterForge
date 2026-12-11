@@ -1,6 +1,7 @@
-//! Quarantine: a row the candidate condition lets through but the driver cannot read is set
-//! aside once, never claimed, and cleared by the next purge once repaired; the executor and the
-//! fence quarantine it too; the purge's reconcile survives a failure after its commit.
+//! Quarantine: a row the driver cannot read is quarantined by the claim or purge that meets it,
+//! never claimed, and cleared by a purge's recheck once repaired; the executor and the fence only
+//! refuse it; a walk quarantines at most its cap; the recheck rotates; the purge's reconcile
+//! survives a failure after its commit.
 
 #![expect(
     clippy::wildcard_enum_match_arm,
@@ -26,11 +27,13 @@ use crate::queue::store::query::TaskListFilter;
 pub(super) async fn contract(backend: Backend) {
     bad_rows_at_the_head_are_quarantined_once(backend).await;
     a_repaired_row_is_cleared_by_the_next_purge(backend).await;
-    the_executor_and_the_fence_quarantine_a_bad_row(backend).await;
+    the_executor_and_the_fence_refuse_a_bad_row(backend).await;
+    a_walk_quarantines_at_most_its_cap(backend).await;
+    the_recheck_rotates_past_a_batch(backend).await;
     a_failed_reconcile_after_the_commit_keeps_the_purge(backend).await;
 }
 
-/// Writes into the task `id` a value the candidate condition accepts and the driver cannot read:
+/// Writes into the task `id` a value the driver cannot read:
 /// `SQLite` text `julianday` parses and `chrono` does not, a `PostgreSQL` year past `chrono`'s
 /// range, a `MySQL` zero date (written in a session with a non-strict `sql_mode`, put back after).
 pub(super) async fn corrupt_past_the_condition(tasks: &Tasks, id: i64) {
@@ -133,7 +136,7 @@ async fn bad_rows_at_the_head_are_quarantined_once(backend: Backend) {
 }
 
 /// A quarantined row repaired in place: a claim still skips it, the next purge clears the mark
-/// (and its reconcile reports none set aside any more), and the claim after takes it, with no
+/// (and its reconcile reports none quarantined any more), and the claim after takes it, with no
 /// restart. A `find` of it before the repair is `CorruptRow`, and a listing reports it.
 async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
     let tasks = Tasks::open(backend).await;
@@ -170,11 +173,7 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
             .expect("purge")
     };
     purge().await;
-    assert_eq!(
-        tasks.set_aside(&NAMESPACE).quarantined,
-        1,
-        "still unreadable"
-    );
+    assert_eq!(tasks.quarantined_count(&NAMESPACE), 1, "still unreadable");
     repair(&tasks, broken.row.id).await;
     let claimed = tasks
         .at(at(11))
@@ -185,7 +184,7 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
     let logs = CapturedLogs::new();
     logs.capture_future(purge()).await;
     assert!(!tasks.quarantined(broken.row.id).await);
-    assert_eq!(tasks.set_aside(&NAMESPACE).total(), 0);
+    assert_eq!(tasks.quarantined_count(&NAMESPACE), 0);
     let messages: Vec<String> = logs
         .events()
         .into_iter()
@@ -194,7 +193,7 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
     assert!(
         messages
             .iter()
-            .any(|message| message == "no task is set aside any more"),
+            .any(|message| message == "no task is quarantined any more"),
         "{messages:?}"
     );
     let claimed = tasks
@@ -210,24 +209,16 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
 }
 
 /// A claimed task's row broken under its worker, by a value the lifecycle refuses and by one the
-/// driver cannot read: a heartbeat (`apply`, its own transaction), a cancellation (`apply_in`)
-/// and a fence (`fence_in`), both in a transaction the test commits, are `CorruptRow`, not
-/// `Database`, and leave the row quarantined.
-async fn the_executor_and_the_fence_quarantine_a_bad_row(backend: Backend) {
+/// driver cannot read: a heartbeat (`apply`, its own transaction), a cancellation (`apply_in`) and
+/// a fence (`fence_in`), both in a transaction the test commits, are `CorruptRow`, not `Database`,
+/// and write nothing (no quarantine: the next claim or purge that meets the row does that).
+async fn the_executor_and_the_fence_refuse_a_bad_row(backend: Backend) {
     const LEASE: crate::LeaseTtl = crate::LeaseTtl::secs::<60>();
     let tasks = Tasks::open(backend).await;
     tasks.enqueue(at(0), task("render")).await;
     let held = claim_one(&tasks, at(1), "render").await;
     let id = held.row.id;
-    let unquarantine = || async {
-        tasks
-            .db
-            .execute_sql(&format!(
-                "UPDATE aster_forge_tasks SET quarantined_at = NULL WHERE id = {id}"
-            ))
-            .await
-            .expect("unquarantine");
-    };
+    let corrupt_row = |found: &TaskStoreError| matches!(found, TaskStoreError::CorruptRow { id: corrupt, .. } if *corrupt == id);
     for broken_by_driver in [false, true] {
         if broken_by_driver {
             corrupt_past_the_condition(&tasks, id).await;
@@ -253,47 +244,28 @@ async fn the_executor_and_the_fence_quarantine_a_bad_row(backend: Backend) {
             .await
             .expect_err("a corrupt row");
         assert!(
-            matches!(error, TaskStoreError::CorruptRow { id: found, .. } if found == id),
-            "driver: {broken_by_driver}: {error:?}"
+            corrupt_row(&error),
+            "apply, driver {broken_by_driver}: {error:?}"
         );
-        assert!(
-            tasks.quarantined(id).await,
-            "apply, driver: {broken_by_driver}"
-        );
-        unquarantine().await;
         let store = tasks.at(at(2));
-        let applied = with_transaction(&tasks.db, async |txn| {
-            Ok::<_, TaskStoreError>(
-                store
-                    .apply_in(txn, &NAMESPACE, id, &TaskChange::RequestCancel)
-                    .await,
-            )
+        let (applied, fenced) = with_transaction(&tasks.db, async |txn| {
+            let applied = store
+                .apply_in(txn, &NAMESPACE, id, &TaskChange::RequestCancel)
+                .await;
+            let fenced = store.fence_in(txn, &NAMESPACE, id, held.state.token).await;
+            Ok::<_, TaskStoreError>((applied, fenced))
         })
         .await
         .expect("commit");
         assert!(
-            matches!(applied, Err(TaskStoreError::CorruptRow { id: found, .. }) if found == id),
-            "driver: {broken_by_driver}: {applied:?}"
+            applied.as_ref().is_err_and(corrupt_row),
+            "apply_in, driver {broken_by_driver}: {applied:?}"
         );
         assert!(
-            tasks.quarantined(id).await,
-            "apply_in, driver: {broken_by_driver}"
+            fenced.as_ref().is_err_and(corrupt_row),
+            "fence_in, driver {broken_by_driver}: {fenced:?}"
         );
-        unquarantine().await;
-        let fenced = with_transaction(&tasks.db, async |txn| {
-            Ok::<_, TaskStoreError>(store.fence_in(txn, &NAMESPACE, id, held.state.token).await)
-        })
-        .await
-        .expect("commit");
-        assert!(
-            matches!(fenced, Err(TaskStoreError::CorruptRow { id: found, .. }) if found == id),
-            "driver: {broken_by_driver}: {fenced:?}"
-        );
-        assert!(
-            tasks.quarantined(id).await,
-            "fence, driver: {broken_by_driver}"
-        );
-        unquarantine().await;
+        assert!(!tasks.quarantined(id).await, "driver {broken_by_driver}");
         repair(&tasks, id).await;
         tasks
             .db
@@ -303,6 +275,75 @@ async fn the_executor_and_the_fence_quarantine_a_bad_row(backend: Backend) {
             .await
             .expect("repair");
     }
+    tasks.close().await;
+}
+
+/// More bad rows than one walk quarantines (1,100 ahead of a healthy task): the first claim
+/// quarantines exactly `MAX_QUARANTINED` and stops, the second the rest and takes the healthy task.
+async fn a_walk_quarantines_at_most_its_cap(backend: Backend) {
+    use crate::queue::store::walk::MAX_QUARANTINED;
+
+    let tasks = Tasks::open(backend).await;
+    let first = tasks.enqueue(at(0), task("render")).await;
+    let copies = tasks.insert_copies(&first.row, 1_099).await;
+    let last = *copies.last().expect("copies");
+    corrupt_where(&tasks, &format!("id <= {last}")).await;
+    let healthy = tasks.enqueue(at(1), task("render")).await;
+    let logs = CapturedLogs::new();
+    let claimed = logs
+        .capture_future(tasks.at(at(5)).claim(&lane(&["render"], 1, None)))
+        .await
+        .expect("claim");
+    assert_eq!(claimed, Vec::new(), "the cap ends the claim");
+    let claimed = logs
+        .capture_future(tasks.at(at(6)).claim(&lane(&["render"], 1, None)))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [healthy.row.id]
+    );
+    assert_eq!(
+        quarantine_warnings(&logs),
+        [
+            MAX_QUARANTINED.to_string(),
+            (1_100 - MAX_QUARANTINED).to_string()
+        ]
+    );
+    tasks.close().await;
+}
+
+/// More quarantined rows than one recheck reads (300): a row repaired past the first batch is
+/// cleared by the second purge, not the first; the count reports every quarantined row.
+async fn the_recheck_rotates_past_a_batch(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let first = tasks.enqueue(at(0), task("render")).await;
+    let copies = tasks.insert_copies(&first.row, 299).await;
+    let last = *copies.last().expect("copies");
+    corrupt_where(&tasks, &format!("id <= {last}")).await;
+    let claimed = tasks
+        .at(at(5))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
+    assert_eq!(claimed, Vec::new());
+    repair(&tasks, last).await;
+    let purge = || async {
+        tasks
+            .at(at(10))
+            .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
+            .await
+            .expect("purge")
+    };
+    purge().await;
+    assert!(tasks.quarantined(last).await, "past the first batch");
+    assert_eq!(tasks.quarantined_count(&NAMESPACE), 300);
+    purge().await;
+    assert!(
+        !tasks.quarantined(last).await,
+        "the second batch reaches it"
+    );
+    assert_eq!(tasks.quarantined_count(&NAMESPACE), 299);
     tasks.close().await;
 }
 
@@ -333,7 +374,7 @@ async fn a_failed_reconcile_after_the_commit_keeps_the_purge(backend: Backend) {
     assert_eq!(purged, 1);
     assert!(
         logs.events().iter().any(|event| event.message
-            == "rechecking and counting the tasks set aside failed after a purge"),
+            == "rechecking and counting the quarantined tasks failed after a purge"),
         "{}",
         logs.text()
     );

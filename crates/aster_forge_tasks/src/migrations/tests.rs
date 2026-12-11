@@ -277,8 +277,8 @@ fn scheduled_tasks_table() -> EntityTable {
 fn tasks_table() -> EntityTable {
     use task_names::{
         CLAIMED_BY, DEDUPE_KEY, DEDUPE_UNIQUE_INDEX, DUE_INDEX, FAILURE_RETRY, FINISHED_AT,
-        FINISHED_INDEX, ID, KIND, LEASE_EXPIRES_AT, LEASE_INDEX, NAMESPACE, NEXT_RUN_AT, STATUS,
-        SUBJECT, SUBJECT_INDEX, TARGET, TARGET_INDEX,
+        FINISHED_INDEX, ID, KIND, LEASE_EXPIRES_AT, LEASE_INDEX, NAMESPACE, NEXT_RUN_AT,
+        QUARANTINED_AT, QUARANTINED_INDEX, STATUS, SUBJECT, SUBJECT_INDEX, TARGET, TARGET_INDEX,
     };
     EntityTable::of::<task_entity::Entity>()
         .index(DUE_INDEX, &[NAMESPACE, STATUS, NEXT_RUN_AT])
@@ -286,6 +286,7 @@ fn tasks_table() -> EntityTable {
         .index(TARGET_INDEX, &[NAMESPACE, KIND, TARGET, ID])
         .index(SUBJECT_INDEX, &[NAMESPACE, SUBJECT, ID])
         .index(FINISHED_INDEX, &[NAMESPACE, FINISHED_AT])
+        .index(QUARANTINED_INDEX, &[NAMESPACE, QUARANTINED_AT])
         .unique_index(DEDUPE_UNIQUE_INDEX, &[NAMESPACE, DEDUPE_KEY])
         .binary_key(NAMESPACE)
         .binary_key(KIND)

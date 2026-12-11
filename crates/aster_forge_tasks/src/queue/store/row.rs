@@ -1,12 +1,11 @@
 //! A stored task row and its lifecycle state: the one decoding of the status, token, lease and
 //! failure columns into a [`TaskState`], and the one encoding of a [`TaskState`] into them.
 
-use chrono::{DateTime, Utc};
-use sea_orm::sea_query::{Alias, Expr, ExprTrait as _, Func, SimpleExpr};
-use sea_orm::{Condition, DatabaseBackend};
+use chrono::{DateTime, TimeDelta, Utc};
+use sea_orm::sea_query::{Expr, SimpleExpr};
 
 use super::TaskStoreError;
-use super::entity::task::{Column, Entity, Model};
+use super::entity::task::{Column, Model};
 use crate::{ProcessingToken, TaskFailureRetry, TaskLifecycleState, TaskPhase, TaskState};
 
 /// A task row as read, with the lifecycle state its columns hold.
@@ -28,15 +27,24 @@ impl StoredTask {
     ///
     /// # Errors
     ///
-    /// The [`UndecodableTask`] of a status no Forge version writes, an attempt count outside
-    /// `0..=i32::MAX`, an unknown retry decision or a finished row without a finish time (the
-    /// import fills it; retention could never select the row): a value written outside the store.
+    /// The [`UndecodableTask`] of a value no Forge version writes: a status it does not know, an
+    /// attempt count outside `0..=i32::MAX`, an unknown retry decision, a finished row without a
+    /// finish time (the import fills it), a queued or held row whose token is `i64::MAX` (no claim
+    /// could follow; 2^63 claims of one task do not happen), or a lease ending more than the
+    /// longest lease after the row was last written (a lease in the far future would hold a
+    /// cluster slot for good).
     pub(crate) fn decode(row: Model) -> std::result::Result<Self, UndecodableTask> {
         let corrupt = |column: &'static str| UndecodableTask {
             id: row.id,
             column: Some(column),
         };
-        let lease = row.lease_expires_at.unwrap_or(DateTime::UNIX_EPOCH);
+        let lease = match row.lease_expires_at {
+            Some(lease) if lease > latest_lease(row.updated_at) => {
+                return Err(corrupt("lease_expires_at"));
+            }
+            Some(lease) => lease,
+            None => DateTime::UNIX_EPOCH,
+        };
         let finished = || row.finished_at.ok_or_else(|| corrupt("finished_at"));
         let phase = match parse_status(&row.status).ok_or_else(|| corrupt("status"))? {
             TaskLifecycleState::Pending => TaskPhase::Pending {
@@ -68,6 +76,9 @@ impl StoredTask {
         };
         let attempts =
             u32::try_from(row.attempt_count).map_err(|_negative| corrupt("attempt_count"))?;
+        if row.processing_token == i64::MAX && phase.finished_at().is_none() {
+            return Err(corrupt("processing_token"));
+        }
         let state = TaskState {
             phase,
             token: ProcessingToken::new(row.processing_token),
@@ -80,7 +91,7 @@ impl StoredTask {
 /// A task holding a value no Forge version writes (written outside the store): a value its
 /// lifecycle does not know (`column` names it), or one the driver cannot read into the column's
 /// type at all (an `int` past `i32::MAX` in `SQLite`, a time it cannot parse, `PostgreSQL`'s
-/// `infinity`; `column` is `None`). A claim, a purge or the executor that locks it quarantines it
+/// `infinity`; `column` is `None`). A claim or purge that locks it quarantines it
 /// ([`super::quarantine`]); a listing reports it beside the tasks; a read of it alone fails with
 /// [`TaskStoreError::CorruptRow`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,89 +118,13 @@ impl From<UndecodableTask> for TaskStoreError {
     }
 }
 
-/// The rows the store can read and [`StoredTask::decode`] accepts, as far as SQL can tell, on
-/// `backend`: a status some Forge version writes and a retry decision `manual`, `never` or none
-/// (both columns are binary keys, compared byte for byte on every backend, so `'Pending'` and
-/// `'pending '` are no status, and the comparison uses the indexes as stored); an attempt count
-/// in `0..=i32::MAX`; a finished task with a finish time; and times the driver can read where SQL
-/// tells (`PostgreSQL`: finite; `SQLite`: text `julianday` parses).
-///
-/// Claims, purges and the purge's count of undecodable tasks filter with it, so a known-bad row
-/// written outside the store never reaches them. It is only that: correctness does not depend on
-/// it. Values it cannot tell slip past (`SQLite` text `'2024-01-01'` or `'now'`, which `julianday`
-/// parses and the driver does not; a `BLOB` or non-UTF-8 text; a `REAL` in an integer column;
-/// `MySQL` zero dates written under a non-strict `sql_mode`; `PostgreSQL` years past `chrono`'s
-/// range): every row a claim or purge locks is decoded again, and one that does not decode is
-/// quarantined ([`super::walk::Candidates`], [`super::quarantine`]). A test keeps the condition
-/// in step with the decoding for the cases it covers.
-pub(crate) fn decodable(backend: DatabaseBackend) -> Condition {
-    let failed = status_str(TaskLifecycleState::Failed);
-    let terminal = [
-        TaskLifecycleState::Succeeded,
-        TaskLifecycleState::Failed,
-        TaskLifecycleState::Canceled,
-    ]
-    .map(status_str);
-    let mut condition = Condition::all()
-        .add(column(Column::Status).is_in(TaskLifecycleState::ALL.map(status_str)))
-        .add(column(Column::AttemptCount).gte(0))
-        .add(column(Column::AttemptCount).lte(i32::MAX))
-        .add(
-            Condition::any()
-                .add(column(Column::Status).ne(failed))
-                .add(column(Column::FailureRetry).is_null())
-                .add(column(Column::FailureRetry).is_in([
-                    TaskFailureRetry::Manual.as_str(),
-                    TaskFailureRetry::Never.as_str(),
-                ])),
-        )
-        .add(
-            Condition::any()
-                .add(column(Column::Status).is_not_in(terminal))
-                .add(column(Column::FinishedAt).is_not_null()),
-        );
-    for time in [Column::NextRunAt, Column::CreatedAt, Column::UpdatedAt] {
-        if let Some(readable) = readable_time(backend, time) {
-            condition = condition.add(readable);
-        }
-    }
-    for time in [
-        Column::LeaseExpiresAt,
-        Column::LastHeartbeatAt,
-        Column::ProcessingStartedAt,
-        Column::StartedAt,
-        Column::FinishedAt,
-    ] {
-        if let Some(readable) = readable_time(backend, time) {
-            condition = condition.add(Condition::any().add(column(time).is_null()).add(readable));
-        }
-    }
-    condition
-}
-
-/// `column` of the task table.
-fn column(column: Column) -> Expr {
-    Expr::col((Entity, column))
-}
-
-/// A condition true when the time in `column` is one the driver reads on `backend`, as far as SQL
-/// tells: finite on `PostgreSQL`, a time `SQLite`'s `julianday` parses (it parses some the driver
-/// does not). `None` on `MySQL`: its `datetime(6)` holds a zero date only when written under a
-/// non-strict `sql_mode`, which the quarantine catches when a claim or purge reads the row.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named need no check"
-)]
-fn readable_time(backend: DatabaseBackend, time: Column) -> Option<SimpleExpr> {
-    match backend {
-        DatabaseBackend::Postgres => {
-            Some(Func::cust(Alias::new("isfinite")).arg(column(time)).into())
-        }
-        DatabaseBackend::Sqlite => {
-            Some(Expr::expr(Func::cust(Alias::new("julianday")).arg(column(time))).is_not_null())
-        }
-        _ => None,
-    }
+/// The latest lease a row last written at `written` can hold: a claim or heartbeat writes the
+/// lease and `updated_at` together, and no lease is longer than [`crate::LeaseTtl`]'s `u32::MAX`
+/// seconds. A lease past it was written outside the store.
+pub(crate) fn latest_lease(written: DateTime<Utc>) -> DateTime<Utc> {
+    written
+        .checked_add_signed(TimeDelta::seconds(i64::from(u32::MAX)))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 
 /// The stored wire value of `status`: the values both products' tables already hold.

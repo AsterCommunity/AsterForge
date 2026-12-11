@@ -94,14 +94,20 @@ impl Candidates {
             let Some(id) = self.next_id(txn, wanted).await? else {
                 return Ok(None);
             };
-            match Entity::find_by_id(id).one_for_update_skip_locked(txn).await {
+            // Not quarantined still: a row quarantined (or repaired and cleared) since the page
+            // was read is neither quarantined twice nor taken while flagged.
+            let locked = Entity::find_by_id(id)
+                .filter(Column::QuarantinedAt.is_null())
+                .one_for_update_skip_locked(txn)
+                .await;
+            match locked {
                 Ok(LockedOne::Found(row)) => {
                     if let Ok(task) = StoredTask::decode(row.into_row()) {
                         return Ok(Some(task));
                     }
                     self.quarantine(txn, id).await?;
                 }
-                // Held by another transaction, or gone since the page.
+                // Held by another transaction, gone or quarantined since the page.
                 Ok(LockedOne::Absent) => self.pass_over(),
                 // The lock was taken; only the row's values did not read.
                 Err(error) if is_row_decode_failure(&error) => self.quarantine(txn, id).await?,

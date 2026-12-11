@@ -19,7 +19,8 @@ pub(super) async fn contract(backend: Backend) {
     claims_stay_in_their_namespace_and_kinds(backend).await;
     an_idle_poll_writes_nothing(backend).await;
     undecodable_tasks_ahead_never_starve_the_lane(backend).await;
-    refused_candidates_ahead_do_not_stop_the_claim(backend).await;
+    exhausted_tokens_ahead_do_not_stop_the_claim(backend).await;
+    a_lease_in_the_far_future_holds_no_cluster_slot(backend).await;
 }
 
 /// Only due tasks, the oldest due first, at most the free local workers; the lane's row is
@@ -260,32 +261,16 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
     tasks.close().await;
 }
 
-/// Undecodable due tasks, more than a claim passes over (300), all ahead of a healthy one: the
-/// candidate condition keeps them out of the way, so the claim takes the healthy task; a purge
-/// counts them and a listing works as well.
+/// Undecodable due tasks (a negative attempt count), more than a claim passes over (300), all
+/// ahead of a healthy one: the claim quarantines them and still takes the healthy task; the
+/// purge's count reports exactly them, and a listing works as well.
 async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
-    use crate::queue::store::entity::task::{ActiveModel, Entity};
-    use sea_orm::{ActiveValue, EntityTrait as _};
-
     const UNDECODABLE: usize = 300;
     let tasks = Tasks::open(backend).await;
     let template = tasks.enqueue(at(0), task("render")).await.row;
     let mut corrupt = template.clone();
     corrupt.attempt_count = -1;
-    let mut written = 0;
-    while written < UNDECODABLE {
-        let batch = (UNDECODABLE - written).min(1_000);
-        let rows = (0..batch).map(|_| {
-            let mut row: ActiveModel = corrupt.clone().into();
-            row.id = ActiveValue::NotSet;
-            row
-        });
-        Entity::insert_many(rows)
-            .exec(&tasks.db)
-            .await
-            .expect("corrupt rows");
-        written += batch;
-    }
+    tasks.insert_copies(&corrupt, UNDECODABLE).await;
     let healthy = tasks.enqueue(at(1), task("render")).await;
     let claimed = tasks
         .at(at(5))
@@ -303,13 +288,9 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
         .expect("purge");
     assert_eq!(purged, 0);
     assert_eq!(
-        tasks.set_aside(&NAMESPACE),
-        crate::queue::store::SetAside {
-            undecodable: u64::try_from(UNDECODABLE).expect("count"),
-            ..Default::default()
-        },
-        "the purge's reconcile counts them; the condition kept them from the claim, so none was \
-         locked or quarantined"
+        tasks.quarantined_count(&NAMESPACE),
+        u64::try_from(UNDECODABLE).expect("count"),
+        "the purge's count reports exactly the quarantined tasks"
     );
     let page = tasks
         .store
@@ -320,26 +301,15 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
     tasks.close().await;
 }
 
-/// Due tasks whose token is exhausted (the lifecycle refuses their claim), more than a claim
-/// passes over (300), ahead of a healthy one: the candidate condition leaves them out, so the
-/// claim reaches the healthy task.
-async fn refused_candidates_ahead_do_not_stop_the_claim(backend: Backend) {
-    use aster_forge_db::ExecuteSql as _;
-
+/// Queued tasks whose token is exhausted (no claim could follow), more than a claim passes over
+/// (300), ahead of a healthy one: they do not decode, so the claim quarantines them and reaches the
+/// healthy task.
+async fn exhausted_tokens_ahead_do_not_stop_the_claim(backend: Backend) {
     let tasks = Tasks::open(backend).await;
-    for _ in 0..300 {
-        tasks.enqueue(at(0), task("render")).await;
-    }
+    let mut exhausted = tasks.enqueue(at(0), task("render")).await.row;
+    exhausted.processing_token = i64::MAX;
+    let ids = tasks.insert_copies(&exhausted, 300).await;
     let healthy = tasks.enqueue(at(1), task("render")).await;
-    tasks
-        .db
-        .execute_sql(&format!(
-            "UPDATE aster_forge_tasks SET processing_token = {} WHERE id < {}",
-            i64::MAX,
-            healthy.row.id
-        ))
-        .await
-        .expect("exhausted tokens");
     let claimed = tasks
         .at(at(5))
         .claim(&lane(&["render"], 1, None))
@@ -347,7 +317,59 @@ async fn refused_candidates_ahead_do_not_stop_the_claim(backend: Backend) {
         .expect("claim");
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [exhausted.id]
+    );
+    let claimed = tasks
+        .at(at(6))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [healthy.row.id]
     );
+    for id in [ids.first(), ids.last()].into_iter().flatten() {
+        assert!(tasks.quarantined(*id).await, "{id}");
+    }
+    tasks.close().await;
+}
+
+/// A held task whose lease ends past the longest lease (written outside the store) holds no slot
+/// of a cluster quota of one: the claim quarantines it and takes the healthy task.
+async fn a_lease_in_the_far_future_holds_no_cluster_slot(backend: Backend) {
+    use crate::queue::store::entity::task::{Column, Entity};
+    use chrono::TimeZone as _;
+    use sea_orm::sea_query::Expr;
+    use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+
+    let tasks = Tasks::open(backend).await;
+    let stuck = tasks.enqueue(at(0), task("render")).await;
+    let healthy = tasks.enqueue(at(1), task("render")).await;
+    let far = Utc
+        .with_ymd_and_hms(2_400, 1, 1, 0, 0, 0)
+        .single()
+        .expect("time");
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "test code: writes a row the store never would"
+    )]
+    let update = Entity::update_many();
+    update
+        .col_expr(Column::Status, Expr::value("processing"))
+        .col_expr(Column::LeaseExpiresAt, Expr::value(Some(far)))
+        .filter(Column::Id.eq(stuck.row.id))
+        .exec(&tasks.db)
+        .await
+        .expect("a lease in the far future");
+    let claimed = tasks
+        .at(at(5))
+        .claim(&lane(&["render"], 1, Some(1)))
+        .await
+        .expect("claim");
+    assert_eq!(
+        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [healthy.row.id]
+    );
+    assert!(tasks.quarantined(stuck.row.id).await);
     tasks.close().await;
 }

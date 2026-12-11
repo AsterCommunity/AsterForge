@@ -75,6 +75,8 @@ pub(crate) const TARGET_INDEX: &str = "idx_aster_forge_tasks_target";
 pub(crate) const SUBJECT_INDEX: &str = "idx_aster_forge_tasks_subject";
 /// Retention's scan of finished tasks.
 pub(crate) const FINISHED_INDEX: &str = "idx_aster_forge_tasks_finished";
+/// A purge's recheck and count of the namespace's quarantined tasks.
+pub(crate) const QUARANTINED_INDEX: &str = "idx_aster_forge_tasks_quarantined";
 /// One task per dedupe key within a namespace.
 pub(crate) const DEDUPE_UNIQUE_INDEX: &str = "idx_aster_forge_tasks_dedupe";
 /// Every column, in table order.

@@ -2,8 +2,7 @@
 
 #![expect(
     clippy::too_many_lines,
-    clippy::wildcard_enum_match_arm,
-    reason = "test code: a panic fails the test, each scenario reads top to bottom, and a backend not named holds no unreadable value"
+    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
 )]
 
 use aster_forge_db::ExecuteSql as _;
@@ -19,20 +18,22 @@ use crate::queue::store::row::UndecodableTask;
 pub(super) async fn contract(backend: Backend) {
     listings_filter_and_page(backend).await;
     a_row_written_outside_the_store_is_left_out(backend).await;
-    the_decodable_condition_matches_the_decoding(backend).await;
-    a_page_is_at_most_the_list_limit(backend).await;
+    a_page_is_at_most_the_list_ceiling(backend).await;
 }
 
-/// A listing asked for more than `TASK_LIST_MAX_LIMIT` tasks returns that many, and its cursor
-/// goes on below the last.
-async fn a_page_is_at_most_the_list_limit(backend: Backend) {
-    use crate::queue::store::query::TASK_LIST_MAX_LIMIT;
+/// A listing asked for more than `TASK_LIST_LIMIT_CEILING` tasks returns that many, and its
+/// cursor goes on below the last.
+async fn a_page_is_at_most_the_list_ceiling(backend: Backend) {
+    use crate::queue::store::query::TASK_LIST_LIMIT_CEILING;
 
     let tasks = Tasks::open(backend).await;
-    let mut ids = Vec::new();
-    for _ in 0..=TASK_LIST_MAX_LIMIT {
-        ids.push(tasks.enqueue(at(0), task("render")).await.row.id);
-    }
+    let first = tasks.enqueue(at(0), task("render")).await;
+    let copies = tasks
+        .insert_copies(
+            &first.row,
+            usize::try_from(TASK_LIST_LIMIT_CEILING).expect("ceiling"),
+        )
+        .await;
     let page = tasks
         .store
         .list(&NAMESPACE, &TaskListFilter::default(), None, u64::MAX)
@@ -40,9 +41,9 @@ async fn a_page_is_at_most_the_list_limit(backend: Backend) {
         .expect("list");
     assert_eq!(
         u64::try_from(page.tasks.len()).expect("length"),
-        TASK_LIST_MAX_LIMIT
+        TASK_LIST_LIMIT_CEILING
     );
-    assert_eq!(page.next_before, ids.get(1).copied());
+    assert_eq!(page.next_before, copies.first().copied());
     tasks.close().await;
 }
 
@@ -172,9 +173,9 @@ async fn listings_filter_and_page(backend: Backend) {
     tasks.close().await;
 }
 
-/// A status or attempt count no Forge version writes fails the read of that task; a claim never
-/// selects it, so it takes no slot, a listing reports it and lists the rest, and once repaired in
-/// place the next claim takes it, with no read in between.
+/// A status or attempt count no Forge version writes fails the read of that task; a claim
+/// quarantines it, so it takes no slot, a listing reports it and lists the rest, and once repaired
+/// in place the next purge readmits it and the claim after takes it.
 async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let broken = tasks.enqueue(at(0), task("render")).await;
@@ -253,7 +254,8 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         "the corrupt task is on its page"
     );
 
-    // Repaired in place, the next claim takes it: nothing reads it first.
+    // Repaired in place, the next purge's recheck clears the quarantine, and the claim after takes
+    // it: nothing else reads it first.
     tasks
         .db
         .execute_sql(&format!(
@@ -262,6 +264,11 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         ))
         .await
         .expect("repair");
+    tasks
+        .at(at(70))
+        .purge_finished(&NAMESPACE, std::time::Duration::from_secs(1), 10)
+        .await
+        .expect("purge");
     let repaired = tasks
         .at(at(70))
         .claim(&lane(&["render"], 1, Some(2)))
@@ -294,111 +301,5 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         ),
         "{error:?}"
     );
-    tasks.close().await;
-}
-
-/// The claims' and purges' SQL condition selects exactly the rows the store reads and decodes,
-/// for every known way a row written outside the store can be wrong (and the ways it may differ
-/// and still decode): values the lifecycle refuses, values the driver cannot read at all (per
-/// backend), and status spellings `MySQL`'s collation would equate. The condition is read with
-/// the id alone, so it never decodes the row it judges.
-async fn the_decodable_condition_matches_the_decoding(backend: Backend) {
-    use crate::queue::store::entity::task::{Column, Entity};
-    use crate::queue::store::row::decodable;
-    use sea_orm::{
-        ColumnTrait as _, DatabaseBackend, EntityTrait as _, QueryFilter as _, QuerySelect as _,
-    };
-
-    let tasks = Tasks::open(backend).await;
-    let finished = "finished_at = created_at";
-    let mut cases = vec![
-        ("status = 'paused'".to_owned(), false),
-        ("status = 'Pending'".to_owned(), false),
-        ("status = 'pending '".to_owned(), false),
-        ("attempt_count = -1".to_owned(), false),
-        ("attempt_count = 2147483647".to_owned(), true),
-        (
-            format!("status = 'failed', failure_retry = 'maybe', {finished}"),
-            false,
-        ),
-        (
-            format!("status = 'failed', failure_retry = 'Manual', {finished}"),
-            false,
-        ),
-        (
-            format!("status = 'failed', failure_retry = NULL, {finished}"),
-            true,
-        ),
-        (
-            format!("status = 'failed', failure_retry = 'manual', {finished}"),
-            true,
-        ),
-        (
-            format!("status = 'canceled', failure_retry = 'maybe', {finished}"),
-            true,
-        ),
-        ("status = 'succeeded'".to_owned(), false),
-        ("processing_token = -5".to_owned(), true),
-        (
-            "lease_expires_at = NULL, status = 'processing'".to_owned(),
-            true,
-        ),
-    ];
-    let unreadable: &[&str] = match tasks.db.get_database_backend() {
-        DatabaseBackend::Sqlite => &[
-            "attempt_count = 2147483648",
-            "next_run_at = 'not a time'",
-            "status = 'processing', lease_expires_at = 'not a time'",
-        ],
-        DatabaseBackend::Postgres => &[
-            "next_run_at = '-infinity'",
-            "status = 'canceled', finished_at = 'infinity'",
-        ],
-        _ => &[],
-    };
-    cases.extend(
-        unreadable
-            .iter()
-            .map(|change| ((*change).to_owned(), false)),
-    );
-    let backend = tasks.db.get_database_backend();
-    for (change, decodes) in cases {
-        let queued = tasks.enqueue(at(0), task("render")).await;
-        let id = queued.row.id;
-        tasks
-            .db
-            .execute_sql(&format!(
-                "UPDATE aster_forge_tasks SET {change} WHERE id = {id}"
-            ))
-            .await
-            .expect("change");
-        let read = tasks.store.find(&NAMESPACE, id).await;
-        assert!(
-            matches!(
-                (&read, decodes),
-                (Ok(Some(_)), true) | (Err(TaskStoreError::CorruptRow { .. }), false)
-            ),
-            "{change}: {read:?}"
-        );
-        let selected: Option<i64> = Entity::find()
-            .select_only()
-            .column(Column::Id)
-            .filter(Column::Id.eq(id))
-            .filter(decodable(backend))
-            .into_tuple()
-            .one(&tasks.db)
-            .await
-            .expect("read");
-        assert_eq!(
-            selected.is_some(),
-            decodes,
-            "{change}: the condition agrees with the decoding"
-        );
-        tasks
-            .db
-            .execute_sql(&format!("DELETE FROM aster_forge_tasks WHERE id = {id}"))
-            .await
-            .expect("clean");
-    }
     tasks.close().await;
 }

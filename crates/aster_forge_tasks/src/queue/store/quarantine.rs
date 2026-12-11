@@ -1,13 +1,20 @@
 //! Rows the store cannot read, set aside by a flag of their own (`quarantined_at`).
 //!
-//! A claim, a purge or the executor that locks a row and cannot decode it (a value the lifecycle
-//! does not know, or one the driver cannot read into its column's type) marks it quarantined by id
-//! (the `UPDATE` reads no other column, so nothing else needs to decode). Claims and purges skip a
-//! quarantined row, so a bad row costs one lock and one write once, never a slot or a pass-over in
-//! every poll. Each purge rechecks a bounded batch of its namespace's quarantined rows and clears
-//! the mark of any that decodes now: a row an operator repaired in place is claimed again after the
-//! next purge (or a few, for many quarantined rows), with no restart.
-
+//! A claim or a purge that locks a candidate row and cannot decode it (a value the lifecycle does
+//! not know, or one the driver cannot read into its column's type) marks it quarantined by id, in
+//! its own transaction (the `UPDATE` reads no other column, so nothing else needs to decode).
+//! Claims and purges skip a quarantined row, so a bad row costs one lock and one write, never a
+//! slot or a pass-over in every poll. The rule: a row is quarantined when a claim or purge meets
+//! it unflagged and cannot decode it, and stays quarantined until a purge's recheck decodes it; a
+//! row broken again after that is quarantined again. Each purge rechecks a batch of its
+//! namespace's quarantined rows and clears the mark of any that decodes now, so a row an operator
+//! repaired in place is claimed again after the next purge (or a few, for more quarantined rows
+//! than a batch), with no restart. The executor (`apply`, `apply_in`) and the fence (`fence_in`)
+//! only refuse such a row (`CorruptRow`); the next claim or purge that meets it quarantines it.
+//!
+//! The limit: a bad row no claim or purge ever meets (a finished row without a finish time, a
+//! status no Forge version writes, a due time in the far future) is never quarantined or counted;
+//! it shows only in a listing's `undecodable`.
 use aster_forge_db::is_row_decode_failure;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
@@ -21,20 +28,6 @@ use sea_orm::{
 use super::entity::task::{Column, Entity};
 use super::row::StoredTask;
 use super::{Result, database};
-
-/// Logs, once per claim or purge, the tasks of `namespace` it quarantined (after its commit):
-/// each row is quarantined once, so a bad row is reported once, not in every poll.
-pub(super) fn report_quarantined(namespace: &ReverseDns, ids: &[i64]) {
-    if let Some(first) = ids.first() {
-        aster_forge_logging::warn!(
-            namespace = %namespace,
-            tasks = ids.len(),
-            first = *first,
-            "quarantined tasks that do not decode; claims skip them until a purge finds them \
-             decodable again"
-        );
-    }
-}
 
 /// Quarantined rows one purge rechecks, at most.
 pub(super) const RECHECK_BATCH: u64 = 256;
