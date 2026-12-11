@@ -1,6 +1,7 @@
 //! A product tests its own lock port without a request: `testing` builds the values Forge hands
 //! the port while it runs one (feature `test-support`).
 
+use aster_forge_utils::http_validators::Existence;
 use std::time::Duration;
 
 use aster_forge_webdav::{
@@ -45,7 +46,7 @@ fn a_lock_port_is_tested_with_the_testing_constructors() {
     )
     .expect("alice may hold a lock");
     let acquired = block_on(memory.lock(request)).expect("the lock");
-    assert!(acquired.resource_existed);
+    assert_eq!(acquired.resource_before, Existence::Exists);
     let token = acquired.lock.token;
 
     let refreshed = block_on(memory.refresh(testing::lock_renewal(

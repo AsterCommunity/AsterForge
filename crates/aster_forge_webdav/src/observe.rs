@@ -122,13 +122,24 @@ pub enum DavStreamOutcome {
     /// Stream was cancelled before or while draining.
     Cancelled {
         /// Whether response bytes had already started reaching the client.
-        response_started: bool,
+        response: DavResponseStart,
     },
     /// Stream terminated with an error before or while draining.
     Failed {
         /// Whether response bytes had already started reaching the client.
-        response_started: bool,
+        response: DavResponseStart,
     },
+}
+
+/// Whether any response bytes had reached the transport when a response stream stopped: a
+/// response not started can still become an error status, a started one can only be cut off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum DavResponseStart {
+    /// No body chunk was handed to the transport.
+    #[default]
+    NotStarted,
+    /// At least one body chunk was handed to the transport.
+    Started,
 }
 
 /// Low-frequency scalar observations attached to a completed operation.

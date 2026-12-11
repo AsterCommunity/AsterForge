@@ -11,6 +11,7 @@ use std::task::Poll;
 
 use aster_forge_webdav::{
     methods::traversal::DavCancellationToken,
+    observe::DavResponseStart,
     ports::backend::{DavBackendError, DavBackendErrorKind},
     wire::multistatus::{
         DavMultiStatusErrorKind, DavMultiStatusLimits, DavMultiStatusSourceError,
@@ -165,7 +166,7 @@ fn complete_writer_enforces_exact_item_property_and_byte_limits() {
     .expect_err("second item should exceed the limit");
     assert_eq!(item_error.kind, DavMultiStatusErrorKind::ItemLimitExceeded);
     assert_eq!(item_error.progress.emitted_items, 1);
-    assert!(item_error.progress.response_started);
+    assert_eq!(item_error.progress.response, DavResponseStart::Started);
 
     let property_error = dav_multistatus_bytes(
         items.clone(),
@@ -318,7 +319,7 @@ fn writer_reports_sink_failure_before_and_after_response_start() {
         .err()
         .expect("root write should fail");
     assert_eq!(before.kind, DavMultiStatusErrorKind::Write);
-    assert!(!before.progress.response_started);
+    assert_eq!(before.progress.response, DavResponseStart::NotStarted);
     assert_eq!(before.progress.emitted_bytes, 0);
 
     let root_bytes = b"<D:multistatus xmlns:D=\"DAV:\">".len();
@@ -331,7 +332,7 @@ fn writer_reports_sink_failure_before_and_after_response_start() {
         .append(status_item("/dav/a", 404))
         .expect_err("response write should fail after the root");
     assert_eq!(after.kind, DavMultiStatusErrorKind::Write);
-    assert!(after.progress.response_started);
+    assert_eq!(after.progress.response, DavResponseStart::Started);
     assert!(after.progress.emitted_bytes >= root_bytes);
 
     let mut sink = FailAfter::new(usize::MAX);
@@ -340,7 +341,7 @@ fn writer_reports_sink_failure_before_and_after_response_start() {
         .expect("root should write");
     let flush = writer.finish().expect_err("flush should fail");
     assert_eq!(flush.kind, DavMultiStatusErrorKind::Write);
-    assert!(flush.progress.response_started);
+    assert_eq!(flush.progress.response, DavResponseStart::Started);
 }
 
 #[test]
@@ -415,7 +416,7 @@ fn stream_preserves_pending_and_output_limit_boundaries() {
                 .expect("output limit error")
                 .expect_err("root should exceed output limit");
             assert_eq!(error.kind, DavMultiStatusErrorKind::OutputLimitExceeded);
-            assert!(!error.progress.response_started);
+            assert_eq!(error.progress.response, DavResponseStart::NotStarted);
             assert_eq!(error.progress.emitted_bytes, 0);
         }
 
@@ -473,7 +474,7 @@ fn stream_preserves_pending_and_output_limit_boundaries() {
             before_start.kind,
             DavMultiStatusErrorKind::OutputLimitExceeded
         );
-        assert!(!before_start.progress.response_started);
+        assert_eq!(before_start.progress.response, DavResponseStart::NotStarted);
 
         let item = status_item("/dav/a", 404);
         let complete = dav_multistatus_bytes([item.clone()], DavMultiStatusLimits::default())
@@ -497,7 +498,7 @@ fn stream_preserves_pending_and_output_limit_boundaries() {
             after_start.kind,
             DavMultiStatusErrorKind::OutputLimitExceeded
         );
-        assert!(after_start.progress.response_started);
+        assert_eq!(after_start.progress.response, DavResponseStart::Started);
         assert_eq!(after_start.progress.emitted_items, 1);
         assert!(after_start.progress.emitted_bytes > 0);
     });
@@ -523,7 +524,7 @@ fn stream_classifies_source_failure_and_cancellation_before_or_after_start() {
             before.kind,
             DavMultiStatusErrorKind::Backend(DavBackendError::new(DavBackendErrorKind::Forbidden))
         );
-        assert!(!before.progress.response_started);
+        assert_eq!(before.progress.response, DavResponseStart::NotStarted);
         assert!(body.next().await.is_none());
 
         let after_source = stream::iter([
@@ -545,7 +546,7 @@ fn stream_classifies_source_failure_and_cancellation_before_or_after_start() {
             }
         };
         assert_eq!(cancelled.kind, DavMultiStatusErrorKind::Cancelled);
-        assert!(cancelled.progress.response_started);
+        assert_eq!(cancelled.progress.response, DavResponseStart::Started);
         assert_eq!(cancelled.progress.emitted_items, 1);
         assert!(body.next().await.is_none());
     });
@@ -574,7 +575,7 @@ fn stream_does_not_emit_partial_current_item_when_a_limit_fails() {
             .expect("limit error")
             .expect_err("property limit should stop the stream");
         assert_eq!(error.kind, DavMultiStatusErrorKind::PropertyLimitExceeded);
-        assert!(error.progress.response_started);
+        assert_eq!(error.progress.response, DavResponseStart::Started);
         assert_eq!(error.progress.emitted_items, 1);
     });
 }

@@ -1,5 +1,6 @@
 //! Directory reads and child scheduling for the recursive mutation executor.
 
+use crate::ports::backend::DavResourceKind;
 use crate::{
     methods::resource::DavMutationFailure,
     methods::traversal::{
@@ -83,16 +84,20 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
             return Err(DavDirectoryReadError::PageLimitExceeded.into());
         }
         for entry in page.entries {
-            let is_collection = entry.metadata().is_dir();
+            let kind = if entry.metadata().is_dir() {
+                DavResourceKind::Collection
+            } else {
+                DavResourceKind::File
+            };
             let name = bytes::Bytes::copy_from_slice(entry.name());
             let child_path = path
-                .join_child(&name, is_collection)
+                .join_child(&name, kind)
                 .map_err(ChildReadError::InvalidChildName)?;
             children.push(Child {
                 name,
                 key: bytes::Bytes::copy_from_slice(entry.stable_key()),
                 path: child_path,
-                is_collection,
+                kind,
             });
         }
     }
@@ -186,8 +191,8 @@ fn push_source_child(
     depth: usize,
     frame: FrameId,
 ) -> Result<(), DavPathError> {
-    let destination = destination_root.join_child(&child.name, child.is_collection)?;
-    if child.is_collection {
+    let destination = destination_root.join_child(&child.name, child.kind)?;
+    if child.kind == DavResourceKind::Collection {
         work.push(Work::TransferDirectory {
             source: child.path.clone(),
             destination,
@@ -213,15 +218,15 @@ fn push_matching_children(
     depth: usize,
     frame: FrameId,
 ) -> Result<(), DavPathError> {
-    let destination_path = destination_root.join_child(&source.name, source.is_collection)?;
-    if source.is_collection {
+    let destination_path = destination_root.join_child(&source.name, source.kind)?;
+    if source.kind == DavResourceKind::Collection {
         work.push(Work::TransferDirectory {
             source: source.path.clone(),
             destination: destination_path,
             depth,
             parent: Some(frame),
         });
-    } else if destination.is_collection {
+    } else if destination.kind == DavResourceKind::Collection {
         work.push(Work::ReplaceWithFile {
             source: source.path.clone(),
             collection: destination.path.clone(),
@@ -243,7 +248,7 @@ fn push_matching_children(
 fn destination_delete_work(child: &Child, depth: usize, frame: FrameId) -> Work {
     Work::DeleteNode {
         path: child.path.clone(),
-        is_collection: child.is_collection,
+        kind: child.kind,
         role: DavMutationTargetRole::Destination,
         depth,
         parent: Some(frame),

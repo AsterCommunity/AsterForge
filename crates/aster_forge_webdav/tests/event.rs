@@ -6,12 +6,13 @@ use std::time::Duration;
 use aster_forge_webdav::{
     observe::{
         DavEvent, DavEventOutcome, DavOperation, DavOperationObservations, DavProtocolFailureClass,
-        DavStreamOutcome,
+        DavResponseStart, DavStreamOutcome,
     },
     path::DavPath,
     ports::backend::DavBackendErrorKind,
     wire::headers::{
-        DavOverwrite, Destination, IfHeader, IfResourceGroup, IfStateCondition, IfStateList,
+        DavOverwrite, Destination, IfConditionSense, IfHeader, IfResourceGroup, IfStateCondition,
+        IfStateList,
     },
     wire::request::{DavMethod, DavRequestHead, DavRequestOrigin},
 };
@@ -58,7 +59,7 @@ fn completed_event_copies_only_protocol_routing_data() {
                 lists: vec![IfStateList {
                     conditions: vec![IfStateCondition::Token {
                         value: "urn:uuid:sensitive-lock-token".to_owned(),
-                        negated: false,
+                        sense: IfConditionSense::Matches,
                     }],
                 }],
             }],
@@ -117,7 +118,7 @@ fn completed_event_preserves_every_typed_observation_without_string_payloads() {
         backend_call_count: Some(7),
         protocol_failure: Some(DavProtocolFailureClass::Transport),
         stream: Some(DavStreamOutcome::Failed {
-            response_started: true,
+            response: DavResponseStart::Started,
         }),
     };
     let event = DavEvent::completed_with_observations(
@@ -144,16 +145,16 @@ fn stream_and_protocol_failure_enums_cover_all_observation_classes() {
         [
             DavStreamOutcome::Completed,
             DavStreamOutcome::Cancelled {
-                response_started: false,
+                response: DavResponseStart::NotStarted,
             },
             DavStreamOutcome::Cancelled {
-                response_started: true,
+                response: DavResponseStart::Started,
             },
             DavStreamOutcome::Failed {
-                response_started: false,
+                response: DavResponseStart::NotStarted,
             },
             DavStreamOutcome::Failed {
-                response_started: true,
+                response: DavResponseStart::Started,
             },
         ]
         .len(),

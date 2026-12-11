@@ -5,6 +5,7 @@ use crate::{
     path::DavPath,
     wire::headers::{DavOverwrite, DavTreeDepth},
 };
+use aster_forge_utils::http_validators::Existence;
 
 use super::{DavMutationOperation, Work};
 
@@ -31,7 +32,7 @@ pub enum DavTreeTransferOutcome {
     Committed {
         /// Whether the transfer replaced an existing destination: 204 instead of 201 (RFC 4918
         /// §9.8.5 and §9.9.4).
-        replaced: bool,
+        destination_before: Existence,
     },
     /// Nothing was written, and the transfer runs node by node instead.
     Declined,

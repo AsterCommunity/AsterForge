@@ -4,7 +4,7 @@
 //! Product-declared RFC 5789 formats need a port that applies a patch document; until it exists
 //! (tracked for beta.2), no declaration names one, so no PATCH is left for a product to run itself.
 
-use aster_forge_utils::http_validators;
+use aster_forge_utils::http_validators::{self, Existence, IfMatchStrength};
 use bytes::Bytes;
 use futures::Stream;
 use headers::{ContentType, Header, Mime};
@@ -46,8 +46,8 @@ pub(crate) fn enforce_write_precondition(
         return Ok(());
     }
     match http_validators::if_match_headers_have_strong_tag(headers) {
-        Ok(Some(true)) => Ok(()),
-        Ok(Some(false) | None) => Err(DavWritePreconditionError::Required),
+        Ok(Some(IfMatchStrength::StrongTag)) => Ok(()),
+        Ok(Some(IfMatchStrength::NoStrongTag) | None) => Err(DavWritePreconditionError::Required),
         Err(_) => Err(DavWritePreconditionError::Protocol(
             DavProtocolError::bad_request("Invalid If-Match header"),
         )),
@@ -151,7 +151,7 @@ where
     let last_modified = metadata.modified();
     let etag = metadata.etag();
     let resource = DavConditionalResource {
-        exists: true,
+        existence: Existence::Exists,
         etag: etag.as_ref(),
         last_modified,
     };
@@ -164,7 +164,7 @@ where
         }
         Err(error) => return conditional_plan_error_response(&error),
     }
-    let mode = match write_condition(headers, head.if_header.as_ref(), true) {
+    let mode = match write_condition(headers, head.if_header.as_ref(), Existence::Exists) {
         WriteCondition::ReplaceUnchanged => DavWriteMode::ReplaceUnchanged(&metadata),
         WriteCondition::CreateOrReplace
         | WriteCondition::CreateOnly

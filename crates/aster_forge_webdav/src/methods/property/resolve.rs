@@ -23,7 +23,7 @@ use super::elements::{
 use super::{
     DavLivePropertyError, DavLivePropertyEvaluationError, DavLivePropertyProvider,
     DavLivePropertyRequirements, DavLivePropertyValueSnapshot, DavPropertyMaterializationLimits,
-    DavQuotaSnapshot, LiveMetadata, format_creation_date, propstat_groups,
+    DavPropertyProtection, DavQuotaSnapshot, LiveMetadata, format_creation_date, propstat_groups,
 };
 
 /// Computes the value groups required by one PROPFIND selection without allocating.
@@ -216,16 +216,23 @@ fn property_names<V: DavLivePropertyValueSnapshot>(
     })
 }
 
-/// Returns whether a requested property is a protected standard live property.
+/// Whether a PROPPATCH may write a requested property as far as the standard live properties go:
+/// [`DavPropertyProtection::Protected`] for a protected live property this snapshot serves, else
+/// [`DavPropertyProtection::Writable`] (the product still decides about its own properties).
 #[must_use]
-pub fn is_protected_live_property(
+pub fn live_property_protection(
     snapshot: &DavCapabilitySnapshot,
     requested: &DavRequestedProperty,
-) -> bool {
-    live_property(requested).is_some_and(|property| {
+) -> DavPropertyProtection {
+    let protected = live_property(requested).is_some_and(|property| {
         (is_base_property(property) || snapshot.supports_live_property(property))
             && property_is_protected(property)
-    })
+    });
+    if protected {
+        DavPropertyProtection::Protected
+    } else {
+        DavPropertyProtection::Writable
+    }
 }
 
 pub(super) const BASE_LIVE_PROPERTIES: [DavLiveProperty; 10] = [
