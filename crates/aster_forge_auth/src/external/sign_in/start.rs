@@ -1,10 +1,11 @@
 //! Starting a sign-in through a provider and taking its callback: [`ExternalFlows::start_login`],
 //! [`ExternalFlows::begin_callback`].
 
+use std::time::Duration;
+
 use crate::AuthConnection;
 use crate::stage::Flow;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
-use chrono::{DateTime, Utc};
 use rand::RngExt as _;
 
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
@@ -16,7 +17,12 @@ use aster_forge_external_auth::flow::ExternalAuthCallback;
 use aster_forge_external_auth::provider::{ExternalAuthProviderConfig, ExternalAuthProviderDriver};
 
 /// How long a login flow waits for its callback: 10 minutes.
-const LOGIN_FLOW_SECS: u32 = 600;
+pub(super) const LOGIN_FLOW_SECS: u32 = 600;
+
+/// How long the browser's sign-in cookie must live: the login flow's wait for its callback, then
+/// the longest a pending sign-in lives after that callback, during which the mail step, its mailed
+/// link and the link page check the same cookie: 70 minutes.
+const BROWSER_PROOF_SECS: u32 = LOGIN_FLOW_SECS.saturating_add(super::mail_step::STEP_CAP_SECS);
 
 /// The most browser cookies a callback is checked against: a browser with several sign-ins
 /// started keeps one cookie each, so the product names each sign-in's cookie apart (a suffix per
@@ -25,23 +31,27 @@ const LOGIN_FLOW_SECS: u32 = 600;
 pub const MAX_BROWSER_PROOFS: usize = 8;
 
 /// A started sign-in: send the browser to `authorization_url`, with `browser_secret` in a new
-/// `HttpOnly`, `SameSite=Lax`, `__Host-` cookie. On plain HTTP the cookie can't carry the
-/// `__Host-` prefix, and loses its guarantee (no subdomain or other path can set it): a
-/// development setup only. `Debug` hides the secret.
+/// `HttpOnly`, `SameSite=Lax`, `__Host-` cookie that lives `cookie_max_age`. On plain HTTP the
+/// cookie can't carry the `__Host-` prefix, and loses its guarantee (no subdomain or other path
+/// can set it): a development setup only. `Debug` hides the secret.
 pub struct LoginStart {
     /// Where to send the browser.
     pub authorization_url: String,
     /// The cookie's value: only this browser continues the sign-in.
     pub browser_secret: String,
-    /// When the sign-in stops waiting for its callback: the cookie's expiry.
-    pub expires_at: DateTime<Utc>,
+    /// The cookie's `Max-Age`, the one lifetime to give it: it covers every step that checks the
+    /// cookie, the callback (the login flow waits 10 minutes for it) and the pending sign-in after
+    /// it (the mail step, its mailed link and the link page, at most 60 minutes after the
+    /// callback): 70 minutes. Forge bounds the sign-in itself, so a cookie that outlives it
+    /// continues nothing; a shorter one fails the later steps.
+    pub cookie_max_age: Duration,
 }
 
 impl std::fmt::Debug for LoginStart {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("LoginStart")
-            .field("expires_at", &self.expires_at)
+            .field("cookie_max_age", &self.cookie_max_age)
             .finish_non_exhaustive()
     }
 }
@@ -109,8 +119,9 @@ impl LoginCallback {
 
 impl<H: ExternalHooks> ExternalFlows<H> {
     /// Starts a sign-in through `provider` with `driver`: the authorization URL for
-    /// `redirect_uri`, and the login flow (the state's hash, the browser's binding, the nonce and
-    /// PKCE verifier, `return_path`, already normalized by the product) for 10 minutes.
+    /// `redirect_uri`, the login flow (the state's hash, the browser's binding, the nonce and
+    /// PKCE verifier, `return_path`, already normalized by the product) for 10 minutes, and the
+    /// browser cookie's lifetime ([`LoginStart::cookie_max_age`]).
     ///
     /// # Errors
     ///
@@ -130,7 +141,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         );
         let lifetime = FlowLifetime::from_secs(LOGIN_FLOW_SECS)?;
         let flows = &self.stores.flows;
-        let expires_at = with_transaction_retrying(
+        with_transaction_retrying(
             &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| {
@@ -156,7 +167,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         Ok(LoginStart {
             authorization_url: started.authorization_url,
             browser_secret,
-            expires_at,
+            cookie_max_age: cookie_max_age(),
         })
     }
 
@@ -194,6 +205,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         .await?;
         Ok(found.map(|flow| LoginCallback { flow }))
     }
+}
+
+/// [`LoginStart::cookie_max_age`].
+pub(super) fn cookie_max_age() -> Duration {
+    Duration::from_secs(u64::from(BROWSER_PROOF_SECS))
 }
 
 /// A random 256-bit token, as lowercase hex: a browser secret or a pending flow's token.

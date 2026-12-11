@@ -1,0 +1,106 @@
+//! The browser's sign-in cookie (#708): `LoginStart::cookie_max_age`
+//! outlives every step that checks the cookie, each taken at the latest moment it can come.
+
+use super::mail_step::{browser, flow_times, mails};
+use super::*;
+use crate::external::sign_in::mail_step::STEP_CAP_SECS;
+use crate::external::sign_in::start::{LOGIN_FLOW_SECS, cookie_max_age};
+use crate::external::sign_in::{MailStepConfirmation, MailStepRequest};
+use crate::external::testing::SecondsClock;
+
+/// When the sign-in starts, in Unix seconds.
+const T0: i64 = 1_900_000_000;
+const MICROS: i64 = 1_000_000;
+
+/// The cookie set at the start lives `cookie_max_age`: the callback at the login flow's last
+/// microsecond, then every ask of the mail step at the pending flow's last microsecond (each keeps
+/// it alive, never past the cap), then the confirmation at its last microsecond all come before
+/// the cookie ends. A lifetime of the login flow alone (the old `expires_at`) ends before the
+/// first ask.
+pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = world_clocked(
+        db,
+        UsernamePolicy::ASCII_4_TO_16,
+        clock.clone(),
+        clock.clone(),
+    )
+    .await;
+    let max_age = i64::try_from(cookie_max_age().as_micros()).expect("micros");
+    let cookie_ends = T0 * MICROS + max_age;
+    assert_eq!(
+        max_age,
+        i64::from(LOGIN_FLOW_SECS + STEP_CAP_SECS) * MICROS,
+        "the login flow's wait and the pending flow's cap"
+    );
+
+    let state = start(&world, PROVIDER).await;
+    clock.set(T0 + i64::from(LOGIN_FLOW_SECS));
+    clock.advance_micros(-1);
+    let mut now = T0 * MICROS + i64::from(LOGIN_FLOW_SECS) * MICROS - 1;
+    let callback = take_callback(&world, &state)
+        .await
+        .expect("the callback at the login flow's last microsecond");
+    let ExternalSignIn::VerificationRequired { link, .. } = world
+        .flows
+        .finish_callback(
+            callback,
+            &profile("c1", Some("kim@mail.example"), false),
+            &"callback",
+        )
+        .await
+        .expect("finish")
+    else {
+        panic!("the mail step");
+    };
+    assert!(now < cookie_ends, "the callback");
+
+    let (created, mut expires) = flow_times(&world, &link).await;
+    assert_eq!(created, now, "the pending flow starts at the callback");
+    // The identity's allowance takes three asks a day: each at the flow's last microsecond.
+    for ask in 1..=3 {
+        clock.advance_micros(expires - 1 - now);
+        now = expires - 1;
+        assert_eq!(
+            world
+                .flows
+                .request_email_verification(&link, browser(), "kim@mail.example", &"ask")
+                .await
+                .expect("ask"),
+            MailStepRequest::Sent,
+            "ask {ask} at the flow's last microsecond"
+        );
+        assert!(now < cookie_ends, "ask {ask}");
+        expires = flow_times(&world, &link).await.1;
+        assert!(
+            expires <= created + i64::from(STEP_CAP_SECS) * MICROS,
+            "never past the cap"
+        );
+    }
+    assert!(
+        expires <= cookie_ends,
+        "the flow ends before the cookie does"
+    );
+
+    clock.advance_micros(expires - 1 - now);
+    now = expires - 1;
+    let secret = mails(&world)
+        .pop()
+        .and_then(|mail| mail.link)
+        .expect("the last link");
+    assert!(
+        matches!(
+            world
+                .flows
+                .confirm_email_verification(&secret, &link, browser(), &"confirm")
+                .await
+                .expect("confirm"),
+            MailStepConfirmation::SignedIn { .. }
+        ),
+        "the confirmation at the flow's last microsecond"
+    );
+    assert!(now < cookie_ends, "the confirmation");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

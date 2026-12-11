@@ -286,7 +286,7 @@ fn cursor_of_row(order: AccountOrder, row: &Model) -> AccountCursor {
 pub(in crate::accounts) async fn page_deleted(
     conn: &impl ConnectionTrait,
     limit: u64,
-    cursor: Option<DeletedCursor>,
+    cursor: Option<&DeletedCursor>,
 ) -> Result<DeletedPage> {
     let limit = limit.clamp(1, PAGE_LIMIT_MAX);
     let total = deleted().count(conn).await?;

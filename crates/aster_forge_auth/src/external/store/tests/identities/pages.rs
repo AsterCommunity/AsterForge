@@ -15,37 +15,109 @@ pub(super) async fn pages_are_stable(backend: Backend) {
         expected.push(linked(&db, &store, ALICE, provider, (ISSUER, &format!("a{index}"))).await);
     }
     linked(&db, &store, BOB, GITHUB, (ISSUER, "bob")).await;
-    let two = NonZeroU32::new(2).expect("limit");
-    let first = store
-        .list_for_account(ALICE, None, two)
-        .await
-        .expect("first");
+    let first = store.list_for_account(ALICE, 2, None).await.expect("first");
     assert_eq!(first.items, expected[..2]);
-    let cursor = first.next.expect("more");
+    assert_eq!(first.total, 5, "the account's identities only");
+    let cursor = first.next_cursor.expect("more");
     assert_eq!(cursor, expected[1].cursor());
-    // Unlinking a seen identity changes nothing ahead of the cursor.
+    // Unlinking a seen identity changes nothing ahead of the cursor; the total follows it.
     assert!(
         unlink(&db, &store, ALICE, expected[0].id)
             .await
             .expect("unlink")
     );
     let second = store
-        .list_for_account(ALICE, Some(cursor), two)
+        .list_for_account(ALICE, 2, Some(&cursor))
         .await
         .expect("second");
     assert_eq!(second.items, expected[2..4]);
+    assert_eq!(second.total, 4, "the cursor does not change the total");
     let third = store
-        .list_for_account(ALICE, second.next, two)
+        .list_for_account(ALICE, 2, second.next_cursor.as_ref())
         .await
         .expect("third");
     assert_eq!(third.items, expected[4..]);
-    assert_eq!(third.next, None);
+    assert_eq!((third.total, third.next_cursor), (4, None));
     let all = store
-        .list_for_account(ALICE, None, NonZeroU32::MAX)
+        .list_for_account(ALICE, u64::MAX, None)
         .await
         .expect("clamped");
     assert_eq!(all.items, expected[1..]);
     assert_eq!(MAX_IDENTITY_PAGE, 100);
+    // Below 1 is 1.
+    let one = store
+        .list_for_account(ALICE, 0, None)
+        .await
+        .expect("at least one");
+    assert_eq!(one.items, expected[1..2]);
+    assert_eq!(one.next_cursor, Some(expected[1].cursor()));
+    let none = store
+        .list_for_account(CAROL, 2, None)
+        .await
+        .expect("no identities");
+    assert_eq!(
+        (none.items, none.total, none.next_cursor),
+        (Vec::new(), 0, None)
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The total and the page come from one snapshot: the listing is paused between its count and its
+/// page read (`external_auth_identities.list.counted`) while another connection links an identity
+/// to the account and commits; it is then in neither, and the page claims no next page. Without
+/// the snapshot the page would show an identity the total did not count.
+pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
+    let (database, db) = backend.open().await;
+    if db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite {
+        // A WAL reader keeps its snapshot while another connection commits.
+        db.execute_sql("PRAGMA journal_mode=WAL")
+            .await
+            .expect("wal");
+    }
+    let clock = SecondsClock::at(T0);
+    let (store, _) = stores(&db, clock.clone()).await;
+    let seeded = linked(&db, &store, ALICE, GITHUB, (ISSUER, "a1")).await;
+    let writer = independent_connections(&database, 1)
+        .await
+        .pop()
+        .expect("a writer");
+    let (writing, _) = stores(&writer, clock.clone()).await;
+    let accounts = accounts_of(&writer).await;
+
+    let scenario = Scenario::new();
+    let counted = scenario
+        .arm("external_auth_identities.list.counted")
+        .expect("arm");
+    let reader = store.clone();
+    let listing = scenario.spawn("list", async move {
+        reader.list_for_account(ALICE, 1, None).await
+    });
+    let paused = counted.reached().await.expect("paused after the count");
+    clock.set(T0 + 1);
+    let concurrent = match link_with(
+        &writer,
+        &accounts,
+        &writing,
+        ALICE,
+        MIRROR,
+        (ISSUER, "a2"),
+        ProfileSnapshot::default(),
+    )
+    .await
+    .expect("the concurrent link commits")
+    {
+        LinkOutcome::Linked(identity) => identity,
+        other => panic!("expected a new link, got {other:?}"),
+    };
+    paused.release();
+    let page = listing.join().await.expect("list task").expect("list");
+    assert_eq!(page.total, 1, "the total predates the link");
+    assert_eq!(page.items, vec![seeded], "the page predates it too");
+    assert_eq!(page.next_cursor, None, "and claims no next page");
+    let after = store.list_for_account(ALICE, 2, None).await.expect("after");
+    assert_eq!((after.total, after.items.last()), (2, Some(&concurrent)));
+    writer.close().await.expect("close writer");
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -71,19 +143,20 @@ pub(super) async fn an_oversized_page_is_clamped(backend: Backend) {
         );
     }
     let first = store
-        .list_for_account(CAROL, None, NonZeroU32::MAX)
+        .list_for_account(CAROL, u64::MAX, None)
         .await
         .expect("first");
     assert_eq!(first.items.len(), 100);
     assert_eq!(first.items, expected[..100]);
-    let cursor = first.next.expect("a cursor past the clamp");
+    assert_eq!(first.total, 103);
+    let cursor = first.next_cursor.expect("a cursor past the clamp");
     assert_eq!(cursor, expected[99].cursor());
     let rest = store
-        .list_for_account(CAROL, Some(cursor), NonZeroU32::MAX)
+        .list_for_account(CAROL, MAX_IDENTITY_PAGE + 1, Some(&cursor))
         .await
         .expect("rest");
     assert_eq!(rest.items, expected[100..]);
-    assert_eq!(rest.next, None);
+    assert_eq!((rest.total, rest.next_cursor), (103, None));
     db.close().await.expect("close");
     database.cleanup().await;
 }

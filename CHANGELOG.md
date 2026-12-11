@@ -2030,6 +2030,18 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
+  carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
+  covering the callback and every later step that checks the cookie (the mail step, its link and
+  the link page, up to 60 minutes after the callback), 70 minutes. `expires_at` was only the login
+  flow's 10 minutes, so a cookie set to it failed every mail link opened later. `ExternalFlows`
+  and `ExternalStores` implement `Debug` (the parts' names only, for any hooks).
+  `ExternalIdentityStore::list_for_account(account, limit: u64, cursor: Option<&IdentityCursor>)`
+  returns `IdentityPage { items, total, next_cursor }`, the total read in the same snapshot as the
+  page (was `(account, after, limit: NonZeroU32)` and `{ items, next }`); `MAX_IDENTITY_PAGE` is a
+  `u64`. `AccountStore::page_deleted_in` takes `cursor: Option<&DeletedCursor>`. Every Forge list
+  is now `{ items, [unreadable], total, next_cursor }` with `limit: u64` and
+  `cursor: Option<&C>`; `AccountStore::page_in` alone counts nothing (`count_in`, #504).
 - **Database flags are enums (breaking, #687)** — `aster_forge_db::DbError::PastDeadline` carries
   `cut: DeadlineCut::{Statement, Commit}` instead of `commit_in_flight: bool`.
   `DbQueryMetric::outcome: DbQueryOutcome::{Succeeded, Failed}` replaces `failed: bool`, in the
