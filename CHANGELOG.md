@@ -64,6 +64,14 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
+  `aster_forge_db`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
+  `ddl::large_text(backend, column)` / `ddl::large_text_type(backend)` (`mediumtext` on `MySQL`,
+  16,777,215 bytes; `text` elsewhere) join `ddl::binary_key`; the `ddl` module documents each
+  class's limit per backend. `testing::EntityTable::large_text(column)` declares a large text for
+  the schema-equals-entity check. `aster_forge_db::text::FreeText::{chars, bytes}` is the one way a
+  store writes free text: NUL (which `PostgreSQL` refuses in text) becomes U+FFFD, and the text is
+  cut at a character boundary to its column's limit in characters or bytes.
 - **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
   `sessions.count_live_in(conn, SessionCredential::Browser)` and
   `count_live_in(conn, SessionCredential::Bearer)` return how many sessions `Sessions::live`
@@ -2028,6 +2036,16 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Changed
 
+- **`json_text_column_for_final_schema` and `nullable_json_text_column_for_backfill` are large
+  text (breaking, `aster_forge_db_migration`, #713)** — both create `mediumtext` on `MySQL`
+  (16 MiB) instead of `text` (64 KiB, whose strict mode fails a longer write);
+  `nullable_json_text_column_for_backfill` takes the `SchemaManager` first to know the backend.
+  A product migration released before this keeps creating its column with the new type on a fresh
+  install, while an upgraded database keeps its `text`: raise those columns with a product
+  migration (AsterDrive: `external_auth_providers.options`, the storage policy credentials and
+  storage connector application configs).
+- **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::
+  truncate_error` cuts through `aster_forge_db::text::FreeText`, which also replaces NUL.
 - **A registration goes through the account flows, and its window follows the flow policy
   (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
   `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so

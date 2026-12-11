@@ -92,7 +92,7 @@ pub use outbox::{MailOutboxFieldProblem, MailOutboxStatus, MailTemplateCode, Sto
 pub use outbox::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MARK_SENT_RETRY_DELAYS_MS, DispatchStats,
     MAIL_OUTBOX_TAKEOVER_MARGIN, MailOutboxDispatchConfig, MailOutboxDispatchContext,
-    MailOutboxDispatchRow, MailOutboxRetryPolicy, retry_delay_secs, truncate_error,
+    MailOutboxDispatchRow, MailOutboxRetryPolicy, retry_delay_secs,
 };
 pub use sender::{
     MailAddressParseError, MailAddressRole, MailDeliveryError, MailMessageBuildError,

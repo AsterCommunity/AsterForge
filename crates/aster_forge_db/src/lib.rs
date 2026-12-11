@@ -43,6 +43,7 @@ pub mod sort;
 mod sql;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod text;
 pub mod transaction;
 
 pub use connection::{

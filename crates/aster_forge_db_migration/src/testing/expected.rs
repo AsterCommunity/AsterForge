@@ -35,6 +35,7 @@ pub struct EntityTable {
     create: fn(DatabaseBackend) -> TableCreateStatement,
     pub(super) indexes: Vec<DeclaredIndex>,
     binary_keys: BTreeSet<&'static str>,
+    large_texts: BTreeSet<&'static str>,
     foreign_keys: Vec<ForgeForeignKey>,
     checks: Vec<Check>,
 }
@@ -54,6 +55,7 @@ impl EntityTable {
             create: create_from_entity::<E>,
             indexes: Vec::new(),
             binary_keys: BTreeSet::new(),
+            large_texts: BTreeSet::new(),
             foreign_keys: Vec::new(),
             checks: Vec::new(),
         }
@@ -75,6 +77,13 @@ impl EntityTable {
     /// The entity's column must be a `varchar` (`String(StringLen::N(_))`).
     pub fn binary_key(mut self, column: &'static str) -> Self {
         self.binary_keys.insert(column);
+        self
+    }
+
+    /// Declares that the migration creates `column` with [`crate::ddl::large_text`]: `mediumtext`
+    /// on `MySQL`, which the entity cannot express. The entity's column must be `Text`.
+    pub fn large_text(mut self, column: &'static str) -> Self {
+        self.large_texts.insert(column);
         self
     }
 
@@ -131,6 +140,12 @@ impl EntityTable {
             .iter()
             .map(ColumnDef::get_column_name)
             .collect();
+        for text in &self.large_texts {
+            assert!(
+                columns.iter().any(|column| column == text),
+                "{table}: large_text({text}) names no entity column"
+            );
+        }
         for key in &self.binary_keys {
             assert!(
                 columns.iter().any(|column| column == key),
@@ -163,8 +178,8 @@ impl EntityTable {
     }
 
     /// `column` with the declarations applied: its unique constraint replaced by the declared
-    /// index; on `MySQL` an entity timestamp created as `datetime(6)`, and a declared binary key
-    /// with the byte-wise collation.
+    /// index; on `MySQL` an entity timestamp created as `datetime(6)`, a declared large text as
+    /// `mediumtext`, and a declared binary key with the byte-wise collation.
     fn declared(&self, column: &ColumnDef, backend: DatabaseBackend) -> ColumnDef {
         let table = self.table;
         let name = column.get_column_name();
@@ -189,6 +204,13 @@ impl EntityTable {
                 panic!("{table}: binary_key({name}) is a {kind:?} column, not a varchar");
             };
             kind = Some(crate::ddl::binary_key_type(backend, length));
+        }
+        if self.large_texts.contains(name.as_str()) {
+            assert!(
+                matches!(kind, Some(ColumnType::Text)),
+                "{table}: large_text({name}) is a {kind:?} column, not a text"
+            );
+            kind = Some(crate::ddl::large_text_type(backend));
         }
         let unique = column.get_column_spec().unique;
         if unique {
