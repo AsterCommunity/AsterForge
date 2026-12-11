@@ -86,7 +86,8 @@ impl TablePlan {
         let (scopes, scope_len) = (&self.scopes, self.scope_len);
         let scope_of = |entry: &Entry| {
             scopes
-                .get(entry.scope_at..entry.scope_at + scope_len)
+                .get(entry.scope_at..)
+                .and_then(|rest| rest.get(..scope_len))
                 .unwrap_or_default()
         };
         self.entries.sort_unstable_by(|left, right| {

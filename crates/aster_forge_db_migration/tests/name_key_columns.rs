@@ -7,6 +7,11 @@
 //! of a model that derives `serde` as the products' do; a writer waits while `fill` holds the
 //! table (`PostgreSQL`, `MySQL`); and an id column that repeats is refused.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::{
     NameKeyColumns, NameKeyColumnsError, NameKeyFill, NameKeyTable, ddl,

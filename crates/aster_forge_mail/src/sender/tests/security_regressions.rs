@@ -1,4 +1,10 @@
 //! Regressions at the SMTP/message dependency boundary for lettre 0.11.24.
+
+#![expect(
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 use crate::{
     MailAddressRole, MailMessage, MailRecipient,
     sender::{build_lettre_message, mailbox},

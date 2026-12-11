@@ -1,6 +1,12 @@
 //! Holding a failed write: order, backoff, batch halving, the attempt limit, overflow, flush
 //! deadlines and shutdown during a backoff.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// One sink call: when, and with which records.

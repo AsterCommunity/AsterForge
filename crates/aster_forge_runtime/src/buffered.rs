@@ -461,7 +461,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
         let reply = {
             let mut state = self.core.state();
             if state.lifecycle != BufferedWriterState::Running {
-                state.refused.not_running += 1;
+                state.refused.not_running = state.refused.not_running.saturating_add(1);
                 self.core.event(&mut state, BufferedWriterEvent::Rejected);
                 return Err(RecordError::NotRunning(item));
             }
@@ -472,7 +472,7 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
                 return Ok(RecordAdmission::Queued);
             }
             if self.core.overflow == OverflowPolicy::Reject || state.direct.is_some() {
-                state.refused.full += 1;
+                state.refused.full = state.refused.full.saturating_add(1);
                 self.core.event(&mut state, BufferedWriterEvent::Rejected);
                 return Err(RecordError::Full(item));
             }
@@ -532,7 +532,9 @@ impl<T: Clone + Send + 'static, E: Send + Sync + 'static> ManagedBatchWriter<T, 
             }
             (
                 state.batch_watermark(),
-                state.direct_persisted + u64::from(state.direct.is_some()),
+                state
+                    .direct_persisted
+                    .saturating_add(u64::from(state.direct.is_some())),
             )
         };
         loop {

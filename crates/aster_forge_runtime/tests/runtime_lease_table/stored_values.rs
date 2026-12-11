@@ -1,6 +1,11 @@
 //! Stored values and statements: timestamps as a fresh read sees them, and what each acquisition
 //! runs (#211, #449).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// Every timestamp the store writes is truncated to microseconds the same way on every backend,

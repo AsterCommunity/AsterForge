@@ -33,6 +33,12 @@
 //!   `BEGIN IMMEDIATE`. [`Session::of`] returns `None` there, and a test asserts where `SQLite`
 //!   contends with [`short_lock_waits`] and [`assert_contends`] instead.
 
+#![expect(
+    clippy::let_underscore_must_use,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use crate::ExecuteSql as _;
 use std::fmt::{self, Write as _};
 use std::future::Future;

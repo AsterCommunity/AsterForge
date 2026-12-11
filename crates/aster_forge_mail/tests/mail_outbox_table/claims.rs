@@ -1,5 +1,10 @@
 //! Due rows, stale claims, takeovers waiting for deadlines and claims released unsent.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A row is due exactly at `next_attempt_at` on the injected clock, not a tick before; a failed

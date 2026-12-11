@@ -53,7 +53,7 @@
 ///
 /// `Unknown` is reserved:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0428
 /// aster_forge_macros::wire_enum! {
 ///     enum Reserved { Unknown => "unknown" }
 /// }

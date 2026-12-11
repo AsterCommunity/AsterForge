@@ -110,7 +110,7 @@ where
         if let Some(refusal) = refusal(retry, config, error.is_retryable()) {
             aster_forge_logging::debug!(
                 operation,
-                attempt = retry + 1,
+                attempt = retry.saturating_add(1),
                 max_attempts,
                 error_kind = error.error_kind(),
                 reason = refusal.as_str(),
@@ -121,18 +121,22 @@ where
         let delay = calculate_delay(config, retry);
         let delay_ms = duration_to_u64_millis_saturating(delay);
         let error_kind = error.error_kind();
-        let error: &dyn std::error::Error = &error;
-        aster_forge_logging::warn!(
-            operation,
-            attempt = retry + 1,
-            max_attempts,
-            delay_ms,
-            error_kind,
-            error,
-            "retrying database operation"
-        );
+        {
+            // Scoped so the borrow ends before the sleep: `&dyn Error` is not `Send`, and the
+            // connection futures (`DatabaseOpen::open`) must be.
+            let error: &dyn std::error::Error = &error;
+            aster_forge_logging::warn!(
+                operation,
+                attempt = retry.saturating_add(1),
+                max_attempts,
+                delay_ms,
+                error_kind,
+                error,
+                "retrying database operation"
+            );
+        }
         sleep(delay).await;
-        retry += 1;
+        retry = retry.saturating_add(1);
     }
 }
 

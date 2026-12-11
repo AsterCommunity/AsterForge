@@ -20,6 +20,12 @@
 //! - **Adoption**: the legacy `audit_logs` table imported by `legacy::import()`, with derived
 //!   `legacy:<id>` keys.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 /// A 32-byte `request_digest` literal for rows a test writes with SQL.
 fn placeholder_digest(backend: DatabaseBackend) -> String {

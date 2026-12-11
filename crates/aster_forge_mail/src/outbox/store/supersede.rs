@@ -29,6 +29,10 @@ const TAG: &[u8] = b"com.astercosm.forge.mail/outbox-supersede/v1";
 ///
 /// [`MailOutboxFieldProblem::NotAnEmailAddress`] when `to_address` does not normalize. The error
 /// never carries the address.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the parse error may describe the address, and the problem never carries it"
+)]
 pub(crate) fn supersede_key(
     template_code: &MailTemplateCode,
     to_address: &str,

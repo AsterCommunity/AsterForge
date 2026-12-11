@@ -4,6 +4,11 @@
 //! `ConnectionLost` is triggered here for real.
 
 #![cfg(feature = "database-container-tests")]
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};

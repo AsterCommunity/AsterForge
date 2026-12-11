@@ -2,6 +2,12 @@
 //! its concurrency at once, a claim it never started is released unsent, and a mail costs one
 //! claim and one mark besides its share of the listing.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use aster_forge_db::DbQueryKind::{Select, Update};

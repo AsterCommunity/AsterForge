@@ -77,7 +77,7 @@ impl StoredBatch {
                     .as_str()
                     .clone_into(&mut claim.0);
             }
-            batch.key_conflicts += u64::from(conflicts);
+            batch.key_conflicts = batch.key_conflicts.saturating_add(u64::from(conflicts));
             owners.insert(claim.0, claim.1);
             batch.entry_of.push(batch.entries.len());
             batch.entries.push(entry);
@@ -159,6 +159,10 @@ pub(super) fn rows_per_statement(
 
 /// The key of an entry whose own key belongs to another content: the same for every attempt, so
 /// a retry finds the row an unconfirmed attempt stored.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "`conflict:` and 64 hex digits always parse; the parse error has nothing to add to the conflict"
+)]
 fn derived_key((key, digest): &Claim) -> Result<IdempotencyKey> {
     let mut hasher = Sha256Hasher::new();
     hasher
@@ -336,7 +340,7 @@ pub(super) async fn create_rows_in_chunks(
                     break;
                 }
             }
-            confirmed += entries;
+            confirmed = confirmed.saturating_add(entries);
         }
         match result {
             Ok(()) => {
@@ -440,7 +444,7 @@ async fn store_chunk(
         if digest.as_slice() != expected.as_slice() {
             taken.push((key, *expected));
         }
-        found += 1;
+        found = found.saturating_add(1);
     }
     if !taken.is_empty() {
         return Err(ChunkError::Taken(taken));

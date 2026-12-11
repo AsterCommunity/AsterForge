@@ -19,7 +19,7 @@ pub trait DavClass1Support: Send + Sync {}
 pub trait DavClass2Support: DavClass1Support {}
 /// Product implementation provides RFC 4918 class 3 revised semantics.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use aster_forge_webdav::discovery::capability::DavClass3Support;
 /// struct MissingClassOne;
 /// impl DavClass3Support for MissingClassOne {}
@@ -36,7 +36,7 @@ pub trait DavCheckoutInPlaceSupport: DavVersionControlSupport {}
 pub trait DavVersionHistorySupport: DavVersionControlSupport {}
 /// Complete workspace support includes checkout-in-place and version-history at compile time.
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use aster_forge_webdav::discovery::capability::{
 ///     DavClass1Support, DavVersionControlSupport, DavWorkspaceSupport,
 /// };
@@ -333,7 +333,7 @@ where
 ///
 /// Selecting a package without its implementation marker is a compile-time error:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use aster_forge_webdav::dav_capability_profile;
 /// use aster_forge_webdav::discovery::capability::{
 ///     DavCapabilityProvider, DavClass1Profile, DavClass1Support, DavQuotaExtension,
@@ -347,7 +347,7 @@ where
 ///
 /// An RFC package also cannot be attached to a non-Class-1 base profile:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// use aster_forge_webdav::dav_capability_profile;
 /// use aster_forge_webdav::discovery::capability::{
 ///     DavCapabilityProvider, DavClass1Support, DavNonDavProfile, DavQuotaExtension,
