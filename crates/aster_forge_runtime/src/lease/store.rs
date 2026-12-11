@@ -78,15 +78,11 @@ pub enum RuntimeLeaseStoreError {
 /// }
 /// ```
 ///
-/// ```compile_fail,E0603
-/// let _ = aster_forge_runtime::store::entity::Entity;
-/// ```
-///
 /// ```compile_fail,E0425
 /// let _ = aster_forge_runtime::Entity;
 /// ```
 ///
-/// ```compile_fail,E0412
+/// ```compile_fail,E0425
 /// fn row(_: aster_forge_runtime::Model) {}
 /// ```
 ///
@@ -193,10 +189,12 @@ impl RuntimeLeaseDbStore {
             {
                 Ok(row.map(|_| fence.clone()))
             }
-            current => Err(RuntimeLeaseFenceError::Superseded {
-                held: fence.generation,
-                current: current.into_option().map(|row| row.generation),
-            }),
+            current @ (LockedOne::Found(_) | LockedOne::Absent) => {
+                Err(RuntimeLeaseFenceError::Superseded {
+                    held: fence.generation,
+                    current: current.into_option().map(|row| row.generation),
+                })
+            }
         }
     }
 

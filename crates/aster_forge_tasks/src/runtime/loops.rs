@@ -112,7 +112,7 @@ async fn drain_task_handles(handles: &mut JoinSet<()>) -> usize {
     while let Some(result) = handles.join_next().await {
         match result {
             Err(error) if error.is_panic() => {
-                panicked += 1;
+                panicked = usize::saturating_add(panicked, 1);
                 // The payload is the worker's text, maybe a product's: DEBUG only, escaped.
                 aster_forge_logging::debug!(
                     task_id = %error.id(),
@@ -185,6 +185,10 @@ pub struct PeriodicTask<Name, State, IntervalFn, TaskFn, PanicFn, RecordFn> {
 /// iteration sleeps using the latest product-provided interval and optional jitter cap. Panics in
 /// one iteration are converted into a product outcome through `panic_outcome` and then recorded by
 /// `record_outcome`; they do not kill the worker loop.
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 pub async fn run_periodic_task<
     Name,
     State,
@@ -264,6 +268,10 @@ pub async fn run_periodic_task<
 /// edge-triggered on `clock_failures` (one per task loop: WARN at the first, DEBUG while it lasts,
 /// INFO once readable again), and the outcome is not recorded; the iteration itself still runs.
 /// The iteration runs inside a `periodic_task` span named by `task_name`.
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+)]
 pub(crate) async fn run_recorded_task_iteration<
     Name,
     State,

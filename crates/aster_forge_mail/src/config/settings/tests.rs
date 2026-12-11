@@ -147,7 +147,10 @@ fn value_types_match_the_settings() {
 }
 
 aster_forge_config::define_config_registry! {
-    static REGISTRY: ConfigRegistry<Registry>;
+    static REGISTRY: ConfigRegistry<Registry> = [Settings];
+}
+aster_forge_config::define_config_group! {
+    group Settings: ConfigGroup<Registry>;
     const HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
 }
 
@@ -181,7 +184,10 @@ fn a_config_key_of_a_mail_setting_checks_and_reads_it() {
 }
 
 aster_forge_config::define_config_registry! {
-    static MAIL_SETTINGS: ConfigRegistry<MailSettings>;
+    static MAIL_SETTINGS: ConfigRegistry<MailSettings> = [Mail];
+}
+aster_forge_config::define_config_group! {
+    group Mail: ConfigGroup<MailSettings>;
     const SMTP_HOST: SmtpHost = ("mail_smtp_host", SmtpHost::default);
     const PORT: crate::SmtpPort = ("mail_smtp_port", || crate::DEFAULT_MAIL_SMTP_PORT);
     const SECURITY: aster_forge_utils::setting::Switch = ("mail_security", || aster_forge_utils::setting::Switch::from(crate::DEFAULT_MAIL_SECURITY));
@@ -215,4 +221,79 @@ fn mail_setting_types_store_what_they_read() {
     assert_setting_round_trips(&NAME, &["", "  Aster Ops  "]);
     assert_setting_round_trips(&SUBJECT, &["  Hello  "]);
     assert_setting_round_trips(&BODY, &["line1\r\nline2\r", " <p>x</p>\n"]);
+}
+
+/// Texts around each rule of the text settings: trimming, line breaks, blank and the bounds.
+fn candidates() -> Vec<&'static str> {
+    let mut texts = vec![
+        "",
+        " ",
+        "Aster",
+        " Aster",
+        "Aster ",
+        "\u{3000}Aster",
+        "Aster Ops",
+        "line1\nline2",
+        "line1\r\nline2",
+        "line1\rline2",
+        " <p>x</p>\n",
+        "\n",
+        " \u{85} ",
+        "\u{e9}t\u{e9}",
+    ];
+    for length in [128, 129, 255, 256, 65_536, 65_537] {
+        texts.push(Box::leak("a".repeat(length).into_boxed_str()));
+    }
+    texts
+}
+
+/// Whether `from_static` takes `text`, run outside a constant, where a refusal panics.
+fn takes<T>(from_static: fn(&'static str) -> T, text: &'static str) -> bool {
+    std::panic::catch_unwind(|| from_static(text)).is_ok()
+}
+
+/// Whether `T` stores `text` unchanged.
+fn unchanged<T: std::str::FromStr + std::fmt::Display>(text: &str) -> bool {
+    text.parse::<T>()
+        .is_ok_and(|value| value.to_string() == text)
+}
+
+/// `from_static` takes exactly the texts the type stores unchanged, and stores them as given.
+#[test]
+fn from_static_takes_exactly_what_parsing_stores_unchanged() {
+    for text in candidates() {
+        assert_eq!(
+            takes(MailFromName::from_static, text),
+            unchanged::<MailFromName>(text),
+            "{text:?}"
+        );
+        assert_eq!(
+            takes(MailTemplateSubject::from_static, text),
+            unchanged::<MailTemplateSubject>(text),
+            "{text:?}"
+        );
+        assert_eq!(
+            takes(MailTemplateBody::from_static, text),
+            unchanged::<MailTemplateBody>(text),
+            "{text:?}"
+        );
+        if unchanged::<MailTemplateSubject>(text) {
+            assert_eq!(
+                MailTemplateSubject::from_static(text),
+                text.parse().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn from_static_builds_constants() {
+    const NAME: MailFromName = MailFromName::from_static("Aster");
+    const NO_NAME: MailFromName = MailFromName::from_static("");
+    const SUBJECT: MailTemplateSubject = MailTemplateSubject::from_static("Reset your password");
+    const BODY: MailTemplateBody = MailTemplateBody::from_static("<p>{{link}}</p>\n");
+    assert_eq!(NAME.into_string(), "Aster");
+    assert_eq!(NO_NAME, MailFromName::default());
+    assert_eq!(SUBJECT.as_str(), "Reset your password");
+    assert_eq!(BODY.to_string(), "<p>{{link}}</p>\n");
 }

@@ -30,7 +30,7 @@ pub fn escape_like_query(query: &str) -> String {
 /// The condition declares `ESCAPE '\'` explicitly so `SQLite` applies the same escape
 /// semantics as `MySQL` and `PostgreSQL` instead of treating backslashes as literal text.
 pub fn lower_like_condition(column: impl IntoColumnRef + Copy, query: &str) -> SimpleExpr {
-    let mut pattern = String::with_capacity(query.len() + 2);
+    let mut pattern = String::with_capacity(query.len().saturating_add(2));
     pattern.push('%');
     for ch in query.chars() {
         match ch {

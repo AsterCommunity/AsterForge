@@ -4,6 +4,12 @@
 //! fake-driver unit tests cover mechanically: a real Redis rejects `SETEX 0`, and a real
 //! `WRONGTYPE` reply is a command error that must not degrade the backend.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_cache::CacheBackend;
 use aster_forge_test::{
     redis::{AuthenticatedRedisTestContainer, RedisTestContainer},

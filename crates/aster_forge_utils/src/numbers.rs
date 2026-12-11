@@ -57,6 +57,19 @@ pub enum NumberProblem {
     TooManyChunks,
 }
 
+/// `value` converted to the integer type `T`, or the error `refused` builds when it does not fit.
+fn convert<S, T>(value: S, refused: impl FnOnce() -> UtilsError) -> Result<T>
+where
+    T: TryFrom<S, Error = std::num::TryFromIntError>,
+{
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`TryFromIntError` (the bound) only says the value does not fit `T`, and \
+                  `refused` names that problem"
+    )]
+    T::try_from(value).map_err(|_| refused())
+}
+
 const fn invalid(field: &'static str, problem: NumberProblem) -> UtilsError {
     UtilsError::InvalidNumber { field, problem }
 }
@@ -95,7 +108,9 @@ pub fn bytes_to_usize(bytes: i64, field: &'static str) -> Result<usize> {
 /// Returns [`UtilsError::InvalidNumber`] when `value` is negative or does not fit in `usize` on
 /// the current platform.
 pub fn i32_to_usize(value: i32, field: &'static str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| negative_or_out_of_range(field, value < 0, "usize"))
+    convert(value, || {
+        negative_or_out_of_range(field, value < 0, "usize")
+    })
 }
 
 /// Converts `i64` to `i32`.
@@ -104,7 +119,7 @@ pub fn i32_to_usize(value: i32, field: &'static str) -> Result<usize> {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` is outside the `i32` range.
 pub fn i64_to_i32(value: i64, field: &'static str) -> Result<i32> {
-    i32::try_from(value).map_err(|_| out_of_range(field, "i32"))
+    convert(value, || out_of_range(field, "i32"))
 }
 
 /// Converts `i64` to `usize`.
@@ -114,7 +129,9 @@ pub fn i64_to_i32(value: i64, field: &'static str) -> Result<i32> {
 /// Returns [`UtilsError::InvalidNumber`] when `value` is negative or does not fit in `usize` on
 /// the current platform.
 pub fn i64_to_usize(value: i64, field: &'static str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| negative_or_out_of_range(field, value < 0, "usize"))
+    convert(value, || {
+        negative_or_out_of_range(field, value < 0, "usize")
+    })
 }
 
 /// Converts `i64` to `u64`.
@@ -123,7 +140,7 @@ pub fn i64_to_usize(value: i64, field: &'static str) -> Result<usize> {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` is negative.
 pub fn i64_to_u64(value: i64, field: &'static str) -> Result<u64> {
-    u64::try_from(value).map_err(|_| invalid(field, NumberProblem::Negative))
+    convert(value, || invalid(field, NumberProblem::Negative))
 }
 
 /// Converts `u128` to `u64`.
@@ -132,7 +149,7 @@ pub fn i64_to_u64(value: i64, field: &'static str) -> Result<u64> {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`u64::MAX`].
 pub fn u128_to_u64(value: u128, field: &'static str) -> Result<u64> {
-    u64::try_from(value).map_err(|_| out_of_range(field, "u64"))
+    convert(value, || out_of_range(field, "u64"))
 }
 
 /// Converts `u128` to `u64`, saturating values above `u64::MAX`.
@@ -163,6 +180,11 @@ pub fn f64_seconds_to_u64_millis(seconds: f64, field: &'static str) -> Result<u6
         return Err(invalid(field, NumberProblem::Negative));
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "NaN and negative values are refused above, so `TryFromFloatSecsError` can only \
+                  be the overflow `DurationOverflow` names"
+    )]
     let duration = std::time::Duration::try_from_secs_f64(seconds)
         .map_err(|_| invalid(field, NumberProblem::DurationOverflow))?;
     let rounded_duration = duration
@@ -179,7 +201,7 @@ pub fn f64_seconds_to_u64_millis(seconds: f64, field: &'static str) -> Result<u6
 /// Returns [`UtilsError::InvalidNumber`] when `value` does not fit in `usize` on the current
 /// platform.
 pub fn u32_to_usize(value: u32, field: &'static str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| out_of_range(field, "usize"))
+    convert(value, || out_of_range(field, "usize"))
 }
 
 /// Converts `u32` to `i64`.
@@ -196,7 +218,7 @@ pub fn u32_to_i64(value: u32) -> i64 {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i32::MAX`].
 pub fn u32_to_i32(value: u32, field: &'static str) -> Result<i32> {
-    i32::try_from(value).map_err(|_| out_of_range(field, "i32"))
+    convert(value, || out_of_range(field, "i32"))
 }
 
 /// Converts `u64` to `i64`.
@@ -205,7 +227,7 @@ pub fn u32_to_i32(value: u32, field: &'static str) -> Result<i32> {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i64::MAX`].
 pub fn u64_to_i64(value: u64, field: &'static str) -> Result<i64> {
-    i64::try_from(value).map_err(|_| out_of_range(field, "i64"))
+    convert(value, || out_of_range(field, "i64"))
 }
 
 /// Converts `u64` to `usize`.
@@ -215,7 +237,7 @@ pub fn u64_to_i64(value: u64, field: &'static str) -> Result<i64> {
 /// Returns [`UtilsError::InvalidNumber`] when `value` does not fit in `usize` on the current
 /// platform.
 pub fn u64_to_usize(value: u64, field: &'static str) -> Result<usize> {
-    usize::try_from(value).map_err(|_| out_of_range(field, "usize"))
+    convert(value, || out_of_range(field, "usize"))
 }
 
 /// Converts `usize` to `i32`.
@@ -224,7 +246,7 @@ pub fn u64_to_usize(value: u64, field: &'static str) -> Result<usize> {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i32::MAX`].
 pub fn usize_to_i32(value: usize, field: &'static str) -> Result<i32> {
-    i32::try_from(value).map_err(|_| out_of_range(field, "i32"))
+    convert(value, || out_of_range(field, "i32"))
 }
 
 /// Converts `usize` values such as `Vec::len()` or byte-slice lengths to `i64`.
@@ -236,7 +258,7 @@ pub fn usize_to_i32(value: usize, field: &'static str) -> Result<i32> {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`i64::MAX`].
 pub fn usize_to_i64(value: usize, field: &'static str) -> Result<i64> {
-    i64::try_from(value).map_err(|_| out_of_range(field, "i64"))
+    convert(value, || out_of_range(field, "i64"))
 }
 
 /// Converts `usize` to `u32`.
@@ -245,7 +267,7 @@ pub fn usize_to_i64(value: usize, field: &'static str) -> Result<i64> {
 ///
 /// Returns [`UtilsError::InvalidNumber`] when `value` exceeds [`u32::MAX`].
 pub fn usize_to_u32(value: usize, field: &'static str) -> Result<u32> {
-    u32::try_from(value).map_err(|_| out_of_range(field, "u32"))
+    convert(value, || out_of_range(field, "u32"))
 }
 
 /// Converts `usize` to `u64`.
@@ -255,7 +277,7 @@ pub fn usize_to_u32(value: usize, field: &'static str) -> Result<u32> {
 /// Returns [`UtilsError::InvalidNumber`] when `value` does not fit in `u64` on the current
 /// platform.
 pub fn usize_to_u64(value: usize, field: &'static str) -> Result<u64> {
-    u64::try_from(value).map_err(|_| out_of_range(field, "u64"))
+    convert(value, || out_of_range(field, "u64"))
 }
 
 /// Calculates the number of chunks needed to cover `total_size`.
@@ -274,16 +296,27 @@ pub fn calc_total_chunks(total_size: i64, chunk_size: i64, field: &'static str) 
         return Err(invalid(field, NumberProblem::ChunkSizeNotPositive));
     }
 
+    // `chunk_size` is at least 1, so the subtraction never saturates.
     let adjusted = total_size
-        .checked_add(chunk_size - 1)
+        .checked_add(chunk_size.saturating_sub(1))
         .ok_or(invalid(field, NumberProblem::TotalSizeTooLarge))?;
+    #[expect(
+        clippy::arithmetic_side_effects,
+        reason = "`chunk_size` is positive (checked above), so the division neither panics nor \
+                  overflows"
+    )]
     let chunks = adjusted / chunk_size;
 
-    i32::try_from(chunks).map_err(|_| invalid(field, NumberProblem::TooManyChunks))
+    convert(chunks, || invalid(field, NumberProblem::TooManyChunks))
 }
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "test code: a panic fails the test"
+    )]
+
     use super::*;
 
     #[test]

@@ -1,6 +1,8 @@
 //! `KeyOrdered` on `SQLite`: which rows it writes, in which order, with how many statements.
 //! Lock waits and `SKIP LOCKED` on `PostgreSQL` and `MySQL` are in `tests/key_ordered.rs`.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::sync::Arc;
 
 use sea_orm::sea_query::{Expr, ExprTrait as _};
@@ -325,4 +327,29 @@ async fn a_key_selected_twice_is_written_once() {
         ],
         "each row incremented once"
     );
+}
+
+/// `KeyOrdered::update` and `delete` are `Send` futures when the caller's `set` closure is, so a
+/// product can write through them inside `tokio::spawn` (#688), which does not compile otherwise.
+#[tokio::test]
+async fn key_ordered_writes_run_inside_a_spawned_task() {
+    let (db, _log) = fixture().await;
+    let written = tokio::spawn(async move {
+        with_transaction(&db, async |txn| {
+            let updated = KeyOrdered::rows(Entity::find().filter(Column::Owner.eq("a")))
+                .update(txn, |update| update.col_expr(Column::Value, Expr::value(7)))
+                .await
+                .map_err(DbError::from)?;
+            let deleted = KeyOrdered::rows(Entity::find().filter(Column::Owner.eq("b")))
+                .delete(txn)
+                .await
+                .map_err(DbError::from)?;
+            Ok::<_, DbError>((updated, deleted))
+        })
+        .await
+    })
+    .await
+    .expect("the task")
+    .expect("the writes");
+    assert!(written.0 > 0 && written.1 > 0, "{written:?}");
 }

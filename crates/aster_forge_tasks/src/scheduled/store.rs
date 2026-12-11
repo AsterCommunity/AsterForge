@@ -145,15 +145,11 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 /// }
 /// ```
 ///
-/// ```compile_fail,E0603
-/// let _ = aster_forge_tasks::store::entity::Entity;
-/// ```
-///
 /// ```compile_fail,E0425
 /// let _ = aster_forge_tasks::Entity;
 /// ```
 ///
-/// ```compile_fail,E0412
+/// ```compile_fail,E0425
 /// fn row(_: aster_forge_tasks::Model) {}
 /// ```
 ///

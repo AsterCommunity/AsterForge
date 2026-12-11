@@ -39,6 +39,11 @@
 //!   `SmtpFailure::refused` fails or retries the row as the server's refusal would.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 /// The row `id` as a [`MailOutboxEntry`], read with SQL on `db` (a connection the store never
 /// used).

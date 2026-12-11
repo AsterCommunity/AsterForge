@@ -1,5 +1,11 @@
 //! Contract tests for response representation: entity tags, timestamps, and header emission.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::significant_drop_in_scrutinee,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::VecDeque;
 use std::pin::Pin;

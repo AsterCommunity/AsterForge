@@ -363,7 +363,10 @@ impl<H: MailOutboxHandler + 'static> TaskConsumer for OutboxRunner<H> {
     fn error_kind(&self, error: &Self::Error) -> &'static str {
         match error {
             MailOutboxStoreError::Clock(_) => "clock",
-            _ => "database",
+            MailOutboxStoreError::InvalidEntry { .. }
+            | MailOutboxStoreError::IdempotencyConflict
+            | MailOutboxStoreError::AfterInsert(_)
+            | MailOutboxStoreError::Database(_) => "database",
         }
     }
 

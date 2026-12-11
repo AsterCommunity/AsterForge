@@ -284,7 +284,7 @@ impl NameKeyColumns {
             let mut written = 0_u64;
             for (table, writes) in self.tables.iter().zip(&writes) {
                 table.write(txn, backend, writes).await?;
-                written += u64::try_from(writes.len()).unwrap_or(u64::MAX);
+                written = written.saturating_add(u64::try_from(writes.len()).unwrap_or(u64::MAX));
             }
             Ok::<_, NameKeyColumnsError>(written)
         })

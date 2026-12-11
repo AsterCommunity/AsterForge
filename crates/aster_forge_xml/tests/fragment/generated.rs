@@ -1,4 +1,11 @@
 //! Generated elements in many lexical forms, with `roxmltree` as the reference reader.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::fmt::Write as _;
 
 use proptest::prelude::*;

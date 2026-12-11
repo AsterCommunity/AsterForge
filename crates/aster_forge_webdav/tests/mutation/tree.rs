@@ -1,5 +1,7 @@
 //! The whole-tree attempt: it runs once and first, and only `Declined` continues node by node.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_webdav::{
     methods::mutation::DavMutationOutcome,
     methods::resource::{DavCopyMoveMethod, DavMutationPlanError, plan_copy_move_request},

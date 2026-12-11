@@ -1,5 +1,11 @@
 //! Which URL a failure is reported under: the side of the step it names.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::{
     methods::mutation::DavMutationOutcome, methods::resource::DavMutationFailure,
     ports::backend::DavLockRefusal,

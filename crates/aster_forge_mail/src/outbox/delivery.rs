@@ -114,7 +114,9 @@ impl ClaimSlot {
     /// Closes the slot and returns the outcome of the claim's send (its subject or its error),
     /// or `None` when no send completed.
     fn close(&self) -> Option<Result<String, MailDeliveryError>> {
-        match std::mem::replace(&mut *self.state(), SlotState::Closed) {
+        // The guard ends with this statement: nothing below needs the lock.
+        let outcome = std::mem::replace(&mut *self.state(), SlotState::Closed);
+        match outcome {
             SlotState::Sent(subject) => Some(Ok(subject)),
             SlotState::Failed(error) => Some(Err(error)),
             SlotState::Open | SlotState::Closed => None,

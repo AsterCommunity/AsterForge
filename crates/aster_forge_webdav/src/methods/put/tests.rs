@@ -1,5 +1,10 @@
 //! The PUT planner: content handling, preconditions, and capability snapshots.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::future::Future;
 use std::time::SystemTime;
 

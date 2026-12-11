@@ -2,6 +2,11 @@
 //! with the declarations of [`EntityTable`] applied, built here as a statement before any server
 //! sees it (never by editing captured text).
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::collections::BTreeSet;
 
 use sea_orm_migration::prelude::*;

@@ -9,10 +9,11 @@ use std::time::Duration;
 #[must_use]
 pub fn exponential_delay(initial_delay: Duration, retry_index: u32) -> Duration {
     let mut delay = initial_delay;
-    let mut remaining = retry_index.min(127);
-    while remaining > 0 && delay < Duration::MAX {
+    for _ in 0..retry_index.min(127) {
+        if delay == Duration::MAX {
+            break;
+        }
         delay = delay.saturating_add(delay);
-        remaining -= 1;
     }
     delay
 }

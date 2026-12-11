@@ -121,6 +121,10 @@ impl FromStr for EmailPolicyList {
     /// [`Self::from_items`] does.
     fn from_str(value: &str) -> Result<Self> {
         // serde_json's message quotes parts of the value, so only the rule is reported.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "hiding is the point: serde_json's message quotes parts of the value"
+        )]
         let items = serde_json::from_str::<Vec<String>>(value.trim()).map_err(|_| {
             ValidationError::new(
                 ValidationErrorKind::Malformed,
@@ -135,6 +139,10 @@ impl FromStr for EmailPolicyList {
 impl fmt::Display for EmailPolicyList {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         // A list of strings always serializes.
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`fmt::Error` carries no source, and a list of strings always serializes"
+        )]
         let json = serde_json::to_string(&self.entries()).map_err(|_| fmt::Error)?;
         formatter.write_str(&json)
     }

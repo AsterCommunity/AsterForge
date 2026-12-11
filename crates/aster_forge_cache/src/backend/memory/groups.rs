@@ -182,7 +182,7 @@ impl GroupStore {
     /// lookup that straddles the clear cannot leave a value behind it.
     pub(crate) async fn lookup(&self, group: &CacheGroup, leaf: &str, epoch: u64) -> GroupLookup {
         let levels: Box<[Box<[u8]>]> = group.levels().map(Box::from).collect();
-        let mut tag = Vec::with_capacity(levels.len() + 1);
+        let mut tag = Vec::with_capacity(levels.len().saturating_add(1));
         tag.push(epoch);
         for level in &levels {
             tag.push(self.generation(level).await);

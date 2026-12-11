@@ -64,6 +64,8 @@ fn extend_body_limited(
 
 #[cfg(test)]
 mod tests {
+    #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
     use super::{ResponseBodyError, extend_body_limited, read_reqwest_body_limited};
 
     async fn response_with_body(body: &'static [u8], chunked: bool) -> reqwest::Response {

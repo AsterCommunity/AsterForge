@@ -3,6 +3,11 @@
 //! database on the shared `PostgreSQL` and `MySQL` test containers (feature
 //! `database-container-tests`).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_db::schema::ForgeReady;
 use aster_forge_db_migration::ForgeMigrationsError;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};

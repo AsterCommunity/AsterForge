@@ -66,10 +66,10 @@ pub struct ApiErrorInfo<D = ()> {
 /// ```
 ///
 /// Callers cannot bypass state validation with a struct literal:
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use aster_forge_api::response::ApiResponse;
 /// let response = ApiResponse::<(), u8> {
-///     code: 0, msg: String::new(), data: Some(()), error: None,
+///     code: 0, msg: String::new(), data: Some(()), error: None, ..todo!()
 /// };
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -248,6 +248,15 @@ where
 
 #[cfg(test)]
 mod tests {
+    #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+    #![cfg_attr(
+        all(debug_assertions, feature = "openapi"),
+        expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "test code: a panic fails the test"
+        )
+    )]
+
     use super::*;
     use serde_json::{Value, json};
 

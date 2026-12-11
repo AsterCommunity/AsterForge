@@ -54,6 +54,10 @@ where
             .ok_or(MigrationLockError::UnexpectedResult {
                 step: MigrationLockStep::Acquire,
             })?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "the decode error of this one-column scalar only says it had another type, which `UnexpectedResult` states; its text is the driver's"
+        )]
         let acquired =
             row.try_get_by_index::<bool>(0)
                 .map_err(|_| MigrationLockError::UnexpectedResult {

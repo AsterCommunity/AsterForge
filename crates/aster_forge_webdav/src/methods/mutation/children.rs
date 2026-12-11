@@ -13,20 +13,47 @@ use crate::{
     },
 };
 
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use aster_forge_logging::{debug, warn};
+
 use super::executor::propagate_frame_failure;
 use super::{
-    Child, DavMutationExecutorLimits, DavMutationStop, DavMutationTargetRole, Frame, Work,
-    backend_failure,
+    Child, DavMutationExecutorLimits, DavMutationStop, DavMutationTargetRole, FrameId, Frames,
+    Work, backend_failure,
 };
+
+/// Why the members of one collection could not be read.
+#[derive(Debug)]
+pub(super) enum ChildReadError {
+    /// Listing the collection failed.
+    Page(DavDirectoryReadError),
+    /// The backend listed a member whose name no path accepts (empty, `.`, `..`, a path
+    /// separator, or not UTF-8): the backend's own failure.
+    InvalidChildName(DavPathError),
+}
+
+impl From<DavDirectoryReadError> for ChildReadError {
+    fn from(error: DavDirectoryReadError) -> Self {
+        Self::Page(error)
+    }
+}
+
+impl From<DavBackendError> for ChildReadError {
+    fn from(error: DavBackendError) -> Self {
+        Self::Page(error.into())
+    }
+}
 
 pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>(
     enumerator: &E,
     path: &DavPath,
     cancellation: &C,
     limits: DavMutationExecutorLimits,
-) -> Result<Vec<Child>, DavDirectoryReadError> {
+) -> Result<Vec<Child>, ChildReadError> {
     if cancellation.is_cancelled() {
-        return Err(DavDirectoryReadError::Cancelled);
+        return Err(DavDirectoryReadError::Cancelled.into());
     }
     // The walk knows only the paths below the request's resource: each collection it lists is
     // resolved once, through the one resolution port, never once per page.
@@ -53,16 +80,14 @@ pub(super) async fn read_children<E: DavDirectoryEnumerator, C: DavCancellation>
         {
             // More members than the walk may hold: a traversal bound, which stops the walk as
             // a page limit does.
-            return Err(DavDirectoryReadError::PageLimitExceeded);
+            return Err(DavDirectoryReadError::PageLimitExceeded.into());
         }
         for entry in page.entries {
             let is_collection = entry.metadata().is_dir();
             let name = bytes::Bytes::copy_from_slice(entry.name());
-            let child_path = path.join_child(&name, is_collection).map_err(|_| {
-                DavDirectoryReadError::Backend(crate::ports::backend::DavBackendError::new(
-                    DavBackendErrorKind::Internal,
-                ))
-            })?;
+            let child_path = path
+                .join_child(&name, is_collection)
+                .map_err(ChildReadError::InvalidChildName)?;
             children.push(Child {
                 name,
                 key: bytes::Bytes::copy_from_slice(entry.stable_key()),
@@ -79,34 +104,22 @@ fn merge_transfer_children(
     source: &[Child],
     destination: &[Child],
     depth: usize,
-    frame: usize,
+    frame: FrameId,
 ) -> Result<Vec<Work>, DavPathError> {
     let mut work = Vec::with_capacity(source.len().saturating_add(destination.len()));
-    let mut source_order = (0..source.len()).collect::<Vec<_>>();
-    source_order.sort_unstable_by(|left, right| {
-        source[*left]
-            .namespace_name()
-            .cmp(source[*right].namespace_name())
-            .then_with(|| source[*left].key.cmp(&source[*right].key))
-    });
-    let mut destination_order = (0..destination.len()).collect::<Vec<_>>();
-    destination_order.sort_unstable_by(|left, right| {
-        destination[*left]
-            .namespace_name()
-            .cmp(destination[*right].namespace_name())
-            .then_with(|| destination[*left].key.cmp(&destination[*right].key))
-    });
-    let mut source_index = 0;
-    let mut destination_index = 0;
-    while source_index < source.len() || destination_index < destination.len() {
-        match (
-            source_order
-                .get(source_index)
-                .and_then(|index| source.get(*index)),
-            destination_order
-                .get(destination_index)
-                .and_then(|index| destination.get(*index)),
-        ) {
+    let order = |left: &&Child, right: &&Child| {
+        left.namespace_name()
+            .cmp(right.namespace_name())
+            .then_with(|| left.key.cmp(&right.key))
+    };
+    let mut source_order = source.iter().collect::<Vec<_>>();
+    source_order.sort_unstable_by(order);
+    let mut destination_order = destination.iter().collect::<Vec<_>>();
+    destination_order.sort_unstable_by(order);
+    let mut sources = source_order.into_iter().peekable();
+    let mut destinations = destination_order.into_iter().peekable();
+    loop {
+        match (sources.peek().copied(), destinations.peek().copied()) {
             (Some(source_child), Some(destination_child)) => {
                 match source_child
                     .namespace_name()
@@ -114,7 +127,7 @@ fn merge_transfer_children(
                 {
                     std::cmp::Ordering::Less => {
                         push_source_child(&mut work, destination_root, source_child, depth, frame)?;
-                        source_index += 1;
+                        sources.next();
                     }
                     std::cmp::Ordering::Equal => {
                         push_matching_children(
@@ -125,22 +138,22 @@ fn merge_transfer_children(
                             depth,
                             frame,
                         )?;
-                        source_index += 1;
-                        destination_index += 1;
+                        sources.next();
+                        destinations.next();
                     }
                     std::cmp::Ordering::Greater => {
                         work.push(destination_delete_work(destination_child, depth, frame));
-                        destination_index += 1;
+                        destinations.next();
                     }
                 }
             }
             (Some(source_child), None) => {
                 push_source_child(&mut work, destination_root, source_child, depth, frame)?;
-                source_index += 1;
+                sources.next();
             }
             (None, Some(destination_child)) => {
                 work.push(destination_delete_work(destination_child, depth, frame));
-                destination_index += 1;
+                destinations.next();
             }
             (None, None) => break,
         }
@@ -153,8 +166,8 @@ pub(super) fn merge_transfer_children_or_stop(
     source: &[Child],
     destination: &[Child],
     depth: usize,
-    frame: usize,
-    frames: &mut [Frame],
+    frame: FrameId,
+    frames: &mut Frames,
     stop: &mut Option<DavMutationStop>,
 ) -> Option<Vec<Work>> {
     if let Ok(work) = merge_transfer_children(destination_root, source, destination, depth, frame) {
@@ -171,7 +184,7 @@ fn push_source_child(
     destination_root: &DavPath,
     child: &Child,
     depth: usize,
-    frame: usize,
+    frame: FrameId,
 ) -> Result<(), DavPathError> {
     let destination = destination_root.join_child(&child.name, child.is_collection)?;
     if child.is_collection {
@@ -198,7 +211,7 @@ fn push_matching_children(
     source: &Child,
     destination: &Child,
     depth: usize,
-    frame: usize,
+    frame: FrameId,
 ) -> Result<(), DavPathError> {
     let destination_path = destination_root.join_child(&source.name, source.is_collection)?;
     if source.is_collection {
@@ -227,7 +240,7 @@ fn push_matching_children(
     Ok(())
 }
 
-fn destination_delete_work(child: &Child, depth: usize, frame: usize) -> Work {
+fn destination_delete_work(child: &Child, depth: usize, frame: FrameId) -> Work {
     Work::DeleteNode {
         path: child.path.clone(),
         is_collection: child.is_collection,
@@ -238,29 +251,84 @@ fn destination_delete_work(child: &Child, depth: usize, frame: usize) -> Work {
 }
 
 pub(super) fn record_directory_read_failure(
-    error: DavDirectoryReadError,
+    error: ChildReadError,
     path: DavPath,
-    frame: usize,
-    frames: &mut [Frame],
+    frame: FrameId,
+    frames: &mut Frames,
     failures: &mut Vec<DavMutationFailure>,
     budget: &mut DavTraversalBudget,
     stop: &mut Option<DavMutationStop>,
 ) {
-    match error {
-        DavDirectoryReadError::Cancelled => *stop = Some(DavMutationStop::Cancelled),
-        DavDirectoryReadError::PageLimitExceeded
-        | DavDirectoryReadError::InvalidLimit
-        | DavDirectoryReadError::InvalidPage(_) => {
+    let kind = match error {
+        ChildReadError::Page(DavDirectoryReadError::Cancelled) => {
+            *stop = Some(DavMutationStop::Cancelled);
+            return;
+        }
+        ChildReadError::Page(
+            DavDirectoryReadError::PageLimitExceeded
+            | DavDirectoryReadError::InvalidLimit
+            | DavDirectoryReadError::InvalidPage(_),
+        ) => {
             *stop = Some(DavMutationStop::InsufficientStorage);
+            return;
         }
-        DavDirectoryReadError::Backend(error) => {
-            frames[frame].failed = true;
-            if let Err(error) = budget.record_failure() {
-                *stop = Some(stop_from_traversal(error));
-                return;
+        ChildReadError::Page(DavDirectoryReadError::Backend(error)) => error.kind,
+        ChildReadError::InvalidChildName(error) => {
+            // The backend broke its contract; the rule names no member, so it is safe to log.
+            if INVALID_NAME_WARNINGS.due(Instant::now()) {
+                warn!(
+                    error = &error as &dyn std::error::Error,
+                    "a backend listed a collection member whose name no WebDAV path accepts; the \
+                     collection answers 500"
+                );
+            } else {
+                debug!(
+                    error = &error as &dyn std::error::Error,
+                    "a backend listed a collection member whose name no WebDAV path accepts"
+                );
             }
-            failures.push(backend_failure(path, error.kind));
+            DavBackendErrorKind::Internal
         }
+    };
+    frames.mark_failed(frame);
+    if let Err(error) = budget.record_failure() {
+        *stop = Some(stop_from_traversal(error));
+        return;
+    }
+    failures.push(backend_failure(path, kind));
+}
+
+/// A backend that lists an invalid member name keeps listing it on every walk of the collection,
+/// so the log gets at most one WARN per [`WarnWindow::PERIOD`] for it, and DEBUG in between. The
+/// window re-arms, so a backend that is still broken an hour later warns again, unlike a one-way
+/// switch that would stay silent for the rest of the process.
+static INVALID_NAME_WARNINGS: WarnWindow = WarnWindow::new();
+
+/// At most one `true` per [`Self::PERIOD`] of the monotonic clock.
+struct WarnWindow {
+    last: Mutex<Option<Instant>>,
+}
+
+impl WarnWindow {
+    /// How long a WARN silences the next ones.
+    const PERIOD: Duration = Duration::from_hours(1);
+
+    const fn new() -> Self {
+        Self {
+            last: Mutex::new(None),
+        }
+    }
+
+    /// Whether an occurrence at `now` is logged at WARN (`true`) or DEBUG (`false`).
+    fn due(&self, now: Instant) -> bool {
+        // A poisoned lock only means another thread panicked while it held the timestamp,
+        // which stays valid.
+        let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let due = last.is_none_or(|warned| now.saturating_duration_since(warned) >= Self::PERIOD);
+        if due {
+            *last = Some(now);
+        }
+        due
     }
 }
 
@@ -274,3 +342,6 @@ pub(super) fn stop_from_traversal(error: DavTraversalError) -> DavMutationStop {
         | DavTraversalErrorKind::DepthLimitExceeded => DavMutationStop::InsufficientStorage,
     }
 }
+
+#[cfg(test)]
+mod tests;

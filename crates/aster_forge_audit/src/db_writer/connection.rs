@@ -34,6 +34,10 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
 /// gives the attempt up after a minute. Runs in each attempt's transaction; on `PostgreSQL` it
 /// ends with it, so a shared server connection behind a pooler keeps its own settings. The lock
 /// limit is the shorter one, so a lock wait is reported as one.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 const fn statement_limits(backend: DatabaseBackend) -> Option<&'static str> {
     match backend {
         DatabaseBackend::Postgres => Some(
@@ -64,6 +68,10 @@ pub(super) struct WriterConnection {
 
 /// Closes a pool for new work at once, and waits a moment for what still uses its connection.
 async fn close(database: &DatabaseConnection) {
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a best-effort close of a pool given up on: neither its error nor the timeout leaves anything to do"
+    )]
     let _ = tokio::time::timeout(CLOSE_TIMEOUT, database.close_by_ref()).await;
 }
 
@@ -146,10 +154,15 @@ impl WriterConnection {
             result
         };
         let task = tokio::spawn(attempt.in_current_span().with_current_dispatch());
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "the limit is at most `MAX_UNANSWERED_LIMIT` (one hour), so an instant read now plus it cannot overflow"
+        )]
+        let deadline = Instant::now() + limit;
         *self.last() = Some(Attempt {
             database,
             task: task.abort_handle(),
-            deadline: Instant::now() + limit,
+            deadline,
             limit,
             closed: false,
         });

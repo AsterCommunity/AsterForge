@@ -541,6 +541,11 @@ fn write_status<W: Write>(
     writer: &mut XmlStreamWriter<TrackingWriter<W>>,
     status: u16,
 ) -> Result<(), DavComposeError> {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`InvalidStatusCode` only says the number is no status code, which the variant \
+                  states"
+    )]
     let status = StatusCode::from_u16(status).map_err(|_| DavComposeError::InvalidStatusCode)?;
     let line = format!(
         "HTTP/1.1 {} {}",
@@ -665,10 +670,12 @@ impl Write for ChunkBuffer {
     fn write(&mut self, mut buffer: &[u8]) -> io::Result<usize> {
         let input_len = buffer.len();
         while !buffer.is_empty() {
-            let remaining = self.chunk_bytes - self.current.len();
-            let take = remaining.min(buffer.len());
-            self.current.extend_from_slice(&buffer[..take]);
-            buffer = &buffer[take..];
+            // A full chunk moves to `ready` at once, so `current` stays below `chunk_bytes` and
+            // this never saturates.
+            let remaining = self.chunk_bytes.saturating_sub(self.current.len());
+            let (head, rest) = buffer.split_at(remaining.min(buffer.len()));
+            self.current.extend_from_slice(head);
+            buffer = rest;
             if self.current.len() == self.chunk_bytes {
                 self.ready.push_back(self.current.split().freeze());
             }

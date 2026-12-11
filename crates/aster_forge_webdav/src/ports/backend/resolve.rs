@@ -31,7 +31,7 @@ pub trait DavTarget: Send + Sync {
 ///
 /// A backend cannot report an unmapped path as an error:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use aster_forge_webdav::ports::backend::DavResolveError;
 /// let _ = DavResolveError::NotFound;
 /// ```
@@ -114,7 +114,7 @@ pub trait DavResolve: Send + Sync {
 /// assert_eq!(head.target().as_str(), "/a.txt");
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0616
 /// use aster_forge_webdav::{path::DavPath, wire::request::{DavMethod, DavRequestHead, DavRequestOrigin}};
 /// let origin: DavRequestOrigin = "https://dav.example".parse().unwrap();
 /// let uri = "/webdav/a.txt".parse().unwrap();
@@ -124,7 +124,7 @@ pub trait DavResolve: Send + Sync {
 /// head.target = DavPath::new("/destination.txt").unwrap();
 /// ```
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
 /// use aster_forge_webdav::{path::DavPath, wire::request::{DavRequestOrigin, DavRequestTarget}};
 /// let origin: DavRequestOrigin = "https://dav.example".parse().unwrap();
 /// let forged = DavRequestTarget {

@@ -10,6 +10,11 @@
 //!
 //! [`DavWriteSystem`]: aster_forge_webdav::ports::backend::DavWriteSystem
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::{
     discovery::capability::{
         DavCapabilityDeclaration, DavCapabilitySnapshot, DavPartialPutCapability,

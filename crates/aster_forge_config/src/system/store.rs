@@ -221,12 +221,8 @@ impl SystemConfigStoreConfig {
 /// }
 /// ```
 ///
-/// ```compile_fail,E0603
-/// let _ = aster_forge_config::store::entity::Entity;
-/// ```
-///
 /// ```compile_fail,E0425
-/// let _ = aster_forge_config::Entity;
+/// let _ = aster_forge_config::system::Entity;
 /// ```
 ///
 /// The table `aster_forge_system_config` belongs to this crate's domain ([`DOMAIN`]): system

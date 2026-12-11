@@ -2,6 +2,8 @@
 //! row at its first attempt, a transient refusal or a connection failure is retried with the
 //! backoff, and neither the stored error nor the logs carry the server's text or the recipient.
 
+#![expect(clippy::map_err_ignore, reason = "test code: a panic fails the test")]
+
 use std::sync::Mutex;
 
 use super::ports::{deadline_in, dispatch};

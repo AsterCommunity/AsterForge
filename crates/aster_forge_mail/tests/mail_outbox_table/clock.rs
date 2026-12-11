@@ -1,5 +1,10 @@
 //! Fresh reads, leap seconds, broken or backward clocks and failures after the insert.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 fn utc(text: &str) -> DateTime<Utc> {

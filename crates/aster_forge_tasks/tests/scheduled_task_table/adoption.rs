@@ -1,5 +1,10 @@
 //! Adopting the legacy scheduled-task table.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A shipped product migration creating the legacy table with the frozen builders.

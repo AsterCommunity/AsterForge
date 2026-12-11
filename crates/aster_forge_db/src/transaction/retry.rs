@@ -148,6 +148,10 @@ impl TransactionEffects for () {
     async fn finish(self, _outcome: TransactionOutcome) {}
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the source, the effects, the callbacks, `T` and `E` are, which the caller chooses"
+)]
 async fn run_attempts<'env, S, X, M, F, T, E, P>(
     db: &'env S,
     config: &RetryConfig,
@@ -196,7 +200,13 @@ where
     // SQLite, or a cut between attempts: nothing to cancel, and the attempt is dropped at once,
     // which rolls it back.
     if let (Some(session), Some(pool)) = (cut.fire(), db.connection().cancel_pool()) {
-        grace_end += CANCEL_GRACE;
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "a monotonic instant read now plus a constant of seconds cannot overflow"
+        )]
+        {
+            grace_end += CANCEL_GRACE;
+        }
         let cancelled = tokio::time::timeout_at(grace_end, session.cancel(pool)).await;
         let reason = match &cancelled {
             Ok(Ok(())) => None,
@@ -217,6 +227,10 @@ where
     }
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the source, the effects, the callbacks, `T` and `E` are, which the caller chooses"
+)]
 async fn attempts<'env, S, X, M, F, T, E, P>(
     db: &'env S,
     config: &RetryConfig,
@@ -294,7 +308,7 @@ where
                     return Err(error);
                 };
                 tokio::time::sleep(delay).await;
-                attempt += 1;
+                attempt = attempt.saturating_add(1);
             }
         }
     }

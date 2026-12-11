@@ -329,10 +329,10 @@ impl DavMethodSet {
     #[must_use]
     pub const fn from_methods(methods: &[DavMethod]) -> Self {
         let mut set = Self::empty();
-        let mut index = 0;
-        while index < methods.len() {
-            set = set.with(methods[index]);
-            index += 1;
+        let mut rest = methods;
+        while let [method, tail @ ..] = rest {
+            set = set.with(*method);
+            rest = tail;
         }
         set
     }
@@ -378,7 +378,7 @@ impl DavMethodSet {
     pub const fn iter(self) -> DavMethodSetIter {
         DavMethodSetIter {
             set: self,
-            index: 0,
+            remaining: &DavMethod::ALL,
         }
     }
 
@@ -400,18 +400,18 @@ impl DavMethodSet {
 #[derive(Debug, Clone)]
 pub struct DavMethodSetIter {
     set: DavMethodSet,
-    index: usize,
+    /// The methods not visited yet, in [`DavMethod::ALL`] order.
+    remaining: &'static [DavMethod],
 }
 
 impl Iterator for DavMethodSetIter {
     type Item = DavMethod;
 
     fn next(&mut self) -> Option<Self::Item> {
-        while self.index < DavMethod::ALL.len() {
-            let method = DavMethod::ALL[self.index];
-            self.index += 1;
-            if self.set.contains(method) {
-                return Some(method);
+        while let [method, rest @ ..] = self.remaining {
+            self.remaining = rest;
+            if self.set.contains(*method) {
+                return Some(*method);
             }
         }
         None
@@ -514,6 +514,11 @@ impl DavRequestHead {
         let relative = strip_mount_prefix(uri.path(), mount_path).ok_or_else(|| {
             DavProtocolError::bad_request("Request target must stay under WebDAV prefix")
         })?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "an invalid path is the fixed 400 message `DavProtocolError` holds; the \
+                      `DavPathError` rule is not part of the response"
+        )]
         let target = DavPath::new(relative)
             .map_err(|_| DavProtocolError::bad_request("Invalid request path"))?;
         Ok(DavRequestTarget {
@@ -533,23 +538,61 @@ impl DavRequestHead {
         request_target: &DavRequestTarget<'_>,
         headers: &HeaderMap,
     ) -> Result<Self, DavProtocolError> {
-        let depth = match method {
-            DavMethod::Propfind => Some(parse_propfind_depth(headers)?),
-            DavMethod::Copy => Some(parse_copy_depth(headers)?),
-            DavMethod::Move => Some(parse_move_depth(headers)?),
-            DavMethod::Delete => Some(parse_delete_depth(headers)?),
-            _ => None,
+        let destination = || {
+            destination_relative_path(headers, request_target.mount_path, &request_target.origin)
         };
-        let (overwrite, destination) = match method {
-            DavMethod::Copy | DavMethod::Move => (
-                parse_overwrite(headers)?,
-                Some(destination_relative_path(
-                    headers,
-                    request_target.mount_path,
-                    &request_target.origin,
-                )?),
+        // Each header is parsed in the order `Depth`, `Overwrite`, `Destination`, so the first
+        // invalid one is the one reported.
+        let (depth, overwrite, destination) = match method {
+            DavMethod::Propfind => (
+                Some(parse_propfind_depth(headers)?),
+                DavOverwrite::Allowed,
+                None,
             ),
-            _ => (DavOverwrite::Allowed, None),
+            DavMethod::Copy => (
+                Some(parse_copy_depth(headers)?),
+                parse_overwrite(headers)?,
+                Some(destination()?),
+            ),
+            DavMethod::Move => (
+                Some(parse_move_depth(headers)?),
+                parse_overwrite(headers)?,
+                Some(destination()?),
+            ),
+            DavMethod::Delete => (
+                Some(parse_delete_depth(headers)?),
+                DavOverwrite::Allowed,
+                None,
+            ),
+            DavMethod::Options
+            | DavMethod::Proppatch
+            | DavMethod::Get
+            | DavMethod::Head
+            | DavMethod::Put
+            | DavMethod::Patch
+            | DavMethod::Mkcol
+            | DavMethod::Lock
+            | DavMethod::Unlock
+            | DavMethod::Acl
+            | DavMethod::Report
+            | DavMethod::VersionControl
+            | DavMethod::Checkout
+            | DavMethod::Checkin
+            | DavMethod::Uncheckout
+            | DavMethod::Mkworkspace
+            | DavMethod::Update
+            | DavMethod::Label
+            | DavMethod::Merge
+            | DavMethod::BaselineControl
+            | DavMethod::Mkactivity
+            | DavMethod::Search
+            | DavMethod::Orderpatch
+            | DavMethod::Mkredirectref
+            | DavMethod::Updateredirectref
+            | DavMethod::Bind
+            | DavMethod::Unbind
+            | DavMethod::Rebind
+            | DavMethod::Post => (None, DavOverwrite::Allowed, None),
         };
 
         Ok(Self {

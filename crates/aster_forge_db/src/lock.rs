@@ -81,7 +81,7 @@
 //!
 //! ```compile_fail,E0451
 //! fn forge(row: u32) -> aster_forge_db::lock::Locked<'static, u32> {
-//!     aster_forge_db::lock::Locked { row, txn: std::marker::PhantomData }
+//!     aster_forge_db::lock::Locked { row, txn: std::marker::PhantomData, ..todo!() }
 //! }
 //! ```
 //!

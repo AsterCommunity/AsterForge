@@ -334,7 +334,8 @@ where
         state.current_cursor = None;
     }
     state.finished = !has_more;
-    state.pages_read += 1;
+    // Below `maximum_pages` (checked above), so this never saturates.
+    state.pages_read = state.pages_read.saturating_add(1);
     Ok(Some(DavValidatedDirectoryPage {
         entries: page.entries,
         has_more,

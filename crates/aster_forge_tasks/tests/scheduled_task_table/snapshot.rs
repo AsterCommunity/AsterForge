@@ -1,6 +1,11 @@
 //! The test-support read `find` (feature `test-support`): a catalogued task's state through every
 //! step a runtime takes.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_tasks::ScheduledTaskSnapshot;
 
 use super::*;

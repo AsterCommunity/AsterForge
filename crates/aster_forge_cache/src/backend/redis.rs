@@ -54,7 +54,7 @@ pub(crate) const GCRA_KEY_PREFIX: &[u8] = b"\xff\xfeaster-forge-gcra\0";
 
 /// The Redis key of a GCRA bucket.
 fn gcra_redis_key(key: &str) -> Vec<u8> {
-    let mut redis_key = Vec::with_capacity(GCRA_KEY_PREFIX.len() + key.len());
+    let mut redis_key = Vec::with_capacity(GCRA_KEY_PREFIX.len().saturating_add(key.len()));
     redis_key.extend_from_slice(GCRA_KEY_PREFIX);
     redis_key.extend_from_slice(key.as_bytes());
     redis_key

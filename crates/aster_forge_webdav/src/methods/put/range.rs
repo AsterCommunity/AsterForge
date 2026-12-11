@@ -58,7 +58,7 @@ where
         DavRangeStart::End => Some(current),
     };
     let Some(offset) = offset else {
-        let _ = handle.abort().await;
+        super::abandon(handle.abort()).await;
         return no_store_empty_response(StatusCode::RANGE_NOT_SATISFIABLE);
     };
     let mut written = 0_u64;
@@ -82,12 +82,12 @@ where
         };
         if let Some(response) = failure {
             // Nothing was committed; dropping the handle cleans up too.
-            let _ = handle.abort().await;
+            super::abandon(handle.abort()).await;
             return response;
         }
     }
     if written != length {
-        let _ = handle.abort().await;
+        super::abandon(handle.abort()).await;
         return mismatch();
     }
     match handle.finish().await {

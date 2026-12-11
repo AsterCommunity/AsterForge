@@ -20,7 +20,10 @@ use crate::{
 
 mod children;
 mod executor;
+mod frames;
 mod tree;
+
+use frames::{FrameId, Frames};
 
 pub use executor::execute_recursive_mutation;
 pub use tree::{DavTreeTransfer, DavTreeTransferOutcome};
@@ -178,7 +181,15 @@ impl DavMutationStepError {
     ) -> Self {
         match error.kind {
             DavBackendErrorKind::QuotaExceeded => Self::QuotaExceeded { role },
-            kind => Self::status(role, backend_status(kind).as_u16()),
+            kind @ (DavBackendErrorKind::NotFound
+            | DavBackendErrorKind::Forbidden
+            | DavBackendErrorKind::Conflict
+            | DavBackendErrorKind::AlreadyExists
+            | DavBackendErrorKind::StorageLimit
+            | DavBackendErrorKind::PayloadTooLarge
+            | DavBackendErrorKind::InvalidInput
+            | DavBackendErrorKind::Unsupported
+            | DavBackendErrorKind::Internal) => Self::status(role, backend_status(kind).as_u16()),
         }
     }
 
@@ -240,7 +251,17 @@ fn lock_side(
 fn backend_failure(path: DavPath, kind: DavBackendErrorKind) -> DavMutationFailure {
     match kind {
         DavBackendErrorKind::QuotaExceeded => DavMutationFailure::quota_exceeded(path),
-        kind => DavMutationFailure::status(path, backend_status(kind).as_u16()),
+        kind @ (DavBackendErrorKind::NotFound
+        | DavBackendErrorKind::Forbidden
+        | DavBackendErrorKind::Conflict
+        | DavBackendErrorKind::AlreadyExists
+        | DavBackendErrorKind::StorageLimit
+        | DavBackendErrorKind::PayloadTooLarge
+        | DavBackendErrorKind::InvalidInput
+        | DavBackendErrorKind::Unsupported
+        | DavBackendErrorKind::Internal) => {
+            DavMutationFailure::status(path, backend_status(kind).as_u16())
+        }
     }
 }
 
@@ -459,13 +480,13 @@ enum Work {
         source: DavPath,
         destination: DavPath,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     TransferFile {
         source: DavPath,
         destination: DavPath,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     /// RFC 4918 §9.8.4 and §9.9.3: `Overwrite: T` deletes the destination `collection`, then
     /// the source file is transferred to `file`, the same member's non-collection path.
@@ -474,36 +495,30 @@ enum Work {
         collection: DavPath,
         file: DavPath,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     DeleteNode {
         path: DavPath,
         is_collection: bool,
         role: DavMutationTargetRole,
         depth: usize,
-        parent: Option<usize>,
+        parent: Option<FrameId>,
     },
     FinalizeTransfer {
         source: DavPath,
-        frame: usize,
+        frame: FrameId,
     },
     FinalizeFileReplacement {
         source: DavPath,
         file: DavPath,
         depth: usize,
-        frame: usize,
+        frame: FrameId,
     },
     FinalizeDelete {
         path: DavPath,
         role: DavMutationTargetRole,
-        frame: usize,
+        frame: FrameId,
     },
-}
-
-#[derive(Debug, Clone, Copy)]
-struct Frame {
-    parent: Option<usize>,
-    failed: bool,
 }
 
 /// Composes the canonical response for a recursive mutation outcome.
@@ -518,14 +533,14 @@ pub fn mutation_outcome_response(
 ) -> Result<DavResponse, DavMutationComposeError> {
     let stop_status = outcome.stop.map(stop_status);
     let partial_execution = outcome.progress.completed_mutations != 0;
-    let request_failure = !partial_execution
+    if !partial_execution
         && outcome.stop.is_none()
-        && outcome.failures.len() == 1
+        && let [failure] = outcome.failures.as_slice()
         && [&outcome.request_target, &outcome.source]
             .iter()
-            .any(|path| same_resource_path(outcome.failures[0].path().as_str(), path.as_str()));
-    if request_failure {
-        return direct_failure_response(prefix, &outcome.failures[0]);
+            .any(|path| same_resource_path(failure.path().as_str(), path.as_str()))
+    {
+        return direct_failure_response(prefix, failure);
     }
     if !outcome.failures.is_empty() || stop_status.is_some_and(|_| partial_execution) {
         let mut failures = outcome.failures.clone();
@@ -606,10 +621,8 @@ mod tests {
             path: DavPath::new("/destination/item").unwrap(),
             is_collection: false,
         };
-        let mut frames = [Frame {
-            parent: None,
-            failed: false,
-        }];
+        let mut frames = Frames::default();
+        let frame = frames.push(None);
         let mut stop = None;
 
         let work = merge_transfer_children_or_stop(
@@ -617,7 +630,7 @@ mod tests {
             &[source],
             &[destination],
             1,
-            0,
+            frame,
             &mut frames,
             &mut stop,
         );

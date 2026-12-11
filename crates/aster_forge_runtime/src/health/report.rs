@@ -69,7 +69,9 @@ impl HealthComponentDetailValue {
     pub fn as_text(&self) -> Option<&str> {
         match self {
             Self::Text(value) => Some(value),
-            _ => None,
+            Self::Integer(_) | Self::Unsigned(_) | Self::Boolean(_) | Self::DurationMillis(_) => {
+                None
+            }
         }
     }
 
@@ -78,7 +80,7 @@ impl HealthComponentDetailValue {
     pub const fn as_integer(&self) -> Option<i64> {
         match self {
             Self::Integer(value) => Some(*value),
-            _ => None,
+            Self::Text(_) | Self::Unsigned(_) | Self::Boolean(_) | Self::DurationMillis(_) => None,
         }
     }
 
@@ -87,7 +89,7 @@ impl HealthComponentDetailValue {
     pub const fn as_unsigned(&self) -> Option<u64> {
         match self {
             Self::Unsigned(value) => Some(*value),
-            _ => None,
+            Self::Text(_) | Self::Integer(_) | Self::Boolean(_) | Self::DurationMillis(_) => None,
         }
     }
 
@@ -96,7 +98,7 @@ impl HealthComponentDetailValue {
     pub const fn as_boolean(&self) -> Option<bool> {
         match self {
             Self::Boolean(value) => Some(*value),
-            _ => None,
+            Self::Text(_) | Self::Integer(_) | Self::Unsigned(_) | Self::DurationMillis(_) => None,
         }
     }
 
@@ -105,7 +107,7 @@ impl HealthComponentDetailValue {
     pub const fn as_duration_millis(&self) -> Option<u64> {
         match self {
             Self::DurationMillis(value) => Some(*value),
-            _ => None,
+            Self::Text(_) | Self::Integer(_) | Self::Unsigned(_) | Self::Boolean(_) => None,
         }
     }
 
