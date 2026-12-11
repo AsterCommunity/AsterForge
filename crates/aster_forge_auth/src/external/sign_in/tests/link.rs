@@ -18,7 +18,15 @@ async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof 
     let now = aster_forge_db::clock::Clock::new(Arc::new(SystemClock) as Arc<dyn TimeSource>)
         .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
         .expect("now");
-    let signed_in = now - chrono::TimeDelta::seconds(ago);
+    session_at(world, account, now - chrono::TimeDelta::seconds(ago)).await
+}
+
+/// A session of `account` issued the real way, signed in at `signed_in`.
+pub(super) async fn session_at(
+    world: &World,
+    account: &Account,
+    signed_in: chrono::DateTime<chrono::Utc>,
+) -> SessionProof {
     let clock: Arc<dyn TimeSource> = Arc::new(ManualClock::new(signed_in));
     let ready = migrate_at(&world.db, clock.clone()).await;
     let accounts = AccountStore::connect(&ready, ()).expect("store");

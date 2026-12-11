@@ -19,6 +19,10 @@ use aster_forge_external_auth::flow::ExternalAuthProfile;
 /// How long a pending flow (linking, the mail step) waits: 15 minutes.
 const PENDING_FLOW_SECS: u32 = 900;
 
+// A pending flow's first lifetime stays within the cap its extensions keep to, which the
+// browser's cookie covers (`LoginStart::cookie_max_age`).
+const _: () = assert!(PENDING_FLOW_SECS <= super::mail_step::STEP_CAP_SECS);
+
 /// A pending flow's public token: the mail step or the link page continues with it (K8), in the
 /// browser that started the sign-in. `Debug` hides it.
 #[derive(Clone, PartialEq, Eq)]

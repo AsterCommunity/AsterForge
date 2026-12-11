@@ -464,7 +464,7 @@ pub(super) async fn deleted_accounts_page_and_label(backend: Backend) {
         pages += 1;
         assert!(pages <= 10, "the cursor moves on: {seen:?}");
         let page = store
-            .page_deleted_in(&db, 1, cursor)
+            .page_deleted_in(&db, 1, cursor.as_ref())
             .await
             .expect("deleted page");
         assert_eq!(page.total, 4, "three here and the one `seven` deleted");
