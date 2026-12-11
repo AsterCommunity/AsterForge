@@ -371,13 +371,10 @@ fn transition_invariants(
 ) {
     let effects = &transition.effects;
     // Only a creation makes an account live from none, and a creation only that.
-    if let Event::Create(new) = event {
-        creation_invariants(state, new, transition, context);
-        return;
-    }
-    if let Event::AcceptInvitation = event {
-        acceptance_invariants(state, transition, context);
-        return;
+    match event {
+        Event::Create(new) => return creation_invariants(state, new, transition, context),
+        Event::AcceptInvitation => return acceptance_invariants(state, transition, context),
+        _ => {}
     }
     // No other event makes an account live from none, none makes a deleted one live, and only a
     // deletion makes a live one deleted.

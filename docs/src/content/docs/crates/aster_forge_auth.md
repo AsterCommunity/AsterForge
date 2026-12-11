@@ -679,7 +679,17 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 
 邀请生命周期（`accounts::lifecycle::invitation::next`，纯函数，下表由测试生成，`ASTER_FORGE_UPDATE_INVITATION_TABLE=1` 重写）：
 
-<!-- invitation-table:start --><!-- invitation-table:end -->
+<!-- invitation-table:start -->
+
+| State | Issue (Nobody) | Issue (LiveAccount) | Supersede | Revoke | Accept |
+| --- | --- | --- | --- | --- | --- |
+| Absent | → Pending; Insert, MailLink | refused: EmailTaken | refused: NotPending | refused: NotPending | refused: NotPending |
+| Pending | refused: Exists | refused: Exists | → Revoked; End, RevokeLink | → Revoked; End, RevokeLink | → Accepted; End, ConsumeLink |
+| Expired | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+| Accepted | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+| Revoked | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+
+<!-- invitation-table:end -->
 
 ### 密码重置确认（`flows`）
 
@@ -846,6 +856,15 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | State | Outcome |
 | --- | --- |
 | Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(must_change_password: true); audit admin_created |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Accept an invitation
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, Proven, Set, email change None, access review Done; write Create(must_change_password: false), Prove; audit created_through_invitation |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
