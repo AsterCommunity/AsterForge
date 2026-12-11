@@ -8,7 +8,7 @@ use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
@@ -21,16 +21,18 @@ use crate::system::registry::{ConfigSeedRecord, StoreRegistry};
 use crate::{
     ConfigCoreError,
     system::{
-        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigValueType,
-        ConfigVisibility, StorageValue, SystemConfigEntry,
+        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigVisibility,
+        StorageValue, SystemConfigEntry,
     },
 };
 
 pub(crate) mod entity;
+mod rows;
 #[cfg(feature = "test-support")]
 mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
+use rows::{custom_row, seed_row, system_row};
 
 /// The config domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.config/<entry>`) and [`SystemConfigStore`]'s `ForgeStore::DOMAIN`.
@@ -38,6 +40,11 @@ pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.config");
 
 /// The most rows one [`SystemConfigStore::list_page`] returns.
 pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
+
+/// The longest value a config row stores, in bytes: what a `MySQL` `text` holds (`PostgreSQL` and
+/// `SQLite` hold more, and every backend refuses past it alike). A longer value is refused with
+/// [`SystemConfigStoreError::ValueTooLarge`] before it is written.
+pub const SYSTEM_CONFIG_VALUE_MAX_BYTES: usize = 65_535;
 
 /// Errors returned by [`SystemConfigStore`]. Match on the variant; the display text is for logs.
 #[derive(Debug, thiserror::Error)]
@@ -88,6 +95,15 @@ pub enum SystemConfigStoreError {
     SensitivityRemoval {
         /// The sensitive key.
         key: String,
+    },
+    /// The value is longer than a config row stores ([`SYSTEM_CONFIG_VALUE_MAX_BYTES`]), refused
+    /// before it is written, on every backend alike. Nothing was written.
+    #[error("the value of config '{key}' is longer than {max_bytes} bytes")]
+    ValueTooLarge {
+        /// The value's key.
+        key: String,
+        /// The maximum length in bytes.
+        max_bytes: usize,
     },
     /// The registry's defaults are invalid (a setting's write check or a dependency validator
     /// rejected one).
@@ -469,9 +485,10 @@ impl SystemConfigStore {
     ///
     /// # Errors
     ///
-    /// [`SystemConfigStoreError::ForeignCheckedValue`] for a checked value another registry made
-    /// and [`SystemConfigStoreError::RegisteredKeyAsCustom`] for a custom value of a key the
-    /// store's registry declares, both before any statement;
+    /// [`SystemConfigStoreError::ValueTooLarge`] for a value over
+    /// [`SYSTEM_CONFIG_VALUE_MAX_BYTES`], [`SystemConfigStoreError::ForeignCheckedValue`] for a
+    /// checked value another registry made and [`SystemConfigStoreError::RegisteredKeyAsCustom`]
+    /// for a custom value of a key the store's registry declares, all before any statement;
     /// [`SystemConfigStoreError::SensitivityOnSystemKey`] and
     /// [`SystemConfigStoreError::SensitivityRemoval`] for a refused sensitivity;
     /// [`SystemConfigStoreError::KeyNotFound`] when the row vanished twice between the insert
@@ -566,6 +583,7 @@ impl SystemConfigStore {
         let value = check_in(txn, registry, key, &rewritten)
             .await?
             .into_stored();
+        check_value_size(key, &value)?;
         if value == existing.value {
             return Ok(false);
         }
@@ -596,6 +614,9 @@ impl SystemConfigStore {
             .registry
             .default_seed_records()
             .map_err(SystemConfigStoreError::InvalidRegistry)?;
+        for seed in &seeds {
+            check_value_size(&seed.key, &seed.value)?;
+        }
         let (report, deleted_keys) = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, clock, config, seeds).await
         })
@@ -641,6 +662,7 @@ impl SystemConfigStore {
         let clock = &self.clock;
         transaction::with_transaction(&self.db, async |txn| {
             let value = check_in(txn, registry, key, value).await?.into_stored();
+            check_value_size(key, &value)?;
             // A placeholder: an inserted row gets its time from `stamp`, after the insert.
             let row = system_row(definition, value, DateTime::UNIX_EPOCH, None);
             match lock::insert_locked(txn, row).await.map_err(database)? {
@@ -653,6 +675,17 @@ impl SystemConfigStore {
         })
         .await
     }
+}
+
+/// Refuses a value longer than a config row stores ([`SYSTEM_CONFIG_VALUE_MAX_BYTES`]).
+fn check_value_size(key: &str, value: &str) -> Result<()> {
+    if value.len() > SYSTEM_CONFIG_VALUE_MAX_BYTES {
+        return Err(SystemConfigStoreError::ValueTooLarge {
+            key: key.to_owned(),
+            max_bytes: SYSTEM_CONFIG_VALUE_MAX_BYTES,
+        });
+    }
+    Ok(())
 }
 
 /// `value` of the registered `key`, checked by `registry` in `txn`: against the rows of `txn` when
@@ -773,6 +806,7 @@ async fn upsert_row(
     // A placeholder: an inserted row gets its time from `stamp`, after the insert.
     let now = DateTime::UNIX_EPOCH;
     let (key, value) = (request.value.key(), request.value.as_str());
+    check_value_size(key, value)?;
     let definition = registry.get(key);
     // The value comes from the registry that made it; the row's metadata from this store's.
     match (&request.value, definition) {
@@ -917,74 +951,6 @@ async fn ensure_defaults_in(
 fn key_not_found(key: &str) -> SystemConfigStoreError {
     SystemConfigStoreError::KeyNotFound {
         key: key.to_owned(),
-    }
-}
-
-/// Inserts `row` unless its key exists; returns whether it inserted.
-fn system_row(
-    definition: &ConfigDefinition,
-    value: String,
-    now: DateTime<Utc>,
-    updated_by: Option<i64>,
-) -> ActiveModel {
-    ActiveModel {
-        key: Set(definition.key().to_owned()),
-        value: Set(value),
-        value_type: Set(definition.value_type()),
-        requires_restart: Set(definition.requires_restart()),
-        is_sensitive: Set(definition.is_sensitive()),
-        source: Set(ConfigSource::System),
-        visibility: Set(definition.visibility()),
-        namespace: Set(String::new()),
-        category: Set(definition.category().to_owned()),
-        description: Set(definition.description().to_owned()),
-        updated_at: Set(now),
-        updated_by: Set(updated_by),
-        ..Default::default()
-    }
-}
-
-/// A seed's row, dated at the epoch until it is stamped after its insert.
-fn seed_row(seed: ConfigSeedRecord) -> ActiveModel {
-    ActiveModel {
-        key: Set(seed.key),
-        value: Set(seed.value),
-        value_type: Set(seed.value_type),
-        requires_restart: Set(seed.requires_restart),
-        is_sensitive: Set(seed.is_sensitive),
-        source: Set(seed.source),
-        visibility: Set(seed.visibility),
-        namespace: Set(String::new()),
-        category: Set(seed.category),
-        description: Set(seed.description),
-        updated_at: Set(DateTime::UNIX_EPOCH),
-        updated_by: Set(None),
-        ..Default::default()
-    }
-}
-
-fn custom_row(
-    key: &str,
-    value: String,
-    visibility: ConfigVisibility,
-    is_sensitive: bool,
-    now: DateTime<Utc>,
-    updated_by: Option<i64>,
-) -> ActiveModel {
-    ActiveModel {
-        key: Set(key.to_owned()),
-        value: Set(value),
-        value_type: Set(ConfigValueType::String),
-        requires_restart: Set(false),
-        is_sensitive: Set(is_sensitive),
-        source: Set(ConfigSource::Custom),
-        visibility: Set(visibility),
-        namespace: Set(String::new()),
-        category: Set(String::new()),
-        description: Set(String::new()),
-        updated_at: Set(now),
-        updated_by: Set(updated_by),
-        ..Default::default()
     }
 }
 

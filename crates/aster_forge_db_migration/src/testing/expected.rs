@@ -16,8 +16,9 @@ use sea_orm_migration::sea_orm::{DatabaseBackend, EntityTrait, Schema};
 use crate::ForgeForeignKey;
 
 /// One table as its entity describes it, plus what the entity cannot express and its migration
-/// entries create: named indexes, byte-wise key columns, foreign keys to tables whose entity
-/// another crate keeps private, and named check constraints.
+/// entries create: named indexes, byte-wise key columns, large text columns (`mediumtext` on
+/// `MySQL`), foreign keys to tables whose entity another crate keeps private, and named check
+/// constraints.
 ///
 /// ```ignore
 /// EntityTable::of::<entity::Entity>()

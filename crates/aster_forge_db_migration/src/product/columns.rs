@@ -77,24 +77,6 @@ fn json_text_column_for_final_schema_backend<T: IntoIden>(
     column
 }
 
-/// Builds a nullable JSON-text column suitable for a later data backfill, in the large size class
-/// as [`json_text_column_for_final_schema`].
-pub fn nullable_json_text_column_for_backfill<T: IntoIden>(
-    manager: &SchemaManager<'_>,
-    name: T,
-) -> ColumnDef {
-    nullable_json_text_column_for_backfill_backend(manager.get_database_backend(), name)
-}
-
-fn nullable_json_text_column_for_backfill_backend<T: IntoIden>(
-    backend: DatabaseBackend,
-    name: T,
-) -> ColumnDef {
-    let mut column = ColumnDef::new_with_type(name, crate::ddl::large_text_type(backend));
-    column.null();
-    column
-}
-
 #[cfg(test)]
 mod tests {
     use sea_orm_migration::sea_query::{
@@ -205,23 +187,18 @@ mod tests {
     }
 
     #[test]
-    fn nullable_json_backfill_column_stays_nullable() {
+    fn a_large_text_for_a_backfill_stays_nullable() {
         let sql = create_table_sql(
             DatabaseBackend::Postgres,
-            nullable_json_text_column_for_backfill_backend(
-                DatabaseBackend::Postgres,
-                ExampleTable::Options,
-            ),
+            crate::ddl::large_text(DatabaseBackend::Postgres, ExampleTable::Options),
         );
         assert!(sql.contains("\"options\" text"), "{sql}");
         assert!(!sql.contains("NOT NULL"));
         let mysql = create_table_sql(
             DatabaseBackend::MySql,
-            nullable_json_text_column_for_backfill_backend(
-                DatabaseBackend::MySql,
-                ExampleTable::Options,
-            ),
+            crate::ddl::large_text(DatabaseBackend::MySql, ExampleTable::Options),
         );
-        assert!(mysql.contains("`options` mediumtext NULL"), "{mysql}");
+        assert!(mysql.contains("`options` mediumtext"), "{mysql}");
+        assert!(!mysql.contains("NOT NULL"), "{mysql}");
     }
 }

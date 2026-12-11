@@ -137,12 +137,13 @@ use aster_forge_db_migration::{
 use aster_forge_mail::testing::MemoryMailSender;
 use aster_forge_mail::{
     DEFAULT_ERROR_MAX_LEN, DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, DOMAIN, DispatchStats,
-    MAIL_OUTBOX_TAKEOVER_MARGIN, MailDeliveryError, MailMessage, MailOutboxConsumer,
-    MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery, MailOutboxDispatchConfig,
-    MailOutboxDispatchContext, MailOutboxEntry, MailOutboxField, MailOutboxFieldProblem,
-    MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus, MailOutboxStore,
-    MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout, MailSender,
-    MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload, legacy, migrations,
+    MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MAIL_OUTBOX_TAKEOVER_MARGIN, MailDeliveryError, MailMessage,
+    MailOutboxConsumer, MailOutboxCreate, MailOutboxCreateOutcome, MailOutboxDelivery,
+    MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxEntry, MailOutboxField,
+    MailOutboxFieldProblem, MailOutboxHandler, MailOutboxRetryPolicy, MailOutboxStatus,
+    MailOutboxStore, MailOutboxStoreError, MailRuntimeSettings, MailSendResult, MailSendTimeout,
+    MailSender, MailSupersede, MailTemplateCode, RenderedMail, StoredMailPayload, legacy,
+    migrations,
 };
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource, TimestampProblem};

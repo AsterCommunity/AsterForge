@@ -6,8 +6,8 @@
 //!   limit; table and index names are checked at compile time (`ForgeTableName`, `ForgeIndex`).
 //! - [`assert_expand_only`]: an `AddForgeColumns` entry renders only expand steps.
 //! - [`assert_schema_equals_entities`]: a migrated database has exactly the schema its entities
-//!   describe, plus the declared indexes, byte-wise keys and foreign keys (the entities cannot
-//!   express them),
+//!   describe, plus the declared indexes, byte-wise keys, large text columns and foreign keys (the
+//!   entities cannot express them),
 //!   its Forge domains' tables exactly as Forge's migrations create them, and no undeclared Forge
 //!   table. Forge domains check their own tables against their entities; products check theirs
 //!   and pass the Forge sets they migrate with. Run it on `SQLite`, `PostgreSQL` and `MySQL`.

@@ -34,3 +34,16 @@ fn text_within_the_limit_is_unchanged() {
     assert_eq!(FreeText::bytes("plain", 5).as_str(), "plain");
     assert_eq!(String::from(FreeText::chars("x", 1)), "x");
 }
+
+#[test]
+fn the_change_report_counts_the_original_in_the_limits_unit() {
+    assert_eq!(FreeText::chars("plain", 5).original_len(), None);
+    assert_eq!(FreeText::bytes("plain", 5).original_len(), None);
+    assert_eq!(FreeText::chars("界界界界", 3).original_len(), Some(4));
+    assert_eq!(FreeText::bytes("界界界界", 7).original_len(), Some(12));
+    // A NUL alone changes the text, though nothing was cut.
+    assert_eq!(FreeText::chars("a\0b", 10).original_len(), Some(3));
+    assert_eq!(FreeText::bytes("a\0b", 10).original_len(), Some(3));
+    // Within the limit, a text of characters wider than one byte is unchanged.
+    assert_eq!(FreeText::chars("ééé", 3).original_len(), None);
+}

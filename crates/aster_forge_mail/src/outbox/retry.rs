@@ -1,7 +1,7 @@
 //! The outbox's retry decision: what a failed delivery attempt leads to, from its typed
 //! `MailDeliveryError` and the attempt count, and the backoff between attempts.
 
-use aster_forge_db::text::FreeText;
+use aster_forge_utils::text::FreeText;
 
 #[cfg(feature = "runtime-component")]
 use crate::MailDeliveryError;

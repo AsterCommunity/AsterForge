@@ -148,6 +148,7 @@ fn mail_outbox_table() -> EntityTable {
         .index(PROCESSING_INDEX, &[STATUS, CLAIM_STALE_AT, CREATED_AT])
         .index(SENT_AT_INDEX, &[SENT_AT])
         .index(SUPERSEDE_INDEX, &[SUPERSEDE_KEY, STATUS])
+        .large_text(names::PAYLOAD_JSON)
 }
 
 /// A product without migrations of its own.

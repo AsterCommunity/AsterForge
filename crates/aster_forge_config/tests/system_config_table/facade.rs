@@ -406,3 +406,40 @@ pub(super) async fn keys_compare_byte_for_byte(backend: Backend) {
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// A value of 65,535 bytes is stored and read back whole on every backend (a `MySQL` `text`);
+/// one byte more is refused as `ValueTooLarge` before it is written, the same on every backend.
+pub(super) async fn values_stop_at_the_cap_on_every_backend(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = migrated(&db, SEED_CONFIG).await;
+    assert_eq!(SYSTEM_CONFIG_VALUE_MAX_BYTES, 65_535);
+    let at_cap = "v".repeat(SYSTEM_CONFIG_VALUE_MAX_BYTES);
+    let row = store
+        .upsert(upsert(&seed_value("custom.large", &at_cap)))
+        .await
+        .expect("a value at the cap");
+    assert_eq!(row.value.len(), SYSTEM_CONFIG_VALUE_MAX_BYTES);
+    assert_eq!(
+        store
+            .find("custom.large")
+            .await
+            .expect("find")
+            .map(|entry| entry.value),
+        Some(at_cap.clone())
+    );
+    let over = format!("{at_cap}v");
+    let error = store
+        .upsert(upsert(&seed_value("custom.larger", &over)))
+        .await
+        .expect_err("one byte over the cap");
+    assert!(
+        matches!(
+            &error,
+            SystemConfigStoreError::ValueTooLarge { key, max_bytes: 65_535 } if key == "custom.larger"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(store.find("custom.larger").await.expect("find"), None);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

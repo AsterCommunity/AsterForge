@@ -47,8 +47,7 @@ pub use product::byte_exact::{
     ByteExactColumns, ByteExactColumnsError, ByteExactProblem, PreparedByteExact,
 };
 pub use product::columns::{
-    big_integer_primary_key, json_text_column_for_final_schema,
-    nullable_json_text_column_for_backfill, utc_date_time_column,
+    big_integer_primary_key, json_text_column_for_final_schema, utc_date_time_column,
 };
 pub use product::index::{drop_index_if_exists, rename_mysql_index_if_exists};
 #[cfg(feature = "name-key")]
