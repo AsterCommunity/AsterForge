@@ -112,6 +112,10 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 - 错误是字段 `username` 的 `ValidationError`（`ControlChar`、`Empty`、`TooShort`、`TooLong`、`NonAscii`、`ForbiddenChar`），不包含输入。
 - 已有用户名的产品接入时，用户名经账号导入（`aster_forge_auth::accounts::import::AccountImport`，见 [aster_forge_auth](/crates/aster_forge_auth/) 的「账号导入」）进入账号表：用产品的策略解析每个已存值，有解析不了或规范值冲突的行就在任何修改之前全部列出并拒绝（附一个没被占用的建议名字），不自动改名；通过之后存 `Username` 的值。
 
+## 新密码长度
+
+`identity::password::PasswordPolicy` 是新密码唯一的长度规则（#736）：按 NFC 形式的 Unicode 码点计数，8 到 128 个（`PasswordPolicy::default()`，NIST SP 800-63B 要求下限不低于 8、上限不低于 64），没有组成规则，不去空白。一个 CJK 字符是 1 个码点而不是 3 个字节，`e` + 组合重音和预组合的 `é` 一样长；3 个 CJK 字符的密码被拒绝。NFC 只用于计数：密码本身不被规范化，哈希的是原样输入，所以已存的哈希仍用原样输入验证。`check(password)` 的拒绝是一个类型 `PasswordRejected`（`min()`、`max()`，太短和太长同一个回答），产品映射成一个稳定的错误码。只有一个策略、没有 setter：`aster_forge_auth` 的 `CredentialVerifier` 持有它，在 `hash_new_password` 里执行，产品经 `verifier.password_policy()` 用同一个 `check` 做请求预检和自己表里的密码（Drive 的 WebDAV 账号）。
+
 ## Email Policy
 
 模块：`email::policy`

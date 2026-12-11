@@ -2055,6 +2055,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **A password policy in NFC code points, enforced where Forge hashes a new password (breaking,
+  #736)** — `aster_forge_validation::identity::password::PasswordPolicy` counts a new password's
+  Unicode code points after NFC normalization, 8 to 128 (`Default`), and refuses with one
+  `PasswordRejected { min, max }`. NFC is for counting only: the password is hashed and verified
+  as typed. `CredentialVerifier` holds the one policy (`password_policy()`), and
+  `hash_new_password(password)` now returns `Result<NewPasswordHash, NewPasswordError>`, with
+  `NewPasswordError::{Rejected(PasswordRejected), Work(PasswordWorkError)}` (was
+  `Result<Option<NewPasswordHash>, PasswordWorkError>`, `None` over the byte limit).
+  `NewRegistration::password` and `NewAccount::password` are `&NewPasswordHash` (were
+  `&PasswordHash`), so registration and administrator creation can no longer skip the policy;
+  tests make one with `accounts::test_support::new_password_hash`. `PasswordChange` and
+  `PasswordReset` answer `PasswordRejected(PasswordRejected)` instead of `PasswordTooLong`.
+  Products delete their own byte-counting length checks and map `PasswordRejected` to one code.
+
 - **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
   carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
   covering the callback and every later step that checks the cookie (the mail step, its link and
