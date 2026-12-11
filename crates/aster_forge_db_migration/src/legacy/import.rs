@@ -9,12 +9,14 @@ mod check;
 mod copy;
 mod derive;
 mod error;
+mod limits;
 mod parents;
 mod sql;
 #[cfg(test)]
 mod tests;
 pub use copy::insert_keeping_ids;
 pub use error::LegacyImportError;
+pub use limits::{ByteLimit, OversizedValue};
 pub use parents::ParentKey;
 
 /// How the rows of one legacy table map into its `aster_forge_*` table.
@@ -50,6 +52,8 @@ pub struct LegacyImport {
     derived: &'static [DerivedColumn],
     /// Rows of other tables every legacy row needs first.
     parents: &'static [ParentKey],
+    /// The most bytes the target stores in a copied column.
+    limits: &'static [ByteLimit],
 }
 
 /// A column of the Forge table that legacy rows don't have, and how the import fills it from each
@@ -136,6 +140,7 @@ impl LegacyImport {
             serial: None,
             derived: &[],
             parents: &[],
+            limits: &[],
         }
     }
 
@@ -177,6 +182,14 @@ impl LegacyImport {
         self
     }
 
+    /// The most bytes the Forge table stores in copied columns: longer legacy values are refused
+    /// before anything changes ([`LegacyImportError::TooLong`]).
+    #[must_use]
+    pub const fn byte_limits(mut self, limits: &'static [ByteLimit]) -> Self {
+        self.limits = limits;
+        self
+    }
+
     /// Reads the legacy rows from `table` instead of the default legacy name.
     #[must_use]
     pub fn from_table(mut self, table: impl Into<String>) -> Self {
@@ -202,7 +215,8 @@ impl LegacyImport {
     ///    the mapped columns (and the legacy columns [`DerivedValue::Column`] reads), no two legacy
     ///    rows share a unique key compared byte for byte, and no legacy row collides on a unique
     ///    key (derived [`DerivedValue::Column`] and [`DerivedValue::PrefixedText`] columns
-    ///    included) with a different row already in the Forge table.
+    ///    included) with a different row already in the Forge table, and no legacy value is
+    ///    longer than its [`ByteLimit`].
     /// 2. In one transaction, server-side (`INSERT ... SELECT`, no row passes through the
     ///    application): computes the [`DerivedValue::ComputedBytes`] values of the rows to insert
     ///    (reading them is the only thing that passes through the application, and a failure
@@ -244,6 +258,7 @@ impl LegacyImport {
         self.check_duplicate_keys(db, backend).await?;
         self.check_conflicts(db, backend, &columns).await?;
         self.check_parents(manager, db, backend).await?;
+        self.check_byte_limits(db, backend).await?;
 
         let transaction = db.begin().await?;
         let total = self

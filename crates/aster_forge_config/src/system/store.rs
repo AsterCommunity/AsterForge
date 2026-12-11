@@ -557,9 +557,11 @@ impl SystemConfigStore {
     ///
     /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the store's registry does not
     /// declare `key` (before any statement), [`SystemConfigStoreError::RefusedValue`] when the
-    /// registry refuses the rewritten value (nothing is written), and
-    /// [`SystemConfigStoreError::Database`] when a statement fails. A missing row is not an error:
-    /// nothing is rewritten.
+    /// registry refuses the rewritten value and [`SystemConfigStoreError::ValueTooLarge`] when the
+    /// rewritten value differs from the stored one and is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`]
+    /// (nothing is written either way), and [`SystemConfigStoreError::Database`] when a statement
+    /// fails. A missing row is not an error: nothing is rewritten; neither is a stored value the
+    /// rewrite leaves unchanged, whatever its length.
     pub async fn rewrite_value_in(
         &self,
         txn: &impl InTransaction,
@@ -583,10 +585,12 @@ impl SystemConfigStore {
         let value = check_in(txn, registry, key, &rewritten)
             .await?
             .into_stored();
-        check_value_size(key, &value)?;
         if value == existing.value {
             return Ok(false);
         }
+        // After the unchanged return: a stored value already over the cap (a legacy row on
+        // `PostgreSQL` or `SQLite`) that normalizes to itself is no rewrite and no startup failure.
+        check_value_size(key, &value)?;
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: one row by id after lock_key_in's lock: confirm, then an exempt helper"
@@ -607,7 +611,9 @@ impl SystemConfigStore {
     /// # Errors
     ///
     /// [`SystemConfigStoreError::InvalidRegistry`] when the registry's defaults do not
-    /// normalize, and [`SystemConfigStoreError::Database`] when a statement fails.
+    /// normalize and [`SystemConfigStoreError::ValueTooLarge`] when a default is over
+    /// [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (both before the transaction: nothing is written), and
+    /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn ensure_defaults(&self) -> Result<SeedReport> {
         let (clock, config) = (&self.clock, self.config);
         let seeds = config
@@ -649,7 +655,9 @@ impl SystemConfigStore {
     ///
     /// [`SystemConfigStoreError::UnregisteredSystemKey`] when the store's registry does not
     /// declare `key` (before any statement), [`SystemConfigStoreError::RefusedValue`] when it
-    /// refuses `value` (nothing is written), [`SystemConfigStoreError::AfterInsert`] when the
+    /// refuses `value` and [`SystemConfigStoreError::ValueTooLarge`] when the stored form of
+    /// `value` is over [`SYSTEM_CONFIG_VALUE_MAX_BYTES`] (nothing is written either way),
+    /// [`SystemConfigStoreError::AfterInsert`] when the
     /// inserted row could not be dated (the transaction rolled back, nothing was written), and
     /// [`SystemConfigStoreError::Database`] when a statement fails.
     pub async fn ensure_system_value_if_missing(&self, key: &str, value: &str) -> Result<Seeded> {

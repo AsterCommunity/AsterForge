@@ -76,8 +76,13 @@ cutover: stop old instances before the new one migrates. (#139)
   audit store's NUL and length fitting and external auth's provider snapshots go through it.
   `aster_forge_mail`: a payload over 1 MiB is refused before any statement
   (`MailOutboxField::Payload`, `MailOutboxFieldProblem::TooLong`), and `payload_json` is a large
-  text. `aster_forge_config`: a value over 65,535 bytes is refused before any statement
-  (`SystemConfigStoreError::ValueTooLarge`), so every backend refuses it alike.
+  text. `aster_forge_config`: a value over 65,535 bytes is refused before it is written
+  (`SystemConfigStoreError::ValueTooLarge`), so every backend refuses it alike; the legacy
+  `system_config` import refuses one the same way (below). `aster_forge_db_migration`:
+  `LegacyImport::byte_limits(&[ByteLimit { column, max_bytes, named_by }])` refuses legacy values
+  longer than the Forge column stores before anything changes
+  (`LegacyImportError::TooLong`, listing each row's `named_by` value and length as
+  `OversizedValue`s), so an import never cuts a value.
 - **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
   `sessions.count_live_in(conn, SessionCredential::Browser)` and
   `count_live_in(conn, SessionCredential::Bearer)` return how many sessions `Sessions::live`
@@ -2051,6 +2056,18 @@ cutover: stop old instances before the new one migrates. (#139)
   `storage_policy_credentials.metadata`, `storage_policy_authorization_flows.context` and
   `storage_connector_application_configs.metadata` (`external_auth_providers.options` stays `text`
   on a fresh install too: its migration's `enforce_provider_options_not_null` modifies it back).
+- **Config values are capped at 65,535 bytes on every backend (breaking, `aster_forge_config`,
+  #713)** — `SystemConfigStoreError` gains `ValueTooLarge { key, max_bytes }` (no
+  `#[non_exhaustive]`: products keep their exhaustive matches and map it to a validation error).
+  `upsert_in`/`upsert`, `rewrite_value_in` (only a rewrite that changes the value; a stored value
+  it leaves unchanged passes whatever its length), `ensure_defaults` (before its transaction) and
+  `ensure_system_value_if_missing` refuse a value over `SYSTEM_CONFIG_VALUE_MAX_BYTES` before it
+  is written. `MySQL` already refused it in strict mode; on `PostgreSQL` and `SQLite` a longer
+  value was stored before. The legacy `system_config` import fails on such a value, naming its key,
+  its length and the cap: shorten it in `system_config` and run the migration again.
+  `LegacyImportError` gains `TooLong`. `aster_forge_mail`: a payload over 1 MiB
+  (`MAIL_OUTBOX_PAYLOAD_MAX_BYTES`) is refused as `MailOutboxField::Payload` /
+  `MailOutboxFieldProblem::TooLong`.
 - **`aster_forge_mail::truncate_error` is gone (breaking, #713)** — `MailOutboxRetryPolicy::
   truncate_error` cuts through `aster_forge_utils::text::FreeText`, which also replaces NUL;
   external auth's provider snapshots replace NUL the same way.

@@ -226,6 +226,7 @@ async fn contract(backend: Backend) {
     transactional_writes(backend).await;
     keys_compare_byte_for_byte(backend).await;
     values_stop_at_the_cap_on_every_backend(backend).await;
+    every_write_path_stops_at_the_cap(backend).await;
     reads_in_a_transaction_see_its_writes(backend).await;
     delete_any_removes_any_row(backend).await;
     a_second_holder_waits_and_reads_the_committed_value(backend).await;
@@ -338,8 +339,9 @@ use boundary::{
     failures_stay_inside_the_transaction, validation_failures_change_nothing, writes_are_verbatim,
 };
 use facade::{
-    facade_round_trip, keys_compare_byte_for_byte, page_limits_at_the_cap,
-    seeding_pages_and_audiences, transactional_writes, values_stop_at_the_cap_on_every_backend,
+    every_write_path_stops_at_the_cap, facade_round_trip, keys_compare_byte_for_byte,
+    page_limits_at_the_cap, seeding_pages_and_audiences, transactional_writes,
+    values_stop_at_the_cap_on_every_backend,
 };
 use locking::a_second_holder_waits_and_reads_the_committed_value;
 use reads::{delete_any_removes_any_row, reads_in_a_transaction_see_its_writes};

@@ -56,7 +56,9 @@ pub const DEFAULT_MARK_SENT_RETRY_DELAYS_MS: &[u64] = &[0, 100, 500, 2_000, 5_00
 pub enum MailOutboxFieldProblem {
     /// The value is empty or only whitespace.
     Empty,
-    /// The value is longer than the column holds.
+    /// The value is longer than its limit: the column's for a template code (64 bytes), the
+    /// store's own cap for the payload (`MAIL_OUTBOX_PAYLOAD_MAX_BYTES`, feature `store`; below
+    /// what its large text column holds).
     TooLong {
         /// The maximum length in bytes.
         max_bytes: usize,

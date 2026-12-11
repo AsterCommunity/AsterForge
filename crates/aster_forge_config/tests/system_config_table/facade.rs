@@ -443,3 +443,94 @@ pub(super) async fn values_stop_at_the_cap_on_every_backend(backend: Backend) {
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+fn over_the_cap() -> String {
+    "v".repeat(SYSTEM_CONFIG_VALUE_MAX_BYTES + 1)
+}
+
+aster_forge_config::define_config_registry! {
+    /// A registry whose one default is over the value cap.
+    static OVERSIZED_REGISTRY: ConfigRegistry<OversizedRegistry> = [OversizedSettings];
+}
+aster_forge_config::define_config_group! {
+    group OversizedSettings: ConfigGroup<OversizedRegistry>;
+    const OVERSIZED_SETTING: String = ("oversized", over_the_cap)
+        .in_category("site")
+        .described("A default over the cap");
+}
+const OVERSIZED_CONFIG: SystemConfigStoreConfig =
+    SystemConfigStoreConfig::new(&OVERSIZED_REGISTRY, &[]);
+
+fn refused_as_too_large(error: &SystemConfigStoreError, expected: &str) -> bool {
+    matches!(
+        error,
+        SystemConfigStoreError::ValueTooLarge { key, max_bytes: 65_535 } if key == expected
+    )
+}
+
+/// Every write path besides the upsert stops at the cap, on every backend: a rewrite to a longer
+/// value leaves the row unchanged, a registry default over the cap is refused before the seeding
+/// transaction (the table stays empty), and a product's seed over it inserts nothing. A stored
+/// value already over the cap (a legacy row; `PostgreSQL` and `SQLite` hold one) that the rewrite
+/// leaves unchanged is no rewrite and no error, so startup normalization never fails on it.
+pub(super) async fn every_write_path_stops_at_the_cap(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let oversized = migrated(&db, OVERSIZED_CONFIG).await;
+    let error = oversized
+        .ensure_defaults()
+        .await
+        .expect_err("a default over the cap");
+    assert!(refused_as_too_large(&error, "oversized"), "{error:?}");
+    assert_eq!(oversized.list_all().await.expect("list"), Vec::new());
+
+    let store = migrated(&db, SEED_CONFIG).await;
+    let error = store
+        .ensure_system_value_if_missing("site_name", &over_the_cap())
+        .await
+        .expect_err("a seed over the cap");
+    assert!(refused_as_too_large(&error, "site_name"), "{error:?}");
+    assert_eq!(store.find("site_name").await.expect("find"), None);
+
+    store.ensure_defaults().await.expect("seed");
+    let before = store.find("site_name").await.expect("find").expect("row");
+    let error = with_transaction(&db, async |txn| {
+        store
+            .rewrite_value_in(txn, "site_name", |_| Some(over_the_cap()))
+            .await
+    })
+    .await
+    .expect_err("a rewrite over the cap");
+    assert!(refused_as_too_large(&error, "site_name"), "{error:?}");
+    assert_eq!(
+        store.find("site_name").await.expect("find"),
+        Some(before),
+        "the row is unchanged"
+    );
+
+    if db.get_database_backend() != DatabaseBackend::MySql {
+        let legacy = over_the_cap();
+        db.execute_sql(&format!(
+            "UPDATE aster_forge_system_config SET value = '{legacy}' WHERE \"key\" = 'site_name'"
+        ))
+        .await
+        .expect("a stored value over the cap");
+        let rewritten = with_transaction(&db, async |txn| {
+            store
+                .rewrite_value_in(txn, "site_name", |value| Some(value.to_owned()))
+                .await
+        })
+        .await
+        .expect("an unchanged value over the cap is no error");
+        assert!(!rewritten);
+        assert_eq!(
+            store
+                .find("site_name")
+                .await
+                .expect("find")
+                .map(|entry| entry.value),
+            Some(legacy)
+        );
+    }
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
