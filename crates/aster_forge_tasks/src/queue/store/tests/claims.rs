@@ -16,6 +16,7 @@ pub(super) async fn contract(backend: Backend) {
     the_cluster_quota_counts_live_leases(backend).await;
     an_ended_lease_is_reclaimed(backend).await;
     claims_stay_in_their_namespace_and_kinds(backend).await;
+    an_idle_poll_writes_nothing(backend).await;
 }
 
 /// Only due tasks, the oldest due first, at most the free local workers; the lane's row is
@@ -192,5 +193,66 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
         .await
         .expect("claim");
     assert!(no_kinds.is_empty(), "{no_kinds:?}");
+    tasks.close().await;
+}
+
+/// The first claim of a lane creates its row; every later poll only locks it, and an idle poll
+/// writes nothing.
+async fn an_idle_poll_writes_nothing(backend: Backend) {
+    use aster_forge_db::DbQueryKind::{Insert, Select};
+    use aster_forge_db::schema::SchemaPreflight;
+    use aster_forge_db::testing::statement_log::LoggedStatement::Succeeded;
+    use aster_forge_db::testing::statement_log::StatementLog;
+
+    let tasks = Tasks::open(backend).await;
+    let log = std::sync::Arc::new(StatementLog::default());
+    let handles = (aster_forge_db::DatabaseConfig {
+        url: tasks.database.url().into(),
+        pool_size: 1,
+        retry_count: 0,
+    })
+    .opener()
+    .metrics(log.clone())
+    .open()
+    .await
+    .expect("recorded connection")
+    .attach_reader()
+    .await
+    .expect("attach the reader");
+    let clock = ManualClock::new(at(10));
+    let ready = SchemaPreflight::new(
+        handles.writer(),
+        aster_forge_db::clock::Clock::new(std::sync::Arc::new(clock.clone())),
+    )
+    .require::<TaskStore>()
+    .run()
+    .await
+    .expect("preflight");
+    let store = TaskStore::connect(&ready, instance()).expect("store");
+    log.clear();
+    let first = store
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
+    assert!(first.is_empty(), "{first:?}");
+    assert!(
+        log.take().contains(&Succeeded(Insert)),
+        "the first claim creates the lane"
+    );
+    for poll in 0..2 {
+        let idle = store
+            .claim(&lane(&["render"], 1, None))
+            .await
+            .expect("claim");
+        assert!(idle.is_empty(), "{idle:?}");
+        let statements = log.take();
+        assert!(
+            statements
+                .iter()
+                .all(|statement| *statement == Succeeded(Select)),
+            "poll {poll}: {statements:?}"
+        );
+    }
+    drop(handles);
     tasks.close().await;
 }

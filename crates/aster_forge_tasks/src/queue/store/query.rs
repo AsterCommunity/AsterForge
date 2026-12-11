@@ -19,11 +19,31 @@ use sea_orm::{
     ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
 };
 
-use super::apply::{Applied, TaskChange, transition};
+use super::apply::{Applied, write_transition};
 use super::entity::task::{Column, Entity};
 use super::row::{StoredTask, status_str};
 use super::{Result, TaskStore, TaskStoreError, database};
-use crate::TaskLifecycleState;
+use crate::{TaskEvent, TaskLifecycleState};
+
+/// A page of tasks ([`TaskStore::list`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TaskListing {
+    /// The tasks, newest first.
+    pub(crate) tasks: Vec<StoredTask>,
+    /// The tasks of the page that do not decode (written outside the store), newest first.
+    pub(crate) set_aside: Vec<SetAsideTask>,
+    /// The `before` of the next page: the last id read, when the page was full.
+    pub(crate) next_before: Option<i64>,
+}
+
+/// A task a listing passed over because a column holds a value no Forge version writes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct SetAsideTask {
+    /// The task.
+    pub(crate) id: i64,
+    /// The column.
+    pub(crate) column: &'static str,
+}
 
 /// Which tasks a listing returns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -54,18 +74,20 @@ impl TaskStore {
     }
 
     /// Up to `limit` tasks of `namespace` matching `filter`, newest first, with ids below
-    /// `before` when it is set (the previous page's last id).
+    /// `before` when it is set ([`TaskListing::next_before`] of the previous page). A task that
+    /// does not decode is not in [`TaskListing::tasks`]: it is reported in
+    /// [`TaskListing::set_aside`] (and logged at WARN the first time), and the page goes on.
     ///
     /// # Errors
     ///
-    /// As [`Self::find`].
+    /// [`TaskStoreError::Database`].
     pub(crate) async fn list(
         &self,
         namespace: &ReverseDns,
         filter: &TaskListFilter<'_>,
         before: Option<i64>,
         limit: u64,
-    ) -> Result<Vec<StoredTask>> {
+    ) -> Result<TaskListing> {
         let mut query = Entity::find().filter(Column::Namespace.eq(namespace.as_str()));
         if let Some(kind) = filter.kind {
             query = query.filter(Column::Kind.eq(kind));
@@ -80,15 +102,33 @@ impl TaskStore {
         if let Some(before) = before {
             query = query.filter(Column::Id.lt(before));
         }
-        query
+        let rows = query
             .order_by_desc(Column::Id)
             .limit(limit)
             .all(&self.db)
             .await
-            .map_err(database)?
-            .into_iter()
-            .map(StoredTask::decode)
-            .collect()
+            .map_err(database)?;
+        let full = u64::try_from(rows.len()).is_ok_and(|read| read == limit);
+        let mut listing = TaskListing {
+            next_before: rows.last().map(|row| row.id).filter(|_| full),
+            ..TaskListing::default()
+        };
+        for row in rows {
+            let id = row.id;
+            match StoredTask::decode(row) {
+                Ok(task) => {
+                    self.readmit(id);
+                    listing.tasks.push(task);
+                }
+                Err(error) => {
+                    self.set_aside(id, &error);
+                    if let TaskStoreError::CorruptRow { id, column } = error {
+                        listing.set_aside.push(SetAsideTask { id, column });
+                    }
+                }
+            }
+        }
+        Ok(listing)
     }
 
     /// Deletes up to `limit` tasks of `namespace` that finished more than `retention` ago,
@@ -96,7 +136,9 @@ impl TaskStore {
     /// `SKIP LOCKED` (a task another transaction holds waits for the next run). Returns how many
     /// were deleted. Product rows referencing a task (`ON DELETE CASCADE`) go with it.
     ///
-    /// The clock is read before the statements, which never wait for a lock.
+    /// The clock is read before the transaction, which may wait for another writer at its
+    /// `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with `SKIP LOCKED`. A
+    /// reading older by that wait only makes the purge delete less.
     ///
     /// # Errors
     ///
@@ -109,7 +151,9 @@ impl TaskStore {
     ) -> Result<u64> {
         let now = self
             .clock
-            .now_unlocked(WaitBound::NoLock)
+            .now_unlocked(WaitBound::RowLocksOf(
+                "another task write transaction, at BEGIN on SQLite",
+            ))
             .map_err(TaskStoreError::Clock)?;
         let finished_before = TimeDelta::from_std(retention)
             .ok()
@@ -147,16 +191,13 @@ impl TaskStore {
                 let task = match StoredTask::decode(row.into_row()) {
                     Ok(task) => task,
                     Err(error) => {
-                        aster_forge_logging::warn!(
-                            task_id = id,
-                            error = &error as &dyn std::error::Error,
-                            "a task that does not decode was set aside by the purge"
-                        );
+                        self.set_aside(id, &error);
                         continue;
                     }
                 };
-                let change = TaskChange::Purge { finished_before };
-                if transition(txn, task, &change, now, &self.instance).await? == Applied::Purged {
+                let purge = TaskEvent::Purge { finished_before };
+                let applied = write_transition(txn, task, &purge, now, |_| Vec::new()).await?;
+                if applied == Applied::Purged {
                     purged = purged.saturating_add(1);
                 }
             }

@@ -12,7 +12,7 @@ use super::*;
 use crate::TaskLifecycleState;
 use crate::queue::store::TaskStoreError;
 use crate::queue::store::apply::TaskChange;
-use crate::queue::store::query::TaskListFilter;
+use crate::queue::store::query::{SetAsideTask, TaskListFilter};
 
 pub(super) async fn contract(backend: Backend) {
     listings_filter_and_page(backend).await;
@@ -67,6 +67,7 @@ async fn listings_filter_and_page(backend: Backend) {
                 .list(&NAMESPACE, &filter, before, limit)
                 .await
                 .expect("list")
+                .tasks
         }
     };
     assert_eq!(
@@ -121,7 +122,8 @@ async fn listings_filter_and_page(backend: Backend) {
         .store
         .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, 10)
         .await
-        .expect("list");
+        .expect("list")
+        .tasks;
     assert!(other.is_empty(), "{other:?}");
     assert_eq!(
         tasks
@@ -143,8 +145,9 @@ async fn listings_filter_and_page(backend: Backend) {
     tasks.close().await;
 }
 
-/// A status or attempt count no Forge version writes fails the read of that task, and a claim
-/// sets the task aside and claims the next one.
+/// A status or attempt count no Forge version writes fails the read of that task; a claim passes
+/// over it without spending a slot, a listing reports it and lists the rest, and a repaired task
+/// is claimed again.
 async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let broken = tasks.enqueue(at(0), task("render")).await;
@@ -166,15 +169,87 @@ async fn a_row_written_outside_the_store_is_set_aside(backend: Backend) {
         matches!(error, TaskStoreError::CorruptRow { id, column: "attempt_count" } if id == broken.row.id),
         "{error:?}"
     );
-    let claimed = tasks
-        .at(at(5))
-        .claim(&lane(&["render"], 2, None))
+    // One worker, a quota of one: the undecodable oldest task takes neither, every poll.
+    for poll in [5, 6] {
+        let claimed = tasks
+            .at(at(poll))
+            .claim(&lane(&["render"], 1, Some(1)))
+            .await
+            .expect("claim");
+        let expected: &[i64] = if poll == 5 { &[healthy.row.id] } else { &[] };
+        assert_eq!(
+            claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+            expected,
+            "poll {poll}"
+        );
+    }
+    let listing = tasks
+        .store
+        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .await
+        .expect("a page with a corrupt task still lists");
+    assert_eq!(
+        listing
+            .tasks
+            .iter()
+            .map(|task| task.row.id)
+            .collect::<Vec<_>>(),
+        [healthy.row.id]
+    );
+    assert_eq!(
+        listing.set_aside,
+        [SetAsideTask {
+            id: broken.row.id,
+            column: "attempt_count"
+        }]
+    );
+    assert_eq!(listing.next_before, None, "the page was not full");
+    let first = tasks
+        .store
+        .list(&NAMESPACE, &TaskListFilter::default(), None, 1)
+        .await
+        .expect("list");
+    assert_eq!(
+        first.next_before,
+        Some(healthy.row.id),
+        "a full page goes on below its last row"
+    );
+    let second = tasks
+        .store
+        .list(&NAMESPACE, &TaskListFilter::default(), first.next_before, 1)
+        .await
+        .expect("list");
+    assert!(second.tasks.is_empty(), "{second:?}");
+    assert_eq!(second.set_aside.len(), 1, "the corrupt task is on its page");
+    assert_eq!(
+        tasks
+            .store
+            .set_aside_rows()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        [broken.row.id],
+        "remembered, so it is logged once"
+    );
+    // Repaired, it is claimable again and no longer set aside.
+    tasks
+        .db
+        .execute_sql(&format!(
+            "UPDATE aster_forge_tasks SET attempt_count = 0 WHERE id = {}",
+            broken.row.id
+        ))
+        .await
+        .expect("repair");
+    let repaired = tasks
+        .at(at(7))
+        .claim(&lane(&["render"], 1, None))
         .await
         .expect("claim");
     assert_eq!(
-        claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
-        [healthy.row.id]
+        repaired.iter().map(|task| task.row.id).collect::<Vec<_>>(),
+        [broken.row.id]
     );
+    assert!(tasks.store.set_aside_rows().is_empty());
     tasks
         .db
         .execute_sql(&format!(

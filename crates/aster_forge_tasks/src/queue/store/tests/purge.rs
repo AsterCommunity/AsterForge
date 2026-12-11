@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use super::enqueue::claim_one;
 use super::*;
-use crate::queue::store::apply::{Applied, TaskChange};
+use crate::queue::store::apply::{Applied, ProgressWrite, TaskChange};
 use crate::queue::store::query::TaskListFilter;
 
 pub(super) async fn contract(backend: Backend) {
@@ -42,6 +42,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
             &TaskChange::Succeed {
                 token: claimed.state.token,
                 output_json: "{}",
+                progress: &ProgressWrite::default(),
             },
         )
         .await
@@ -76,6 +77,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
         .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
         .await
         .expect("list")
+        .tasks
         .into_iter()
         .map(|task| task.row.id)
         .collect();
