@@ -5,15 +5,6 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_external_auth::flow::{Authority, Evidence, ExternalAuthProfile};
 use aster_forge_external_auth::provider::{ExternalAuthProviderKind, MicrosoftTenantId};
 
-/// How the product's provider row is locked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProviderLock {
-    /// A sign-in: concurrent sign-ins don't wait for each other.
-    Shared,
-    /// Preparing an account (K9): a first sign-in waits for it, and the other way round.
-    Exclusive,
-}
-
 /// When a first sign-in through the provider creates an account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountCreation {

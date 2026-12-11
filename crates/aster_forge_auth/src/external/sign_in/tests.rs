@@ -39,7 +39,7 @@ use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
 
 use super::{
     AccountCreation, BrowserProofs, ExternalFlows, ExternalHooks, ExternalRejection,
-    ExternalSignIn, ExternalStores, LoginCallback, ProviderLock, ProviderPolicy, SignedInHow,
+    ExternalSignIn, ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
 };
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
@@ -79,9 +79,9 @@ struct Sent {
 
 /// The test product: one implementation of both hook traits, its state shared by every clone.
 ///
-/// Every hook is an `async fn`, as a product writes it (#690): a hook whose signature a product
-/// cannot implement that way (one that names a lock-stage generic, or borrows something not known
-/// to be `Sync` across the future) fails to compile here. Keep them `async fn`.
+/// Every async hook is an `async fn`, as a product writes it (#690): a hook whose signature a
+/// product cannot implement that way (one that names a lock-stage generic, or borrows something
+/// not known to be `Sync` across the future) fails to compile here. Keep them `async fn`.
 #[derive(Clone, Default)]
 struct Product(Arc<State>);
 
@@ -296,7 +296,6 @@ impl ExternalHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _provider: ProviderId,
-        _mode: ProviderLock,
     ) -> Result<Option<ProviderPolicy>, Failed> {
         held_across_an_await().await;
         self.0.provider_locks.fetch_add(1, Ordering::SeqCst);

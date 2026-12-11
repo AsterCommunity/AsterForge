@@ -272,7 +272,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 
 **（open →）account → flow → mfa → cooldown → token → provider → identity**
 
-`Provider` 阶段是产品的外部登录 provider 行：`aster_forge_external_auth` 的登录内核在身份行之前把它锁住（登录共享锁，K9 预建账号排他锁）并重读，所以一次登录和对 provider 的修改不会互相错过（G1）。
+`Provider` 阶段是产品的外部登录 provider 行：`aster_forge_external_auth` 的登录内核在身份行之前把它锁住（共享锁）并重读，所以一次登录和对 provider 的修改不会互相错过（G1）。
 
 ```toml
 [dependencies]
@@ -762,7 +762,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ### 外部登录内核（`external`，K7）
 
-`external::sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`ExternalFlows::new(ExternalStores::connect(&ready)?, account_flows)` 建在产品唯一的 `AccountFlows` 上：hook、账号/链接/额度 store、用户名策略和发信唤醒都用它的，不再传第二遍。`lock_provider_in(txn: TransactionRef, provider, ProviderLock)` 在 `Provider` 阶段锁住并重读产品的 provider 行（锁序由 Forge 守到这一阶段，有没有持有账号都一样；hook 只拿事务，不拿见证，签名里没有阶段或持有者泛型，#690），返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、受信任的 Microsoft 租户 `trusted_tenant: Option<MicrosoftTenantId>`）。受信任租户只来自 `aster_forge_external_auth::provider::microsoft::trusted_tenant(&config, tenant)`：只给 Microsoft provider，租户必须是 UUID 并等于 provider 配置的单租户（`common`、`organizations`、`consumers`、别的 kind、不一致都拒绝，错误说明怎么改）；产品在保存 provider 时调用它拒绝错误的设置，建 `ProviderPolicy` 时再调用一次。回调时只有这个租户签发的 token（driver 从已验签的 token 读 `tid`，要求等于 issuer 的租户，放进 `ExternalAuthProfile::tenant()`）才让权威域名里的地址算权威，而且只对这个租户自己的成员（没有别的 `idp`，`acct` 不存在或为 0：B2B 访客不算）、`xms_edov` 为 `true` 的 token（`ExternalAuthProfile::domain_owner_verified()`）。**产品必须在 Entra 应用注册里开启 `xms_edov` 可选声明**，否则没有地址算权威（fail closed）。运行时建 policy 时 `trusted_tenant` 报错（provider 行在保存检查之外被改了）：当作不受信任（`None`）并记一条警告，登录照常、只是没有权威。
+`external::sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`ExternalFlows::new(ExternalStores::connect(&ready)?, account_flows)` 建在产品唯一的 `AccountFlows` 上：hook、账号/链接/额度 store、用户名策略和发信唤醒都用它的，不再传第二遍。`lock_provider_in(txn: TransactionRef, provider)` 在 `Provider` 阶段共享锁住（`FOR SHARE`：并发登录互不等待，修改 provider 的事务等它们）并重读产品的 provider 行（锁序由 Forge 守到这一阶段，有没有持有账号都一样；hook 只拿事务，不拿见证，签名里没有阶段或持有者泛型，#690），返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、受信任的 Microsoft 租户 `trusted_tenant: Option<MicrosoftTenantId>`）。受信任租户只来自 `aster_forge_external_auth::provider::microsoft::trusted_tenant(&config, tenant)`：只给 Microsoft provider，租户必须是 UUID 并等于 provider 配置的单租户（`common`、`organizations`、`consumers`、别的 kind、不一致都拒绝，错误说明怎么改）；产品在保存 provider 时调用它拒绝错误的设置，建 `ProviderPolicy` 时再调用一次。回调时只有这个租户签发的 token（driver 从已验签的 token 读 `tid`，要求等于 issuer 的租户，放进 `ExternalAuthProfile::tenant()`）才让权威域名里的地址算权威，而且只对这个租户自己的成员（没有别的 `idp`，`acct` 不存在或为 0：B2B 访客不算）、`xms_edov` 为 `true` 的 token（`ExternalAuthProfile::domain_owner_verified()`）。**产品必须在 Entra 应用注册里开启 `xms_edov` 可选声明**，否则没有地址算权威（fail closed）。运行时建 policy 时 `trusted_tenant` 报错（provider 行在保存检查之外被改了）：当作不受信任（`None`）并记一条警告，登录照常、只是没有权威。
 
 - **开始**：`start_login(config, driver, redirect_uri, return_path) -> LoginStart`：驱动给出授权 URL，Forge 存登录流程（state 的哈希、浏览器绑定、nonce、PKCE、10 分钟），`browser_secret` 放进 `HttpOnly`、`SameSite=Lax`、`__Host-` cookie，每个登录一个 cookie 名字（固定名字时第二次开始覆盖第一次）；纯 HTTP 上不能带 `__Host-` 前缀，只用于开发。
 - **回调**：`begin_callback(state, BrowserProofs) -> Option<LoginCallback>`：在发起的浏览器里（最多比对 8 个 cookie）消费一次；产品在没有事务的情况下用 `LoginCallback::exchange(code)` 和驱动交换。

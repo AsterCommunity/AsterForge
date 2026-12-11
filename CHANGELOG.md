@@ -308,8 +308,9 @@ cutover: stop old instances before the new one migrates. (#139)
 - **External sign-in kernel (#230, #153)** — `aster_forge_auth` feature `external`:
   `external::sign_in::ExternalFlows` with `start_login`, `begin_callback` and `finish_callback`, and
   `ExternalHooks: AccountHooks` (`lock_provider_in`, called at the new `Provider` stage of the auth
-  lock order with the transaction only). A linked identity signs in under the account, provider and identity locks, with
-  the provider fence and the silent proof; a new identity is judged under the provider's lock: no
+  lock order with the transaction only, locks the product's provider row shared). A linked
+  identity signs in under the account, provider and identity locks, with the provider fence and
+  the silent proof; a new identity is judged under the provider's lock: no
   vouched address goes to the mail step, an address an account has asks its owner to sign in and
   link (never linked by address), a free one creates the account (proven or assumed, no password)
   when registration is open and creation immediate. Also `stage::Provider`, the
@@ -2003,11 +2004,14 @@ cutover: stop old instances before the new one migrates. (#139)
   takes the transaction (`aster_forge_db::transaction::TransactionRef`) in place of
   `&AuthTxn<'_, Provider, H>` with a generic `H: stage::Holder`: no Forge store takes the
   `Provider` stage, and the generic holder kept a product from writing the hook as an
-  `async fn` (the future borrowed a witness not known to be `Sync`). Every hook of
-  `AccountHooks` and `ExternalHooks` can now be written as an `async fn`; the external sign-in's
-  test product does so for all of them, so a signature that breaks this fails to compile.
-  **Breaking for the unreleased API:** a product's `lock_provider_in` drops its `<H: Holder>`
-  and takes `txn: TransactionRef<'_>`.
+  `async fn` (the future borrowed a witness not known to be `Sync`). Every async hook of
+  `AccountHooks` and `ExternalHooks` can now be written as an `async fn` (`flow_mail`,
+  `flow_audit` and `is_retryable` stay synchronous); the external sign-in's test product does so
+  for all of them, so a signature that breaks this fails to compile. The hook always locks the
+  provider row shared, so its `mode: ProviderLock` parameter and the `ProviderLock` enum are
+  removed: no flow asked for `Exclusive` (it was reserved for preparing accounts, K9, which is
+  deferred). **Breaking for the unreleased API:** a product's `lock_provider_in` drops its
+  `<H: Holder>` and `mode`, and takes `txn: TransactionRef<'_>`.
 
 - **The account lifecycle is one explicit state machine (#676, part 1)** —
   `aster_forge_auth::accounts::lifecycle`: an account's `State` (absent, live or deleted; a live

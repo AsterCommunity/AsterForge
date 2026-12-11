@@ -38,17 +38,17 @@ mod tests;
 pub use callback::{ExternalRejection, ExternalSignIn, PendingLink, SignedInHow};
 pub use link::{LinkCompletion, LinkDescription, NotLinked};
 pub use mail_step::{EXTERNAL_MAIL_STEP, MailStepConfirmation, MailStepRejection, MailStepRequest};
-pub use policy::{AccountCreation, ProviderLock, ProviderPolicy};
+pub use policy::{AccountCreation, ProviderPolicy};
 pub use start::{BrowserProofs, LoginCallback, LoginStart, MAX_BROWSER_PROOFS};
 
 /// The product's part of the external sign-in, beside its account hooks (one implementation).
-/// Like every hook, it can be written as an `async fn` in the product's impl.
+/// Like every async hook, it can be written as an `async fn` in the product's impl.
 pub trait ExternalHooks: AccountHooks {
-    /// Locks the product's provider row `provider` (`mode`: shared for a sign-in, exclusive for
-    /// preparing an account in K9) and reads it again, in `txn`, at the `Provider` stage of the
-    /// lock order, just before the identity rows: a sign-in and a change to the provider can't
-    /// miss each other (G1). `None` when it is gone. Return its current policy, whatever the
-    /// callback's redirect saw.
+    /// Locks the product's provider row `provider` shared (`FOR SHARE`: concurrent sign-ins don't
+    /// wait for each other, a change to the provider waits for them) and reads it again, in `txn`,
+    /// at the `Provider` stage of the lock order, just before the identity rows: a sign-in and a
+    /// change to the provider can't miss each other (G1). `None` when it is gone. Return its
+    /// current policy, whatever the callback's redirect saw.
     ///
     /// Forge keeps the lock order up to this point (with or without an account held) and hands
     /// the hook only the transaction, for the product's own statement on its provider row: no
@@ -58,7 +58,6 @@ pub trait ExternalHooks: AccountHooks {
         &self,
         txn: TransactionRef<'_>,
         provider: ProviderId,
-        mode: ProviderLock,
     ) -> impl Future<Output = Result<Option<ProviderPolicy>, Self::Error>> + Send;
 }
 
