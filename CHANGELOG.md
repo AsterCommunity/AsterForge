@@ -64,6 +64,22 @@ cutover: stop old instances before the new one migrates. (#139)
 
 ### Added
 
+- **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
+  `sessions.count_live_in(conn, SessionCredential::Browser)` and
+  `count_live_in(conn, SessionCredential::Bearer)` return how many sessions `Sessions::live`
+  (browser) or `Sessions::bearer` (bearer) would accept now: not revoked, not expired, issued at
+  the account's current session version, of a live account that may sign in. Restricted sessions
+  count, as `live` accepts them. A product's admin overview shows them (AsterYggdrasil's "N active
+  sessions" and "N active launcher tokens"); the product can't count them itself, since the
+  session entity is crate-private and only Forge knows the account's version, and its own extras
+  rows outlive revoked sessions. One statement on the connection the product passes (its reader,
+  or a read snapshot shared with its other counts), without a lock: a snapshot for display. The
+  session side of liveness now has one copy in SQL (`live_rows`, with `ended_rows` for the
+  cleanup) next to the row check, and the standings that may sign in are picked by one
+  exhaustive rule from a list generated with the enum itself, so the count cannot drift from
+  `live`; a test on SQLite, PostgreSQL and MySQL
+  makes each clause alone keep a session out.
+
 - **Constant constructors for bounded setting values (#686)** — built-in defaults without a
   runtime parse: `FiniteF32::constant(11.5)` (`aster_forge_utils`),
   `DisplayText::from_static("Aster")` and `PublicAssetUrl::from_static("/favicon.svg")`
