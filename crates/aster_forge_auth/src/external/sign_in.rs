@@ -15,12 +15,11 @@
 //! reports verified (assumed); never from one it does not vouch for (the mail step, K8). A
 //! provider address never links to an existing account: its owner signs in and links.
 
-use crate::AuthTxn;
 use crate::accounts::AccountStoreError;
 use crate::flows::{AccountFlows, AccountHooks, FlowError};
-use crate::stage::Provider;
 use aster_forge_db::DbError;
 use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::transaction::TransactionRef;
 use std::future::Future;
 
 use crate::external::store::{
@@ -43,15 +42,21 @@ pub use policy::{AccountCreation, ProviderLock, ProviderPolicy};
 pub use start::{BrowserProofs, LoginCallback, LoginStart, MAX_BROWSER_PROOFS};
 
 /// The product's part of the external sign-in, beside its account hooks (one implementation).
+/// Like every hook, it can be written as an `async fn` in the product's impl.
 pub trait ExternalHooks: AccountHooks {
     /// Locks the product's provider row `provider` (`mode`: shared for a sign-in, exclusive for
-    /// preparing an account in K9) and reads it again, at the `Provider` stage of the lock order,
-    /// just before the identity rows: a sign-in and a change to the provider can't miss each
-    /// other (G1). `None` when it is gone. Return its current policy, whatever the callback's
-    /// redirect saw.
-    fn lock_provider_in<H: crate::stage::Holder>(
+    /// preparing an account in K9) and reads it again, in `txn`, at the `Provider` stage of the
+    /// lock order, just before the identity rows: a sign-in and a change to the provider can't
+    /// miss each other (G1). `None` when it is gone. Return its current policy, whatever the
+    /// callback's redirect saw.
+    ///
+    /// Forge keeps the lock order up to this point (with or without an account held) and hands
+    /// the hook only the transaction, for the product's own statement on its provider row: no
+    /// Forge store takes the `Provider` stage, so a witness here would carry nothing but whether
+    /// an account is held, which the hook has no use for.
+    fn lock_provider_in(
         &self,
-        txn: &AuthTxn<'_, Provider, H>,
+        txn: TransactionRef<'_>,
         provider: ProviderId,
         mode: ProviderLock,
     ) -> impl Future<Output = Result<Option<ProviderPolicy>, Self::Error>> + Send;

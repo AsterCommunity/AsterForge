@@ -376,7 +376,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let policy = self
             .accounts
             .hooks()
-            .lock_provider_in(auth, flow.provider(), ProviderLock::Shared)
+            .lock_provider_in(auth.transaction(), flow.provider(), ProviderLock::Shared)
             .await
             .map_err(ExternalFlowError::Hook)?;
         Ok(policy.filter(|policy| policy.enabled))
