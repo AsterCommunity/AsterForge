@@ -223,3 +223,22 @@ async fn empty_and_overflowing_writes_have_deterministic_boundaries() {
         Err(LinuxCloudFilesError::InvalidConfiguration { .. })
     ));
 }
+
+#[tokio::test]
+async fn write_hydration_rejects_content_of_another_revision_with_the_core_error() {
+    let (engine, store, inode) =
+        fixture_engine_with(FixtureBackend::new().with_wrong_content_revision()).await;
+    assert!(matches!(
+        engine.open_file(inode, LinuxFileAccess::ReadWrite).await,
+        Err(LinuxCloudFilesError::Core(
+            CloudFilesCoreError::InvalidContentResponse {
+                reason: "response revision does not match the requested revision"
+            }
+        ))
+    ));
+    assert_eq!(
+        lock(&store.state).next_session,
+        0,
+        "no write session should open from rejected content"
+    );
+}

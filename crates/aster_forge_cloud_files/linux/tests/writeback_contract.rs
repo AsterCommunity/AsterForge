@@ -18,10 +18,10 @@ use std::{
 use aster_forge_cloud_files_core::{
     BackendResult, ChangeCursor, ChangePage, CloudBackendError, CloudBackendErrorKind,
     CloudContentBackend, CloudContentMetadata, CloudFilesBackend, CloudFilesCapabilities,
-    CloudItem, CloudItemId, CloudItemKey, CloudItemPage, CloudMetadataBackend, CloudNamespaceId,
-    CloudRootId, CloudScope, ContentReadRange, ContentReadRequest, ContentReadResponse,
-    ContentRevision, LocalContentGeneration, LocalContentReference, LocalContentSnapshot,
-    MetadataRevision, PageCursor, SessionGeneration, StoreResult,
+    CloudFilesCoreError, CloudItem, CloudItemId, CloudItemKey, CloudItemPage, CloudMetadataBackend,
+    CloudNamespaceId, CloudRootId, CloudScope, ContentReadRange, ContentReadRequest,
+    ContentReadResponse, ContentRevision, LocalContentGeneration, LocalContentReference,
+    LocalContentSnapshot, MetadataRevision, PageCursor, SessionGeneration, StoreResult,
 };
 use aster_forge_cloud_files_linux::{
     LINUX_ROOT_INODE, LinuxAttributePolicy, LinuxCloudFilesError, LinuxFileAccess, LinuxInode,
@@ -46,6 +46,7 @@ struct FixtureBackend {
     file: CloudItem,
     bytes: Bytes,
     content_reads: Arc<AtomicUsize>,
+    wrong_content_revision: bool,
 }
 
 impl FixtureBackend {
@@ -88,6 +89,15 @@ impl FixtureBackend {
             file,
             bytes,
             content_reads: Arc::new(AtomicUsize::new(0)),
+            wrong_content_revision: false,
+        }
+    }
+
+    /// Answers content reads with bytes of another content revision.
+    fn with_wrong_content_revision(self) -> Self {
+        Self {
+            wrong_content_revision: true,
+            ..self
         }
     }
 
@@ -168,7 +178,12 @@ impl CloudContentBackend for FixtureBackend {
                 )
             }
         };
-        ContentReadResponse::new(content.revision().clone(), offset, bytes, total)
+        let revision = if self.wrong_content_revision {
+            ContentRevision::from_slice(b"file-c2").expect("revision should be valid")
+        } else {
+            content.revision().clone()
+        };
+        ContentReadResponse::new(revision, offset, bytes, total)
             .map_err(|_| CloudBackendError::new(CloudBackendErrorKind::InvalidResponse))
     }
 }
@@ -550,7 +565,17 @@ async fn fixture_engine() -> (
     std::sync::Arc<MemoryWritebackStore>,
     LinuxInode,
 ) {
-    let (readonly, file_inode) = fixture_readonly(FixtureBackend::new());
+    fixture_engine_with(FixtureBackend::new()).await
+}
+
+async fn fixture_engine_with(
+    backend: FixtureBackend,
+) -> (
+    LinuxWritableEngine<FixtureBackend, MemoryWritebackStore>,
+    std::sync::Arc<MemoryWritebackStore>,
+    LinuxInode,
+) {
+    let (readonly, file_inode) = fixture_readonly(backend);
     let store = std::sync::Arc::new(MemoryWritebackStore::default());
     (
         LinuxWritableEngine::activate(

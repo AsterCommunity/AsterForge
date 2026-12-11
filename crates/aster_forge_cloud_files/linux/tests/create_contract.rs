@@ -18,8 +18,8 @@ use std::{
 use aster_forge_cloud_files_core::{
     BackendResult, ChangeCursor, ChangePage, CloudBackendError, CloudBackendErrorKind,
     CloudContentBackend, CloudContentMetadata, CloudFilesBackend, CloudFilesCapabilities,
-    CloudFilesStoreError, CloudFilesStoreErrorKind, CloudItem, CloudItemId, CloudItemKey,
-    CloudItemPage, CloudMetadataBackend, CloudNamespaceId, CloudRootId, CloudScope,
+    CloudFilesCoreError, CloudFilesStoreError, CloudFilesStoreErrorKind, CloudItem, CloudItemId,
+    CloudItemKey, CloudItemPage, CloudMetadataBackend, CloudNamespaceId, CloudRootId, CloudScope,
     ContentReadRange, ContentReadRequest, ContentReadResponse, ContentRevision, DesiredMutation,
     LocalContentGeneration, LocalContentReference, LocalContentSnapshot, MetadataRevision,
     MutationIntent, MutationOrigin, MutationPreconditions, OperationId, PageCursor,
@@ -192,6 +192,8 @@ enum AcceptanceFault {
     WrongSessionGeneration,
     DuplicateInode,
     FutureIntentGeneration,
+    /// A create intent carrying a local content snapshot, which only a content mutation may.
+    IntentWithLocalContent,
 }
 
 #[derive(Clone)]
@@ -591,6 +593,24 @@ impl LinuxNamespaceMutationStore for MemoryCreateStore {
                     returned.item().clone(),
                     returned.inode_record().clone(),
                     wrong_intent,
+                );
+            }
+            Some(AcceptanceFault::IntentWithLocalContent) => {
+                let snapshot = LocalContentSnapshot::new(
+                    returned.item().key().clone(),
+                    LocalContentGeneration::new(1).expect("fault generation should be valid"),
+                    LocalContentReference::new("create-intent-content")
+                        .expect("fault reference should be valid"),
+                    0,
+                    None,
+                );
+                returned = LinuxCreatedFile::new(
+                    returned.item().clone(),
+                    returned.inode_record().clone(),
+                    returned
+                        .mutation_intent()
+                        .clone()
+                        .with_local_content(snapshot),
                 );
             }
             None => {}
