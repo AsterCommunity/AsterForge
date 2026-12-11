@@ -446,7 +446,13 @@ pub(super) async fn a_creation_meeting_the_release_of_its_name_is_retryable(back
         .await
         .unwrap()
         .expect("not SQLite");
-    let mut creation = tokio::spawn(create_own_name(creating, creation_db.clone(), proof));
+    let mut creation = tokio::spawn(create_on(
+        creating,
+        creation_db.clone(),
+        proof,
+        "user9",
+        "other@example.com",
+    ));
     wait_for_lock_waiter(
         &world.db,
         &[creation_session],
@@ -469,7 +475,7 @@ pub(super) async fn a_creation_meeting_the_release_of_its_name_is_retryable(back
         .expect("commit");
     let created = creation.await.expect("task");
     assert!(
-        matches!(created, Ok("taken") | Err(true)),
+        matches!(created, Ok("username taken") | Err(true)),
         "taken, or a retryable error: {created:?}"
     );
     let removed = removal.await.expect("task");
@@ -500,6 +506,111 @@ pub(super) async fn a_creation_meeting_the_release_of_its_name_is_retryable(back
     database.cleanup().await;
 }
 
+/// An administrator creating an account with an address a lower id has, while another
+/// administrative transaction locks that lower id and then the administrator (`lock_for_admin`,
+/// ascending ids; `PostgreSQL` and `MySQL`): the creation holds the administrator's account and,
+/// its insert refused, reads the address's owner with a shared lock, which the other holds; the
+/// other waits for the administrator's account. The database breaks the cycle: exactly one side
+/// fails, with a retryable error, and the other gets its answer.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_creation_meeting_an_administrators_lock_is_retryable(backend: Backend) {
+    use aster_forge_auth::accounts::AccountStoreError;
+    use aster_forge_auth::sessions::AdminLock;
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 5, "proven", "active").await;
+    seed(&world.db, 9, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (token, _) = sign_in(&world, &sessions, 9).await;
+    let live = sessions.live(&token).await.expect("live").expect("live");
+    let proof = SessionProof::new(&live).expect("a full session");
+    let mut connections = independent_connections(&database, 3).await;
+    let admin_db = connections.pop().expect("administration");
+    let creation_db = connections.pop().expect("creation");
+    let holder = connections.pop().expect("holder");
+    // The administrator's session row, held: the creation stops after it locked the account.
+    let holding = aster_forge_db::transaction::begin_write(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(
+            "UPDATE aster_forge_auth_sessions SET account_id = account_id \
+             WHERE account_id = 9",
+        )
+        .await
+        .expect("hold the session row");
+    let (creating, _creating_worker) = flows_on(&world, &creation_db).await;
+    let creation_session = Session::of(&creation_db)
+        .await
+        .unwrap()
+        .expect("not SQLite");
+    let mut creation = tokio::spawn(create_on(
+        creating,
+        creation_db.clone(),
+        proof.clone(),
+        "carol",
+        "user5@example.com",
+    ));
+    wait_for_lock_waiter(
+        &world.db,
+        &[creation_session],
+        &mut creation,
+        "the creation waits for the session row, the account locked",
+    )
+    .await;
+    // The administrator acts on user5: user5's lock, then its own.
+    let accounts = world.accounts.clone();
+    let admin_session = Session::of(&admin_db).await.unwrap().expect("not SQLite");
+    let mut locking = tokio::spawn({
+        let admin_db = admin_db.clone();
+        async move {
+            let by = Actor::Session(&proof);
+            with_transaction(&AuthConnection::new(&admin_db), async |auth| {
+                Ok::<_, AccountStoreError>(
+                    match accounts
+                        .lock_for_admin(auth, &by, AccountId::new(5), Recency::Any)
+                        .await?
+                    {
+                        AdminLock::Held(_) => "held",
+                        AdminLock::SignInAgain | AdminLock::NotFound => "answered otherwise",
+                    },
+                )
+            })
+            .await
+            .map_err(|error| error.is_retryable())
+        }
+    });
+    wait_for_lock_waiter(
+        &world.db,
+        &[admin_session],
+        &mut locking,
+        "the other transaction holds user5 and waits for the administrator",
+    )
+    .await;
+    // The creation goes on: its insert is refused, and it reads user5 with a shared lock.
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit");
+    let created = creation.await.expect("task");
+    let locked = locking.await.expect("task");
+    assert!(
+        matches!(
+            (created, locked),
+            (Err(true), Ok("held")) | (Ok("email taken"), Err(true))
+        ),
+        "exactly one side fails, retryably: {created:?}, {locked:?}"
+    );
+    assert_eq!(find(&world, "carol").await, None, "nothing was created");
+    holder.close().await.expect("close");
+    creation_db.close().await.expect("close");
+    admin_db.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// The account flows of the world on `db`, a connection of their own.
 #[cfg(feature = "database-container-tests")]
 async fn flows_on(
@@ -516,18 +627,20 @@ async fn flows_on(
     )
 }
 
-/// user9, signed in as `proof`, creates an account named user9 on `db`: `Ok("taken")`, or
-/// whether the error is retryable.
+/// The account signed in as `proof` creates `username` with `email` on `db`, in its own
+/// transaction: the answer's name, or whether the error is retryable.
 #[cfg(feature = "database-container-tests")]
-async fn create_own_name(
+async fn create_on(
     flows: AccountFlows<Hooks>,
     db: DatabaseConnection,
     proof: SessionProof,
+    username: &'static str,
+    email: &'static str,
 ) -> Result<&'static str, bool> {
     let username = UsernamePolicy::ASCII_4_TO_16
-        .parse("user9")
+        .parse(username)
         .expect("username");
-    let email = NormalizedEmail::parse("other@example.com").expect("address");
+    let email = NormalizedEmail::parse(email).expect("address");
     let password = hasher().hash_password(PASSWORD).await.expect("hash");
     let by = Actor::Session(&proof);
     with_transaction(&AuthConnection::new(&db), async |auth| {
@@ -542,10 +655,10 @@ async fn create_own_name(
                 .create_account_in(auth, &by, new, Recency::Any, &"admin")
                 .await?
             {
-                Created::UsernameTaken => "taken",
-                Created::Held(_) | Created::EmailTaken(_) | Created::SignInAgain => {
-                    "answered otherwise"
-                }
+                Created::Held(_) => "created",
+                Created::UsernameTaken => "username taken",
+                Created::EmailTaken(_) => "email taken",
+                Created::SignInAgain => "sign in again",
             },
         )
     })

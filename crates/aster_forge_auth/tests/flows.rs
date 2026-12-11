@@ -836,6 +836,8 @@ async fn postgres_flows() {
     .await;
     Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::Postgres))
         .await;
+    Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::Postgres))
+        .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -879,6 +881,8 @@ async fn mysql_flows() {
     ))
     .await;
     Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::MySql))
+        .await;
+    Box::pin(creation::a_creation_meeting_an_administrators_lock_is_retryable(Backend::MySql))
         .await;
 }
 
