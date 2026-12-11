@@ -1,5 +1,5 @@
 //! `aster_forge_auth_first_account`: one row, written in the transaction that creates the first
-//! account (`AccountStore::create`) or imports the first accounts, and never deleted or updated.
+//! account (`AccountStore::create_row`) or imports the first accounts, and never deleted or updated.
 //! [`AccountStore::any_ever_in`](super::AccountStore::any_ever_in) reads it, so "an account
 //! existed here" does not depend on the account rows: the removal of accounts that never
 //! activated deletes rows for good, and must not reopen a product's first-run setup by deleting

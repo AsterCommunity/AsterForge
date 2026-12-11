@@ -145,8 +145,14 @@ pub enum AccountEvent {
     /// An email change's link was refused under the lock (the account has another address or
     /// change pending now, or the new address was taken meanwhile).
     EmailChangeRefused,
-    /// An administrator changed the account (`AccountFlows::administer_in`);
-    /// `FlowAudit::actor` is who.
+    /// An administrator, or the server's command line, created the account
+    /// (`AccountFlows::create_account_in`): active, assumed, with a password. `FlowAudit::actor`
+    /// is who (`None` for the command line). Nothing refuses a creation but its policy and its
+    /// answers (a taken name or address, a session to sign in again), none audited, so it has
+    /// no refusal event.
+    CreatedByAdministrator,
+    /// An administrator changed the account (`AccountFlows::administer_in`), deleted it or
+    /// released its name; `FlowAudit::actor` is who (`None` for the server's command line).
     Administered(AdminAction),
     /// An administrative change was refused: the product's
     /// `AccountHooks::may_administer_in` declined it, or the account takes no such change
@@ -178,6 +184,7 @@ impl AccountEvent {
             Self::CreatedThroughProvider => "created_through_provider",
             Self::ProvenThroughProvider => "proven_through_provider",
             Self::IdentityLinked => "identity_linked",
+            Self::CreatedByAdministrator => "admin_created",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }

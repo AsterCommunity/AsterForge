@@ -21,6 +21,7 @@ mod kernel_support;
 use std::sync::Arc;
 
 use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
+use aster_forge_auth::accounts::test_support::create_account;
 use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount,
 };

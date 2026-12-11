@@ -1,4 +1,5 @@
-//! `AccountStore::create`: the new row, taken keys and concurrent registrations.
+//! The store's one writer of a new account (`AccountStore::create_row`, through
+//! `accounts::test_support::create_account`): the new row, taken keys and concurrent registrations.
 
 use super::*;
 
@@ -14,17 +15,17 @@ pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
         hash("pw").await,
     );
     let (account, held_id, locked_at) = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let Created::Held(held) = store
-            .create(
-                auth,
-                NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &password,
-                    must_change_password: true,
-                },
-            )
-            .await?
+        let Created::Held(held) = create_account(
+            &store,
+            auth,
+            NewAccount {
+                username: &username,
+                email: &email,
+                password: &password,
+                must_change_password: true,
+            },
+        )
+        .await?
         else {
             panic!("a new account");
         };
@@ -123,17 +124,17 @@ pub(super) async fn a_refused_create_leaves_the_transaction_usable(backend: Back
     let (username, email, password) = (name("alice"), address("new@example.com"), hash("pw").await);
     with_transaction(&AuthConnection::new(&db), async |auth| {
         let txn = auth.transaction();
-        let outcome = store
-            .create(
-                auth,
-                NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &password,
-                    must_change_password: false,
-                },
-            )
-            .await?;
+        let outcome = create_account(
+            &store,
+            auth,
+            NewAccount {
+                username: &username,
+                email: &email,
+                password: &password,
+                must_change_password: false,
+            },
+        )
+        .await?;
         assert!(matches!(outcome, Created::UsernameTaken));
         txn.execute_sql(&format!(
             "UPDATE {TABLE} SET must_change_password = {} WHERE id = {}",
@@ -195,21 +196,22 @@ async fn race_on(backend: Backend, shared: Shared) {
                 barrier.wait().await;
                 let result = with_transaction(&AuthConnection::new(&db), async |auth| {
                     Ok::<_, AccountStoreError>(
-                        match store
-                            .create(
-                                auth,
-                                NewAccount {
-                                    username: &username,
-                                    email: &email,
-                                    password: &password,
-                                    must_change_password: false,
-                                },
-                            )
-                            .await?
+                        match create_account(
+                            &store,
+                            auth,
+                            NewAccount {
+                                username: &username,
+                                email: &email,
+                                password: &password,
+                                must_change_password: false,
+                            },
+                        )
+                        .await?
                         {
                             Created::Held(held) => Made::New(held.account().clone()),
                             Created::UsernameTaken => Made::UsernameTaken,
                             Created::EmailTaken(_) => Made::EmailTaken,
+                            Created::SignInAgain => unreachable!("no actor"),
                         },
                     )
                 })
@@ -254,8 +256,8 @@ pub(super) async fn concurrent_creates_of_one_address_have_one_winner(backend: B
     race_on(backend, Shared::Email).await;
 }
 
-/// Rows written with explicit ids ahead of the table's id sequence (a copy that did not set it,
-/// on `PostgreSQL`) never make a registration a taken name or address: `create` tries again with
+/// Rows written with explicit ids ahead of the table's id sequence (a copy that did not set it, on
+/// `PostgreSQL`) never make a registration a taken name or address: `create_row` tries again with
 /// new keys, and when both attempts meet such rows the error is retryable, and a later attempt
 /// passes them. `MySQL` and `SQLite` move their counters past explicit ids, so there the first
 /// attempt succeeds.
@@ -282,21 +284,22 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
     let attempt = async || {
         with_transaction(&AuthConnection::new(&db), async |auth| {
             Ok::<_, AccountStoreError>(
-                match store
-                    .create(
-                        auth,
-                        NewAccount {
-                            username: &username,
-                            email: &email,
-                            password: &password,
-                            must_change_password: false,
-                        },
-                    )
-                    .await?
+                match create_account(
+                    &store,
+                    auth,
+                    NewAccount {
+                        username: &username,
+                        email: &email,
+                        password: &password,
+                        must_change_password: false,
+                    },
+                )
+                .await?
                 {
                     Created::Held(held) => Made::New(held.account().clone()),
                     Created::UsernameTaken => Made::UsernameTaken,
                     Created::EmailTaken(_) => Made::EmailTaken,
+                    Created::SignInAgain => unreachable!("no actor"),
                 },
             )
         })
@@ -359,17 +362,17 @@ async fn create_on(db: &DatabaseConnection, store: &AccountStore, username: &str
         hash("pw").await,
     );
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let created = store
-            .create(
-                auth,
-                NewAccount {
-                    username: &username,
-                    email: &email,
-                    password: &password,
-                    must_change_password: false,
-                },
-            )
-            .await?;
+        let created = create_account(
+            store,
+            auth,
+            NewAccount {
+                username: &username,
+                email: &email,
+                password: &password,
+                must_change_password: false,
+            },
+        )
+        .await?;
         assert!(matches!(created, Created::Held(_)), "a new account");
         Ok::<_, AccountStoreError>(())
     })
@@ -416,17 +419,17 @@ pub(super) async fn concurrent_first_accounts_record_once(backend: Backend) {
             );
             tokio::spawn(async move {
                 let ended = with_transaction(&AuthConnection::new(&first), async |auth| {
-                    let made = first_store
-                        .create(
-                            auth,
-                            NewAccount {
-                                username: &username,
-                                email: &email,
-                                password: &password,
-                                must_change_password: false,
-                            },
-                        )
-                        .await?;
+                    let made = create_account(
+                        &first_store,
+                        auth,
+                        NewAccount {
+                            username: &username,
+                            email: &email,
+                            password: &password,
+                            must_change_password: false,
+                        },
+                    )
+                    .await?;
                     assert!(matches!(made, Created::Held(_)), "alice is new");
                     created.notify_one();
                     release.notified().await;

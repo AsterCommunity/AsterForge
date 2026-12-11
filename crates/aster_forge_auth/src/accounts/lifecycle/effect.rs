@@ -71,6 +71,8 @@ pub enum Reason {
     Kept,
     /// No such account (a live one, or for [`super::Event::ReleaseName`] a deleted one).
     NoAccount,
+    /// A creation ([`super::Event::Create`]) of an account that is there already.
+    AccountExists,
     /// The account may not sign in (disabled, or awaiting activation): a sign-in
     /// ([`super::Event::SignIn`]) opens no session, and an event its owner makes in a session
     /// ([`super::Event::FinishAccessReview`]) has no session to go on.
@@ -136,6 +138,12 @@ pub enum Allowances {
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
+    /// The account's row inserted, active and assumed, with the creation's name, address and
+    /// password: the first write of a creation, which gives the lock every later one takes.
+    Create {
+        /// Whether a change of the password is due (`Temporary`), or not (`Set`).
+        must_change_password: bool,
+    },
     /// A password change is due: the password becomes `to` (`Temporary`, or `NoneMustChange` for
     /// an account without one).
     RequirePasswordChange {

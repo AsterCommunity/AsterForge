@@ -4,7 +4,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
 use super::audit::AdminAction;
-use crate::accounts::AccountStatus;
+use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::NewPasswordHash;
 
 /// A change of an account, or an attempt at one. The facts a decision needs that the account's
@@ -13,6 +13,10 @@ use crate::credentials::NewPasswordHash;
 /// in the order the flow must learn them, and only when the decision depends on it.
 #[derive(Clone, Debug)]
 pub enum Event<'a> {
+    /// An administrator, or the server's command line, creates an account
+    /// (`AccountFlows::create_account_in`): from [`super::State::Absent`] only. The insert is the
+    /// transition's write: the store answers a taken name or address there, without a read first.
+    Create(&'a NewAccount<'a>),
     /// A batch of administrative changes (`AccountFlows::administer_in`).
     Administer(AdminBatch<'a>),
     /// An administrator deletes the account (`AccountFlows::delete_account_in`).

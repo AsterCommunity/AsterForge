@@ -21,7 +21,7 @@ pub(crate) enum Renamed {
 }
 
 impl AccountStore {
-    /// Claims `to` for a rename of the target, exactly as `create` claims a name, before any
+    /// Claims `to` for a rename of the target, exactly as `create_row` claims a name, before any
     /// write: a name another account has (live or deleted, by a locking read) or a registration
     /// holds is [`Renamed::Taken`], and a concurrent registration or rename of it waits for this
     /// transaction. [`Renamed::Same`] when it is the target's own.

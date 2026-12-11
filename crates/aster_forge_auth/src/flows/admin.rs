@@ -246,6 +246,7 @@ fn outcome_of<'a, E>(
         | Reason::Skipped
         | Reason::Kept
         | Reason::NoAccount
+        | Reason::AccountExists
         | Reason::MayNotSignIn
         | Reason::AccessReviewInProgress => {
             return Err(FlowError::LifecycleMismatch);
