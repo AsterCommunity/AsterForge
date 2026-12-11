@@ -79,14 +79,14 @@ pub enum RuntimeLeaseStoreError {
 /// ```
 ///
 /// ```compile_fail,E0603
-/// let _ = aster_forge_runtime::store::entity::Entity;
+/// let _ = aster_forge_runtime::lease::store::entity::Entity;
 /// ```
 ///
 /// ```compile_fail,E0425
 /// let _ = aster_forge_runtime::Entity;
 /// ```
 ///
-/// ```compile_fail,E0412
+/// ```compile_fail,E0425
 /// fn row(_: aster_forge_runtime::Model) {}
 /// ```
 ///

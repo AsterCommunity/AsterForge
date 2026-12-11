@@ -512,7 +512,7 @@ def doctests(tc: str, package: dict, features: list[str]) -> dict:
 
     A stable rustdoc passes a `compile_fail` doctest on any compile error; the wrapper makes it
     check the code for this crate. Only the pinned MSRV checks: codes move between releases
-    (stable 1.100 reports a missing type as E0425, 1.95 as E0412). Windows has no `sh` for the
+    (1.94 folded E0412, a missing type, into E0425). Windows has no `sh` for the
     wrapper; the Linux jobs check the codes.
     """
     checked = tc == package.get("rust_version") and HOST != "windows"

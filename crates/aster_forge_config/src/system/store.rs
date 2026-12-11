@@ -222,7 +222,7 @@ impl SystemConfigStoreConfig {
 /// ```
 ///
 /// ```compile_fail,E0603
-/// let _ = aster_forge_config::store::entity::Entity;
+/// let _ = aster_forge_config::system::store::entity::Entity;
 /// ```
 ///
 /// ```compile_fail,E0425
