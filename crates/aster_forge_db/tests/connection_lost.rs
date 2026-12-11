@@ -3,12 +3,12 @@
 //! what is known about the outcome. Each `MySQL` error number `database_error_kind` maps to
 //! `ConnectionLost` is triggered here for real.
 
+#![cfg(feature = "database-container-tests")]
 #![expect(
     clippy::arithmetic_side_effects,
     clippy::wildcard_enum_match_arm,
     reason = "test code: a panic fails the test"
 )]
-#![cfg(feature = "database-container-tests")]
 
 use aster_forge_db::ExecuteSql as _;
 use std::time::{Duration, Instant};

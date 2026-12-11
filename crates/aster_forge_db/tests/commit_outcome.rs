@@ -4,11 +4,11 @@
 //! reconciling read can resolve. The `SQLite` side is in the crate's unit tests; `MySQL` has no
 //! deferred constraints, and `fail_commit` refuses it (`tests/transaction_backends.rs`).
 
+#![cfg(feature = "database-container-tests")]
 #![expect(
     clippy::arithmetic_side_effects,
     reason = "test code: a panic fails the test"
 )]
-#![cfg(feature = "database-container-tests")]
 
 use std::sync::{Arc, Mutex, OnceLock};
 

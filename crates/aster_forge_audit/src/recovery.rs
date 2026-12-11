@@ -206,10 +206,6 @@ pub enum AuditRecoveryError {
 /// # Errors
 ///
 /// [`AuditRecoveryError`] for the first problem found; nothing is returned then.
-#[expect(
-    clippy::map_err_ignore,
-    reason = "chrono's parse error is a third-party type a public error does not carry (R4), and it says only that the text is not RFC 3339"
-)]
 pub fn recovered(path: &Path) -> Result<Vec<AuditRecord>, AuditRecoveryError> {
     let bytes = std::fs::read(path).map_err(AuditRecoveryError::Read)?;
     let malformed = |error: serde_json::Error| AuditRecoveryError::Malformed {
@@ -233,6 +229,10 @@ pub fn recovered(path: &Path) -> Result<Vec<AuditRecord>, AuditRecoveryError> {
         .map(|(index, record)| {
             let idempotency_key = IdempotencyKey::parse(&record.idempotency_key)
                 .map_err(|problem| AuditRecoveryError::InvalidKey { index, problem })?;
+#[expect(
+    clippy::map_err_ignore,
+    reason = "chrono's parse error is a third-party type a public error does not carry (R4), and it says only that the text is not RFC 3339"
+)]
             let created_at = DateTime::parse_from_rfc3339(&record.created_at)
                 .map_err(|_| AuditRecoveryError::UnreadableTime { index })?
                 .with_timezone(&Utc);

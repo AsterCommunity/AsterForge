@@ -121,17 +121,18 @@ impl RuntimeLeaseConfig {
     /// granularity, and a nearly-TTL interval would leave microseconds. Both
     /// derived values are floored at one second unless that would reach half
     /// the TTL, so a short TTL still renews well before its local deadline.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "a `Duration` divided by a nonzero constant cannot panic"
-    )]
     fn effective_renew_interval(&self) -> Duration {
         let ttl = self.effective_ttl();
         let floor = Duration::from_secs(1).min(duration_half(ttl));
         if self.renew_interval.is_zero() {
             return duration_third(ttl).max(floor);
         }
-        if self.renew_interval > ttl.saturating_sub(ttl / 4) {
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "a `Duration` divided by a nonzero constant cannot panic"
+        )]
+        let quarter = ttl / 4;
+        if self.renew_interval > ttl.saturating_sub(quarter) {
             return duration_half(ttl).max(floor);
         }
         self.renew_interval
@@ -155,17 +156,21 @@ impl RuntimeLeaseConfig {
     /// just below the gap would otherwise leave it almost no time. A renewal
     /// sent late (because the previous one returned late) only has the time
     /// left until the old deadline.
-    #[expect(
-        clippy::arithmetic_side_effects,
-        reason = "a `Duration` divided by a nonzero constant cannot panic"
-    )]
     fn effective_safety_margin(&self) -> Duration {
         let ttl = self.effective_ttl();
-        let margin = self
-            .safety_margin
-            .unwrap_or(ttl / DEFAULT_SAFETY_MARGIN_DIVISOR);
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "a `Duration` divided by a nonzero constant cannot panic"
+        )]
+        let default_margin = ttl / DEFAULT_SAFETY_MARGIN_DIVISOR;
+        let margin = self.safety_margin.unwrap_or(default_margin);
         let renewal_gap = ttl.saturating_sub(self.effective_renew_interval());
-        margin.min(renewal_gap / 2)
+        #[expect(
+            clippy::arithmetic_side_effects,
+            reason = "a `Duration` divided by a nonzero constant cannot panic"
+        )]
+        let half_gap = renewal_gap / 2;
+        margin.min(half_gap)
     }
 
     #[cfg(any(feature = "store", test))]
