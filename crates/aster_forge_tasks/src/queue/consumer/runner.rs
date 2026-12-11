@@ -2,6 +2,7 @@
 //! Only [`BackgroundTaskComponent`](crate::BackgroundTaskComponent) runs it.
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use aster_forge_logging::Instrument;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
@@ -47,6 +48,20 @@ pub(crate) struct TaskConsumerReport {
     pub(crate) abandoned_claims: usize,
     /// Unstarted-claim release operations still in flight when shutdown ended.
     pub(crate) abandoned_releases: usize,
+}
+
+/// The longest poll delay a deadline is built from: tokio's own bound for a far-off sleep. A
+/// product's poll interval comes from its configuration, and one past it would overflow the
+/// clock: the timer then fires only in about 30 years.
+const MAX_POLL_DELAY: Duration = Duration::from_hours(24 * 365 * 30);
+
+/// When the next timer poll is due: `delay` from `now`, capped at [`MAX_POLL_DELAY`].
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "an instant read now plus at most 30 years cannot overflow"
+)]
+fn poll_deadline(now: Instant, delay: Duration) -> Instant {
+    now + delay.min(MAX_POLL_DELAY)
 }
 
 #[derive(Clone, Copy)]
@@ -143,7 +158,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
             poll_delay_ms = duration_to_u64_millis_saturating(delay),
             "task consumer next poll"
         );
-        self.next_poll = Instant::now() + delay;
+        self.next_poll = poll_deadline(Instant::now(), delay);
         self.next_trigger = "timer";
     }
 
@@ -542,3 +557,6 @@ async fn run_consumer_loop<C: TaskConsumer>(
     );
     Ok(runtime.report)
 }
+
+#[cfg(test)]
+mod tests;

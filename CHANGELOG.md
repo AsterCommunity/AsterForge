@@ -6945,6 +6945,11 @@ cutover: stop old instances before the new one migrates. (#139)
   `DbWriter::attach_reader` and the reader connects held a `&dyn Error` across the retry backoff,
   so a product could not open its database inside a task a multi-threaded runtime spawns.
 
+- **A huge poll interval no longer panics the task consumer runner (#688)** — the runner added
+  `TaskConsumer::poll_interval` to the current instant, which panics on overflow; the delay is
+  capped at 30 years (tokio's own far-future bound), so such an interval means the timer poll
+  never comes.
+
 - **`CursorPage`'s `next_cursor` is inline and nullable in `OpenAPI`** — it referred to its cursor
   type by name. `ApiResponse` renders a page without its generic arguments, so a `String` cursor
   became an unresolved `#/components/schemas/String` (AsterDrive's audit-log lists), and a named
