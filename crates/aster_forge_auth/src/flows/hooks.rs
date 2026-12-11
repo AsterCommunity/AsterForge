@@ -385,8 +385,9 @@ impl FlowAudit<'_> {
     }
 
     /// The administrator who made the request, for [`AccountEvent::Administered`] and
-    /// [`AccountEvent::AdministrationRefused`] ([`AdminActor::account`]); `None` for the server's
-    /// command line and for every other event, which the account's owner (or nobody) caused.
+    /// [`AccountEvent::AdministrationRefused`] (the [`AdminActor`]'s account); `None` for the
+    /// server's command line and for every other event, which the account's owner (or nobody)
+    /// caused.
     #[must_use]
     pub const fn actor(&self) -> Option<AccountId> {
         self.actor

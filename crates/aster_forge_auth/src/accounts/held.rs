@@ -184,6 +184,7 @@ pub enum AdminActor {
 
 impl AdminActor {
     /// The acting account, `None` for the command line (as `FlowAudit::actor` names it).
+    #[cfg(feature = "flows")]
     pub(crate) const fn account(self) -> Option<AccountId> {
         match self {
             Self::Account(id) => Some(id),
