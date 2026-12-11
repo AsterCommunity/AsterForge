@@ -105,6 +105,7 @@ impl NewTaskRow<'_> {
             failure_retry: None,
             created_at: UNSTAMPED,
             updated_at: UNSTAMPED,
+            quarantined_at: None,
         }
     }
 }

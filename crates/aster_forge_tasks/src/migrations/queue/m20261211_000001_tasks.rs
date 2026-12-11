@@ -99,5 +99,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(binary_key(backend, names::FAILURE_RETRY, 8).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())
+        // Set alone, by id, when the row cannot be read: no other column needs to decode.
+        .col(timestamp(backend, names::QUARANTINED_AT).null())
         .to_owned()
 }

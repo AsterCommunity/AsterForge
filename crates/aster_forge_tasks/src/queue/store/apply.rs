@@ -15,6 +15,8 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use aster_forge_db::clock::WaitBound;
+use aster_forge_db::is_row_decode_failure;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, InTransaction, with_transaction_retrying};
@@ -29,10 +31,9 @@ use super::entity::task::{
     Column, DISPLAY_NAME_WIDTH, ERROR_CODE_WIDTH, Entity, LAST_ERROR_MAX_BYTES, Model,
     STATUS_TEXT_WIDTH,
 };
-use super::row::{StoredTask, state_columns, written};
-use super::{
-    Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text, reading,
-};
+use super::quarantine::quarantine;
+use super::row::{StoredTask, UndecodableTask, state_columns, written};
+use super::{Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text};
 use crate::{ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition};
 
 /// What a worker's progress writes besides renewing its lease, and what a success writes as the
@@ -374,7 +375,9 @@ impl TaskStore {
     ///
     /// [`TaskStoreError::InvalidEntry`] for JSON larger than a task stores (before any
     /// statement), [`TaskStoreError::Clock`], [`TaskStoreError::CorruptRow`] for a row that does
-    /// not decode, and [`TaskStoreError::Database`] for a failed statement.
+    /// not decode (also one the driver cannot read: it is quarantined in `txn`, which persists
+    /// only if the caller commits; otherwise the next claim or purge that meets it quarantines
+    /// it), and [`TaskStoreError::Database`] for a failed statement.
     pub(crate) async fn apply_in(
         &self,
         txn: &impl InTransaction,
@@ -383,21 +386,69 @@ impl TaskStore {
         change: &TaskChange<'_>,
     ) -> Result<Applied> {
         change.validate()?;
-        let LockedOne::Found(locked) = Entity::find_by_id(id)
-            .filter(Column::Namespace.eq(namespace.as_str()))
-            .one_for_update(txn)
-            .await
-            .map_err(reading(id))?
-        else {
-            return Ok(Applied::Missing);
+        self.apply_locked(txn, namespace, id, change)
+            .await?
+            .map_err(TaskStoreError::from)
+    }
+
+    /// [`Self::apply_in`]'s work, with a row that does not decode quarantined in `txn` and
+    /// returned as `Err`, so a caller owning `txn` can commit the quarantine.
+    async fn apply_locked(
+        &self,
+        txn: &impl InTransaction,
+        namespace: &ReverseDns,
+        id: i64,
+        change: &TaskChange<'_>,
+    ) -> Result<std::result::Result<Applied, UndecodableTask>> {
+        let Some(locked) = self.lock_task(txn, namespace, id).await? else {
+            return Ok(Ok(Applied::Missing));
         };
-        let now = self.clock.now(&locked).map_err(TaskStoreError::Clock)?;
+        let (task, now) = match locked {
+            Ok(locked) => locked,
+            Err(undecodable) => return Ok(Err(undecodable)),
+        };
         aster_forge_db::pause_point!("tasks_apply.locked");
-        let task = StoredTask::decode(locked.into_row())?;
         write_transition(txn, task, &change.event(), now, |row| {
             change.columns(row, now)
         })
         .await
+        .map(Ok)
+    }
+
+    /// Locks the task `id` of `namespace` in `txn` and decodes it, with the clock read after the
+    /// lock (D1). `None` when there is no such task; `Some(Err)` for a row that does not decode,
+    /// which is quarantined in `txn` (by id alone; a row the driver could not read at all is
+    /// dated with a reading taken without the lock's witness, a diagnostic time).
+    async fn lock_task(
+        &self,
+        txn: &impl InTransaction,
+        namespace: &ReverseDns,
+        id: i64,
+    ) -> Result<Option<std::result::Result<(StoredTask, DateTime<Utc>), UndecodableTask>>> {
+        let locked = Entity::find_by_id(id)
+            .filter(Column::Namespace.eq(namespace.as_str()))
+            .one_for_update(txn)
+            .await;
+        let (undecodable, now) = match locked {
+            Ok(LockedOne::Absent) => return Ok(None),
+            Ok(LockedOne::Found(locked)) => {
+                let now = self.clock.now(&locked).map_err(TaskStoreError::Clock)?;
+                match StoredTask::decode(locked.into_row()) {
+                    Ok(task) => return Ok(Some(Ok((task, now)))),
+                    Err(undecodable) => (undecodable, now),
+                }
+            }
+            Err(error) if is_row_decode_failure(&error) => {
+                let now = self
+                    .clock
+                    .now_unlocked(WaitBound::NoLock)
+                    .map_err(TaskStoreError::Clock)?;
+                (UndecodableTask::unreadable(id), now)
+            }
+            Err(error) => return Err(database(error)),
+        };
+        quarantine(txn, id, now).await?;
+        Ok(Some(Err(undecodable)))
     }
 
     /// [`Self::apply_in`] in a transaction of its own, run again after a deadlock or a
@@ -414,13 +465,15 @@ impl TaskStore {
     ) -> Result<Applied> {
         // Before `BEGIN`: a refused change takes no lock (on `SQLite`, not the writer lock).
         change.validate()?;
+        // A row that does not decode is quarantined and the quarantine committed, then refused.
         with_transaction_retrying(
             &self.db,
             &RetryConfig::deadlock(),
-            |Attempt { txn, .. }| Box::pin(self.apply_in(txn, namespace, id, change)),
+            |Attempt { txn, .. }| Box::pin(self.apply_locked(txn, namespace, id, change)),
             TaskStoreError::is_retryable,
         )
-        .await
+        .await?
+        .map_err(TaskStoreError::from)
     }
 
     /// Whether the worker with `token` still holds the task `id`, checked in the product's
@@ -431,7 +484,7 @@ impl TaskStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::apply_in`].
+    /// As [`Self::apply_in`] (a row that does not decode is quarantined in `txn`).
     pub(crate) async fn fence_in(
         &self,
         txn: &impl InTransaction,
@@ -439,17 +492,12 @@ impl TaskStore {
         id: i64,
         token: ProcessingToken,
     ) -> Result<TaskFence> {
-        let LockedOne::Found(locked) = Entity::find_by_id(id)
-            .filter(Column::Namespace.eq(namespace.as_str()))
-            .one_for_update(txn)
-            .await
-            .map_err(reading(id))?
-        else {
+        let Some(locked) = self.lock_task(txn, namespace, id).await? else {
             return Ok(TaskFence::Refused(TaskRefusal::Stale));
         };
-        let now = self.clock.now(&locked).map_err(TaskStoreError::Clock)?;
+        let (task, now) = locked?;
         aster_forge_db::pause_point!("tasks_fence.locked");
-        let state = StoredTask::decode(locked.into_row())?.state;
+        let state = task.state;
         if let Err(refusal) = state.held(token) {
             return Ok(TaskFence::Refused(refusal));
         }

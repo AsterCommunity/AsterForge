@@ -80,8 +80,9 @@ impl StoredTask {
 /// A task holding a value no Forge version writes (written outside the store): a value its
 /// lifecycle does not know (`column` names it), or one the driver cannot read into the column's
 /// type at all (an `int` past `i32::MAX` in `SQLite`, a time it cannot parse, `PostgreSQL`'s
-/// `infinity`; `column` is `None`). Claims and purges pass over it; a listing reports it beside
-/// the tasks; a read of it alone fails with [`TaskStoreError::CorruptRow`].
+/// `infinity`; `column` is `None`). A claim, a purge or the executor that locks it quarantines it
+/// ([`super::quarantine`]); a listing reports it beside the tasks; a read of it alone fails with
+/// [`TaskStoreError::CorruptRow`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct UndecodableTask {
     /// The task.
@@ -107,16 +108,20 @@ impl From<UndecodableTask> for TaskStoreError {
 }
 
 /// The rows the store can read and [`StoredTask::decode`] accepts, as far as SQL can tell, on
-/// `backend`: a status some Forge version writes and a retry decision `manual`, `never` or none,
-/// compared byte for byte (`MySQL`'s default collation ignores case and is `NO PAD`); an attempt
-/// count in `0..=i32::MAX`; a finished task with a finish time; and times the driver reads
-/// (`PostgreSQL`: finite; `SQLite`: text `julianday` parses).
+/// `backend`: a status some Forge version writes and a retry decision `manual`, `never` or none
+/// (both columns are binary keys, compared byte for byte on every backend, so `'Pending'` and
+/// `'pending '` are no status, and the comparison uses the indexes as stored); an attempt count
+/// in `0..=i32::MAX`; a finished task with a finish time; and times the driver can read where SQL
+/// tells (`PostgreSQL`: finite; `SQLite`: text `julianday` parses).
 ///
-/// Claims, purges and the purge's count of undecodable tasks filter with it, so a row written
-/// outside the store rarely reaches them. It is only that: correctness does not depend on it.
-/// Every row a claim or purge locks is decoded again, and one that does not decode, for a reason
-/// this condition misses or a change since the page was read, is passed over and counted
-/// ([`super::walk::Candidates`]). A test keeps it in step with the decoding for the known cases.
+/// Claims, purges and the purge's count of undecodable tasks filter with it, so a known-bad row
+/// written outside the store never reaches them. It is only that: correctness does not depend on
+/// it. Values it cannot tell slip past (`SQLite` text `'2024-01-01'` or `'now'`, which `julianday`
+/// parses and the driver does not; a `BLOB` or non-UTF-8 text; a `REAL` in an integer column;
+/// `MySQL` zero dates written under a non-strict `sql_mode`; `PostgreSQL` years past `chrono`'s
+/// range): every row a claim or purge locks is decoded again, and one that does not decode is
+/// quarantined ([`super::walk::Candidates`], [`super::quarantine`]). A test keeps the condition
+/// in step with the decoding for the cases it covers.
 pub(crate) fn decodable(backend: DatabaseBackend) -> Condition {
     let failed = status_str(TaskLifecycleState::Failed);
     let terminal = [
@@ -126,14 +131,14 @@ pub(crate) fn decodable(backend: DatabaseBackend) -> Condition {
     ]
     .map(status_str);
     let mut condition = Condition::all()
-        .add(exact(backend, Column::Status).is_in(TaskLifecycleState::ALL.map(status_str)))
+        .add(column(Column::Status).is_in(TaskLifecycleState::ALL.map(status_str)))
         .add(column(Column::AttemptCount).gte(0))
         .add(column(Column::AttemptCount).lte(i32::MAX))
         .add(
             Condition::any()
                 .add(column(Column::Status).ne(failed))
                 .add(column(Column::FailureRetry).is_null())
-                .add(exact(backend, Column::FailureRetry).is_in([
+                .add(column(Column::FailureRetry).is_in([
                     TaskFailureRetry::Manual.as_str(),
                     TaskFailureRetry::Never.as_str(),
                 ])),
@@ -167,22 +172,10 @@ fn column(column: Column) -> Expr {
     Expr::col((Entity, column))
 }
 
-/// `column` compared byte for byte: as `BINARY` on `MySQL`, whose default collation ignores case
-/// and trailing spaces in no comparison; as stored elsewhere.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named compare as stored"
-)]
-fn exact(backend: DatabaseBackend, name: Column) -> Expr {
-    match backend {
-        DatabaseBackend::MySql => Expr::expr(Func::cast_as(column(name), Alias::new("BINARY"))),
-        _ => column(name),
-    }
-}
-
-/// A condition true when the time in `column` is one the driver reads on `backend`, where SQL can
-/// tell: finite on `PostgreSQL`, a time `SQLite`'s `julianday` parses. `None` on `MySQL`, whose
-/// `datetime(6)` holds only readable times.
+/// A condition true when the time in `column` is one the driver reads on `backend`, as far as SQL
+/// tells: finite on `PostgreSQL`, a time `SQLite`'s `julianday` parses (it parses some the driver
+/// does not). `None` on `MySQL`: its `datetime(6)` holds a zero date only when written under a
+/// non-strict `sql_mode`, which the quarantine catches when a claim or purge reads the row.
 #[expect(
     clippy::wildcard_enum_match_arm,
     reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named need no check"

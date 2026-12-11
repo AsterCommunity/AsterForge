@@ -20,6 +20,30 @@ pub(super) async fn contract(backend: Backend) {
     listings_filter_and_page(backend).await;
     a_row_written_outside_the_store_is_left_out(backend).await;
     the_decodable_condition_matches_the_decoding(backend).await;
+    a_page_is_at_most_the_list_limit(backend).await;
+}
+
+/// A listing asked for more than `TASK_LIST_MAX_LIMIT` tasks returns that many, and its cursor
+/// goes on below the last.
+async fn a_page_is_at_most_the_list_limit(backend: Backend) {
+    use crate::queue::store::query::TASK_LIST_MAX_LIMIT;
+
+    let tasks = Tasks::open(backend).await;
+    let mut ids = Vec::new();
+    for _ in 0..=TASK_LIST_MAX_LIMIT {
+        ids.push(tasks.enqueue(at(0), task("render")).await.row.id);
+    }
+    let page = tasks
+        .store
+        .list(&NAMESPACE, &TaskListFilter::default(), None, u64::MAX)
+        .await
+        .expect("list");
+    assert_eq!(
+        u64::try_from(page.tasks.len()).expect("length"),
+        TASK_LIST_MAX_LIMIT
+    );
+    assert_eq!(page.next_before, ids.get(1).copied());
+    tasks.close().await;
 }
 
 /// A listing is newest first, filtered by kind, subject and status, and pages by id.

@@ -61,6 +61,10 @@ pub(crate) const FAILURE_RETRY: &str = "failure_retry";
 pub(crate) const CREATED_AT: &str = "created_at";
 /// When the row last changed.
 pub(crate) const UPDATED_AT: &str = "updated_at";
+/// When a claim, a purge or the executor found the row unreadable and set it aside (`NULL`: it
+/// is not). Claims and purges skip a quarantined task; each purge rechecks some and clears the
+/// mark of a row that reads again.
+pub(crate) const QUARANTINED_AT: &str = "quarantined_at";
 /// A consumer's scan for due tasks.
 pub(crate) const DUE_INDEX: &str = "idx_aster_forge_tasks_due";
 /// A consumer's scan for leases that ended, and the lane's running count.

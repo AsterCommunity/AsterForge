@@ -9,7 +9,8 @@
 //! - **Claims** (`claims`): due order, the local and cluster quotas, reclaims, namespaces and
 //!   kinds.
 //! - **Retention** (`purge`), **reads** (`reads`) and the **legacy import** (`import`).
-//! - **The candidate walk** (`walk`) without its SQL condition: unreadable rows passed over.
+//! - **The candidate walk** (`walk`) without its SQL condition, and the **quarantine**
+//!   (`quarantine`) of rows the driver cannot read, its recheck, and the purge's reconcile.
 //! - **Races** (`races`, `PostgreSQL` and `MySQL`): two claims under one cluster quota, and a
 //!   heartbeat against a cancellation, ordered by the row and lane locks.
 
@@ -42,6 +43,7 @@ mod enqueue;
 mod executor;
 mod import;
 mod purge;
+mod quarantine;
 #[cfg(feature = "database-container-tests")]
 mod races;
 mod reads;
@@ -124,15 +126,34 @@ impl Tasks {
         &self.store
     }
 
-    /// How many undecodable tasks of `namespace` the last purge of it counted.
-    fn undecodable(&self, namespace: &ReverseDns) -> u64 {
+    /// What the last purge of `namespace` counted as set aside.
+    fn set_aside(&self, namespace: &ReverseDns) -> super::SetAside {
         self.store
-            .undecodable
+            .reports
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(namespace)
-            .copied()
-            .unwrap_or(0)
+            .map(|report| report.set_aside)
+            .unwrap_or_default()
+    }
+
+    /// How many tasks of `namespace` the last purge of it counted as set aside, for any reason.
+    fn undecodable(&self, namespace: &ReverseDns) -> u64 {
+        self.set_aside(namespace).total()
+    }
+
+    /// Whether the task `id` is quarantined, read without decoding the row.
+    async fn quarantined(&self, id: i64) -> bool {
+        use super::entity::task::Column;
+        use sea_orm::{ColumnTrait as _, PaginatorTrait as _, QueryFilter as _};
+
+        Entity::find()
+            .filter(Column::Id.eq(id))
+            .filter(Column::QuarantinedAt.is_not_null())
+            .count(&self.db)
+            .await
+            .expect("count")
+            == 1
     }
 
     /// The stored row of task `id`.
@@ -201,6 +222,14 @@ async fn contract(backend: Backend) {
     run_columns::contract(backend).await;
     import::contract(backend).await;
     walk::contract(backend).await;
+    quarantine::contract(backend).await;
+}
+
+/// One namespace's set-aside count never makes another's log (on its own, so a mutant of the
+/// per-namespace state fails here first).
+#[tokio::test]
+async fn sqlite_namespaces_report_on_their_own() {
+    purge::each_namespace_keeps_its_own_count(Backend::Sqlite).await;
 }
 
 #[tokio::test]

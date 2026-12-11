@@ -15,7 +15,6 @@ use crate::queue::store::query::TaskListFilter;
 
 pub(super) async fn contract(backend: Backend) {
     a_finished_task_without_a_finish_time_is_counted(backend).await;
-    each_namespace_keeps_its_own_count(backend).await;
     retention_removes_only_old_finished_tasks(backend).await;
     undecodable_tasks_take_no_place_in_the_purge(backend).await;
     many_undecodable_tasks_never_stop_the_purge(backend).await;
@@ -319,10 +318,12 @@ async fn a_finished_task_without_a_finish_time_is_counted(backend: Backend) {
     tasks.close().await;
 }
 
-/// Each namespace's count is its own: a namespace with undecodable tasks and one without, purged
-/// in turn, log once each and keep their counts, instead of flipping one shared count.
-async fn each_namespace_keeps_its_own_count(backend: Backend) {
+/// Each namespace's count is its own: a namespace with an undecodable task and one without,
+/// purged in turn twice, log one WARN (the first namespace's, once) and no INFO, instead of
+/// flipping one shared count on every purge.
+pub(super) async fn each_namespace_keeps_its_own_count(backend: Backend) {
     use aster_forge_db::ExecuteSql as _;
+    use aster_forge_logging::test_support::CapturedLogs;
 
     let tasks = Tasks::open(backend).await;
     let broken = tasks.enqueue(at(0), task("render")).await;
@@ -334,26 +335,36 @@ async fn each_namespace_keeps_its_own_count(backend: Backend) {
         ))
         .await
         .expect("corrupt");
-    let purge = |namespace: ReverseDns| {
-        let store = tasks.at(at(1_000));
-        async move {
-            store
-                .purge_finished(&namespace, Duration::from_secs(1), 10)
-                .await
-                .expect("purge")
-        }
-    };
-    purge(NAMESPACE).await;
-    purge(OTHER_NAMESPACE).await;
+    let logs = CapturedLogs::new();
+    for namespace in [NAMESPACE, OTHER_NAMESPACE, NAMESPACE, OTHER_NAMESPACE] {
+        logs.capture_future(tasks.at(at(1_000)).purge_finished(
+            &namespace,
+            Duration::from_secs(1),
+            10,
+        ))
+        .await
+        .expect("purge");
+    }
+    let reports: Vec<(String, String)> = logs
+        .events()
+        .into_iter()
+        .filter(|event| {
+            event.message.starts_with("claims leave tasks")
+                || event.message == "no task is set aside any more"
+        })
+        .map(|event| {
+            (
+                event.message.clone(),
+                event.field("namespace").unwrap_or_default().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(reports.len(), 1, "{}", logs.text());
+    assert_eq!(
+        reports.first().map(|(_, namespace)| namespace.as_str()),
+        Some(NAMESPACE.as_str())
+    );
     assert_eq!(tasks.undecodable(&NAMESPACE), 1);
     assert_eq!(tasks.undecodable(&OTHER_NAMESPACE), 0);
-    for namespace in [&NAMESPACE, &OTHER_NAMESPACE] {
-        assert!(
-            !tasks
-                .store
-                .record_undecodable(namespace, tasks.undecodable(namespace)),
-            "{namespace}: an unchanged count logs nothing"
-        );
-    }
     tasks.close().await;
 }

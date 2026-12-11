@@ -31,6 +31,7 @@ pub(crate) mod apply;
 pub(crate) mod claim;
 pub(crate) mod enqueue;
 pub(crate) mod entity;
+mod quarantine;
 pub(crate) mod query;
 pub(crate) mod row;
 mod walk;
@@ -124,8 +125,9 @@ pub enum TaskStoreError {
     AfterInsert(#[source] StampError),
     /// A stored task holds a value no Forge version writes (written outside the store): in
     /// `column`, or one the driver cannot read into its column's type (`None`: an `int` past
-    /// `i32::MAX` in `SQLite`, a time it cannot parse, `PostgreSQL`'s `infinity`). Claims and
-    /// purges pass over it; a listing reports it beside the other tasks.
+    /// `i32::MAX` in `SQLite`, a time it cannot parse, `PostgreSQL`'s `infinity`). It is
+    /// quarantined (`quarantined_at`): claims and purges skip it until a purge finds it decodable
+    /// again; a listing reports it beside the other tasks.
     #[error("task {id} holds a value no Forge version writes")]
     CorruptRow {
         /// The task.
@@ -152,19 +154,6 @@ type Result<T> = std::result::Result<T, TaskStoreError>;
 /// A driver error, classified by `DbError`.
 fn database(error: sea_orm::DbErr) -> TaskStoreError {
     TaskStoreError::Database(DbError::from(error))
-}
-
-/// A driver error reading the task `id`: [`TaskStoreError::CorruptRow`] when the driver could not
-/// read a value of the row ([`aster_forge_db::is_row_decode_failure`]), the classified
-/// [`TaskStoreError::Database`] otherwise.
-fn reading(id: i64) -> impl FnOnce(sea_orm::DbErr) -> TaskStoreError {
-    move |error| {
-        if aster_forge_db::is_row_decode_failure(&error) {
-            row::UndecodableTask::unreadable(id).into()
-        } else {
-            database(error)
-        }
-    }
 }
 
 /// The task queue store over `aster_forge_tasks` and `aster_forge_task_lanes`.
@@ -199,11 +188,10 @@ pub struct TaskStore {
     clock: Clock,
     /// This process's runtime instance, written to `claimed_by` by every claim.
     instance: RuntimeId,
-    /// How many tasks of each namespace the last purge of it found undecodable: a namespace's
-    /// count is logged at WARN when it changes to a positive one and at INFO when it drops to
-    /// zero, never on every run, and never because another namespace's differs (shared by
-    /// clones).
-    undecodable: Arc<Mutex<HashMap<ReverseDns, u64>>>,
+    /// Per namespace, what its purges reported about set-aside tasks and where the next
+    /// quarantine recheck starts: one namespace's count never makes another's log again (shared
+    /// by clones).
+    reports: Arc<Mutex<HashMap<ReverseDns, NamespaceReport>>>,
 }
 
 /// Built with `TaskStore::connect(&ready, instance)`: `instance` is the process's runtime id,
@@ -228,36 +216,71 @@ impl ForgeStore for TaskStore {
             db,
             clock,
             instance,
-            undecodable: Arc::default(),
+            reports: Arc::default(),
         }
     }
 }
 
+/// What the store last reported about one namespace's set-aside tasks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct NamespaceReport {
+    /// The tasks claims never take, as the last purge counted them: quarantined, undecodable by
+    /// the candidate condition, or queued with an exhausted token.
+    set_aside: SetAside,
+    /// The id after which the next quarantine recheck starts.
+    recheck_after: i64,
+}
+
+/// The tasks of a namespace that claims never take, by reason.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct SetAside {
+    /// Quarantined: a claim, a purge or the executor could not read them.
+    pub(crate) quarantined: u64,
+    /// Not quarantined, but known-bad by the candidate condition ([`row::decodable`]).
+    pub(crate) undecodable: u64,
+    /// Queued or held with a token at `i64::MAX`: the lifecycle refuses every claim of them.
+    pub(crate) token_exhausted: u64,
+}
+
+impl SetAside {
+    /// All of them.
+    pub(crate) const fn total(self) -> u64 {
+        self.quarantined
+            .saturating_add(self.undecodable)
+            .saturating_add(self.token_exhausted)
+    }
+}
+
 impl TaskStore {
-    /// Records how many tasks of `namespace` do not decode, from a purge's count, and logs a
-    /// change of that namespace's count: WARN when tasks are undecodable (a new count), INFO when
-    /// none is any more. Returns whether it logged. Claims and purges pass them over; a repaired
-    /// row is selected again at once.
-    fn record_undecodable(&self, namespace: &ReverseDns, count: u64) -> bool {
-        let before = self
-            .undecodable
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(namespace.clone(), count)
-            .unwrap_or(0);
-        if count == before {
-            return false;
-        }
-        if count > 0 {
+    /// Records `set_aside`, a purge's count of `namespace`'s set-aside tasks, and logs a change
+    /// of that namespace's total: WARN when tasks appear or their total grows, INFO when it drops
+    /// to zero, nothing otherwise (another namespace's count never matters).
+    fn record_set_aside(&self, namespace: &ReverseDns, set_aside: SetAside) {
+        let before = self.with_report(namespace, |report| {
+            std::mem::replace(&mut report.set_aside, set_aside)
+        });
+        if set_aside.total() > before.total() {
             aster_forge_logging::warn!(
                 namespace = %namespace,
-                tasks = count,
-                "tasks that do not decode are left out of claims and retention; repair or delete them"
+                quarantined = set_aside.quarantined,
+                undecodable = set_aside.undecodable,
+                token_exhausted = set_aside.token_exhausted,
+                "claims leave tasks of this namespace aside; repair them in place (the next purge \
+                 clears a quarantine) or delete them"
             );
-        } else {
-            aster_forge_logging::info!(namespace = %namespace, "every task decodes again");
+        } else if set_aside.total() == 0 && before.total() > 0 {
+            aster_forge_logging::info!(namespace = %namespace, "no task is set aside any more");
         }
-        true
+    }
+
+    /// Runs `update` on `namespace`'s report.
+    fn with_report<T>(
+        &self,
+        namespace: &ReverseDns,
+        update: impl FnOnce(&mut NamespaceReport) -> T,
+    ) -> T {
+        let mut reports = self.reports.lock().unwrap_or_else(PoisonError::into_inner);
+        update(reports.entry(namespace.clone()).or_default())
     }
 }
 

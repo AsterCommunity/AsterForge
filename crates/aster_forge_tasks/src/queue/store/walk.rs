@@ -1,11 +1,13 @@
 //! The one walk over candidate rows that claims and retention share: keyset pages of ids, each
-//! row locked with `SKIP LOCKED` and decoded on its own.
+//! row locked with `SKIP LOCKED` and decoded on its own; a row that does not decode is quarantined
+//! ([`super::quarantine`]).
 
 use std::collections::VecDeque;
 
 use aster_forge_db::is_row_decode_failure;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
+use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, ExprTrait as _, Query, SimpleExpr, SubQueryStatement};
 use sea_orm::{
     ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, QueryOrder as _,
@@ -13,13 +15,19 @@ use sea_orm::{
 };
 
 use super::entity::task::{Column, Entity};
-use super::row::{StoredTask, UndecodableTask};
+use super::quarantine::quarantine;
+use super::row::StoredTask;
 use super::{Result, database};
 
-/// The most candidates one claim or purge passes over (held by another transaction, refused by
-/// the lifecycle, or undecodable) before it stops looking: a lane full of such rows ends the
-/// claim instead of scanning the whole table. Checked before each row.
+/// The most candidates one claim or purge passes over (held by another transaction, or refused
+/// by the lifecycle) before it stops looking: a lane full of held rows ends the claim instead of
+/// scanning the whole table. Checked before each row. A row that does not decode is quarantined
+/// instead, and spends none of it.
 pub(super) const MAX_PASSED_OVER: usize = 256;
+
+/// The most rows one claim or purge quarantines: each costs a lock and a write in its
+/// transaction, so a table full of bad rows is set aside over a few polls, not in one.
+pub(super) const MAX_QUARANTINED: usize = 1_024;
 
 /// Ids read per page, at least.
 const CANDIDATE_PAGE: usize = 32;
@@ -32,13 +40,16 @@ const CANDIDATE_PAGE: usize = 32;
 /// or deleted by another transaction since makes the walk skip or revisit a few rows, or end
 /// early, at most for this claim or purge (revisits count toward [`MAX_PASSED_OVER`]).
 ///
-/// Each id is locked with `SKIP LOCKED` and its row decoded alone: a row another transaction
-/// holds, or one that does not decode ([`StoredTask::decode`], or a value the driver cannot read,
-/// [`is_row_decode_failure`]), is passed over and the walk goes on. The page's `filter` (with
-/// [`super::row::decodable`]) only keeps such rows out of the way; nothing depends on it.
+/// Quarantined rows are never candidates. Each id is locked with `SKIP LOCKED` and its row decoded
+/// alone: a row another transaction holds is passed over; one that does not decode
+/// ([`StoredTask::decode`], or a value the driver cannot read, [`is_row_decode_failure`]) is
+/// quarantined at `now` in the walk's transaction (and so leaves `filter`), and the walk goes on.
+/// The page's `filter` (with [`super::row::decodable`]) only keeps known-bad rows out of the way;
+/// nothing depends on it.
 pub(super) struct Candidates {
     filter: Condition,
     key: Column,
+    now: DateTime<Utc>,
     /// The last id passed over: the next page starts after its row.
     after: Option<i64>,
     /// The id of the candidate in hand.
@@ -46,26 +57,29 @@ pub(super) struct Candidates {
     page: VecDeque<i64>,
     exhausted: bool,
     passed_over: usize,
-    undecodable: Vec<UndecodableTask>,
+    quarantined: Vec<i64>,
 }
 
 impl Candidates {
-    /// The rows matching `filter`, oldest `key` first.
-    pub(super) fn new(filter: Condition, key: Column) -> Self {
+    /// The rows matching `filter` and not quarantined, oldest `key` first; a row that does not
+    /// decode is quarantined at `now`.
+    pub(super) fn new(filter: Condition, key: Column, now: DateTime<Utc>) -> Self {
         Self {
-            filter,
+            filter: filter.add(Column::QuarantinedAt.is_null()),
             key,
+            now,
             after: None,
             current: None,
             page: VecDeque::new(),
             exhausted: false,
             passed_over: 0,
-            undecodable: Vec::new(),
+            quarantined: Vec::new(),
         }
     }
 
-    /// The next candidate, locked in `txn` and decoded; `None` when there is none left or the
-    /// walk passed over [`MAX_PASSED_OVER`]. `wanted` sizes the next page read.
+    /// The next candidate, locked in `txn` and decoded; `None` when there is none left, the walk
+    /// passed over [`MAX_PASSED_OVER`] or quarantined [`MAX_QUARANTINED`]. `wanted` sizes the next
+    /// page read.
     ///
     /// # Errors
     ///
@@ -76,41 +90,44 @@ impl Candidates {
         txn: &impl InTransaction,
         wanted: usize,
     ) -> Result<Option<StoredTask>> {
-        while self.passed_over < MAX_PASSED_OVER {
+        while self.passed_over < MAX_PASSED_OVER && self.quarantined.len() < MAX_QUARANTINED {
             let Some(id) = self.next_id(txn, wanted).await? else {
                 return Ok(None);
             };
             match Entity::find_by_id(id).one_for_update_skip_locked(txn).await {
-                Ok(LockedOne::Found(row)) => match StoredTask::decode(row.into_row()) {
-                    Ok(task) => return Ok(Some(task)),
-                    Err(undecodable) => self.set_aside(undecodable),
-                },
+                Ok(LockedOne::Found(row)) => {
+                    if let Ok(task) = StoredTask::decode(row.into_row()) {
+                        return Ok(Some(task));
+                    }
+                    self.quarantine(txn, id).await?;
+                }
                 // Held by another transaction, or gone since the page.
                 Ok(LockedOne::Absent) => self.pass_over(),
-                Err(error) if is_row_decode_failure(&error) => {
-                    self.set_aside(UndecodableTask::unreadable(id));
-                }
+                // The lock was taken; only the row's values did not read.
+                Err(error) if is_row_decode_failure(&error) => self.quarantine(txn, id).await?,
                 Err(error) => return Err(database(error)),
             }
         }
         Ok(None)
     }
 
-    /// Counts the candidate in hand as not taken (the lifecycle refused it, another transaction
-    /// holds it, or it does not decode): the next page starts after it.
+    /// Counts the candidate in hand as not taken (the lifecycle refused it, or another transaction
+    /// holds it): the next page starts after it.
     pub(super) fn pass_over(&mut self) {
         self.passed_over = self.passed_over.saturating_add(1);
         self.after = self.current;
     }
 
-    /// The candidates passed over because they do not decode.
-    pub(super) fn undecodable(&self) -> &[UndecodableTask] {
-        &self.undecodable
+    /// The ids this walk quarantined, in the order it met them.
+    pub(super) fn into_quarantined(self) -> Vec<i64> {
+        self.quarantined
     }
 
-    fn set_aside(&mut self, task: UndecodableTask) {
-        self.undecodable.push(task);
-        self.pass_over();
+    /// Quarantines the candidate in hand, which then leaves `filter`: no page reads it again.
+    async fn quarantine(&mut self, txn: &impl InTransaction, id: i64) -> Result<()> {
+        quarantine(txn, id, self.now).await?;
+        self.quarantined.push(id);
+        Ok(())
     }
 
     /// The next id, reading a page when the last one is used up.

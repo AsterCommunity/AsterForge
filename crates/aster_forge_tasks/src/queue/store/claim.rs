@@ -24,6 +24,7 @@ use sea_orm::{
 
 use super::apply::{Applied, write_transition};
 use super::entity::{lane, task};
+use super::quarantine::report_quarantined;
 use super::row::{StoredTask, decodable, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
@@ -48,8 +49,8 @@ pub(crate) struct LaneClaim<'a> {
 
 /// What one claim transaction found.
 enum LaneClaimed {
-    /// The tasks it claimed.
-    Tasks(Vec<StoredTask>),
+    /// The tasks it claimed, and the ids of the rows it quarantined.
+    Tasks(Vec<StoredTask>, Vec<i64>),
     /// The lane has no row yet: it is created in a transaction of its own, then the claim runs
     /// again.
     LaneMissing,
@@ -69,11 +70,12 @@ impl TaskStore {
     /// first claims inserting the row in that same transaction would deadlock.
     ///
     /// The candidates are walked in `(next_run_at, id)` order ([`Candidates`]): a task another
-    /// transaction holds (a heartbeat, a product's cancellation or fence), one the lifecycle
-    /// refuses, or one that does not decode (written outside the store) is passed over without
-    /// taking a slot, at most 256 per claim, and the claim goes on. The page's condition keeps
-    /// undecodable and token-exhausted rows out of the way ([`decodable`], [`claimable`]); once
-    /// repaired in place, the next claim takes such a row.
+    /// transaction holds (a heartbeat, a product's cancellation or fence) or one the lifecycle
+    /// refuses is passed over without taking a slot, at most 256 per claim, and the claim goes
+    /// on. A row that does not decode (written outside the store) is quarantined in the claim's
+    /// transaction and never met again; a purge clears the mark once it decodes. The page's
+    /// condition keeps known-bad and token-exhausted rows out of the way ([`decodable`],
+    /// [`claimable`]).
     ///
     /// # Errors
     ///
@@ -82,13 +84,19 @@ impl TaskStore {
         if request.local == 0 || request.kinds.is_empty() {
             return Ok(Vec::new());
         }
-        if let LaneClaimed::Tasks(tasks) = self.claim_in_lane(request).await? {
-            return Ok(tasks);
-        }
-        self.ensure_lane(request.namespace, request.lane).await?;
-        // A lane deleted again in between claims nothing this time.
-        Ok(match self.claim_in_lane(request).await? {
-            LaneClaimed::Tasks(tasks) => tasks,
+        let claimed = match self.claim_in_lane(request).await? {
+            LaneClaimed::LaneMissing => {
+                self.ensure_lane(request.namespace, request.lane).await?;
+                // A lane deleted again in between claims nothing this time.
+                self.claim_in_lane(request).await?
+            }
+            claimed @ LaneClaimed::Tasks(..) => claimed,
+        };
+        Ok(match claimed {
+            LaneClaimed::Tasks(tasks, quarantined) => {
+                report_quarantined(request.namespace, &quarantined);
+                tasks
+            }
             LaneClaimed::LaneMissing => Vec::new(),
         })
     }
@@ -155,6 +163,7 @@ impl TaskStore {
                 .add(claimable(now))
                 .add(decodable(txn.get_database_backend())),
             task::Column::NextRunAt,
+            now,
         );
         let mut claimed = Vec::new();
         while claimed.len() < available {
@@ -169,15 +178,7 @@ impl TaskStore {
                 candidates.pass_over();
             }
         }
-        if !candidates.undecodable().is_empty() {
-            aster_forge_logging::debug!(
-                namespace = %request.namespace,
-                lane = request.lane,
-                tasks = candidates.undecodable().len(),
-                "a claim passed over tasks that do not decode"
-            );
-        }
-        Ok(LaneClaimed::Tasks(claimed))
+        Ok(LaneClaimed::Tasks(claimed, candidates.into_quarantined()))
     }
 
     /// Claims the locked candidate `task` into `claimed` if the lifecycle still finds it
@@ -236,6 +237,17 @@ fn held_statuses() -> [&'static str; 2] {
         status_str(TaskLifecycleState::Processing),
         status_str(TaskLifecycleState::Canceling),
     ]
+}
+
+/// The tasks a claim may take some time: queued or held (the token-exhausted count of the purge's
+/// reconcile uses it too).
+pub(super) fn queued_or_held() -> Condition {
+    Condition::all().add(task::Column::Status.is_in([
+        status_str(TaskLifecycleState::Pending),
+        status_str(TaskLifecycleState::Retry),
+        status_str(TaskLifecycleState::Processing),
+        status_str(TaskLifecycleState::Canceling),
+    ]))
 }
 
 /// The tasks a claim at `now` may take, as [`TaskState::next`](crate::TaskState::next) decides a

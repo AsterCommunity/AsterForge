@@ -225,8 +225,13 @@ pub fn database_error_kind(error: &sea_orm::DbErr) -> Option<DatabaseErrorKind> 
 /// type: out of the type's range (an `int` past `i32::MAX` in a `SQLite` column), a time the
 /// driver cannot parse, `PostgreSQL`'s `infinity`. The statement ran and the connection is fine;
 /// the row holds something the application never wrote. A caller that reads rows one at a time
-/// can leave that row out instead of failing (`aster_forge_tasks` sets such a task aside).
+/// can leave that row out instead of failing (`aster_forge_tasks` quarantines such a task).
 /// Connection, statement, lock and constraint errors are not.
+///
+/// **For reads only.** The error comes from decoding a returned row, after the statement ran: on
+/// a write with `RETURNING` (`insert … returning`, `exec_with_returning`) the same error means
+/// the write **took effect** and only its returned row did not decode, so the write is not to be
+/// treated as refused or retried as if nothing happened.
 #[must_use]
 pub fn is_row_decode_failure(error: &sea_orm::DbErr) -> bool {
     match error {

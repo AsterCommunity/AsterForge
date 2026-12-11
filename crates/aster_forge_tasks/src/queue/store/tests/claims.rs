@@ -303,9 +303,13 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
         .expect("purge");
     assert_eq!(purged, 0);
     assert_eq!(
-        tasks.undecodable(&NAMESPACE),
-        u64::try_from(UNDECODABLE).expect("count"),
-        "the purge's reconcile counts them"
+        tasks.set_aside(&NAMESPACE),
+        crate::queue::store::SetAside {
+            undecodable: u64::try_from(UNDECODABLE).expect("count"),
+            ..Default::default()
+        },
+        "the purge's reconcile counts them; the condition kept them from the claim, so none was \
+         locked or quarantined"
     );
     let page = tasks
         .store

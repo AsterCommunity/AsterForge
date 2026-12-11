@@ -25,6 +25,7 @@ column processing_started_at timestamp with time zone
 column processing_token bigint NOT NULL
 column progress_current bigint NOT NULL
 column progress_total bigint NOT NULL
+column quarantined_at timestamp with time zone
 column result_json text
 column started_at timestamp with time zone
 column state_json text

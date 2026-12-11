@@ -102,6 +102,8 @@ pub(crate) struct Model {
     pub(crate) created_at: DateTimeUtc,
     /// When the row last changed.
     pub(crate) updated_at: DateTimeUtc,
+    /// When the row was found unreadable and set aside; `None` while it is not.
+    pub(crate) quarantined_at: Option<DateTimeUtc>,
 }
 
 /// `SeaORM` relation marker; the entity defines no relations.
