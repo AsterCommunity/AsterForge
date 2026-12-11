@@ -44,6 +44,59 @@ pub(super) async fn assert_injected_timeout(client: aster_forge_http::HttpClient
     );
 }
 
+/// An OIDC provider configuration the transport tests start from.
+pub(crate) fn tests_for_transport_config() -> crate::provider::ExternalAuthProviderConfig {
+    crate::provider::ExternalAuthProviderConfig {
+        id: 1,
+        key: "test-oidc".to_string(),
+        provider_kind: crate::provider::ExternalAuthProviderKind::Oidc,
+        protocol: crate::provider::ExternalAuthProtocol::Oidc,
+        options: crate::provider::ExternalAuthProviderOptions::default(),
+        issuer_url: Some("https://issuer.example.com".to_string()),
+        authorization_url: None,
+        token_url: None,
+        userinfo_url: None,
+        client_id: "client-id".to_string(),
+        client_secret: Some("client-secret".to_string()),
+        scopes: "openid email profile".to_string(),
+        subject_claim: None,
+        username_claim: None,
+        display_name_claim: None,
+        email_claim: None,
+        email_verified_claim: None,
+        groups_claim: None,
+        avatar_url_claim: None,
+        outbound_http_user_agent: None,
+        outbound_http_client: None,
+    }
+}
+
+/// [`tests_for_transport_config`] whose issuer is `issuer`, reached through the test product's
+/// client without a proxy.
+#[cfg(feature = "oidc")]
+pub(super) fn loopback_provider(issuer: String) -> crate::provider::ExternalAuthProviderConfig {
+    let mut provider = tests_for_transport_config();
+    provider.issuer_url = Some(issuer);
+    provider.outbound_http_client = Some(http_builder().no_proxy().build().unwrap());
+    provider
+}
+
+/// The problem of a discovery failure; any other error fails the test.
+#[cfg(feature = "oidc")]
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: any other error fails the test"
+)]
+pub(super) fn discovery_problem(error: &crate::ExternalAuthError) -> crate::ProviderProblem {
+    match error {
+        crate::ExternalAuthError::Provider(failure) => {
+            assert_eq!(failure.step(), crate::ProviderStep::Discovery);
+            failure.problem()
+        }
+        other => panic!("expected a discovery failure: {other:?}"),
+    }
+}
+
 /// The test product's client builder.
 pub(crate) fn http_builder() -> aster_forge_http::HttpClientBuilder {
     aster_forge_http::HttpClient::builder()

@@ -552,36 +552,12 @@ pub(super) fn profile_from_id_token(
 mod profile_tests;
 
 #[cfg(test)]
-#[expect(
-    clippy::indexing_slicing,
-    clippy::wildcard_enum_match_arm,
-    reason = "test code: a panic fails the test"
-)]
+#[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod injected_transport_tests {
     use super::*;
-    use crate::provider::test_support::{INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, serve_once};
-
-    fn loopback_provider(issuer: String) -> ExternalAuthProviderConfig {
-        let mut provider = crate::provider::tests_for_transport_config();
-        provider.issuer_url = Some(issuer);
-        provider.outbound_http_client = Some(
-            crate::provider::test_support::http_builder()
-                .no_proxy()
-                .build()
-                .unwrap(),
-        );
-        provider
-    }
-
-    fn discovery_problem(error: &ExternalAuthError) -> ProviderProblem {
-        match error {
-            ExternalAuthError::Provider(failure) => {
-                assert_eq!(failure.step(), ProviderStep::Discovery);
-                failure.problem()
-            }
-            other => panic!("expected a discovery failure: {other:?}"),
-        }
-    }
+    use crate::provider::test_support::{
+        INTERRUPTED_RESPONSE, OVERSIZED_RESPONSE, discovery_problem, loopback_provider, serve_once,
+    };
 
     /// A discovery body over the read limit is an invalid response; a body cut short is a
     /// request that did not complete. Both come from the one transport classification.
@@ -599,28 +575,11 @@ mod injected_transport_tests {
         }
     }
 
-    #[cfg(feature = "microsoft")]
-    #[tokio::test]
-    async fn microsoft_discovery_classifies_the_body_like_oidc() {
-        for (response, expected) in [
-            (OVERSIZED_RESPONSE, ProviderProblem::InvalidResponse),
-            (INTERRUPTED_RESPONSE, ProviderProblem::Request),
-        ] {
-            let mut provider =
-                loopback_provider(format!("{}/tenant/v2.0", serve_once(response).await));
-            provider.provider_kind = crate::provider::ExternalAuthProviderKind::Microsoft;
-            let error = super::super::microsoft::discover_for_tests(&provider)
-                .await
-                .expect_err("discovery fails");
-            assert_eq!(discovery_problem(&error), expected, "{error:?}");
-        }
-    }
-
     /// A stored callback whose state is missing or malformed fails as stored state before any
     /// request (the issuer is unreachable, so a discovery attempt would fail differently).
     #[tokio::test]
     async fn callback_state_is_checked_as_stored_state_before_discovery() {
-        let mut provider = crate::provider::tests_for_transport_config();
+        let mut provider = crate::provider::test_support::tests_for_transport_config();
         provider.issuer_url = Some("http://127.0.0.1:1".to_string());
         let callback = |nonce: Option<&str>, redirect_uri: &str| ExternalAuthCallback {
             code: "code".to_string(),
@@ -647,7 +606,7 @@ mod injected_transport_tests {
     }
     #[test]
     fn invalid_fallback_ua_is_an_initialization_error_and_debug_redacts_credentials() {
-        let mut provider = crate::provider::tests_for_transport_config();
+        let mut provider = crate::provider::test_support::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("bad\r\nua".into());
         assert!(oidc_http_client(&provider).is_err());
         let debug = format!("{provider:?}");
@@ -667,7 +626,7 @@ mod injected_transport_tests {
             socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{\"keys\":[]}").await.unwrap();
             String::from_utf8_lossy(&bytes[..len]).to_string()
         });
-        let mut provider = crate::provider::tests_for_transport_config();
+        let mut provider = crate::provider::test_support::tests_for_transport_config();
         provider.outbound_http_client = Some(
             crate::provider::test_support::http_builder()
                 .no_proxy()
@@ -700,7 +659,7 @@ mod injected_transport_tests {
             socket.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/forbidden\r\nContent-Length: 0\r\n\r\n").await.unwrap();
             String::from_utf8_lossy(&bytes[..len]).to_string()
         });
-        let mut provider = crate::provider::tests_for_transport_config();
+        let mut provider = crate::provider::test_support::tests_for_transport_config();
         provider.outbound_http_user_agent = Some("must-not-override-product".into());
         provider.outbound_http_client = Some(
             crate::provider::test_support::http_builder()
@@ -718,7 +677,7 @@ mod injected_transport_tests {
     /// Verify this provider's injection entrypoint retains the product deadline.
     #[tokio::test]
     async fn injected_transport_preserves_product_timeout() {
-        let mut provider = crate::provider::tests_for_transport_config();
+        let mut provider = crate::provider::test_support::tests_for_transport_config();
         provider.outbound_http_client = Some(
             crate::provider::test_support::http_builder()
                 .no_proxy()
