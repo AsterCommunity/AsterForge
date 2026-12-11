@@ -184,13 +184,9 @@ async fn after_the_finish(
         "the reset's notice only"
     );
 
+    let again = review_proof(sessions, &rotated.access_token).await;
     assert!(matches!(
-        finish_by(
-            flows,
-            sessions,
-            &review_proof(sessions, &rotated.access_token).await
-        )
-        .await,
+        Box::pin(finish_by(flows, sessions, &again)).await,
         AccessReviewFinish::NothingToDo
     ));
     assert_eq!(find_account(world, 41).await.session_version().value(), 3);
@@ -214,11 +210,13 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
     seed(&world.db, 41, "proven", "active").await;
     let sessions = sessions(&world).await;
     let (flows, _worker) = world.flows();
-    let factor = reset(&world, &flows, 41).await;
-    let review = sign_in_by(&world, &sessions, factor).await;
+    let factor = Box::pin(reset(&world, &flows, 41)).await;
+    let review = Box::pin(sign_in_by(&world, &sessions, factor)).await;
     let review_session = review.session().clone();
     let review = review.into_tokens();
-    let other = sign_in_by(&world, &sessions, factor).await.into_tokens();
+    let other = Box::pin(sign_in_by(&world, &sessions, factor))
+        .await
+        .into_tokens();
     for token in [&review.access_token, &other.access_token] {
         assert_eq!(
             restriction_of(&sessions, token).await,
@@ -232,18 +230,14 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
         .expect("live");
     assert!(SessionProof::new(&live).is_err(), "not a full session yet");
     assert_eq!(
-        launcher_sign_in(&world, &sessions, 41).await,
+        Box::pin(launcher_sign_in(&world, &sessions, 41)).await,
         Some(Restriction::ReviewAccess),
         "no launcher while the review is due"
     );
     let audited_before = world.audits().await.len();
 
-    let AccessReviewFinish::Finished(issued) = finish_by(
-        &flows,
-        &sessions,
-        &review_proof(&sessions, &review.access_token).await,
-    )
-    .await
+    let proof = review_proof(&sessions, &review.access_token).await;
+    let AccessReviewFinish::Finished(issued) = Box::pin(finish_by(&flows, &sessions, &proof)).await
     else {
         panic!("a due review finishes");
     };
@@ -267,7 +261,7 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
     let account = find_account(&world, 41).await;
     assert!(!account.access_review_due(), "stored");
     assert_eq!(
-        launcher_sign_in(&world, &sessions, 41).await,
+        Box::pin(launcher_sign_in(&world, &sessions, 41)).await,
         None,
         "the launcher signs in after the review"
     );
@@ -276,8 +270,15 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
         3,
         "the reset's version, then the finish's"
     );
-    old_pairs_are_dead(&sessions, &[&review, &other], &carried).await;
-    after_the_finish(&world, &flows, &sessions, &carried, audited_before).await;
+    Box::pin(old_pairs_are_dead(&sessions, &[&review, &other], &carried)).await;
+    Box::pin(after_the_finish(
+        &world,
+        &flows,
+        &sessions,
+        &carried,
+        audited_before,
+    ))
+    .await;
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -292,8 +293,10 @@ pub(super) async fn a_due_password_change_keeps_its_restriction(backend: Backend
     seed(&world.db, 42, "proven", "active").await;
     let sessions = sessions(&world).await;
     let (flows, _worker) = world.flows();
-    let factor = reset(&world, &flows, 42).await;
-    let review = sign_in_by(&world, &sessions, factor).await.into_tokens();
+    let factor = Box::pin(reset(&world, &flows, 42)).await;
+    let review = Box::pin(sign_in_by(&world, &sessions, factor))
+        .await
+        .into_tokens();
     let proof = review_proof(&sessions, &review.access_token).await;
     world
         .db
@@ -302,7 +305,8 @@ pub(super) async fn a_due_password_change_keeps_its_restriction(backend: Backend
         ))
         .await
         .expect("a change due");
-    let AccessReviewFinish::Finished(issued) = finish_by(&flows, &sessions, &proof).await else {
+    let AccessReviewFinish::Finished(issued) = Box::pin(finish_by(&flows, &sessions, &proof)).await
+    else {
         panic!("a due review finishes");
     };
     let carried = issued.into_tokens();
@@ -355,8 +359,9 @@ pub(super) async fn no_review_due_writes_nothing(backend: Backend) {
     let (flows, _worker) = world.flows();
     let (token, restriction) = sign_in(&world, &sessions, 43).await;
     assert_eq!(restriction, Restriction::None);
+    let proof = review_proof(&sessions, &token).await;
     assert!(matches!(
-        finish_by(&flows, &sessions, &review_proof(&sessions, &token).await).await,
+        Box::pin(finish_by(&flows, &sessions, &proof)).await,
         AccessReviewFinish::NothingToDo
     ));
     assert_eq!(
@@ -379,14 +384,17 @@ pub(super) async fn a_proof_from_before_a_finish_signs_in_again(backend: Backend
     seed(&world.db, 44, "proven", "active").await;
     let sessions = sessions(&world).await;
     let (flows, _worker) = world.flows();
-    let factor = reset(&world, &flows, 44).await;
-    let review = sign_in_by(&world, &sessions, factor).await.into_tokens();
+    let factor = Box::pin(reset(&world, &flows, 44)).await;
+    let review = Box::pin(sign_in_by(&world, &sessions, factor))
+        .await
+        .into_tokens();
     let proof = review_proof(&sessions, &review.access_token).await;
-    let AccessReviewFinish::Finished(issued) = finish_by(&flows, &sessions, &proof).await else {
+    let AccessReviewFinish::Finished(issued) = Box::pin(finish_by(&flows, &sessions, &proof)).await
+    else {
         panic!("a due review finishes");
     };
     assert!(matches!(
-        finish_by(&flows, &sessions, &proof).await,
+        Box::pin(finish_by(&flows, &sessions, &proof)).await,
         AccessReviewFinish::SignInAgain
     ));
     assert_eq!(find_account(&world, 44).await.session_version().value(), 3);
@@ -413,8 +421,10 @@ pub(super) async fn two_finishes_of_one_review_finish_once(backend: Backend) {
     seed(&world.db, 45, "proven", "active").await;
     let sessions = sessions(&world).await;
     let (flows, _worker) = world.flows();
-    let factor = reset(&world, &flows, 45).await;
-    let review = sign_in_by(&world, &sessions, factor).await.into_tokens();
+    let factor = Box::pin(reset(&world, &flows, 45)).await;
+    let review = Box::pin(sign_in_by(&world, &sessions, factor))
+        .await
+        .into_tokens();
     let proof = review_proof(&sessions, &review.access_token).await;
     let mut connections = independent_connections(&database, 3).await;
     let holder = connections.pop().expect("holder");
@@ -446,7 +456,7 @@ pub(super) async fn two_finishes_of_one_review_finish_once(backend: Backend) {
         .map(|(finishing, finish_db)| {
             let (proof, sessions) = (proof.clone(), sessions.clone());
             tokio::spawn(async move {
-                let answer = finish_by(&finishing, &sessions, &proof).await;
+                let answer = Box::pin(finish_by(&finishing, &sessions, &proof)).await;
                 finish_db.close().await.expect("close");
                 answer
             })
