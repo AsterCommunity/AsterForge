@@ -410,6 +410,10 @@ fn remove_leftovers(path: &Path) {
             .strip_prefix(prefix.as_encoded_bytes())
             .is_some_and(is_temporary_suffix);
         if leftover && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a best-effort sweep of an earlier write's leftover: one that stays is swept by the next write"
+            )]
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -418,11 +422,8 @@ fn remove_leftovers(path: &Path) {
 /// Whether `suffix` is `<pid>-<uuid>`, as [`persist`] names its temporary files: decimal digits,
 /// a hyphen, and a hyphenated UUID.
 fn is_temporary_suffix(suffix: &[u8]) -> bool {
-    let Some((pid, uuid)) = suffix
-        .iter()
-        .position(|&byte| byte == b'-')
-        .map(|hyphen| (&suffix[..hyphen], &suffix[hyphen + 1..]))
-    else {
+    let mut parts = suffix.splitn(2, |&byte| byte == b'-');
+    let (Some(pid), Some(uuid)) = (parts.next(), parts.next()) else {
         return false;
     };
     !pid.is_empty()
@@ -579,7 +580,7 @@ pub(crate) fn table<'d>(
             Some(item) => {
                 table = item
                     .as_table_like()
-                    .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+                    .ok_or_else(|| not_a_table(file, path_in_file, depth))?;
             }
         }
     }
@@ -600,7 +601,7 @@ pub(crate) fn existing_table_mut<'d>(
             Some(item) => {
                 table = item
                     .as_table_like_mut()
-                    .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+                    .ok_or_else(|| not_a_table(file, path_in_file, depth))?;
             }
         }
     }
@@ -619,15 +620,23 @@ pub(crate) fn table_mut<'d>(
         let item = table.entry(name).or_insert(Item::Table(Table::new()));
         table = item
             .as_table_like_mut()
-            .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+            .ok_or_else(|| not_a_table(file, path_in_file, depth))?;
     }
     Ok(table)
 }
 
-fn not_a_table(file: &Path, path_in_file: &[&str]) -> ConfigFileError {
+/// The error for the item at `path_in_file[depth]`, which is not a table.
+/// `path` up to and including `path[depth]`, joined with dots: the name of a table on the way.
+pub(crate) fn dotted_prefix(path: &[&str], depth: usize) -> String {
+    path.split_at_checked(depth.saturating_add(1))
+        .map_or(path, |(walked, _)| walked)
+        .join(".")
+}
+
+fn not_a_table(file: &Path, path_in_file: &[&str], depth: usize) -> ConfigFileError {
     ConfigFileError::NotATable {
         path: file.to_path_buf(),
-        name: path_in_file.join("."),
+        name: dotted_prefix(path_in_file, depth),
     }
 }
 
@@ -701,6 +710,10 @@ fn persist(
         .and_then(|()| file.sync_all())
         .map_err(|source| io_error("write", &temporary, source));
     if let Err(error) = written {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "a best-effort removal after a failed write: the write's error is what is returned"
+        )]
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
@@ -723,15 +736,27 @@ fn persist(
         },
     };
     if matches!(publish, Publish::CreateNew) {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the file is linked in place or the path was taken; a temporary name that stays is removed by the next write (`remove_leftovers`)"
+        )]
         let _ = std::fs::remove_file(&temporary);
     }
     match published {
         Ok(Published::InPlace) => {}
         Ok(Published::PathTaken) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "nothing was published; a temporary name that stays is removed by the next write (`remove_leftovers`)"
+            )]
             let _ = std::fs::remove_file(&temporary);
             return Ok(Published::PathTaken);
         }
         Err(error) => {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a best-effort removal after a failed publish: the publish error is what is returned"
+            )]
             let _ = std::fs::remove_file(&temporary);
             return Err(error);
         }

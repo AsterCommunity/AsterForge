@@ -214,7 +214,20 @@ impl ConfigCoreError {
     pub(crate) fn for_key(self, key: &str) -> Self {
         match self {
             Self::InvalidStorageValue { problem, .. } => Self::invalid_value_of(key, problem),
-            other => other,
+            other @ (Self::InvalidValue { .. }
+            | Self::InvalidTypedValue { .. }
+            | Self::RejectedValue { .. }
+            | Self::UnknownKey { .. }
+            | Self::SealedSetting { .. }
+            | Self::RegisteredKeyAsCustom { .. }
+            | Self::InvalidDefinition { .. }
+            | Self::InvalidSetting { .. }
+            | Self::InvalidSection { .. }
+            | Self::Load(_)
+            | Self::Store(_)
+            | Self::Notification(_)
+            | Self::Json(_)
+            | Self::ReloadTopic(_)) => other,
         }
     }
 

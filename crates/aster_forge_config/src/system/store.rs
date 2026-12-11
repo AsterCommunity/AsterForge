@@ -371,7 +371,7 @@ impl SystemConfigStore {
         }
         let items = query
             .order_by_asc(Column::Id)
-            .limit(limit + 1)
+            .limit(limit.saturating_add(1))
             .all(&self.db)
             .await
             .map_err(database)?
@@ -869,7 +869,7 @@ async fn ensure_defaults_in(
             .map_err(database)?
             .rows_affected;
         if deleted > 0 {
-            deprecated_deleted += deleted;
+            deprecated_deleted = deprecated_deleted.saturating_add(deleted);
             deleted_keys.push(key);
         }
     }
@@ -886,7 +886,7 @@ async fn ensure_defaults_in(
             match insert_or_lock(txn, || seed_row(seed.clone()), definition.key()).await? {
                 InsertOrLock::Inserted(row) => {
                     stamp(clock, row).await?;
-                    inserted += 1;
+                    inserted = inserted.saturating_add(1);
                     continue;
                 }
                 InsertOrLock::Locked(existing) => existing.into_row(),

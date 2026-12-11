@@ -320,6 +320,10 @@ fn preserve_restart_only_records(
     next: &mut HashMap<String, SystemConfigEntry>,
 ) -> Vec<String> {
     let mut held = Vec::new();
+    #[expect(
+        clippy::iter_over_hash_type,
+        reason = "each key is decided on its own, whatever the order; `held` is sorted before it is returned"
+    )]
     for (key, incoming) in next.iter_mut() {
         if !incoming.requires_restart {
             continue;
@@ -331,6 +335,7 @@ fn preserve_restart_only_records(
             *incoming = existing.clone();
         }
     }
+    held.sort_unstable();
     held
 }
 
