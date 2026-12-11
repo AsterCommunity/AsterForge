@@ -487,8 +487,8 @@ async fn callback(world: &World, provider: ProviderId) -> LoginCallback {
         .expect("the browser that started it")
 }
 
-/// A login flow of `provider` started in the browser `browser`, as `start_login` writes it
-/// (without a driver): its `state`.
+/// A login flow of `provider` started in the browser whose cookie is `"browser"`, as
+/// `start_login` writes it (without a driver): its `state`.
 async fn start(world: &World, provider: ProviderId) -> String {
     let state = super::start::random_token();
     let flows = world.flows.stores.flows.clone();
@@ -898,6 +898,8 @@ async fn contract(backend: Backend) {
         backend,
     ))
     .await;
+    Box::pin(cookie::the_link_page_at_the_last_microsecond(backend)).await;
+    Box::pin(cookie::the_newest_cookie_is_checked(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

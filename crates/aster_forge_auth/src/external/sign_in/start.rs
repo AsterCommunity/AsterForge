@@ -24,10 +24,22 @@ pub(super) const LOGIN_FLOW_SECS: u32 = 600;
 /// link and the link page check the same cookie: 70 minutes.
 const BROWSER_PROOF_SECS: u32 = LOGIN_FLOW_SECS.saturating_add(super::mail_step::STEP_CAP_SECS);
 
-/// The most browser cookies a callback is checked against: a browser with several sign-ins
-/// started keeps one cookie each, so the product names each sign-in's cookie apart (a suffix per
-/// flow); with one fixed name, a second start overwrites the first, whose callback is then
-/// refused.
+/// [`LoginStart::cookie_max_age`].
+pub(super) const COOKIE_MAX_AGE: Duration = Duration::from_secs(widen(BROWSER_PROOF_SECS));
+
+/// `secs` as a `u64`, in a constant (`u64::from` is not `const`).
+#[expect(
+    clippy::cast_lossless,
+    reason = "u32 to u64 never loses a value, and `u64::from` can't be called in a constant"
+)]
+const fn widen(secs: u32) -> u64 {
+    secs as u64
+}
+
+/// The most browser cookies a step is checked against: the last ones the product passes. A
+/// browser with several sign-ins started keeps one cookie each, so the product names each
+/// sign-in's cookie apart (a suffix per flow); with one fixed name, a second start overwrites
+/// the first, whose callback is then refused.
 pub const MAX_BROWSER_PROOFS: usize = 8;
 
 /// A started sign-in: send the browser to `authorization_url`, with `browser_secret` in a new
@@ -56,21 +68,30 @@ impl std::fmt::Debug for LoginStart {
     }
 }
 
-/// The browser's sign-in cookie values, at most [`MAX_BROWSER_PROOFS`] (the rest are ignored).
+/// The browser's sign-in cookie values, of which the last [`MAX_BROWSER_PROOFS`] are checked (the
+/// earlier ones are ignored).
+///
+/// Pass them in the order of the request's `Cookie` header: browsers send older cookies first
+/// (RFC 6265 §5.4), so the newest sign-in is always among those checked, however many older
+/// sign-in cookies the browser still keeps. Clear a sign-in's cookie once it ended (signed in,
+/// refused, or "start again") where the product can name it, as one named after the sign-in's
+/// `state` can be at its callback; any other expires after [`LoginStart::cookie_max_age`].
 #[derive(Clone, Copy)]
 pub struct BrowserProofs<'a>(&'a [&'a str]);
 
 impl<'a> BrowserProofs<'a> {
-    /// The cookie values the request carried.
+    /// The cookie values the request carried, in its `Cookie` header's order.
     #[must_use]
     pub const fn new(values: &'a [&'a str]) -> Self {
         Self(values)
     }
 
+    /// The bindings of the last [`MAX_BROWSER_PROOFS`] values: the newest cookies.
     pub(super) fn bindings(self) -> impl Iterator<Item = BrowserBinding> + 'a {
+        let older = self.0.len().saturating_sub(MAX_BROWSER_PROOFS);
         self.0
             .iter()
-            .take(MAX_BROWSER_PROOFS)
+            .skip(older)
             .map(|value| BrowserBinding::of(value))
     }
 }
@@ -167,7 +188,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         Ok(LoginStart {
             authorization_url: started.authorization_url,
             browser_secret,
-            cookie_max_age: cookie_max_age(),
+            cookie_max_age: COOKIE_MAX_AGE,
         })
     }
 
@@ -205,11 +226,6 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         .await?;
         Ok(found.map(|flow| LoginCallback { flow }))
     }
-}
-
-/// [`LoginStart::cookie_max_age`].
-pub(super) fn cookie_max_age() -> Duration {
-    Duration::from_secs(u64::from(BROWSER_PROOF_SECS))
 }
 
 /// A random 256-bit token, as lowercase hex: a browser secret or a pending flow's token.

@@ -9,8 +9,10 @@
 use super::mail_step::{browser, flow_times, mails};
 use super::*;
 use crate::external::sign_in::mail_step::STEP_CAP_SECS;
-use crate::external::sign_in::start::{LOGIN_FLOW_SECS, cookie_max_age};
-use crate::external::sign_in::{MailStepConfirmation, MailStepRequest};
+use crate::external::sign_in::start::{COOKIE_MAX_AGE, LOGIN_FLOW_SECS};
+use crate::external::sign_in::{
+    LinkCompletion, MAX_BROWSER_PROOFS, MailStepConfirmation, MailStepRequest,
+};
 use crate::external::testing::SecondsClock;
 
 /// When the sign-in starts, in Unix seconds.
@@ -32,7 +34,7 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
         clock.clone(),
     )
     .await;
-    let max_age = i64::try_from(cookie_max_age().as_micros()).expect("micros");
+    let max_age = i64::try_from(COOKIE_MAX_AGE.as_micros()).expect("micros");
     let cookie_ends = T0 * MICROS + max_age;
     assert_eq!(
         max_age,
@@ -106,6 +108,102 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
         "the confirmation at the flow's last microsecond"
     );
     assert!(now < cookie_ends, "the confirmation");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The link page checks the cookie too: a sign-in whose address has an account, its callback at
+/// the login flow's last microsecond, shows and completes the link page at its pending flow's
+/// last microsecond, before the cookie ends.
+pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = world_clocked(
+        db,
+        UsernamePolicy::ASCII_4_TO_16,
+        clock.clone(),
+        clock.clone(),
+    )
+    .await;
+    let cookie_ends = T0 * MICROS + i64::try_from(COOKIE_MAX_AGE.as_micros()).expect("micros");
+    let owner = account_by(&world, "user4@example.com").await;
+    let state = start(&world, PROVIDER).await;
+    clock.set(T0 + i64::from(LOGIN_FLOW_SECS));
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &state)
+        .await
+        .expect("the callback at the login flow's last microsecond");
+    let ExternalSignIn::SignInToLink { link, .. } = world
+        .flows
+        .finish_callback(
+            callback,
+            &profile("c3", Some("user4@example.com"), true),
+            &"callback",
+        )
+        .await
+        .expect("finish")
+    else {
+        panic!("the link page");
+    };
+    let (_, expires) = flow_times(&world, &link).await;
+    let last = expires - 1;
+    assert!(last < cookie_ends, "within the cookie");
+    clock.set(last.div_euclid(MICROS));
+    clock.advance_micros(last.rem_euclid(MICROS));
+    let signed_in = chrono::DateTime::from_timestamp_micros(last).expect("time");
+    let session = super::link::session_at(&world, &owner, signed_in).await;
+    assert!(
+        world
+            .flows
+            .describe_link(&session, &link, browser())
+            .await
+            .expect("describe")
+            .is_some(),
+        "shown at the pending flow's last microsecond"
+    );
+    assert!(
+        matches!(
+            world
+                .flows
+                .complete_link(&session, &link, browser(), &"link")
+                .await
+                .expect("complete"),
+            LinkCompletion::Linked
+        ),
+        "completed at the pending flow's last microsecond"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Checked against the last [`MAX_BROWSER_PROOFS`] cookies, in the request's order: the newest
+/// sign-in's cookie, after eight older ones, is found; first among nine, it is not.
+pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let older = ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"];
+    assert_eq!(older.len(), MAX_BROWSER_PROOFS);
+    let newest_last: Vec<&str> = older.iter().copied().chain(["browser"]).collect();
+    let newest_first: Vec<&str> = ["browser"].into_iter().chain(older).collect();
+    let take = |state: String, proofs: Vec<&'static str>| {
+        let flows = world.flows.clone();
+        async move {
+            flows
+                .begin_callback(&state, BrowserProofs::new(&proofs))
+                .await
+                .expect("callback")
+                .is_some()
+        }
+    };
+    let state = start(&world, PROVIDER).await;
+    assert!(
+        !take(state.clone(), newest_first).await,
+        "a ninth cookie from the end is not checked"
+    );
+    assert!(
+        take(state, newest_last).await,
+        "the newest, after eight older ones"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
