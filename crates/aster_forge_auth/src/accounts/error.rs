@@ -57,6 +57,15 @@ pub enum AccountStoreError {
     /// decision named. A bug in Forge: return it so the transaction rolls back.
     #[error("the account lifecycle's decision doesn't fit the account store")]
     LifecycleMismatch,
+    /// A stored invitation row holds a value the store never writes; only that invitation is
+    /// affected.
+    #[error("invitation {invitation} has an invalid {column} in its row")]
+    CorruptInvitation {
+        /// The invitation.
+        invitation: super::InvitationId,
+        /// The column.
+        column: &'static str,
+    },
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
     /// classification.
     #[error("the account database operation failed")]

@@ -53,6 +53,7 @@ mod held;
 mod holds;
 #[cfg(feature = "migrations")]
 pub mod import;
+mod invitations;
 pub mod lifecycle;
 mod list;
 #[cfg(feature = "migrations")]
@@ -82,6 +83,9 @@ pub use held::{
     AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount, NewlyCreated,
     TakenAddress,
 };
+#[cfg(feature = "flows")]
+pub(crate) use invitations::LockedInvitation;
+pub use invitations::{Invitation, InvitationCursor, InvitationId, InvitationPage};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,

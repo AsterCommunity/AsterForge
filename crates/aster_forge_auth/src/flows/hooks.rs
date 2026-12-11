@@ -86,6 +86,11 @@ pub enum FlowMail<'a> {
     /// A notice that an external provider's identity was linked to the account: a new way to sign
     /// in ("if this wasn't you, …"). No link.
     SignInMethodAdded(MethodNotice<'a>),
+    /// An invitation's link, to the invited address
+    /// ([`AccountFlows::issue_invitation_in`](super::AccountFlows::issue_invitation_in)): no
+    /// account yet. The mail is the only way the link leaves Forge, which is why accepting the
+    /// invitation proves the address.
+    Invitation(InvitationMail<'a>),
 }
 
 impl FlowMail<'_> {
@@ -102,6 +107,7 @@ impl FlowMail<'_> {
             Self::EmailCode(mail) => mail.account.email(),
             Self::SignInMethodAdded(notice) => notice.account.email(),
             Self::ExternalMailStep(mail) => mail.to,
+            Self::Invitation(mail) => mail.to,
         }
     }
 
@@ -118,6 +124,7 @@ impl FlowMail<'_> {
             Self::EmailCode(mail) => mail.key,
             Self::SignInMethodAdded(notice) => notice.key,
             Self::ExternalMailStep(mail) => mail.key,
+            Self::Invitation(mail) => mail.key,
         }
     }
 
@@ -132,7 +139,9 @@ impl FlowMail<'_> {
             | Self::AddressTaken(_)
             | Self::AddressInUse(_)
             | Self::EmailCode(_)
-            | Self::ExternalMailStep(_) => MailSupersede::Unsent,
+            | Self::ExternalMailStep(_)
+            // A newer invitation to the address revoked the older one with its link.
+            | Self::Invitation(_) => MailSupersede::Unsent,
             Self::PasswordChanged(_)
             | Self::SecondFactorRemoved(_)
             | Self::EmailChanged(_)
@@ -177,6 +186,44 @@ impl AddressNotice<'_> {
     #[must_use]
     pub const fn to(&self) -> &str {
         self.to
+    }
+}
+
+/// An invitation's link, for [`FlowMail::Invitation`]. `Debug` hides the link and the address.
+pub struct InvitationMail<'a> {
+    pub(super) to: &'a str,
+    pub(super) link: &'a LinkSecret,
+    pub(super) expires_at: DateTime<Utc>,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl InvitationMail<'_> {
+    /// The invited address the link goes to.
+    #[must_use]
+    pub const fn to(&self) -> &str {
+        self.to
+    }
+
+    /// The secret for the link's URL: the invitee's page gives it back to
+    /// [`AccountFlows::find_invitation`](super::AccountFlows::find_invitation).
+    #[must_use]
+    pub const fn link(&self) -> &LinkSecret {
+        self.link
+    }
+
+    /// When the invitation ends, for the mail to name.
+    #[must_use]
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+}
+
+impl std::fmt::Debug for InvitationMail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InvitationMail")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
     }
 }
 

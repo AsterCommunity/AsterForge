@@ -66,6 +66,7 @@ impl ForgeStore for AccountStore {
         let mut tables = rows::tables();
         tables.extend(holds::tables());
         tables.extend(first_account::tables());
+        tables.extend(super::invitations::tables());
         tables
     }
 

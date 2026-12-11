@@ -139,6 +139,9 @@ pub enum AccountEvent {
     /// An external provider's identity was linked to the account, on the link page after a recent
     /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail.
     IdentityLinked,
+    /// An invitation was accepted (`AccountFlows::accept_invitation_in`): the account was
+    /// created with the invited address, proven by the mailbox the invitation went to.
+    CreatedThroughInvitation,
     /// A sign-in's email code was mailed
     /// (`AccountFlows::send_email_code_in`).
     EmailCodeSent,
@@ -184,6 +187,7 @@ impl AccountEvent {
             Self::CreatedThroughProvider => "created_through_provider",
             Self::ProvenThroughProvider => "proven_through_provider",
             Self::IdentityLinked => "identity_linked",
+            Self::CreatedThroughInvitation => "created_through_invitation",
             Self::CreatedByAdministrator => "admin_created",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),

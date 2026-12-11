@@ -164,6 +164,7 @@ fn events<'a>() -> Vec<Event<'a>> {
             origin: SessionOrigin::SignIn,
         },
         Event::ReleaseName { allowed: None },
+        Event::AcceptInvitation,
     ];
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
         events.push(Event::Delete {
@@ -307,6 +308,7 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
         Event::Create(_)
+        | Event::AcceptInvitation
         | Event::RemoveUnactivated { .. }
         | Event::FinishAccessReview { .. }
         | Event::SignIn { .. } => Vec::new(),
@@ -370,6 +372,10 @@ fn transition_invariants(
     // Only a creation makes an account live from none, and a creation only that.
     if let Event::Create(new) = event {
         creation_invariants(state, new, transition, context);
+        return;
+    }
+    if let Event::AcceptInvitation = event {
+        acceptance_invariants(state, transition, context);
         return;
     }
     // No other event makes an account live from none, none makes a deleted one live, and only a
@@ -581,6 +587,35 @@ fn creation_invariants(
     );
 }
 
+/// An invitation's acceptance makes an account live from none only, active, its address proven,
+/// a password set and nothing due: the insert, then the proof, audited once.
+fn acceptance_invariants(state: State, transition: &Transition<'_>, context: &dyn Fn() -> String) {
+    assert_eq!(state, State::Absent, "{}", context());
+    let State::Live(after) = transition.state else {
+        panic!("an acceptance makes a live account: {}", context());
+    };
+    assert_eq!(after.status, AccountStatus::Active, "{}", context());
+    assert_eq!(after.standing, Standing::Proven, "{}", context());
+    assert_eq!(after.password, Password::Set, "{}", context());
+    assert_eq!(after.email_change, EmailChange::None, "{}", context());
+    assert_eq!(after.access_review, AccessReview::Done, "{}", context());
+    assert_eq!(
+        transition.effects,
+        Effects {
+            writes: vec![
+                Write::Create {
+                    must_change_password: false,
+                },
+                Write::Prove,
+            ],
+            audits: vec![Audit::of(AccountEvent::CreatedThroughInvitation)],
+            ..Effects::default()
+        },
+        "{}",
+        context()
+    );
+}
+
 /// What a batch audits and mails.
 fn batch_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
     if let Event::Administer(_) = event {
@@ -683,6 +718,7 @@ fn writes_invariants(
             Write::FinishAccessReview => {
                 assert_eq!(after.access_review, AccessReview::Done, "{}", context());
             }
+            Write::Prove => assert_eq!(after.standing, Standing::Proven, "{}", context()),
             Write::Rename(_) => {}
             Write::Create { .. } => panic!("only a creation inserts: {}", context()),
         }

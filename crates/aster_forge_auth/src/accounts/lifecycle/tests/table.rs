@@ -111,6 +111,11 @@ fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -
             (title.to_owned(), Event::Create(new), Answers::default())
         })
         .collect();
+    events.push((
+        "Accept an invitation".to_owned(),
+        Event::AcceptInvitation,
+        Answers::default(),
+    ));
     events.extend(administered(changes));
     events.extend(upkeep());
     events
