@@ -6,6 +6,7 @@
 //!   or this one; the cleanup deletes only what ended, with the product's extras.
 //! - **Bearer sessions** (a launcher's): live until they end, rotated in place with a fence,
 //!   capped per account, revoked apart from browser sessions.
+//! - **Counts** per kind: what `live` and `bearer` accept, each once.
 
 // Its container connections serve the concurrency tests, on `PostgreSQL` and `MySQL` only.
 #[cfg_attr(
@@ -27,9 +28,7 @@ use std::sync::Arc;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::ExecuteSql as _;
 
-use aster_forge_auth::accounts::{
-    Account, AccountLock, AccountStore, AccountStoreError, NewStanding,
-};
+use aster_forge_auth::accounts::{Account, AccountLock, AccountStore, AccountStoreError};
 use aster_forge_auth::sessions::SessionLock;
 use aster_forge_auth::sessions::{Recency, SessionProof, SessionTokens, Sessions};
 use aster_forge_auth::sign_in::SignInLock;
@@ -66,6 +65,7 @@ async fn contract(backend: Backend) {
     #[cfg(feature = "test-support")]
     a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
     extras_go_with_their_session(backend).await;
+    the_count_is_what_live_accepts(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -101,6 +101,8 @@ async fn mysql_sessions() {
 
 #[path = "sessions/bearer.rs"]
 mod bearer;
+#[path = "sessions/count.rs"]
+mod count;
 #[path = "sessions/store.rs"]
 mod store;
 
@@ -111,6 +113,7 @@ use bearer::{
 };
 #[cfg(feature = "database-container-tests")]
 use bearer::{another_accounts_token_is_never_locked, concurrent_rotations_get_one_token};
+use count::the_count_is_what_live_accepts;
 #[cfg(feature = "test-support")]
 use store::a_refresh_during_the_cleanup_survives_clock_skew;
 #[cfg(feature = "database-container-tests")]

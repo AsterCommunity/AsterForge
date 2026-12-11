@@ -47,6 +47,16 @@ async fn start_with(
         &find_account(world, id).await,
         PasskeyVerification::PresenceOnly,
     );
+    start_from(world, flows, factor, input).await
+}
+
+/// [`start_with`] from `factor`.
+async fn start_from(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    factor: FirstFactor,
+    input: SecondFactorInput<'_>,
+) -> (&'static str, Option<PendingToken>) {
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let SignInLock::Pending(pending) = accounts
@@ -554,4 +564,34 @@ async fn step_with(
         Ok(decision.as_str())
     })
     .await
+}
+
+/// A registration's first factor is one factor, as a password is (#682): with email codes a
+/// second factor of the new account, the sign-in it starts waits for the code instead of
+/// completing.
+pub(super) async fn a_registration_factor_needs_the_second_factor(backend: Backend) {
+    use aster_forge_auth::flows::NewStanding;
+
+    use super::registration::{Outcome, register_with};
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let Outcome::SignIn(factor) = register_with(
+        &world,
+        &flows,
+        "alice",
+        "alice@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .expect("registered") else {
+        panic!("an assumed account may sign in at once");
+    };
+    use_email_codes(&world, factor.account().get());
+    let (decision, token) = start_from(&world, &flows, factor, SecondFactorInput::None).await;
+    assert_eq!(decision, "second_factor_needed", "one factor, not both");
+    assert!(token.is_some(), "a pending sign-in waits for the code");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
 }

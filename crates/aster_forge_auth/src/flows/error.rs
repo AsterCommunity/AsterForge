@@ -36,8 +36,7 @@ pub enum RequestRefused {
 ///
 /// | Call | Variants |
 /// |---|---|
-/// | `activation_mail` | `Disabled`, `NotAwaitingActivation` |
-/// | `hold_taken_address_in` | `Disabled`, `Accounts` |
+/// | `register_in` | `Disabled`, `Accounts` |
 /// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
 /// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
 /// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Outbox`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `Hook` |
@@ -91,14 +90,10 @@ pub enum FlowError<E> {
     /// is written (the transaction rolls back).
     #[error("the account lifecycle decided something this flow can't carry out")]
     LifecycleMismatch,
-    /// The policy does not take the flow: registering with an activation mail while password
-    /// sign-in is off. The product offers no local registration then.
+    /// The policy does not take the flow: registering while password sign-in is off. The
+    /// product offers no local registration then.
     #[error("the flow is switched off")]
     Disabled,
-    /// The new account given to `AccountFlows::activation_mail` does not await activation (it was
-    /// created otherwise, activation off): nothing to mail.
-    #[error("the account does not await activation")]
-    NotAwaitingActivation,
 }
 
 impl<E> FlowError<E> {
@@ -129,8 +124,7 @@ impl<E> FlowError<E> {
             | Self::Disabled
             | Self::ConflictingChanges
             | Self::AddressTakenMeanwhile
-            | Self::LifecycleMismatch
-            | Self::NotAwaitingActivation => false,
+            | Self::LifecycleMismatch => false,
             #[cfg(feature = "mfa")]
             Self::Mfa(crate::mfa::MfaStoreError::Database(error)) => error.is_retryable(),
             #[cfg(feature = "mfa")]

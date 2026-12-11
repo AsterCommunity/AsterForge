@@ -64,11 +64,13 @@ bearer 会话（启动器）和浏览器会话在同一张表里，用 `kind` �
 
 `SessionTokens::new` 在启动时用一对探针 token 做签发再验证的往返，签发器和验证器的 domain 或 key 不一致就拒绝启动（`SessionTokensError`）；不要把它改回不检查的构造函数。`revoke_others_in`、`sign_out_in` 只接受 `HeldSession`（账号锁和它的活会话是一个值），不要加回分别传锁和会话的签名。
 
+会话行自己的有效条件（未吊销、未过期）只有一份：`sessions/rows.rs` 里的 `row_live`（Rust）、`live_rows`（SQL，计数、列表、吊销、bearer 上限都从它出发）和 `ended_rows`（它的否定，清理用），三者并排写、一起改。`Sessions::count_live_in` 是 `is_live` 的 SQL 形式：会话那一半是 `live_rows`，账号那一半在 `accounts/rows.rs` 的 `of_accounts_at_their_version`（从 `live()` 出发，邮箱状态的白名单由穷举的 `StandingKind::may_sign_in` 从 `StandingKind::ALL` 筛出；`StandingKind` 和 `ALL` 由 `list.rs` 里的 `standing_kinds!` 从同一份变体列表生成，新状态不会漏在 `ALL` 外面，也必须在 `may_sign_in` 里表态；不要手写黑名单，也不要把 `ALL` 改回手写数组），`tests/sessions/count.rs` 让每个条件单独决定一个会话。不要给计数另写一套“有效”（比如只看吊销和过期），也不要让它固定读 store 自己的连接：产品传 reader 或只读快照。
+
 会话证明只能从 `Sessions::live` 的结果造出来；不要加回从 token 和账号直接造证明的构造函数，也不要给产品签 token 的公开入口。
 
 产品配置里的时长和数量一律是 `aster_forge_utils::setting::Bounded<B>`（#475，#478 起与产品的有界设置同一个类型）：新设置在 `setting.rs` 加一个标记类型（`Bounds` 的范围和 `NAME`、越界常量的 compile_fail doctest、`setting/tests.rs` 里的范围断言），不要让公开 API 接收裸秒数或裸数量、加 `from_secs(u32) -> Result` 之类的第二个运行期入口，或用声明宏生成 newtype。签发时长只随每次签发传入（`TokenLifetimes`），不要放回 `JwtDomain`。
 
 禁止为了兼容旧 JWT 增加禁用 issuer/audience/sid 的开关或双来源 claims。公开 API 的注释应说明错误、提交、取消及授权边界，缺少文档会触发 `missing_docs`。
 
-`account-flows`（`src/flows/`）：请求路径（`request_password_reset`、`request_activation`）不能变成 `async`，也不能碰任何 store；查账号、锁、额度、链接、邮件、审计全在 worker 的一个事务里。不要给 `AccountHooks` 的方法加默认实现，也不要给 `MailFlow` 加 `#[non_exhaustive]`。`FlowStores` 只能由 `FlowStores::connect` 从一个 `ForgeReady` 得到（审计 store 用产品传入的那个的 handles 在同一个 `ready` 上重连，缺表在 connect 时拒绝），不要加接受单独 `DatabaseConnection` 的构造函数。`DeferredMailWorker::run` 在调用时（不是第一次 poll 时）开始接受请求；worker 不在时的 ERROR 和队列满时的 WARN 都是每段一次，不要改成每个请求一条。
+`account-flows`（`src/flows/`）：请求路径（`request_password_reset`、`request_activation`）不能变成 `async`，也不能碰任何 store；查账号、锁、额度、链接、邮件、审计全在 worker 的一个事务里。不要给 `AccountHooks` 的方法加默认实现，也不要给 `MailFlow` 加 `#[non_exhaustive]`。`FlowStores` 只能由 `FlowStores::connect` 从一个 `ForgeReady` 得到（审计 store 用产品传入的那个的 handles 在同一个 `ready` 上重连，缺表在 connect 时拒绝），不要加接受单独 `DatabaseConnection` 的构造函数。`DeferredMailWorker::run` 在调用时（不是第一次 poll 时）开始接受请求；worker 不在时的 ERROR 和队列满时的 WARN 都是每段一次，不要改成每个请求一条。注册只经 `AccountFlows::register_in`：注册窗口是 `FlowPolicy` 的一部分，随 `set_policy` 生效（#681），不要放回 `AccountStore` 的 connect 配置或让产品传窗口；`AccountStore::create` 只建 `Assumed` 账号，不要给它加回 standing。
 

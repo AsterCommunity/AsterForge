@@ -174,15 +174,9 @@ pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
     assert!(!store.rehash(&without, &again).await.expect("rehash"));
     assert_eq!(stored_hash(&db, alice.id()).await, None);
 
-    let bob = create_with(
-        &db,
-        &store,
-        "bobby",
-        "bob@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
     let bobs = store
         .find_login_in(&db, &login("bobby"))
         .await
@@ -259,25 +253,12 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     );
 
     assert!(matches!(
-        create_with(
-            &db,
-            &store,
-            "alice",
-            "new@example.com",
-            NewStanding::Assumed
-        )
-        .await,
+        create_with(&db, &store, "alice", "new@example.com").await,
         Made::UsernameTaken
     ));
-    let successor = create_with(
-        &db,
-        &store,
-        "alicia",
-        "alice@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let successor = create_with(&db, &store, "alicia", "alice@example.com")
+        .await
+        .account();
     assert_ne!(successor.id(), alice.id(), "ids are never reused");
     assert_eq!(
         store

@@ -17,7 +17,7 @@
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] tells
 //!   whether any account ever existed, from a record of the first one rather than the rows. One
 //!   exception (feature `flows`): an account a registration created that never activated within
-//!   its [`RegistrationWindow`] ([`Account::registration_expires_at`]) is removed for good
+//!   its registration window ([`Account::registration_expires_at`]) is removed for good
 //!   (`AccountFlows::delete_unactivated`), and its username and address are free again; it never
 //!   signed in, so its public id was never handed out. Imported accounts are never removed so.
 //!
@@ -72,7 +72,6 @@ pub(crate) use lifecycle::AddressWrite;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 
-pub use crate::shared::setting::{RegistrationWindow, RegistrationWindowBounds};
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
 #[cfg(feature = "flows")]
@@ -88,11 +87,9 @@ pub use list::{
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-#[cfg(feature = "external")]
-pub(crate) use model::NewRow;
-pub use model::{
-    Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount, NewStanding,
-};
-#[cfg(feature = "external")]
+pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
+#[cfg(feature = "flows")]
+pub(crate) use model::{NewRow, RowStanding};
+#[cfg(feature = "flows")]
 pub(crate) use store::CreatedRow;
 pub use store::{ACCOUNTS_DOMAIN, AccountStore};

@@ -34,12 +34,11 @@
 //! Registration and activation (D1: activating takes the password):
 //!
 //! - **Registering with activation on** answers alike whether the address is free or taken, and
-//!   both transactions have the same shape. `AccountStore::create` first claims the username
-//!   (one upsert); then, with the address free, it inserts the account, and the product its
-//!   profile row, and [`AccountFlows::activation_mail`] names the mail; with the address taken
-//!   ([`Created::EmailTaken`](crate::accounts::Created::EmailTaken)),
-//!   [`AccountFlows::hold_taken_address_in`] holds the username for the registration window
-//!   (one update) and names the notice. After the commit,
+//!   both transactions have the same shape. [`AccountFlows::register_in`] first claims the
+//!   username (one upsert); then, with the address free, it inserts the account with the
+//!   policy's registration window and names its activation mail, and the product writes its
+//!   profile row; with the address taken ([`Registration::AddressTaken`]), it holds the username
+//!   for the same window (one update) and names the notice. After the commit,
 //!   [`AccountFlows::queue_registration_mail`] queues it, and the worker writes the link, the
 //!   allowance, the mail and the audit, or the notice within its own allowance
 //!   ([`ADDRESS_TAKEN_NOTICE`], by address, never using up the owner's activation mail).
@@ -108,7 +107,6 @@
 //! ```ignore
 //! let stores = FlowStores::connect(
 //!     &ready,
-//!     registration_window,
 //!     TokenKeys::derive(&master_key),
 //!     CooldownKey::derive(&master_key),
 //!     runtime_id, // the process's, as the outbox dispatcher's
@@ -127,23 +125,43 @@
 //! }
 //!
 //! // In the handler of POST /register (with activation on): one transaction, then one mail.
-//! // Under the flows' delivery deadline: with a taken address, `create` reads the owner's account
-//! // with a shared lock until this transaction ends, which the removal of an account past its
-//! // window waits for.
+//! // Under the flows' delivery deadline: with a taken address, the insert reads the owner's
+//! // account with a shared lock until this transaction ends, which the removal of an account past
+//! // its window waits for.
 //! let retry = RetryConfig::deadlock().within(delivery_deadline);
-//! let mail = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
-//!     match accounts.create(txn, new_account).await? {
-//!         Created::Held(created) => {
+//! enum Registered { CheckYourMail(RegistrationMail), SignIn(FirstFactor), EmailTaken, UsernameTaken }
+//! let registered = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
+//!     let new = NewRegistration {
+//!         username: &username,
+//!         email: &email,
+//!         password: &hash,
+//!         standing: NewStanding::AwaitingActivation, // `Assumed` with activation off
+//!     };
+//!     Ok(match flows.register_in(txn, new).await? {
+//!         Registration::Created { created, then } => {
 //!             insert_profile(&created.auth().transaction(), created.account().id()).await?;
-//!             Ok(Some(flows.activation_mail(&created)?))
+//!             match then {
+//!                 AfterRegistration::Activation(mail) => Registered::CheckYourMail(mail),
+//!                 AfterRegistration::SignIn(first_factor) => Registered::SignIn(first_factor),
+//!             }
 //!         }
-//!         Created::EmailTaken(taken) => Ok(Some(flows.hold_taken_address_in(taken).await?)),
-//!         Created::UsernameTaken => Ok(None),
-//!     }
+//!         // Answered as a free address is: "check your mail".
+//!         Registration::AddressTaken(notice) => Registered::CheckYourMail(notice),
+//!         // An assumed registration's only (activation off): not hidden.
+//!         Registration::EmailTaken => Registered::EmailTaken,
+//!         Registration::UsernameTaken => Registered::UsernameTaken,
+//!     })
 //! }), is_retryable).await?;
-//! match mail {
-//!     Some(mail) => { flows.queue_registration_mail(mail, request_info); answer_check_your_mail() }
-//!     None => answer_username_taken(),
+//! // Committed: only now is the first factor valid (a rolled-back attempt's never leaves it).
+//! match registered {
+//!     Registered::CheckYourMail(mail) => {
+//!         flows.queue_registration_mail(mail, request_info);
+//!         answer_check_your_mail()
+//!     }
+//!     // Assumed: the password it registered with, no second hash (then the second factor).
+//!     Registered::SignIn(first_factor) => sign_in_with(first_factor),
+//!     Registered::EmailTaken => answer_email_taken(),
+//!     Registered::UsernameTaken => answer_username_taken(),
 //! }
 //!
 //! // GET the reset page, before its form; then POST /password/reset/confirm, after the
@@ -172,7 +190,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::DatabaseConnection;
 
-use crate::accounts::{AccountStore, RegistrationWindow};
+use crate::accounts::AccountStore;
 use crate::credentials::CredentialVerifier;
 use crate::verification::{CooldownKey, CooldownStore, TokenKeys, VerificationTokenStore};
 
@@ -196,7 +214,9 @@ mod reset;
 mod unactivated;
 mod worker;
 
-pub use crate::shared::setting::{DeliveryDeadline, DeliveryDeadlineBounds};
+pub use crate::shared::setting::{
+    DeliveryDeadline, DeliveryDeadlineBounds, RegistrationWindow, RegistrationWindowBounds,
+};
 pub use activation::Activation;
 pub use admin::{AdminOutcome, Administered};
 pub use deletion::{AccountDeletion, NameRelease};
@@ -210,13 +230,16 @@ pub use hooks::{
 };
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
-    ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, EMAIL_CHANGE, EMAIL_CODE,
-    EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+    ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
+    EMAIL_CHANGE, EMAIL_CODE, EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET,
+    PasswordSignIn,
 };
 #[cfg(feature = "external")]
 pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
-pub use registration::RegistrationMail;
+pub use registration::{
+    AfterRegistration, NewRegistration, NewStanding, Registration, RegistrationMail,
+};
 pub use reset::{PasswordReset, ResetDone, ResetPreview};
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
@@ -252,8 +275,8 @@ pub struct FlowStores {
 }
 
 impl FlowStores {
-    /// The account, link, allowance and mail outbox stores of `ready`, with the instance's
-    /// registration window, the link keys and the allowance key ([`TokenKeys::derive`] and
+    /// The account, link, allowance and mail outbox stores of `ready`, with the link keys and the
+    /// allowance key ([`TokenKeys::derive`] and
     /// [`CooldownKey::derive`] from the master key, say) and the process's runtime id (the outbox
     /// store's; the flows only insert rows), the process's audit store, the one its
     /// `AuditWriter` was built on, and the product's [`SecondFactors`]. The flows write their
@@ -269,7 +292,6 @@ impl FlowStores {
     /// the account, verification, mail and audit migration sets.
     pub fn connect(
         ready: &ForgeReady,
-        window: RegistrationWindow,
         token_keys: TokenKeys,
         cooldown_key: CooldownKey,
         instance: RuntimeId,
@@ -277,7 +299,7 @@ impl FlowStores {
         second_factors: SecondFactors,
     ) -> Result<Self, StoreNotReady> {
         Ok(Self {
-            accounts: AccountStore::connect(ready, window)?,
+            accounts: AccountStore::connect(ready, ())?,
             tokens: VerificationTokenStore::connect(ready, token_keys)?,
             cooldowns: CooldownStore::connect(ready, cooldown_key)?,
             outbox: MailOutboxStore::connect(ready, instance)?,

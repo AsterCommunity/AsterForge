@@ -98,6 +98,22 @@ cutover: stop old instances before the new one migrates. (#139)
   ownership columns to `subject` (`SubjectColumn`); it refuses ids another namespace holds
   (`LegacyImportError::Conflicts`), never moves the `PostgreSQL` sequence back, and leaves the
   legacy table for the product's migration to drop after it copied its own columns.
+- **`Sessions::count_live_in` counts the live sessions of one kind (`aster_forge_auth`, #698)** —
+  `sessions.count_live_in(conn, SessionCredential::Browser)` and
+  `count_live_in(conn, SessionCredential::Bearer)` return how many sessions `Sessions::live`
+  (browser) or `Sessions::bearer` (bearer) would accept now: not revoked, not expired, issued at
+  the account's current session version, of a live account that may sign in. Restricted sessions
+  count, as `live` accepts them. A product's admin overview shows them (AsterYggdrasil's "N active
+  sessions" and "N active launcher tokens"); the product can't count them itself, since the
+  session entity is crate-private and only Forge knows the account's version, and its own extras
+  rows outlive revoked sessions. One statement on the connection the product passes (its reader,
+  or a read snapshot shared with its other counts), without a lock: a snapshot for display. The
+  session side of liveness now has one copy in SQL (`live_rows`, with `ended_rows` for the
+  cleanup) next to the row check, and the standings that may sign in are picked by one
+  exhaustive rule from a list generated with the enum itself, so the count cannot drift from
+  `live`; a test on SQLite, PostgreSQL and MySQL
+  makes each clause alone keep a session out.
+
 - **Constant constructors for bounded setting values (#686)** — built-in defaults without a
   runtime parse: `FiniteF32::constant(11.5)` (`aster_forge_utils`),
   `DisplayText::from_static("Aster")` and `PublicAssetUrl::from_static("/favicon.svg")`
@@ -2045,6 +2061,27 @@ cutover: stop old instances before the new one migrates. (#139)
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **A registration goes through the account flows, and its window follows the flow policy
+  (breaking, #681)** — `RegistrationWindow` moves from `AccountStore`'s connect configuration into
+  `FlowPolicy` (`with_registration_window`, default `DEFAULT_REGISTRATION_WINDOW` = one day), so
+  `AccountFlows::set_policy` changes it for the next registration; a registration already made
+  keeps the `registration_expires_at` (and name hold) it was given. `AccountStore::connect(&ready,
+  ())`; `FlowStores::connect` loses its window argument; `RegistrationWindow` and its bounds are
+  `aster_forge_auth::flows::{RegistrationWindow, RegistrationWindowBounds}`.
+  `AccountFlows::register_in(auth, NewRegistration { username, email, password, standing })` is
+  the one way a registration creates its account and replaces `AccountStore::create` with
+  `NewStanding::AwaitingActivation`, `AccountFlows::activation_mail` and
+  `AccountFlows::hold_taken_address_in`: it answers `Registration::Created { created, then }`
+  (`then` is `AfterRegistration::Activation(mail)` for an account awaiting activation, or
+  `AfterRegistration::SignIn(first_factor)` for one that may sign in at once: the password it
+  registered with as a first factor, so the product signs it in without a second hash, #682; valid
+  only once the registration committed), `AddressTaken(notice)` (awaiting activation: the name
+  held), `EmailTaken` (assumed: not hidden) or `UsernameTaken`, and refuses with
+  `FlowError::Disabled` while password sign-in is off. `NewStanding` moves to `flows`;
+  `NewAccount` loses `standing` (`AccountStore::create` makes an assumed account: an
+  administrator's, an invitation's); `TakenAddress` keeps only the witness;
+  `FlowError::NotAwaitingActivation` is removed.
 
 - **A registry spans modules: `define_config_group!` (breaking, #686)** — a product with many
   settings declares each domain's keys next to the code that reads them instead of in one file.

@@ -97,6 +97,14 @@ impl FirstFactor {
         Self::of(account, Factors::FirstOnly)
     }
 
+    /// A registration just created the account with the password the registrant chose (the
+    /// account flows' `register_in`, an account that may sign in at once): one factor, as a
+    /// password sign-in would be, without hashing the password a second time.
+    #[cfg(feature = "flows")]
+    pub(crate) const fn after_registration(account: &Account) -> Self {
+        Self::of(account, Factors::FirstOnly)
+    }
+
     const fn of(account: &Account, factors: Factors) -> Self {
         Self {
             account: account.id(),

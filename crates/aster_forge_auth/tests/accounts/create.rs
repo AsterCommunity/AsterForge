@@ -2,8 +2,9 @@
 
 use super::*;
 
-/// The account comes back locked, as the insert wrote it: active, session version 1, the chosen
-/// standing, created at the clock read after the insert. Activation pending means no sign-in.
+/// The account comes back locked, as the insert wrote it: active, assumed, without a registration
+/// window (only a registration awaits activation), session version 1, created at the clock read
+/// after the insert.
 pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     clock.set(at(T0 + 5));
@@ -20,7 +21,6 @@ pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
                     username: &username,
                     email: &email,
                     password: &password,
-                    standing: NewStanding::AwaitingActivation,
                     must_change_password: true,
                 },
             )
@@ -43,8 +43,9 @@ pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
     assert_eq!(account.email(), "carol@example.com");
     assert_eq!(
         account.standing(),
-        aster_forge_auth::accounts::EmailStanding::AwaitingActivation
+        aster_forge_auth::accounts::EmailStanding::Assumed
     );
+    assert_eq!(account.registration_expires_at(), None);
     assert_eq!(
         account.status(),
         aster_forge_auth::accounts::AccountStatus::Active
@@ -52,7 +53,7 @@ pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
     assert_eq!(account.session_version().value(), 1);
     assert!(account.has_password());
     assert!(account.must_change_password());
-    assert!(!account.may_sign_in(), "awaiting activation");
+    assert!(account.may_sign_in(), "assumed and active");
     assert_eq!(
         store.find_in(&db, account.id()).await.expect("find"),
         Some(account.clone()),
@@ -70,15 +71,9 @@ pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
         Some(password.as_str())
     );
 
-    let assumed = create_with(
-        &db,
-        &store,
-        "dave",
-        "dave@example.com",
-        NewStanding::Assumed,
-    )
-    .await
-    .account();
+    let assumed = create_with(&db, &store, "dave", "dave@example.com")
+        .await
+        .account();
     assert_eq!(
         assumed.standing(),
         aster_forge_auth::accounts::EmailStanding::Assumed
@@ -101,47 +96,19 @@ pub(super) async fn taken_names_and_addresses_are_outcomes(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     alice(&db, &store).await;
     assert!(matches!(
-        create_with(
-            &db,
-            &store,
-            "alice",
-            "other@example.com",
-            NewStanding::Assumed
-        )
-        .await,
+        create_with(&db, &store, "alice", "other@example.com").await,
         Made::UsernameTaken
     ));
     assert!(matches!(
-        create_with(
-            &db,
-            &store,
-            "ALICE",
-            "other@example.com",
-            NewStanding::Assumed
-        )
-        .await,
+        create_with(&db, &store, "ALICE", "other@example.com").await,
         Made::UsernameTaken
     ));
     assert!(matches!(
-        create_with(
-            &db,
-            &store,
-            "other",
-            "ALICE@example.com",
-            NewStanding::Assumed
-        )
-        .await,
+        create_with(&db, &store, "other", "ALICE@example.com").await,
         Made::EmailTaken
     ));
     assert!(matches!(
-        create_with(
-            &db,
-            &store,
-            "alice",
-            "alice@example.com",
-            NewStanding::Assumed
-        )
-        .await,
+        create_with(&db, &store, "alice", "alice@example.com").await,
         Made::UsernameTaken
     ));
     assert_eq!(row_count(&db).await, 1, "nothing was written");
@@ -163,7 +130,6 @@ pub(super) async fn a_refused_create_leaves_the_transaction_usable(backend: Back
                     username: &username,
                     email: &email,
                     password: &password,
-                    standing: NewStanding::Assumed,
                     must_change_password: false,
                 },
             )
@@ -236,7 +202,6 @@ async fn race_on(backend: Backend, shared: Shared) {
                                     username: &username,
                                     email: &email,
                                     password: &password,
-                                    standing: NewStanding::Assumed,
                                     must_change_password: false,
                                 },
                             )
@@ -324,7 +289,6 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
                             username: &username,
                             email: &email,
                             password: &password,
-                            standing: NewStanding::Assumed,
                             must_change_password: false,
                         },
                     )
@@ -402,7 +366,6 @@ async fn create_on(db: &DatabaseConnection, store: &AccountStore, username: &str
                     username: &username,
                     email: &email,
                     password: &password,
-                    standing: NewStanding::Assumed,
                     must_change_password: false,
                 },
             )
@@ -460,7 +423,6 @@ pub(super) async fn concurrent_first_accounts_record_once(backend: Backend) {
                                 username: &username,
                                 email: &email,
                                 password: &password,
-                                standing: NewStanding::Assumed,
                                 must_change_password: false,
                             },
                         )
