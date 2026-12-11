@@ -12,7 +12,6 @@ use super::{
     MailOutboxDispatchConfig, MailOutboxDispatchContext, MailOutboxDispatchRow,
     MailOutboxFieldProblem, MailOutboxMark, MailOutboxRetryPolicy, MailOutboxStatus,
     MailTemplateCode, StoredMailPayload, dispatch::retry_mark_sent, retry_delay_secs,
-    truncate_error,
 };
 use crate::{DEFAULT_MAIL_SECURITY, DEFAULT_MAIL_SMTP_PORT, MailRuntimeSettings, RenderedMail};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
@@ -162,9 +161,10 @@ fn a_stored_payload_debug_shows_only_its_length() {
 }
 
 #[test]
-fn truncate_error_preserves_utf8_boundaries() {
-    let value = "界".repeat(4);
-    assert_eq!(truncate_error(&value, 3), "界界界");
+fn truncate_error_preserves_utf8_boundaries_and_replaces_nul() {
+    let policy = MailOutboxRetryPolicy::new(3, 3);
+    assert_eq!(policy.truncate_error(&"界".repeat(4)), "界界界");
+    assert_eq!(policy.truncate_error("a\0b"), "a\u{FFFD}b");
 }
 
 /// The codes Aster products store today, read back exactly as stored.

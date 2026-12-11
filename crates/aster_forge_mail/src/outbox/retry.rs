@@ -1,6 +1,8 @@
 //! The outbox's retry decision: what a failed delivery attempt leads to, from its typed
 //! `MailDeliveryError` and the attempt count, and the backoff between attempts.
 
+use aster_forge_db::text::FreeText;
+
 #[cfg(feature = "runtime-component")]
 use crate::MailDeliveryError;
 
@@ -75,10 +77,11 @@ impl MailOutboxRetryPolicy {
         retry_delay_secs(attempt_count)
     }
 
-    /// Truncates a delivery error according to this policy.
+    /// A delivery error as the outbox stores it: at most [`Self::max_error_len`](Self#structfield.max_error_len)
+    /// characters, NUL replaced ([`FreeText`], #713).
     #[must_use]
     pub fn truncate_error(&self, error: &str) -> String {
-        truncate_error(error, self.max_error_len)
+        FreeText::chars(error, self.max_error_len).into_string()
     }
 
     /// Decides what a failed delivery attempt leads to: a permanent failure
@@ -154,10 +157,4 @@ pub const fn retry_delay_secs(attempt_count: i32) -> i64 {
         5 => 900,
         _ => 1800,
     }
-}
-
-/// Truncates an error string without splitting UTF-8 code points.
-#[must_use]
-pub fn truncate_error(error: &str, max_len: usize) -> String {
-    error.chars().take(max_len).collect()
 }

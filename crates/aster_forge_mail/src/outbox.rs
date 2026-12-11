@@ -39,7 +39,7 @@ pub(crate) use dispatch::{dispatch_mail_outbox, drain_mail_outbox, log_summary, 
 #[cfg(feature = "runtime-component")]
 pub(crate) use retry::MailOutboxDeliveryFailureDecision;
 #[cfg(feature = "runtime-component")]
-pub use retry::{DEFAULT_ERROR_MAX_LEN, MailOutboxRetryPolicy, retry_delay_secs, truncate_error};
+pub use retry::{DEFAULT_ERROR_MAX_LEN, MailOutboxRetryPolicy, retry_delay_secs};
 pub use template_code::MailTemplateCode;
 
 /// Default retry delays for persisting "sent" after successful delivery.
