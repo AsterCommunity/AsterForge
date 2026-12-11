@@ -7,7 +7,7 @@ use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend, QueryResult};
 
 use crate::legacy::name::ColumnName;
 
-use super::sql::{equal_to, quote};
+use super::sql::{Nulls, equal_to, quote};
 use super::{DerivedValue, LegacyImport};
 
 impl LegacyImport {
@@ -56,14 +56,14 @@ impl LegacyImport {
         &self,
         backend: DatabaseBackend,
         column: &str,
-        null_safe: bool,
+        nulls: Nulls,
     ) -> Option<String> {
         let value = self.derived_in_sql(backend, column)?;
         Some(equal_to(
             backend,
             &format!("t.{}", quote(backend, column)),
             &derived_value(backend, value),
-            null_safe,
+            nulls,
         ))
     }
 

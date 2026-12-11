@@ -7,7 +7,7 @@ use sea_orm_migration::sea_orm::{ConnectionTrait, DatabaseBackend};
 
 use crate::legacy::name::ColumnName;
 
-use super::sql::{equal, quote, table_columns};
+use super::sql::{Nulls, equal, quote, table_columns};
 use super::{LegacyImport, LegacyImportError};
 
 impl LegacyImport {
@@ -149,16 +149,15 @@ impl LegacyImport {
         backend: DatabaseBackend,
         columns: &[&'static str],
     ) -> Result<(), LegacyImportError> {
-        let same_content = columns
-            .iter()
-            .map(|column| equal(backend, column, true))
-            .chain(
-                self.derived
-                    .iter()
-                    .filter_map(|derived| self.derived_match(backend, derived.column, true)),
-            )
-            .collect::<Vec<_>>()
-            .join(" AND ");
+        let same_content =
+            columns
+                .iter()
+                .map(|column| equal(backend, column, Nulls::Equal))
+                .chain(self.derived.iter().filter_map(|derived| {
+                    self.derived_match(backend, derived.column, Nulls::Equal)
+                }))
+                .collect::<Vec<_>>()
+                .join(" AND ");
         let mut checks: Vec<(Vec<String>, String)> = self
             .unique
             .iter()
@@ -166,8 +165,8 @@ impl LegacyImport {
                 let same_unique = unique
                     .iter()
                     .map(|column| {
-                        self.derived_match(backend, column, false)
-                            .unwrap_or_else(|| equal(backend, column, false))
+                        self.derived_match(backend, column, Nulls::Distinct)
+                            .unwrap_or_else(|| equal(backend, column, Nulls::Distinct))
                     })
                     .collect::<Vec<_>>()
                     .join(" AND ");

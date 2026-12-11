@@ -70,7 +70,7 @@ where
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
     }
     wait.acquired();
-    let result = if options.postgres_transaction {
+    let result = if options.postgres_callback == super::PostgresCallback::InTransaction {
         super::run_transactional_migration(&dedicated, operation).await
     } else {
         operation((&dedicated).into()).await.map_err(|error| {

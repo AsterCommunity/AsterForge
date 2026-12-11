@@ -171,7 +171,7 @@ let ready = run_product_migrations::<Migrator>(
 ```
 
 6. **升级下限**（#401）：产品压缩或删掉旧 migration（以及随之而去的数据升级代码和测试）后，只支持从应用过某个 migration 的版本升级。用 `MigrationLockOptions::with_upgrade_floor(UpgradeFloor::new(migration, release))` 声明一次：`migration` 是那个版本最后应用的产品 migration，`release` 是错误里让运维先升级到的版本（如 `v0.7.3`）。`run_product_migrations` 在锁内、任何改动之前读产品历史表（`M::migration_table_name()`，表不存在算空）：历史不为空且没有这个 migration 时返回 `ForgeMigrationsError::BelowUpgradeFloor`，提示先升级到 `release` 并启动一次，再升级到当前版本；Forge 条目也不运行。新库（没有产品历史）不受影响。下限指向的 migration 不在 `M::migrations()` 里时，在访问数据库之前返回 `UnknownUpgradeFloor`。只用 `with_migration_lock` 的调用方不读这个设置。
-7. **SQLite 上的产品步骤可以安全重建表**（#402）：SQLite 改列要重建表（建新表、复制、删旧表、改名），删掉被引用的父表时外键开着会失败或断开子行，而 `PRAGMA foreign_keys` 在事务里无效。所以在 SQLite 上 `run_product_migrations`：先要求 `db` 是恰好一个连接的池（否则在碰连接之前返回 `SqliteWriterPool { max_connections }`；pragma 只作用于执行它的那个连接），在锁的 `BEGIN IMMEDIATE` 之前关掉外键（事务开始后先在自己的连接上确认外键是关的：单连接池在旧连接过期或出错时会换新连接，新连接的外键是开的，这时在任何改动之前返回 `SqliteForeignKeyState`），产品 migration 应用了至少一个时在提交前跑 `PRAGMA foreign_key_check`，有违规就回滚整次运行（Forge 条目一起回滚）并返回 `ForeignKeyViolations`（逐行列出子表、rowid、父表和外键序号，`Display` 只写个数），最后在每条路径上恢复连接原来的外键设置（读写 pragma 失败是 `SqliteForeignKeys`，设置没生效是 `SqliteForeignKeyState`）。数据里原本就有的违规同样会挡住这次升级，修好数据后重跑即可；没有产品 migration 要跑的启动不做这项检查。产品不再需要自己的外键开关、`foreign_key_check` 和单连接检查。
+7. **SQLite 上的产品步骤可以安全重建表**（#402）：SQLite 改列要重建表（建新表、复制、删旧表、改名），删掉被引用的父表时外键开着会失败或断开子行，而 `PRAGMA foreign_keys` 在事务里无效。所以在 SQLite 上 `run_product_migrations`：先要求 `db` 是恰好一个连接的池（否则在碰连接之前返回 `SqliteWriterPool { max_connections }`；pragma 只作用于执行它的那个连接），在锁的 `BEGIN IMMEDIATE` 之前关掉外键（事务开始后先在自己的连接上确认外键是关的：单连接池在旧连接过期或出错时会换新连接，新连接的外键是开的，这时在任何改动之前返回 `SqliteForeignKeyState`），产品 migration 应用了至少一个时在提交前跑 `PRAGMA foreign_key_check`，有违规就回滚整次运行（Forge 条目一起回滚）并返回 `ForeignKeyViolations`（逐行列出子表、rowid、父表和外键序号，`Display` 只写个数），最后在每条路径上恢复连接原来的外键设置（读写 pragma 失败是 `SqliteForeignKeys`，设置没生效是 `SqliteForeignKeyState { requested }`，`requested` 是 `ForeignKeyEnforcement::{On, Off}`，连接仍是另一个值）。数据里原本就有的违规同样会挡住这次升级，修好数据后重跑即可；没有产品 migration 要跑的启动不做这项检查。产品不再需要自己的外键开关、`foreign_key_check` 和单连接检查。
 8. **产品历史的判定**（#423）：`run_product_migrations` 在锁内、运行 Forge 条目之前先判定产品历史（MySQL 上 Forge 条目的 DDL 一旦执行就已提交，所以拒绝必须在它们之前）；同一个判定也以只读形式公开：`inspect_product_history::<Migrator, _>(&db, &options)` 返回 `ProductHistory::Empty { pending }`（新库）或 `Current { applied, pending }`，`pending()` 是一次运行会应用的产品 migration，`applied()` 是历史已记录的产品 migration（都按运行顺序；新库的 `applied()` 为空）。工具和测试从 `applied()` 读已记录的版本，不要自己查历史表（#431）。它不建任何表，不需要 DDL 权限，适合迁移命令的预检和 `doctor`，与真正的运行给出同一个答案。按顺序拒绝：
    - 历史为空，但存在产品声明的“已有安装”标记表（`MigrationLockOptions::with_existing_install_markers(&["users", ...])`，产品的核心表；Forge 表和历史表本身不算，运行会创建它们）：`UnanchoredProductHistory { markers }`，列出存在的标记表。不声明就不检查，空历史一律当新库。除了历史丢失或从未写入的已有安装，**MySQL 上第一次运行失败**也会留下这种状态：产品的第一个 migration 建了标记表后失败，DDL 已逐条提交，历史表却还是空的。修好原因后重启仍会被拒绝（这是有意的：再跑一次第一个 migration 会撞上已存在的表）。恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）和列出的标记表的实际状态，删掉这次失败留下的残表，或从备份恢复；错误文本里的“使用空数据库”指的就是这一步之后的库。
    - 历史不为空且缺少升级下限 migration：`BelowUpgradeFloor`（规则 6）。
@@ -195,11 +195,11 @@ let ready = run_product_migrations::<Migrator>(
 - `UnknownHistory(UnknownForgeMigrations { unknown })`：见上表。
 - `History(DriverError)`：读取历史失败。
 - `Lock(MigrationLockError)`：获取或释放锁、开启或提交迁移事务失败。`MigrationLockError::Timeout` 表示另一个实例在整个等待时间内都持有迁移锁（MySQL 的 `GET_LOCK` 等满 `mysql_timeout_seconds`，SQLite 的 `BEGIN IMMEDIATE` 等满 busy timeout），产品可以据此提示“另一个实例正在迁移”。
-- `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::with_postgres_transaction(false)` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
+- `ForgeEntries(DriverError)` / `ProductMigrations(DriverError)`：Forge 条目或产品 migration 失败。只有整次运行在一个外层事务里时才整体回滚：SQLite，以及默认设置下的 PostgreSQL。PostgreSQL 用 `MigrationLockOptions::without_postgres_transaction()` 关掉外层事务时，以及 MySQL（DDL 逐条自动提交）上，失败之前已完成的条目会保留并记录在历史里，下次启动只跑剩下的；恢复前先看两张历史表（`aster_forge_migrations`、`seaql_migrations`）确认实际状态。
 - `Schema(SchemaCheckError)`：表结构校验发现缺口（例如迁移后被手工删掉的列），或读不了 catalog。
 - `UnknownUpgradeFloor(UpgradeFloor)` / `BelowUpgradeFloor(UpgradeFloor)`：见产品规则 6。
 - `ProductHistory(DriverError)` / `UnanchoredProductHistory(UnanchoredProductHistory)` / `UnknownProductHistory(UnknownProductMigrations)` / `ProductHistoryGap(ProductHistoryGap)`：见产品规则 8。
-- `SqliteWriterPool { max_connections }` / `SqliteForeignKeys(DriverError)` / `SqliteForeignKeyState { requested, actual }` / `ForeignKeyViolations(ForeignKeyViolations)`：见产品规则 7。
+- `SqliteWriterPool { max_connections }` / `SqliteForeignKeys(DriverError)` / `SqliteForeignKeyState { requested }` / `ForeignKeyViolations(ForeignKeyViolations)`：见产品规则 7。
 
 **按分类处理，不要罗列变体**（#431）：`ForgeMigrationsError::kind()` 返回 `ForgeMigrationsErrorKind`，Forge 在一个穷举 `match` 里给每个变体分类，新增变体不分类就编译不过，产品不用跟着改：
 
@@ -382,7 +382,7 @@ PostgreSQL 使用私有单连接 pool 的 session advisory lock。等待时通�
 
 ```rust
 let options = aster_forge_db_migration::MigrationLockOptions::new("aster_product:database_migrations")
-    .with_postgres_transaction(false);
+    .without_postgres_transaction();
 ```
 
 此时 SeaORM 仍按每个 migration 的 `use_transaction` 决定内部事务。产品必须让非事务 migration 可恢复、可重试，并处理 PostgreSQL 并发建索引失败留下的 invalid index。

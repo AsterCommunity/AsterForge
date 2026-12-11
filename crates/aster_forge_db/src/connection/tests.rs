@@ -690,7 +690,7 @@ async fn sqlite_memory_handles_use_single_connection() {
         .await
         .expect("sqlite memory handles should connect");
 
-    assert!(!handles.sqlite_read_write_split());
+    assert!(!handles.is_sqlite_read_write_split());
     assert_eq!(
         handles.writer().get_database_backend(),
         handles.reader().get_database_backend()
@@ -813,7 +813,7 @@ async fn sqlite_reader_pool_is_query_only() {
         .attach_reader()
         .await
         .expect("sqlite handles should connect");
-    assert!(handles.sqlite_read_write_split());
+    assert!(handles.is_sqlite_read_write_split());
 
     handles
         .writer()
@@ -854,7 +854,7 @@ async fn sqlite_reader_pool_reads_while_writer_connection_is_busy() {
         .attach_reader()
         .await
         .expect("sqlite handles should connect");
-    assert!(handles.sqlite_read_write_split());
+    assert!(handles.is_sqlite_read_write_split());
 
     handles
         .writer()

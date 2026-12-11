@@ -13,7 +13,7 @@
 use aster_forge_db::transaction::{begin_write, commit};
 use aster_forge_db::{
     DatabaseConfig, DatabaseErrorKind, DbMetricBackend, DbMetricsRecorder, DbQueryKind,
-    DbQueryMetric, ExecuteSql, database_error_kind,
+    DbQueryMetric, DbQueryOutcome, ExecuteSql, database_error_kind,
 };
 use sea_orm::{ConnectionTrait, DbErr, RuntimeErr};
 use std::sync::{Arc, Mutex};
@@ -25,12 +25,12 @@ struct Capture {
 }
 
 impl Capture {
-    fn take(&self) -> Vec<(DbMetricBackend, DbQueryKind, bool)> {
+    fn take(&self) -> Vec<(DbMetricBackend, DbQueryKind, DbQueryOutcome)> {
         self.queries
             .lock()
             .unwrap()
             .drain(..)
-            .map(|metric| (metric.backend, metric.kind, metric.failed))
+            .map(|metric| (metric.backend, metric.kind, metric.outcome))
             .collect()
     }
 
@@ -130,12 +130,12 @@ async fn records_every_call(url: &str, backend: DbMetricBackend) {
     assert_eq!(
         capture.take(),
         vec![
-            (backend, DbQueryKind::Ddl, false),
-            (backend, DbQueryKind::Insert, false),
-            (backend, DbQueryKind::Insert, true),
-            (backend, DbQueryKind::Update, false),
-            (backend, DbQueryKind::Insert, false),
-            (backend, DbQueryKind::Insert, true),
+            (backend, DbQueryKind::Ddl, DbQueryOutcome::Succeeded),
+            (backend, DbQueryKind::Insert, DbQueryOutcome::Succeeded),
+            (backend, DbQueryKind::Insert, DbQueryOutcome::Failed),
+            (backend, DbQueryKind::Update, DbQueryOutcome::Succeeded),
+            (backend, DbQueryKind::Insert, DbQueryOutcome::Succeeded),
+            (backend, DbQueryKind::Insert, DbQueryOutcome::Failed),
         ]
     );
 
@@ -153,8 +153,8 @@ async fn records_every_call(url: &str, backend: DbMetricBackend) {
     assert_eq!(
         capture.take(),
         vec![
-            (backend, DbQueryKind::Insert, false),
-            (backend, DbQueryKind::Delete, false),
+            (backend, DbQueryKind::Insert, DbQueryOutcome::Succeeded),
+            (backend, DbQueryKind::Delete, DbQueryOutcome::Succeeded),
         ]
     );
     commit(txn).await.expect("commit");
@@ -211,7 +211,10 @@ async fn the_unprepared_path_runs_what_the_prepared_protocol_refuses(
         .expect("unprepared");
     assert_eq!(
         capture.take(),
-        vec![(backend, kind, true), (backend, kind, false)]
+        vec![
+            (backend, kind, DbQueryOutcome::Failed),
+            (backend, kind, DbQueryOutcome::Succeeded)
+        ]
     );
     if backend == DbMetricBackend::MySql {
         writer
@@ -229,7 +232,9 @@ async fn the_unprepared_path_runs_what_the_prepared_protocol_refuses(
 #[cfg(feature = "sqlite")]
 mod sqlite {
     use super::{Capture, config};
-    use aster_forge_db::{DbMetricBackend, DbMetricsRecorder as _, DbQueryKind, ExecuteSql as _};
+    use aster_forge_db::{
+        DbMetricBackend, DbMetricsRecorder as _, DbQueryKind, DbQueryOutcome, ExecuteSql as _,
+    };
     use std::sync::Arc;
 
     #[tokio::test]
@@ -259,8 +264,16 @@ mod sqlite {
         assert_eq!(
             capture.take(),
             vec![
-                (DbMetricBackend::Sqlite, DbQueryKind::Ddl, false),
-                (DbMetricBackend::Sqlite, DbQueryKind::Select, false),
+                (
+                    DbMetricBackend::Sqlite,
+                    DbQueryKind::Ddl,
+                    DbQueryOutcome::Succeeded
+                ),
+                (
+                    DbMetricBackend::Sqlite,
+                    DbQueryKind::Select,
+                    DbQueryOutcome::Succeeded
+                ),
             ]
         );
         db.close().await.expect("close");
