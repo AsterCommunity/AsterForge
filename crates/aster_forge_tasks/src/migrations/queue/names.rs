@@ -109,6 +109,7 @@ pub(crate) const COLUMNS: &[&str] = &[
     FAILURE_RETRY,
     CREATED_AT,
     UPDATED_AT,
+    QUARANTINED_AT,
 ];
 
 /// The lane table: one row per declared lane, the lock a claim serializes its quota on.

@@ -62,7 +62,7 @@ async fn a_bad_row_is_quarantined_and_the_walk_goes_on(backend: Backend) {
     }
     let (ids, quarantined) = walk(&tasks).await;
     assert_eq!(ids, [first.row.id, second.row.id]);
-    assert!(quarantined.is_empty(), "{quarantined:?}");
+    assert_eq!(quarantined, Vec::<i64>::new());
     tasks.close().await;
 }
 
@@ -76,6 +76,6 @@ async fn the_walk_passes_over_at_most_its_bound(backend: Backend) {
     }
     let (ids, quarantined) = walk(&tasks).await;
     assert_eq!(ids, queued.get(..MAX_PASSED_OVER).expect("enough rows"));
-    assert!(quarantined.is_empty());
+    assert_eq!(quarantined, Vec::<i64>::new());
     tasks.close().await;
 }
