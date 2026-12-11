@@ -4,10 +4,13 @@
 //! finish, writes nothing.
 
 use aster_forge_auth::accounts::AccountStoreError;
+use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
 use aster_forge_auth::credentials::{CredentialAttempt, CredentialOutcome};
-use aster_forge_auth::flows::{AccessReviewFinish, PasswordChange, PasswordReset};
+use aster_forge_auth::flows::{
+    AccessReviewFinish, AdminOutcome, FlowError, PasswordChange, PasswordReset,
+};
 use aster_forge_auth::sessions::{
-    AccessReviewProof, BearerIssue, BearerSessions, IssuedSession, PasswordChangeProof,
+    AccessReviewProof, Actor, BearerIssue, BearerSessions, IssuedSession, PasswordChangeProof,
     PendingToken, Refresh, RefreshRefusal, SessionProof, Sessions,
 };
 use aster_forge_auth::sign_in::{
@@ -17,6 +20,7 @@ use aster_forge_auth::tokens::{AuthTokenPair, Restriction, TokenLifetime};
 use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::admin::{LIFETIMES, budget, find_account, mfa, notices, sessions, sign_in, step};
+use super::admin::{administer, administer_as, temporary_password};
 use aster_forge_auth::stage::Mfa;
 
 use super::password::change;
@@ -653,9 +657,10 @@ async fn make_review_due(world: &World, id: i64) {
 }
 
 /// A sign-in opened another way stays another way's through its second factor (the pending row
-/// and the session keep `opened_by_reset` false): a pending TOTP sign-in continued while a review
-/// is due is refused (`AccessReviewInProgress`) and its row deleted, and a session it completed
-/// before cannot finish a review (`NotTheResetSession`), writing nothing.
+/// and the session keep `opened_by_reset` false). No flow lets one meet a due review, so either
+/// meeting one is a Forge bug (`LifecycleMismatch`): a pending TOTP sign-in continued while a
+/// review is due has its row deleted (the transaction is committed here to show it), and a
+/// session it completed before finishes nothing.
 pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -678,15 +683,16 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
         .expect("the pending sign-in");
     let accounts = world.accounts.clone();
     let continued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await? {
-            ContinuedLock::Pending(_) => "pending",
-            ContinuedLock::SignInAgain => "sign_in_again",
-            ContinuedLock::AccessReviewInProgress => "access_review_in_progress",
+        Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await {
+            Ok(ContinuedLock::Pending(_)) => "pending",
+            Ok(ContinuedLock::SignInAgain) => "sign_in_again",
+            Err(AccountStoreError::LifecycleMismatch) => "lifecycle_mismatch",
+            Err(error) => return Err(error),
         })
     })
     .await
     .expect("continue");
-    assert_eq!(continued, "access_review_in_progress");
+    assert_eq!(continued, "lifecycle_mismatch");
     assert!(
         sessions
             .find_pending(waiting.token())
@@ -698,10 +704,15 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
 
     let proof = review_proof(&sessions, &completed.access_token).await;
     assert!(matches!(
-        Box::pin(finish_by(&flows, &sessions, &proof)).await,
-        AccessReviewFinish::NotTheResetSession
+        Box::pin(flows.finish_access_review(&sessions, &proof, LIFETIMES, &"finish")).await,
+        Err(FlowError::LifecycleMismatch)
     ));
     nothing_finished(&world, 49, 1).await;
+    assert_eq!(
+        restriction_of(&sessions, &completed.access_token).await,
+        Some(Restriction::ReviewAccess),
+        "the session is as it was"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -838,6 +849,97 @@ pub(super) async fn a_reset_sign_in_waiting_for_its_code_stays_the_resets(backen
         Box::pin(finish_by(&flows, &sessions, &proof)).await,
         AccessReviewFinish::Finished(_)
     ));
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An administrator's temporary password ends a due review (47, #689): the administrator vouches
+/// for the account. Every session ends, the reset's included; the owner signs in with the
+/// temporary password, restricted to the password change and not to the review; the end of the
+/// review is audited with the administrator as the actor. Any other change that ends the
+/// sessions (here "sign out everywhere") leaves the review due: the reset's session ends and
+/// other sign-ins stay refused, so the owner resets again.
+pub(super) async fn a_temporary_password_ends_the_review(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    for id in [51, 52, 53] {
+        seed(&world.db, id, "proven", "active").await;
+    }
+    let sessions = sessions(&world).await;
+    let (flows, _worker) = world.flows();
+    let (admin, _) = sign_in(&world, &sessions, 53).await;
+    let admin = sessions.live(&admin).await.expect("live").expect("live");
+    let admin = SessionProof::new(&admin).expect("a full session");
+    let factor = Box::pin(reset(&world, &flows, 51)).await;
+    let review = Box::pin(sign_in_by(&world, &sessions, factor))
+        .await
+        .into_tokens();
+    let proof = review_proof(&sessions, &review.access_token).await;
+    let hash = temporary_password(&world).await;
+    let temporary = AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep);
+    assert_eq!(
+        Box::pin(administer_as(
+            &world,
+            &flows,
+            &Actor::Session(&admin),
+            51,
+            temporary
+        ))
+        .await,
+        (AdminOutcome::Done, true)
+    );
+    let account = find_account(&world, 51).await;
+    assert!(!account.access_review_due(), "the review ended");
+    assert!(account.must_change_password());
+    assert_eq!(restriction_of(&sessions, &review.access_token).await, None);
+    assert!(matches!(
+        Box::pin(finish_by(&flows, &sessions, &proof)).await,
+        AccessReviewFinish::SignInAgain
+    ));
+    let password = Box::pin(password_factor(&world, 51, "temporary one")).await;
+    let signed_in = Box::pin(sign_in_by(&world, &sessions, password))
+        .await
+        .into_tokens();
+    assert_eq!(
+        restriction_of(&sessions, &signed_in.access_token).await,
+        Some(Restriction::MustChangePassword),
+        "the password change, not the review"
+    );
+    let audited: Vec<_> = world
+        .audits()
+        .await
+        .into_iter()
+        .filter(|(_, _, context)| context == "admin")
+        .map(|(event, actor, _)| (event, actor.get()))
+        .collect();
+    assert_eq!(
+        audited,
+        [
+            (
+                AccountEvent::Administered(AdminAction::TemporaryPassword),
+                53
+            ),
+            (AccountEvent::AccessReviewFinished, 53),
+        ],
+        "the administrator ended it"
+    );
+
+    let factor = Box::pin(reset(&world, &flows, 52)).await;
+    let review = Box::pin(sign_in_by(&world, &sessions, factor))
+        .await
+        .into_tokens();
+    assert_eq!(
+        Box::pin(administer(&world, &flows, 52, AdminChange::EndSessions)).await,
+        (AdminOutcome::Done, false)
+    );
+    assert_eq!(restriction_of(&sessions, &review.access_token).await, None);
+    nothing_finished(&world, 52, 3).await;
+    let password = Box::pin(password_factor(&world, 52, RESET_TO)).await;
+    assert_eq!(
+        Box::pin(lock_by(&world, password)).await,
+        "access_review_in_progress",
+        "reset again"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

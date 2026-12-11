@@ -26,13 +26,6 @@ pub enum AccessReviewFinish {
     /// No review is due (finished before, or never made due): nothing was written, and the
     /// session goes on with the pair it has.
     NothingToDo,
-    /// A review is due, but this session was not opened by the password reset that made it due:
-    /// only the reset's session finishes the review. While the review is due no other sign-in
-    /// opens a session (`SignInLock::AccessReviewInProgress`), and the reset ended every earlier
-    /// one, so this answers only a session that should not exist. Nothing was written: no session
-    /// of the account changes. Tell the user to finish from the session they reset in, or to
-    /// reset again (a new reset's session then finishes it).
-    NotTheResetSession,
     /// The session ended, the account may no longer sign in, or its sessions were ended since
     /// the proof was made (a finish of the same review that came first among them: its pair is
     /// the one that works now). Nothing was written: sign in again.
@@ -46,7 +39,6 @@ impl AccessReviewFinish {
         match self {
             Self::Finished(_) => "finished",
             Self::NothingToDo => "nothing_to_do",
-            Self::NotTheResetSession => "not_the_reset_session",
             Self::SignInAgain => "sign_in_again",
         }
     }
@@ -71,9 +63,10 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// (`Event::FinishAccessReview`):
     ///
     /// - no review due: [`AccessReviewFinish::NothingToDo`], nothing written;
-    /// - a session the reset did not open (a passkey or linked login signed in during the review,
-    ///   `HeldSession::origin`): [`AccessReviewFinish::NotTheResetSession`], nothing written, so
-    ///   such a session can't end the reset's;
+    /// - a review due, and a session the reset did not open (`HeldSession::origin`):
+    ///   `FlowError::LifecycleMismatch`, nothing written. No such session exists while the review
+    ///   is due: no sign-in but the reset's opens one (`SignInLock::AccessReviewInProgress`), and
+    ///   the reset ended every earlier one; so this is a Forge bug, not an answer;
     /// - otherwise the review is cleared; the session version moves, ending every other session
     ///   of the account (each restricted to the review too) and every first factor waiting for
     ///   its second; this session is carried over to the new version with a new pair living
@@ -83,10 +76,15 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// - the finish is audited ([`AccountEvent::AccessReviewFinished`]; the owner acted, so no
     ///   administrator is named). No mail.
     ///
+    /// An administrator's temporary password ends a due review too
+    /// (`AdminChange::TemporaryPassword`), ending every session with it: the reset's session
+    /// then answers [`AccessReviewFinish::SignInAgain`].
+    ///
     /// # Errors
     ///
     /// A store's or a hook's error, and `DbError::PastDeadline` past the policy's delivery
-    /// deadline. Nothing was written, unless the commit's outcome is unknown:
+    /// deadline; `FlowError::LifecycleMismatch` for a session the reset did not open while the
+    /// review is due (see above). Nothing was written, unless the commit's outcome is unknown:
     /// `FlowError::Database(error)` with `error.kind() == DbErrorKind::OutcomeUnknown` (a
     /// `PastDeadline` that cut the `COMMIT` short among them). Then the review may have finished
     /// and this session's old pair may no longer work: ask the user to sign in again.
@@ -160,12 +158,11 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Refused(refusal) if refusal.audits.is_empty() => {
                 return match refusal.reason {
                     Reason::NothingToDo => Ok((AccessReviewFinish::NothingToDo, Mailed::No)),
-                    Reason::NotTheResetSession => {
-                        Ok((AccessReviewFinish::NotTheResetSession, Mailed::No))
-                    }
                     // `lock_session` found the session live, so the account may sign in; a
                     // refusal here would be the lock's and the lifecycle's rules apart.
                     Reason::MayNotSignIn => Ok((AccessReviewFinish::SignInAgain, Mailed::No)),
+                    // `AccessReviewInProgress`: a session the reset did not open while the review
+                    // is due, which the sign-in's rule leaves none of.
                     _ => Err(FlowError::LifecycleMismatch),
                 };
             }

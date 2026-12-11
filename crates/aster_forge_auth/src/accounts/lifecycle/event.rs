@@ -39,6 +39,7 @@ pub enum Event<'a> {
     },
     /// The account's owner finishes the access review in a session
     /// (`AccountFlows::finish_access_review`): only the session the password reset opened may.
+    /// The other way a review ends is an administrator's [`AdminChange::TemporaryPassword`].
     FinishAccessReview {
         /// How the session it is asked in was opened, as its row says under the account's lock.
         session: SessionOrigin,
@@ -241,6 +242,13 @@ pub enum AdminChange<'a> {
     /// [`OtherWaysIn::Remove`] also removes what gives access without a sign-in. The standing
     /// stays: an account awaiting activation still can't sign in, so batch
     /// [`AdminChange::Activate`] with it. A disabled account is refused.
+    ///
+    /// It also ends an access review a password reset made due (47, #689): the administrator
+    /// vouches for the account, which signs in with the temporary password, restricted to the
+    /// password change (`Restriction::MustChangePassword`), and not to the review. Audited as
+    /// `AccountEvent::AccessReviewFinished` too, with the administrator as the actor. Every other
+    /// change that ends the sessions during a review leaves it due, and ends the reset's session
+    /// with the rest: the owner resets the password again.
     TemporaryPassword(&'a NewPasswordHash, OtherWaysIn),
     /// Enabled or disabled: the session version moves; disabling ends every outstanding reset
     /// link. Already in that status: nothing to do.

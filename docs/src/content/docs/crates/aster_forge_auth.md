@@ -826,8 +826,10 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: Active, None / Set / NoneMustChange | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
-| live: Active, Temporary | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Done | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Due | → password Temporary, → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
+| live: Active, Temporary, access review Done | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, Temporary, access review Due | → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
 | live: Disabled | refused: NotForThisAccount; audit admin_temporary_password_set_refused |
 
 #### Administer: TemporaryPassword(Remove)
@@ -837,8 +839,10 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: Active, None / Set / NoneMustChange | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
-| live: Active, Temporary | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Done | → password Temporary; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, None / Set / NoneMustChange, access review Due | → password Temporary, → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
+| live: Active, Temporary, access review Done | state unchanged; write TemporaryPassword; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged |
+| live: Active, Temporary, access review Due | → access review Done; write TemporaryPassword, FinishAccessReview; sessions Every; links [PasswordReset]; hooks [RemoveCredentials]; audit admin_temporary_password_set with notice PasswordChanged; audit access_review_finished |
 | live: Disabled | refused: NotForThisAccount; audit admin_temporary_password_set_refused |
 
 #### Administer: Status(Active)
@@ -1086,7 +1090,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: NoAccount |
 | live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
 | live: Active, Unchecked / Assumed / Proven, access review Done | refused: NothingToDo |
-| live: Active, Unchecked / Assumed / Proven, access review Due | refused: NotTheResetSession |
+| live: Active, Unchecked / Assumed / Proven, access review Due | refused: AccessReviewInProgress |
 | live: Disabled | refused: MayNotSignIn |
 
 #### SignIn (started by PasswordReset)

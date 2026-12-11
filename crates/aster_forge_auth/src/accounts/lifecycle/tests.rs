@@ -448,22 +448,99 @@ fn transition_invariants(
         );
     }
     batch_invariants(event, effects, context);
+    review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// How an access review ends (47, #689): only the reset's session finishing it, or an
+/// administrator's temporary password (who vouches for the account); nothing makes one due
+/// here (a password reset does). Every other change that ends the sessions leaves it due, so
+/// the reset's session ends and the owner resets again.
+fn review_invariants(
+    before: Live,
+    after: Live,
+    event: &Event<'_>,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    let finished = effects.writes.contains(&Write::FinishAccessReview);
+    let by_owner = matches!(
+        event,
+        Event::FinishAccessReview {
+            session: SessionOrigin::PasswordReset
+        }
+    );
+    let by_temporary_password = batch_of(event)
+        .iter()
+        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)))
+        && effects
+            .writes
+            .iter()
+            .any(|write| matches!(write, Write::TemporaryPassword(_)));
+    assert_eq!(
+        finished,
+        before.access_review == AccessReview::Due && (by_owner || by_temporary_password),
+        "{}",
+        context()
+    );
+    assert_eq!(
+        after.access_review,
+        if finished {
+            AccessReview::Done
+        } else {
+            before.access_review
+        },
+        "{}",
+        context()
+    );
+    // The administrator's end of a review leaves the account to the temporary password: every
+    // session ends, and the next one is restricted to the password change.
+    if finished && !by_owner {
+        assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
+        assert_eq!(after.password, Password::Temporary, "{}", context());
+        assert_eq!(
+            after.restriction(),
+            Restriction::MustChangePassword,
+            "{}",
+            context()
+        );
+    }
+    // The audit names the end of the review once, whoever ended it.
+    let audited = effects
+        .audits
+        .iter()
+        .filter(|audit| audit.event == AccountEvent::AccessReviewFinished)
+        .count();
+    assert_eq!(audited, usize::from(finished), "{}", context());
 }
 
 /// What a batch audits and mails.
 fn batch_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
     if let Event::Administer(_) = event {
-        // A batch audits each change it names at most once, each audit an administered change.
+        // A batch audits each change it names at most once, each audit an administered change,
+        // and beside them the end of the access review its temporary password ended, once.
         let mut seen = Vec::new();
+        let mut reviews_finished = 0_usize;
         for audit in &effects.audits {
-            let AccountEvent::Administered(action) = audit.event else {
-                panic!("a batch audits what it administered: {}", context());
+            let action = match audit.event {
+                AccountEvent::Administered(action) => action,
+                AccountEvent::AccessReviewFinished => {
+                    reviews_finished += 1;
+                    assert_eq!(audit.notice, None, "{}", context());
+                    continue;
+                }
+                _ => panic!("a batch audits what it administered: {}", context()),
             };
             assert!(!seen.contains(&action), "{}", context());
             seen.push(action);
         }
         assert!(!seen.is_empty(), "{}", context());
+        assert_eq!(
+            reviews_finished,
+            usize::from(effects.writes.contains(&Write::FinishAccessReview)),
+            "{}",
+            context()
+        );
         // The owner hears of every new password, every new address and every removed second
         // factor, once, and of nothing else.
         let notices = |notice: Notice| {

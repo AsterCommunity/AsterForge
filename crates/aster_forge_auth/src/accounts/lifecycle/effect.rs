@@ -75,12 +75,13 @@ pub enum Reason {
     /// ([`super::Event::SignIn`]) opens no session, and an event its owner makes in a session
     /// ([`super::Event::FinishAccessReview`]) has no session to go on.
     MayNotSignIn,
-    /// The access review is asked to finish in a session the password reset did not open
-    /// ([`super::SessionOrigin::SignIn`]): only the reset's session may finish it.
-    NotTheResetSession,
     /// A sign-in other than the password reset's while the access review that reset made due
     /// runs ([`super::Event::SignIn`]): until the review is finished, the reset's session is the
-    /// only one the account has. Finish the review in it, or reset the password again.
+    /// only one the account has. Finish the review in it, or reset the password again. Also the
+    /// answer to finishing the review ([`super::Event::FinishAccessReview`]) in a session the
+    /// reset did not open ([`super::SessionOrigin::SignIn`]): such a session cannot exist while
+    /// the review is due (that sign-in was refused, and the reset ended every earlier session),
+    /// so the flow takes it for a Forge bug (`FlowError::LifecycleMismatch`).
     AccessReviewInProgress,
 }
 

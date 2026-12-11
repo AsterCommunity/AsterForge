@@ -184,8 +184,6 @@
 //! match flows.finish_access_review(&sessions, &proof, lifetimes, &request_info).await? {
 //!     AccessReviewFinish::Finished(issued) => set_session_cookies(issued.into_tokens()),
 //!     AccessReviewFinish::NothingToDo => answer_nothing_to_do(), // the session goes on as it is
-//!     // Only the reset's session finishes it: "finish from the session you reset in".
-//!     AccessReviewFinish::NotTheResetSession => answer_not_the_reset_session(),
 //!     AccessReviewFinish::SignInAgain => answer_sign_in_again(),
 //! }
 //! ```

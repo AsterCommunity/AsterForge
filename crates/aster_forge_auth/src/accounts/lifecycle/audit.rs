@@ -113,10 +113,12 @@ pub enum AccountEvent {
     /// session and the reset links ended. The owner acted: `FlowAudit::actor` is `None`, as for
     /// every event the owner causes, and the audit's account is who.
     PasswordChanged,
-    /// The account's owner finished the access review a password reset made due
-    /// (`AccountFlows::finish_access_review`): the session it was finished in goes on at a new
+    /// The access review a password reset made due ended. Either the account's owner finished
+    /// it (`AccountFlows::finish_access_review`): the session it was finished in goes on at a new
     /// session version, restricted only by a password change still due, and every other session
-    /// ended. The owner acted: `FlowAudit::actor` is `None`.
+    /// ended; the owner acted, so `FlowAudit::actor` is `None`. Or an administrator set a
+    /// temporary password (`AdminChange::TemporaryPassword`, audited beside it): every session
+    /// ended, and `FlowAudit::actor` is the administrator.
     AccessReviewFinished,
     /// An email change was asked for
     /// (`AccountFlows::request_email_change`): the

@@ -65,9 +65,10 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             } else if live.access_review == AccessReview::Done {
                 refused(Reason::NothingToDo)
             } else if *session != SessionOrigin::PasswordReset {
-                // A session opened another way in the review window (a passkey, a linked login)
-                // neither finishes the review nor ends the reset's session.
-                refused(Reason::NotTheResetSession)
+                // While the review is due no sign-in but the reset's opens a session
+                // (`Event::SignIn`), and the reset ended every earlier one: a session opened
+                // another way is the sign-in's rule broken, and it finishes nothing.
+                refused(Reason::AccessReviewInProgress)
             } else {
                 Decision::Next(Transition {
                     state: State::Live(Live {

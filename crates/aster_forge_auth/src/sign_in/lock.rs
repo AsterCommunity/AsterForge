@@ -41,10 +41,6 @@ pub enum ContinuedLock<'t> {
     /// The token is unknown or used, the sign-in expired, the account's sessions were ended since
     /// the first factor passed, or it may no longer sign in: sign in again. Nothing was written.
     SignInAgain,
-    /// The account's access review is due and this sign-in is not the password reset's, as
-    /// [`SignInLock::AccessReviewInProgress`]. The pending row is deleted in this transaction
-    /// (it could only complete into a second session beside the reset's): commit.
-    AccessReviewInProgress,
 }
 
 /// Why a sign-in started `origin`'s way does not go on for the account `held` locks (`None`: it
@@ -110,8 +106,16 @@ impl AccountStore {
                         held,
                         NewSession::new(by.factors, by.origin),
                     )),
-                    Some(Reason::AccessReviewInProgress) => SignInLock::AccessReviewInProgress,
-                    Some(_) => SignInLock::Refused,
+                    Some(Reason::AccessReviewInProgress) => {
+                        aster_forge_logging::debug!(
+                            reason = "access_review_in_progress",
+                            "sign-in refused"
+                        );
+                        SignInLock::AccessReviewInProgress
+                    }
+                    Some(Reason::MayNotSignIn) => SignInLock::Refused,
+                    // A reason a sign-in never gets: the lock's and the lifecycle's rules apart.
+                    Some(_) => return Err(AccountStoreError::LifecycleMismatch),
                 },
                 None => SignInLock::Refused,
             },
@@ -133,10 +137,7 @@ impl AccountStore {
     ///   "sign out everywhere");
     /// - the account may no longer sign in.
     ///
-    /// It is [`ContinuedLock::AccessReviewInProgress`] when the account's access review is due and
-    /// the row is not the password reset's sign-in ([`Event::SignIn`]).
-    ///
-    /// In the last three, and the review's case, the row can never complete, so it is deleted in this transaction, with
+    /// In the last three the row can never complete, so it is deleted in this transaction, with
     /// the product's extras: commit, and the token then finds nothing.
     ///
     /// Read the product's extras of the sign-in (by [`PendingSignIn::pending_id`]) at the `Flow`
@@ -146,7 +147,12 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::lock`].
+    /// As [`Self::lock`], and [`AccountStoreError::LifecycleMismatch`] when the lifecycle
+    /// refuses the row for a reason a pending sign-in never meets: one the password reset did
+    /// not start while the account's access review is due ([`Event::SignIn`]). No such row
+    /// exists (a first factor other than the reset's is refused then, and the reset moved the
+    /// session version past every earlier row): a Forge bug. The row is deleted in this
+    /// transaction first, as it can never complete.
     pub async fn continue_sign_in<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -181,11 +187,16 @@ impl AccountStore {
             SessionOrigin::SignIn
         };
         if let Some(reason) = refusal_of(&held, origin)? {
+            // It can never complete, whatever the reason.
             crate::sessions::pending::delete(&txn, &row.id).await?;
-            return Ok(match reason {
-                Reason::AccessReviewInProgress => ContinuedLock::AccessReviewInProgress,
-                _ => ContinuedLock::SignInAgain,
-            });
+            return match reason {
+                Reason::MayNotSignIn => Ok(ContinuedLock::SignInAgain),
+                // `AccessReviewInProgress`: a pending row the reset did not start while the
+                // review is due. None exists: a first factor other than the reset's is refused
+                // then, and the reset moved the version past every earlier row. Any other reason
+                // is one a sign-in never gets.
+                _ => Err(AccountStoreError::LifecycleMismatch),
+            };
         }
         Ok(ContinuedLock::Pending(PendingSignIn::new(
             held,
