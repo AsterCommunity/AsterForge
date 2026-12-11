@@ -217,6 +217,16 @@ pub async fn flows(
     .expect("flow stores");
     let backoff = LoginBackoff::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::default(),
         clock,

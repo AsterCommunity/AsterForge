@@ -57,6 +57,7 @@ fn policy(
         seconds(window)?,
         seconds(initial)?,
         seconds(cap)?,
+        LoginBackoffPolicy::default().account_limit(),
     )
     .map_err(|error| {
         assert_eq!(error, AuthError::InvalidPolicy);
@@ -393,11 +394,22 @@ async fn foreign_values_are_ignored() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
+        limiter: aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         namespace: ReverseDns::new("com.example.ns"),
         clock: Arc::clone(&clock),
     };
     let guard = LoginBackoff::new(
         Arc::clone(&store.cache),
+        store.limiter.clone(),
         ReverseDns::new("com.example.ns"),
         LoginBackoffPolicy::default(),
         clock,
@@ -452,8 +464,8 @@ async fn foreign_values_are_ignored() {
     assert_eq!(guard.check(&bob).await, LoginBackoffDecision::Allowed);
 }
 
-#[test]
-fn key_debug_and_cache_keys_hide_identifier_and_source() {
+#[tokio::test]
+async fn key_debug_and_cache_keys_hide_identifier_and_source() {
     let key = LoginBackoffKey::new(&id("alice@example.com"), "198.51.100.7".parse().unwrap());
     let debug = format!("{key:?}");
     assert!(!debug.contains("alice") && !debug.contains("198.51"));
@@ -462,10 +474,24 @@ fn key_debug_and_cache_keys_hide_identifier_and_source() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
+        limiter: aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         namespace: ReverseDns::new("com.example.ns"),
         clock: Arc::new(aster_forge_utils::time::SystemClock),
     };
-    for cache_key in [store.counter_key(&key, 1), store.deadline_key(&key)] {
+    for cache_key in [
+        store.counter_key(&key, 1),
+        store.deadline_key(&key),
+        store.attempts_key(&id("alice@example.com")),
+    ] {
         assert!(cache_key.starts_with("com.example.ns:"));
         assert!(!cache_key.contains("alice") && !cache_key.contains("198.51"));
     }

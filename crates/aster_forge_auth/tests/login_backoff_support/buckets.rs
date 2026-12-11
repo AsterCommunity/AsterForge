@@ -9,7 +9,7 @@ pub async fn sources_and_identifiers_are_isolated(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let attacker = key("alice", "203.0.113.9");
     for _ in 0..8 {
         guard.record_failure(&attacker).await;
@@ -34,7 +34,7 @@ pub async fn ipv6_prefix_and_mapped_ipv4_buckets(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
 
     guard.record_failure(&key("alice", "2001:db8:1:2::1")).await;
     guard
@@ -72,7 +72,7 @@ pub async fn ipv6_prefix_and_mapped_ipv4_buckets(
 /// different spellings count in one bucket, and a success under any spelling clears it.
 pub async fn case_variants_share_one_bucket(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     guard.record_failure(&key("Alice", "198.51.100.7")).await;
     guard.record_failure(&key("ALICE", "198.51.100.7")).await;
     assert_eq!(
@@ -99,7 +99,7 @@ pub async fn concurrent_failures_are_all_counted(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let policy = LoginBackoffPolicy::default();
     for failures in [2_u32, 3, 4, 5, 8, 12, 24] {
         for round in 0..3 {
@@ -161,7 +161,7 @@ pub async fn concurrent_success_and_failure_stay_consistent(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     for round in 0..20 {
         let bucket = key(&format!("race-{round}"), "198.51.100.7");
         guard.record_failure(&bucket).await;

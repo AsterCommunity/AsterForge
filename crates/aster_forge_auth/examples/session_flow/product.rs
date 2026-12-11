@@ -23,7 +23,9 @@ use aster_forge_auth::verification::{
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
 use aster_forge_auth::{AccountId, AuthTxn};
-use aster_forge_cache::{CacheMetrics, MemoryCache};
+use aster_forge_cache::{
+    CacheBackend, CacheMetrics, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+};
 use aster_forge_crypto::MasterKey;
 use aster_forge_db::DbHandles;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
@@ -214,10 +216,20 @@ pub async fn flows(
         SecondFactors::None(no_second),
     )?;
     let hasher = PasswordHashRuntime::new(PasswordHashConcurrency::new::<1>());
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
+    // The product's one GCRA limiter on the same cache, which also holds each identifier's
+    // attempt bucket.
+    let limiter = GcraLimiter::new(
+        Arc::clone(&cache),
+        RedisEvictionPolicy::RequireNoEviction,
+        Arc::clone(&source),
+    )
+    .await?;
     let credentials = CredentialVerifier::new(
         hasher.clone(),
         LoginBackoff::new(
-            Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+            cache,
+            limiter,
             ReverseDns::new("com.example.product.login"),
             LoginBackoffPolicy::default(),
             source,

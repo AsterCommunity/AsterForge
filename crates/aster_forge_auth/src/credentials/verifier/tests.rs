@@ -3,7 +3,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use aster_forge_cache::{CacheBackend, MemoryCache};
+use std::num::{NonZeroU32, NonZeroU64};
+
+use aster_forge_cache::{
+    CacheBackend, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+};
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
 };
@@ -94,19 +98,57 @@ struct Fixture {
     lookups: Arc<AtomicUsize>,
 }
 
+/// An attempt bucket no test of the other rules empties: 1000 attempts at once.
+fn roomy_bucket() -> GcraLimitConfig {
+    GcraLimitConfig::new(NonZeroU64::MIN, NonZeroU32::new(1000).unwrap()).unwrap()
+}
+
+/// A memory GCRA limiter reading `clock`.
+async fn limiter(clock: ManualClock) -> GcraLimiter {
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
+        60,
+        aster_forge_cache::CacheMetrics::disabled(),
+    ));
+    GcraLimiter::new(
+        cache,
+        RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(clock),
+    )
+    .await
+    .unwrap()
+}
+
 async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
+    fixture_with(
+        threshold,
+        concurrency,
+        limiter(fixed(NOW)).await,
+        roomy_bucket(),
+    )
+    .await
+}
+
+/// A fixture whose attempt buckets are `account_limit` on `limiter`.
+async fn fixture_with(
+    threshold: u32,
+    concurrency: u32,
+    limiter: GcraLimiter,
+    account_limit: GcraLimitConfig,
+) -> Fixture {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
         3_600,
         aster_forge_cache::CacheMetrics::disabled(),
     ));
     let backoff = LoginBackoff::new(
         cache,
+        limiter,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::try_from(u64::from(threshold)).unwrap(),
             crate::credentials::BackoffSeconds::secs::<900>(),
             crate::credentials::BackoffSeconds::secs::<2>(),
             crate::credentials::BackoffSeconds::secs::<60>(),
+            account_limit,
         )
         .unwrap(),
         Arc::new(fixed(NOW)),
@@ -294,6 +336,7 @@ impl CacheBackend for SignallingCache {
     }
 }
 
+mod account_bucket;
 mod backoff;
 mod exact;
 mod outcomes;

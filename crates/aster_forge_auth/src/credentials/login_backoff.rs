@@ -1,10 +1,13 @@
-//! Login failure backoff keyed by submitted identifier and client source.
+//! Login failure backoff keyed by submitted identifier and client source, and the attempt bucket
+//! of each identifier.
 
 use std::net::{IpAddr, Ipv6Addr};
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use aster_forge_cache::CacheBackend;
+use aster_forge_cache::{CacheBackend, GcraDecision, GcraFallback, GcraLimitConfig, GcraLimiter};
 
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
@@ -20,21 +23,45 @@ pub const MAX_LOGIN_BACKOFF_DOUBLINGS: u32 = 16;
 /// IPv6 sources are grouped by their /64, the usual allocation for one subscriber.
 const IPV6_SOURCE_NETWORK_MASK: u128 = u128::MAX << 64;
 
-/// Failure threshold, window and delay schedule of a [`LoginBackoff`]. The window and the cap
-/// become cache lifetimes (counters live for two windows), which [`BackoffSeconds`] keeps in a
-/// range every cache backend represents: a lifetime the backend cannot represent would expire at
-/// once and silently disable the backoff.
+/// The default attempt bucket of each identifier: 5 attempts at once, then one every 2 seconds
+/// (the bucket AsterYggdrasil kept in front of `authenticate`).
+const DEFAULT_ACCOUNT_LIMIT: GcraLimitConfig = account_limit(2, 5);
+
+#[expect(
+    clippy::panic,
+    reason = "evaluated at compile time; an invalid built-in default fails the build"
+)]
+const fn account_limit(seconds_per_request: u64, burst_size: u32) -> GcraLimitConfig {
+    let (Some(seconds_per_request), Some(burst_size)) = (
+        NonZeroU64::new(seconds_per_request),
+        NonZeroU32::new(burst_size),
+    ) else {
+        panic!("the built-in account limit is zero");
+    };
+    match GcraLimitConfig::new(seconds_per_request, burst_size) {
+        Ok(limit) => limit,
+        Err(_) => panic!("the built-in account limit spans too long"),
+    }
+}
+
+/// Failure threshold, window and delay schedule of a [`LoginBackoff`], and the attempt bucket of
+/// each identifier. The window and the cap become cache lifetimes (counters live for two
+/// windows), which [`BackoffSeconds`] keeps in a range every cache backend represents: a lifetime
+/// the backend cannot represent would expire at once and silently disable the backoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoginBackoffPolicy {
     threshold: BackoffThreshold,
     window: BackoffSeconds,
     initial_delay: BackoffSeconds,
     max_delay: BackoffSeconds,
+    account_limit: GcraLimitConfig,
 }
 
 impl LoginBackoffPolicy {
     /// Creates a policy: the `threshold`-th failure inside `window` starts a backoff of
-    /// `initial_delay`, each further failure doubles it, capped at `max_delay`.
+    /// `initial_delay`, each further failure doubles it, capped at `max_delay`; and every attempt
+    /// on one identifier, from any source, takes one attempt of that identifier's
+    /// `account_limit` bucket (a product's `[rate_limit]` tier, validated when it loads).
     ///
     /// # Errors
     ///
@@ -45,6 +72,7 @@ impl LoginBackoffPolicy {
         window: BackoffSeconds,
         initial_delay: BackoffSeconds,
         max_delay: BackoffSeconds,
+        account_limit: GcraLimitConfig,
     ) -> Result<Self> {
         let (initial, cap) = (initial_delay.as_secs(), max_delay.as_secs());
         if cap < initial {
@@ -61,6 +89,7 @@ impl LoginBackoffPolicy {
             window,
             initial_delay,
             max_delay,
+            account_limit,
         })
     }
 
@@ -86,6 +115,12 @@ impl LoginBackoffPolicy {
     #[must_use]
     pub const fn max_delay(&self) -> BackoffSeconds {
         self.max_delay
+    }
+
+    /// The attempt bucket of each identifier, shared by every source.
+    #[must_use]
+    pub const fn account_limit(&self) -> GcraLimitConfig {
+        self.account_limit
     }
 
     fn window_seconds(&self) -> u64 {
@@ -125,13 +160,15 @@ impl LoginBackoffPolicy {
 }
 
 impl Default for LoginBackoffPolicy {
-    /// 3 failures within 15 minutes, then 2, 4, 8, 16, 32 and 60 seconds.
+    /// 3 failures within 15 minutes, then 2, 4, 8, 16, 32 and 60 seconds; per identifier, 5
+    /// attempts at once, then one every 2 seconds.
     fn default() -> Self {
         Self {
             threshold: BackoffThreshold::new::<3>(),
             window: BackoffSeconds::secs::<{ 15 * 60 }>(),
             initial_delay: BackoffSeconds::secs::<2>(),
             max_delay: BackoffSeconds::secs::<60>(),
+            account_limit: DEFAULT_ACCOUNT_LIMIT,
         }
     }
 }
@@ -231,9 +268,19 @@ pub enum LoginBackoffDecision {
 /// A bucket is the product's parsed identifier (a canonical login identifier, or an exact
 /// identifier in its namespace) together with the client source ([`LoginBackoffKey`]),
 /// so a source in backoff never delays the same identifier from any other source, and nothing one
-/// source does can lock the owner out elsewhere. Spraying one identifier from many sources is
-/// slowed only per source; products bound it with the password-hash cost of every attempt and
-/// their own captcha, token buckets and passkeys.
+/// source does can lock the owner out elsewhere.
+///
+/// Spraying one identifier from many sources is bounded by the identifier's attempt bucket
+/// ([`LoginBackoffPolicy::account_limit`], a GCRA bucket on the product's [`GcraLimiter`] keyed by
+/// the identifier alone): every attempt the backoff admits takes one attempt from it, from any
+/// source, before any lookup or hash, so across all sources an identifier gets at most the
+/// bucket's burst at once and then its rate. Its price is the owner's: someone who keeps the
+/// bucket empty delays the owner too, by at most one refill interval per attempt. While a shared
+/// Redis is unavailable the bucket decides on each instance's local bucket
+/// ([`GcraFallback::Local`]), like the second-factor budget's recommended fallback; a cache that
+/// gives no decision at all refuses the attempt for one refill interval. Only
+/// [`CredentialVerifier::verify`](crate::credentials::CredentialVerifier::verify) takes from the
+/// bucket.
 ///
 /// # Product responsibilities
 ///
@@ -276,11 +323,15 @@ pub struct LoginBackoff {
     /// Whether a clock before the Unix epoch was already reported: it repeats on every attempt,
     /// so it warns once per backoff (clones share it) and repeats at DEBUG.
     pre_epoch_warned: Arc<AtomicBool>,
+    /// Whether the attempt bucket is giving no decision: WARN when it starts, DEBUG while it
+    /// lasts, INFO when it decides again (clones share it).
+    bucket_failing: Arc<AtomicBool>,
 }
 
 #[derive(Clone)]
 struct Store {
     cache: Arc<dyn CacheBackend>,
+    limiter: GcraLimiter,
     namespace: ReverseDns,
     /// The process's time source, the one its `aster_forge_db::clock::Clock` wraps (#443).
     clock: Arc<dyn TimeSource>,
@@ -288,13 +339,15 @@ struct Store {
 
 impl LoginBackoff {
     /// An enabled backoff on `cache` under the `namespace` key prefix (`com.example.drive.login`,
-    /// say; surfaces that share it share buckets), reading `clock`: the
-    /// process's one time source, the same `Arc<dyn TimeSource>` its
+    /// say; surfaces that share it share buckets), with the identifiers' attempt buckets on
+    /// `limiter` (the product's one [`GcraLimiter`], built on the same cache), reading `clock`:
+    /// the process's one time source, the same `Arc<dyn TimeSource>` its
     /// `aster_forge_db::clock::Clock` wraps (`SystemClock` in production, a test's `ManualClock`),
     /// so a test moves the backoff's time with everything else (#443).
     #[must_use]
     pub fn new(
         cache: Arc<dyn CacheBackend>,
+        limiter: GcraLimiter,
         namespace: ReverseDns,
         policy: LoginBackoffPolicy,
         clock: Arc<dyn TimeSource>,
@@ -302,22 +355,25 @@ impl LoginBackoff {
         Self {
             store: Some(Store {
                 cache,
+                limiter,
                 namespace,
                 clock,
             }),
             policy,
             pre_epoch_warned: Arc::default(),
+            bucket_failing: Arc::default(),
         }
     }
 
-    /// A backoff that always allows and records nothing, for deployments with rate limiting off.
-    /// It reads no time.
+    /// A backoff that always allows and records nothing, and takes from no attempt bucket, for
+    /// deployments with rate limiting off. It reads no time.
     #[must_use]
     pub fn disabled() -> Self {
         Self {
             store: None,
             policy: LoginBackoffPolicy::default(),
             pre_epoch_warned: Arc::default(),
+            bucket_failing: Arc::default(),
         }
     }
 
@@ -465,6 +521,60 @@ impl LoginBackoff {
         store.cache.delete_many(&keys).await;
     }
 
+    /// Takes one attempt from `identifier`'s attempt bucket, from any source: `Some` with the
+    /// whole seconds (at least 1) until the bucket admits the next attempt when it is empty, or
+    /// when the cache gave no decision (then one refill interval). `None` admits the attempt, as
+    /// does a disabled backoff.
+    pub(crate) async fn take_account_attempt<I: CredentialIdentifier>(
+        &self,
+        identifier: &I,
+    ) -> Option<u64> {
+        let store = self.store.as_ref()?;
+        let limit = self.policy.account_limit;
+        let key = store.attempts_key(identifier);
+        let refill = Duration::from_secs(limit.seconds_per_request().get());
+        let retry_after = match store
+            .limiter
+            .acquire(&key, limit, GcraFallback::Local)
+            .await
+            .map(|outcome| outcome.decision())
+        {
+            Ok(GcraDecision::Allowed { .. }) => {
+                self.bucket_decides();
+                return None;
+            }
+            Ok(GcraDecision::Limited { retry_after }) => {
+                self.bucket_decides();
+                retry_after
+            }
+            // A full bucket map refuses a new bucket; the cache logs and counts it.
+            Ok(GcraDecision::Refused { .. }) => refill,
+            Err(error) => {
+                if self.bucket_failing.swap(true, Ordering::Relaxed) {
+                    aster_forge_logging::debug!(
+                        error = &error as &dyn std::error::Error,
+                        "login attempt bucket gave no decision; refusing"
+                    );
+                } else {
+                    aster_forge_logging::warn!(
+                        error = &error as &dyn std::error::Error,
+                        "login attempt bucket gave no decision; refusing"
+                    );
+                }
+                refill
+            }
+        };
+        let rounded_up = u64::from(retry_after.subsec_nanos() > 0);
+        Some(retry_after.as_secs().saturating_add(rounded_up).max(1))
+    }
+
+    /// The bucket decided: the end of a stretch without decisions is reported once.
+    fn bucket_decides(&self) {
+        if self.bucket_failing.swap(false, Ordering::Relaxed) {
+            aster_forge_logging::info!("login attempt bucket decides again");
+        }
+    }
+
     /// The store and the current time, or `None` when disabled. A clock before the Unix epoch
     /// fails open: the backoff is a throttle, and every other time-based check fails with it.
     fn store_and_now(&self) -> Option<(&Store, u64)> {
@@ -506,6 +616,16 @@ impl Store {
 
     fn deadline_key(&self, key: &LoginBackoffKey) -> String {
         format!("{}:{}:backoff", self.namespace, key.digest)
+    }
+
+    /// The identifier's attempt bucket: its bucket material hashed without a source, so every
+    /// source shares it, and the identifier never reaches the cache in clear text.
+    fn attempts_key<I: CredentialIdentifier>(&self, identifier: &I) -> String {
+        format!(
+            "{}:{}:attempts",
+            self.namespace,
+            aster_forge_crypto::sha256_hex(identifier.bucket_material().as_bytes())
+        )
     }
 }
 

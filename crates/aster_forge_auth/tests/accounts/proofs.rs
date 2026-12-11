@@ -206,6 +206,16 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
+        aster_forge_cache::GcraLimiter::new(
+            Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::default(),
         clock.clone() as Arc<dyn TimeSource>,

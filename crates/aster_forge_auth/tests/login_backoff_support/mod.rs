@@ -64,13 +64,23 @@ const fn backoff(retry_after_seconds: u64) -> LoginBackoffDecision {
 
 use LoginBackoffDecision::Allowed;
 
-fn backoff_at(
+async fn backoff_at(
     cache: &Arc<dyn CacheBackend>,
     namespace: &ReverseDns,
     clock: &ManualClock,
 ) -> LoginBackoff {
     LoginBackoff::new(
         Arc::clone(cache),
+        aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         namespace.clone(),
         LoginBackoffPolicy::default(),
         Arc::new(clock.clone()),
