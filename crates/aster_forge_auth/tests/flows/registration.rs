@@ -2,7 +2,10 @@
 //! name, then one mail queued after the commit; a taken address answered as a free one.
 
 use aster_forge_auth::credentials::PasswordHash;
-use aster_forge_auth::flows::{FlowError, NewRegistration, NewStanding, Registration};
+use aster_forge_auth::flows::{
+    AfterRegistration, FlowError, NewRegistration, NewStanding, Registration,
+};
+use aster_forge_auth::sign_in::{FirstFactor, SignInLock};
 use aster_forge_db::DbError;
 use aster_forge_validation::email::NormalizedEmail;
 
@@ -63,7 +66,10 @@ pub(super) async fn register_as(
             .await
             .map_err(NotRegistered::Flow)?
         {
-            Registration::Created { mail, .. } => Some(mail.expect("awaiting activation: a mail")),
+            Registration::Created { then, .. } => match then {
+                AfterRegistration::Activation(mail) => Some(mail),
+                AfterRegistration::SignIn(_) => panic!("awaiting activation: a mail"),
+            },
             Registration::AddressTaken(notice) => Some(notice),
             Registration::UsernameTaken => None,
             Registration::EmailTaken => panic!("only an assumed registration answers so"),
@@ -185,10 +191,10 @@ pub(super) async fn registration_mails_the_link_after_the_commit(backend: Backen
 /// What one [`AccountFlows::register_in`] answered, without its account.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
-    /// An account; `mail` when it awaits activation.
-    Created {
-        mail: bool,
-    },
+    /// An account awaiting activation, with its mail.
+    Activation,
+    /// An account that may sign in at once, with its first factor.
+    SignIn(FirstFactor),
     AddressTaken,
     EmailTaken,
     UsernameTaken,
@@ -214,8 +220,9 @@ pub(super) async fn register_with(
             standing,
         };
         Ok(match flows.register_in(auth, new).await? {
-            Registration::Created { mail, .. } => Outcome::Created {
-                mail: mail.is_some(),
+            Registration::Created { then, .. } => match then {
+                AfterRegistration::Activation(_) => Outcome::Activation,
+                AfterRegistration::SignIn(first_factor) => Outcome::SignIn(first_factor),
             },
             Registration::AddressTaken(_) => Outcome::AddressTaken,
             Registration::EmailTaken => Outcome::EmailTaken,
@@ -232,7 +239,7 @@ pub(super) async fn an_assumed_registration_mails_and_holds_nothing(backend: Bac
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let (flows, _worker) = world.flows();
-    assert_eq!(
+    assert!(matches!(
         register_with(
             &world,
             &flows,
@@ -242,8 +249,8 @@ pub(super) async fn an_assumed_registration_mails_and_holds_nothing(backend: Bac
         )
         .await
         .expect("registered"),
-        Outcome::Created { mail: false }
-    );
+        Outcome::SignIn(_)
+    ));
     let alice = find(&world, "alice").await.expect("alice");
     assert_eq!(alice.standing().as_str(), "assumed");
     assert_eq!(alice.registration_expires_at(), None);
@@ -260,18 +267,162 @@ pub(super) async fn an_assumed_registration_mails_and_holds_nothing(backend: Bac
         .expect("answered"),
         Outcome::EmailTaken
     );
-    assert_eq!(
-        register_with(
-            &world,
-            &flows,
-            "bobby",
-            "bobby@example.com",
-            NewStanding::Assumed
-        )
-        .await
-        .expect("registered"),
-        Outcome::Created { mail: false },
+    assert!(
+        matches!(
+            register_with(
+                &world,
+                &flows,
+                "bobby",
+                "bobby@example.com",
+                NewStanding::Assumed
+            )
+            .await
+            .expect("registered"),
+            Outcome::SignIn(_)
+        ),
         "an assumed registration with a taken address holds no name"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Locks the account `factor` passed for, in its own transaction: the account a pending sign-in
+/// waits for, or `None` when it is refused.
+async fn lock_factor(world: &World, factor: FirstFactor) -> Option<AccountId> {
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        Ok::<_, aster_forge_auth::accounts::AccountStoreError>(
+            match accounts.lock_first_factor(auth, &factor).await? {
+                SignInLock::Pending(pending) => Some(pending.account().id()),
+                SignInLock::Refused => None,
+            },
+        )
+    })
+    .await
+    .expect("lock")
+}
+
+/// The first factor of an assumed registration of "bobby" whose transaction then rolled back:
+/// the product's own write failed after `register_in`.
+async fn rolled_back_factor(world: &World, flows: &AccountFlows<Hooks>) -> FirstFactor {
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("bobby")
+        .expect("username");
+    let email = NormalizedEmail::parse("bobby@example.com").expect("address");
+    let hash: PasswordHash = hasher().hash_password(PASSWORD).await.expect("hash");
+    let rolled_back = std::sync::Mutex::new(None);
+    let refused = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let new = NewRegistration {
+            username: &username,
+            email: &email,
+            password: &hash,
+            standing: NewStanding::Assumed,
+        };
+        if let Registration::Created {
+            then: AfterRegistration::SignIn(factor),
+            ..
+        } = flows
+            .register_in(auth, new)
+            .await
+            .map_err(NotRegistered::Flow)?
+        {
+            *rolled_back.lock().expect("factor") = Some(factor);
+        }
+        Err::<(), _>(NotRegistered::ProductFailed)
+    })
+    .await;
+    assert!(matches!(refused, Err(NotRegistered::ProductFailed)));
+    rolled_back
+        .into_inner()
+        .expect("factor")
+        .expect("a first factor before the rollback")
+}
+
+/// An assumed registration's first factor signs the new account in without a second hash
+/// (#682): it locks as a password sign-in's would, for the new account at its first session
+/// version. A registration awaiting activation gets its mail instead (`register_as`). A factor of
+/// a registration that rolled back finds no account, until the next account gets its id (`SQLite`
+/// reuses it): why the factor is valid only once the registration committed. One given before the
+/// account's sessions were ended is refused, as any first factor is.
+pub(super) async fn an_assumed_registration_signs_in_with_its_first_factor(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let Outcome::SignIn(first_factor) = register_with(
+        &world,
+        &flows,
+        "alice",
+        "alice@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .expect("registered") else {
+        panic!("an assumed account may sign in at once");
+    };
+    let alice = find(&world, "alice").await.expect("alice");
+    assert_eq!(first_factor.account(), alice.id());
+    assert_eq!(first_factor.session_version(), alice.session_version());
+    assert_eq!(
+        lock_factor(&world, first_factor).await,
+        Some(alice.id()),
+        "the factor signs the new account in"
+    );
+
+    // Rolled back: the factor names an account that never committed.
+    let factor = rolled_back_factor(&world, &flows).await;
+    assert_eq!(
+        lock_factor(&world, factor).await,
+        None,
+        "no account to sign in"
+    );
+    // Why the factor is valid only after the commit: the next account may get the rolled-back
+    // id, at the same session version. `SQLite` reuses it, so the kept factor signs that account
+    // in; `PostgreSQL` and `MySQL` never hand out a rolled-back id again.
+    let Outcome::SignIn(_) = register_with(
+        &world,
+        &flows,
+        "dave",
+        "dave@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .expect("registered") else {
+        panic!("an assumed account may sign in at once");
+    };
+    let dave = find(&world, "dave").await.expect("dave");
+    let reused = matches!(backend, Backend::Sqlite);
+    assert_eq!(dave.id() == factor.account(), reused, "the rolled-back id");
+    assert_eq!(
+        lock_factor(&world, factor).await,
+        reused.then_some(dave.id()),
+        "a factor kept from a rolled-back attempt signs in whoever got its id"
+    );
+
+    // Ended sessions: an administrator's "sign out everywhere" moves the version.
+    let (flows_admin, _worker) = world.flows();
+    let Outcome::SignIn(carol_factor) = register_with(
+        &world,
+        &flows_admin,
+        "carol",
+        "carol@example.com",
+        NewStanding::Assumed,
+    )
+    .await
+    .expect("registered") else {
+        panic!("an assumed account may sign in at once");
+    };
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET session_version = session_version + 1 \
+             WHERE username = 'carol'"
+        ))
+        .await
+        .expect("sessions ended");
+    assert_eq!(
+        lock_factor(&world, carol_factor).await,
+        None,
+        "a factor from before the sessions ended is refused"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -293,17 +444,19 @@ pub(super) async fn password_sign_in_off_refuses_every_registration(backend: Bac
         "nothing was written"
     );
     let (flows, _worker) = world.flows();
-    assert_eq!(
-        register_with(
-            &world,
-            &flows,
-            "alice",
-            "alice@example.com",
-            NewStanding::Assumed
-        )
-        .await
-        .expect("registered"),
-        Outcome::Created { mail: false },
+    assert!(
+        matches!(
+            register_with(
+                &world,
+                &flows,
+                "alice",
+                "alice@example.com",
+                NewStanding::Assumed
+            )
+            .await
+            .expect("registered"),
+            Outcome::SignIn(_)
+        ),
         "the name was never claimed"
     );
     world.db.close().await.expect("close");
@@ -322,7 +475,7 @@ pub(super) async fn the_registration_window_follows_the_policy(backend: Backend)
         register_with(&world, &flows, "alice", "alice@example.com", awaiting)
             .await
             .expect("registered"),
-        Outcome::Created { mail: true }
+        Outcome::Activation
     );
     flows.set_policy(
         policy(PasswordSignIn::Enabled)
@@ -333,7 +486,7 @@ pub(super) async fn the_registration_window_follows_the_policy(backend: Backend)
         register_with(&world, &flows, "bobby", "bobby@example.com", awaiting)
             .await
             .expect("registered"),
-        Outcome::Created { mail: true }
+        Outcome::Activation
     );
     assert_eq!(
         register_with(&world, &flows, "carol", "alice@example.com", awaiting)
