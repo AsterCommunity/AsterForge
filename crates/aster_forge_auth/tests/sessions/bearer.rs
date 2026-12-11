@@ -351,9 +351,11 @@ pub(super) async fn bearer_and_browser_sessions_end_apart(backend: Backend) {
 /// An account that must change its password, or whose access review is due (after a password
 /// reset), gets no bearer session: a launcher can't act on either restriction, and a due
 /// password change comes first. Nothing is written. Its browser session is restricted to the
-/// review, which an `AccessReviewProof` accepts (and locks with) and a `SessionProof` refuses;
-/// once no review is due (`AccountFlows::finish_access_review`, `tests/flows/access_review.rs`),
-/// the launcher gets its session.
+/// review, which an `AccessReviewProof` accepts (and locks with) and a `SessionProof` refuses.
+/// With the stored flags cleared (set directly: this store test has no flows) the launcher gets
+/// its session: the refusal reads the account, not something kept elsewhere. Finishing the review
+/// through the flow, then a launcher's sign-in, is `tests/flows/access_review.rs`
+/// (`a_finished_review_goes_on_unrestricted`).
 pub(super) async fn a_restricted_account_gets_no_bearer_session(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;

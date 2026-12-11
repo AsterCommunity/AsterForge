@@ -2027,9 +2027,11 @@ cutover: stop old instances before the new one migrates. (#139)
   carries the session over (the new effect `lifecycle::Sessions::CarryOver`: the session version
   moves, every other session and pending sign-in ends, and this session gets a new pair with the
   restriction the account has now, `MustChangePassword` while a change is due, else none) and
-  audits it (`AccountEvent::AccessReviewFinished`, no mail). With no review due nothing is written.
+  audits it (`AccountEvent::AccessReviewFinished`, no mail). With no review due nothing is written;
+  an account that may not sign in is refused (`lifecycle::Reason::MayNotSignIn`, new).
   **Breaking for the unreleased API:** `AccountStore::finish_access_review_in` is removed;
-  `AccountEvent` gains `AccessReviewFinished` and `lifecycle::Sessions` gains `CarryOver` (exhaustive
+  `AccountEvent` gains `AccessReviewFinished`, `lifecycle::Sessions` gains `CarryOver` and
+  `lifecycle::Reason` gains `MayNotSignIn` (exhaustive
   matches, a product's `flow_audit` among them); `AccountStoreError::LifecycleMismatch` is removed
   (only that method returned it).
 

@@ -6,11 +6,13 @@
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::flows::{AccessReviewFinish, PasswordChange, PasswordReset};
 use aster_forge_auth::sessions::{
-    AccessReviewProof, IssuedSession, PasswordChangeProof, Refresh, RefreshRefusal, SessionProof,
-    Sessions,
+    AccessReviewProof, BearerIssue, BearerSessions, IssuedSession, PasswordChangeProof, Refresh,
+    RefreshRefusal, SessionProof, Sessions,
 };
-use aster_forge_auth::sign_in::{FirstFactor, SecondFactorInput, SignInDecision, SignInLock};
-use aster_forge_auth::tokens::{AuthTokenPair, Restriction};
+use aster_forge_auth::sign_in::{
+    FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
+};
+use aster_forge_auth::tokens::{AuthTokenPair, Restriction, TokenLifetime};
 
 use super::admin::{LIFETIMES, budget, find_account, mfa, notices, sessions, sign_in, step};
 use super::password::change;
@@ -48,6 +50,38 @@ async fn sign_in_by(world: &World, sessions: &Sessions, factor: FirstFactor) -> 
     })
     .await
     .expect("issue")
+}
+
+/// What a launcher's sign-in of `id` gets (a passkey, both factors): a bearer session (`None`),
+/// or the restriction that refuses it.
+async fn launcher_sign_in(world: &World, sessions: &Sessions, id: i64) -> Option<Restriction> {
+    let account = find_account(world, id).await;
+    let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
+    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
+            panic!("the account may sign in");
+        };
+        let SignInDecision::Completed(signed_in) =
+            step(world, &store, pending, SecondFactorInput::None, &budget)
+                .await
+                .expect("second factor")
+        else {
+            panic!("a passkey with user verification signs in");
+        };
+        let lifetime = TokenLifetime::secs::<86_400>();
+        Ok::<_, AccountStoreError>(
+            match sessions
+                .issue_bearer_in(signed_in, lifetime, BearerSessions::new::<10>())
+                .await?
+            {
+                BearerIssue::Issued(..) => None,
+                BearerIssue::Restricted(_, restriction) => Some(restriction),
+            },
+        )
+    })
+    .await
+    .expect("launcher sign-in")
 }
 
 /// The access review's proof of the live session of `token`, as a product builds it per request.
@@ -124,7 +158,8 @@ async fn old_pairs_are_dead(sessions: &Sessions, old: &[&AuthTokenPair], carried
 
 /// The promise of the reset's documentation: reset, sign in (restricted to the review), finish,
 /// and the session goes on unrestricted at a new version, with a new pair. The old pair, its
-/// refresh token included, no longer works; another review session of the account ends; the new
+/// refresh token included, no longer works; another review session of the account ends; a
+/// launcher, refused while the review was due, now gets its bearer session; the new
 /// refresh token keeps it unrestricted; the finish is audited without a mail; a second finish
 /// from the carried-over session finds nothing to do.
 pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
@@ -150,6 +185,11 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
         .expect("live")
         .expect("live");
     assert!(SessionProof::new(&live).is_err(), "not a full session yet");
+    assert_eq!(
+        launcher_sign_in(&world, &sessions, 41).await,
+        Some(Restriction::ReviewAccess),
+        "no launcher while the review is due"
+    );
     let audited_before = world.audits().await.len();
 
     let AccessReviewFinish::Finished(issued) = finish_by(
@@ -180,6 +220,11 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
     assert!(SessionProof::new(&live).is_ok(), "a full session now");
     let account = find_account(&world, 41).await;
     assert!(!account.access_review_due(), "stored");
+    assert_eq!(
+        launcher_sign_in(&world, &sessions, 41).await,
+        None,
+        "the launcher signs in after the review"
+    );
     assert_eq!(
         account.session_version().value(),
         3,
