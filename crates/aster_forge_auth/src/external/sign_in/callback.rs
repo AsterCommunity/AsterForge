@@ -7,7 +7,7 @@ use crate::{AuthConnection, AuthTxn};
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_validation::email::NormalizedEmail;
 
-use super::policy::{AccountCreation, ProviderLock, ProviderPolicy};
+use super::policy::{AccountCreation, ProviderPolicy};
 use super::start::{LoginCallback, random_token};
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
 use crate::external::store::flows::{FlowHash, FlowLifetime, LoginFlow, PendingIdentity};
@@ -376,7 +376,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let policy = self
             .accounts
             .hooks()
-            .lock_provider_in(auth, flow.provider(), ProviderLock::Shared)
+            .lock_provider_in(auth.transaction(), flow.provider())
             .await
             .map_err(ExternalFlowError::Hook)?;
         Ok(policy.filter(|policy| policy.enabled))

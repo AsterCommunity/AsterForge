@@ -186,7 +186,10 @@ fn config_key_read_returns_the_value_the_default_or_a_refusal_naming_the_key() {
 }
 
 crate::define_config_registry! {
-    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry>;
+    static WRITE_REGISTRY: ConfigRegistry<WriteRegistry> = [WriteSettings];
+}
+crate::define_config_group! {
+    group WriteSettings: ConfigGroup<WriteRegistry>;
     const SWITCH: Switch = ("switch", || Switch::from(false));
     const STRICT: bool = ("strict", || false);
     const INTERVAL: Bounded<Positive> = ("interval", Bounded::new::<1>);

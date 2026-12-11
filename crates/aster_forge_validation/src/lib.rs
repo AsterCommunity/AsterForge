@@ -31,6 +31,8 @@ pub mod identity;
 /// Case- and form-insensitive name keys for unique names (feature `name-key`).
 #[cfg(feature = "name-key")]
 pub mod name_key;
+/// Text checks that run in `const`, by the rules of `str::trim` and `char::is_whitespace`.
+pub mod text;
 mod unicode;
 
 /// Result type returned by validation helpers.

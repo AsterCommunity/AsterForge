@@ -53,7 +53,7 @@ impl AddForgeColumns {
     ///
     /// When an index is unique: a compile error in a `const` item.
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0080
     /// use aster_forge_db_migration::{AddForgeColumns, AddedColumn, ForgeIndex, ForgeTableName};
     /// use sea_orm_migration::sea_orm::DatabaseBackend;
     ///
@@ -129,7 +129,7 @@ impl AddForgeColumns {
 /// or `NOT NULL` with a constant default an old writer's insert falls back to. No constructor
 /// makes a column unique, a primary key or auto-increment:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0599
 /// use aster_forge_db_migration::AddedColumn;
 /// use sea_orm_migration::prelude::ColumnType;
 ///

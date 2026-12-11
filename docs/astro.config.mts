@@ -138,6 +138,7 @@ const sidebar = assertUniqueSidebarLinks([
 		collapsed: true,
 		items: [
 			{ label: 'Aster Metrics v1', link: '/guide/metrics-profile/' },
+			{ label: '接入成本', translations: { en: 'Adoption Cost' }, link: '/adoption-cost/' },
 			{
 				label: '2026-11 依赖维护',
 				translations: { en: '2026-11 Dependency Maintenance' },
