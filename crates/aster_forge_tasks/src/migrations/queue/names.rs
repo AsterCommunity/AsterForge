@@ -114,7 +114,7 @@ pub(crate) const LANE_NAMESPACE: &str = "namespace";
 /// The lane's name.
 pub(crate) const LANE: &str = "lane";
 /// The lane table's primary key.
-pub(crate) const LANES_PRIMARY_KEY: &str = "pk_aster_forge_task_lanes";
+pub(crate) const LANES_PRIMARY_KEY: &str = "pk-aster_forge_task_lanes";
 /// Every lane column, in table order.
 #[cfg(test)]
 pub(crate) const LANE_COLUMNS: &[&str] = &[LANE_NAMESPACE, LANE];

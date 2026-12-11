@@ -362,14 +362,16 @@ fn copy(table: &LegacyTaskTable, backend: DatabaseBackend) -> Result<InsertState
 /// The subject of a legacy row: the first non-`NULL` subject column, after its prefix.
 #[expect(
     clippy::wildcard_enum_match_arm,
-    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the standard \
-              `||`, as a backend sea-orm adds later does"
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: `SQLite` takes the standard `||` with `?`, \
+              as a backend sea-orm adds later does"
 )]
 fn subject(table: &LegacyTaskTable, backend: DatabaseBackend) -> Expr {
     let prefixed = table.subject.iter().map(|subject| {
+        // The builder's own placeholders: numbered on `PostgreSQL`, `?` elsewhere.
         let template = match backend {
-            DatabaseBackend::MySql => "CONCAT($1, $2)",
-            _ => "($1 || CAST($2 AS TEXT))",
+            DatabaseBackend::MySql => "CONCAT(?, ?)",
+            DatabaseBackend::Postgres => "($1 || CAST($2 AS TEXT))",
+            _ => "(? || CAST(? AS TEXT))",
         };
         Expr::cust_with_exprs(template, [Expr::val(subject.prefix), source(subject.column)])
     });

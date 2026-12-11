@@ -19,9 +19,11 @@ use aster_forge_test::database::TestDatabase;
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
+use super::queue::{m20261211_000001_tasks, m20261211_000002_task_lanes, names as task_names};
 use super::{legacy, m20261204_000001_scheduled_tasks, migrations, names};
-use crate::ScheduledTaskDbStore;
+use crate::queue::store::entity::{lane as lane_entity, task as task_entity};
 use crate::scheduled::store::entity;
+use crate::{ScheduledTaskDbStore, TaskStore};
 
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 #[test]
@@ -32,6 +34,42 @@ fn the_entity_uses_the_migration_names() {
         spec.columns(),
         names::COLUMNS,
         "entity columns, in table order"
+    );
+    let tasks = TableSpec::of::<task_entity::Entity>();
+    assert_eq!(tasks.table(), task_names::TABLE);
+    assert_eq!(tasks.columns(), task_names::COLUMNS, "task columns, in table order");
+    let lanes = TableSpec::of::<lane_entity::Entity>();
+    assert_eq!(lanes.table(), task_names::LANES_TABLE);
+    assert_eq!(lanes.columns(), task_names::LANE_COLUMNS, "lane columns, in table order");
+}
+
+/// The task entity's widths are the entry's: the validation and cutting the store does fit
+/// exactly what the columns hold.
+#[test]
+fn the_task_columns_are_the_store_limits() {
+    use sea_orm::{ColumnTrait, ColumnType, sea_query::StringLen};
+
+    let width = |column: task_entity::Column| match column.def().get_column_type() {
+        ColumnType::String(StringLen::N(width)) => *width,
+        other => panic!("{column:?} is {other:?}"),
+    };
+    assert_eq!(width(task_entity::Column::Namespace), task_names::NAMESPACE_WIDTH);
+    assert_eq!(
+        <usize as TryFrom<u32>>::try_from(task_names::NAMESPACE_WIDTH).expect("width"),
+        aster_forge_utils::reverse_dns::REVERSE_DNS_MAX_LEN
+    );
+    assert_eq!(width(task_entity::Column::Kind), task_names::NAME_WIDTH);
+    assert_eq!(width(task_entity::Column::Target), task_names::KEY_WIDTH);
+    assert_eq!(width(task_entity::Column::DedupeKey), task_names::KEY_WIDTH);
+    assert_eq!(width(task_entity::Column::Subject), task_names::KEY_WIDTH);
+    assert_eq!(width(task_entity::Column::DisplayName), task_names::DISPLAY_NAME_WIDTH);
+    assert_eq!(width(task_entity::Column::StatusText), task_names::STATUS_TEXT_WIDTH);
+    assert_eq!(width(task_entity::Column::ErrorCode), task_names::ERROR_CODE_WIDTH);
+    assert_eq!(width(task_entity::Column::ClaimedBy), task_names::CLAIMED_BY_WIDTH);
+    assert_eq!(
+        width(task_entity::Column::ClaimedBy),
+        <u32 as TryFrom<usize>>::try_from(aster_forge_utils::id::RuntimeId::generate().as_str().len())
+            .expect("width")
     );
 }
 
@@ -101,11 +139,28 @@ fn the_set_is_the_tasks_domain_with_its_entries() {
         m20261204_000001_scheduled_tasks::ENTRY.table(),
         names::TABLE
     );
+    assert_eq!(
+        <TaskStore as ForgeStore>::DOMAIN,
+        crate::DOMAIN,
+        "both stores share the domain"
+    );
+    assert_eq!(m20261211_000001_tasks::ENTRY.name(), "m20261211_000001_tasks");
+    assert_eq!(m20261211_000001_tasks::ENTRY.table(), task_names::TABLE);
+    assert_eq!(
+        m20261211_000002_task_lanes::ENTRY.name(),
+        "m20261211_000002_task_lanes"
+    );
+    assert_eq!(
+        m20261211_000002_task_lanes::ENTRY.table(),
+        task_names::LANES_TABLE
+    );
 }
 
 #[test]
 fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261204_000001_scheduled_tasks::ENTRY);
+    assert_forge_identifiers(&m20261211_000001_tasks::ENTRY);
+    assert_forge_identifiers(&m20261211_000002_task_lanes::ENTRY);
 }
 
 /// One statement on every backend, as the golden file lists it.
@@ -190,6 +245,37 @@ fn scheduled_tasks_table() -> EntityTable {
         .binary_key(NAME)
 }
 
+/// The task table as the entity describes it, plus the indexes its entry creates.
+fn tasks_table() -> EntityTable {
+    use task_names::{
+        CLAIMED_BY, DEDUPE_KEY, DEDUPE_UNIQUE_INDEX, DUE_INDEX, FAILURE_RETRY, FINISHED_AT,
+        FINISHED_INDEX, ID, KIND, LEASE_EXPIRES_AT, LEASE_INDEX, NAMESPACE, NEXT_RUN_AT, STATUS,
+        SUBJECT, SUBJECT_INDEX, TARGET, TARGET_INDEX,
+    };
+    EntityTable::of::<task_entity::Entity>()
+        .index(DUE_INDEX, &[NAMESPACE, STATUS, NEXT_RUN_AT])
+        .index(LEASE_INDEX, &[NAMESPACE, STATUS, LEASE_EXPIRES_AT])
+        .index(TARGET_INDEX, &[NAMESPACE, KIND, TARGET, ID])
+        .index(SUBJECT_INDEX, &[NAMESPACE, SUBJECT, ID])
+        .index(FINISHED_INDEX, &[NAMESPACE, FINISHED_AT])
+        .unique_index(DEDUPE_UNIQUE_INDEX, &[NAMESPACE, DEDUPE_KEY])
+        .binary_key(NAMESPACE)
+        .binary_key(KIND)
+        .binary_key(STATUS)
+        .binary_key(TARGET)
+        .binary_key(DEDUPE_KEY)
+        .binary_key(SUBJECT)
+        .binary_key(CLAIMED_BY)
+        .binary_key(FAILURE_RETRY)
+}
+
+/// The lane table as the entity describes it.
+fn lanes_table() -> EntityTable {
+    EntityTable::of::<lane_entity::Entity>()
+        .binary_key(task_names::LANE_NAMESPACE)
+        .binary_key(task_names::LANE)
+}
+
 /// A product without migrations of its own.
 struct NoProduct;
 
@@ -217,7 +303,7 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         &migrated_db,
         &expected_db,
         ForgeMigrations::new(),
-        [scheduled_tasks_table()],
+        [scheduled_tasks_table(), tasks_table(), lanes_table()],
     )
     .await;
     migrated_db.close().await.expect("close");
