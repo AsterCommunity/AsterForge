@@ -80,6 +80,39 @@ pub enum LegacyImportError {
         /// How many legacy rows collide.
         rows: u64,
     },
+    /// Legacy values are longer than the Forge table stores in `column` ([`super::ByteLimit`]).
+    /// Every such value is listed by its row's `named_by` value; nothing changed. The operator
+    /// shortens them in the legacy table and runs the migration again: the import never cuts a
+    /// value.
+    #[error(
+        "{legacy_table}.{column} holds values longer than the {max_bytes} bytes {target} stores \
+         ({list}); shorten them in {legacy_table} and run the migration again",
+        list = oversized(named_by, values)
+    )]
+    TooLong {
+        /// The legacy table.
+        legacy_table: String,
+        /// The Forge table.
+        target: &'static str,
+        /// The copied column.
+        column: &'static str,
+        /// The column naming each row.
+        named_by: &'static str,
+        /// The most bytes the Forge column stores.
+        max_bytes: usize,
+        /// Every value over the limit, ordered by `named_by`.
+        values: Vec<super::OversizedValue>,
+    },
+    /// A [`super::ByteLimit`] names a column (its `column` or its `named_by`) this import does not
+    /// map: neither a column it copies nor one it derives in SQL. A mistake in the domain crate's
+    /// import, refused before anything changes.
+    #[error("a byte limit of the {legacy_table} import names {column}, which it does not map")]
+    UnmappedByteLimit {
+        /// The legacy table.
+        legacy_table: String,
+        /// The column named.
+        column: &'static str,
+    },
     /// The copy did not insert exactly the missing rows; it was rolled back.
     #[error("copying {legacy_table} inserted {inserted} rows instead of {expected}; rolled back")]
     CountMismatch {
@@ -124,8 +157,19 @@ impl From<LegacyImportError> for DbErr {
             | LegacyImportError::DuplicateKeys { .. }
             | LegacyImportError::MissingParents { .. }
             | LegacyImportError::Conflicts { .. }
+            | LegacyImportError::TooLong { .. }
+            | LegacyImportError::UnmappedByteLimit { .. }
             | LegacyImportError::CountMismatch { .. }
             | LegacyImportError::Incomplete { .. }) => Self::Migration(other.to_string()),
         }
     }
+}
+
+/// `<named_by> '<row>' is <bytes> bytes` for each oversized value.
+fn oversized(named_by: &str, values: &[super::OversizedValue]) -> String {
+    values
+        .iter()
+        .map(|value| format!("{named_by} '{}' is {} bytes", value.row, value.bytes))
+        .collect::<Vec<_>>()
+        .join(", ")
 }

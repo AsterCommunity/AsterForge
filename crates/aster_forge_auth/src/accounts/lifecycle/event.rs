@@ -239,11 +239,10 @@ impl<'a> AdminBatch<'a> {
 /// a change it allows unread.
 #[derive(Clone, Copy, Debug)]
 pub enum AdminChange<'a> {
-    /// A password change is due: the account is signed out everywhere (its session version
-    /// moves), its next sessions are restricted to the change (`Restriction::MustChangePassword`;
-    /// `PasswordChangeProof` takes them, nothing else does), and a launcher gets no bearer
-    /// session.
-    RequirePasswordChange,
+    /// Whether a password change is due, as the administrator sets it (#720): see
+    /// [`PasswordChangeDue`]. When it writes, the account is signed out everywhere (its session
+    /// version moves); a waiver with no change due writes nothing.
+    PasswordChange(PasswordChangeDue),
     /// A temporary password the administrator chose, hashed outside the lock by the product's
     /// verifier (`CredentialVerifier::hash_new_password`,
     /// within the password limit a sign-in checks, so the account can't be locked by an over-long
@@ -285,6 +284,23 @@ pub enum AdminChange<'a> {
     Email(&'a NormalizedEmail),
 }
 
+/// With [`AdminChange::PasswordChange`]: whether a password change is due.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PasswordChangeDue {
+    /// Due: the next sessions are restricted to the change (`Restriction::MustChangePassword`;
+    /// `PasswordChangeProof` takes them, nothing else does), and a launcher gets no bearer
+    /// session. Already due: written again, the sessions end all the same.
+    Required,
+    /// Not due any more (47, #720: the administrator's call, unconditionally): the password
+    /// stays as it is, so after [`AdminChange::TemporaryPassword`] the temporary password signs
+    /// in without the password-change restriction. A due access review still restricts the next
+    /// sessions to it (`Restriction::ReviewAccess`), unless the same batch's temporary password
+    /// ended it: that result is intended (47); a product that doesn't want it refuses the waiver
+    /// in `AccountHooks::may_administer_in` when the target's `access_review_due()`. No change
+    /// due: nothing to do.
+    Waived,
+}
+
 /// With [`AdminChange::TemporaryPassword`]: whether the account keeps the other ways in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OtherWaysIn {
@@ -300,7 +316,8 @@ impl AdminChange<'_> {
     #[must_use]
     pub const fn action(&self) -> AdminAction {
         match self {
-            Self::RequirePasswordChange => AdminAction::RequirePasswordChange,
+            Self::PasswordChange(PasswordChangeDue::Required) => AdminAction::RequirePasswordChange,
+            Self::PasswordChange(PasswordChangeDue::Waived) => AdminAction::WaivePasswordChange,
             Self::TemporaryPassword(..) => AdminAction::TemporaryPassword,
             Self::Status(AccountStatus::Active) => AdminAction::Enable,
             Self::Status(AccountStatus::Disabled) => AdminAction::Disable,

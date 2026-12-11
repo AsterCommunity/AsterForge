@@ -144,9 +144,10 @@ pub enum Write<'a> {
         /// Whether a change of the password is due (`Temporary`), or not (`Set`).
         must_change_password: bool,
     },
-    /// A password change is due: the password becomes `to` (`Temporary`, or `NoneMustChange` for
-    /// an account without one).
-    RequirePasswordChange {
+    /// A password change made due or waived: the password becomes `to`, which differs from it
+    /// only in whether a change is due (`Temporary` or `NoneMustChange` when required, `Set` or
+    /// `None` when waived).
+    PasswordDue {
         /// The password after it.
         to: Password,
     },

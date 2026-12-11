@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::future::Future;
 use std::pin::Pin;
 
+use aster_forge_utils::text::FreeText;
 use async_trait::async_trait;
 use openidconnect::core::{
     CoreAuthenticationFlow, CoreClient, CoreProviderMetadata, CoreTokenResponse,
@@ -491,7 +492,7 @@ fn normalize_optional_snapshot(value: Option<String>) -> Option<String> {
         })
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-        .map(|value| super::truncate_to_utf8_boundary(&value, OIDC_SNAPSHOT_MAX_LEN))
+        .map(|value| FreeText::bytes(&value, OIDC_SNAPSHOT_MAX_LEN).into_string())
 }
 
 pub(super) fn profile_from_id_token(

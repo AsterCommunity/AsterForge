@@ -16,8 +16,8 @@ use crate::credentials::PasswordHash;
 
 /// What a change by the account flows writes to the account's row, besides `updated_at`.
 pub(in crate::accounts) enum RowWrite<'a> {
-    /// A password change is due.
-    RequirePasswordChange,
+    /// Whether a password change is due.
+    MustChangePassword(bool),
     /// A temporary password: its hash and a password change due.
     TemporaryPassword { hash: &'a PasswordHash },
     /// Active or disabled.
@@ -50,8 +50,8 @@ pub(in crate::accounts) async fn write(
         .update(txn, |update| {
             let update = update.col_expr(Column::UpdatedAt, Expr::value(now));
             match write {
-                RowWrite::RequirePasswordChange => {
-                    update.col_expr(Column::MustChangePassword, Expr::value(true))
+                RowWrite::MustChangePassword(due) => {
+                    update.col_expr(Column::MustChangePassword, Expr::value(*due))
                 }
                 RowWrite::TemporaryPassword { hash } => update
                     .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))

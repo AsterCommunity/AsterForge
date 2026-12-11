@@ -3,8 +3,10 @@
 /// Which administrative change, for the audit ([`AccountEvent::Administered`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
-    /// `AdminChange::RequirePasswordChange`.
+    /// `AdminChange::PasswordChange(PasswordChangeDue::Required)`.
     RequirePasswordChange,
+    /// `AdminChange::PasswordChange(PasswordChangeDue::Waived)`.
+    WaivePasswordChange,
     /// `AdminChange::TemporaryPassword`.
     TemporaryPassword,
     /// `AdminChange::Status` to active.
@@ -33,6 +35,7 @@ impl AdminAction {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::RequirePasswordChange => "admin_password_change_required",
+            Self::WaivePasswordChange => "admin_password_change_waived",
             Self::TemporaryPassword => "admin_temporary_password_set",
             Self::Enable => "admin_enabled",
             Self::Disable => "admin_disabled",
@@ -51,6 +54,7 @@ impl AdminAction {
     pub const fn refused_as_str(self) -> &'static str {
         match self {
             Self::RequirePasswordChange => "admin_password_change_required_refused",
+            Self::WaivePasswordChange => "admin_password_change_waived_refused",
             Self::TemporaryPassword => "admin_temporary_password_set_refused",
             Self::Enable => "admin_enabled_refused",
             Self::Disable => "admin_disabled_refused",
@@ -65,8 +69,9 @@ impl AdminAction {
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::RequirePasswordChange,
+        Self::WaivePasswordChange,
         Self::TemporaryPassword,
         Self::Enable,
         Self::Disable,

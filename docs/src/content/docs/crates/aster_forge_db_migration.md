@@ -297,6 +297,8 @@ Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，
 - `DerivedValue::PrefixedText { prefix, from }`：`prefix` 加旧列 `from` 的文本（例如幂等键 `legacy:<id>`），由数据库在 `INSERT … SELECT` 里计算。它可以是唯一键的一部分：冲突检查在任何写入之前就比较它，已导入的行也必须带着同一个值。
 - `DerivedValue::ComputedBytes { from, compute }`：数据库不能在所有后端上算出的值（SQLite 没有 SHA-256），由 `compute(&QueryResult)` 从旧行的 `from` 列算出。在拷贝事务里、插入之前对要插入的每一行算好（算失败就在任何写入之前拒绝），插入之后在同一事务里写入，所以没有已提交的行缺这个值。它不能是键，也不对中断后已导入的行做比较（它们在那次事务里已经写好）。需要单列整数主键。
 
+`byte_limits(&[ByteLimit { column, max_bytes, named_by }])`：Forge 列存得下的最大字节数。`column` 和 `named_by` 必须是导入拷贝的列（可选列也算）或在 SQL 里派生的列（`Column`、`PrefixedText`），按拷贝写入的值量长度（派生列按派生出的值）；`named_by` 是给运维看的行名（例如 config 的 `key`）。旧表（PostgreSQL、SQLite 的 `text` 能存更长）里更长的值会让导入在任何修改之前失败，导入从不截断。调用方：`aster_forge_config::system::legacy::import()`（config 值，65 535 字节）。
+
 列名按后端比较带引号标识符的规则比较，所有检查（旧表的列、派生列的查找）用同一个规则：PostgreSQL 逐字节比较（`"ACTION"` 和 `action` 是两列，旧表多出的大小写变体算作导入会丢掉的列）；SQLite 和 MySQL 忽略 ASCII 大小写（配置的 `USER_ID` 对应旧表的 `user_id`）。
 
 `run(manager)` 的步骤：
@@ -307,7 +309,9 @@ Forge 表有、旧行没有的列用 `DerivedColumn { column, value }` 描述，
    - `ShapeMismatch { missing, unexpected }`：源表缺少映射的列，或有导入会丢掉的列（`missing` 用配置的拼写，`unexpected` 用旧表自己的拼写）；
    - `DuplicateKeys { key, values }`：旧表里有按字节比较重复的唯一键（Forge 的 key 列按字节比较；旧表丢了唯一索引或用了不按字节比较的 collation 时可能出现；`PrefixedText` 派生列按派生出的值比较），列出每个重复的值；
    - `Conflicts { key, rows }`：旧行在唯一键上（包括 `PrefixedText` 派生列）与 Forge 表中另一行冲突，或主键相同而内容（含派生的文本）不同；
-   - `MissingParents { legacy_table, column, parent_table, ids }`：Forge 表的外键（`ParentKey { column, table, parent_column }`，`column` 可以是 `DerivedValue::Column` 派生列，只支持整数键）指向的父行还不存在，按升序列出每个缺失的父 id（父表不存在时全部缺失）。导入顺序错了（例如外部身份先于账号导入）时在任何修改之前点名，而不是在 PostgreSQL、MySQL 上插到第一行才报原始的外键错误，或在 SQLite 上等到产品 migration 全部跑完检查外键时才失败。
+   - `MissingParents { legacy_table, column, parent_table, ids }`：Forge 表的外键（`ParentKey { column, table, parent_column }`，`column` 可以是 `DerivedValue::Column` 派生列，只支持整数键）指向的父行还不存在，按升序列出每个缺失的父 id（父表不存在时全部缺失）。导入顺序错了（例如外部身份先于账号导入）时在任何修改之前点名，而不是在 PostgreSQL、MySQL 上插到第一行才报原始的外键错误，或在 SQLite 上等到产品 migration 全部跑完检查外键时才失败；
+   - `UnmappedByteLimit { column }`：某个 `ByteLimit` 的 `column` 或 `named_by` 既不是拷贝的列也不是 SQL 派生的列（领域 crate 的导入写错了）；
+   - `TooLong { column, named_by, max_bytes, values }`：旧值超过 `ByteLimit`，按 `named_by` 排序列出每一行的名字和字节数（`OversizedValue { row, bytes }`），消息里写明上限并让运维在旧表里改短后重跑 migration；消息里不含值本身。
 2. **一个事务内、服务端** `INSERT … SELECT`（行不经过应用；只有 `ComputedBytes` 要读的列经过）：先算好 `ComputedBytes` 的值，插入主键还不在 Forge 表里的旧行，再写入算好的值。同一事务内核对插入数 = 应缺数、且每条旧行都已存在，否则回滚（`CountMismatch` / `Incomplete`）。PostgreSQL 上把主键序列推到导入的 id 之后。
 3. **最后才删除旧表**。MySQL 上这是非事务 DDL，所以只在全部核对通过之后执行。
 4. **幂等**：
@@ -432,7 +436,19 @@ manager
 
 `big_integer_primary_key` 统一构建 signed 64-bit、非空、自增主键。`utc_date_time_column` 在 MySQL 使用 `datetime(6)`，在 PostgreSQL 和 SQLite 使用 SeaORM 对应的带时区时间表示。
 
-`json_text_column_for_final_schema` 会避开 MySQL 不兼容的 TEXT 默认值，同时在 PostgreSQL 和 SQLite 上保留 `{}` 默认值。`nullable_json_text_column_for_backfill` 用于先加 nullable 列、完成数据回填、再收紧 `NOT NULL` 的分阶段 migration。
+`json_text_column_for_final_schema` 会避开 MySQL 不兼容的 TEXT 默认值，同时在 PostgreSQL 和 SQLite 上保留 `{}` 默认值。先加 nullable 列、完成数据回填、再收紧 `NOT NULL` 的分阶段 migration，第一步用 `ddl::large_text(backend, name)`（默认可空；原来的 `nullable_json_text_column_for_backfill` 已删除，#713）。两者都属于大文本尺寸档：MySQL 上是 `mediumtext`（16,777,215 字节；`text` 只有 65,535 字节，strict 模式下超长直接拒绝整条语句），其他后端是 `text`。#713 之前已发布的 migration 用它们建出的列在 MySQL 上仍是 `text`，产品需要自己的 migration 把它们升上来。
+
+### 文本列的尺寸档（#713）
+
+Forge 的 migration entry 用 `ddl` 里的 helper 建文本列，每个 helper 写明各后端的上限：
+
+| helper | MySQL | PostgreSQL | SQLite |
+| --- | --- | --- | --- |
+| `ddl::binary_key(backend, column, n)`，参与比较的键 | `varchar(n)`，n 个字符，按字节比较 | `varchar(n)`，n 个字符，`"C"` | 不强制 |
+| `ddl::short_text(column, n)`，自由文本 | `varchar(n)`，n 个字符（`utf8mb4` 下 n ≤ 16,383；一行所有 `varchar` 共享 65,535 字节，每列按 4n 字节计） | `varchar(n)`，n 个字符 | 不强制 |
+| `ddl::large_text(backend, column)`，自由文本和 JSON | `mediumtext`，16,777,215 字节 | `text`，1 GB | `text`，1,000,000,000 字节 |
+
+MySQL strict 模式拒绝超过列上限的值（不会截断），PostgreSQL 的任何文本列都拒绝 NUL。所以 store 写自由文本一律经过 `aster_forge_utils::text::FreeText`（NUL 换成 U+FFFD，按字符或字节在字符边界截断），把产品的大 payload 写进 large 列之前按文档上限用类型化错误拒绝。schema 校验里 `EntityTable::large_text(column)` 声明 migration 用 `large_text` 建的列（实体只能写 `Text`）。
 
 `drop_index_if_exists` 在 PostgreSQL 和 SQLite 使用原生 `IF EXISTS`；MySQL 会先查询 `information_schema.statistics`。`rename_mysql_index_if_exists` 仅用于 MySQL，并在源索引不存在或目标索引已经存在时保持幂等。
 

@@ -228,3 +228,17 @@ id = "added-column"
 origin = "new"
 backends = ["sqlite", "postgres", "mysql"]
 what = "a column or index added later (AddForgeColumns, #207) captures the same as one created inline"
+
+[[case]]
+id = "large-text-declaration"
+origin = "new"
+backends = ["sqlite"]
+layer = "entity"
+what = "large_text declares a large text column; naming no entity column, or a column that is not text, is refused"
+
+[[case]]
+id = "mysql-large-text-declaration"
+origin = "new"
+backends = ["mysql"]
+layer = "entity"
+what = "large_text declares MySQL's mediumtext; without it either side differs, and the column holds 70 KB"
