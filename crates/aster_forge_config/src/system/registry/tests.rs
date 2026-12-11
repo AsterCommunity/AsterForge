@@ -106,7 +106,7 @@ const fn keyed(key: &'static str) -> ConfigDeclaration<Test> {
     ConfigDeclaration::of(ConfigDefinition::of(
         key,
         ConfigValueType::String,
-        false,
+        super::DefinitionSensitivity::Plain,
         &PRIMARY_KEY,
     ))
     .in_category("general")
@@ -479,6 +479,9 @@ crate::define_config_group! {
     group SealedSettings: ConfigGroup<Sealed>;
     const SIGNING_KEY: crate::system::SealedSecret =
         ("signing_key", crate::system::SealedSecret::default);
+    // Declared sensitive too: sealed is the stronger form, and `.sensitive()` keeps it.
+    const ALSO_SENSITIVE: crate::system::SealedSecret =
+        ("also_sensitive", crate::system::SealedSecret::default).sensitive();
 }
 
 /// A setting stored sealed takes only an envelope through the check, is sensitive, and the
@@ -541,4 +544,21 @@ fn a_sealed_setting_takes_only_an_envelope_and_never_comes_from_a_request() {
             );
         }
     }
+}
+
+/// `.sensitive()` on a sealed declaration keeps it sealed: it is still sensitive, and the
+/// request path still refuses it as sealed rather than taking a plaintext.
+#[test]
+fn sensitive_does_not_unseal_a_sealed_setting() {
+    let lookup = SEALED.lookup(HashMap::<String, String>::new());
+    let definition = SEALED.require("also_sensitive").unwrap();
+    assert!(definition.is_sealed(), "still sealed");
+    assert!(definition.is_sensitive());
+    let error = SEALED
+        .value_to_storage_for_key(&lookup, "also_sensitive", &ConfigValue::from("hunter2"))
+        .unwrap_err();
+    assert!(
+        matches!(&error, ConfigCoreError::SealedSetting { key } if key == "also_sensitive"),
+        "{error:?}"
+    );
 }

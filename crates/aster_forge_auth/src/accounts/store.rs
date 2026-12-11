@@ -468,7 +468,10 @@ impl AccountStore {
     /// view of deleted accounts, such as releasing a reserved username. A deleted row stays for
     /// good, so this says nothing about a product's own work on an account; a product that shows
     /// such work pages its own records of it and takes the names from [`Self::labels_in`].
-    /// Unreadable rows are set aside.
+    /// Unreadable rows are set aside. `limit` below 1 is 1, above
+    /// [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) is that maximum; `cursor` is the previous page's
+    /// [`DeletedPage::next_cursor`]. The total and the page are two reads on `conn`: pass a read
+    /// snapshot (`aster_forge_db::transaction::with_read_snapshot`) so they agree.
     ///
     /// # Errors
     ///
@@ -477,7 +480,7 @@ impl AccountStore {
         &self,
         conn: &impl ConnectionTrait,
         limit: u64,
-        cursor: Option<DeletedCursor>,
+        cursor: Option<&DeletedCursor>,
     ) -> Result<DeletedPage> {
         rows::page_deleted(conn, limit, cursor).await
     }

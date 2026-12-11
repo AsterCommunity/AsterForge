@@ -18,7 +18,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Change Constraints
 
 - Keep explicit validation boundaries for state, PKCE/verifiers, nonce, return paths, issuers and endpoints, and outbound HTTP failures.
-- A provider profile's `email_verified` flag is a trust contract. Set it only when the upstream provider supplies evidence the product can rely on, not merely because an email field exists.
+- A provider profile's `email_verification` is a trust contract. Set it to `EmailVerification::Verified` only when the upstream provider supplies evidence the product can rely on, not merely because an email field exists.
 - Provider kind and protocol wire and DB string values are compatibility contracts. Adding a connector requires checking its feature, descriptor, registry entry, and round-trip behavior together.
 - The default registry exposes only connectors enabled by features. Consumer code injects a product-specific User-Agent.
 - Shared errors must remain classifiable. Do not include access tokens, client secrets, raw callbacks, or sensitive provider responses in Display output or logs.

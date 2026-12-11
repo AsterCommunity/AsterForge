@@ -1,6 +1,8 @@
 //! The redacting `Debug` of the values a sign-in passes around (#294).
 
-use super::{ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile};
+use super::{
+    EmailVerification, ExternalAuthAuthorizationStart, ExternalAuthCallback, ExternalAuthProfile,
+};
 
 fn assert_hidden(debug: &str) {
     assert!(!debug.to_ascii_lowercase().contains("canary"), "{debug}");
@@ -46,7 +48,7 @@ fn profile_shows_only_the_namespace_and_presence() {
         identity_namespace: "https://idp.example.com".into(),
         subject: "canary-subject".into(),
         email: Some("canary@example.com".into()),
-        email_verified: true,
+        email_verification: EmailVerification::Verified,
         display_name: Some("Canary Person".into()),
         preferred_username: None,
         tenant: None,
@@ -55,6 +57,6 @@ fn profile_shows_only_the_namespace_and_presence() {
     let debug = format!("{profile:?}");
     assert_hidden(&debug);
     assert!(debug.contains("https://idp.example.com"), "{debug}");
-    assert!(debug.contains("email_verified: true"), "{debug}");
+    assert!(debug.contains("email_verification: Verified"), "{debug}");
     assert!(debug.contains("preferred_username: None"), "{debug}");
 }

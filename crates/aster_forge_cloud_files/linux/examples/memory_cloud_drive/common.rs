@@ -24,7 +24,7 @@ use aster_forge_cloud_files_core::{
     LocalContentReference, LocalContentSnapshot, LocalContentSnapshotReader, MetadataRevision,
     MutationCapabilities, MutationIntent, MutationJournalStore, MutationOrigin,
     MutationPreconditions, MutationRecord, MutationRecordTransition, MutationRemoteOutcome,
-    MutationRunOutcome, MutationRunner, MutationState, OperationId, PageCursor,
+    MutationRunOutcome, MutationRunner, MutationState, OperationId, PageContinuation, PageCursor,
     RangeHydrationCapabilities, RecoveryPage, RevisionCapabilities, SessionGeneration,
     SessionState, StoreResult, StoreWriteStatus,
 };

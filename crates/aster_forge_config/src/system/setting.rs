@@ -61,6 +61,7 @@ use aster_forge_utils::url::PublicSiteOrigins;
 use aster_forge_validation::display::{DisplayText, PublicAssetUrl, TextBounds};
 use aster_forge_validation::email::policy::EmailPolicyList;
 
+use super::registry::DefinitionSensitivity;
 use crate::{
     BoxedError, ConfigValueProblem,
     system::{
@@ -388,7 +389,11 @@ impl<T: SettingValue, R> ConfigKey<T, R> {
         ConfigDeclaration::of(ConfigDefinition::of(
             self.key,
             T::VALUE_TYPE,
-            T::SEALED,
+            if T::SEALED {
+                DefinitionSensitivity::Sealed
+            } else {
+                DefinitionSensitivity::Plain
+            },
             self,
         ))
     }

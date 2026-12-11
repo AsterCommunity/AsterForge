@@ -8,10 +8,10 @@ use crate::{
     ByteRange, ChangeBatch, ChangeCursor, CloudScope, ContentCacheKey, ContentCacheWriteIntent,
     ContentCacheWriteOperationId, ContentCacheWriteRecord, ContentEvictionBegin,
     ContentEvictionIntent, ContentEvictionOperationId, ContentEvictionPhysicalEffect,
-    ContentEvictionRecord, ContentLeaseId, ContentLeaseKind, ContentStorageEntry,
+    ContentEvictionRecord, ContentLeaseId, ContentLeaseKind, ContentPin, ContentStorageEntry,
     ContentUploadIntent, ContentUploadRecord, ContentUploadSession, LocalContentGeneration,
     LocalContentSnapshot, MutationIntent, MutationRecord, MutationRemoteOutcome, OperationId,
-    PlatformMaterializationState, SessionGeneration, SessionState,
+    PageContinuation, PlatformMaterializationState, SessionGeneration, SessionState,
 };
 
 /// Result returned by cloud-files durable-store ports.
@@ -21,14 +21,17 @@ pub type StoreResult<T> = std::result::Result<T, CloudFilesStoreError>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecoveryPage<T> {
     items: Vec<T>,
-    has_more: bool,
+    continuation: PageContinuation,
 }
 
 impl<T> RecoveryPage<T> {
-    /// Creates a page from at most `limit` records and an explicit continuation flag.
+    /// Creates a page from at most `limit` records and whether another page follows.
     #[must_use]
-    pub fn new(items: Vec<T>, has_more: bool) -> Self {
-        Self { items, has_more }
+    pub fn new(items: Vec<T>, continuation: PageContinuation) -> Self {
+        Self {
+            items,
+            continuation,
+        }
     }
 
     /// Returns the records in this page.
@@ -40,7 +43,7 @@ impl<T> RecoveryPage<T> {
     /// Returns whether another page exists after this one.
     #[must_use]
     pub const fn has_more(&self) -> bool {
-        self.has_more
+        matches!(self.continuation, PageContinuation::More)
     }
 
     /// Consumes the page and returns its records.
@@ -337,7 +340,7 @@ pub trait ContentStorageStore: Send + Sync {
     async fn set_content_pinned(
         &self,
         key: &ContentCacheKey,
-        pinned: bool,
+        pin: ContentPin,
     ) -> StoreResult<StoreWriteStatus>;
 
     /// Records an immutable dirty snapshot, fencing an older local generation.

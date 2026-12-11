@@ -10,7 +10,7 @@ use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_utils::setting::{Bounded, Positive, Switch};
 
-use super::super::tests::config;
+use super::super::tests::{hot_config, restart_config};
 use super::DerivedConfig;
 use crate::system::{ConfigKey, ConfigReadError, SyncConfigSnapshot, SyncRuntimeConfig};
 
@@ -66,9 +66,9 @@ fn every_change_rebuilds_once_and_nothing_else_does() {
         assert_eq!(BUILDS.load(Ordering::SeqCst), built, "{step}");
     };
     expect(None, 1, "empty");
-    values.apply(config("origins", "a", false));
+    values.apply(hot_config("origins", "a"));
     expect(Some("a"), 2, "apply");
-    values.replace(vec![config("origins", "b", false)]);
+    values.replace(vec![hot_config("origins", "b")]);
     expect(Some("b"), 3, "replace");
     values.remove("origins");
     expect(None, 4, "remove");
@@ -76,15 +76,15 @@ fn every_change_rebuilds_once_and_nothing_else_does() {
     values.remove("origins");
     values.replace(Vec::new());
     expect(None, 4, "no change");
-    values.apply(config("origins", "c", false));
+    values.apply(hot_config("origins", "c"));
     expect(Some("c"), 5, "a new key");
-    let mut touched = config("origins", "c", false);
+    let mut touched = hot_config("origins", "c");
     touched.updated_at += chrono::TimeDelta::seconds(1);
     values.apply(touched.clone());
     values.replace(vec![touched]);
     expect(Some("c"), 5, "bookkeeping only");
-    values.apply(config("origins", "d", true));
-    values.replace(vec![config("origins", "e", true)]);
+    values.apply(restart_config("origins", "d"));
+    values.replace(vec![restart_config("origins", "e")]);
     expect(Some("c"), 5, "a change held until a restart");
 }
 
@@ -106,7 +106,7 @@ fn a_change_during_the_build_is_built_again() {
     let loaded = SyncRuntimeConfig::<Test>::load_at_startup(Vec::new());
     let derived = DerivedConfig::new(&loaded, paused).unwrap();
     let values = loaded.into_config();
-    values.apply(config("origins", "old", false));
+    values.apply(hot_config("origins", "old"));
     let (started_tx, started) = mpsc::channel();
     let (resume, resume_rx) = mpsc::channel::<()>();
     *PAUSE.lock().expect("pause") = Some((started_tx, resume_rx));
@@ -114,7 +114,7 @@ fn a_change_during_the_build_is_built_again() {
         let first = scope.spawn(|| derived.get());
         started.recv().expect("the first build runs");
         // The build holds no lock of the configuration: this would deadlock otherwise.
-        values.apply(config("origins", "new", false));
+        values.apply(hot_config("origins", "new"));
         assert_eq!(values.snapshot().get("origins"), Some("new"));
         resume.send(()).expect("the build waits");
         assert_eq!(
@@ -150,7 +150,7 @@ fn readers_that_meet_a_change_share_one_build() {
     let values = loaded.into_config();
     let logs = CapturedLogs::new();
     for (change, value) in ["a", "b", "c"].into_iter().enumerate() {
-        values.apply(config("origins", value, false));
+        values.apply(hot_config("origins", value));
         READING.store(0, Ordering::SeqCst);
         std::thread::scope(|scope| {
             for _ in 0..READERS {
@@ -171,11 +171,8 @@ fn readers_that_meet_a_change_share_one_build() {
 /// logs nothing; a valid one is the first value.
 #[test]
 fn an_invalid_loaded_value_refuses_startup() {
-    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(vec![config(
-        "cors_enabled",
-        "secret-text",
-        false,
-    )]);
+    let loaded =
+        SyncRuntimeConfig::<Test>::load_at_startup(vec![hot_config("cors_enabled", "secret-text")]);
     let logs = CapturedLogs::new();
     let Err(refused) = logs.capture(|| DerivedConfig::new(&loaded, cors_enabled)) else {
         panic!("startup is refused");
@@ -187,8 +184,7 @@ fn an_invalid_loaded_value_refuses_startup() {
     );
     assert_eq!(logs.text(), "", "a returned refusal is not logged");
 
-    let loaded =
-        SyncRuntimeConfig::<Test>::load_at_startup(vec![config("cors_enabled", "on", false)]);
+    let loaded = SyncRuntimeConfig::<Test>::load_at_startup(vec![hot_config("cors_enabled", "on")]);
     let derived = DerivedConfig::new(&loaded, cors_enabled).unwrap();
     assert!(*derived.get());
 }
@@ -206,13 +202,13 @@ fn a_change_held_back_by_a_refused_value_is_reported() {
     let values = loaded.into_config();
     let logs = CapturedLogs::new();
     logs.capture(|| {
-        values.apply(config("cors_enabled", "secret-text", false));
+        values.apply(hot_config("cors_enabled", "secret-text"));
         assert_eq!(*derived.get(), (false, false));
-        values.apply(config("signup_open", "on", false));
+        values.apply(hot_config("signup_open", "on"));
         assert_eq!(*derived.get(), (false, false), "held back");
-        values.apply(config("signup_open", "off", false));
+        values.apply(hot_config("signup_open", "off"));
         assert_eq!(*derived.get(), (false, false));
-        values.apply(config("cors_enabled", "on", false));
+        values.apply(hot_config("cors_enabled", "on"));
         assert_eq!(*derived.get(), (true, false));
     });
     assert_eq!(at(&logs, Level::Warn).len(), 1, "{}", logs.text());
@@ -241,7 +237,7 @@ fn a_change_held_back_by_a_refused_value_is_reported() {
 fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
     const READERS: usize = 8;
     let loaded =
-        SyncRuntimeConfig::<Test>::load_at_startup(vec![config("cors_enabled", "yes", false)]);
+        SyncRuntimeConfig::<Test>::load_at_startup(vec![hot_config("cors_enabled", "yes")]);
     let derived = DerivedConfig::new(&loaded, cors_enabled).unwrap();
     let values = loaded.into_config();
     let logs = CapturedLogs::new();
@@ -253,7 +249,7 @@ fn a_refused_value_keeps_the_last_good_one_and_warns_once_per_value() {
         ("cors_enabled", "off", false, false),
         ("cors_enabled", "secret-three", false, true),
     ] {
-        values.apply(config(key, value, false));
+        values.apply(hot_config(key, value));
         let barrier = Barrier::new(READERS);
         std::thread::scope(|scope| {
             for _ in 0..READERS {
@@ -321,7 +317,7 @@ fn a_panicking_build_is_tried_again() {
     let loaded = SyncRuntimeConfig::<Test>::load_at_startup(Vec::new());
     let derived = DerivedConfig::new(&loaded, panics_once).unwrap();
     let values = loaded.into_config();
-    values.apply(config("any", "x", false));
+    values.apply(hot_config("any", "x"));
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| derived.get()))
         .expect_err("the build panicked");
     assert_eq!(derived.get().get::<u64>(), 7);

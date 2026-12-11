@@ -146,15 +146,23 @@ struct Subscriber {
     task: tokio::task::JoinHandle<Result<()>>,
 }
 
+/// Whether the scripted transport ever connects.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transport {
+    Connects,
+    Down,
+}
+
 impl Subscriber {
-    /// `connected` is whether the transport ever connects.
-    async fn start(table: Table, connected: bool) -> Self {
+    /// `transport` is whether the transport ever connects.
+    async fn start(table: Table, transport: Transport) -> Self {
         let table = Arc::new(table);
         let calls = Arc::new(Mutex::new(Calls::default()));
         let observer = Arc::new(TestReloadObserver::default());
         let (notifications, _) = broadcast::channel(16);
         let notifier = Arc::new(ScriptedConfigNotifier::new(
-            connected.then(|| SubscribeStep::Channel(notifications.clone())),
+            (transport == Transport::Connects)
+                .then(|| SubscribeStep::Channel(notifications.clone())),
         ));
         let shutdown = CancellationToken::new();
         let logs = CapturedLogs::new();
@@ -250,7 +258,7 @@ async fn one_interval() {
 async fn a_change_without_a_notification_is_applied_within_the_interval() {
     let subscriber = Subscriber::start(
         table(&[entry("cors", "*"), entry("title", "a"), entry("old", "x")]),
-        true,
+        Transport::Connects,
     )
     .await;
     assert_eq!(subscriber.reconciles(), 1);
@@ -288,7 +296,7 @@ async fn a_change_without_a_notification_is_applied_within_the_interval() {
 /// Reads are the only cost: one per 144 to 180 seconds.
 #[tokio::test(start_paused = true)]
 async fn an_unchanged_configuration_costs_one_read_per_interval_and_no_callback() {
-    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
+    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), Transport::Connects).await;
     assert_eq!(subscriber.table.reads(), 0);
     sleep(CONFIG_CHECK_INTERVAL * 60).await;
     let checks = subscriber.table.reads();
@@ -307,8 +315,11 @@ async fn bookkeeping_and_restart_only_changes_are_not_reloaded() {
         requires_restart: true,
         ..entry("port", value)
     };
-    let subscriber =
-        Subscriber::start(table(&[entry("cors", "*"), restart_only("80")]), true).await;
+    let subscriber = Subscriber::start(
+        table(&[entry("cors", "*"), restart_only("80")]),
+        Transport::Connects,
+    )
+    .await;
     subscriber.table.commit(SystemConfigEntry {
         updated_at: chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::days(1),
         updated_by: Some(7),
@@ -324,7 +335,11 @@ async fn bookkeeping_and_restart_only_changes_are_not_reloaded() {
 /// cache shows that the undo was lost.
 #[tokio::test(start_paused = true)]
 async fn an_undone_change_is_found_when_only_the_undo_was_lost() {
-    let subscriber = Subscriber::start(table(&[entry("cors", "https://a.example")]), true).await;
+    let subscriber = Subscriber::start(
+        table(&[entry("cors", "https://a.example")]),
+        Transport::Connects,
+    )
+    .await;
     subscriber.table.commit(entry("cors", "*"));
     subscriber.table.commit(entry("added", "1"));
     subscriber.notify("cors").await;
@@ -348,7 +363,11 @@ async fn an_undone_change_is_found_when_only_the_undo_was_lost() {
 /// The same for this process's own write, which the supervisor never sees.
 #[tokio::test(start_paused = true)]
 async fn another_instances_undo_of_a_local_write_is_found() {
-    let subscriber = Subscriber::start(table(&[entry("cors", "https://a.example")]), true).await;
+    let subscriber = Subscriber::start(
+        table(&[entry("cors", "https://a.example")]),
+        Transport::Connects,
+    )
+    .await;
     subscriber.table.cache.apply(entry("cors", "*"));
     one_interval().await;
     assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
@@ -364,7 +383,7 @@ async fn another_instances_undo_of_a_local_write_is_found() {
 async fn a_change_committed_during_the_reconcile_is_found_by_the_next_check() {
     let table = table(&[entry("cors", "*")]);
     *table.late_commit.lock().unwrap() = Some(entry("cors", "https://a.example"));
-    let subscriber = Subscriber::start(table, true).await;
+    let subscriber = Subscriber::start(table, Transport::Connects).await;
     assert_eq!(subscriber.reconciles(), 1);
     one_interval().await;
     assert_eq!(subscriber.reloaded_keys(), [["cors"]]);
@@ -377,7 +396,7 @@ async fn a_change_committed_during_the_reconcile_is_found_by_the_next_check() {
 async fn a_failed_read_retries_only_the_check() {
     use aster_forge_logging::Level;
 
-    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
+    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), Transport::Connects).await;
     subscriber.table.commit(entry("cors", "https://a.example"));
     *subscriber.table.failing_reads.lock().unwrap() = true;
     one_interval().await;
@@ -413,7 +432,7 @@ async fn a_failed_read_retries_only_the_check() {
 /// A failed callback may have applied a part, so it becomes the pending full reconcile.
 #[tokio::test(start_paused = true)]
 async fn a_failed_reload_is_retried_as_a_full_reconcile() {
-    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), true).await;
+    let subscriber = Subscriber::start(table(&[entry("cors", "*")]), Transport::Connects).await;
     subscriber.table.commit(entry("cors", "https://a.example"));
     subscriber.calls.lock().unwrap().failing_reloads = true;
     one_interval().await;
@@ -430,7 +449,7 @@ async fn a_failed_reload_is_retried_as_a_full_reconcile() {
 async fn no_check_runs_while_a_reconcile_retry_is_pending() {
     let table = table(&[entry("cors", "*")]);
     *table.failing_reconciles.lock().unwrap() = true;
-    let subscriber = Subscriber::start(table, true).await;
+    let subscriber = Subscriber::start(table, Transport::Connects).await;
     sleep(CONFIG_CHECK_INTERVAL * 5).await;
     assert!(subscriber.reconciles() > 5);
     assert_eq!(subscriber.table.reads(), 0);
@@ -445,7 +464,7 @@ async fn no_check_runs_while_a_reconcile_retry_is_pending() {
 async fn shutdown_cancels_a_running_check() {
     let table = table(&[entry("cors", "*")]);
     *table.read_time.lock().unwrap() = Duration::from_hours(1);
-    let subscriber = Subscriber::start(table, true).await;
+    let subscriber = Subscriber::start(table, Transport::Connects).await;
     one_interval().await;
     assert_eq!(subscriber.table.reads(), 1);
     tokio::time::timeout(Duration::from_secs(1), subscriber.stop())
@@ -458,7 +477,7 @@ async fn shutdown_cancels_a_running_check() {
 async fn the_check_runs_while_the_transport_is_down() {
     let table = table(&[entry("cors", "*")]);
     table.load_into_cache();
-    let subscriber = Subscriber::start(table, false).await;
+    let subscriber = Subscriber::start(table, Transport::Down).await;
     subscriber.table.commit(entry("cors", "https://a.example"));
     one_interval().await;
     assert_eq!(subscriber.reconciles(), 0);
@@ -472,7 +491,7 @@ async fn the_check_runs_while_the_transport_is_down() {
 async fn slow_reads_leave_time_for_notifications() {
     let table = table(&[entry("cors", "*")]);
     *table.read_time.lock().unwrap() = CONFIG_CHECK_INTERVAL * 2;
-    let subscriber = Subscriber::start(table, true).await;
+    let subscriber = Subscriber::start(table, Transport::Connects).await;
     one_interval().await;
     assert_eq!(subscriber.table.reads(), 1);
     subscriber.notify("cors").await;

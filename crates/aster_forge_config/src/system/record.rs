@@ -7,7 +7,7 @@ use crate::{
     system::{ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility},
 };
 
-use super::value::present_config_value;
+use super::value::{ConfigSensitivity, present_config_value};
 
 /// One stored system configuration row: what `SystemConfigStore` (feature `store`) reads and
 /// writes, what the runtime caches hold, and what admin APIs present. Products build it directly
@@ -78,12 +78,23 @@ pub struct PresentedSystemConfig {
 }
 
 impl SystemConfigEntry {
+    /// The row's `is_sensitive` column as a [`ConfigSensitivity`], for
+    /// [`config_value_audit_string`](crate::system::config_value_audit_string).
+    #[must_use]
+    pub const fn sensitivity(&self) -> ConfigSensitivity {
+        if self.is_sensitive {
+            ConfigSensitivity::Sensitive
+        } else {
+            ConfigSensitivity::NotSensitive
+        }
+    }
+
     /// The row as an API presents it: the value parsed (lossily for historical values, reporting
     /// them to `on_invalid`) and redacted when sensitive.
     #[must_use]
     pub fn present(self, on_invalid: impl FnOnce(&ConfigCoreError)) -> PresentedSystemConfig {
-        let value =
-            present_config_value(self.value_type, self.value, self.is_sensitive, on_invalid);
+        let sensitivity = self.sensitivity();
+        let value = present_config_value(self.value_type, self.value, sensitivity, on_invalid);
         PresentedSystemConfig {
             id: self.id,
             key: self.key,

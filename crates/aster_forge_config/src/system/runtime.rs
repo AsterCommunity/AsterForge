@@ -259,9 +259,13 @@ impl<R> SyncRuntimeConfig<R> {
         let mut guard = self.write_snapshot();
         let key = config.key.clone();
         if config.requires_restart && guard.values.contains_key(&key) {
-            let held = config_changed(guard.values.get(&key), &config);
+            let applied = if config_changed(guard.values.get(&key), &config) {
+                Applied::HeldUntilRestart
+            } else {
+                Applied::Unchanged
+            };
             drop(guard);
-            log_applied(&key, false, held);
+            log_applied(&key, applied);
             return None;
         }
 
@@ -271,7 +275,14 @@ impl<R> SyncRuntimeConfig<R> {
             self.next_revision();
         }
         drop(guard);
-        log_applied(&key, changed, false);
+        log_applied(
+            &key,
+            if changed {
+                Applied::Changed
+            } else {
+                Applied::Unchanged
+            },
+        );
         changed.then_some(RuntimeConfigChange::Upserted(config))
     }
 
@@ -359,9 +370,20 @@ fn log_replaced(changes: &[RuntimeConfigChange], mut restart_required: Vec<Strin
     );
 }
 
+/// What a single-key `apply` did with the key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Applied {
+    Changed,
+    Unchanged,
+    /// The change waits for a restart.
+    HeldUntilRestart,
+}
+
 /// A single-key `apply`'s decision: whether the key changed, or its change waits for a restart, at DEBUG,
 /// and the key's name at TRACE. Never the value.
-fn log_applied(key: &str, changed: bool, restart_required: bool) {
+fn log_applied(key: &str, applied: Applied) {
+    let changed = applied == Applied::Changed;
+    let restart_required = applied == Applied::HeldUntilRestart;
     aster_forge_logging::debug!(changed, restart_required, "runtime config entry applied");
     aster_forge_logging::trace!(key = %key, "runtime config entry applied to key");
 }

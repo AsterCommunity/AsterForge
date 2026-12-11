@@ -103,11 +103,11 @@ aster_forge_config::define_config_group! {
     const ENABLED: bool = ("enabled", || false);
 }
 
-/// A lookup that records every key it is asked for and has `enabled` set to `enabled`.
-fn recording_lookup(enabled: bool) -> impl Fn(&str) -> Option<String> {
+/// A lookup that records every key it is asked for and has `enabled` stored as `enabled`.
+fn recording_lookup(enabled: Switch) -> impl Fn(&str) -> Option<String> {
     move |key: &str| {
         record(key);
-        (key == "enabled" && enabled).then(|| "true".to_string())
+        (key == "enabled" && enabled.get()).then(|| "true".to_string())
     }
 }
 
@@ -159,19 +159,19 @@ fn every_full_validation_entry_obeys_stage_order_and_short_circuits() {
         EntryPoint::RegisteredOrCustomApiValue,
     ] {
         for (input, enabled, expected_stages, expected_value) in [
-            ("text", true, vec![], None),
-            ("NaN", true, vec![], None),
-            ("61", true, vec!["parsed"], None),
-            ("13", true, vec!["parsed"], None),
+            ("text", Switch::from(true), vec![], None),
+            ("NaN", Switch::from(true), vec![], None),
+            ("61", Switch::from(true), vec!["parsed"], None),
+            ("13", Switch::from(true), vec!["parsed"], None),
             (
                 "005",
-                false,
+                Switch::from(false),
                 vec!["parsed", "dependency_called", "enabled"],
                 None,
             ),
             (
                 "005",
-                true,
+                Switch::from(true),
                 vec!["parsed", "dependency_called", "enabled"],
                 Some("5"),
             ),
@@ -190,7 +190,7 @@ fn every_full_validation_entry_obeys_stage_order_and_short_circuits() {
 /// error; output the type stores in the wrong shape is a structural refusal.
 #[test]
 fn setting_and_output_refusals_are_classified() {
-    let lookup = REGISTRY.lookup(recording_lookup(true));
+    let lookup = REGISTRY.lookup(recording_lookup(Switch::from(true)));
     let error = REGISTRY.normalize_value(&lookup, "ttl", "61").unwrap_err();
     let ConfigCoreError::InvalidTypedValue { key, source } = &error else {
         panic!("unexpected {error:?}");
@@ -306,7 +306,7 @@ aster_forge_config::define_config_group! {
 /// store a value its type refuses.
 #[test]
 fn a_definition_without_a_dependency_validator_still_checks_its_type() {
-    let lookup = WITHOUT_VALIDATOR.lookup(recording_lookup(false));
+    let lookup = WITHOUT_VALIDATOR.lookup(recording_lookup(Switch::from(false)));
     assert_eq!(
         WITHOUT_VALIDATOR
             .normalize_value(&lookup, "ttl", "005")

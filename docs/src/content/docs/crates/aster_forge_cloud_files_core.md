@@ -182,7 +182,7 @@ rename/move 使用相同 `CloudItemKey` 的 `Upsert` 表达。core/store 后续�
 
 - ordered changes；
 - `next_cursor`；
-- `has_more`。
+- `PageContinuation::{More, Last}`（`has_more()` 读它）。
 
 `next_cursor` 只有在 batch 和后续 platform effect 已经耐久、可重放后才能成为 active cursor。Batch 3 使用 `ChangeCheckpointStore` 固定了这个两阶段提交顺序。
 

@@ -21,8 +21,8 @@ use crate::system::registry::{ConfigSeedRecord, StoreRegistry};
 use crate::{
     ConfigCoreError, ConfigValueProblem,
     system::{
-        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSource, ConfigVisibility,
-        StorageValue, SystemConfigEntry,
+        CheckedValue, ConfigDefinition, ConfigRegistry, ConfigSensitivity, ConfigSource,
+        ConfigVisibility, StorageValue, SystemConfigEntry,
     },
 };
 
@@ -148,15 +148,6 @@ pub enum ConfigAudience {
     Authenticated,
 }
 
-/// The sensitivity an upsert asks for on a custom key (system keys take the registry's).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ConfigSensitivity {
-    /// Redacted in APIs and audit logs.
-    Sensitive,
-    /// Not redacted. Refused for a row that is already sensitive.
-    NotSensitive,
-}
-
 /// A write of one value.
 #[derive(Clone, Debug)]
 pub struct SystemConfigUpsert {
@@ -198,6 +189,19 @@ pub enum Seeded {
     Inserted,
     /// A row already existed; nothing changed.
     AlreadyPresent,
+}
+
+/// What [`SystemConfigStore::rewrite_value_in`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueRewrite {
+    /// The rewritten value was checked and written.
+    Rewritten,
+    /// The row holds the value the rewrite produced (after normalization): nothing was written.
+    AlreadyStored,
+    /// The rewrite returned `None` for the stored value: nothing was written.
+    Declined,
+    /// `key` has no row: nothing was written.
+    NoRow,
 }
 
 /// The product inputs of [`SystemConfigStore`]: its registry and the system keys it no longer
@@ -543,7 +547,8 @@ impl SystemConfigStore {
     }
 
     /// Rewrites the stored value of `key` in the product's transaction when `rewrite` returns a
-    /// new one, for startup normalization of a stored format. Returns whether it wrote. `rewrite`
+    /// new one, for startup normalization of a stored format, and says what it did
+    /// ([`ValueRewrite`]). `rewrite`
     /// sees the locked row's value, so a value committed concurrently is never overwritten with
     /// the rewrite of an older one, and returns the new value in storage form. The store checks it
     /// with its registry ([`ConfigRegistry::normalize_value`]) in `txn`, against the rows of `txn`
@@ -570,7 +575,7 @@ impl SystemConfigStore {
         txn: &impl InTransaction,
         key: &str,
         rewrite: impl FnOnce(&str) -> Option<String>,
-    ) -> Result<bool> {
+    ) -> Result<ValueRewrite> {
         let registry = self.config.registry;
         if registry.get(key).is_none() {
             return Err(SystemConfigStoreError::UnregisteredSystemKey {
@@ -578,18 +583,18 @@ impl SystemConfigStore {
             });
         }
         let LockedOne::Found(existing) = lock_row(txn, key).await? else {
-            return Ok(false);
+            return Ok(ValueRewrite::NoRow);
         };
         let existing = existing.into_row();
         aster_forge_db::pause_point!("system_config_rewrite.after_lock");
         let Some(rewritten) = rewrite(&existing.value) else {
-            return Ok(false);
+            return Ok(ValueRewrite::Declined);
         };
         let value = check_in(txn, registry, key, &rewritten)
             .await?
             .into_stored();
         if value == existing.value {
-            return Ok(false);
+            return Ok(ValueRewrite::AlreadyStored);
         }
         // After the unchanged return: a stored value already over the cap (a legacy row on
         // `PostgreSQL` or `SQLite`) that normalizes to itself is no rewrite and no startup failure.
@@ -604,7 +609,7 @@ impl SystemConfigStore {
             .exec(txn)
             .await
             .map_err(database)?;
-        Ok(true)
+        Ok(ValueRewrite::Rewritten)
     }
 
     /// Startup seeding: deletes the deprecated keys, inserts every missing default and repairs
@@ -855,7 +860,9 @@ async fn upsert_row(
                     key,
                     value.to_owned(),
                     request.visibility.unwrap_or_default(),
-                    request.sensitivity == Some(ConfigSensitivity::Sensitive),
+                    request
+                        .sensitivity
+                        .unwrap_or(ConfigSensitivity::NotSensitive),
                     now,
                     request.updated_by,
                 )

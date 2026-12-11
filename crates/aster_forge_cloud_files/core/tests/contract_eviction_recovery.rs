@@ -457,7 +457,7 @@ async fn physical_effect_before_marker_crash_is_recovered_by_observation() {
         .await
         .expect("intent should persist before physical work");
 
-    let mut physical = SyntheticPhysicalContent::new(true, false);
+    let mut physical = SyntheticPhysicalContent::provider_cached();
     physical.remove_provider_cache();
     assert!(!physical.provider_cache_present());
     assert_eq!(

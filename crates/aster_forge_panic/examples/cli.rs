@@ -1,6 +1,6 @@
 //! Run with `--json`, `--silent` or `--locatable` to select a public diagnostic policy.
 use aster_forge_panic::{
-    DiagnosticSink, PanicHookConfig, PanicOutput, PublicDiagnostic, StderrFallback,
+    DiagnosticSink, PanicHookConfig, PanicOutput, PrivateReport, PublicDiagnostic, StderrFallback,
 };
 use std::io::{self, Write};
 use std::sync::Arc;
@@ -14,7 +14,7 @@ impl DiagnosticSink for CliJson {
             "{}",
             serde_json::json!({
                 "code": "internal_error", "timestamp": diagnostic.timestamp,
-                "report_written": diagnostic.report_written,
+                "report_written": diagnostic.report == PrivateReport::Written,
             })
         )
     }

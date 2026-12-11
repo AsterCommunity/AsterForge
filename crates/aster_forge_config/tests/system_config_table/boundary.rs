@@ -206,7 +206,7 @@ impl<'a> WriteFixture<'a> {
             let audit_value = config_value_audit_string(
                 saved.value_type,
                 normalized.as_str().to_owned(),
-                saved.is_sensitive,
+                saved.sensitivity(),
                 |_| {},
             );
             txn.execute_raw(Statement::from_sql_and_values(
