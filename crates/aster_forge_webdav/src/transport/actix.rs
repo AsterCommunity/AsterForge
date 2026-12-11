@@ -228,7 +228,7 @@ pub fn convert_header_map(source: &actix_header::HeaderMap) -> Result<HeaderMap,
 /// Returns [`DavBodyError`] when payload reading fails or the body is not empty.
 pub async fn ensure_empty_body(payload: &mut actix_web::web::Payload) -> Result<(), DavBodyError> {
     while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| DavBodyError::ReadFailed)?;
+        let chunk = chunk.map_err(|error| body_read_error(&error))?;
         if !chunk.is_empty() {
             return Err(DavBodyError::BodyNotAllowed);
         }
@@ -247,7 +247,7 @@ pub async fn collect_bounded_body(
 ) -> Result<Vec<u8>, DavBodyError> {
     let mut body = Vec::with_capacity(maximum.min(4096));
     while let Some(chunk) = payload.next().await {
-        let chunk = chunk.map_err(|_| DavBodyError::ReadFailed)?;
+        let chunk = chunk.map_err(|error| body_read_error(&error))?;
         let next_len = body
             .len()
             .checked_add(chunk.len())
@@ -267,12 +267,22 @@ pub async fn collect_bounded_body(
 pub fn body_stream(
     payload: &mut actix_web::web::Payload,
 ) -> impl futures::Stream<Item = Result<bytes::Bytes, DavBodyError>> + '_ {
-    payload.map(|chunk| {
-        chunk.map_err(|error| match error {
-            actix_web::error::PayloadError::Overflow => DavBodyError::BodyTooLarge,
-            _ => DavBodyError::ReadFailed,
-        })
-    })
+    payload.map(|chunk| chunk.map_err(|error| body_read_error(&error)))
+}
+
+/// The body failure of a payload read: over the transport's payload limit is
+/// [`DavBodyError::BodyTooLarge`], as the Axum adapter reports a length limit, and every other
+/// failure is [`DavBodyError::ReadFailed`].
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`PayloadError` is `#[non_exhaustive]`, and its `Http2Payload` variant exists only \
+              with actix-http's `http2` feature, so no list compiles in every build"
+)]
+fn body_read_error(error: &actix_web::error::PayloadError) -> DavBodyError {
+    match error {
+        actix_web::error::PayloadError::Overflow => DavBodyError::BodyTooLarge,
+        _ => DavBodyError::ReadFailed,
+    }
 }
 
 /// Applies an already planned body policy while leaving streaming bodies untouched.

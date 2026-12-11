@@ -117,6 +117,46 @@ async fn bounded_body_accepts_the_exact_limit_and_rejects_one_byte_over() {
     );
 }
 
+async fn payload_failing_with(error: actix_web::error::PayloadError) -> web::Payload {
+    let stream: Pin<
+        Box<dyn futures::Stream<Item = Result<Bytes, actix_web::error::PayloadError>>>,
+    > = Box::pin(futures::stream::iter([Err(error)]));
+    let mut payload = actix_web::dev::Payload::from(stream);
+    let request = actix_web::test::TestRequest::default().to_http_request();
+    web::Payload::from_request(&request, &mut payload)
+        .await
+        .expect("failing test payload should extract")
+}
+
+#[actix_web::test]
+async fn every_body_reader_reports_a_transport_overflow_as_too_large() {
+    use actix_web::error::PayloadError;
+    let cases = [
+        (
+            (|| PayloadError::Overflow) as fn() -> PayloadError,
+            DavBodyError::BodyTooLarge,
+        ),
+        (|| PayloadError::Incomplete(None), DavBodyError::ReadFailed),
+    ];
+    for (error, expected) in cases {
+        let mut payload = payload_failing_with(error()).await;
+        assert_eq!(
+            aster_forge_webdav::transport::actix::ensure_empty_body(&mut payload).await,
+            Err(expected)
+        );
+        let mut payload = payload_failing_with(error()).await;
+        assert_eq!(
+            aster_forge_webdav::transport::actix::collect_bounded_body(&mut payload, 64).await,
+            Err(expected)
+        );
+        let mut payload = payload_failing_with(error()).await;
+        let chunks = aster_forge_webdav::transport::actix::body_stream(&mut payload)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(chunks, [Err(expected)]);
+    }
+}
+
 #[actix_web::test]
 async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves_streams() {
     let snapshot = body_snapshot();
