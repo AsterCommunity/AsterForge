@@ -39,9 +39,9 @@ from rust_syntax import (
     attribute_arguments,
     attribute_path,
     cfg_requires_test,
-    compact,
     descendants,
     enclosing_scopes,
+    has_ancestor,
     is_test_file,
     is_test_item,
     line,
@@ -213,6 +213,21 @@ def site(target: Node) -> str:
     return f"{target.type} in {'::'.join(scopes) or 'the file'}"
 
 
+def cfg_macro_arguments(root: Node) -> list[Node]:
+    """The argument token tree of every `cfg!(..)` call: a call of its own, and one inside another
+    macro's arguments (`assert!(cfg!(test))`, `vec![cfg!(test)]`), where the grammar keeps only
+    tokens. `macro_rules!` bodies are not read (their tokens are a pattern, not code yet)."""
+    found = []
+    for arguments in descendants(root, "token_tree"):
+        bang = arguments.prev_sibling
+        name = bang.prev_sibling if bang is not None else None
+        if bang is None or bang.type != "!" or name is None or text(name) != "cfg":
+            continue
+        if name.type == "identifier" and not has_ancestor(arguments, frozenset({"macro_definition"})):
+            found.append(arguments)
+    return found
+
+
 def violations(path: str, root: Node) -> list[tuple[int, str]]:
     """`(line, site)` for each test-only `cfg` outside test code in one file."""
     found = []
@@ -224,15 +239,13 @@ def violations(path: str, root: Node) -> list[tuple[int, str]]:
         if target is None or target.type in ALLOWED_TARGETS or in_test_code(attribute_item.parent):
             continue
         found.append((line(attribute_item), site(target)))
-    for call in descendants(root, "macro_invocation"):
-        name = call.child_by_field_name("macro")
-        arguments = next((child for child in call.named_children if child.type == "token_tree"), None)
-        if name is None or compact(name) != "cfg" or arguments is None or in_test_code(call):
+    for arguments in cfg_macro_arguments(root):
+        if in_test_code(arguments):
             continue
         groups = token_groups(arguments)
         if len(groups) == 1 and cfg_requires_test(groups[0]):
-            scopes = enclosing_scopes(call, SCOPES)
-            found.append((line(call), f"cfg!(test) in {'::'.join(scopes) or 'the file'}"))
+            scopes = enclosing_scopes(arguments, SCOPES)
+            found.append((line(arguments), f"cfg!(test) in {'::'.join(scopes) or 'the file'}"))
     return sorted(found)
 
 

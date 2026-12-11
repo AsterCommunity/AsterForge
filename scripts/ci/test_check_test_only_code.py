@@ -39,6 +39,8 @@ def sites(source: str, path: str = LIB) -> list[str]:
         "macro_rules! pause_point { ($p:literal) => { #[cfg(test)] let _ = $p; }; }\n",
         # Comments and literals are not code.
         '// #[cfg(test)] fn helper() {}\nconst S: &str = "#[cfg(test)] fn helper() {}";\n',
+        'fn f() { assert!(cfg!(feature = "x")); let s = "cfg!(test)"; }\nmacro_rules! m { () => { cfg!(test) }; }\n',
+        "#[test]\nfn works() { assert!(cfg!(test)); }\n",
     ],
 )
 def test_allowed(source):
@@ -71,6 +73,8 @@ def test_allowed(source):
         ),
         ("#[cfg_attr(test, derive(PartialEq))]\nstruct S;\n", "struct S"),
         ("fn f() {\n    if cfg!(test) {}\n}\n", "cfg!(test) in f"),
+        ("fn f() -> Vec<bool> {\n    vec![cfg!(test)]\n}\n", "cfg!(test) in f"),
+        ("fn f() {\n    assert!(!cfg!(all(test, unix)));\n}\n", "cfg!(test) in f"),
     ],
 )
 def test_refused(source, site):
