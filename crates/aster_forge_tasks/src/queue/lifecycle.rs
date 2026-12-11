@@ -25,7 +25,9 @@ mod event;
 mod next;
 mod state;
 
-pub use effect::{TaskEffects, TaskEnd, TaskLeaseEffect, TaskRefusal, TaskTransition, TaskWake};
+pub use effect::{
+    TaskEffects, TaskLeaseEffect, TaskNotify, TaskOutcome, TaskRefusal, TaskTransition,
+};
 pub use event::TaskEvent;
 pub use state::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskState};
 

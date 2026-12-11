@@ -106,7 +106,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `ManualRetry` | `Failed`（`Manual`）→ `Pending`，attempts 归零 | `NotRetryable`、`NotFailed` |
 | `Purge { finished_before }` | 在边界前结束的任务 → 删除 | `Retained` |
 
-不变量（`queue/lifecycle/tests.rs` 对每个 phase × event 以及从排队任务出发深度 8 的每条序列检查）：过期 token 不改任何东西；结束态只接受 `ManualRetry` 和 `Purge`；`Canceling` 只接受确认和 reclaim，取消请求不会丢；lease 存在当且仅当 `Processing`/`Canceling`；只有 `Claim` 改 token 且恰好 + 1；attempts 只由 `Fail` 增加、只由 `ManualRetry` 归零；`Retry` 只来自自动类且未用完预算；每个 `end: Some(_)` 都落在结束态。
+不变量（`queue/lifecycle/tests.rs` 对每个 phase × event 以及从排队任务出发深度 8 的每条序列检查）：过期 token 不改任何东西；结束态只接受 `ManualRetry` 和 `Purge`；`Canceling` 只接受确认和 reclaim，取消请求不会丢；lease 存在当且仅当 `Processing`/`Canceling`；只有 `Claim` 改 token 且恰好 + 1；attempts 只由 `Fail` 增加、只由 `ManualRetry` 归零；`Retry` 只来自自动类且未用完预算；每个 `outcome: Some(_)` 都落在结束态。
 
 ### 执行器与存储
 

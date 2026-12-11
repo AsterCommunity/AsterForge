@@ -277,12 +277,12 @@ fn check_attempts_and_effects(
 
     // 8. An end is reported exactly when the task finishes now, and names how.
     let ended = !is_terminal(from.phase) && is_terminal(to.phase);
-    assert_eq!(effects.end.is_some(), ended, "{context}");
-    if let Some(end) = effects.end {
+    assert_eq!(effects.outcome.is_some(), ended, "{context}");
+    if let Some(end) = effects.outcome {
         let expected = match to.phase {
-            TaskPhase::Succeeded { .. } => TaskEnd::Succeeded,
-            TaskPhase::Failed { .. } => TaskEnd::Failed,
-            _ => TaskEnd::Canceled,
+            TaskPhase::Succeeded { .. } => TaskOutcome::Succeeded,
+            TaskPhase::Failed { .. } => TaskOutcome::Failed,
+            _ => TaskOutcome::Canceled,
         };
         assert_eq!(end, expected, "{context}");
         assert_eq!(to.phase.finished_at(), Some(now), "{context}");
@@ -304,7 +304,7 @@ fn check_attempts_and_effects(
     };
     assert_eq!(effects.lease, lease, "{context}");
     let woken = is_queued(to.phase) && !is_queued(from.phase);
-    assert_eq!(effects.wake == TaskWake::Consumers, woken, "{context}");
+    assert_eq!(effects.notify == TaskNotify::Consumers, woken, "{context}");
 }
 
 #[test]

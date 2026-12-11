@@ -7,8 +7,8 @@ use aster_forge_utils::time::LATEST_STORABLE;
 use chrono::{DateTime, Utc};
 
 use super::{
-    ProcessingToken, TaskEffects, TaskEnd, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskPhase,
-    TaskRefusal, TaskState, TaskTransition, TaskWake,
+    ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
+    TaskOutcome, TaskPhase, TaskRefusal, TaskState, TaskTransition,
 };
 use crate::{LeaseTtl, TaskRetryClass};
 
@@ -34,7 +34,7 @@ impl TaskState {
                     self.applied(
                         TaskPhase::Succeeded { finished_at: now },
                         self.attempts,
-                        ended(TaskWake::Nobody, Some(TaskEnd::Succeeded)),
+                        ended(TaskNotify::Nobody, Some(TaskOutcome::Succeeded)),
                     )
                 })
             }
@@ -51,7 +51,7 @@ impl TaskState {
                     self.applied(
                         TaskPhase::Retry { due: now },
                         self.attempts,
-                        ended(TaskWake::Consumers, None),
+                        ended(TaskNotify::Consumers, None),
                     )
                 })
             }
@@ -101,8 +101,8 @@ impl TaskState {
             },
             effects: TaskEffects {
                 lease: TaskLeaseEffect::Taken,
-                wake: TaskWake::Nobody,
-                end: None,
+                notify: TaskNotify::Nobody,
+                outcome: None,
             },
         }
     }
@@ -121,8 +121,8 @@ impl TaskState {
                 self.attempts,
                 TaskEffects {
                     lease: TaskLeaseEffect::Renewed,
-                    wake: TaskWake::Nobody,
-                    end: None,
+                    notify: TaskNotify::Nobody,
+                    outcome: None,
                 },
             ),
             Err(refusal) => TaskTransition::Refused(refusal),
@@ -143,7 +143,7 @@ impl TaskState {
                     due: retry_due(now, retry_delay),
                 },
                 attempts,
-                ended(TaskWake::Consumers, None),
+                ended(TaskNotify::Consumers, None),
             )
         } else {
             self.applied(
@@ -152,7 +152,7 @@ impl TaskState {
                     retry: TaskFailureRetry::of(class),
                 },
                 attempts,
-                ended(TaskWake::Nobody, Some(TaskEnd::Failed)),
+                ended(TaskNotify::Nobody, Some(TaskOutcome::Failed)),
             )
         }
     }
@@ -165,7 +165,7 @@ impl TaskState {
             TaskPhase::Canceling { .. } => self.applied(
                 TaskPhase::Canceled { finished_at: now },
                 self.attempts,
-                ended(TaskWake::Nobody, Some(TaskEnd::Canceled)),
+                ended(TaskNotify::Nobody, Some(TaskOutcome::Canceled)),
             ),
             TaskPhase::Processing { .. } => TaskTransition::Refused(TaskRefusal::NotRequested),
             TaskPhase::Pending { .. } | TaskPhase::Retry { .. } => {
@@ -178,17 +178,17 @@ impl TaskState {
     }
 
     fn request_cancel(&self, now: DateTime<Utc>) -> TaskTransition {
-        let unchanged = |end| TaskEffects {
+        let unchanged = |outcome| TaskEffects {
             lease: TaskLeaseEffect::Unchanged,
-            wake: TaskWake::Nobody,
-            end,
+            notify: TaskNotify::Nobody,
+            outcome,
         };
         match self.phase {
             // Nobody holds it: it ends now.
             TaskPhase::Pending { .. } | TaskPhase::Retry { .. } => self.applied(
                 TaskPhase::Canceled { finished_at: now },
                 self.attempts,
-                unchanged(Some(TaskEnd::Canceled)),
+                unchanged(Some(TaskOutcome::Canceled)),
             ),
             // Its worker stops at its next checkpoint or heartbeat and acknowledges it.
             TaskPhase::Processing { lease_expires_at } => self.applied(
@@ -215,8 +215,8 @@ impl TaskState {
                 0,
                 TaskEffects {
                     lease: TaskLeaseEffect::Unchanged,
-                    wake: TaskWake::Consumers,
-                    end: None,
+                    notify: TaskNotify::Consumers,
+                    outcome: None,
                 },
             ),
             TaskPhase::Failed {
@@ -267,11 +267,11 @@ impl TaskState {
 }
 
 /// The effects of a worker outcome: the lease ends.
-const fn ended(wake: TaskWake, end: Option<TaskEnd>) -> TaskEffects {
+const fn ended(notify: TaskNotify, outcome: Option<TaskOutcome>) -> TaskEffects {
     TaskEffects {
         lease: TaskLeaseEffect::Ended,
-        wake,
-        end,
+        notify,
+        outcome,
     }
 }
 

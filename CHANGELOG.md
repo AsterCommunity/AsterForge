@@ -76,7 +76,7 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **The task lifecycle as one explicit state machine, in a Forge-owned table (`aster_forge_tasks`,
   #695)** — `TaskState::next(&event, now)` is the only transition function of a queued task
-  (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `TaskEffects`, `ProcessingToken`,
+  (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `TaskEffects` with `TaskLeaseEffect`, `TaskNotify` and `TaskOutcome`, `ProcessingToken`,
   `TaskFailureRetry`): claim, heartbeat, progress, success, failure with its retry decision,
   release, cancellation request and acknowledgement, operator retry and retention, each with its
   refusal (a stale token, a pending cancellation that is never overwritten, a lease not ended).

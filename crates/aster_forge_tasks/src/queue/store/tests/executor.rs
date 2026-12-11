@@ -14,8 +14,8 @@ use super::*;
 use crate::queue::store::apply::{Applied, FailureWrite, ProgressWrite, TaskChange};
 use crate::queue::store::claim::LaneClaim;
 use crate::{
-    LeaseTtl, ProcessingToken, TaskEffects, TaskEnd, TaskFailureRetry, TaskLeaseEffect, TaskPhase,
-    TaskRefusal, TaskRetryClass, TaskWake,
+    LeaseTtl, ProcessingToken, TaskEffects, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
+    TaskOutcome, TaskPhase, TaskRefusal, TaskRetryClass,
 };
 
 const LEASE: LeaseTtl = LeaseTtl::secs::<60>();
@@ -201,8 +201,8 @@ async fn a_worker_renews_records_progress_and_succeeds(backend: Backend) {
         effects,
         TaskEffects {
             lease: TaskLeaseEffect::Ended,
-            wake: TaskWake::Nobody,
-            end: Some(TaskEnd::Succeeded)
+            notify: TaskNotify::Nobody,
+            outcome: Some(TaskOutcome::Succeeded)
         }
     );
     assert_eq!(done.state.attempts, 0, "a success counts no failure");
@@ -237,8 +237,8 @@ async fn failures_retry_within_the_budget_then_fail(backend: Backend) {
         "the code is cut to its column"
     );
     assert_eq!(retry.row.last_error.as_deref(), Some("network down"));
-    assert_eq!(effects.wake, TaskWake::Consumers);
-    assert_eq!(effects.end, None);
+    assert_eq!(effects.notify, TaskNotify::Consumers);
+    assert_eq!(effects.outcome, None);
 
     let none = tasks
         .at(at(16))
@@ -258,7 +258,7 @@ async fn failures_retry_within_the_budget_then_fail(backend: Backend) {
     );
     assert_eq!(failed.state.attempts, 2);
     assert_eq!(failed.row.failure_retry.as_deref(), Some("manual"));
-    assert_eq!(effects.end, Some(TaskEnd::Failed));
+    assert_eq!(effects.outcome, Some(TaskOutcome::Failed));
     tasks.close().await;
 }
 
@@ -323,7 +323,7 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
             ),
             (None, None, None, None)
         );
-        assert_eq!(effects.wake, TaskWake::Consumers);
+        assert_eq!(effects.notify, TaskNotify::Consumers);
         let reclaimed = claim_one(&tasks, at(4), "render").await;
         assert_eq!(reclaimed.row.id, queued.row.id);
         assert_eq!(
@@ -366,8 +366,8 @@ async fn a_release_requeues_without_an_attempt(backend: Backend) {
         effects,
         TaskEffects {
             lease: TaskLeaseEffect::Ended,
-            wake: TaskWake::Consumers,
-            end: None
+            notify: TaskNotify::Consumers,
+            outcome: None
         }
     );
     assert_eq!(
@@ -388,7 +388,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
         canceled.state.phase,
         TaskPhase::Canceled { finished_at: at(1) }
     );
-    assert_eq!(effects.end, Some(TaskEnd::Canceled));
+    assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));
     assert_eq!(
         refused(&tasks, at(2), queued.row.id, &TaskChange::RequestCancel).await,
         TaskRefusal::AlreadyRequested
@@ -406,7 +406,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
         },
         "the lease stays"
     );
-    assert_eq!(effects.end, None);
+    assert_eq!(effects.outcome, None);
     for change in [
         TaskChange::Heartbeat {
             token,
@@ -472,7 +472,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
             finished_at: at(63)
         }
     );
-    assert_eq!(effects.end, Some(TaskEnd::Canceled));
+    assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));
     tasks.close().await;
 }
 

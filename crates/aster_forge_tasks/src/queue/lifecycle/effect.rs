@@ -74,10 +74,10 @@ pub struct TaskEffects {
     /// What happens to the worker's lease.
     pub lease: TaskLeaseEffect,
     /// Whether consumers are woken after the commit.
-    pub wake: TaskWake,
+    pub notify: TaskNotify,
     /// The task ended: the kind's `on_finished_in` runs in the transaction, and the lease's
     /// scratch directory is removed after the commit.
-    pub end: Option<TaskEnd>,
+    pub outcome: Option<TaskOutcome>,
 }
 
 /// What a transition does to the worker's lease.
@@ -95,7 +95,7 @@ pub enum TaskLeaseEffect {
 
 /// Whether consumers are woken after the commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TaskWake {
+pub enum TaskNotify {
     /// The transition queued work: notify the consumers.
     Consumers,
     /// Nothing new to claim.
@@ -104,7 +104,7 @@ pub enum TaskWake {
 
 /// How a task ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TaskEnd {
+pub enum TaskOutcome {
     /// It succeeded.
     Succeeded,
     /// It failed for good.
@@ -113,7 +113,7 @@ pub enum TaskEnd {
     Canceled,
 }
 
-impl TaskEnd {
+impl TaskOutcome {
     /// The stable lowercase name, logged and recorded as the transition's `status`.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

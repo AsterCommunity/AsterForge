@@ -121,7 +121,7 @@ fn outcomes() {
     let (state, effects) =
         applied(processing().next(&TaskEvent::Succeed { token: token(3) }, at(5)));
     assert_eq!(state.phase, TaskPhase::Succeeded { finished_at: at(5) });
-    assert_eq!(effects.end, Some(TaskEnd::Succeeded));
+    assert_eq!(effects.outcome, Some(TaskOutcome::Succeeded));
     assert_eq!(
         refused(canceling().next(&TaskEvent::Succeed { token: token(3) }, at(5))),
         TaskRefusal::CancellationRequested
@@ -137,7 +137,7 @@ fn outcomes() {
     let (state, effects) = applied(processing().next(&fail(TaskRetryClass::Auto, 3), at(5)));
     assert_eq!(state.phase, TaskPhase::Retry { due: at(35) });
     assert_eq!(state.attempts, 2);
-    assert_eq!(effects.wake, TaskWake::Consumers);
+    assert_eq!(effects.notify, TaskNotify::Consumers);
     // Attempt 2 of 2: the budget is spent; an automatic class still allows a manual retry.
     let (state, effects) = applied(processing().next(&fail(TaskRetryClass::Auto, 2), at(5)));
     assert_eq!(
@@ -147,7 +147,7 @@ fn outcomes() {
             retry: TaskFailureRetry::Manual
         }
     );
-    assert_eq!(effects.end, Some(TaskEnd::Failed));
+    assert_eq!(effects.outcome, Some(TaskOutcome::Failed));
     let (state, _) = applied(processing().next(&fail(TaskRetryClass::Never, 3), at(5)));
     assert_eq!(
         state.phase,
@@ -179,7 +179,7 @@ fn cancellation() {
     let acknowledge = TaskEvent::AcknowledgeCancel { token: token(3) };
     let (state, effects) = applied(canceling().next(&acknowledge, at(5)));
     assert_eq!(state.phase, TaskPhase::Canceled { finished_at: at(5) });
-    assert_eq!(effects.end, Some(TaskEnd::Canceled));
+    assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));
     assert_eq!(
         refused(processing().next(&acknowledge, at(5))),
         TaskRefusal::NotRequested
@@ -192,11 +192,11 @@ fn cancellation() {
             lease_expires_at: at(60)
         }
     );
-    assert_eq!(effects.end, None);
+    assert_eq!(effects.outcome, None);
     let (state, effects) =
         applied(queued(TaskPhase::Pending { due: at(9) }).next(&TaskEvent::RequestCancel, at(5)));
     assert_eq!(state.phase, TaskPhase::Canceled { finished_at: at(5) });
-    assert_eq!(effects.end, Some(TaskEnd::Canceled));
+    assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));
     assert_eq!(
         refused(canceling().next(&TaskEvent::RequestCancel, at(5))),
         TaskRefusal::AlreadyRequested
@@ -222,7 +222,7 @@ fn manual_retry_and_purge() {
         applied(failed(TaskFailureRetry::Manual).next(&TaskEvent::ManualRetry, at(5)));
     assert_eq!(state.phase, TaskPhase::Pending { due: at(5) });
     assert_eq!(state.attempts, 0);
-    assert_eq!(effects.wake, TaskWake::Consumers);
+    assert_eq!(effects.notify, TaskNotify::Consumers);
     assert_eq!(
         refused(failed(TaskFailureRetry::Never).next(&TaskEvent::ManualRetry, at(5))),
         TaskRefusal::NotRetryable
