@@ -10,7 +10,7 @@ use aster_forge_validation::identity::username::Username;
 use super::audit::AccountEvent;
 use super::event::Need;
 use super::state::{Password, State};
-use crate::accounts::{AccountStatus, NewAccount};
+use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
 
 /// A decision of [`super::next`] on an event it borrows for `'e` (a [`Need`] holds the slot
@@ -125,9 +125,12 @@ pub enum Allowances {
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
-    /// The account's row inserted, active and assumed, with the password and whether a change of
-    /// it is due: the first write of a creation, which gives the lock every later one takes.
-    Create(&'a NewAccount<'a>),
+    /// The account's row inserted, active and assumed, with the creation's name, address and
+    /// password: the first write of a creation, which gives the lock every later one takes.
+    Create {
+        /// Whether a change of the password is due (`Temporary`), or not (`Set`).
+        must_change_password: bool,
+    },
     /// A password change is due: the password becomes `to` (`Temporary`, or `NoneMustChange` for
     /// an account without one).
     RequirePasswordChange {

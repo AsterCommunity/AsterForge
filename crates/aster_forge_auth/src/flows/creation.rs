@@ -10,11 +10,11 @@ use super::execute::Executed;
 use super::hooks::AccountHooks;
 use super::policy::PasswordSignIn;
 use crate::AuthTxn;
-use crate::accounts::lifecycle::{self, Decision, Event, State, Write};
 #[cfg(doc)]
-use crate::accounts::lifecycle::{AccountEvent, AdminAction};
+use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{self, Decision, Event, State, Write};
 use crate::accounts::{Created, CreatedRow, NewAccount, NewRow, NewlyCreated};
-use crate::sessions::{Actor, ActorLock};
+use crate::sessions::{Actor, ActorLock, Recency};
 use crate::stage::{NoAccount, Open};
 
 impl<H: AccountHooks> AccountFlows<H> {
@@ -26,19 +26,29 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// 1. Refused while password sign-in is off, before anything, as
     ///    [`Self::register_in`] is: [`FlowError::Disabled`].
     /// 2. `by` is locked and its session judged under the lock, as
-    ///    `AccountStore::lock_for_admin` judges it (any live session): an ended one is
-    ///    [`Created::SignInAgain`]. [`Actor::Offline`] is the server's command line (the first
-    ///    administrator, a recovery), which access to the server's database authorizes.
+    ///    `AccountStore::lock_for_admin` judges it, with the `recency` the product asks for
+    ///    (`Recent`, as for a temporary password: the creation sets a password the administrator
+    ///    knows): an ended session, or one not as recent as asked, is [`Created::SignInAgain`].
+    ///    [`Actor::Offline`] is the server's command line (the first administrator, a recovery),
+    ///    which access to the server's database authorizes; it has no sign-in and ignores
+    ///    `recency`.
     /// 3. The username is claimed and the account inserted, without a read first:
     ///    [`Created::UsernameTaken`], [`Created::EmailTaken`].
-    /// 4. The creation is audited ([`AccountEvent::Administered`] with [`AdminAction::Create`],
-    ///    `FlowAudit::actor` the acting account, `None` for the command line).
+    /// 4. The creation is audited ([`AccountEvent::CreatedByAdministrator`], `FlowAudit::actor`
+    ///    the acting account, `None` for the command line).
     ///
     /// Who may create accounts is the product's rule, checked by its route before it calls this
     /// (the administrator's role, say); there is no hook for it. Write the product's own rows of
     /// the new account (its profile, its role) with [`Created::Held`]'s witness, in the same
     /// transaction. One creation per transaction: after a taken name or address, end the
     /// transaction promptly.
+    ///
+    /// With [`Actor::Session`] the claim of the name waits with the administrator's account
+    /// locked. When that name is the administrator's own and its registration's hold has expired
+    /// but is not released yet, the claim can meet [`Self::delete_unactivated`] releasing it,
+    /// which holds the hold and waits for the account: the database breaks that cycle, and the
+    /// side it picks fails with a retryable error ([`FlowError::is_retryable`]); retry the
+    /// creation (the name is taken either way).
     ///
     /// The store's creation is crate-private:
     ///
@@ -60,6 +70,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         auth: AuthTxn<'t, Open, NoAccount>,
         by: &'f Actor<'f>,
         new: NewAccount<'f>,
+        recency: Recency,
         context: &'f H::Context,
     ) -> impl Future<Output = Result<Created<'t>, FlowError<H::Error>>> + Send + 'f {
         // A plain `fn` around an `async move` block: an `async fn` keeps each argument twice.
@@ -71,7 +82,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             // Decided and inserted in a block that yields the executor's future: the decision
             // and the insert are gone from this future before its await.
             let rest = {
-                let actor = match inner.accounts.lock_actor_in(&auth, by).await? {
+                let actor = match inner.accounts.lock_actor_in(&auth, by, recency).await? {
                     ActorLock::Locked(actor) => actor,
                     ActorLock::SignInAgain => return Ok(Created::SignInAgain),
                 };
@@ -81,12 +92,21 @@ impl<H: AccountHooks> AccountFlows<H> {
                     return Err(FlowError::LifecycleMismatch);
                 };
                 // The creation's one write is the insert, which gives the lock the executor
-                // writes the rest under.
-                if transition.effects.writes != [Write::Create(&new)] {
+                // writes the rest under: the row as `next` decided it.
+                let &[
+                    Write::Create {
+                        must_change_password,
+                    },
+                ] = transition.effects.writes.as_slice()
+                else {
                     return Err(FlowError::LifecycleMismatch);
-                }
+                };
                 transition.effects.writes.clear();
-                let created = match inner.accounts.create_row(auth, NewRow::from(new)).await? {
+                let row = NewRow {
+                    must_change_password,
+                    ..NewRow::from(new)
+                };
+                let created = match inner.accounts.create_row(auth, row).await? {
                     CreatedRow::Held(created) => created,
                     CreatedRow::UsernameTaken(_) => return Ok(Created::UsernameTaken),
                     CreatedRow::EmailTaken { taken, .. } => return Ok(Created::EmailTaken(taken)),

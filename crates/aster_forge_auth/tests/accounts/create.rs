@@ -1,4 +1,5 @@
-//! `AccountStore::create`: the new row, taken keys and concurrent registrations.
+//! The store's one writer of a new account (`AccountStore::create_row`, through
+//! `accounts::test_support::create_account`): the new row, taken keys and concurrent registrations.
 
 use super::*;
 
@@ -255,8 +256,8 @@ pub(super) async fn concurrent_creates_of_one_address_have_one_winner(backend: B
     race_on(backend, Shared::Email).await;
 }
 
-/// Rows written with explicit ids ahead of the table's id sequence (a copy that did not set it,
-/// on `PostgreSQL`) never make a registration a taken name or address: `create` tries again with
+/// Rows written with explicit ids ahead of the table's id sequence (a copy that did not set it, on
+/// `PostgreSQL`) never make a registration a taken name or address: `create_row` tries again with
 /// new keys, and when both attempts meet such rows the error is retryable, and a later attempt
 /// passes them. `MySQL` and `SQLite` move their counters past explicit ids, so there the first
 /// attempt succeeds.

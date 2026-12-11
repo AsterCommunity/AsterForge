@@ -293,10 +293,11 @@ fn every(
 fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
     match event {
         Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
-        Event::Create(_) => vec![AdminAction::Create],
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::RemoveUnactivated { .. } | Event::FinishAccessReview => Vec::new(),
+        Event::Create(_) | Event::RemoveUnactivated { .. } | Event::FinishAccessReview => {
+            Vec::new()
+        }
     }
 }
 
@@ -474,8 +475,10 @@ fn creation_invariants(
     assert_eq!(
         transition.effects,
         Effects {
-            writes: vec![Write::Create(new)],
-            audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
+            writes: vec![Write::Create {
+                must_change_password: new.must_change_password,
+            }],
+            audits: vec![Audit::of(AccountEvent::CreatedByAdministrator)],
             ..Effects::default()
         },
         "{}",
@@ -572,7 +575,7 @@ fn writes_invariants(
                 assert_eq!(after.access_review, AccessReview::Done, "{}", context());
             }
             Write::Rename(_) => {}
-            Write::Create(_) => panic!("only a creation inserts: {}", context()),
+            Write::Create { .. } => panic!("only a creation inserts: {}", context()),
         }
     }
 }

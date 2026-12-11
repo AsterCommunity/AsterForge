@@ -511,7 +511,7 @@ async fn name_taken(world: &World, name: &str) -> bool {
 }
 
 /// Inserts a hold on `name` until `until`, as a registration with a taken address leaves one.
-async fn seed_hold(world: &World, name: &str, until: DateTime<Utc>) {
+pub(super) async fn seed_hold(world: &World, name: &str, until: DateTime<Utc>) {
     let backend = world.db.get_database_backend();
     let placeholders = if backend == DatabaseBackend::Postgres {
         "$1, $2"

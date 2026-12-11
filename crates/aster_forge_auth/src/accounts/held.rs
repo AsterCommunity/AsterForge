@@ -94,8 +94,8 @@ pub enum Created<'t> {
     /// A live account has the address. Nothing but the claim's placeholder was written: answer
     /// "already in use" (an administrator sees the address anyway).
     EmailTaken(TakenAddress<'t>),
-    /// The acting administrator's session has ended, or it may no longer sign in. Nothing was
-    /// written.
+    /// The acting administrator's session has ended, its sign-in is not as recent as the
+    /// product asked, or it may no longer sign in. Nothing was written.
     SignInAgain,
 }
 

@@ -386,9 +386,9 @@ fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
 
 fn write_name(write: &Write<'_>) -> String {
     match write {
-        Write::Create(new) => {
-            format!("Create(must_change_password: {})", new.must_change_password)
-        }
+        Write::Create {
+            must_change_password,
+        } => format!("Create(must_change_password: {must_change_password})"),
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
         Write::Rename(_) => "Rename".to_owned(),
         Write::Email { standing, .. } => format!("Email({standing:?})"),

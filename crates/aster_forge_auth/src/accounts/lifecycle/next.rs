@@ -104,8 +104,10 @@ fn create<'a>(new: &'a NewAccount<'a>) -> Decision<'static, 'a> {
             access_review: AccessReview::Done,
         }),
         effects: Effects {
-            writes: vec![Write::Create(new)],
-            audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
+            writes: vec![Write::Create {
+                must_change_password: new.must_change_password,
+            }],
+            audits: vec![Audit::of(AccountEvent::CreatedByAdministrator)],
             ..Effects::default()
         },
     })

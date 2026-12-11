@@ -92,7 +92,7 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
             password: &password,
             must_change_password: false,
         };
-        let creation = flows.create_account_in(auth, &Actor::Offline, new, &"admin");
+        let creation = flows.create_account_in(auth, &Actor::Offline, new, Recency::Any, &"admin");
         let size = std::mem::size_of_val(&creation);
         let Created::Held(_) = creation.await? else {
             panic!("created");

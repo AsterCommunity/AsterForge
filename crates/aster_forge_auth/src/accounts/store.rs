@@ -148,6 +148,13 @@ impl AccountStore {
     /// The first account created here also records that an account existed
     /// ([`Self::any_ever_in`]), in the same transaction.
     ///
+    /// `auth` is at `Open`, `NoAccount`: no lock of the account flows' order is taken yet, with one
+    /// exception the witness does not record. An administrator's creation
+    /// (`AccountFlows::create_account_in`) locks the acting administrator's account and session
+    /// first (`lock_actor_in`, which leaves the witness here), so its claim can wait with an
+    /// account locked: the one creation that can meet `AccountFlows::delete_unactivated` in a
+    /// cycle the database breaks (see there).
+    ///
     /// One creation per transaction: a refusal consumes the witness, and the transaction still
     /// holds the claim and the row of the account that has the name or address. Only the
     /// product's own SQL ([`TakenAddress::auth`]) can run in it after a taken address; end it

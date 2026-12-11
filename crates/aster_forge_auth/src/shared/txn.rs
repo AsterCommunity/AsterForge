@@ -18,7 +18,10 @@ use sea_orm::DatabaseConnection;
 /// The stages of the global lock order, in order, and who holds the account.
 pub mod stage {
     /// A transaction that has not locked anything yet. Anonymous flows (a password reset
-    /// requested for an address, say) advance from here without an account.
+    /// requested for an address, say) advance from here without an account. One flow stays here
+    /// with an account locked: an administrator's creation (`AccountFlows::create_account_in`,
+    /// feature `flows`) locks the acting administrator's account, then claims and inserts the new
+    /// one from this stage.
     #[derive(Debug)]
     pub struct Open;
     /// The product holds the lock on the account's row.

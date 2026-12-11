@@ -1,6 +1,6 @@
 //! The accounts set, the table's byte-exact columns and rows the store never writes.
 
-/// The username hold table every `create` claims its name in.
+/// The username hold table every creation (`AccountStore::create_row`) claims its name in.
 const HOLDS: &str = "aster_forge_auth_username_holds";
 /// The table whose one row says an account was created or imported once.
 const FIRST_ACCOUNT: &str = "aster_forge_auth_first_account";

@@ -102,7 +102,7 @@ impl From<RowStanding> for EmailStanding {
 /// (`AccountFlows::create_account_in`, feature `flows`). A registration goes through
 /// `AccountFlows::register_in`, which also chooses whether it awaits activation. The store
 /// generates its id and public id. `Debug` hides the address and the hash.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct NewAccount<'a> {
     /// The username, unique among all accounts that ever existed.
     pub username: &'a Username,

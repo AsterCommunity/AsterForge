@@ -6,9 +6,9 @@ use std::pin::Pin;
 
 use aster_forge_auth::accounts::{AccountStatus, Created, EmailStanding, NewAccount};
 use aster_forge_auth::flows::FlowError;
-use aster_forge_auth::sessions::{Actor, SessionProof};
+use aster_forge_auth::sessions::{Actor, Recency, SessionProof};
 
-use super::admin::{admin_events, administer, sessions, sign_in};
+use super::admin::{administer, sessions, sign_in};
 use super::registration::{PASSWORD, find};
 use super::reset::signs_in;
 use super::*;
@@ -21,6 +21,7 @@ pub(super) fn cases(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
     Box::pin(async move {
         the_command_line_creates_an_assumed_account(backend).await;
         the_administrator_is_judged_and_audited(backend).await;
+        the_product_chooses_the_recency_of_the_sign_in(backend).await;
         password_sign_in_off_refuses_a_creation(backend).await;
         a_refused_creation_writes_no_account(backend).await;
     })
@@ -41,6 +42,7 @@ async fn create(
     world: &World,
     flows: &AccountFlows<Hooks>,
     actor: &Actor<'_>,
+    recency: Recency,
     username: &str,
     email: &str,
     must_change_password: bool,
@@ -58,7 +60,10 @@ async fn create(
             must_change_password,
         };
         Ok::<_, FlowError<HookFailed>>(
-            match flows.create_account_in(auth, actor, new, &"admin").await? {
+            match flows
+                .create_account_in(auth, actor, new, recency, &"admin")
+                .await?
+            {
                 Created::Held(created) => {
                     let locked = created.auth().account() == created.account().id();
                     Made::New(created.account().clone(), locked)
@@ -81,7 +86,9 @@ async fn admin_audits(world: &World) -> Vec<(AccountEvent, i64)> {
         .filter(|(event, _, _)| {
             matches!(
                 event,
-                AccountEvent::Administered(_) | AccountEvent::AdministrationRefused(_)
+                AccountEvent::CreatedByAdministrator
+                    | AccountEvent::Administered(_)
+                    | AccountEvent::AdministrationRefused(_)
             )
         })
         .map(|(event, user, _)| (event, user.get()))
@@ -124,6 +131,7 @@ async fn the_command_line_creates_an_assumed_account(backend: Backend) {
         &world,
         &flows,
         &Actor::Offline,
+        Recency::Any,
         "carol",
         "carol@example.com",
         true,
@@ -151,15 +159,13 @@ async fn the_command_line_creates_an_assumed_account(backend: Backend) {
     // No actor: the test product's audit row names the account itself.
     assert_eq!(
         admin_audits(&world).await,
-        [(
-            AccountEvent::Administered(AdminAction::Create),
-            carol.id().get()
-        )]
+        [(AccountEvent::CreatedByAdministrator, carol.id().get())]
     );
     let Made::New(dave, _) = create(
         &world,
         &flows,
         &Actor::Offline,
+        Recency::Any,
         "dave",
         "dave@example.com",
         false,
@@ -188,6 +194,7 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
         &world,
         &flows,
         &Actor::Session(&proof),
+        Recency::Any,
         "carol",
         "carol@example.com",
         false,
@@ -198,7 +205,7 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
     };
     assert_eq!(
         admin_audits(&world).await,
-        [(AccountEvent::Administered(AdminAction::Create), 9)],
+        [(AccountEvent::CreatedByAdministrator, 9)],
         "the administrator is the actor"
     );
     // The administrator's sessions end: its proof no longer creates.
@@ -208,6 +215,7 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
         &world,
         &flows,
         &Actor::Session(&proof),
+        Recency::Any,
         "dave",
         "dave@example.com",
         false,
@@ -222,9 +230,13 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
     );
     assert_eq!(find(&world, "dave").await, None);
     assert_eq!(
-        admin_events(&world.audits().await),
+        admin_audits(&world)
+            .await
+            .into_iter()
+            .map(|(event, _)| event)
+            .collect::<Vec<_>>(),
         [
-            AccountEvent::Administered(AdminAction::Create),
+            AccountEvent::CreatedByAdministrator,
             AccountEvent::Administered(AdminAction::EndSessions),
         ],
         "only carol's creation and the sign-out"
@@ -234,6 +246,68 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
             .await
             .is_some_and(|live| live == carol)
     );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The product chooses how recent the administrator's sign-in must be, as for its other changes
+/// (`lock_for_admin`): a fresh session creates with `Recent`; an hour later the same session is
+/// asked to sign in again with `Recent`, nothing written (no row, no claim, no audit), and still
+/// creates with `Any`.
+async fn the_product_chooses_the_recency_of_the_sign_in(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 9, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (token, _) = sign_in(&world, &sessions, 9).await;
+    let live = sessions.live(&token).await.expect("live").expect("live");
+    let proof = SessionProof::new(&live).expect("a full session");
+    let (flows, _worker) = world.flows();
+    let by = Actor::Session(&proof);
+    let fresh = create(
+        &world,
+        &flows,
+        &by,
+        Recency::Recent,
+        "carol",
+        "carol@example.com",
+        false,
+    )
+    .await
+    .expect("created");
+    assert!(matches!(fresh, Made::New(..)), "{fresh:?}");
+    world.clock.set(at(T0 + 3_600));
+    let before = (rows(&world).await, admin_audits(&world).await);
+    let stale = create(
+        &world,
+        &flows,
+        &by,
+        Recency::Recent,
+        "dave",
+        "dave@example.com",
+        false,
+    )
+    .await
+    .expect("answered");
+    assert!(matches!(stale, Made::SignInAgain), "{stale:?}");
+    assert_eq!(
+        (rows(&world).await, admin_audits(&world).await),
+        before,
+        "nothing written: no row, no claim, no audit"
+    );
+    assert_eq!(find(&world, "dave").await, None);
+    let any = create(
+        &world,
+        &flows,
+        &by,
+        Recency::Any,
+        "dave",
+        "dave@example.com",
+        false,
+    )
+    .await
+    .expect("created");
+    assert!(matches!(any, Made::New(..)), "{any:?}");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -248,6 +322,7 @@ async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
         &world,
         &flows,
         &Actor::Offline,
+        Recency::Any,
         "carol",
         "carol@example.com",
         false,
@@ -272,6 +347,7 @@ async fn a_refused_creation_writes_no_account(backend: Backend) {
         &world,
         &flows,
         &Actor::Offline,
+        Recency::Any,
         "user9",
         "other@example.com",
         false,
@@ -283,6 +359,7 @@ async fn a_refused_creation_writes_no_account(backend: Backend) {
         &world,
         &flows,
         &Actor::Offline,
+        Recency::Any,
         "carol",
         "user9@example.com",
         false,
@@ -300,6 +377,7 @@ async fn a_refused_creation_writes_no_account(backend: Backend) {
         &world,
         &flows,
         &Actor::Offline,
+        Recency::Any,
         "dave",
         "dave@example.com",
         false,
@@ -314,4 +392,175 @@ async fn a_refused_creation_writes_no_account(backend: Backend) {
     assert_eq!(admin_audits(&world).await, []);
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// An administrator creating an account with its own name while the upkeep releases that name's
+/// expired hold (`PostgreSQL` and `MySQL`): the creation holds the administrator's account and
+/// waits for the hold, the release holds the hold and waits for the account. The database breaks
+/// the cycle, and the side it picks fails with a retryable error: the creation answers "taken" or
+/// fails retryably, and the hold is released by this run (its release retries) or, if this run
+/// skipped or lost it, by the next one. The administrator keeps the account and its name.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_creation_meeting_the_release_of_its_name_is_retryable(backend: Backend) {
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
+    use database_support::independent_connections;
+
+    use super::admin::find_account;
+    use super::unactivated::{limit, seed_hold};
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 9, "proven", "active").await;
+    let sessions = sessions(&world).await;
+    let (token, _) = sign_in(&world, &sessions, 9).await;
+    let live = sessions.live(&token).await.expect("live").expect("live");
+    let proof = SessionProof::new(&live).expect("a full session");
+    // user9's own registration still holds its name, past the hold's end: the upkeep's next
+    // candidate.
+    seed_hold(&world, "user9", at(T0 + 60)).await;
+    world.clock.set(at(T0 + 120));
+    let mut connections = independent_connections(&database, 3).await;
+    let removal_db = connections.pop().expect("removal");
+    let creation_db = connections.pop().expect("creation");
+    let holder = connections.pop().expect("holder");
+    // The administrator's session row, held: the creation stops after it locked the account.
+    let holding = aster_forge_db::transaction::begin_write(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(
+            "UPDATE aster_forge_auth_sessions SET account_id = account_id \
+             WHERE account_id = 9",
+        )
+        .await
+        .expect("hold the session row");
+
+    let flows_on = async |db: &DatabaseConnection| {
+        let ready = ready_on(db, &world.clock).await;
+        AccountFlows::new(
+            flow_stores(&ready, db),
+            world.credentials.clone(),
+            world.hooks.clone(),
+            policy(PasswordSignIn::Enabled),
+            world.mail_wakeup.clone(),
+        )
+    };
+    let (creating, _creating_worker) = flows_on(&creation_db).await;
+    let (removing, _removing_worker) = flows_on(&removal_db).await;
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("user9")
+        .expect("username");
+    let email = NormalizedEmail::parse("other@example.com").expect("address");
+    let password = hasher().hash_password(PASSWORD).await.expect("hash");
+    let creation_session = Session::of(&creation_db)
+        .await
+        .unwrap()
+        .expect("not SQLite");
+    let mut creation = tokio::spawn({
+        let creation_db = creation_db.clone();
+        async move {
+            with_transaction(&AuthConnection::new(&creation_db), async |auth| {
+                let new = NewAccount {
+                    username: &username,
+                    email: &email,
+                    password: &password,
+                    must_change_password: false,
+                };
+                Ok::<_, FlowError<HookFailed>>(
+                    match creating
+                        .create_account_in(
+                            auth,
+                            &Actor::Session(&proof),
+                            new,
+                            Recency::Any,
+                            &"admin",
+                        )
+                        .await?
+                    {
+                        Created::UsernameTaken => "taken",
+                        Created::Held(_) | Created::EmailTaken(_) | Created::SignInAgain => {
+                            "answered otherwise"
+                        }
+                    },
+                )
+            })
+            .await
+            .map_err(|error| error.is_retryable(|_| false))
+        }
+    });
+    wait_for_lock_waiter(
+        &world.db,
+        &[creation_session],
+        &mut creation,
+        "the creation waits for the session row, the account locked",
+    )
+    .await;
+    let removal_session = Session::of(&removal_db).await.unwrap().expect("not SQLite");
+    let mut removal = tokio::spawn(async move { removing.delete_unactivated(limit()).await });
+    wait_for_lock_waiter(
+        &world.db,
+        &[removal_session],
+        &mut removal,
+        "the release holds the hold and waits for the account",
+    )
+    .await;
+    // The creation goes on to claim the name, whose hold the release holds: a cycle.
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit");
+    let created = creation.await.expect("task");
+    assert!(
+        matches!(created, Ok("taken") | Err(true)),
+        "taken, or a retryable error: {created:?}"
+    );
+    let removed = removal.await.expect("task");
+    assert!(
+        removed
+            .as_ref()
+            .map_or_else(|error| error.is_retryable(|_| false), |_| true),
+        "the run ends well, or retryably: {removed:?}"
+    );
+    let (flows, _worker) = world.flows();
+    let again = flows.delete_unactivated(limit()).await.expect("upkeep");
+    let released = removed.map_or(0, |removed| removed.holds) + again.holds;
+    assert_eq!(
+        released, 1,
+        "released once, by this run or the next: {again:?}"
+    );
+    assert!(!held(&world, "user9").await, "the hold is gone");
+    let user9 = find_account(&world, 9).await;
+    assert_eq!(
+        user9.username(),
+        "user9",
+        "the administrator keeps its name"
+    );
+    holder.close().await.expect("close");
+    creation_db.close().await.expect("close");
+    removal_db.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Whether a hold (not a claim's placeholder) is on `name`.
+#[cfg(feature = "database-container-tests")]
+async fn held(world: &World, name: &str) -> bool {
+    let backend = world.db.get_database_backend();
+    let (first, second) = if backend == DatabaseBackend::Postgres {
+        ("$1", "$2")
+    } else {
+        ("?", "?")
+    };
+    !world
+        .db
+        .query_all_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "SELECT username FROM aster_forge_auth_username_holds WHERE username = {first} \
+                 AND held_until > {second}"
+            ),
+            [name.into(), at(0).into()],
+        ))
+        .await
+        .expect("query")
+        .is_empty()
 }

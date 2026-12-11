@@ -229,14 +229,24 @@ impl AccountStore {
     /// Locks the actor of an administrator's creation of an account
     /// (`AccountFlows::create_account_in`) as the first statement of the transaction, the
     /// product's earlier locks aside, and judges its session under the lock exactly as
-    /// [`Self::lock_for_admin`] does, with [`Recency::Any`]. [`Actor::Offline`] locks nothing.
-    /// The witness stays at `Open`: the new account, inserted after this lock, has a higher id
-    /// than the actor's, so the accounts are still locked in ascending id order.
+    /// [`Self::lock_for_admin`] does, asking for `recency`. [`Actor::Offline`] locks nothing.
+    ///
+    /// The witness stays at `Open`, `NoAccount` for the creation's claim and insert
+    /// (`AccountStore::create_row`), which therefore run with this one account locked. The new
+    /// account's id is not compared with the actor's: it is usually higher, but a lagging
+    /// `PostgreSQL` sequence or the insert's retry with new keys can make it lower. The order of
+    /// the two does not matter: the new row is this transaction's own insert, which no other
+    /// transaction held before, and after it the creation locks no other account, so the two are
+    /// never two waits another transaction could take the other way round. The claim's wait for
+    /// the name's hold under this lock is the one wait that can close a cycle
+    /// (`AccountFlows::delete_unactivated` holds an expired hold and waits for its account), and
+    /// the database breaks it with a retryable error.
     #[cfg(feature = "flows")]
     pub(crate) async fn lock_actor_in(
         &self,
         auth: &AuthTxn<'_, Open, NoAccount>,
         by: &Actor<'_>,
+        recency: Recency,
     ) -> Result<ActorLock> {
         let Actor::Session(proof) = by else {
             return Ok(ActorLock::Locked(None));
@@ -249,7 +259,7 @@ impl AccountStore {
             return Ok(ActorLock::SignInAgain);
         };
         Ok(
-            if session_holds(&txn, &actor, session, locked_at, Recency::Any).await? {
+            if session_holds(&txn, &actor, session, locked_at, recency).await? {
                 ActorLock::Locked(Some(actor.id()))
             } else {
                 ActorLock::SignInAgain
@@ -263,7 +273,8 @@ impl AccountStore {
 pub(crate) enum ActorLock {
     /// The actor, locked (`None` for [`Actor::Offline`]).
     Locked(Option<AccountId>),
-    /// The actor's session has ended, or the actor may no longer sign in.
+    /// The actor's session has ended, is not as recent as asked, or the actor may no longer sign
+    /// in.
     SignInAgain,
 }
 

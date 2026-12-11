@@ -202,7 +202,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 18] = [
+const EVENTS: [AccountEvent; 19] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -221,6 +221,7 @@ const EVENTS: [AccountEvent; 18] = [
     AccountEvent::CreatedThroughProvider,
     AccountEvent::ProvenThroughProvider,
     AccountEvent::IdentityLinked,
+    AccountEvent::CreatedByAdministrator,
 ];
 
 /// Every event, the administrative ones of each action included.
@@ -833,6 +834,8 @@ async fn postgres_flows() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::Postgres))
+        .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -875,6 +878,8 @@ async fn mysql_flows() {
         Backend::MySql,
     ))
     .await;
+    Box::pin(creation::a_creation_meeting_the_release_of_its_name_is_retryable(Backend::MySql))
+        .await;
 }
 
 #[path = "flows/activation.rs"]
