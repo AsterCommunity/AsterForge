@@ -433,7 +433,11 @@ pub fn validate_storage_value(value_type: ConfigValueType, value: &str) -> Resul
 /// form.
 pub(crate) fn string_array(value: &str) -> std::result::Result<Vec<String>, ConfigValueProblem> {
     let value = value.trim();
-    serde_json::from_str::<Vec<String>>(value).map_err(|_| {
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "serde_json's message quotes the input (above), so the problem is rebuilt from the value's structure"
+    )]
+    let parsed = serde_json::from_str::<Vec<String>>(value).map_err(|_| {
         match serde_json::from_str::<serde_json::Value>(value) {
             Err(error) => ConfigValueProblem::InvalidJson {
                 line: error.line(),
@@ -455,7 +459,8 @@ pub(crate) fn string_array(value: &str) -> std::result::Result<Vec<String>, Conf
                 found: json_type_name(&other),
             },
         }
-    })
+    });
+    parsed
 }
 
 fn json_type_name(value: &serde_json::Value) -> &'static str {

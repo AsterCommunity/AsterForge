@@ -95,10 +95,11 @@ impl<'a> PeriodicCheck<'a> {
             Err(error) => {
                 report_reload_failure(edge, &error, PERIODIC_CHECK);
                 self.failed_reads = self.failed_reads.saturating_add(1);
-                self.next = CheckInstant::now()
-                    + policy
+                self.next = due_after(
+                    policy
                         .reconnect_delay(self.failed_reads)
-                        .max(Duration::from_millis(1));
+                        .max(Duration::from_millis(1)),
+                );
                 return Ok(());
             }
         };
@@ -155,6 +156,17 @@ where
 }
 
 fn next_check() -> CheckInstant {
-    CheckInstant::now()
-        + aster_forge_utils::backoff::randomized_jitter(CONFIG_CHECK_INTERVAL, 80, 100)
+    due_after(aster_forge_utils::backoff::randomized_jitter(
+        CONFIG_CHECK_INTERVAL,
+        80,
+        100,
+    ))
+}
+
+/// The instant `delay` from now. Every delay here is bounded by a constant (the reconnect
+/// policy's 30 s cap, [`CONFIG_CHECK_INTERVAL`]), so only a clock at the end of its range has no
+/// such instant; the wait then ends at once instead of panicking.
+pub(super) fn due_after(delay: Duration) -> CheckInstant {
+    let now = CheckInstant::now();
+    now.checked_add(delay).unwrap_or(now)
 }

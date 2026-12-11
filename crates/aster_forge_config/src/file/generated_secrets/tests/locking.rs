@@ -1,4 +1,8 @@
 //! Concurrent starts: the rendezvous harness and readers waiting for a writer.
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 
