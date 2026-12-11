@@ -275,8 +275,69 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
     database.cleanup().await;
 }
 
+/// A linked identity signs in through the provider as one factor, which waits, like any sign-in
+/// but the reset's, while the account's access review is due (47, 2026-12-11): refused with its
+/// own answer, nothing written; once the review is finished, it signs in.
+async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let _created = finish(&world, &profile("r1", Some("rita@mail.example"), true)).await;
+    let rita = account_by(&world, "rita@mail.example").await;
+    let review_due = |due: bool| {
+        format!(
+            "UPDATE aster_forge_auth_accounts SET access_review_due = {due} WHERE id = {}",
+            rita.id()
+        )
+    };
+    world
+        .db
+        .execute_sql(&review_due(true))
+        .await
+        .expect("review due");
+    let lock = async |factor: FirstFactor| {
+        let accounts = world.accounts.clone();
+        with_transaction(&AuthConnection::new(&world.db), async |auth| {
+            Ok::<_, crate::accounts::AccountStoreError>(
+                match accounts.lock_first_factor(auth, &factor).await? {
+                    SignInLock::Pending(_) => "pending",
+                    SignInLock::Refused => "refused",
+                    SignInLock::AccessReviewInProgress => "access_review_in_progress",
+                },
+            )
+        })
+        .await
+        .expect("lock")
+    };
+    let ExternalSignIn::SignedIn { first_factor, .. } =
+        finish(&world, &profile("r1", None, false)).await
+    else {
+        panic!("linked");
+    };
+    assert_eq!(lock(first_factor).await, "access_review_in_progress");
+    assert!(
+        account_by(&world, "rita@mail.example")
+            .await
+            .access_review_due(),
+        "nothing written"
+    );
+    world
+        .db
+        .execute_sql(&review_due(false))
+        .await
+        .expect("review finished");
+    let ExternalSignIn::SignedIn { first_factor, .. } =
+        finish(&world, &profile("r1", None, false)).await
+    else {
+        panic!("linked");
+    };
+    assert_eq!(lock(first_factor).await, "pending");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 pub(super) async fn contract(backend: Backend) {
     Box::pin(a_recent_session_links(backend)).await;
+    Box::pin(a_provider_sign_in_waits_for_the_review(backend)).await;
     Box::pin(the_link_is_refused(backend)).await;
     Box::pin(the_account_and_the_flow_must_allow_it(backend)).await;
     Box::pin(the_snapshot_follows_and_never_links(backend)).await;

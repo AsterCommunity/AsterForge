@@ -4,15 +4,17 @@
 //! finish, writes nothing.
 
 use aster_forge_auth::accounts::AccountStoreError;
+use aster_forge_auth::credentials::{CredentialAttempt, CredentialOutcome};
 use aster_forge_auth::flows::{AccessReviewFinish, PasswordChange, PasswordReset};
 use aster_forge_auth::sessions::{
-    AccessReviewProof, BearerIssue, BearerSessions, IssuedSession, PasswordChangeProof, Refresh,
-    RefreshRefusal, SessionProof, Sessions,
+    AccessReviewProof, BearerIssue, BearerSessions, IssuedSession, PasswordChangeProof,
+    PendingToken, Refresh, RefreshRefusal, SessionProof, Sessions,
 };
 use aster_forge_auth::sign_in::{
     ContinuedLock, FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
 };
 use aster_forge_auth::tokens::{AuthTokenPair, Restriction, TokenLifetime};
+use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::admin::{LIFETIMES, budget, find_account, mfa, notices, sessions, sign_in, step};
 use aster_forge_auth::stage::Mfa;
@@ -525,69 +527,184 @@ async fn nothing_finished(world: &World, id: i64, version: u64) {
     assert_eq!(finished(&world.audits().await, id), 0, "nothing audited");
 }
 
-/// Only the session the reset opened finishes the review (47, #689 option a): a session someone
-/// signed in during the review window with a passkey is refused (`NotTheResetSession`), writes
-/// nothing, and can't end the reset's session; the reset's session then finishes, and the
-/// passkey session, restricted to the review, ends with the version.
-pub(super) async fn another_session_cannot_finish_the_review(backend: Backend) {
+/// The first factor of `id`'s password, as the product's verifier accepts it.
+async fn password_factor(world: &World, id: i64, password: &str) -> FirstFactor {
+    let name = format!("user{id}");
+    let outcome = world
+        .credentials
+        .verify(
+            CredentialAttempt {
+                identifier: &name,
+                password,
+                source: "192.0.2.1".parse().expect("address"),
+            },
+            |identifier: &LoginIdentifier| {
+                let identifier = identifier.clone();
+                let accounts = world.accounts.clone();
+                let db = world.db.clone();
+                async move { accounts.find_login_in(&db, &identifier).await }
+            },
+        )
+        .await
+        .expect("verified");
+    let CredentialOutcome::Accepted(credential) = outcome else {
+        panic!("the password is right");
+    };
+    FirstFactor::password(&credential)
+}
+
+/// What `lock_first_factor` decides for `factor`, by name; nothing is written either way (the
+/// transaction ends before a second factor).
+async fn lock_by(world: &World, factor: FirstFactor) -> &'static str {
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        Ok::<_, AccountStoreError>(match accounts.lock_first_factor(auth, &factor).await? {
+            SignInLock::Pending(_) => "pending",
+            SignInLock::Refused => "refused",
+            SignInLock::AccessReviewInProgress => "access_review_in_progress",
+        })
+    })
+    .await
+    .expect("lock")
+}
+
+/// While the review a reset made due runs, no sign-in but the reset's opens a session (47,
+/// 2026-12-11): a passkey with or without user verification and the password are refused with
+/// their own answer, writing nothing, so the reset's session stays the account's only one (a
+/// session opened before the reset ended with its version). Once the review is finished they
+/// sign in again.
+pub(super) async fn no_other_sign_in_while_the_review_is_due(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 46, "proven", "active").await;
     let sessions = sessions(&world).await;
     let (flows, _worker) = world.flows();
+    let before_factor = passkey(&world, 46).await;
+    let before = Box::pin(sign_in_by(&world, &sessions, before_factor))
+        .await
+        .into_tokens();
     let factor = Box::pin(reset(&world, &flows, 46)).await;
+    assert_eq!(
+        restriction_of(&sessions, &before.access_token).await,
+        None,
+        "the reset ended the session from before it"
+    );
     let owner = Box::pin(sign_in_by(&world, &sessions, factor))
         .await
         .into_tokens();
-    let intruder_factor = passkey(&world, 46).await;
-    let intruder = Box::pin(sign_in_by(&world, &sessions, intruder_factor))
-        .await
-        .into_tokens();
+    let audited = world.audits().await.len();
+    let account = find_account(&world, 46).await;
+    let others = [
+        FirstFactor::passkey(&account, PasskeyVerification::UserVerified),
+        FirstFactor::passkey(&account, PasskeyVerification::PresenceOnly),
+        Box::pin(password_factor(&world, 46, RESET_TO)).await,
+    ];
+    for other in others {
+        assert_eq!(
+            Box::pin(lock_by(&world, other)).await,
+            "access_review_in_progress",
+            "{other:?}"
+        );
+    }
+    nothing_finished(&world, 46, 2).await;
+    assert_eq!(world.audits().await.len(), audited, "nothing audited");
     assert_eq!(
-        restriction_of(&sessions, &intruder.access_token).await,
+        restriction_of(&sessions, &owner.access_token).await,
         Some(Restriction::ReviewAccess),
-        "restricted to the review like the reset's"
+        "the reset's session goes on"
     );
-    let proof = review_proof(&sessions, &intruder.access_token).await;
+
+    let proof = review_proof(&sessions, &owner.access_token).await;
+    assert!(matches!(
+        Box::pin(finish_by(&flows, &sessions, &proof)).await,
+        AccessReviewFinish::Finished(_)
+    ));
+    let account = find_account(&world, 46).await;
+    let others = [
+        FirstFactor::passkey(&account, PasskeyVerification::UserVerified),
+        Box::pin(password_factor(&world, 46, RESET_TO)).await,
+    ];
+    for other in others {
+        assert_eq!(
+            Box::pin(lock_by(&world, other)).await,
+            "pending",
+            "{other:?} after the review"
+        );
+    }
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Sets the access review of `id` due in place, without the reset's version move: the state a
+/// session or a pending sign-in opened another way would meet if one survived the reset. No flow
+/// makes it; it shows that the origin, not the version, keeps such a session out.
+async fn make_review_due(world: &World, id: i64) {
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET access_review_due = TRUE WHERE id = {id}"
+        ))
+        .await
+        .expect("review due");
+}
+
+/// A sign-in opened another way stays another way's through its second factor (the pending row
+/// and the session keep `opened_by_reset` false): a pending TOTP sign-in continued while a review
+/// is due is refused (`AccessReviewInProgress`) and its row deleted, and a session it completed
+/// before cannot finish a review (`NotTheResetSession`), writing nothing.
+pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 49, "proven", "active").await;
+    with_totp(&world, 49).await;
+    let sessions = sessions(&world).await;
+    let (flows, _worker) = world.flows();
+    let one_factor = FirstFactor::passkey(
+        &find_account(&world, 49).await,
+        PasskeyVerification::PresenceOnly,
+    );
+    let completed = Box::pin(sign_in_by_with_code(&world, &sessions, one_factor)).await;
+    let waiting = Box::pin(start_pending(&world, one_factor)).await;
+    make_review_due(&world, 49).await;
+
+    let found = sessions
+        .find_pending(waiting.token())
+        .await
+        .expect("lookup")
+        .expect("the pending sign-in");
+    let accounts = world.accounts.clone();
+    let continued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await? {
+            ContinuedLock::Pending(_) => "pending",
+            ContinuedLock::SignInAgain => "sign_in_again",
+            ContinuedLock::AccessReviewInProgress => "access_review_in_progress",
+        })
+    })
+    .await
+    .expect("continue");
+    assert_eq!(continued, "access_review_in_progress");
+    assert!(
+        sessions
+            .find_pending(waiting.token())
+            .await
+            .expect("lookup")
+            .is_none(),
+        "the row that could only open a second session is gone"
+    );
+
+    let proof = review_proof(&sessions, &completed.access_token).await;
     assert!(matches!(
         Box::pin(finish_by(&flows, &sessions, &proof)).await,
         AccessReviewFinish::NotTheResetSession
     ));
-    nothing_finished(&world, 46, 2).await;
-    for token in [&owner.access_token, &intruder.access_token] {
-        assert_eq!(
-            restriction_of(&sessions, token).await,
-            Some(Restriction::ReviewAccess),
-            "both sessions stay as they were"
-        );
-    }
-
-    let proof = review_proof(&sessions, &owner.access_token).await;
-    let AccessReviewFinish::Finished(issued) = Box::pin(finish_by(&flows, &sessions, &proof)).await
-    else {
-        panic!("the reset's session finishes");
-    };
-    assert_eq!(
-        restriction_of(&sessions, &issued.into_tokens().access_token).await,
-        Some(Restriction::None)
-    );
-    assert_eq!(
-        restriction_of(&sessions, &intruder.access_token).await,
-        None,
-        "the passkey session ended with the version"
-    );
-    assert!(matches!(
-        refresh(&sessions, &intruder).await,
-        Refresh::Refused(RefreshRefusal::Ended)
-    ));
-    assert_eq!(finished(&world.audits().await, 46), 1);
+    nothing_finished(&world, 49, 1).await;
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
 
 /// A second reset moves the review to its own session: the first reset's session ended with the
-/// version (`SignInAgain`), a passkey session after the second reset is no reset's, and the
-/// second reset's session finishes.
+/// version (`SignInAgain`), a passkey sign-in after the second reset is refused, and the second
+/// reset's session finishes.
 pub(super) async fn a_second_reset_moves_the_review_to_its_session(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -604,17 +721,14 @@ pub(super) async fn a_second_reset_moves_the_review_to_its_session(backend: Back
         .await
         .into_tokens();
     let other_factor = passkey(&world, 47).await;
-    let other = Box::pin(sign_in_by(&world, &sessions, other_factor))
-        .await
-        .into_tokens();
+    assert_eq!(
+        Box::pin(lock_by(&world, other_factor)).await,
+        "access_review_in_progress",
+        "the second review keeps other sign-ins out too"
+    );
     assert!(matches!(
         Box::pin(finish_by(&flows, &sessions, &first_proof)).await,
         AccessReviewFinish::SignInAgain
-    ));
-    let other_proof = review_proof(&sessions, &other.access_token).await;
-    assert!(matches!(
-        Box::pin(finish_by(&flows, &sessions, &other_proof)).await,
-        AccessReviewFinish::NotTheResetSession
     ));
     nothing_finished(&world, 47, 3).await;
     let proof = review_proof(&sessions, &second.access_token).await;
@@ -643,15 +757,11 @@ fn totp_code(key: &[u8], unix: i64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
-/// The reset's first factor on an account with TOTP: the code is asked for, the sign-in waits in
-/// its pending row, and the session the code completes is still the reset's.
-async fn sign_in_by_with_code(
-    world: &World,
-    sessions: &Sessions,
-    factor: FirstFactor,
-) -> AuthTokenPair {
+/// `factor` on an account with TOTP: the code is asked for, and the sign-in waits in its pending
+/// row.
+async fn start_pending(world: &World, factor: FirstFactor) -> PendingToken {
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
-    let token = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("the account may sign in");
         };
@@ -664,7 +774,18 @@ async fn sign_in_by_with_code(
         }
     })
     .await
-    .expect("pending");
+    .expect("pending")
+}
+
+/// The reset's first factor on an account with TOTP: the code is asked for, the sign-in waits in
+/// its pending row, and the session the code completes is still the reset's.
+async fn sign_in_by_with_code(
+    world: &World,
+    sessions: &Sessions,
+    factor: FirstFactor,
+) -> AuthTokenPair {
+    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    let token = Box::pin(start_pending(world, factor)).await;
     let found = sessions
         .find_pending(token.token())
         .await
