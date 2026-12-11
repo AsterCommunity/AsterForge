@@ -356,15 +356,15 @@ async fn admit<F: std::future::Future>(
 #[tokio::test(start_paused = true)]
 async fn ready_lanes_alternate_starting_with_the_direct_lane() {
     let gate = Arc::new(Semaphore::new(0));
-    let writes = Arc::new(Mutex::new(Vec::new()));
-    let (sink_gate, sink_writes) = (gate.clone(), writes.clone());
+    let written = Arc::new(Mutex::new(Vec::new()));
+    let (sink_gate, sink_written) = (gate.clone(), written.clone());
     let writer = Writer::new(
         config(2, 1),
         OverflowPolicy::DirectWrite,
         SinkReplay::NotIdempotent,
         None,
         move |batch| {
-            sink_writes.lock().unwrap().push(batch);
+            sink_written.lock().unwrap().push(batch);
             let gate = sink_gate.clone();
             async move {
                 gate.acquire().await.unwrap().forget();
@@ -380,7 +380,7 @@ async fn ready_lanes_alternate_starting_with_the_direct_lane() {
     assert!(admit(third.as_mut()).await.is_pending());
     settle().await;
     assert_eq!(
-        *writes.lock().unwrap(),
+        *written.lock().unwrap(),
         vec![vec![3]],
         "both ready: direct first"
     );
@@ -388,7 +388,7 @@ async fn ready_lanes_alternate_starting_with_the_direct_lane() {
     gate.add_permits(1);
     settle().await;
     assert_eq!(
-        *writes.lock().unwrap(),
+        *written.lock().unwrap(),
         vec![vec![3], vec![1]],
         "only the batch is ready"
     );
@@ -399,14 +399,14 @@ async fn ready_lanes_alternate_starting_with_the_direct_lane() {
     gate.add_permits(1);
     settle().await;
     assert_eq!(
-        *writes.lock().unwrap(),
+        *written.lock().unwrap(),
         vec![vec![3], vec![1], vec![4]],
         "both ready after a batch: direct"
     );
     gate.add_permits(2);
     settle().await;
     assert_eq!(
-        *writes.lock().unwrap(),
+        *written.lock().unwrap(),
         vec![vec![3], vec![1], vec![4], vec![2]]
     );
     gate.add_permits(4);
