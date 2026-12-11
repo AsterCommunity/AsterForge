@@ -113,7 +113,7 @@ impl NameKeyTable {
     }
 
     fn stored_row(&self, row: &QueryResult, key: bool) -> Result<StoredRow, NameKeyColumnsError> {
-        let scope_end = 2 + self.scope.len();
+        let scope_end = self.scope.len().saturating_add(2);
         Ok(StoredRow {
             id: row.try_get_by_index::<i64>(0)?,
             name: row.try_get_by_index::<Option<String>>(1)?,
@@ -136,6 +136,10 @@ impl NameKeyTable {
         backend: DatabaseBackend,
     ) -> Result<Option<i64>, NameKeyColumnsError> {
         let id = quote(backend, self.id);
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+        )]
         let cast = match backend {
             DatabaseBackend::Postgres => format!("CAST({id} AS BIGINT)"),
             DatabaseBackend::MySql => format!("CAST({id} AS SIGNED)"),
@@ -221,7 +225,7 @@ impl NameKeyTable {
         // Two values per row: the id and the key.
         let per_statement = items_per_statement(backend, NonZeroUsize::MIN.saturating_add(1));
         for chunk in writes.chunks(per_statement.get()) {
-            let mut values = Vec::with_capacity(chunk.len() * 2);
+            let mut values = Vec::with_capacity(chunk.len().saturating_mul(2));
             for write in chunk {
                 values.push(Value::from(write.id));
                 values.push(write.key.map_or(Value::Bytes(None), Value::from));
@@ -237,12 +241,19 @@ impl NameKeyTable {
     }
 
     /// The update of [`Self::write`] for `rows` rows.
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     fn update_sql(&self, backend: DatabaseBackend, rows: usize) -> String {
         let (table, id, key) = (self.table, self.id, self.key);
         match backend {
             DatabaseBackend::Postgres => {
-                let list = (0..rows)
-                    .map(|row| format!("(${}::bigint, ${}::bytea)", 2 * row + 1, 2 * row + 2))
+                // Two parameters per row; `rows` fits a statement's bind limit, so this never
+                // saturates.
+                let list = (1..=rows.saturating_mul(2))
+                    .step_by(2)
+                    .map(|id| format!("(${id}::bigint, ${}::bytea)", id.saturating_add(1)))
                     .collect::<Vec<_>>()
                     .join(", ");
                 format!(
@@ -272,6 +283,10 @@ impl NameKeyTable {
 
 /// `expression` as a 64-bit integer on every backend, so any integer column or expression reads
 /// back as `i64` (sqlx's `PostgreSQL` decoding is exact).
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 fn integer(backend: DatabaseBackend, expression: Expr) -> Expr {
     let target = match backend {
         DatabaseBackend::Postgres => "BIGINT",
@@ -281,6 +296,10 @@ fn integer(backend: DatabaseBackend, expression: Expr) -> Expr {
     expression.cast_as(Alias::new(target))
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 fn quote(backend: DatabaseBackend, identifier: &str) -> String {
     match backend {
         DatabaseBackend::MySql => format!("`{identifier}`"),

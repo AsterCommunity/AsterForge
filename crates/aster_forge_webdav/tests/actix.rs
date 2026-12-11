@@ -2,6 +2,13 @@
 //! request body extraction and streaming response writing.
 
 #![cfg(feature = "actix")]
+#![cfg_attr(
+    feature = "actix",
+    expect(
+        clippy::future_not_send,
+        reason = "test code: actix-web's `Payload` is `!Send`"
+    )
+)]
 
 use std::pin::Pin;
 
@@ -117,6 +124,53 @@ async fn bounded_body_accepts_the_exact_limit_and_rejects_one_byte_over() {
     );
 }
 
+async fn payload_failing_with(error: actix_web::error::PayloadError) -> web::Payload {
+    let stream: Pin<
+        Box<dyn futures::Stream<Item = Result<Bytes, actix_web::error::PayloadError>>>,
+    > = Box::pin(futures::stream::iter([Err(error)]));
+    let mut payload = actix_web::dev::Payload::from(stream);
+    let request = actix_web::test::TestRequest::default().to_http_request();
+    web::Payload::from_request(&request, &mut payload)
+        .await
+        .expect("failing test payload should extract")
+}
+
+#[actix_web::test]
+async fn a_transport_overflow_is_too_large_or_not_allowed_by_the_reader_policy() {
+    use actix_web::error::PayloadError;
+    // (error, empty policy, bounded and streamed bodies): the transport's limit only trips on
+    // body data, so a method that takes none reports the body as not allowed, as Axum does.
+    let cases = [
+        (
+            (|| PayloadError::Overflow) as fn() -> PayloadError,
+            DavBodyError::BodyNotAllowed,
+            DavBodyError::BodyTooLarge,
+        ),
+        (
+            || PayloadError::Incomplete(None),
+            DavBodyError::ReadFailed,
+            DavBodyError::ReadFailed,
+        ),
+    ];
+    for (error, empty, bounded) in cases {
+        let mut payload = payload_failing_with(error()).await;
+        assert_eq!(
+            aster_forge_webdav::transport::actix::ensure_empty_body(&mut payload).await,
+            Err(empty)
+        );
+        let mut payload = payload_failing_with(error()).await;
+        assert_eq!(
+            aster_forge_webdav::transport::actix::collect_bounded_body(&mut payload, 64).await,
+            Err(bounded)
+        );
+        let mut payload = payload_failing_with(error()).await;
+        let chunks = aster_forge_webdav::transport::actix::body_stream(&mut payload)
+            .collect::<Vec<_>>()
+            .await;
+        assert_eq!(chunks, [Err(bounded)]);
+    }
+}
+
 #[actix_web::test]
 async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves_streams() {
     let snapshot = body_snapshot();
@@ -190,6 +244,16 @@ async fn method_body_preparation_collects_xml_rejects_empty_policy_and_preserves
     ));
 }
 
+/// Whether an Actix body error is the `actix_web::Error` that wraps a stream error of type `E`.
+fn body_error_is<E: std::fmt::Debug + std::fmt::Display + 'static>(
+    error: &(dyn std::error::Error + 'static),
+) -> bool {
+    error
+        .downcast_ref::<actix_web::Error>()
+        .and_then(actix_web::Error::as_error::<actix_web::error::InternalError<E>>)
+        .is_some()
+}
+
 #[actix_web::test]
 async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures() {
     let response = multistatus_stream_response(
@@ -222,7 +286,12 @@ async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures(
     let error = actix_web::body::to_bytes(response.into_body())
         .await
         .expect_err("typed stream failure should terminate the Actix body");
-    assert_eq!(error.to_string(), "WebDAV response stream failed");
+    // The body error carries the stream's typed error, not a fixed text.
+    assert!(
+        body_error_is::<aster_forge_webdav::wire::multistatus::DavMultiStatusError>(&*error),
+        "{error:?}"
+    );
+    assert_eq!(error.to_string(), "Multi-Status source was cancelled");
 
     let mut response = DavResponse::empty(http::StatusCode::OK);
     response.body = DavResponseBody::Stream(Box::pin(futures::stream::iter([Err(
@@ -232,7 +301,11 @@ async fn actix_adapter_streams_multistatus_and_propagates_typed_stream_failures(
     let error = actix_web::body::to_bytes(response.into_body())
         .await
         .expect_err("backend stream failure should terminate the Actix body");
-    assert_eq!(error.to_string(), "WebDAV response stream failed");
+    assert!(body_error_is::<DavBackendError>(&*error), "{error:?}");
+    assert_eq!(
+        error.to_string(),
+        DavBackendError::new(DavBackendErrorKind::Forbidden).to_string()
+    );
 }
 
 #[actix_web::test]

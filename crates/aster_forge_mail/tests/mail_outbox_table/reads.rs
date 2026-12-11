@@ -1,6 +1,11 @@
 //! The test-support reads (`find`, `find_latest`): what a product test inspects after a flow
 //! queued a mail or a dispatch pass moved it.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 const ACTIVATION: MailTemplateCode = MailTemplateCode::new("register_activation");

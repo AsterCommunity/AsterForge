@@ -1,5 +1,7 @@
 //! MOVE: steps run post-order, and a file request is one authoritative step.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 #[test]

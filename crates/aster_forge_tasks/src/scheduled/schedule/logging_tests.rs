@@ -1,6 +1,8 @@
 //! What a scheduled task's ticks log (#294): store failures edge-triggered per task, claim
 //! decisions at DEBUG, all inside the `scheduled_task` span.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;

@@ -1,6 +1,11 @@
 //! The writer against `PostgreSQL` (feature `database-container-tests`): constraint failures,
 //! blocked drains and the writer's own retries.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 #[tokio::test]

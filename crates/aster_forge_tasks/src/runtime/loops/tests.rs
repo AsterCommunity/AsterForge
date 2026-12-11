@@ -1,3 +1,7 @@
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -266,6 +270,8 @@ async fn recorded_iteration_converts_panic_to_failure_outcome() {
     assert_eq!(recorded.load(Ordering::SeqCst), 1);
 }
 
+/// Also run inside `tokio::spawn`: with `Send` and `Sync` parts the runner is a `Send` future, as
+/// a product's `BackgroundTasks::push` needs (#688); it does not compile otherwise.
 #[tokio::test]
 async fn pre_cancelled_shutdown_token_skips_periodic_startup_iteration() {
     let shutdown_token = CancellationToken::new();
@@ -282,7 +288,7 @@ async fn pre_cancelled_shutdown_token_skips_periodic_startup_iteration() {
         }
     };
 
-    run_periodic_task(PeriodicTask {
+    tokio::spawn(run_periodic_task(PeriodicTask {
         name: TestTaskName::Cleanup,
         task_name: "cleanup",
         interval_fn: test_interval,
@@ -295,8 +301,9 @@ async fn pre_cancelled_shutdown_token_skips_periodic_startup_iteration() {
             TestOutcome::Failed,
             |(), _name, _started_at, _finished_at, _outcome| async {},
         ),
-    })
-    .await;
+    }))
+    .await
+    .expect("the task");
 
     assert_eq!(calls.load(Ordering::SeqCst), 0);
 }

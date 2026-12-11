@@ -47,10 +47,11 @@ impl DavComposeError {
 /// that the server puts around it, so one stored value cannot make a response fail.
 pub(crate) const fn response_write_options() -> XmlWriteOptions {
     let stored = XmlSafetyPolicy::untrusted();
+    // Small constants on both sides, so neither operation saturates.
     XmlWriteOptions::new()
-        .max_depth(DEFAULT_XML_MAX_DEPTH + stored.max_depth)
+        .max_depth(DEFAULT_XML_MAX_DEPTH.saturating_add(stored.max_depth))
         .max_attributes_per_element(stored.max_attributes_per_element)
-        .max_namespace_bindings(2 * stored.max_namespace_bindings)
+        .max_namespace_bindings(stored.max_namespace_bindings.saturating_mul(2))
 }
 
 /// The namespace bindings in scope while a tree is written.

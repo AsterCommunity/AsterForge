@@ -158,23 +158,23 @@ const fn template_code_rule(problem: MailOutboxFieldProblem) -> &'static str {
 
 /// Checks every template code rule, the length first so no work depends on an unbounded input.
 const fn validate_template_code(bytes: &[u8]) -> Result<(), MailOutboxFieldProblem> {
-    if bytes.is_empty() {
+    let [first, rest @ ..] = bytes else {
         return Err(MailOutboxFieldProblem::Empty);
-    }
+    };
     if bytes.len() > MailTemplateCode::MAX_BYTES {
         return Err(MailOutboxFieldProblem::TooLong {
             max_bytes: MailTemplateCode::MAX_BYTES,
         });
     }
-    if !bytes[0].is_ascii_lowercase() {
+    if !first.is_ascii_lowercase() {
         return Err(MailOutboxFieldProblem::InvalidStart);
     }
-    let mut index = 1;
-    while index < bytes.len() {
-        if !matches!(bytes[index], b'a'..=b'z' | b'0'..=b'9' | b'_') {
+    let mut tail = rest;
+    while let [byte, more @ ..] = tail {
+        if !matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_') {
             return Err(MailOutboxFieldProblem::InvalidCharacter);
         }
-        index += 1;
+        tail = more;
     }
     Ok(())
 }

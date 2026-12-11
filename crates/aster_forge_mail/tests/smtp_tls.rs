@@ -6,6 +6,8 @@
 //! These deliver through `SmtpMailSender::send`, so they run in their own binary: the strict log
 //! assertions of the sender's unit tests capture the same callsites.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;

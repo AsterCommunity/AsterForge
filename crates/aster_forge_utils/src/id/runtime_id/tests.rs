@@ -1,3 +1,5 @@
+#![expect(clippy::string_slice, reason = "test code: a panic fails the test")]
+
 use super::{RuntimeId, RuntimeIdError};
 
 /// Every id the generator makes parses and reads back unchanged.

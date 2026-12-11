@@ -227,11 +227,11 @@ pub struct DispatchStats {
 impl DispatchStats {
     /// Adds another dispatch counter set into this one.
     pub fn add(&mut self, other: Self) {
-        self.claimed += other.claimed;
-        self.succeeded += other.succeeded;
-        self.retried += other.retried;
-        self.failed += other.failed;
-        self.canceled += other.canceled;
+        self.claimed = self.claimed.saturating_add(other.claimed);
+        self.succeeded = self.succeeded.saturating_add(other.succeeded);
+        self.retried = self.retried.saturating_add(other.retried);
+        self.failed = self.failed.saturating_add(other.failed);
+        self.canceled = self.canceled.saturating_add(other.canceled);
     }
 
     /// Returns whether any dispatch activity happened.
@@ -246,10 +246,10 @@ impl DispatchStats {
 
     /// Adds a task execution outcome to the aggregate counters.
     pub fn add_outcome(&mut self, outcome: TaskDispatchOutcome) {
-        self.succeeded += outcome.succeeded;
-        self.retried += outcome.retried;
-        self.failed += outcome.failed;
-        self.canceled += outcome.canceled;
+        self.succeeded = self.succeeded.saturating_add(outcome.succeeded);
+        self.retried = self.retried.saturating_add(outcome.retried);
+        self.failed = self.failed.saturating_add(outcome.failed);
+        self.canceled = self.canceled.saturating_add(outcome.canceled);
     }
 }
 

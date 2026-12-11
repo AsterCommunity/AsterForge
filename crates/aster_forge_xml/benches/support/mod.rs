@@ -1,3 +1,9 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "bench code: a panic fails the bench"
+)]
+
 use std::fmt::Write as _;
 use std::io::{Read, Write};
 

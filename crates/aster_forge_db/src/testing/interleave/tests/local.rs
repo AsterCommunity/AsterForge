@@ -5,6 +5,12 @@
 //! handler holds its `HttpRequest`, so none of them would compile with
 //! `Scenario::spawn`.
 
+#![expect(
+    clippy::future_not_send,
+    clippy::unused_result_ok,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::super::{InterleaveError, PausedTask, Scenario, TaskSpawn};
 use std::cell::RefCell;
 use std::rc::Rc;

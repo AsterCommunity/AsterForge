@@ -33,7 +33,9 @@ impl NamespaceId {
 /// comparison here reads a namespace name.
 pub(crate) fn has_duplicate_name(names: &mut [(NamespaceId, &str)]) -> bool {
     names.sort_unstable();
-    names.windows(2).any(|pair| pair[0] == pair[1])
+    names
+        .windows(2)
+        .any(|pair| matches!(pair, [first, second] if first == second))
 }
 
 /// A name has a prefix that no declaration in scope binds. Each user reports it as its own error.
@@ -86,8 +88,14 @@ impl NamespaceTable {
         let id = if let Some(known) = known {
             known.id
         } else {
-            self.next_id += 1;
-            NamespaceId(self.next_id - 1)
+            let id = NamespaceId(self.next_id);
+            // Ids are never reused: `close` drops bindings but not the ids they took, so the
+            // count spans the whole document and only the type bounds it.
+            self.next_id = self
+                .next_id
+                .checked_add(1)
+                .ok_or(XmlSafetyError::TooManyNamespaces)?;
+            id
         };
         self.bindings.push(Binding {
             prefix: prefix.to_owned(),

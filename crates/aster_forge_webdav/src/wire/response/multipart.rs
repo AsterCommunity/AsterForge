@@ -89,7 +89,10 @@ impl Stream for DavMultipartStream {
                 }
                 DavMultipartStreamPhase::Body => {
                     // Frame enters Body only after it confirmed this index exists.
-                    let part = &mut this.parts[this.part_index];
+                    let Some(part) = this.parts.get_mut(this.part_index) else {
+                        this.phase = DavMultipartStreamPhase::Done;
+                        return Poll::Ready(Some(Err(multipart_stream_error())));
+                    };
                     match part.stream.as_mut().poll_next(context) {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Some(Ok(chunk))) => {
@@ -101,11 +104,13 @@ impl Stream for DavMultipartStream {
                                 return Poll::Pending;
                             }
                             let chunk_length = chunk.len() as u64;
-                            if chunk_length > part.expected_length - part.seen {
+                            // `seen` never passes `expected_length` (checked here before it
+                            // grows), so neither operation saturates.
+                            if chunk_length > part.expected_length.saturating_sub(part.seen) {
                                 this.phase = DavMultipartStreamPhase::Done;
                                 return Poll::Ready(Some(Err(multipart_stream_error())));
                             }
-                            part.seen += chunk_length;
+                            part.seen = part.seen.saturating_add(chunk_length);
                             return Poll::Ready(Some(Ok(chunk)));
                         }
                         Poll::Ready(Some(Err(error))) => {
@@ -113,7 +118,8 @@ impl Stream for DavMultipartStream {
                             return Poll::Ready(Some(Err(error)));
                         }
                         Poll::Ready(None) if part.seen == part.expected_length => {
-                            this.part_index += 1;
+                            // One step per part, so this never saturates.
+                            this.part_index = this.part_index.saturating_add(1);
                             this.phase = DavMultipartStreamPhase::Frame;
                         }
                         Poll::Ready(None) => {

@@ -5,6 +5,11 @@
 //! `tests/redis_container.rs` covers it with real time, and the crate's unit tests compare its
 //! script with this arithmetic exactly.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;

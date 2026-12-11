@@ -1,6 +1,11 @@
 //! The state a scenario shares with its handles and tasks: armed points, paused hits and running
 //! tasks, behind one lock, with the notification every waiter re-checks on.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::PausedTask;
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

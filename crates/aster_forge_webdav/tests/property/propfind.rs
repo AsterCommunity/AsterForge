@@ -1,5 +1,7 @@
 //! PROPFIND selection, `allprop`/`propname` and value groups read from one snapshot.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 #[test]
@@ -266,7 +268,8 @@ fn propname_uses_dynamic_quota_and_metadata_definition_rules() {
 #[test]
 #[expect(
     clippy::too_many_lines,
-    reason = "The test verifies QName preservation and namespace closure across one explicit-property response."
+    reason = "The test verifies QName preservation and namespace closure across one \
+              explicit-property response."
 )]
 fn explicit_properties_group_success_and_missing_with_requested_qnames() {
     let snapshot = live_snapshot();

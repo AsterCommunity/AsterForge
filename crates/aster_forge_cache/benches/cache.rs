@@ -1,5 +1,10 @@
 //! Benchmarks for Forge cache primitives.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, CacheGroup, MemoryCache};

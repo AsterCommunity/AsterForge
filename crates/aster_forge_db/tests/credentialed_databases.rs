@@ -1,5 +1,7 @@
 //! Real-driver coverage for raw database credentials containing URL-reserved characters.
 
+#![expect(clippy::string_slice, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::ExecuteSql as _;
 use std::sync::OnceLock;
 

@@ -4,6 +4,8 @@
 //! and the scheduled runtime. A product test also needs to observe what a runtime did (whether a
 //! task ran, which instance holds its claim) without reading the crate-private table.
 
+#![expect(clippy::map_err_ignore, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::DbError;
 use aster_forge_utils::id::RuntimeId;
 use chrono::{DateTime, Utc};

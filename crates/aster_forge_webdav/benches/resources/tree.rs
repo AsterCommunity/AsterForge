@@ -1,5 +1,11 @@
 //! A namespace generated page by page, and PROPFIND and COPY/MOVE/DELETE over it.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "bench code: a panic fails the bench"
+)]
+
 use std::future::Future;
 use std::sync::Arc;
 

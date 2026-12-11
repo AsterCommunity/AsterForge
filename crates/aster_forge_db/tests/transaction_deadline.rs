@@ -4,6 +4,13 @@
 //! transaction's own row can be locked at once. `SQLite` has no cancel: the transaction is dropped
 //! at the deadline, waiting holds no lock, and the next writer goes as soon as the holder ends.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::let_underscore_must_use,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::time::{Duration, Instant};
 
 use aster_forge_db::retry::RetryConfig;

@@ -18,7 +18,7 @@ use super::tree::tree_transfer;
 use super::{
     DavMutationCommand, DavMutationExecutorLimits, DavMutationOperation, DavMutationOutcome,
     DavMutationPort, DavMutationRequest, DavMutationStepKind, DavMutationStop,
-    DavMutationTargetRole, DavTreeTransferOutcome, Frame, Work,
+    DavMutationTargetRole, DavTreeTransferOutcome, FrameId, Frames, Work,
 };
 
 /// Executes a bounded recursive COPY, MOVE, or DELETE.
@@ -39,7 +39,8 @@ use super::{
 /// [`DavResolve::resolve`](crate::ports::backend::DavResolve::resolve) once, then reads its pages.
 #[expect(
     clippy::too_many_lines,
-    reason = "the iterative state machine keeps queue accounting, frame propagation, and cancellation order visible in one loop"
+    reason = "the iterative state machine keeps queue accounting, frame propagation, and \
+              cancellation order visible in one loop"
 )]
 pub async fn execute_recursive_mutation<E, P, C>(
     request: DavMutationRequest,
@@ -239,7 +240,7 @@ where
     if let Err(error) = budget.reserve_work(1) {
         stop = Some(stop_from_traversal(error));
     }
-    let mut frames = Vec::new();
+    let mut frames = Frames::default();
 
     while stop.is_none() {
         let item = match next_work(&mut work, &mut budget, cancellation) {
@@ -262,14 +263,7 @@ where
                     stop = Some(stop_from_traversal(error));
                     continue;
                 }
-                let frame = parent.unwrap_or_else(|| {
-                    let frame = frames.len();
-                    frames.push(Frame {
-                        parent: None,
-                        failed: false,
-                    });
-                    frame
-                });
+                let frame = parent.unwrap_or_else(|| frames.push(None));
                 let step_kind = if operation == DavMutationOperation::Move {
                     DavMutationStepKind::MoveFile
                 } else {
@@ -303,11 +297,7 @@ where
                 depth,
                 parent,
             } => {
-                let frame = frames.len();
-                frames.push(Frame {
-                    parent,
-                    failed: false,
-                });
+                let frame = frames.push(parent);
                 let next = [
                     Work::DeleteNode {
                         path: collection,
@@ -339,11 +329,7 @@ where
                     stop = Some(stop_from_traversal(error));
                     continue;
                 }
-                let frame = frames.len();
-                frames.push(Frame {
-                    parent,
-                    failed: false,
-                });
+                let frame = frames.push(parent);
                 let command = DavMutationCommand {
                     operation,
                     step: DavMutationStepKind::PrepareCollection,
@@ -449,14 +435,7 @@ where
                     stop = Some(stop_from_traversal(error));
                     continue;
                 }
-                let frame = parent.unwrap_or_else(|| {
-                    let frame = frames.len();
-                    frames.push(Frame {
-                        parent: None,
-                        failed: false,
-                    });
-                    frame
-                });
+                let frame = parent.unwrap_or_else(|| frames.push(None));
                 let command = DavMutationCommand {
                     operation,
                     step: DavMutationStepKind::DeleteFile,
@@ -489,11 +468,7 @@ where
                     stop = Some(stop_from_traversal(error));
                     continue;
                 }
-                let frame = frames.len();
-                frames.push(Frame {
-                    parent,
-                    failed: false,
-                });
+                let frame = frames.push(parent);
                 let children = match read_children(enumerator, &path, cancellation, limits).await {
                     Ok(children) => children,
                     Err(error) => {
@@ -532,7 +507,7 @@ where
                 work.extend(next.into_iter().rev());
             }
             Work::FinalizeTransfer { source, frame } => {
-                if operation != DavMutationOperation::Move || frames[frame].failed {
+                if operation != DavMutationOperation::Move || frames.failed(frame) {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
@@ -564,7 +539,7 @@ where
                 depth,
                 frame,
             } => {
-                if frames[frame].failed {
+                if frames.failed(frame) {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
@@ -600,7 +575,7 @@ where
                 propagate_frame_failure(frame, &mut frames);
             }
             Work::FinalizeDelete { path, role, frame } => {
-                if frames[frame].failed {
+                if frames.failed(frame) {
                     propagate_frame_failure(frame, &mut frames);
                     continue;
                 }
@@ -692,8 +667,8 @@ fn next_work<C: DavCancellation>(
 async fn apply_step<P: DavMutationPort>(
     port: &P,
     command: DavMutationCommand,
-    frame: usize,
-    frames: &mut [Frame],
+    frame: FrameId,
+    frames: &mut Frames,
     failures: &mut Vec<DavMutationFailure>,
     budget: &mut DavTraversalBudget,
 ) -> Result<bool, DavTraversalError> {
@@ -708,7 +683,7 @@ async fn apply_step<P: DavMutationPort>(
             Ok(true)
         }
         Err(error) => {
-            frames[frame].failed = true;
+            frames.mark_failed(frame);
             budget.record_failure()?;
             failures.push(error.into_failure(operation, &source, destination.as_ref()));
             Ok(false)
@@ -716,11 +691,11 @@ async fn apply_step<P: DavMutationPort>(
     }
 }
 
-pub(super) fn propagate_frame_failure(frame: usize, frames: &mut [Frame]) {
-    if !frames[frame].failed {
+pub(super) fn propagate_frame_failure(frame: FrameId, frames: &mut Frames) {
+    if !frames.failed(frame) {
         return;
     }
-    if let Some(parent) = frames[frame].parent {
-        frames[parent].failed = true;
+    if let Some(parent) = frames.parent(frame) {
+        frames.mark_failed(parent);
     }
 }

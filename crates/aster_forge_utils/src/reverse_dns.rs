@@ -183,31 +183,45 @@ const fn validate(bytes: &[u8]) -> Result<(), ReverseDnsError> {
     if bytes.len() > REVERSE_DNS_MAX_LEN {
         return Err(ReverseDnsError::TooLong);
     }
-    let mut segment = 1;
-    let mut start = 0;
-    let mut index = 0;
-    while index <= bytes.len() {
-        if index == bytes.len() || bytes[index] == b'.' {
-            let len = index - start;
-            if len == 0 {
-                return Err(ReverseDnsError::EmptySegment { segment });
+    // Both counters are bounded by `REVERSE_DNS_MAX_LEN`, so neither ever saturates.
+    let mut segment: usize = 1;
+    let mut rest = bytes;
+    loop {
+        // One segment: up to the next `.` or the end.
+        let mut len: usize = 0;
+        let mut last = 0;
+        while let [byte, tail @ ..] = rest {
+            if *byte == b'.' {
+                break;
             }
-            if len > REVERSE_DNS_MAX_SEGMENT_LEN {
-                return Err(ReverseDnsError::SegmentTooLong { segment });
+            if len == 0 && !byte.is_ascii_lowercase() {
+                return Err(ReverseDnsError::InvalidSegmentStart { segment });
             }
-            if bytes[index - 1] == b'-' {
-                return Err(ReverseDnsError::TrailingHyphen { segment });
+            if !matches!(*byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
+                return Err(ReverseDnsError::InvalidCharacter { segment });
             }
-            segment += 1;
-            start = index + 1;
-        } else if index == start && !bytes[index].is_ascii_lowercase() {
-            return Err(ReverseDnsError::InvalidSegmentStart { segment });
-        } else if !matches!(bytes[index], b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-') {
-            return Err(ReverseDnsError::InvalidCharacter { segment });
+            len = len.saturating_add(1);
+            last = *byte;
+            rest = tail;
         }
-        index += 1;
+        if len == 0 {
+            return Err(ReverseDnsError::EmptySegment { segment });
+        }
+        if len > REVERSE_DNS_MAX_SEGMENT_LEN {
+            return Err(ReverseDnsError::SegmentTooLong { segment });
+        }
+        if last == b'-' {
+            return Err(ReverseDnsError::TrailingHyphen { segment });
+        }
+        // `rest` is empty or starts with the `.` that ended the segment.
+        let [_, tail @ ..] = rest else {
+            break;
+        };
+        rest = tail;
+        segment = segment.saturating_add(1);
     }
-    if segment < 3 {
+    // `segment` is now the number of segments.
+    if segment < 2 {
         return Err(ReverseDnsError::TooFewSegments);
     }
     Ok(())

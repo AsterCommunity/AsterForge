@@ -52,8 +52,9 @@ fn parse_hex(hex: &str) -> Option<NameKey> {
 /// The value of one lowercase hex digit.
 const fn nibble(digit: u8) -> Option<u8> {
     match digit {
-        b'0'..=b'9' => Some(digit - b'0'),
-        b'a'..=b'f' => Some(digit - b'a' + 10),
+        // Each arm's range keeps its arithmetic exact, so nothing saturates.
+        b'0'..=b'9' => Some(digit.saturating_sub(b'0')),
+        b'a'..=b'f' => Some(digit.saturating_sub(b'a').saturating_add(10)),
         _ => None,
     }
 }

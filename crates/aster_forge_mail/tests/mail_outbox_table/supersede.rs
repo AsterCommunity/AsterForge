@@ -2,6 +2,11 @@
 //! recipient (#149), and every delivery of a row carries its idempotency key, the correlation
 //! with the request that enqueued it (#158).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Mutex;
 
 use aster_forge_db::testing::interleave::Scenario;

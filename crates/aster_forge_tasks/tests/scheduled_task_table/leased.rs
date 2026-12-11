@@ -1,6 +1,8 @@
 //! The leased scheduled group over the real stores (#640): the scheduled task table and the
 //! runtime lease table, migrated as a product does, on every backend.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

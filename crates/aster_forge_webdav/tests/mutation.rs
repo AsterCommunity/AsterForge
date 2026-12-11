@@ -3,6 +3,12 @@
 //! This file holds the shared fixtures (entries, enumerator, port, limits); each submodule covers
 //! one method or one rule across methods.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::BTreeMap;
 use std::sync::Mutex;

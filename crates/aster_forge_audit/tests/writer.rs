@@ -1,6 +1,13 @@
 //! `SQLite` and `PostgreSQL` exercise the same public persistence and runtime contracts. The table
 //! comes from the audit migrations; the writer is built over an `AuditLogStore`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_audit::*;
 use aster_forge_db::schema::{ForgeStore, SchemaPreflight};
 use aster_forge_db::{DbHandles, ExecuteSql as _};

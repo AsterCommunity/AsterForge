@@ -1,4 +1,10 @@
 //! `XmlFragment` contract: one self-contained form, whichever constructor made it.
+
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_xml::{
     BorrowedDocument, ParseOptions, XmlDataProblem, XmlError, XmlFragment, XmlSafetyError,
     XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader, XmlStreamWriter, XmlWriteOptions,

@@ -233,8 +233,10 @@ impl<'a> ArenaView<'a> {
             let bindings = scope.map_or(0..1, |scope| scope.bindings.clone());
             bindings.rev().map(move |index| {
                 scope?;
-                let index = u32_to_usize(index, "XML namespace binding index").map_err(|_| ())?;
-                self.namespace_bindings.get(index).ok_or(())
+                usize::try_from(index)
+                    .ok()
+                    .and_then(|index| self.namespace_bindings.get(index))
+                    .ok_or(())
             })
         })
     }
@@ -404,7 +406,10 @@ impl<S: AsRef<[u8]>> XmlDocument<S> {
     fn element_data(&self, id: NodeId) -> Option<&ElementData> {
         match &self.nodes.get(id.index())?.kind {
             NodeKind::Element(element) => Some(element),
-            _ => None,
+            NodeKind::Text(_)
+            | NodeKind::CData(_)
+            | NodeKind::Comment(_)
+            | NodeKind::ProcessingInstruction { .. } => None,
         }
     }
 
@@ -465,6 +470,12 @@ fn stored_index(value: u32, label: &'static str) -> usize {
 
 #[cfg(test)]
 mod layout_tests {
+    #![expect(
+        clippy::arithmetic_side_effects,
+        clippy::let_underscore_must_use,
+        reason = "test code: a panic fails the test"
+    )]
+
     use std::fmt::Write as _;
     use std::mem::size_of_val;
 

@@ -2,6 +2,11 @@
 //! an invalidation that touches no entry whatever the group holds. The backend-independent
 //! contract runs from `tests/cache.rs`.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use aster_forge_cache::{CacheBackend, CacheGroup};
 use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
 use redis::AsyncCommands;

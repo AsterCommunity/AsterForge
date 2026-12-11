@@ -66,6 +66,10 @@ pub trait TransactionEffects {
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 #[track_caller]
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the source, the effects, the callback, `T` and `E` are, which the caller chooses"
+)]
 pub fn with_transaction_effects<S, X, F, T, E>(
     db: &S,
     effects: X,
