@@ -213,7 +213,7 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 | `count_created_between(start, end)` | 统计 `[start, end)` 内的行。 |
 | `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
 | `count_distinct_users_created_between_with_actions` | 统计正数 user id 的去重数（系统事件 `0` 不计）。 |
-| `delete_expired(retention)` | 按保留期删除：先读 store 的时钟（`now_unlocked(RowLocksOf(..))`，语句可能等产品写审计行的事务的行锁，读数因此偏旧只会少删），一条语句删除 `created_at < 读数 - retention` 的行，返回删除数（#412）。产品只给保留期，不再自己算截止时间。保留期往回超过 Unix epoch 时什么都不删、不碰数据库；保留期为零删除读数之前的所有行，允许运维关闭保留期的产品自己跳过调用。读数不可存返回 `Clock`，什么都没删。 |
+| `delete_expired(retention, limit)` | 按保留期删除：先读 store 的时钟（`now_unlocked(NoLock)`），删除 `created_at < 读数 - retention` 的行，最旧的先删，每次调用最多 `limit` 行，返回删除数（#412）。按每批最多 256 行分批，每批一个事务，经 `lock::KeyOrdered` 按主键顺序逐行删除，`skip_locked`：别的事务持有的行留到下一次，从不等待产品事务，也不锁范围（#543）。返回值小于 `limit` 表示已经没有可删的过期行；按计划清理的产品在返回 `limit` 时继续调用。产品只给保留期，不再自己算截止时间。保留期往回超过 Unix epoch 时什么都不删、不碰数据库；保留期为零删除读数之前的所有行，允许运维关闭保留期的产品自己跳过调用。读数不可存返回 `Clock`，什么都没删。 |
 | `find_with_filters_cursor(AuditLogQuery { filter, order, limit, cursor })` | 按 `order`（`AuditLogOrder`，与 CSV 导出相同的七个排序 key、两个方向，默认 `CreatedAt` 倒序）keyset 分页，`filter` 是与 CSV 导出共用的 `AuditLogFilter`，`limit` 限制在 `1..=200`，返回 `AuditLogPage { items, total, next_cursor }`（`has_more()`）；错误是 `AuditLogQueryError`。 |
 | `find_created_between(start, end, after, limit)` | 按 `(created_at, id)` 正序扫描 `[start, end)` 内的行，从 `after`（上一页的最后一条，第一页传 `None`）之后开始，至多 `limit` 条（限制在 `1..=1000`），空页表示结束。用于有界内存地聚合一个时间段：不计数、不开快照。 |
 | `export_csv(filter, order, layout, product)` | 流式 CSV 导出，见下文“CSV 导出”。 |

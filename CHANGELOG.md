@@ -2058,6 +2058,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`AuditLogStore::delete_expired(retention, limit)` deletes in bounded batches (breaking,
+  `aster_forge_audit`, #543)** — it deletes at most `limit` rows per call, oldest first, in
+  batches of 256 keys, one transaction each, through `lock::KeyOrdered` with `skip_locked` (a row
+  another transaction holds is left for the next run), instead of one `DELETE` over every expired
+  row. A product's cleanup calls it again while it returns `limit`. `SystemConfigStore`'s seeding
+  deletes the retired keys through `KeyOrdered` too.
+
 - **`json_text_column_for_final_schema` is large text, and `nullable_json_text_column_for_backfill`
   is gone (breaking, `aster_forge_db_migration`, #713)** — the final-schema helper creates
   `mediumtext` on `MySQL` (16 MiB) instead of `text` (64 KiB, whose strict mode fails a longer
