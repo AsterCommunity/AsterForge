@@ -898,6 +898,10 @@ async fn contract(backend: Backend) {
         backend,
     ))
     .await;
+    Box::pin(cookie::a_callback_decided_after_the_deadline_starts_again(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

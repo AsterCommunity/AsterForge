@@ -77,6 +77,8 @@ pub(crate) struct NewLoginFlow<'a> {
 /// accessors and cannot build the `origin` [`ExternalAuthFlowStore::insert_pending_in`] takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoginFlow {
+    /// When it stopped waiting for its callback (the callback came before).
+    expires_at: DateTime<Utc>,
     binding: BrowserBinding,
     provider: ProviderId,
     nonce: Option<String>,
@@ -88,6 +90,12 @@ pub(crate) struct LoginFlow {
 impl LoginFlow {
     pub(crate) const fn provider(&self) -> ProviderId {
         self.provider
+    }
+
+    /// When the login flow stopped waiting for its callback: a pending flow begins before it, or
+    /// not at all (`finish_callback`), so the browser's cookie covers its whole life.
+    pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
     }
 
     pub(crate) fn nonce(&self) -> Option<&str> {
@@ -352,6 +360,7 @@ impl ExternalAuthFlowStore {
             "consumed",
         );
         Ok(Some(LoginFlow {
+            expires_at: row.expires_at,
             binding: BrowserBinding::stored(row.browser_binding_hash),
             provider: ProviderId::new(row.provider_id),
             nonce: row.nonce,
