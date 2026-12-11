@@ -667,7 +667,8 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 ### 结束访问复查（`flows`，#689）
 
 - **唯一入口**：`AccountFlows::finish_access_review(&Sessions, &AccessReviewProof, lifetimes, ctx) -> AccessReviewFinish`，在重置打开的那个会话里调用（产品的 `POST /auth/access-review/finish`）。`AccountStore` 上不再有结束复查的公开方法：只清标记、不换会话的话，复查会话（refresh 照抄行上的 restriction）会一直受限，用户只能登出再登录。
-- **一个事务**：`lock_session(proof, Recency::Any)` 锁住账号和会话行：会话已结束、账号不能登录、会话版本已经变了，回答 `SignInAgain`，什么都不写。然后按账号生命周期判断（`Event::FinishAccessReview`）：账号不能登录（停用、待激活）时生命周期拒绝（`Reason::MayNotSignIn`，`lock_session` 已经排除，流程回答 `SignInAgain`）；没有到期的复查回答 `NothingToDo`，什么都不写，会话照旧；**只有重置打开的会话能结束复查**（47，#689）：会话不是用 `ResetDone::first_factor()` 登录的（复查期间用 passkey、关联登录进来的，`HeldSession::origin()` 是 `SessionOrigin::SignIn`）时回答 `NotTheResetSession`，什么都不写，重置者的会话不受影响，产品提示「请在重置密码的那个会话里完成，或者重新重置」；否则清掉 `access_review_due`，**会话版本加一**，结束其他所有会话（它们也都受复查限制）和还在等第二因子的登录，当前会话**接续到新版本**（`Sessions::CarryOver`：行上换版本、按账号现在的状态重算限制、发一对新 token，旧的一对和旧 refresh token 随旧版本失效，登录时间不变），回答 `Finished(IssuedSession)`；记 `AccountEvent::AccessReviewFinished` 审计（主人自己操作，`actor()` 是 `None`），不寄信。
+- **一个事务**：`lock_session(proof, Recency::Any)` 锁住账号和会话行：会话已结束、账号不能登录、会话版本已经变了，回答 `SignInAgain`，什么都不写。然后按账号生命周期判断（`Event::FinishAccessReview`）：账号不能登录（停用、待激活）时生命周期拒绝（`Reason::MayNotSignIn`，`lock_session` 已经排除，流程回答 `SignInAgain`）；没有到期的复查回答 `NothingToDo`，什么都不写，会话照旧；**只有重置打开的会话能结束复查**（47，#689）：会话不是用 `ResetDone::first_factor()` 登录的（`HeldSession::origin()` 是 `SessionOrigin::SignIn`）时回答 `NotTheResetSession`，什么都不写，账号的会话都不变，产品提示「请在重置密码的那个会话里完成，或者重新重置」；否则清掉 `access_review_due`，**会话版本加一**，结束其他所有会话（它们也都受复查限制）和还在等第二因子的登录，当前会话**接续到新版本**（`Sessions::CarryOver`：行上换版本、按账号现在的状态重算限制、发一对新 token，旧的一对和旧 refresh token 随旧版本失效，登录时间不变），回答 `Finished(IssuedSession)`；记 `AccountEvent::AccessReviewFinished` 审计（主人自己操作，`actor()` 是 `None`），不寄信。
+- **复查期间只有重置的登录**（47，2026-12-11）：复查到期时，`lock_first_factor` 对重置以外的第一因子（密码、passkey、外部 provider；邮件验证码只是第二因子）回答 `SignInLock::AccessReviewInProgress`，`continue_sign_in` 对不是重置开始的待定登录回答 `ContinuedLock::AccessReviewInProgress` 并删除该行，都由生命周期的 `Event::SignIn` 决定，什么都不写。产品提示「请在重置密码的那个会话里完成复查，或者重新重置」。重置让会话版本加一，之前的会话都已结束，所以复查期间账号只有重置打开的会话（`NotTheResetSession` 只会回答一个本不该存在的会话）；复查结束后别的登录照常。
 - **限制按账号重算**：还要改密码（`must_change_password`）时新会话是 `MustChangePassword`，改完密码（`change_password`）才不受限；否则不受限。
 - **完整会话也能造 `AccessReviewProof`**：没有到期的复查时回答 `NothingToDo`。复查到期和不受限的会话不会同时存在：重置让会话版本加一，之后签发的会话都受复查限制。
 - **哪个会话是重置的**：重置的第一因子（`FirstFactor` 里带着来源）打开的会话在会话行上记 `opened_by_reset`；账号要第二因子、登录分两次请求完成时，待定登录行也记它，完成时带到会话上。refresh 和改密码的接续都保留它，bearer 会话从不是（CHECK 约束）。再次重置让会话版本加一，之前重置打开的会话结束，新一次重置打开的会话成为唯一能结束复查的会话。
@@ -1087,6 +1088,29 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | live: Active, Unchecked / Assumed / Proven, access review Due | refused: NotTheResetSession |
 | live: Disabled | refused: MayNotSignIn |
 
+#### SignIn (started by PasswordReset)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven | state unchanged |
+| live: Disabled | refused: MayNotSignIn |
+
+#### SignIn (started by SignIn)
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, access review Done | state unchanged |
+| live: Active, Unchecked / Assumed / Proven, access review Due | refused: AccessReviewInProgress |
+| live: Disabled | refused: MayNotSignIn |
+
 <!-- lifecycle-table:end -->
 
 ## 威胁模型
@@ -1190,7 +1214,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O61 | 邮箱快照被当成关联依据，或显示过时的地址 | 防 | 快照只显示，每次登录跟着 provider 刷新（没有报告就是 `NULL`），从不比较、从不按它找账号 | `the_snapshot_follows_and_never_links` |
 | O62 | 关联请求重复（丢了响应）写两次、寄两封 | 防 | 流程已消费且身份已关联到这个账号时回答 `AlreadyLinked`，什么都不写（G2） | `a_recent_session_links` |
 | O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用；到上限时 token store 读到的时间已过流程的新期限，回答"重新开始"，什么都不写 | `an_extension_stops_at_the_cap`、`the_ask_at_the_cap_starts_again` |
-| O64 | 密码重置后的访问复查期间，用别的途径（passkey、关联登录）登录的会话结束复查，或借此结束重置者的会话 | 防 | 重置给出的第一因子打开的会话在会话行上记 `opened_by_reset`（还在等第二因子时记在待定登录行上，完成时带过去）；结束复查只经 `AccountFlows::finish_access_review`，生命周期 `next` 对不是重置打开的会话回答 `NotTheResetSession`，什么都不写；重置打开的会话结束复查时会话版本加一，复查期间别的会话随之结束；再次重置也让版本加一，之前重置打开的会话失效，只有新一次重置打开的会话能结束复查 | `another_session_cannot_finish_the_review`、`a_second_reset_moves_the_review_to_its_session`、`a_reset_sign_in_waiting_for_its_code_stays_the_resets` |
+| O64 | 密码重置后的访问复查期间，用别的途径（密码、passkey、关联登录，即重置以外的任何第一因子）登录，结束复查，或借此结束重置者的会话 | 防 | 复查到期期间只有重置给出的第一因子能登录：生命周期的 `Event::SignIn` 对别的第一因子回答 `AccessReviewInProgress`（`lock_first_factor` 回答 `SignInLock::AccessReviewInProgress`；等第二因子的待定登录由 `continue_sign_in` 回答 `ContinuedLock::AccessReviewInProgress` 并删除该行），什么都不写；重置让会话版本加一，之前的会话都已结束，所以复查期间重置打开的会话是账号唯一的会话。会话行和待定登录行记 `opened_by_reset`；结束复查只经 `AccountFlows::finish_access_review`，不是重置打开的会话回答 `NotTheResetSession`，什么都不写；结束时会话版本加一；再次重置也让版本加一，只有新一次重置打开的会话能结束复查；复查结束后别的登录照常 | `no_other_sign_in_while_the_review_is_due`、`a_sign_in_opened_otherwise_stays_so`、`a_provider_sign_in_waits_for_the_review`、`a_second_reset_moves_the_review_to_its_session`、`a_reset_sign_in_waiting_for_its_code_stays_the_resets` |
 
 ### 4. 数据库只读泄漏（A5）
 

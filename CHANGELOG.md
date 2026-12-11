@@ -2087,7 +2087,7 @@ cutover: stop old instances before the new one migrates. (#139)
   answered `NotTheResetSession` with nothing written; a second reset moves the version, so only
   its own session finishes. **While the review is due no other sign-in opens a session** (47,
   2026-12-11): the lifecycle's new `Event::SignIn` refuses a first factor that is not the reset's
-  (a password, a passkey, an external provider, an email-code sign-in) with
+  (a password, a passkey, an external provider; email codes are a second factor only) with
   `lifecycle::Reason::AccessReviewInProgress`, answered `SignInLock::AccessReviewInProgress` by
   `lock_first_factor` and `ContinuedLock::AccessReviewInProgress` by `continue_sign_in` (which
   deletes the pending row); the reset's version move ended every earlier session, so the reset's
