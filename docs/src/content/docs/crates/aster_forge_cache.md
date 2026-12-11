@@ -304,7 +304,8 @@ let access = match lookup.value {
     Some(access) => access,
     None => {
         let access = load_from_database(team_id, user_id).await?;
-        cache.fill(lookup.fill, &access, Some(60)).await;
+        // `NotStored` 只意味着下一次读取会再回源，读穿不需要处理它。
+        let _stored = cache.fill(lookup.fill, &access, Some(60)).await;
         access
     }
 };
@@ -335,7 +336,7 @@ memory backend 进程重启时所有条目一起消失，不存在旧值。组�
 ## TTL 契约
 
 - `ttl_secs: None` 使用 backend 构造时的默认 TTL。
-- `ttl_secs: Some(0)` 表示立即过期。`set_bytes` 等价于删除该 key（Redis 会拒绝 `SETEX 0`，backend 统一归一化为这个语义而不是发出非法命令）；`set_bytes_if_absent` 只报告 key 当前是否有存活值，无论结果如何都不会留下值。
+- `ttl_secs: Some(0)` 表示立即过期。`set_bytes` 等价于删除该 key（Redis 会拒绝 `SETEX 0`，backend 统一归一化为这个语义而不是发出非法命令）；`set_bytes_if_absent` 只报告 key 当前是否有存活值（`Claimed` 表示没有），无论结果如何都不会留下值。
 - per-entry TTL 是精确的：memory backend 通过 moka 的 per-entry `Expiry` 以每个值的绝对过期时间判定，比默认 TTL 更长的条目不会被提前驱逐，`default_ttl = 0` 也不会让整个缓存变成只写不存——与 Redis SETEX 的语义一致。
 - insert-if-absent 的本地 reservation 与被保护值同寿命：值过期后 key 立即可被重新 reserve 插入（零 TTL 值的 reservation 也随之立即失效，因为谁"赢得"一个立即过期的值本就不可观测）。reservation 由 RAII guard 持有：reserve 后输给并发插入的调用方在 drop 时自动释放 reservation，不会在值被 TTL 驱逐后假性阻塞后续插入。
 - memory 和 Redis backend 对这些边界的行为一致，单元测试和真实 Redis 容器测试共同锁定契约。
