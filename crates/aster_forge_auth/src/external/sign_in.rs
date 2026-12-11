@@ -62,8 +62,9 @@ pub trait ExternalHooks: AccountHooks {
 }
 
 /// The external sign-in's own stores: linked identities and the login and pending flows. The
-/// account, link and allowance stores and the outbox wakeup are the account flows'.
-#[derive(Clone)]
+/// account, link and allowance stores and the outbox wakeup are the account flows'. `Debug` names
+/// the stores and nothing they hold.
+#[derive(Clone, Debug)]
 pub struct ExternalStores {
     identities: ExternalIdentityStore,
     flows: ExternalAuthFlowStore,
@@ -104,11 +105,23 @@ impl ExternalStores {
 }
 
 /// The external sign-in flows, over the product's one [`AccountFlows`]: its hooks (which are
-/// also the [`ExternalHooks`]), stores, username policy and mail wakeup. Cheap to clone.
+/// also the [`ExternalHooks`]), stores, username policy and mail wakeup. Cheap to clone. `Debug`,
+/// as [`AccountFlows`]'s, names the parts and nothing they hold (no hook, key or connection), for
+/// any `H`.
 pub struct ExternalFlows<H: ExternalHooks> {
     stores: ExternalStores,
     accounts: AccountFlows<H>,
     retry: RetryConfig,
+}
+
+impl<H: ExternalHooks> std::fmt::Debug for ExternalFlows<H> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ExternalFlows")
+            .field("stores", &self.stores)
+            .field("accounts", &self.accounts)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<H: ExternalHooks> Clone for ExternalFlows<H> {

@@ -1,0 +1,209 @@
+//! The browser's sign-in cookie (#708): `LoginStart::cookie_max_age`
+//! outlives every step that checks the cookie, each taken at the latest moment it can come.
+
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
+use super::mail_step::{browser, flow_times, mails};
+use super::*;
+use crate::external::sign_in::mail_step::STEP_CAP_SECS;
+use crate::external::sign_in::start::{COOKIE_MAX_AGE, LOGIN_FLOW_SECS};
+use crate::external::sign_in::{
+    LinkCompletion, MAX_BROWSER_PROOFS, MailStepConfirmation, MailStepRequest,
+};
+use crate::external::testing::SecondsClock;
+
+/// When the sign-in starts, in Unix seconds.
+const T0: i64 = 1_900_000_000;
+const MICROS: i64 = 1_000_000;
+
+/// The cookie set at the start lives `cookie_max_age`: the callback at the login flow's last
+/// microsecond, then every ask of the mail step at the pending flow's last microsecond (each keeps
+/// it alive, never past the cap), then the confirmation at its last microsecond all come before
+/// the cookie ends. A lifetime of the login flow alone (the old `expires_at`) ends before the
+/// first ask.
+pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = world_clocked(
+        db,
+        UsernamePolicy::ASCII_4_TO_16,
+        clock.clone(),
+        clock.clone(),
+    )
+    .await;
+    let max_age = i64::try_from(COOKIE_MAX_AGE.as_micros()).expect("micros");
+    let cookie_ends = T0 * MICROS + max_age;
+    assert_eq!(
+        max_age,
+        i64::from(LOGIN_FLOW_SECS + STEP_CAP_SECS) * MICROS,
+        "the login flow's wait and the pending flow's cap"
+    );
+
+    let state = start(&world, PROVIDER).await;
+    clock.set(T0 + i64::from(LOGIN_FLOW_SECS));
+    clock.advance_micros(-1);
+    let mut now = T0 * MICROS + i64::from(LOGIN_FLOW_SECS) * MICROS - 1;
+    let callback = take_callback(&world, &state)
+        .await
+        .expect("the callback at the login flow's last microsecond");
+    let ExternalSignIn::VerificationRequired { link, .. } = world
+        .flows
+        .finish_callback(
+            callback,
+            &profile("c1", Some("kim@mail.example"), false),
+            &"callback",
+        )
+        .await
+        .expect("finish")
+    else {
+        panic!("the mail step");
+    };
+    assert!(now < cookie_ends, "the callback");
+
+    let (created, mut expires) = flow_times(&world, &link).await;
+    assert_eq!(created, now, "the pending flow starts at the callback");
+    // The identity's allowance takes three asks a day: each at the flow's last microsecond.
+    for ask in 1..=3 {
+        clock.advance_micros(expires - 1 - now);
+        now = expires - 1;
+        assert_eq!(
+            world
+                .flows
+                .request_email_verification(&link, browser(), "kim@mail.example", &"ask")
+                .await
+                .expect("ask"),
+            MailStepRequest::Sent,
+            "ask {ask} at the flow's last microsecond"
+        );
+        assert!(now < cookie_ends, "ask {ask}");
+        expires = flow_times(&world, &link).await.1;
+        assert!(
+            expires <= created + i64::from(STEP_CAP_SECS) * MICROS,
+            "never past the cap"
+        );
+    }
+    assert!(
+        expires <= cookie_ends,
+        "the flow ends before the cookie does"
+    );
+
+    clock.advance_micros(expires - 1 - now);
+    now = expires - 1;
+    let secret = mails(&world)
+        .pop()
+        .and_then(|mail| mail.link)
+        .expect("the last link");
+    assert!(
+        matches!(
+            world
+                .flows
+                .confirm_email_verification(&secret, &link, browser(), &"confirm")
+                .await
+                .expect("confirm"),
+            MailStepConfirmation::SignedIn { .. }
+        ),
+        "the confirmation at the flow's last microsecond"
+    );
+    assert!(now < cookie_ends, "the confirmation");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The link page checks the cookie too: a sign-in whose address has an account, its callback at
+/// the login flow's last microsecond, shows and completes the link page at its pending flow's
+/// last microsecond, before the cookie ends.
+pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = world_clocked(
+        db,
+        UsernamePolicy::ASCII_4_TO_16,
+        clock.clone(),
+        clock.clone(),
+    )
+    .await;
+    let cookie_ends = T0 * MICROS + i64::try_from(COOKIE_MAX_AGE.as_micros()).expect("micros");
+    let owner = account_by(&world, "user4@example.com").await;
+    let state = start(&world, PROVIDER).await;
+    clock.set(T0 + i64::from(LOGIN_FLOW_SECS));
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &state)
+        .await
+        .expect("the callback at the login flow's last microsecond");
+    let ExternalSignIn::SignInToLink { link, .. } = world
+        .flows
+        .finish_callback(
+            callback,
+            &profile("c3", Some("user4@example.com"), true),
+            &"callback",
+        )
+        .await
+        .expect("finish")
+    else {
+        panic!("the link page");
+    };
+    let (_, expires) = flow_times(&world, &link).await;
+    let last = expires - 1;
+    assert!(last < cookie_ends, "within the cookie");
+    clock.set(last.div_euclid(MICROS));
+    clock.advance_micros(last.rem_euclid(MICROS));
+    let signed_in = chrono::DateTime::from_timestamp_micros(last).expect("time");
+    let session = super::link::session_at(&world, &owner, signed_in).await;
+    assert!(
+        world
+            .flows
+            .describe_link(&session, &link, browser())
+            .await
+            .expect("describe")
+            .is_some(),
+        "shown at the pending flow's last microsecond"
+    );
+    assert!(
+        matches!(
+            world
+                .flows
+                .complete_link(&session, &link, browser(), &"link")
+                .await
+                .expect("complete"),
+            LinkCompletion::Linked
+        ),
+        "completed at the pending flow's last microsecond"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Checked against the last [`MAX_BROWSER_PROOFS`] cookies, in the request's order: the newest
+/// sign-in's cookie, after eight older ones, is found; first among nine, it is not.
+pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let older = ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"];
+    assert_eq!(older.len(), MAX_BROWSER_PROOFS);
+    let newest_last: Vec<&str> = older.iter().copied().chain(["browser"]).collect();
+    let newest_first: Vec<&str> = ["browser"].into_iter().chain(older).collect();
+    let take = |state: String, proofs: Vec<&'static str>| {
+        let flows = world.flows.clone();
+        async move {
+            flows
+                .begin_callback(&state, BrowserProofs::new(&proofs))
+                .await
+                .expect("callback")
+                .is_some()
+        }
+    };
+    let state = start(&world, PROVIDER).await;
+    assert!(
+        !take(state.clone(), newest_first).await,
+        "a ninth cookie from the end is not checked"
+    );
+    assert!(
+        take(state, newest_last).await,
+        "the newest, after eight older ones"
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
