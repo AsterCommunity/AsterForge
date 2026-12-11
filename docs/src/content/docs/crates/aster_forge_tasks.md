@@ -110,13 +110,21 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 ### 执行器与存储
 
-`TaskStore`（feature `store`）用 `TaskStore::connect(&ready, instance)` 从 `ForgeReady` 构造（`instance` 是进程的 `RuntimeId`，claim 写进 `claimed_by` 给运维看）。唯一的写入路径是执行器：锁任务行（`one_for_update`）→ 锁后读时钟（D1）→ `next` → 按 id 一条 `UPDATE` 写回（purge 是一条 `DELETE`），不回读（#211）。claim 先确保并锁 lane 行，锁后读时钟，统计该 lane 各 kind 仍持有有效 lease 的任务作为集群配额占用，再按到期顺序读候选、逐个 `SKIP LOCKED` 加锁并走执行器的 `Claim`；解码失败的行（不是 Forge 写的值）记 WARN 并跳过。锁顺序：lane 行先于任务行，任务行先于产品事务里碰的产品行。
+`TaskStore`（feature `store`）用 `TaskStore::connect(&ready, instance)` 从 `ForgeReady` 构造（`instance` 是进程的 `RuntimeId`，claim 写进 `claimed_by` 给运维看）。唯一的写入路径是执行器：锁任务行（`one_for_update`）→ 锁后读时钟（D1）→ `next` → 按 id 一条 `UPDATE` 写回（purge 是一条 `DELETE`），不回读（#211）。按 id 施加的变更里没有 `Claim`：只有 lane 的 claim 在 lane 锁和配额之内构造 `Claim`，crate 外也调不到执行器（`TaskStore` 文档里有 `compile_fail` 示例）。
 
-`TaskStoreError`：`InvalidEntry { field: TaskField, problem: TaskFieldProblem }`（空的 display name，空或超过 191 字符的 dedupe key / target / subject；名字、状态文本和错误码按列宽截断，不拒绝）、`Clock`、`AfterInsert`（行已写入但打时间戳失败，回滚）、`CorruptRow { id, column }`、`Database`。
+每次转移在同一条语句里写本次运行的列：成功写最终进度、steps、saved state 和结果，并清掉之前尝试留下的 `error_code` / `last_error`；失败写 steps（当前 step 标为失败）、错误码和消息（消息按字节截到 65,535，即 `MySQL` `text` 的上限，在字符边界截断），清掉进度文本；release 和确认取消清掉进度文本；所有结束 lease 的转移都清掉 `processing_started_at` 和 `last_heartbeat_at`（`claimed_by` 留给运维）；运维重试从头开始一次运行：`progress_current`、`started_at`、进度文本、结果和错误都清空，kind 有 steps 时写回初始 steps。
+
+claim 先锁 lane 行（只有 lane 第一次 claim 时才创建它，空闲轮询只有一次加锁读、不写任何东西），锁后读时钟，统计该 lane 各 kind 仍持有有效 lease 的任务作为集群配额占用，再按到期顺序读候选、逐个 `SKIP LOCKED` 加锁并走 `Claim`。被别的事务持有的行和解码失败的行（不是 Forge 写的值）都跳过且不占名额，claim 接着读后面的候选，所以一行坏数据不会饿死 lane；解码失败的行只在这个 store 第一次遇到时记一次 WARN，修好后再遇到时记 INFO。列表同样跳过并在 `set_aside` 里报告它们，不会整页失败。
+
+产品事务里的 fence（`fence_in`）在锁住的任务行上检查 token、`Processing` 和锁后时钟下 lease 未结束；行锁让其他 claim、结果和取消都等到产品事务结束，所以产品写入只在 worker 仍持有任务时提交。
+
+锁顺序：lane 行先于任务行，任务行先于产品事务里碰的产品行。
+
+`TaskStoreError`：`InvalidEntry { field: TaskField, problem: TaskFieldProblem }`（空的 display name，空或超过 191 字符的 dedupe key / target / subject；名字、状态文本、错误码和失败消息按列截断，不拒绝）、`Clock`、`AfterInsert`（行已写入但打时间戳失败，回滚）、`CorruptRow { id, column }`、`Database`。
 
 ### 旧表导入
 
-`legacy::import_tasks(manager, &LegacyTaskTable { table: "background_tasks", namespace, subject })` 在产品 migration 里调用（排在 Forge migration 之后）：一个事务里 `INSERT ... SELECT` 复制所有不在 Forge 表里的任务，保留 id、token、status、attempts、steps、`runtime_json`（→ `state_json`）、结果和时间；`failed` 行的 `failure_can_retry` 变成 `manual` / `never`；只有 `processing`/`canceling` 保留 lease（没有 lease 的立刻可被 reclaim）；结束态缺完成时间时用 `updated_at`；`target` 留空（升级后第一次 ensure 可能多排一个任务）；`subject` 取 `SubjectColumn` 列表里第一个非 `NULL` 的列加前缀（Drive：`team:` 优先于 `user:`；Ygg：`user:`）。定时任务的运行历史（kind `system_runtime`）不导入。核对插入行数，不符就回滚；`PostgreSQL` 上序列推进到最大 id 之后。旧表保留，由产品自己的 migration 把 `creator_user_id` 等归属列复制进它的侧表、把外键改指 `aster_forge_tasks.id`（`ON DELETE CASCADE`）之后再删。可重复执行：重跑全部计为 `already_present`，旧表删掉后为 `NoLegacyTable`。
+`legacy::import_tasks(manager, &LegacyTaskTable { table: "background_tasks", namespace, subject })` 在产品 migration 里调用（排在 Forge migration 之后）：一个事务里 `INSERT ... SELECT` 复制所有不在 Forge 表里的任务，保留 id、token、status、attempts、steps、`runtime_json`（→ `state_json`）、结果和时间；`failed` 行的 `failure_can_retry` 变成 `manual` / `never`；只有 `processing`/`canceling` 保留 lease（没有 lease 的立刻可被 reclaim）；结束态缺完成时间时用 `updated_at`；`target` 留空（升级后第一次 ensure 可能多排一个任务）；`subject` 取 `SubjectColumn` 列表里第一个非 `NULL` 的列加前缀（Drive：`team:` 优先于 `user:`；Ygg：`user:`）。定时任务的运行历史（kind `system_runtime`）不导入。核对插入行数，不符就回滚；`PostgreSQL` 上序列推进到最大 id 之后。旧表保留，由产品自己的 migration 把 `creator_user_id` 等归属列复制进它的侧表、把外键改指 `aster_forge_tasks.id`（`ON DELETE CASCADE`）之后再删。某个旧任务的 id 已被另一个 namespace 的任务占用时，在写入任何东西之前以 `LegacyImportError::Conflicts`（key `id`）拒绝。`PostgreSQL` 的序列只会前进：`GREATEST(最大 id + 1, nextval)`，重跑不会把序列拨回到已经发出去的 id。可重复执行：重跑全部计为 `already_present`，旧表删掉后为 `NoLegacyTable`。
 
 ## 产品侧最小模型
 

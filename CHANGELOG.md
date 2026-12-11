@@ -76,22 +76,28 @@ cutover: stop old instances before the new one migrates. (#139)
 
 - **The task lifecycle as one explicit state machine, in a Forge-owned table (`aster_forge_tasks`,
   #695)** — `TaskState::next(&event, now)` is the only transition function of a queued task
-  (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `TaskEffects` with `TaskLeaseEffect`, `TaskNotify` and `TaskOutcome`, `ProcessingToken`,
-  `TaskFailureRetry`): claim, heartbeat, progress, success, failure with its retry decision,
-  release, cancellation request and acknowledgement, operator retry and retention, each with its
-  refusal (a stale token, a pending cancellation that is never overwritten, a lease not ended).
+  (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `ProcessingToken`,
+  `TaskFailureRetry`, and `TaskEffects` with `TaskLeaseEffect`, `TaskNotify` and
+  `TaskOutcome`): claim, heartbeat, progress, success, failure with its retry decision, release,
+  cancellation request and acknowledgement, operator retry and retention, each with its refusal
+  (a stale token, a pending cancellation that is never overwritten, a lease not ended).
   `TaskStore` (feature `store`, a `ForgeStore` connected with the process's `RuntimeId`) persists
   it in `aster_forge_tasks`: one executor locks the task's row, reads the clock after the lock,
-  asks `next` and writes the result by id without reading it back; claims lock the lane's row
-  first, count the lane's live leases against its cluster quota and take due tasks with
-  `SKIP LOCKED`. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
+  asks `next` and writes the new state with the run's own columns (final progress and steps on
+  success, steps and a message cut to its column on failure, a fresh run on an operator's retry)
+  in one statement by id, without reading it back. Only the lane's claim builds a `Claim`: it
+  locks the lane's row (created on the lane's first claim, so an idle poll writes nothing),
+  counts the lane's live leases against its cluster quota and takes due tasks with
+  `SKIP LOCKED`, passing over rows another transaction holds and rows that do not decode without
+  spending a slot. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
   rows written outside the store and database failures. The product-facing queue (task kinds,
   handlers, consumers per lane) follows in the next change; until then the product traits stay as
   they are. `aster_forge_tasks::legacy::import_tasks(manager, &LegacyTaskTable { .. })` copies a
   product's `background_tasks` rows into the table, keeping ids, tokens, attempts, state, steps
   and times, mapping `failure_can_retry` to the failed task's retry decision and the product's
-  ownership columns to `subject` (`SubjectColumn`), and leaves the legacy table for the product's
-  migration to drop after it copied its own columns (`LegacyImportOutcome`, `LegacyImportError`).
+  ownership columns to `subject` (`SubjectColumn`); it refuses ids another namespace holds
+  (`LegacyImportError::Conflicts`), never moves the `PostgreSQL` sequence back, and leaves the
+  legacy table for the product's migration to drop after it copied its own columns.
 - **Constant constructors for bounded setting values (#686)** — built-in defaults without a
   runtime parse: `FiniteF32::constant(11.5)` (`aster_forge_utils`),
   `DisplayText::from_static("Aster")` and `PublicAssetUrl::from_static("/favicon.svg")`
