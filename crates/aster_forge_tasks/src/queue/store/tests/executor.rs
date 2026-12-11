@@ -544,6 +544,8 @@ async fn a_stale_token_changes_nothing(backend: Backend) {
 /// The fence passes for the current claim only, while it is processing and its lease has not
 /// ended at the clock read under the row lock.
 async fn the_fence_holds_only_for_the_current_claim(backend: Backend) {
+    static MINE: ReverseDns = NAMESPACE;
+    static OTHER: ReverseDns = OTHER_NAMESPACE;
     let tasks = Tasks::open(backend).await;
     let queued = tasks.enqueue(at(0), task("render")).await;
     let claimed = claim_one(&tasks, at(1), "render").await;
@@ -558,8 +560,6 @@ async fn the_fence_holds_only_for_the_current_claim(backend: Backend) {
             .expect("fence")
         }
     };
-    static MINE: ReverseDns = NAMESPACE;
-    static OTHER: ReverseDns = OTHER_NAMESPACE;
     let token = claimed.state.token;
     assert_eq!(fence(at(2), &MINE, token).await, TaskFence::Held);
     assert_eq!(

@@ -63,7 +63,8 @@ pub(crate) struct FailureWrite<'a> {
 }
 
 /// One lifecycle event a task receives by id, and the columns it writes besides the lifecycle
-/// state. There is no claim: a claim is the lane's ([`TaskStore::claim`]).
+/// state. There is no claim and no purge: a claim is the lane's ([`TaskStore::claim`]), a purge
+/// is retention's (`TaskStore::purge_finished`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum TaskChange<'a> {
     /// The worker's heartbeat.
@@ -123,11 +124,6 @@ pub(crate) enum TaskChange<'a> {
         /// The kind's initial steps.
         steps_json: Option<&'a str>,
     },
-    /// Retention removes a task that finished before the boundary.
-    Purge {
-        /// The retention boundary.
-        finished_before: DateTime<Utc>,
-    },
 }
 
 impl TaskChange<'_> {
@@ -155,7 +151,6 @@ impl TaskChange<'_> {
             Self::AcknowledgeCancel { token } => TaskEvent::AcknowledgeCancel { token },
             Self::RequestCancel => TaskEvent::RequestCancel,
             Self::ManualRetry { .. } => TaskEvent::ManualRetry,
-            Self::Purge { finished_before } => TaskEvent::Purge { finished_before },
         }
     }
 
@@ -213,7 +208,7 @@ impl TaskChange<'_> {
                     columns.steps(steps);
                 }
             }
-            Self::RequestCancel | Self::Purge { .. } => {}
+            Self::RequestCancel => {}
         }
         columns.set
     }

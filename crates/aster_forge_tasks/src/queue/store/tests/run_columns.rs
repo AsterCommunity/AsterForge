@@ -2,8 +2,8 @@
 //! statement.
 
 #![expect(
-    clippy::too_many_lines,
-    reason = "test code: a panic fails the test, and each scenario reads top to bottom"
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
 )]
 
 use std::num::NonZeroU32;
@@ -63,11 +63,11 @@ async fn running(tasks: &Tasks) -> StoredTask {
     claimed
 }
 
-fn fail<'a>(
+fn fail(
     token: crate::ProcessingToken,
     class: TaskRetryClass,
-    failure: FailureWrite<'a>,
-) -> TaskChange<'a> {
+    failure: FailureWrite<'_>,
+) -> TaskChange<'_> {
     TaskChange::Fail {
         token,
         class,
