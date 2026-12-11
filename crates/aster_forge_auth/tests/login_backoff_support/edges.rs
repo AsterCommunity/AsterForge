@@ -149,7 +149,12 @@ impl CacheBackend for ParkFirstBackoffWrite {
         self.inner.set_bytes(key, value, ttl_secs).await;
     }
 
-    async fn set_bytes_if_absent(&self, key: &str, value: Vec<u8>, ttl_secs: Option<u64>) -> bool {
+    async fn set_bytes_if_absent(
+        &self,
+        key: &str,
+        value: Vec<u8>,
+        ttl_secs: Option<u64>,
+    ) -> aster_forge_cache::SetIfAbsent {
         self.inner.set_bytes_if_absent(key, value, ttl_secs).await
     }
 
@@ -193,7 +198,7 @@ impl CacheBackend for ParkFirstBackoffWrite {
         fill: aster_forge_cache::GroupFill,
         value: Vec<u8>,
         ttl_secs: Option<u64>,
-    ) -> bool {
+    ) -> aster_forge_cache::FillOutcome {
         self.inner.fill_in_group(fill, value, ttl_secs).await
     }
     async fn delete_in_group(&self, group: &aster_forge_cache::CacheGroup, leaves: &[&str]) {

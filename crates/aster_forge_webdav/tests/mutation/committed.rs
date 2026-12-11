@@ -4,6 +4,7 @@
 
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
+use aster_forge_utils::http_validators::Existence;
 use futures::channel::oneshot;
 
 use super::*;
@@ -116,7 +117,7 @@ fn rfc4918_9_6_committed_last_delete_is_reported_as_deleted() {
         source_kind: DavResourceKind::File,
         destination: None,
         destination_kind: None,
-        destination_existed: false,
+        destination_before: Existence::Missing,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     };
@@ -150,7 +151,7 @@ fn rfc4918_9_8_committed_last_copy_is_reported_as_created() {
         source_kind: DavResourceKind::File,
         destination: Some(DavPath::new("/to.txt").unwrap()),
         destination_kind: None,
-        destination_existed: false,
+        destination_before: Existence::Missing,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     };

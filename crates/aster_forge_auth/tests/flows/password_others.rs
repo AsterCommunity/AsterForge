@@ -21,7 +21,7 @@ use super::reset::signs_in;
 use super::*;
 
 /// Gives `id` an active TOTP factor, as a product's import writes one.
-async fn with_totp(world: &World, id: i64) {
+pub(super) async fn with_totp(world: &World, id: i64) {
     let import = TotpImport::new(
         MfaSecretKeys::new(master()),
         aster_forge_db::clock::Clock::new(world.clock.clone()),

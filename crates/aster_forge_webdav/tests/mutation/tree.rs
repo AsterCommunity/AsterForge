@@ -2,6 +2,7 @@
 
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
+use aster_forge_utils::http_validators::Existence;
 use aster_forge_webdav::{
     methods::mutation::DavMutationOutcome,
     methods::resource::{DavCopyMoveMethod, DavMutationPlanError, plan_copy_move_request},
@@ -91,7 +92,7 @@ fn replacement(operation: DavMutationOperation) -> DavMutationRequest {
         source_kind: DavResourceKind::File,
         destination: Some(DavPath::new("/to/").unwrap()),
         destination_kind: Some(DavResourceKind::Collection),
-        destination_existed: true,
+        destination_before: Existence::Exists,
         overwrite: DavOverwrite::Allowed,
         depth: DavTreeDepth::Infinity,
     }
@@ -117,12 +118,17 @@ fn status(outcome: &DavMutationOutcome) -> StatusCode {
 #[test]
 fn rfc4918_9_9_4_committed_tree_runs_no_step_and_selects_the_status() {
     for (operation, _) in TRANSFERS {
-        for (replaced, expected) in [(false, StatusCode::CREATED), (true, StatusCode::NO_CONTENT)] {
-            for existed_before in [false, true] {
-                let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed { replaced }));
+        for (destination_before, expected) in [
+            (Existence::Missing, StatusCode::CREATED),
+            (Existence::Exists, StatusCode::NO_CONTENT),
+        ] {
+            for existed_before in [Existence::Missing, Existence::Exists] {
+                let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed {
+                    destination_before,
+                }));
                 let outcome = run(
                     DavMutationRequest {
-                        destination_existed: existed_before,
+                        destination_before: existed_before,
                         ..request(operation)
                     },
                     &port,
@@ -350,7 +356,9 @@ fn requests_without_a_tree_transfer_go_straight_to_their_steps() {
 fn cancellation_before_the_tree_attempt_changes_nothing() {
     let cancellation = DavCancellationToken::new();
     cancellation.cancel();
-    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed { replaced: false }));
+    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed {
+        destination_before: Existence::Missing,
+    }));
     let outcome = futures::executor::block_on(execute_recursive_mutation(
         request(DavMutationOperation::Move),
         &tree(),
@@ -368,7 +376,9 @@ fn cancellation_before_the_tree_attempt_changes_nothing() {
 /// The limits bound what the executor enumerates, and a tree transfer enumerates nothing.
 #[test]
 fn committed_tree_is_not_bound_by_the_traversal_limits() {
-    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed { replaced: false }));
+    let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed {
+        destination_before: Existence::Missing,
+    }));
     let outcome = futures::executor::block_on(execute_recursive_mutation(
         request(DavMutationOperation::Move),
         &tree(),
@@ -461,7 +471,7 @@ fn rfc4918_9_9_3_a_destination_containing_the_source_is_refused() {
             for destination in ["/a/", "/a", "/a/b/", "/"] {
                 for overwrite in [DavOverwrite::Forbidden, DavOverwrite::Allowed] {
                     let port = TreePort::answering(Ok(DavTreeTransferOutcome::Committed {
-                        replaced: true,
+                        destination_before: Existence::Exists,
                     }));
                     let outcome = run(
                         DavMutationRequest {
@@ -488,7 +498,7 @@ fn rfc4918_9_9_3_a_destination_containing_the_source_is_refused() {
 fn rfc4918_9_8_4_overwrite_f_with_an_existing_destination_runs_nothing() {
     for (operation, _) in TRANSFERS {
         let existed = DavMutationRequest {
-            destination_existed: true,
+            destination_before: Existence::Exists,
             ..request(operation)
         };
         for request in [replacement(operation), existed] {

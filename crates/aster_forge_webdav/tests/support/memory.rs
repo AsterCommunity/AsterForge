@@ -11,6 +11,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_utils::http_validators::Existence;
 use aster_forge_webdav::ports::backend::DavEntityTag;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
@@ -428,7 +429,11 @@ impl Memory {
         self.hold(lock.clone());
         Ok(DavLockAcquireResult {
             lock,
-            resource_existed: existed,
+            resource_before: if existed {
+                Existence::Exists
+            } else {
+                Existence::Missing
+            },
         })
     }
 

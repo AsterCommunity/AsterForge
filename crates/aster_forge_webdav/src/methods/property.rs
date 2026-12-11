@@ -23,7 +23,7 @@ mod elements;
 mod resolve;
 
 pub use resolve::{
-    build_live_propfind_item, build_live_propfind_item_with_provider, is_protected_live_property,
+    build_live_propfind_item, build_live_propfind_item_with_provider, live_property_protection,
     live_property_requirements,
 };
 
@@ -331,22 +331,32 @@ pub struct DavProppatchAtomicPlan {
     pub outcomes: Vec<DavProppatchOutcome>,
 }
 
+/// Whether a PROPPATCH may write one property (RFC 4918 §9.2: a protected property makes the
+/// whole request fail).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DavPropertyProtection {
+    /// The property cannot be written: `403` with `cannot-modify-protected-property`.
+    Protected,
+    /// Nothing stops the write.
+    Writable,
+}
+
 /// Selects the RFC 4918 atomic PROPPATCH outcomes from product-owned protection decisions.
 ///
 /// When any property is protected, that property is [`DavProppatchOutcome::Protected`] and every
 /// other one fails with `424`. If none are protected, every property receives `200` and the
 /// adapter may apply the entire transaction.
-pub fn plan_atomic_proppatch(protected: impl IntoIterator<Item = bool>) -> DavProppatchAtomicPlan {
-    let protected = protected.into_iter().collect::<Vec<_>>();
-    let has_protected = protected.iter().any(|protected| *protected);
-    let outcomes = protected
+pub fn plan_atomic_proppatch(
+    protection: impl IntoIterator<Item = DavPropertyProtection>,
+) -> DavProppatchAtomicPlan {
+    let protection = protection.into_iter().collect::<Vec<_>>();
+    let has_protected = protection.contains(&DavPropertyProtection::Protected);
+    let outcomes = protection
         .into_iter()
-        .map(|protected| {
-            if !has_protected {
-                DavProppatchOutcome::Status(StatusCode::OK)
-            } else if protected {
-                DavProppatchOutcome::Protected
-            } else {
+        .map(|protection| match (has_protected, protection) {
+            (false, _) => DavProppatchOutcome::Status(StatusCode::OK),
+            (true, DavPropertyProtection::Protected) => DavProppatchOutcome::Protected,
+            (true, DavPropertyProtection::Writable) => {
                 DavProppatchOutcome::Status(StatusCode::FAILED_DEPENDENCY)
             }
         })

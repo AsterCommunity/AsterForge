@@ -40,6 +40,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use aster_forge_webdav::methods::mutation::DavMutationOperation;
+use aster_forge_webdav::wire::headers::Depth;
 
 use crate::backend::{Calls, Sink};
 use crate::heap::{CURRENT, PEAK};
@@ -135,8 +136,8 @@ fn report(name: &str, run: &Run) {
 }
 
 /// A PROPFIND scenario: its calls, after checking that the 207 body was sent.
-fn propfind_run(tree: Tree, infinity: bool) -> Calls {
-    let (calls, sent) = propfind(tree, infinity);
+fn propfind_run(tree: Tree, depth: Depth) -> Calls {
+    let (calls, sent) = propfind(tree, depth);
     assert!(sent > 0, "propfind: the 207 body is sent");
     calls
 }
@@ -162,16 +163,16 @@ fn main() {
         ("lock", &lock),
         ("mkcol", &mkcol),
         ("propfind-depth1-10k", &|| {
-            propfind_run(flat(sizes, 0), false)
+            propfind_run(flat(sizes, 0), Depth::One)
         }),
         ("propfind-depth1-10k-locks", &|| {
-            propfind_run(flat(sizes, 2), false)
+            propfind_run(flat(sizes, 2), Depth::One)
         }),
         ("propfind-infinity-10k", &|| {
-            propfind_run(tree(sizes, 0), true)
+            propfind_run(tree(sizes, 0), Depth::Infinity)
         }),
         ("propfind-infinity-10k-locks", &|| {
-            propfind_run(tree(sizes, 2), true)
+            propfind_run(tree(sizes, 2), Depth::Infinity)
         }),
         ("copy-10k", &|| {
             mutation(&tree(sizes, 0), DavMutationOperation::Copy)

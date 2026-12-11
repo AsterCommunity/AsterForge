@@ -20,10 +20,11 @@ fn scenario(prefix: &str, name: &str) -> CacheGroup {
 
 async fn fill(cache: &Arc<dyn CacheBackend>, group: &CacheGroup, leaf: &str, value: &[u8]) {
     let lookup = cache.lookup_in_group(group, leaf).await;
-    assert!(
+    assert_eq!(
         cache
             .fill_in_group(lookup.fill, value.to_vec(), LONG_TTL)
             .await,
+        aster_forge_cache::FillOutcome::Stored,
         "a fill right after its lookup lands"
     );
 }
@@ -45,15 +46,19 @@ pub async fn fills_and_reads(cache: Arc<dyn CacheBackend>, prefix: &str) {
 
     let lookup = cache.lookup::<Vec<String>>(&group, "json").await;
     assert_eq!(lookup.value, None);
-    assert!(cache.fill(lookup.fill, &vec!["x", "y"], LONG_TTL).await);
+    assert_eq!(
+        cache.fill(lookup.fill, &vec!["x", "y"], LONG_TTL).await,
+        aster_forge_cache::FillOutcome::Stored
+    );
     assert_eq!(
         cache.lookup::<Vec<String>>(&group, "json").await.value,
         Some(vec!["x".to_string(), "y".to_string()])
     );
     let lookup = cache.lookup::<u32>(&group, "json").await;
     assert_eq!(lookup.value, None, "a value of another shape is a miss");
-    assert!(
+    assert_eq!(
         cache.fill(lookup.fill, &7_u32, LONG_TTL).await,
+        aster_forge_cache::FillOutcome::Stored,
         "its fill replaces it"
     );
     assert_eq!(cache.lookup::<u32>(&group, "json").await.value, Some(7));
@@ -119,10 +124,11 @@ pub async fn backfill_after_invalidation_is_refused(cache: Arc<dyn CacheBackend>
     // Miss, the source changes and invalidates, then the stale load comes back.
     let stale = cache.lookup_in_group(&group, "a").await;
     cache.invalidate_group(&group).await;
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(stale.fill, b"stale".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "a").await, None);
 
@@ -131,30 +137,33 @@ pub async fn backfill_after_invalidation_is_refused(cache: Arc<dyn CacheBackend>
     let stale = cache.lookup_in_group(&group, "a").await;
     cache.invalidate_group(&group).await;
     assert_eq!(read(&cache, &group, "other").await, None);
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(stale.fill, b"stale".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "a").await, None);
 
     // The same through an invalidation of the parent.
     let stale = cache.lookup_in_group(&group, "a").await;
     cache.invalidate_group(&root).await;
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(stale.fill, b"stale".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "a").await, None);
 
     // And through a delete of the entry.
     let stale = cache.lookup_in_group(&group, "a").await;
     cache.delete_in_group(&group, &["a"]).await;
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(stale.fill, b"stale".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "a").await, None);
 
@@ -162,18 +171,20 @@ pub async fn backfill_after_invalidation_is_refused(cache: Arc<dyn CacheBackend>
     fill(&cache, &group, "a", b"v1").await;
     let hit = cache.lookup_in_group(&group, "a").await;
     assert_eq!(hit.value, Some(b"v1".to_vec()));
-    assert!(
+    assert_eq!(
         cache
             .fill_in_group(hit.fill, b"v2".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::Stored
     );
     assert_eq!(read(&cache, &group, "a").await, Some(b"v2".to_vec()));
     let hit = cache.lookup_in_group(&group, "a").await;
     cache.invalidate_group(&group).await;
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(hit.fill, b"v3".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "a").await, None);
 }
@@ -186,15 +197,17 @@ pub async fn concurrent_misses_share_one_fill(cache: Arc<dyn CacheBackend>, pref
     let first = cache.lookup_in_group(&group, "a").await;
     let second = cache.lookup_in_group(&group, "a").await;
     assert_eq!((first.value.as_ref(), second.value.as_ref()), (None, None));
-    assert!(
+    assert_eq!(
         cache
             .fill_in_group(second.fill, b"second".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::Stored
     );
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(first.fill, b"first".to_vec(), LONG_TTL)
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "a").await, Some(b"second".to_vec()));
 
@@ -217,9 +230,8 @@ pub async fn concurrent_misses_share_one_fill(cache: Arc<dyn CacheBackend>, pref
             tokio::spawn(async move {
                 barrier.wait().await;
                 let value = format!("racer-{index}").into_bytes();
-                cache
-                    .fill_in_group(fill, value.clone(), LONG_TTL)
-                    .await
+                (cache.fill_in_group(fill, value.clone(), LONG_TTL).await
+                    == aster_forge_cache::FillOutcome::Stored)
                     .then_some(value)
             })
         })
@@ -248,10 +260,11 @@ pub async fn deletes_and_zero_ttl(cache: Arc<dyn CacheBackend>, prefix: &str) {
     assert_eq!(read(&cache, &group, "c").await, None);
 
     let hit = cache.lookup_in_group(&group, "b").await;
-    assert!(
-        !cache
+    assert_eq!(
+        cache
             .fill_in_group(hit.fill, b"gone".to_vec(), Some(0))
-            .await
+            .await,
+        aster_forge_cache::FillOutcome::NotStored
     );
     assert_eq!(read(&cache, &group, "b").await, None);
 }
@@ -284,6 +297,9 @@ pub async fn reads_after_an_invalidation_are_never_older(
     let source = Arc::new(AtomicU64::new(0));
     let invalidated = Arc::new(AtomicU64::new(0));
     let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // Readers that finished one read: the writes start once all have, so a loaded machine that
+    // schedules the readers late still races them against the invalidations.
+    let reading = Arc::new(std::sync::atomic::AtomicUsize::new(0));
 
     let readers: Vec<_> = (0..READERS)
         .map(|reader| {
@@ -292,6 +308,7 @@ pub async fn reads_after_an_invalidation_are_never_older(
             let source = Arc::clone(&source);
             let invalidated = Arc::clone(&invalidated);
             let done = Arc::clone(&done);
+            let reading = Arc::clone(&reading);
             tokio::spawn(async move {
                 let leaf = (reader % 2).to_string();
                 let mut reads = 0_u64;
@@ -305,9 +322,13 @@ pub async fn reads_after_an_invalidation_are_never_older(
                         );
                     } else {
                         let loaded = source.load(Ordering::SeqCst);
-                        cache.fill(lookup.fill, &loaded, LONG_TTL).await;
+                        // A fill an invalidation voided stores nothing; the next read loads again.
+                        let _stored = cache.fill(lookup.fill, &loaded, LONG_TTL).await;
                     }
                     reads += 1;
+                    if reads == 1 {
+                        reading.fetch_add(1, Ordering::SeqCst);
+                    }
                     tokio::task::yield_now().await;
                 }
                 reads
@@ -315,6 +336,9 @@ pub async fn reads_after_an_invalidation_are_never_older(
         })
         .collect();
 
+    while reading.load(Ordering::SeqCst) < READERS {
+        tokio::task::yield_now().await;
+    }
     for version in 1..=WRITES {
         source.store(version, Ordering::SeqCst);
         cache.invalidate_group(&group).await;
@@ -331,7 +355,10 @@ pub async fn reads_after_an_invalidation_are_never_older(
         let lookup = cache.lookup::<u64>(&group, leaf).await;
         match lookup.value {
             Some(version) => assert_eq!(version, WRITES),
-            None => assert!(cache.fill(lookup.fill, &WRITES, LONG_TTL).await),
+            None => assert_eq!(
+                cache.fill(lookup.fill, &WRITES, LONG_TTL).await,
+                aster_forge_cache::FillOutcome::Stored
+            ),
         }
     }
 }

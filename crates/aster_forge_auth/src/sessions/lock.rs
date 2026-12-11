@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, AccountStore, Held, Result};
 use crate::stage::{NoAccount, Open};
 use crate::{AuthTxn, SessionId};
@@ -22,11 +23,23 @@ use super::{RECENT_SIGN_IN, Recency, SessionKind};
 pub struct HeldSession<'t> {
     held: Held<'t>,
     session: SessionId,
+    origin: SessionOrigin,
 }
 
 impl<'t> HeldSession<'t> {
-    pub(super) const fn new(held: Held<'t>, session: SessionId) -> Self {
-        Self { held, session }
+    pub(super) const fn new(held: Held<'t>, session: SessionId, origin: SessionOrigin) -> Self {
+        Self {
+            held,
+            session,
+            origin,
+        }
+    }
+
+    /// How the live session was opened, as its row says under the lock: only the session a
+    /// password reset opened finishes the access review (`AccountFlows::finish_access_review`).
+    #[must_use]
+    pub const fn origin(&self) -> SessionOrigin {
+        self.origin
     }
 
     /// The account's lock.
@@ -111,9 +124,15 @@ impl AccountStore {
         if recency == Recency::Recent && !is_recent(row.signed_in_at, held.locked_at()) {
             return Ok(SessionLock::SignInAgain);
         }
+        let origin = if row.opened_by_reset {
+            SessionOrigin::PasswordReset
+        } else {
+            SessionOrigin::SignIn
+        };
         Ok(SessionLock::Held(HeldSession::new(
             held,
             session.session.clone(),
+            origin,
         )))
     }
 }

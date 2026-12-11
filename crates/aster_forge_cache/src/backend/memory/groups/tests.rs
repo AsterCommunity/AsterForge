@@ -1,12 +1,16 @@
 use super::{GroupStore, Slot, deadline};
 use crate::CacheGroup;
+use crate::FillOutcome;
 use crate::group::{FillGuard, GroupLookup};
 use std::sync::Arc;
 use std::time::Duration;
 
 async fn filled(store: &GroupStore, group: &CacheGroup, leaf: &str, value: &[u8]) {
     let lookup = store.lookup(group, leaf, store.epoch()).await;
-    assert!(store.fill(lookup.fill, value.to_vec(), Some(600)).await);
+    assert_eq!(
+        store.fill(lookup.fill, value.to_vec(), Some(600)).await,
+        FillOutcome::Stored
+    );
 }
 
 async fn slot_count(store: &GroupStore) -> u64 {
@@ -87,7 +91,10 @@ async fn a_clear_voids_entries_and_fills() {
     filled(&store, &group, "x", b"old").await;
     let pending = store.lookup(&group, "y", store.epoch()).await;
     store.clear();
-    assert!(!store.fill(pending.fill, b"late".to_vec(), Some(600)).await);
+    assert_eq!(
+        store.fill(pending.fill, b"late".to_vec(), Some(600)).await,
+        FillOutcome::NotStored
+    );
     assert_eq!(store.lookup(&group, "x", store.epoch()).await.value, None);
     assert_eq!(store.lookup(&group, "y", store.epoch()).await.value, None);
     filled(&store, &group, "x", b"new").await;
@@ -106,20 +113,22 @@ async fn fills_from_elsewhere_store_nothing() {
     // Same counters on both sides, so only the store id tells the fills apart.
     let from_left = left.lookup(&group, "x", left.epoch()).await;
     let on_right = right.lookup(&group, "x", right.epoch()).await;
-    assert!(
-        !right
+    assert_eq!(
+        right
             .fill(from_left.fill, b"left".to_vec(), Some(600))
-            .await
+            .await,
+        FillOutcome::NotStored
     );
-    assert!(
-        !left
-            .fill(GroupLookup::uncached().fill, b"none".to_vec(), Some(600))
-            .await
+    assert_eq!(
+        left.fill(GroupLookup::uncached().fill, b"none".to_vec(), Some(600))
+            .await,
+        FillOutcome::NotStored
     );
-    assert!(
+    assert_eq!(
         right
             .fill(on_right.fill, b"right".to_vec(), Some(600))
-            .await
+            .await,
+        FillOutcome::Stored
     );
     assert_eq!(left.lookup(&group, "x", left.epoch()).await.value, None);
 }
@@ -131,7 +140,10 @@ async fn fills_take_the_default_ttl_and_expire() {
     let store = GroupStore::new(1);
     let group = CacheGroup::new("ttl");
     let lookup = store.lookup(&group, "x", store.epoch()).await;
-    assert!(store.fill(lookup.fill, b"short".to_vec(), None).await);
+    assert_eq!(
+        store.fill(lookup.fill, b"short".to_vec(), None).await,
+        FillOutcome::Stored
+    );
     assert_eq!(
         store.lookup(&group, "x", store.epoch()).await.value,
         Some(b"short".to_vec())
@@ -140,7 +152,10 @@ async fn fills_take_the_default_ttl_and_expire() {
     tokio::time::sleep(Duration::from_millis(1_100)).await;
     let lookup = store.lookup(&group, "x", store.epoch()).await;
     assert_eq!(lookup.value, None);
-    assert!(store.fill(lookup.fill, b"again".to_vec(), Some(600)).await);
+    assert_eq!(
+        store.fill(lookup.fill, b"again".to_vec(), Some(600)).await,
+        FillOutcome::Stored
+    );
 }
 
 /// A fill extends every level's generation to the entry's expiry, and never shortens it.
@@ -157,7 +172,10 @@ async fn generations_outlive_their_entries() {
         assert!(remaining > Duration::from_secs(590), "{remaining:?}");
     }
     let lookup = store.lookup(&group, "y", store.epoch()).await;
-    assert!(store.fill(lookup.fill, b"short".to_vec(), Some(5)).await);
+    assert_eq!(
+        store.fill(lookup.fill, b"short".to_vec(), Some(5)).await,
+        FillOutcome::Stored
+    );
     let generation = store.generations.get(group.own_level()).await.unwrap();
     assert!(
         generation

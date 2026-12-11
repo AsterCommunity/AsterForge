@@ -95,9 +95,9 @@ fn rfc4331_3_4_values_are_octets() {
 fn rfc4331_3_4_quota_properties_are_protected() {
     let snapshot = live_snapshot();
     for quota in QUOTA_NAMES {
-        let protected = is_protected_live_property(&snapshot, &dav_property(quota));
-        assert!(protected, "{quota}");
-        let plan = plan_atomic_proppatch([protected, false]);
+        let protected = live_property_protection(&snapshot, &dav_property(quota));
+        assert_eq!(protected, DavPropertyProtection::Protected, "{quota}");
+        let plan = plan_atomic_proppatch([protected, DavPropertyProtection::Writable]);
         assert!(!plan.apply, "{quota}");
         assert_eq!(
             plan.outcomes,
