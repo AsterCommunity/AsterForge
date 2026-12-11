@@ -2172,6 +2172,26 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
 
+- **One administrator hook (breaking, #721)** — `AccountHooks::may_delete_in` and
+  `may_release_name_in` are removed; `may_administer_in(txn: TransactionRef<'_>, actor:
+  AdminActor, request: AdminRequest<'_>)` decides every administrator's request, so a product
+  writes its guards (the last administrator, say) once in one `match`. `AdminRequest::{Create {
+  new }, Change { target, change }, Delete { target }, ReleaseName { target }}`. It runs under the
+  actor's lock and, for `Change`, `Delete` and `ReleaseName`, the target's; the transaction is
+  for the product's own SQL only (a creation can't offer an `Account`-stage witness).
+  `AdminActor::{Account(AccountId), Offline}` replaces `Option<AccountId>` in the hook and in
+  `AdminHeld::actor()` / `DeletedAdminHeld::actor()`; `FlowAudit::actor()` stays
+  `Option<AccountId>`. **Creation is now asked** (47): `create_account_in` asks
+  `AdminRequest::Create` under the actor's lock, before the name is claimed; a refusal is the new
+  `Created::Refused`, audited `AdministrationRefused(AdminAction::Create)`
+  (`admin_created_refused`) with `AuditedAccount::NotCreated(&NewAccount)`, nothing else
+  written. `AuditedAccount::id()` and `public_id()` return `Option` (`None` for `NotCreated`).
+  The creation is audited `Administered(AdminAction::Create)` (`admin_created`, as before);
+  `AccountEvent::CreatedByAdministrator` (#709, unreleased) is removed. `AdminAction::ALL` has
+  13. Product adoption: fold the three hooks into one `match`, take `TransactionRef` (read
+  account rows with `AccountStore::find_many_in` on it), answer `Created::Refused`, and handle a
+  `None` id in `flow_audit`.
+
 - **An administrator can waive a due password change (breaking, #720)** —
   `AdminChange::RequirePasswordChange` becomes `AdminChange::PasswordChange(PasswordChangeDue)`,
   with `PasswordChangeDue::{Required, Waived}`, so a product maps its `must_change_password:
