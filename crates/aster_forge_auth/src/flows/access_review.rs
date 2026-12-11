@@ -165,10 +165,10 @@ impl<H: AccountHooks> Inner<H> {
                     // refusal here would be the lock's and the lifecycle's rules apart.
                     Reason::MayNotSignIn => Ok((AccessReviewFinish::SignInAgain, Mailed::No)),
                     // A session the reset did not open while the review is due, which the
-                    // sign-in's rule leaves none of: a Forge bug, nothing written.
-                    Reason::AccessReviewInProgress => Err(FlowError::LifecycleMismatch),
-                    // Reasons a finish never gets.
-                    Reason::ConflictingChanges
+                    // sign-in's rule leaves none of: a Forge bug, nothing written. The others are
+                    // reasons a finish never gets.
+                    Reason::AccessReviewInProgress
+                    | Reason::ConflictingChanges
                     | Reason::ProductRefused
                     | Reason::UsernameTaken
                     | Reason::EmailTaken

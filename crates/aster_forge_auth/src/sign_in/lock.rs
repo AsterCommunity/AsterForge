@@ -208,10 +208,10 @@ impl AccountStore {
                 // A pending row the reset did not start while the review is due. None exists: a
                 // first factor other than the reset's is refused then, and the reset moved the
                 // version past every earlier row. A Forge bug: nothing is written (the caller's
-                // transaction rolls back on the error), and the row expires.
-                Reason::AccessReviewInProgress => Err(AccountStoreError::LifecycleMismatch),
-                // Reasons a sign-in never gets.
-                Reason::ConflictingChanges
+                // transaction rolls back on the error), and the row expires. The others are
+                // reasons a sign-in never gets.
+                Reason::AccessReviewInProgress
+                | Reason::ConflictingChanges
                 | Reason::ProductRefused
                 | Reason::NothingToDo
                 | Reason::UsernameTaken
