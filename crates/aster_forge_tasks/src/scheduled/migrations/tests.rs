@@ -3,6 +3,11 @@
 //! the crate-private entity, so they live here; the store and the startup contract are tested
 //! through the public API in `tests/scheduled_task_table.rs`.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::fmt::Write;
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};

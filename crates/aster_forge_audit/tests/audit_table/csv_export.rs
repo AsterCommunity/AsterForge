@@ -2,6 +2,12 @@
 //! filters, every order across page boundaries, the snapshot bound, product columns and their
 //! failures, the byte order mark, and an empty result.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

@@ -71,13 +71,15 @@ impl<T, E> State<T, E> {
     }
 
     pub(super) const fn batch_persisted(&self) -> u64 {
-        self.persisted - self.direct_persisted
+        // Every direct write that persisted is counted in both.
+        self.persisted.saturating_sub(self.direct_persisted)
     }
 
     pub(super) fn batch_watermark(&self) -> u64 {
         // Capture admission using batch progress alone: a direct acknowledgment cannot pay for
         // an unacknowledged queued record. Failed records also remain part of this watermark.
-        self.batch_persisted() + self.queue.len() as u64
+        self.batch_persisted()
+            .saturating_add(self.queue.len() as u64)
     }
 
     pub(super) fn draining(&self) -> bool {

@@ -146,6 +146,10 @@ impl<T: ConnectionTrait> ConnectionTrait for ReadSnapshot<T> {
 /// `SQLite` takes no transaction options (`SeaORM` would only log that they are
 /// unsupported): a WAL read transaction already keeps the snapshot of its
 /// first read until it ends.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 fn snapshot_config(backend: DatabaseBackend) -> (Option<IsolationLevel>, Option<AccessMode>) {
     match backend {
         DatabaseBackend::Postgres | DatabaseBackend::MySql => (

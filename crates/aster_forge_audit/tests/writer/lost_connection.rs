@@ -2,6 +2,12 @@
 //! `database-container-tests`): the writer retries by itself and each entry is stored once,
 //! whether the lost batch had committed or not.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};

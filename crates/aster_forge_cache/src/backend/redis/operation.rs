@@ -53,6 +53,10 @@ impl RedisOperation {
 pub(super) struct CommandErrorEdges([FailureEdge; RedisOperation::COUNT]);
 
 impl CommandErrorEdges {
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "`COUNT` is one past the last variant, numbered from zero, so every operation indexes the array"
+    )]
     pub(super) fn of(&self, operation: RedisOperation) -> &FailureEdge {
         &self.0[operation as usize]
     }

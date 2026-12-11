@@ -2,6 +2,11 @@
 //! Every scenario works under its own child of the `contract` root, named by the caller's
 //! prefix, so scenarios sharing a persistent Redis never see each other's entries.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 

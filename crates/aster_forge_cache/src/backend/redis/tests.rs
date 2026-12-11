@@ -1,3 +1,8 @@
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 use super::client::{GroupFillRequest, GroupLookupRequest};
 use super::scripts::GCRA_BODY;
 use super::startup::check_redis_eviction;

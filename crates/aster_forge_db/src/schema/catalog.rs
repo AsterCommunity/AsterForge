@@ -250,6 +250,10 @@ async fn resolve<C: ConnectionTrait>(
 /// column stays one) and the session's character set, all `NULL` elsewhere. Anything but a table, and a table without
 /// columns, is one row without a column. Columns are read only for tables: reading those of a view whose own
 /// tables are gone fails on `SQLite`.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite's query is also the one a backend sea-orm adds later gets"
+)]
 fn catalog_sql(backend: DatabaseBackend, tables: usize) -> String {
     match backend {
         // `r` and `p` are ordinary and partitioned tables.

@@ -9,6 +9,12 @@
 //! (a column written `key` rather than `"key"`): such a spelling difference is reported, never
 //! hidden. sea-query quotes every name, so both sides of the check spell names alike.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 /// A statement's tokens, joined by single spaces (see the module docs).
 pub(super) fn statement(sql: &str) -> String {
     tokens(sql).join(" ")

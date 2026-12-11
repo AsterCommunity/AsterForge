@@ -100,7 +100,7 @@ pub use source::{Fresh, TransactionSource};
 ///
 /// A nested boundary does not compile:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0277
 /// async fn nested(txn: &sea_orm::DatabaseTransaction) {
 ///     let _ = aster_forge_db::transaction::with_read_snapshot(txn, async |_snapshot| {
 ///         Ok::<_, aster_forge_db::DbError>(())
@@ -524,7 +524,7 @@ fn retry_decision(
         );
         return None;
     }
-    let delay = transaction_delay(config, attempt - 1);
+    let delay = transaction_delay(config, attempt.saturating_sub(1));
     aster_forge_logging::debug!(
         attempt,
         max_attempts,
@@ -583,6 +583,10 @@ fn commit_outcome_known_rolled_back(
 ///
 /// Returns an error when transaction setup, execution, or finalization fails.
 #[track_caller]
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the source, the callback, its future, `T` and `E` are, which the caller chooses"
+)]
 pub fn with_transaction<S, F, T, E>(
     db: &S,
     operation: F,
@@ -633,6 +637,10 @@ fn boundary_span(kind: BoundaryKind, location: &'static Location<'static>) -> Sp
 /// Runs one begin -> callback -> commit/rollback boundary and reports how it ended.
 ///
 /// `attempt` (1-based) only labels the diagnostics of a retried boundary.
+#[expect(
+    clippy::future_not_send,
+    reason = "generic: the future is `Send` when the source, the callback, its future, `T` and `E` are, which the caller chooses"
+)]
 async fn run_transaction<S, F, T, E>(
     db: &S,
     attempt: u32,

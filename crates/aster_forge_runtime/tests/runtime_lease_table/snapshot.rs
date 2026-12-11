@@ -1,6 +1,11 @@
 //! The test-support read `find` (feature `test-support`): the lease row as stored, through an
 //! acquisition, a renewal, an expiry, a takeover and a release.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// `find` equals a raw read of the row after every step, keeps returning it after it expired

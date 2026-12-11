@@ -293,6 +293,10 @@ fn mail_outbox_updated_at() -> Alias {
     Alias::new(MAIL_OUTBOX_UPDATED_AT_COLUMN)
 }
 
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: the backends not named take the arm a backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 fn utc_datetime_column(backend: DatabaseBackend, column: Alias) -> ColumnDef {
     let mut definition = ColumnDef::new(column);
     match backend {

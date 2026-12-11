@@ -1,6 +1,8 @@
 //! Runtime errors retain shutdown failures after all dependency cleanup has completed (moved
 //! from an integration test: the registry's startup and shutdown are crate-private, #608).
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 

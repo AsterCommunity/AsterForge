@@ -257,7 +257,10 @@ async fn stop_writer(writer: &AuditWriter, timeout: Duration) -> Result<(), Phas
     let now = Instant::now();
     let deadline = now.checked_add(timeout);
     let report = writer.stop(deadline.unwrap_or(now)).await;
-    let remaining = report.snapshot.queued + report.snapshot.direct_pending;
+    let remaining = report
+        .snapshot
+        .queued
+        .saturating_add(report.snapshot.direct_pending);
     if deadline.is_none() {
         return Err(AuditWriterPhaseError::DrainTimeoutOutOfRange { remaining }.into());
     }

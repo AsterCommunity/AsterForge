@@ -2,6 +2,7 @@
 //! Only [`BackgroundTaskComponent`](crate::BackgroundTaskComponent) runs it.
 
 use std::sync::atomic::Ordering;
+use std::time::Duration;
 
 use aster_forge_logging::Instrument;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
@@ -47,6 +48,20 @@ pub(crate) struct TaskConsumerReport {
     pub(crate) abandoned_claims: usize,
     /// Unstarted-claim release operations still in flight when shutdown ended.
     pub(crate) abandoned_releases: usize,
+}
+
+/// The longest poll delay a deadline is built from: tokio's own bound for a far-off sleep. A
+/// product's poll interval comes from its configuration, and one past it would overflow the
+/// clock: the timer then fires only in about 30 years.
+const MAX_POLL_DELAY: Duration = Duration::from_hours(24 * 365 * 30);
+
+/// When the next timer poll is due: `delay` from `now`, capped at [`MAX_POLL_DELAY`].
+#[expect(
+    clippy::arithmetic_side_effects,
+    reason = "an instant read now plus at most 30 years cannot overflow"
+)]
+fn poll_deadline(now: Instant, delay: Duration) -> Instant {
+    now + delay.min(MAX_POLL_DELAY)
 }
 
 #[derive(Clone, Copy)]
@@ -143,7 +158,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
             poll_delay_ms = duration_to_u64_millis_saturating(delay),
             "task consumer next poll"
         );
-        self.next_poll = Instant::now() + delay;
+        self.next_poll = poll_deadline(Instant::now(), delay);
         self.next_trigger = "timer";
     }
 
@@ -163,7 +178,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                 }
             }
             Ok(Err(error)) => {
-                self.report.execution_errors += 1;
+                self.report.execution_errors = self.report.execution_errors.saturating_add(1);
                 // The product's text may hold personal data: DEBUG only, escaped; the edge
                 // below carries only its classification (#294 P3: the first failure of a run
                 // at WARN, repeats at DEBUG).
@@ -179,7 +194,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                 }
             }
             Err(error) => {
-                self.report.execution_errors += 1;
+                self.report.execution_errors = self.report.execution_errors.saturating_add(1);
                 aster_forge_logging::error!(
                     error_kind = if error.is_panic() {
                         "panic"
@@ -272,7 +287,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                     .in_current_span()
                     .with_current_dispatch(),
                 );
-                self.report.stats.claimed += 1;
+                self.report.stats.claimed = self.report.stats.claimed.saturating_add(1);
             }
         }
         self.status
@@ -298,7 +313,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
     }
 
     fn failed_claim(&mut self, error_kind: &'static str) {
-        self.report.claim_errors += 1;
+        self.report.claim_errors = self.report.claim_errors.saturating_add(1);
         if self.status.record_claim_failure() {
             aster_forge_logging::warn!(
                 error_kind,
@@ -320,7 +335,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
         match result {
             Ok(Ok(())) => {}
             Ok(Err(error)) => {
-                self.report.release_errors += 1;
+                self.report.release_errors = self.report.release_errors.saturating_add(1);
                 // The product's text may hold personal data: DEBUG only, escaped; WARN below
                 // carries only its classification.
                 aster_forge_logging::debug!(
@@ -333,7 +348,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                 );
             }
             Err(error) => {
-                self.report.release_errors += 1;
+                self.report.release_errors = self.report.release_errors.saturating_add(1);
                 aster_forge_logging::error!(
                     error_kind = if error.is_panic() {
                         "panic"
@@ -481,7 +496,9 @@ async fn run_consumer_loop<C: TaskConsumer>(
             () = stop_claiming.cancelled(), if !runtime.phase.stopping() => {
                 aster_forge_logging::debug!("task consumer draining");
                 runtime.status.0.draining.store(true, Ordering::Release);
-                runtime.phase = ConsumerPhase::Draining(Instant::now() + runtime.config.drain_timeout);
+                #[expect(clippy::arithmetic_side_effects, reason = "the shutdown budget is at most 24 hours (`TaskConsumerConfig::validate`, which `run_task_consumer` runs first), so a deadline that far from now cannot overflow")]
+                let deadline = Instant::now() + runtime.config.drain_timeout;
+                runtime.phase = ConsumerPhase::Draining(deadline);
             }
             () = async {
                 if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await; }
@@ -494,7 +511,9 @@ async fn run_consumer_loop<C: TaskConsumer>(
                         "task consumer drain timed out; cancelling running tasks"
                     );
                     runtime.cancellation.cancel();
-                    runtime.phase = ConsumerPhase::Cancelling(Instant::now() + runtime.config.cancellation_timeout);
+                    #[expect(clippy::arithmetic_side_effects, reason = "the shutdown budget is at most 24 hours (`TaskConsumerConfig::validate`, which `run_task_consumer` runs first), so a deadline that far from now cannot overflow")]
+                    let deadline = Instant::now() + runtime.config.cancellation_timeout;
+                    runtime.phase = ConsumerPhase::Cancelling(deadline);
                 } else {
                     runtime.abandon().await;
                     break;
@@ -538,3 +557,6 @@ async fn run_consumer_loop<C: TaskConsumer>(
     );
     Ok(runtime.report)
 }
+
+#[cfg(test)]
+mod tests;

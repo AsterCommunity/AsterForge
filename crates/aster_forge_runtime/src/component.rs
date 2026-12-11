@@ -257,8 +257,9 @@ impl RuntimeComponentRegistry {
         {
             index
         } else {
+            let index = self.components.len();
             self.components.push(RuntimeComponentDescriptor::new(name));
-            self.components.len() - 1
+            index
         };
 
         RuntimeComponentBuilder {
@@ -345,7 +346,7 @@ impl RuntimeComponentRegistry {
             .iter()
             .position(|visiting_name| *visiting_name == component_name)
         {
-            let mut cycle = visiting[position..].to_vec();
+            let mut cycle: Vec<_> = visiting.iter().skip(position).copied().collect();
             cycle.push(component_name);
             return Err(RuntimeComponentGraphError::Cycle { cycle });
         }
@@ -380,7 +381,14 @@ impl RuntimeComponentRegistry {
     pub(crate) async fn shutdown(&mut self) -> ShutdownReport {
         let mut reports = Vec::with_capacity(self.shutdown.len());
         for index in self.shutdown_order() {
-            let registered = &mut self.shutdown[index];
+            // `shutdown_order` yields each index of `self.shutdown` once.
+            let Some(registered) = self.shutdown.get_mut(index) else {
+                aster_forge_logging::debug!(
+                    phase_index = index,
+                    "shutdown order named a phase that is not registered; it was skipped"
+                );
+                continue;
+            };
             reports.push(
                 run_logged_shutdown_phase(
                     registered.phase_name,
@@ -643,6 +651,10 @@ impl RuntimeComponentBuilder<'_> {
         })
     }
 
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the index is the position `component` found or pushed, and the registry never removes a component"
+    )]
     fn descriptor_mut(&mut self) -> &mut RuntimeComponentDescriptor {
         &mut self.registry.components[self.index]
     }

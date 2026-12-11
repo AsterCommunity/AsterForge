@@ -1,5 +1,11 @@
 //! Flush scopes against later admissions, failures, timeouts and stop.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 #[tokio::test(start_paused = true)]

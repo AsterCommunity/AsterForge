@@ -1,5 +1,7 @@
 //! A database that refuses writes holds the records; the writer stores them once it is fixed.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::*;
 
 /// A schema change that refuses every write, then is undone: nothing is lost or set aside, and

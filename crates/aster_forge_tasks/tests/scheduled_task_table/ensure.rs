@@ -1,5 +1,10 @@
 //! The first ensure is one insert, and a later failure cannot fail it.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.

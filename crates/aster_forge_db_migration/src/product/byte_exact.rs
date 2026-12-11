@@ -217,7 +217,7 @@ impl PreparedByteExact {
                 table.clauses.join(", ")
             ))
             .await?;
-            altered += table.clauses.len();
+            altered = usize::saturating_add(altered, table.clauses.len());
             aster_forge_logging::info!(
                 table = table.table,
                 columns = table.clauses.len(),

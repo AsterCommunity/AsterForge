@@ -164,8 +164,9 @@ impl Precedes<Identity> for Provider {}
 ///
 /// ```compile_fail,E0451
 /// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open}};
-/// # fn build(txn: &sea_orm::DatabaseTransaction) {
-/// let _forged = AuthTxn::<Open, NoAccount> { txn, holder: NoAccount, stage: std::marker::PhantomData };
+/// # use aster_forge_db::transaction::TransactionRef;
+/// # fn build(txn: TransactionRef<'_>) {
+/// let _forged = AuthTxn::<Open, NoAccount> { txn, holder: NoAccount, stage: std::marker::PhantomData, ..todo!() };
 /// # }
 /// ```
 ///
@@ -200,7 +201,7 @@ impl Precedes<Identity> for Provider {}
 /// # }
 /// ```
 ///
-/// ```compile_fail,E0308
+/// ```compile_fail,E0599
 /// # use aster_forge_auth::{AuthTxn, stage::Account};
 /// # fn order(account: AuthTxn<'_, Account>) {
 /// let _kept: AuthTxn<'_, Account> = account.clone();
@@ -281,6 +282,21 @@ impl Precedes<Identity> for Provider {}
 /// })
 /// .await;
 /// drop(kept);
+/// # }
+/// ```
+///
+/// Kept inside the callback, it compiles (the twin of the doctest above, so only the escape fails it):
+///
+/// ```
+/// # use aster_forge_auth::{AuthConnection, AuthTxn, stage::{NoAccount, Open}};
+/// # use aster_forge_db::transaction::with_transaction;
+/// # async fn inside(db: &sea_orm::DatabaseConnection) {
+/// let _ = with_transaction(&AuthConnection::new(db), async |auth| {
+///     let kept: Option<AuthTxn<'_, Open, NoAccount>> = Some(auth);
+///     drop(kept);
+///     Ok::<_, aster_forge_db::DbError>(())
+/// })
+/// .await;
 /// # }
 /// ```
 #[derive(Debug)]

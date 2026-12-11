@@ -2,6 +2,13 @@
 //! opened by the first write with the product's metrics, the only one while the server leaves an
 //! attempt unanswered, and closed when the answer never comes.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 use aster_forge_db::testing::statement_log::{LoggedStatement, StatementLog};
 use aster_forge_db::{DatabaseConfig, DbQueryKind};
