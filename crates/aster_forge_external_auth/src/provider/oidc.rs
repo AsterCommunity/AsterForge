@@ -548,6 +548,10 @@ pub(super) fn profile_from_id_token(
 }
 
 #[cfg(test)]
+#[path = "oidc/profile_tests.rs"]
+mod profile_tests;
+
+#[cfg(test)]
 #[expect(
     clippy::indexing_slicing,
     clippy::wildcard_enum_match_arm,

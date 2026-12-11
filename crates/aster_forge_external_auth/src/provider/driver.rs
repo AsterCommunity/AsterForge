@@ -58,6 +58,19 @@ pub enum ProviderEndpoint {
     Userinfo,
 }
 
+impl ProviderEndpoint {
+    /// The endpoint's provider field name, as an input refusal names it.
+    #[must_use]
+    pub const fn field(self) -> &'static str {
+        match self {
+            Self::Issuer => "issuer_url",
+            Self::Authorization => "authorization_url",
+            Self::Token => "token_url",
+            Self::Userinfo => "userinfo_url",
+        }
+    }
+}
+
 impl ExternalAuthProviderDescriptor {
     /// Whether administrators must, may, or must not set `endpoint` for this provider kind.
     ///

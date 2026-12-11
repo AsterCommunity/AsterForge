@@ -306,3 +306,57 @@ fn serialized_allowed_domains_match_serde_json() {
         domains
     );
 }
+
+/// What each requirement does with a value and without one, for a manual endpoint and for the
+/// issuer: `Required` refuses nothing, `Unsupported` refuses a value, `Optional` takes either.
+#[test]
+fn every_requirement_decides_with_and_without_a_value() {
+    use EndpointRequirement::{Optional, Required, Unsupported};
+
+    enum Expected {
+        Kept,
+        Absent,
+        Refused(Problem),
+    }
+
+    let value = || Some("https://id.example.com/path".to_string());
+    for (input, requirement, expected) in [
+        (None, Required, Expected::Refused(Problem::Empty)),
+        (None, Optional, Expected::Absent),
+        (None, Unsupported, Expected::Absent),
+        (value(), Required, Expected::Kept),
+        (value(), Optional, Expected::Kept),
+        (
+            value(),
+            Unsupported,
+            Expected::Refused(Problem::NotSupported),
+        ),
+    ] {
+        let label = format!("{input:?} {requirement:?}");
+        let endpoint =
+            normalize_manual_endpoint_input(input.clone(), "token_url", requirement, 2048);
+        let issuer = normalize_issuer_url_input(input, requirement, 512);
+        match expected {
+            Expected::Kept => {
+                assert_eq!(
+                    endpoint.unwrap().as_deref(),
+                    Some("https://id.example.com/path"),
+                    "{label}"
+                );
+                assert_eq!(
+                    issuer.unwrap().as_deref(),
+                    Some("https://id.example.com/path"),
+                    "{label}"
+                );
+            }
+            Expected::Absent => {
+                assert_eq!(endpoint.unwrap(), None, "{label}");
+                assert_eq!(issuer.unwrap(), None, "{label}");
+            }
+            Expected::Refused(problem) => {
+                assert_eq!(refusal(endpoint), ("token_url", problem), "{label}");
+                assert_eq!(refusal(issuer), ("issuer_url", problem), "{label}");
+            }
+        }
+    }
+}

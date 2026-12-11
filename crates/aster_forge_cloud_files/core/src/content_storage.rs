@@ -83,7 +83,9 @@ impl ContentRangeSet {
         &self.ranges
     }
 
-    /// Inserts one range and merges all overlapping or adjacent ranges.
+    /// Inserts one range and merges all overlapping or adjacent ranges. Returns `Applied` when the
+    /// coverage grew and `AlreadyApplied` when it already held the range, never
+    /// [`StoreWriteStatus::Fenced`]: a range set has no fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
@@ -530,7 +532,8 @@ impl ContentStorageEntry {
         self.eviction_reserved
     }
 
-    /// Records provider-owned cached bytes. Platform-managed mode rejects this operation.
+    /// Records provider-owned cached bytes. Platform-managed mode rejects this operation. Returns `Applied` or `AlreadyApplied`, never [`StoreWriteStatus::Fenced`]: an entry has no
+    /// fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
@@ -544,7 +547,8 @@ impl ContentStorageEntry {
         ranges.insert(range, self.total_size)
     }
 
-    /// Updates platform-observed materialization. Provider-managed mode has no such owned state.
+    /// Updates platform-observed materialization. Provider-managed mode has no such owned state. Returns `Applied` or `AlreadyApplied`, never [`StoreWriteStatus::Fenced`]: an entry has no
+    /// fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
@@ -644,7 +648,8 @@ impl ContentStorageEntry {
         Ok(DirtyContentTransition::Applied)
     }
 
-    /// Acquires one idempotently identified runtime lease.
+    /// Acquires one idempotently identified runtime lease. Returns `Applied` or `AlreadyApplied`,
+    /// never [`StoreWriteStatus::Fenced`]: an entry has no fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
@@ -672,7 +677,8 @@ impl ContentStorageEntry {
         Ok(StoreWriteStatus::Applied)
     }
 
-    /// Releases one runtime lease.
+    /// Releases one runtime lease. Returns `Applied` or `AlreadyApplied`, never [`StoreWriteStatus::Fenced`]: an entry has no
+    /// fence.
     /// # Errors
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform

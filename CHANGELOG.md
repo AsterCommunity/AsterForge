@@ -2061,7 +2061,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   and `normalize_manual_endpoint_input` take `provider::normalize::EndpointRequirement::{Required,
   Optional, Unsupported}` instead of `required` / `supported` bools (the endpoint's two bools had
   three meaningful states); `ExternalAuthProviderDescriptor::requirement(ProviderEndpoint)` gives
-  that value from a descriptor, so a product passes it straight through. `aster_forge_config::system::SystemConfigStore::rewrite_value_in`
+  that value from a descriptor, so a product passes it straight through. `normalize_issuer_url_input`
+  now refuses an issuer under `Unsupported` (`NotSupported`); before, it took any issuer it was
+  given. `ExternalAuthProviderRegistry::register` refuses a descriptor that requires a manual
+  endpoint while `manual_endpoint_configuration_supported` is false, with the new
+  `ExternalAuthError::DriverRequiresUnsupportedEndpoint { kind, endpoint }`: no administrator could
+  save such a provider. `aster_forge_config::system::SystemConfigStore::rewrite_value_in`
   returns `ValueRewrite::{Rewritten, AlreadyStored, Declined, NoRow}` instead of whether it wrote;
   `config_value_audit_string` takes `ConfigSensitivity` (now available without `store`) instead of
   `is_sensitive: bool`, and `SystemConfigEntry::sensitivity()` reads a row's. The persisted
