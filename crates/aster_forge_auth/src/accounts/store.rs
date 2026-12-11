@@ -3,7 +3,7 @@
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_utils::reverse_dns::ReverseDns;
-#[cfg(feature = "flows")]
+#[cfg(feature = "external")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 #[cfg(feature = "flows")]
