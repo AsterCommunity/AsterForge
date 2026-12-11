@@ -1,7 +1,23 @@
 -- Schema of aster_forge_scheduled_tasks as test_support::capture_schema reports it, after the entries below.
 -- Generated: ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1. Entries marked (released) shipped; the release workflow marks them
 -- and records the released schema, which never changes.
--- entry com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks
+-- entry com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks (released)
+-- released schema
+column claim_expires_at timestamp with time zone
+column claim_owner_id character varying(191)
+column created_at timestamp with time zone NOT NULL
+column display_name character varying(191) NOT NULL
+column last_claimed_at timestamp with time zone
+column last_finished_at timestamp with time zone
+column namespace character varying(128) NOT NULL COLLATE "C"
+column next_run_at timestamp with time zone NOT NULL
+column task_id character varying(191) NOT NULL COLLATE "C"
+column task_name character varying(62) NOT NULL COLLATE "C"
+column updated_at timestamp with time zone NOT NULL
+constraint aster_forge_scheduled_tasks_pkey PRIMARY KEY (task_id)
+index CREATE INDEX idx_aster_forge_scheduled_tasks_next_run ON public.aster_forge_scheduled_tasks USING btree (next_run_at)
+index CREATE UNIQUE INDEX idx_aster_forge_scheduled_tasks_namespace_name ON public.aster_forge_scheduled_tasks USING btree (namespace, task_name)
+table r p 
 -- current schema
 column claim_expires_at timestamp with time zone
 column claim_owner_id character varying(191)
