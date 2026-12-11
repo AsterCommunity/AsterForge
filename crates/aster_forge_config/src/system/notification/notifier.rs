@@ -151,6 +151,10 @@ impl ConfigChangeNotifier for InMemoryConfigNotifier {
         // notification nobody is listening to is not an error: the change itself
         // already succeeded, and single-process deployments may legitimately run
         // without a subscription worker.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the send fails only when nobody subscribes, which is no error (above)"
+        )]
         let _ = self.sender.send(message);
         Ok(())
     }

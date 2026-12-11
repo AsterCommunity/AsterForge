@@ -1,4 +1,8 @@
 //! Public registry write contracts and short-circuit boundaries.
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::cell::RefCell;
 use std::fmt;

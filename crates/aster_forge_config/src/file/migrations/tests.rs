@@ -1,3 +1,4 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use std::path::{Path, PathBuf};
 
 use aster_forge_test::temp::TestTempDir;

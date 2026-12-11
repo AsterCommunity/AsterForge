@@ -371,7 +371,7 @@ impl SystemConfigStore {
         }
         let items = query
             .order_by_asc(Column::Id)
-            .limit(limit + 1)
+            .limit(limit.saturating_add(1))
             .all(&self.db)
             .await
             .map_err(database)?
@@ -855,7 +855,7 @@ async fn ensure_defaults_in(
 ) -> Result<(SeedReport, Vec<&'static str>)> {
     // One delete per key, so the log names the keys that were stored, not every deprecated key.
     // Keys compare byte for byte, so only the listed spellings are deleted.
-    let mut deprecated_deleted = 0;
+    let mut deprecated_deleted: u64 = 0;
     let mut deleted_keys = Vec::new();
     for &key in config.deprecated_keys {
         #[expect(
@@ -869,12 +869,12 @@ async fn ensure_defaults_in(
             .map_err(database)?
             .rows_affected;
         if deleted > 0 {
-            deprecated_deleted += deleted;
+            deprecated_deleted = deprecated_deleted.saturating_add(deleted);
             deleted_keys.push(key);
         }
     }
 
-    let mut inserted = 0;
+    let mut inserted: usize = 0;
     for seed in seeds {
         let Some(definition) = config.registry.get(&seed.key) else {
             // Seeds come from the registry, so every seed key is registered.
@@ -886,7 +886,7 @@ async fn ensure_defaults_in(
             match insert_or_lock(txn, || seed_row(seed.clone()), definition.key()).await? {
                 InsertOrLock::Inserted(row) => {
                     stamp(clock, row).await?;
-                    inserted += 1;
+                    inserted = inserted.saturating_add(1);
                     continue;
                 }
                 InsertOrLock::Locked(existing) => existing.into_row(),

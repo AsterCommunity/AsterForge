@@ -410,19 +410,28 @@ fn remove_leftovers(path: &Path) {
             .strip_prefix(prefix.as_encoded_bytes())
             .is_some_and(is_temporary_suffix);
         if leftover && entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            let _ = std::fs::remove_file(entry.path());
+            remove_temporary(&entry.path());
         }
+    }
+}
+
+/// Removes a temporary file, best effort: one that stays is removed by the next write
+/// ([`remove_leftovers`]). A failure is logged at DEBUG with the file's name, never its content.
+fn remove_temporary(temporary: &Path) {
+    if let Err(error) = std::fs::remove_file(temporary) {
+        aster_forge_logging::debug!(
+            file = ?temporary.file_name(),
+            error = &error as &dyn std::error::Error,
+            "could not remove a temporary config file; the next write removes it"
+        );
     }
 }
 
 /// Whether `suffix` is `<pid>-<uuid>`, as [`persist`] names its temporary files: decimal digits,
 /// a hyphen, and a hyphenated UUID.
 fn is_temporary_suffix(suffix: &[u8]) -> bool {
-    let Some((pid, uuid)) = suffix
-        .iter()
-        .position(|&byte| byte == b'-')
-        .map(|hyphen| (&suffix[..hyphen], &suffix[hyphen + 1..]))
-    else {
+    let mut parts = suffix.splitn(2, |&byte| byte == b'-');
+    let (Some(pid), Some(uuid)) = (parts.next(), parts.next()) else {
         return false;
     };
     !pid.is_empty()
@@ -579,7 +588,7 @@ pub(crate) fn table<'d>(
             Some(item) => {
                 table = item
                     .as_table_like()
-                    .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+                    .ok_or_else(|| not_a_table(file, path_in_file, depth))?;
             }
         }
     }
@@ -600,7 +609,7 @@ pub(crate) fn existing_table_mut<'d>(
             Some(item) => {
                 table = item
                     .as_table_like_mut()
-                    .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+                    .ok_or_else(|| not_a_table(file, path_in_file, depth))?;
             }
         }
     }
@@ -619,15 +628,23 @@ pub(crate) fn table_mut<'d>(
         let item = table.entry(name).or_insert(Item::Table(Table::new()));
         table = item
             .as_table_like_mut()
-            .ok_or_else(|| not_a_table(file, &path_in_file[..=depth]))?;
+            .ok_or_else(|| not_a_table(file, path_in_file, depth))?;
     }
     Ok(table)
 }
 
-fn not_a_table(file: &Path, path_in_file: &[&str]) -> ConfigFileError {
+/// `path` up to and including `path[depth]`, joined with dots: the name of a table on the way.
+pub(crate) fn dotted_prefix(path: &[&str], depth: usize) -> String {
+    path.split_at_checked(depth.saturating_add(1))
+        .map_or(path, |(walked, _)| walked)
+        .join(".")
+}
+
+/// The error for the item at `path_in_file[depth]`, which is not a table.
+fn not_a_table(file: &Path, path_in_file: &[&str], depth: usize) -> ConfigFileError {
     ConfigFileError::NotATable {
         path: file.to_path_buf(),
-        name: path_in_file.join("."),
+        name: dotted_prefix(path_in_file, depth),
     }
 }
 
@@ -701,7 +718,7 @@ fn persist(
         .and_then(|()| file.sync_all())
         .map_err(|source| io_error("write", &temporary, source));
     if let Err(error) = written {
-        let _ = std::fs::remove_file(&temporary);
+        remove_temporary(&temporary);
         return Err(error);
     }
     hooks.before_publish();
@@ -722,19 +739,15 @@ fn persist(
             }),
         },
     };
-    if matches!(publish, Publish::CreateNew) {
-        let _ = std::fs::remove_file(&temporary);
+    // A hard link leaves the temporary name behind whatever happened, and a failed rename leaves
+    // the temporary file; a successful rename consumed it.
+    if matches!(publish, Publish::CreateNew) || published.is_err() {
+        remove_temporary(&temporary);
     }
     match published {
         Ok(Published::InPlace) => {}
-        Ok(Published::PathTaken) => {
-            let _ = std::fs::remove_file(&temporary);
-            return Ok(Published::PathTaken);
-        }
-        Err(error) => {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(error);
-        }
+        Ok(Published::PathTaken) => return Ok(Published::PathTaken),
+        Err(error) => return Err(error),
     }
     hooks.after_rename();
     let directory = parent_dir(path);

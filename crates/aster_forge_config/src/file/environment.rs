@@ -3,7 +3,7 @@
 //! `migrations::migrate_config` ask, and to which variables collide on one key
 //! ([`EnvironmentKeys::collisions`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fmt;
 
@@ -128,37 +128,39 @@ impl EnvironmentKeys {
     /// );
     /// ```
     pub fn collisions(&self) -> impl Iterator<Item = EnvironmentCollision<'_>> {
-        let keys: Vec<(&Vec<Segment>, &Vec<String>)> = self.keys.iter().collect();
-        // Union-find over the keys, in key order: a component's root is its first key.
-        let mut root: Vec<usize> = (0..keys.len()).collect();
-        let find = |root: &mut Vec<usize>, mut key: usize| {
-            while root[key] != key {
-                root[key] = root[root[key]];
-                key = root[key];
-            }
-            key
-        };
-        for later in 0..keys.len() {
-            for earlier in 0..later {
-                if may_overlap(keys[earlier].0, keys[later].0) {
-                    let (first, second) = (find(&mut root, earlier), find(&mut root, later));
-                    root[first.max(second)] = first.min(second);
+        // Each key's group, in key order: a group is named by its first key's position, so a key
+        // that overlaps earlier keys joins the first of their groups and pulls the others in.
+        let mut group: Vec<usize> = Vec::with_capacity(self.keys.len());
+        for (index, later) in self.keys.keys().enumerate() {
+            let joined: BTreeSet<usize> = self
+                .keys
+                .keys()
+                .zip(&group)
+                .filter(|(earlier, _)| may_overlap(earlier, later))
+                .map(|(_, earlier_group)| *earlier_group)
+                .collect();
+            let own = joined.first().copied().unwrap_or(index);
+            for earlier_group in &mut group {
+                if joined.contains(earlier_group) {
+                    *earlier_group = own;
                 }
             }
+            group.push(own);
         }
-        let mut groups: BTreeMap<usize, Vec<&str>> = BTreeMap::new();
-        for (index, (_, names)) in keys.iter().enumerate() {
-            let group = find(&mut root, index);
+        // The first key visited in a group is the one that names it, its outermost key.
+        let mut groups: BTreeMap<usize, (&Vec<Segment>, Vec<&str>)> = BTreeMap::new();
+        for ((key, names), group) in self.keys.iter().zip(group) {
             groups
                 .entry(group)
-                .or_default()
+                .or_insert_with(|| (key, Vec::new()))
+                .1
                 .extend(names.iter().map(String::as_str));
         }
-        groups.into_iter().filter_map(move |(first, mut names)| {
+        groups.into_values().filter_map(|(key, mut names)| {
             (names.len() > 1).then(|| {
                 names.sort_unstable();
                 EnvironmentCollision {
-                    key: EnvironmentKeyPath(keys[first].0),
+                    key: EnvironmentKeyPath(key),
                     names,
                 }
             })
