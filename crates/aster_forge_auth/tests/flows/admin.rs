@@ -3,6 +3,7 @@
 
 use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::pin::Pin;
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
@@ -239,53 +240,58 @@ pub(super) async fn a_required_password_change_signs_out_everywhere(backend: Bac
 /// An administrator waives a due password change (47, #720), unconditionally, even right after a
 /// temporary password: signed out everywhere, no change due, and the temporary password signs in
 /// unrestricted. Audited as a waiver, no mail. With no change due: nothing to do, nothing written.
-pub(super) async fn an_administrator_waives_a_password_change(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let world = world(db).await;
-    seed(&world.db, 1, "proven", "active").await;
-    let sessions = sessions(&world).await;
-    let hash = temporary_password(&world).await;
-    let (flows, _worker) = world.flows();
-    let temporary = AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep);
-    assert_eq!(
-        administer(&world, &flows, 1, temporary).await,
-        (AdminOutcome::Done, true)
-    );
-    let (before, restriction) = sign_in(&world, &sessions, 1).await;
-    assert_eq!(restriction, Restriction::MustChangePassword);
-    let waive = AdminChange::PasswordChange(PasswordChangeDue::Waived);
-    assert_eq!(
-        administer(&world, &flows, 1, waive).await,
-        (AdminOutcome::Done, false)
-    );
-    assert!(
-        sessions.live(&before).await.expect("live").is_none(),
-        "every session ended"
-    );
-    let account = find_account(&world, 1).await;
-    assert!(account.has_password() && !account.must_change_password());
-    assert_eq!(account.session_version().value(), 3);
-    assert!(
-        super::reset::signs_in(&world, "user1", "temporary one").await,
-        "the temporary password stays"
-    );
-    let (_, restriction) = sign_in(&world, &sessions, 1).await;
-    assert_eq!(restriction, Restriction::None, "no change due");
-    // Nothing due now: nothing to do, nothing written, nothing audited.
-    assert_eq!(
-        administer(&world, &flows, 1, waive).await,
-        (AdminOutcome::NothingToDo, false)
-    );
-    assert_eq!(find_account(&world, 1).await.session_version().value(), 3);
-    assert_eq!(
-        admin_events(&world.audits().await),
-        [
-            AccountEvent::Administered(AdminAction::TemporaryPassword),
-            AccountEvent::Administered(AdminAction::WaivePasswordChange),
-        ]
-    );
-    world.db.close().await.expect("close");
-    database.cleanup().await;
+/// Boxed where it is built, so the backend entry that runs it after `contract` holds only the box.
+pub(super) fn an_administrator_waives_a_password_change(
+    backend: Backend,
+) -> Pin<Box<impl Future<Output = ()>>> {
+    Box::pin(async move {
+        let (database, db) = backend.open().await;
+        let world = world(db).await;
+        seed(&world.db, 1, "proven", "active").await;
+        let sessions = sessions(&world).await;
+        let hash = temporary_password(&world).await;
+        let (flows, _worker) = world.flows();
+        let temporary = AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep);
+        assert_eq!(
+            administer(&world, &flows, 1, temporary).await,
+            (AdminOutcome::Done, true)
+        );
+        let (before, restriction) = sign_in(&world, &sessions, 1).await;
+        assert_eq!(restriction, Restriction::MustChangePassword);
+        let waive = AdminChange::PasswordChange(PasswordChangeDue::Waived);
+        assert_eq!(
+            administer(&world, &flows, 1, waive).await,
+            (AdminOutcome::Done, false)
+        );
+        assert!(
+            sessions.live(&before).await.expect("live").is_none(),
+            "every session ended"
+        );
+        let account = find_account(&world, 1).await;
+        assert!(account.has_password() && !account.must_change_password());
+        assert_eq!(account.session_version().value(), 3);
+        assert!(
+            super::reset::signs_in(&world, "user1", "temporary one").await,
+            "the temporary password stays"
+        );
+        let (_, restriction) = sign_in(&world, &sessions, 1).await;
+        assert_eq!(restriction, Restriction::None, "no change due");
+        // Nothing due now: nothing to do, nothing written, nothing audited.
+        assert_eq!(
+            administer(&world, &flows, 1, waive).await,
+            (AdminOutcome::NothingToDo, false)
+        );
+        assert_eq!(find_account(&world, 1).await.session_version().value(), 3);
+        assert_eq!(
+            admin_events(&world.audits().await),
+            [
+                AccountEvent::Administered(AdminAction::TemporaryPassword),
+                AccountEvent::Administered(AdminAction::WaivePasswordChange),
+            ]
+        );
+        world.db.close().await.expect("close");
+        database.cleanup().await;
+    })
 }
 
 /// A temporary password (R8): set, a change due, signed out everywhere, the outstanding reset

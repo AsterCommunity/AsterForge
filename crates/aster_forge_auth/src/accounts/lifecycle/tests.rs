@@ -841,11 +841,11 @@ async fn a_waiver_clears_a_due_change_and_keeps_the_password() {
             let context = || format!("{state:?} / {batch:?}");
             let mut event = Event::Administer(AdminBatch::new(&batch));
             let decision = loop {
-                match next(state, &mut event) {
-                    Decision::Need(Need::MayAdminister { ask, .. }) => {
-                        ask.answer(Permission::Allowed);
-                    }
-                    decision => break decision,
+                let decision = next(state, &mut event);
+                if let Decision::Need(Need::MayAdminister { ask, .. }) = decision {
+                    ask.answer(Permission::Allowed);
+                } else {
+                    break decision;
                 }
             };
             let with_temporary = batch.len() == 2;
