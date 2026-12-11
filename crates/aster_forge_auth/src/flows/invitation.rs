@@ -180,7 +180,11 @@ impl<H: AccountHooks> AccountFlows<H> {
             if policy.password_sign_in() == PasswordSignIn::Disabled {
                 return Err(FlowError::Disabled);
             }
-            let issued_by = match inner.accounts.lock_actor_in(&auth, by, Recency::Any).await? {
+            let issued_by = match inner
+                .accounts
+                .lock_actor_in(&auth, by, Recency::Any)
+                .await?
+            {
                 ActorLock::Locked(actor) => actor,
                 ActorLock::SignInAgain => return Ok(InvitationIssue::SignInAgain),
             };
@@ -192,14 +196,18 @@ impl<H: AccountHooks> AccountFlows<H> {
                 Some(_) => AddressOwner::LiveAccount,
                 None => AddressOwner::Nobody,
             };
-            let issue = match invitation::next(State::Absent, invitation::Event::Issue { address: owner }) {
+            let issue = match invitation::next(
+                State::Absent,
+                invitation::Event::Issue { address: owner },
+            ) {
                 Ok(issue) => issue,
                 Err(invitation::Reason::EmailTaken) => return Ok(InvitationIssue::EmailTaken),
                 Err(invitation::Reason::Exists | invitation::Reason::NotPending) => {
                     return Err(FlowError::LifecycleMismatch);
                 }
             };
-            if issue.effects != [Effect::Insert, Effect::MailLink] || issue.state != State::Pending {
+            if issue.effects != [Effect::Insert, Effect::MailLink] || issue.state != State::Pending
+            {
                 return Err(FlowError::LifecycleMismatch);
             }
             let cooldown: AuthTxn<'t, Cooldown, NoAccount> = auth.advance();
@@ -277,8 +285,10 @@ impl<H: AccountHooks> AccountFlows<H> {
     ) -> impl Future<Output = Result<InvitationRevoke, FlowError<H::Error>>> + Send + 'f {
         async move {
             let inner = &self.inner;
-            if let ActorLock::SignInAgain =
-                inner.accounts.lock_actor_in(&auth, by, Recency::Any).await?
+            if let ActorLock::SignInAgain = inner
+                .accounts
+                .lock_actor_in(&auth, by, Recency::Any)
+                .await?
             {
                 return Ok(InvitationRevoke::SignInAgain);
             }
@@ -328,7 +338,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         if invitation::next(read.state(), invitation::Event::Accept).is_err() {
             return Ok(None);
         }
-        let Some(email) = read.email().and_then(|email| NormalizedEmail::parse(email).ok()) else {
+        let Some(email) = read
+            .email()
+            .and_then(|email| NormalizedEmail::parse(email).ok())
+        else {
             return Ok(None);
         };
         Ok(Some(FoundInvitation {

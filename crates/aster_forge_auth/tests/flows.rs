@@ -202,7 +202,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 20] = [
+const EVENTS: [AccountEvent; 21] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -222,6 +222,7 @@ const EVENTS: [AccountEvent; 20] = [
     AccountEvent::CreatedThroughProvider,
     AccountEvent::ProvenThroughProvider,
     AccountEvent::IdentityLinked,
+    AccountEvent::CreatedThroughInvitation,
     AccountEvent::CreatedByAdministrator,
 ];
 
@@ -429,7 +430,7 @@ impl World {
                 "SELECT template_code, to_address, payload_json, status \
                  FROM aster_forge_mail_outbox \
                  WHERE template_code NOT IN ('password_changed', 'second_factor_removed', \
-                 'address_in_use', 'email_changed', 'email_code') \
+                 'address_in_use', 'email_changed', 'email_code', 'invitation') \
                  ORDER BY id",
             ))
             .await
@@ -728,6 +729,22 @@ async fn connect_refuses_a_ready_without_the_audit_tables() {
 /// The address flows' part of the contract: the email change and email codes. Called beside
 /// [`contract`], not from it: one more level of nested polls overflows the test thread's stack
 /// on `MySQL` in a debug build.
+/// The invitations (#683). Called beside [`contract`], as [`email_contract`] is.
+async fn invitation_contract(backend: Backend) {
+    Box::pin(invitations::an_accepted_invitation_proves_the_address(
+        backend,
+    ))
+    .await;
+    Box::pin(invitations::a_new_invitation_supersedes_and_a_revocation_ends(backend)).await;
+    Box::pin(invitations::taken_expired_and_allowance(backend)).await;
+    Box::pin(invitations::a_taken_name_keeps_the_invitation(backend)).await;
+    Box::pin(invitations::password_sign_in_off_refuses_invitations(
+        backend,
+    ))
+    .await;
+    Box::pin(invitations::the_list_pages_newest_first(backend)).await;
+}
+
 async fn email_contract(backend: Backend) {
     Box::pin(email_change::a_change_is_confirmed_in_the_accounts_session(
         backend,
@@ -806,6 +823,7 @@ async fn sqlite_flows() {
     contract(Backend::Sqlite).await;
     creation::cases(Backend::Sqlite).await;
     email_contract(Backend::Sqlite).await;
+    invitation_contract(Backend::Sqlite).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
     worker::one_entry_per_waiting_address().await;
@@ -825,6 +843,7 @@ async fn postgres_flows() {
     contract(Backend::Postgres).await;
     creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
+    invitation_contract(Backend::Postgres).await;
     access_review_contract(Backend::Postgres).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::Postgres).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::Postgres).await;
@@ -842,6 +861,8 @@ async fn postgres_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::Postgres).await;
     reset::the_window_passing_meanwhile_refuses(Backend::Postgres).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::Postgres).await;
+    Box::pin(invitations::a_revocation_meanwhile_rolls_the_acceptance_back(Backend::Postgres))
+        .await;
     Box::pin(access_review::two_finishes_of_one_review_finish_once(
         Backend::Postgres,
     ))
@@ -880,6 +901,7 @@ async fn mysql_flows() {
     contract(Backend::MySql).await;
     creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
+    invitation_contract(Backend::MySql).await;
     access_review_contract(Backend::MySql).await;
     races::an_account_renamed_meanwhile_gets_nothing(Backend::MySql).await;
     races::a_profile_wait_is_cancelled_at_the_deadline(Backend::MySql).await;
@@ -897,6 +919,7 @@ async fn mysql_flows() {
     reset::password_sign_in_off_meanwhile_refuses(Backend::MySql).await;
     reset::the_window_passing_meanwhile_refuses(Backend::MySql).await;
     reset::two_confirmations_of_one_link_reset_once(Backend::MySql).await;
+    Box::pin(invitations::a_revocation_meanwhile_rolls_the_acceptance_back(Backend::MySql)).await;
     Box::pin(access_review::two_finishes_of_one_review_finish_once(
         Backend::MySql,
     ))
@@ -947,6 +970,8 @@ mod email_change_more;
 mod email_codes;
 #[path = "flows/holds.rs"]
 mod holds;
+#[path = "flows/invitations.rs"]
+mod invitations;
 #[path = "flows/losses.rs"]
 mod losses;
 #[path = "flows/password.rs"]

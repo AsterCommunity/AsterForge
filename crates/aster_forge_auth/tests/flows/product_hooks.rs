@@ -99,6 +99,10 @@ impl AccountHooks for Hooks {
                 "link": step.link().expose(),
                 "expires_at": step.expires_at().timestamp(),
             }),
+            FlowMail::Invitation(invitation) => serde_json::json!({
+                "link": invitation.link().expose(),
+                "expires_at": invitation.expires_at().timestamp(),
+            }),
             FlowMail::EmailCode(code) => serde_json::json!({
                 "code": code.code(),
                 "expires_at": code.expires_at().timestamp(),
@@ -114,6 +118,7 @@ impl AccountHooks for Hooks {
             FlowMail::EmailCode(_) => MailTemplateCode::new("email_code"),
             FlowMail::ExternalMailStep(_) => MailTemplateCode::new("external_mail_step"),
             FlowMail::SignInMethodAdded(_) => MailTemplateCode::new("sign_in_method_added"),
+            FlowMail::Invitation(_) => MailTemplateCode::new("invitation"),
         };
         let stray = self.0.stray_row.load(Ordering::SeqCst);
         Ok(MailOutboxCreate {

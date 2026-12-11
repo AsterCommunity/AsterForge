@@ -1,0 +1,599 @@
+//! Invitations (#683): issued and mailed by Forge, revoked, superseded, previewed and accepted;
+//! accepting one creates the account with its address proven.
+
+use aster_forge_auth::accounts::lifecycle::invitation::State as InvitationState;
+use aster_forge_auth::accounts::{Invitation, InvitationId};
+use aster_forge_auth::flows::{
+    DEFAULT_INVITATION_LIFETIME, FlowError, InvitationAcceptance, InvitationIssue, InvitationRevoke,
+};
+use aster_forge_auth::sessions::Actor;
+
+use super::registration::{PASSWORD, find};
+use super::*;
+
+/// The invitations' lifetime here: the policy's default, seven days.
+const LIFETIME: i64 = 604_800;
+
+/// What an acceptance did, outside its transaction.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum Accepted {
+    Account(AccountId),
+    UsernameTaken,
+    EmailTaken,
+    NotValid,
+}
+
+/// Issues an invitation to `email` in a transaction of its own, the server's command line acting.
+pub(super) async fn issue(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    email: &str,
+) -> Result<InvitationIssue, FlowError<HookFailed>> {
+    let email = NormalizedEmail::parse(email).expect("address");
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        flows
+            .issue_invitation_in(auth, &Actor::Offline, &email, &"invite")
+            .await
+    })
+    .await
+}
+
+/// The issued invitation, or a panic naming what happened instead.
+pub(super) async fn issued(world: &World, flows: &AccountFlows<Hooks>, email: &str) -> Invitation {
+    match issue(world, flows, email).await.expect("issued") {
+        InvitationIssue::Issued(invitation) => invitation,
+        other => panic!("{email}: not issued: {other:?}"),
+    }
+}
+
+/// Finds the invitation of `token` and accepts it as `name` in a transaction of its own; the
+/// product writes nothing else.
+pub(super) async fn accept(
+    world: &World,
+    flows: &AccountFlows<Hooks>,
+    token: &str,
+    name: &str,
+) -> Result<Accepted, FlowError<HookFailed>> {
+    let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
+    let hash = world
+        .credentials
+        .hash_new_password(PASSWORD)
+        .await
+        .expect("hash")
+        .expect("within the limit");
+    let Some(found) = flows.find_invitation(token).await? else {
+        return Ok(Accepted::NotValid);
+    };
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        Ok(
+            match flows
+                .accept_invitation_in(auth, found, &username, &hash, &"accept")
+                .await?
+            {
+                InvitationAcceptance::Accepted(created) => {
+                    Accepted::Account(created.account().id())
+                }
+                InvitationAcceptance::UsernameTaken => Accepted::UsernameTaken,
+                InvitationAcceptance::EmailTaken => Accepted::EmailTaken,
+            },
+        )
+    })
+    .await
+}
+
+/// Revokes `id` in a transaction of its own.
+async fn revoke(world: &World, flows: &AccountFlows<Hooks>, id: InvitationId) -> InvitationRevoke {
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        flows.revoke_invitation_in(auth, &Actor::Offline, id).await
+    })
+    .await
+    .expect("revoke")
+}
+
+/// The invitation mails in the outbox, oldest first: (to, link, superseded).
+pub(super) async fn invitation_mails(world: &World) -> Vec<(String, String, bool)> {
+    world
+        .db
+        .query_all_raw(Statement::from_string(
+            world.db.get_database_backend(),
+            "SELECT to_address, payload_json, status FROM aster_forge_mail_outbox \
+             WHERE template_code = 'invitation' ORDER BY id",
+        ))
+        .await
+        .expect("outbox rows")
+        .into_iter()
+        .map(|row| {
+            let text = |index| row.try_get_by_index::<String>(index).expect("text");
+            let payload: serde_json::Value = serde_json::from_str(&text(1)).expect("payload");
+            (
+                text(0),
+                payload["link"].as_str().unwrap_or_default().to_owned(),
+                text(2) == "superseded",
+            )
+        })
+        .collect()
+}
+
+/// The link of the last invitation mail.
+pub(super) async fn last_link(world: &World) -> String {
+    invitation_mails(world)
+        .await
+        .pop()
+        .expect("an invitation mail")
+        .1
+}
+
+/// The link token of invitation `id`: `None` when there is none, else whether it was consumed.
+async fn link_token(world: &World, id: InvitationId) -> Option<bool> {
+    world
+        .db
+        .query_one_raw(Statement::from_string(
+            world.db.get_database_backend(),
+            format!(
+                "SELECT consumed_at FROM aster_forge_auth_verification_tokens \
+                 WHERE subject = 'com.astercosm.forge.auth.invitation#{id}'"
+            ),
+        ))
+        .await
+        .expect("token row")
+        .map(|row| {
+            row.try_get_by_index::<Option<DateTime<Utc>>>(0)
+                .expect("consumed_at")
+                .is_some()
+        })
+}
+
+/// Every invitation, newest first.
+async fn listed(world: &World) -> Vec<Invitation> {
+    world
+        .accounts
+        .invitation_page_in(&world.db, 100, None)
+        .await
+        .expect("page")
+        .items
+}
+
+/// How many rows `table` has.
+async fn count(world: &World, table: &str) -> i64 {
+    world
+        .db
+        .query_one_raw(Statement::from_string(
+            world.db.get_database_backend(),
+            format!("SELECT COUNT(*) FROM {table}"),
+        ))
+        .await
+        .expect("count")
+        .expect("a row")
+        .try_get_by_index::<i64>(0)
+        .expect("count")
+}
+
+/// An issue mails the link to the address and nowhere else (the answer carries none); the
+/// preview shows the address; accepting creates an active account with the address proven,
+/// ends the invitation (keeping the account, not the address), spends the link and audits the
+/// acceptance.
+pub(super) async fn an_accepted_invitation_proves_the_address(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    assert_eq!(DEFAULT_INVITATION_LIFETIME.get::<i64>(), LIFETIME);
+    let invitation = issued(&world, &flows, "Ivy@Example.com").await;
+    assert_eq!(invitation.state(), InvitationState::Pending);
+    assert_eq!(invitation.email(), Some("ivy@example.com"));
+    assert_eq!(invitation.issued_by(), None, "the command line");
+    assert_eq!(invitation.issued_at(), at(T0));
+    assert_eq!(
+        invitation.expires_at(),
+        at(T0 + LIFETIME),
+        "the lifetime from the issue"
+    );
+    let mails = invitation_mails(&world).await;
+    assert_eq!(mails.len(), 1);
+    assert_eq!(mails[0].0, "ivy@example.com", "to the invited address");
+    let link = mails[0].1.clone();
+    assert!(!link.is_empty(), "the mail carries the link");
+    assert!(
+        !format!("{invitation:?}").contains("ivy"),
+        "Debug hides the address"
+    );
+
+    let preview = flows
+        .find_invitation(&link)
+        .await
+        .expect("find")
+        .expect("valid");
+    assert_eq!(preview.email(), "ivy@example.com");
+    assert_eq!(preview.expires_at(), at(T0 + LIFETIME));
+
+    world.clock.advance(chrono::TimeDelta::seconds(30));
+    let Accepted::Account(id) = accept(&world, &flows, &link, "ivy_new")
+        .await
+        .expect("accepted")
+    else {
+        panic!("accepted");
+    };
+    let account = find(&world, "ivy_new").await.expect("the account");
+    assert_eq!(account.id(), id);
+    assert_eq!(account.email(), "ivy@example.com");
+    assert_eq!(account.status(), AccountStatus::Active);
+    assert_eq!(
+        account.standing(),
+        aster_forge_auth::accounts::EmailStanding::Proven { at: at(T0 + 30) },
+        "proven when the account was created"
+    );
+    assert!(account.has_password());
+    assert!(!account.must_change_password());
+    let [accepted] = listed(&world).await.try_into().expect("one invitation");
+    assert_eq!(accepted.state(), InvitationState::Accepted);
+    assert_eq!(accepted.accepted_account(), Some(id));
+    assert_eq!(accepted.email(), None, "the account has the address now");
+    assert_eq!(accepted.ended_at(), Some(at(T0 + 30)));
+    assert_eq!(
+        world.audits().await,
+        [(
+            AccountEvent::CreatedThroughInvitation,
+            id,
+            "accept".to_owned()
+        )]
+    );
+    assert_eq!(
+        link_token(&world, accepted.id()).await,
+        Some(true),
+        "the link is consumed"
+    );
+    assert_eq!(
+        accept(&world, &flows, &link, "ivy_other")
+            .await
+            .expect("refused"),
+        Accepted::NotValid,
+        "the link is spent"
+    );
+    assert!(flows.find_invitation(&link).await.expect("find").is_none());
+    assert!(find(&world, "ivy_other").await.is_none());
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A new invitation to an address revokes the pending one with its link and the unsent mail;
+/// an administrator's revocation ends one; a revoked or unknown one is reported, not written.
+pub(super) async fn a_new_invitation_supersedes_and_a_revocation_ends(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let first = issued(&world, &flows, "jo@example.com").await;
+    let first_link = last_link(&world).await;
+    world.clock.advance(chrono::TimeDelta::seconds(61));
+    let second = issued(&world, &flows, "jo@example.com").await;
+    let second_link = last_link(&world).await;
+    assert_ne!(first.id(), second.id());
+    assert_eq!(
+        link_token(&world, first.id()).await,
+        None,
+        "the first link is revoked"
+    );
+    assert_eq!(link_token(&world, second.id()).await, Some(false));
+    let mails = invitation_mails(&world).await;
+    assert_eq!(
+        mails.iter().map(|mail| mail.2).collect::<Vec<_>>(),
+        [true, false],
+        "the unsent first mail is superseded"
+    );
+    let listed = listed(&world).await;
+    assert_eq!(
+        listed
+            .iter()
+            .map(|invitation| (invitation.id(), invitation.state()))
+            .collect::<Vec<_>>(),
+        [
+            (second.id(), InvitationState::Pending),
+            (first.id(), InvitationState::Revoked),
+        ],
+        "newest first"
+    );
+    assert_eq!(
+        listed[1].email(),
+        Some("jo@example.com"),
+        "a revoked one keeps its address"
+    );
+    assert_eq!(
+        accept(&world, &flows, &first_link, "jo_first")
+            .await
+            .expect("refused"),
+        Accepted::NotValid,
+        "the superseded link is dead"
+    );
+
+    let InvitationRevoke::Revoked(revoked) = revoke(&world, &flows, second.id()).await else {
+        panic!("revoked");
+    };
+    assert_eq!(revoked.state(), InvitationState::Revoked);
+    assert_eq!(revoked.ended_at(), Some(at(T0 + 61)));
+    assert_eq!(
+        link_token(&world, second.id()).await,
+        None,
+        "its link is revoked"
+    );
+    assert_eq!(
+        accept(&world, &flows, &second_link, "jo_second")
+            .await
+            .expect("refused"),
+        Accepted::NotValid,
+        "the revoked link is dead"
+    );
+    let InvitationRevoke::NotPending(again) = revoke(&world, &flows, second.id()).await else {
+        panic!("not pending");
+    };
+    assert_eq!(again.state(), InvitationState::Revoked, "it says why");
+    assert!(matches!(
+        revoke(&world, &flows, InvitationId::new(12_345)).await,
+        InvitationRevoke::NotFound
+    ));
+    assert_eq!(count(&world, ACCOUNTS_TABLE).await, 0, "no account");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An address a live account has is not invited, and nothing is written; an expired invitation
+/// is shown so and refused; the allowance of one a minute holds per address.
+pub(super) async fn taken_expired_and_allowance(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    seed(&world.db, 1, "assumed", "active").await;
+    assert!(matches!(
+        issue(&world, &flows, "user1@example.com")
+            .await
+            .expect("answered"),
+        InvitationIssue::EmailTaken
+    ));
+    assert!(listed(&world).await.is_empty(), "no invitation");
+    assert!(invitation_mails(&world).await.is_empty(), "no mail");
+    assert_eq!(
+        count(&world, "aster_forge_auth_verification_cooldowns").await,
+        0,
+        "no allowance taken"
+    );
+
+    let expiring = issued(&world, &flows, "kim@example.com").await;
+    let link = last_link(&world).await;
+    match issue(&world, &flows, "kim@example.com")
+        .await
+        .expect("answered")
+    {
+        InvitationIssue::AllowanceUsedUp { retry_after } => {
+            assert_eq!(retry_after, std::time::Duration::from_mins(1));
+        }
+        other => panic!("one a minute: {other:?}"),
+    }
+    assert_eq!(
+        listed(&world).await.len(),
+        1,
+        "the refused issue wrote nothing"
+    );
+    world.clock.advance(chrono::TimeDelta::seconds(LIFETIME));
+    assert!(flows.find_invitation(&link).await.expect("find").is_none());
+    assert_eq!(
+        accept(&world, &flows, &link, "kim_new")
+            .await
+            .expect("refused"),
+        Accepted::NotValid
+    );
+    let [expired] = listed(&world).await.try_into().expect("one");
+    assert_eq!(
+        expired.state(),
+        InvitationState::Expired,
+        "judged at the read"
+    );
+    let InvitationRevoke::NotPending(not_revoked) = revoke(&world, &flows, expiring.id()).await
+    else {
+        panic!("an expired invitation is not revoked");
+    };
+    assert_eq!(not_revoked.state(), InvitationState::Expired);
+    // An expired one stays as it is when the address is invited again.
+    let again = issued(&world, &flows, "kim@example.com").await;
+    let states: Vec<_> = listed(&world)
+        .await
+        .iter()
+        .map(|invitation| (invitation.id(), invitation.state()))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (again.id(), InvitationState::Pending),
+            (expiring.id(), InvitationState::Expired),
+        ]
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A taken name or an address taken since the issue leaves the invitation pending, its link
+/// live: the invitee chooses another name.
+pub(super) async fn a_taken_name_keeps_the_invitation(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    seed(&world.db, 1, "assumed", "active").await;
+    issued(&world, &flows, "lee@example.com").await;
+    let link = last_link(&world).await;
+    assert_eq!(
+        accept(&world, &flows, &link, "user1")
+            .await
+            .expect("answered"),
+        Accepted::UsernameTaken
+    );
+    let [pending] = listed(&world).await.try_into().expect("one");
+    assert_eq!(pending.state(), InvitationState::Pending);
+    assert!(matches!(
+        accept(&world, &flows, &link, "lee_new")
+            .await
+            .expect("accepted"),
+        Accepted::Account(_)
+    ));
+
+    issued(&world, &flows, "max@example.com").await;
+    let link = last_link(&world).await;
+    // An id far above the sequence's: the acceptance above took the next one.
+    seed(&world.db, 50, "assumed", "active").await;
+    world
+        .db
+        .execute_sql(&format!(
+            "UPDATE {ACCOUNTS_TABLE} SET email = 'max@example.com' WHERE id = 50"
+        ))
+        .await
+        .expect("the address taken since");
+    assert_eq!(
+        accept(&world, &flows, &link, "max_new")
+            .await
+            .expect("answered"),
+        Accepted::EmailTaken
+    );
+    assert!(find(&world, "max_new").await.is_none());
+    assert!(flows.find_invitation(&link).await.expect("find").is_some());
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// With password sign-in off nothing is issued or accepted (an invitee sets a password); a
+/// malformed token is not valid.
+pub(super) async fn password_sign_in_off_refuses_invitations(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    issued(&world, &flows, "nia@example.com").await;
+    let link = last_link(&world).await;
+    assert_eq!(
+        accept(&world, &flows, "not a token", "nia_new")
+            .await
+            .expect("answered"),
+        Accepted::NotValid
+    );
+    let (off, _worker) = world.flows_with(policy(PasswordSignIn::Disabled));
+    assert!(matches!(
+        issue(&world, &off, "oda@example.com").await,
+        Err(FlowError::Disabled)
+    ));
+    assert!(matches!(
+        accept(&world, &off, &link, "nia_new").await,
+        Err(FlowError::Disabled)
+    ));
+    assert_eq!(listed(&world).await.len(), 1);
+    assert_eq!(count(&world, ACCOUNTS_TABLE).await, 0);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The list pages newest first by its cursor and counts every invitation.
+pub(super) async fn the_list_pages_newest_first(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let mut ids = Vec::new();
+    for index in 0..3 {
+        ids.push(
+            issued(&world, &flows, &format!("p{index}@example.com"))
+                .await
+                .id(),
+        );
+    }
+    ids.reverse();
+    let first = world
+        .accounts
+        .invitation_page_in(&world.db, 2, None)
+        .await
+        .expect("page");
+    assert_eq!(first.total, 3);
+    assert_eq!(
+        first.items.iter().map(Invitation::id).collect::<Vec<_>>(),
+        ids[..2]
+    );
+    let second = world
+        .accounts
+        .invitation_page_in(&world.db, 2, first.next_cursor.as_ref())
+        .await
+        .expect("page");
+    assert_eq!(
+        second.items.iter().map(Invitation::id).collect::<Vec<_>>(),
+        ids[2..]
+    );
+    assert_eq!(second.next_cursor, None);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An invitation revoked while an acceptance waits for its row (`PostgreSQL`, `MySQL`): the
+/// acceptance read it pending, created the account and waits for the invitation's lock; once
+/// the revocation commits it finds the invitation revoked and rolls back, account included.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
+    use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
+    use database_support::independent_connections;
+
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    let invitation = issued(&world, &flows, "pia@example.com").await;
+    let link = last_link(&world).await;
+    let mut connections = independent_connections(&database, 2).await;
+    let acceptor_db = connections.pop().expect("acceptor");
+    let holder = connections.pop().expect("holder");
+    let ready = ready_on(&acceptor_db, &world.clock).await;
+    let (acceptor, _acceptor_worker) = AccountFlows::new(
+        flow_stores(&ready, &acceptor_db),
+        world.credentials.clone(),
+        world.hooks.clone(),
+        policy(PasswordSignIn::Enabled),
+        world.mail_wakeup.clone(),
+    );
+    let session = Session::of(&acceptor_db)
+        .await
+        .unwrap()
+        .expect("not SQLite");
+    let holding = aster_forge_db::transaction::begin_write(&holder)
+        .await
+        .expect("begin");
+    holding
+        .execute_sql(&format!(
+            "UPDATE aster_forge_auth_invitations SET status = 'revoked' WHERE id = {}",
+            invitation.id()
+        ))
+        .await
+        .expect("revoke meanwhile");
+    let hash = world
+        .credentials
+        .hash_new_password(PASSWORD)
+        .await
+        .expect("hash")
+        .expect("within the limit");
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("pia_new")
+        .expect("username");
+    let found = acceptor
+        .find_invitation(&link)
+        .await
+        .expect("find")
+        .expect("pending before the revocation commits");
+    let mut task = tokio::spawn(async move {
+        with_transaction(&AuthConnection::new(&acceptor_db), async |auth| {
+            acceptor
+                .accept_invitation_in(auth, found, &username, &hash, &"accept")
+                .await
+                .map(|accepted| matches!(accepted, InvitationAcceptance::Accepted(_)))
+        })
+        .await
+    });
+    wait_for_lock_waiter(&world.db, &[session], &mut task, "the acceptance waits").await;
+    aster_forge_db::transaction::commit(holding)
+        .await
+        .expect("commit the revocation");
+    let outcome = task.await.expect("the acceptance's task");
+    assert!(
+        matches!(outcome, Err(FlowError::InvitationEndedMeanwhile)),
+        "{outcome:?}"
+    );
+    assert!(find(&world, "pia_new").await.is_none(), "rolled back");
+    assert_eq!(count(&world, ACCOUNTS_TABLE).await, 0);
+    holder.close().await.expect("close");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

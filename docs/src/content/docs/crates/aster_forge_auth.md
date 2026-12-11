@@ -668,6 +668,19 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **激活（D1：激活需要密码）**：`confirm_activation(link, password, source, ctx)`。链接无效时不做哈希直接拒绝；密码经产品的 `CredentialVerifier` 校验（一次哈希，带退避，按账号的用户名分桶，和登录一样）；然后在一个事务里锁账号，要求仍在等待激活、状态正常、地址仍是链接上的、会话版本和密码校验时一致，产品的 `lock_profile_in`、`admits_in` 通过，才把地址标记为已证明、清空激活额度、消费链接并记审计。回答是 `Activation::Activated(FirstFactor)`（继续走登录和第二因子）、`LinkNotValid`、`WrongPassword`、`Backoff`；被拒绝的有效链接记 `ActivationRefused`，其他什么都不写；有效链接配错误密码记 `ActivationFailed`（单独一个短事务，锁账号后记录）。验证器的用户名规则解析不了账号存储的用户名时回答 `LinkNotValid` 并记 WARN。需要更强哈希的密码不在这里重新哈希，下一次密码登录时处理。
 - **关闭密码登录时**：没有本地注册（`register_in` 返回 `FlowError::Disabled`，什么都不写），也不能再申请激活邮件（`RequestRefused::Disabled`）。之前寄出的链接仍然要密码才能激活，回答 `ActivatedSignInAnotherWay`（地址已证明，但不发第一因子，用户通过关联的登录方式或在重新开启密码登录后登录）。只用第三方登录的实例通过登录提供方创建账号，由提供方自己的邮件步骤证明地址，不走激活链接。
 
+### 邀请（`flows`，#683）
+
+管理员邀请一个地址，Forge 把链接寄到这个地址，接受邀请时建账号，地址算已证明：链接只经邮件离开 Forge（47 定的方案 A，2026-12-11：没有 `invitation_url`，产品的列表和管理接口里也拿不到链接）。邀请存在账号领域的 `aster_forge_auth_invitations` 表里（条目 `m20261212_000001_invitations`），链接是账号流程的验证 token（目的 `INVITATION`，主体 `com.astercosm.forge.auth.invitation#<id>`）。谁能邀请、撤销是产品路由的规则（和 `create_account_in` 一样，#721 之后改为 `AdminRequest::Invite`），新账号的 profile 行由产品在接受的事务里写，地址规则由产品在签发和接受之前检查。
+
+- **签发**：`issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue::{Issued(Invitation), EmailTaken, AllowanceUsedUp { retry_after }, SignInAgain}`，在产品的事务里。依次：锁住 `by` 并按锁下的会话判断；读谁有这个地址（存活账号有就 `EmailTaken`，什么都不写）；地址的额度（每分钟 1 封、每天 5 封，用完 `AllowanceUsedUp`，什么都不写；额度行也让同一地址的两次签发互相等待）；锁住这个地址仍是待定的邀请，按邀请生命周期撤销（连同链接）；插入新邀请，寿命取策略当时的 `FlowPolicy::with_invitation_lifetime`（默认 7 天），铸链接、寄 `FlowMail::Invitation`。提交后产品唤醒发信。密码登录关闭时 `FlowError::Disabled`（受邀者要设密码），什么都不读。
+- **列表**：`AccountStore::invitation_page_in(conn, limit, cursor) -> InvitationPage { items, total, next_cursor }`，按签发时间、id 降序，每个邀请按读到时的时钟判断状态（过期的待定邀请显示为 `Expired`）；传只读快照，总数和这一页才一致。
+- **撤销**：`revoke_invitation_in(auth, &by, id) -> InvitationRevoke::{Revoked, NotPending(Invitation), NotFound, SignInAgain}`，在邀请行的锁下由生命周期决定，撤销链接。
+- **查看和接受**：受邀者的页面先用 `find_invitation(token) -> Option<FoundInvitation>`（事务之外的普通读）显示地址和截止时间，未知、格式不对、过期、已接受、已撤销一律 `None`（链接随邀请一起失效）。接受是 `accept_invitation_in(auth, found, &username, &password, ctx) -> InvitationAcceptance::{Accepted(NewlyCreated), UsernameTaken, EmailTaken}`：密码先用产品的 verifier 哈希（`hash_new_password`）；账号生命周期的 `Event::AcceptInvitation` 决定账号（认领名字、插入，再证明地址），然后在邀请行的锁下由邀请生命周期接受它、消费链接，最后记 `CreatedThroughInvitation` 审计。期间邀请被撤销、接受或过期是 `FlowError::InvitationEndedMeanwhile`（账号已经插入，返回错误让事务回滚）。不受产品的开放注册开关影响：邀请就是为此。产品用返回的见证写自己的 profile 行。
+
+邀请生命周期（`accounts::lifecycle::invitation::next`，纯函数，下表由测试生成，`ASTER_FORGE_UPDATE_INVITATION_TABLE=1` 重写）：
+
+<!-- invitation-table:start --><!-- invitation-table:end -->
+
 ### 密码重置确认（`flows`）
 
 - **打开页面**：`preview_password_reset(link)` 只读，做和确认一样的检查（链接、账号状态、地址、窗口、密码登录开关），回答 `ResetPreview::KeepsCredentials`（地址已证明）、`RemovesCredentials`（地址未证明：重置会移除 passkey、关联登录、应用密码，第二因子保留，页面在设新密码之前就说明）或 `LinkNotValid`。产品的 `lock_profile_in`、`admits_in` 只在确认时问。
