@@ -410,12 +410,20 @@ fn remove_leftovers(path: &Path) {
             .strip_prefix(prefix.as_encoded_bytes())
             .is_some_and(is_temporary_suffix);
         if leftover && entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a best-effort sweep of an earlier write's leftover: one that stays is swept by the next write"
-            )]
-            let _ = std::fs::remove_file(entry.path());
+            remove_temporary(&entry.path());
         }
+    }
+}
+
+/// Removes a temporary file, best effort: one that stays is removed by the next write
+/// ([`remove_leftovers`]). A failure is logged at DEBUG with the file's name, never its content.
+fn remove_temporary(temporary: &Path) {
+    if let Err(error) = std::fs::remove_file(temporary) {
+        aster_forge_logging::debug!(
+            file = ?temporary.file_name(),
+            error = &error as &dyn std::error::Error,
+            "could not remove a temporary config file; the next write removes it"
+        );
     }
 }
 
@@ -625,7 +633,6 @@ pub(crate) fn table_mut<'d>(
     Ok(table)
 }
 
-/// The error for the item at `path_in_file[depth]`, which is not a table.
 /// `path` up to and including `path[depth]`, joined with dots: the name of a table on the way.
 pub(crate) fn dotted_prefix(path: &[&str], depth: usize) -> String {
     path.split_at_checked(depth.saturating_add(1))
@@ -633,6 +640,7 @@ pub(crate) fn dotted_prefix(path: &[&str], depth: usize) -> String {
         .join(".")
 }
 
+/// The error for the item at `path_in_file[depth]`, which is not a table.
 fn not_a_table(file: &Path, path_in_file: &[&str], depth: usize) -> ConfigFileError {
     ConfigFileError::NotATable {
         path: file.to_path_buf(),
@@ -710,11 +718,7 @@ fn persist(
         .and_then(|()| file.sync_all())
         .map_err(|source| io_error("write", &temporary, source));
     if let Err(error) = written {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a best-effort removal after a failed write: the write's error is what is returned"
-        )]
-        let _ = std::fs::remove_file(&temporary);
+        remove_temporary(&temporary);
         return Err(error);
     }
     hooks.before_publish();
@@ -735,31 +739,15 @@ fn persist(
             }),
         },
     };
-    if matches!(publish, Publish::CreateNew) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the file is linked in place or the path was taken; a temporary name that stays is removed by the next write (`remove_leftovers`)"
-        )]
-        let _ = std::fs::remove_file(&temporary);
+    // A hard link leaves the temporary name behind whatever happened, and a failed rename leaves
+    // the temporary file; a successful rename consumed it.
+    if matches!(publish, Publish::CreateNew) || published.is_err() {
+        remove_temporary(&temporary);
     }
     match published {
         Ok(Published::InPlace) => {}
-        Ok(Published::PathTaken) => {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "nothing was published; a temporary name that stays is removed by the next write (`remove_leftovers`)"
-            )]
-            let _ = std::fs::remove_file(&temporary);
-            return Ok(Published::PathTaken);
-        }
-        Err(error) => {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a best-effort removal after a failed publish: the publish error is what is returned"
-            )]
-            let _ = std::fs::remove_file(&temporary);
-            return Err(error);
-        }
+        Ok(Published::PathTaken) => return Ok(Published::PathTaken),
+        Err(error) => return Err(error),
     }
     hooks.after_rename();
     let directory = parent_dir(path);

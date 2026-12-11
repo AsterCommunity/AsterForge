@@ -330,6 +330,15 @@ fn negative_subscripts_may_alias_any_element() {
         collisions(&["ASTER__OLD[-1]", "ASTER__OLD[-2]"]),
         NO_COLLISIONS
     );
+    // `[0]` links two keys that came before it, each in its own group so far: the groups merge
+    // into one collision, named by the first key.
+    assert_eq!(
+        collisions(&["ASTER__OLD[-2]", "ASTER__OLD[-1]", "ASTER__OLD[0]"]),
+        [collision(
+            "old[-2]",
+            &["ASTER__OLD[-1]", "ASTER__OLD[-2]", "ASTER__OLD[0]"]
+        )]
+    );
     // Below an element too, and only within one array.
     assert_eq!(
         collisions(&["ASTER__OLD[-1].NAME", "aster__old[2].name"]),

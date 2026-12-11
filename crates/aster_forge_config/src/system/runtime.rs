@@ -237,7 +237,7 @@ impl<R> SyncRuntimeConfig<R> {
             self.next_revision();
         }
         drop(guard);
-        log_replaced(&changes, &restart_required);
+        log_replaced(&changes, restart_required);
         changes
     }
 
@@ -322,7 +322,7 @@ fn preserve_restart_only_records(
     let mut held = Vec::new();
     #[expect(
         clippy::iter_over_hash_type,
-        reason = "each key is decided on its own, whatever the order; `held` is sorted before it is returned"
+        reason = "each key is decided on its own, whatever the order; `log_replaced` sorts the held keys before it logs them"
     )]
     for (key, incoming) in next.iter_mut() {
         if !incoming.requires_restart {
@@ -335,14 +335,14 @@ fn preserve_restart_only_records(
             *incoming = existing.clone();
         }
     }
-    held.sort_unstable();
     held
 }
 
 /// A full replacement's decision: how many keys changed and how many changes wait for a restart
-/// at DEBUG, each changed key's name at TRACE. Never a value.
-fn log_replaced(changes: &[RuntimeConfigChange], restart_required: &[String]) {
-    for key in restart_required {
+/// at DEBUG, each changed key's name at TRACE, the held keys in key order. Never a value.
+fn log_replaced(changes: &[RuntimeConfigChange], mut restart_required: Vec<String>) {
+    restart_required.sort_unstable();
+    for key in &restart_required {
         aster_forge_logging::trace!(key = %key, "runtime config change held until restart");
     }
     for change in changes {
