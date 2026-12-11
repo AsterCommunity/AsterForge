@@ -38,6 +38,7 @@ mod interleavings;
 use std::fmt::Write as _;
 use std::time::Duration;
 
+use aster_forge_api::IdCursor;
 use aster_forge_config::system::config_value_audit_string;
 use aster_forge_config::{
     ConfigCoreError, ConfigNotificationError, ConfigValueProblem,
@@ -46,9 +47,9 @@ use aster_forge_config::{
         ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueLookup, ConfigValueType,
         ConfigVisibility, DOMAIN, InMemoryConfigNotifier, PublishedReloads,
         SYSTEM_CONFIG_PAGE_MAX_LIMIT, SYSTEM_CONFIG_VALUE_MAX_BYTES, SeedReport, Seeded,
-        StorageValue, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry,
-        SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
-        SystemConfigStoreError, SystemConfigUpsert, ValueRewrite, migrations,
+        StorageValue, SyncConfigSnapshot, SyncRuntimeConfig, SystemConfigEntry, SystemConfigStore,
+        SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, ValueRewrite,
+        migrations,
     },
 };
 use aster_forge_db::DbError;
@@ -223,6 +224,7 @@ async fn contract(backend: Backend) {
     facade_round_trip(backend).await;
     seeding_pages_and_audiences(backend).await;
     page_limits_at_the_cap(backend).await;
+    the_total_and_the_page_share_one_snapshot(backend).await;
     transactional_writes(backend).await;
     keys_compare_byte_for_byte(backend).await;
     values_stop_at_the_cap_on_every_backend(backend).await;
@@ -340,8 +342,8 @@ use boundary::{
 };
 use facade::{
     every_write_path_stops_at_the_cap, facade_round_trip, keys_compare_byte_for_byte,
-    page_limits_at_the_cap, seeding_pages_and_audiences, transactional_writes,
-    values_stop_at_the_cap_on_every_backend,
+    page_limits_at_the_cap, seeding_pages_and_audiences, the_total_and_the_page_share_one_snapshot,
+    transactional_writes, values_stop_at_the_cap_on_every_backend,
 };
 use locking::a_second_holder_waits_and_reads_the_committed_value;
 use reads::{delete_any_removes_any_row, reads_in_a_transaction_see_its_writes};

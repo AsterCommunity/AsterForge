@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use aster_forge_api::IdCursor;
 use aster_forge_db::ExecuteSql as _;
 use chrono::{TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection};
@@ -20,9 +21,8 @@ use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_produc
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::{
-    ConfigAudience, ConfigSensitivity, SeedReport, Seeded, SystemConfigPageRequest,
-    SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert,
-    ValueRewrite,
+    ConfigAudience, ConfigSensitivity, SeedReport, Seeded, SystemConfigStore,
+    SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, ValueRewrite,
 };
 use crate::system::{
     CheckedValue, ConfigRegistry, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,
@@ -475,32 +475,18 @@ async fn pages_follow_the_id_cursor() {
     store.ensure_defaults().await.expect("seed");
     let all = store.list_all().await.expect("all");
     assert_eq!(all.len(), 2);
-    let first = store
-        .list_page(SystemConfigPageRequest {
-            limit: 1,
-            after_id: None,
-        })
-        .await
-        .expect("first page");
+    let first = store.list_page(1, None).await.expect("first page");
     assert_eq!(first.total, 2);
-    assert!(first.has_more);
+    assert_eq!(first.next_cursor, Some(IdCursor { id: all[0].id }));
     assert_eq!(first.items, all[..1]);
     let second = store
-        .list_page(SystemConfigPageRequest {
-            limit: 1,
-            after_id: Some(all[0].id),
-        })
+        .list_page(1, first.next_cursor.as_ref())
         .await
         .expect("second page");
-    assert!(!second.has_more);
+    assert!(!second.has_more());
     assert_eq!(second.items, all[1..]);
-    let clamped = store
-        .list_page(SystemConfigPageRequest {
-            limit: 0,
-            after_id: None,
-        })
-        .await
-        .expect("zero is one");
+    let clamped = store.list_page(0, None).await.expect("zero is one");
+    assert_eq!(clamped.limit, 1);
     assert_eq!(clamped.items.len(), 1);
 }
 

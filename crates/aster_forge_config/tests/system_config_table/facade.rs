@@ -172,27 +172,26 @@ pub(super) async fn seeding_pages_and_audiences(backend: Backend) {
     assert_eq!(all.len(), 5);
     // Five rows in pages of two: three pages, the last one ending the listing, each cursor
     // strictly after the previous one.
-    let mut after_id = None;
+    let mut cursor: Option<IdCursor> = None;
     let mut paged = Vec::new();
     for (index, (expected_len, expected_more)) in
         [(2, true), (2, true), (1, false)].into_iter().enumerate()
     {
-        let page = store
-            .list_page(SystemConfigPageRequest { limit: 2, after_id })
-            .await
-            .expect("page");
+        let page = store.list_page(2, cursor.as_ref()).await.expect("page");
         assert_eq!(page.total, 5);
         assert_eq!(
-            (page.items.len(), page.has_more),
+            (page.items.len(), page.has_more()),
             (expected_len, expected_more),
             "page {index}"
         );
-        let next = page.items.last().map(|entry| entry.id);
-        assert!(
-            next.is_some() && next > after_id,
-            "page {index}: the cursor moves forward ({after_id:?} -> {next:?})"
-        );
-        after_id = next;
+        if let Some(next) = page.next_cursor {
+            assert_eq!(Some(next.id), page.items.last().map(|entry| entry.id));
+            assert!(
+                cursor.is_none_or(|previous| next.id > previous.id),
+                "page {index}: the cursor moves forward ({cursor:?} -> {next:?})"
+            );
+        }
+        cursor = page.next_cursor;
         paged.extend(page.items);
     }
     assert_eq!(paged, all, "the pages cover every row once, by id");
@@ -224,33 +223,23 @@ pub(super) async fn page_limits_at_the_cap(backend: Backend) {
         (101, 100),
         (u64::MAX, 100),
     ] {
-        let page = store
-            .list_page(SystemConfigPageRequest {
-                limit,
-                after_id: None,
-            })
-            .await
-            .expect("page");
+        let page = store.list_page(limit, None).await.expect("page");
         assert_eq!(page.items.len(), expected, "limit {limit}");
+        assert_eq!(
+            page.limit,
+            u64::try_from(expected).unwrap(),
+            "limit {limit}"
+        );
         assert_eq!(page.total, 102);
-        assert!(page.has_more, "limit {limit}");
+        assert!(page.has_more(), "limit {limit}");
     }
-    let first = store
-        .list_page(SystemConfigPageRequest {
-            limit: u64::MAX,
-            after_id: None,
-        })
-        .await
-        .expect("first page");
+    let first = store.list_page(u64::MAX, None).await.expect("first page");
     let rest = store
-        .list_page(SystemConfigPageRequest {
-            limit: u64::MAX,
-            after_id: first.items.last().map(|entry| entry.id),
-        })
+        .list_page(u64::MAX, first.next_cursor.as_ref())
         .await
         .expect("rest");
     assert_eq!(rest.items.len(), 2);
-    assert!(!rest.has_more);
+    assert!(!rest.has_more());
     let mut all = first.items;
     all.extend(rest.items);
     assert_eq!(all, store.list_all().await.expect("list"));
@@ -543,6 +532,63 @@ pub(super) async fn every_write_path_stops_at_the_cap(backend: Backend) {
             Some(legacy)
         );
     }
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The total and the page come from one snapshot. `list_page` is paused between its count and
+/// its page read (`system_config_page.after_count`) while another connection commits a new row;
+/// the row is then in neither, and the next cursor agrees with the total. Without the snapshot
+/// the page would show the row the total did not count.
+pub(super) async fn the_total_and_the_page_share_one_snapshot(backend: Backend) {
+    use aster_forge_db::testing::interleave::Scenario;
+
+    let (database, db) = backend.open().await;
+    if db.get_database_backend() == DatabaseBackend::Sqlite {
+        // A WAL reader keeps its snapshot while another connection commits.
+        db.execute_sql("PRAGMA journal_mode=WAL")
+            .await
+            .expect("wal");
+    }
+    let store = migrated(&db, SEED_CONFIG).await;
+    for index in 0..3 {
+        store
+            .upsert(upsert(&seed_value(&format!("custom.snap.{index}"), "v")))
+            .await
+            .expect("row");
+    }
+    let before = store.list_all().await.expect("list").len();
+
+    let scenario = Scenario::new();
+    let after_count = scenario.arm("system_config_page.after_count").expect("arm");
+    let reader = store.clone();
+    let page = scenario.spawn("page", async move { reader.list_page(100, None).await });
+    let paused = after_count.reached().await.expect("paused after the count");
+
+    let writer = second_connection(&database).await;
+    let second = migrated(&writer, SEED_CONFIG).await;
+    let concurrent = second
+        .upsert(upsert(&seed_value("custom.snap.concurrent", "v")))
+        .await
+        .expect("concurrent insert commits");
+    paused.release();
+    let page = page.join().await.expect("page task").expect("page");
+
+    let total = u64::try_from(before).unwrap();
+    assert_eq!(page.total, total, "the total predates the insert");
+    assert!(
+        page.items.iter().all(|entry| entry.id != concurrent.id),
+        "the page predates it too"
+    );
+    assert_eq!(page.items.len(), before);
+    assert!(!page.has_more(), "the next cursor agrees with the total");
+    let after = store.list_page(100, None).await.expect("after");
+    assert_eq!(after.total, total + 1, "afterwards both see the row");
+    assert_eq!(
+        after.items.last().map(|entry| entry.id),
+        Some(concurrent.id)
+    );
+    writer.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
 }

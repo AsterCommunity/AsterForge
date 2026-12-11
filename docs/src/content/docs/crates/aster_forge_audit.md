@@ -214,7 +214,7 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 | `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
 | `count_distinct_users_created_between_with_actions` | 统计正数 user id 的去重数（系统事件 `0` 不计）。 |
 | `delete_expired(retention)` | 按保留期删除：先读 store 的时钟（`now_unlocked(RowLocksOf(..))`，语句可能等产品写审计行的事务的行锁，读数因此偏旧只会少删），一条语句删除 `created_at < 读数 - retention` 的行，返回删除数（#412）。产品只给保留期，不再自己算截止时间。保留期往回超过 Unix epoch 时什么都不删、不碰数据库；保留期为零删除读数之前的所有行，允许运维关闭保留期的产品自己跳过调用。读数不可存返回 `Clock`，什么都没删。 |
-| `find_with_filters_cursor(AuditLogQuery { filter, order, limit, cursor })` | 按 `order`（`AuditLogOrder`，与 CSV 导出相同的七个排序 key、两个方向，默认 `CreatedAt` 倒序）keyset 分页，`filter` 是与 CSV 导出共用的 `AuditLogFilter`，`limit` 限制在 `1..=200`，返回 `AuditLogPage { items, total, next_cursor }`（`has_more()`）；错误是 `AuditLogQueryError`。 |
+| `find_with_filters_cursor(AuditLogQuery { filter, order, limit, cursor })` | 按 `order`（`AuditLogOrder`，与 CSV 导出相同的七个排序 key、两个方向，默认 `CreatedAt` 倒序）keyset 分页，`filter` 是与 CSV 导出共用的 `AuditLogFilter`，`limit` 限制在 `1..=200`，返回 `aster_forge_api::CursorPage<AuditLogEntry, AuditLogCursor>`（`items`、`total`、夹过的 `limit`、`next_cursor`；`has_more()`，#728）；错误是 `AuditLogQueryError`。 |
 | `find_created_between(start, end, after, limit)` | 按 `(created_at, id)` 正序扫描 `[start, end)` 内的行，从 `after`（上一页的最后一条，第一页传 `None`）之后开始，至多 `limit` 条（限制在 `1..=1000`），空页表示结束。用于有界内存地聚合一个时间段：不计数、不开快照。 |
 | `export_csv(filter, order, layout, product)` | 流式 CSV 导出，见下文“CSV 导出”。 |
 
@@ -422,7 +422,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | `create` / `create_in` 返回 `AuditLogEntry` | 返回 `AuditLogCreateOutcome`（`Created` / `AlreadyPresent`），用 `match` 或 `.into_entry()` |
 | `create_many` / `create_many_in` 返回 `()` | 返回 `AuditLogBatchOutcome { entries }`；`create_many` 按绑定参数上限分块、每块一个事务，错误是 `AuditLogBatchError { error, unconfirmed }`；`create_many_in` 直接在产品事务里执行（不开 savepoint）、错误是 `AuditLogStoreError` |
 | 新错误变体 | `AuditLogStoreError::IdempotencyConflict`：按产品 bug 处理（一个 key 用在两条审计上） |
-| `AuditLogCursorSlice` | `aster_forge_api::CursorSlice<AuditLogEntry>`（字段相同：`items`、`total`、`has_more`） |
+| `AuditLogCursorSlice` | `aster_forge_api::CursorPage<AuditLogEntry, AuditLogCursor>`（`items`、`total`、`limit`、`next_cursor`；`has_more()`） |
 | `AuditLogEntry` | 新增 `idempotency_key` 字段 |
 | 恢复文件 `version: 1` | `version: 2`，每条记录带 `idempotency_key` |
 
@@ -431,7 +431,7 @@ startup/未初始化时不再隐式 direct fallback。事务内 mandatory audit 
 | 旧形态 | 新接入方式 |
 | --- | --- |
 | `AuditLogQuery { user_id, action, entity_type, entity_id, after, before, limit, cursor }` | `AuditLogQuery { filter: AuditLogFilter { user_id, action, entity_type, entity_id, after, before }, order: AuditLogOrder::default(), limit, cursor }`（`cursor` 按下一行改成 `AuditLogCursor`）；同一个 `AuditLogFilter` 也是 `export_csv` 的过滤条件 |
-| `AuditLogQuery { filter, limit, cursor: Some((created_at, id)) }`，返回 `CursorSlice<AuditLogEntry>` | `AuditLogQuery { filter, order: AuditLogOrder::default(), limit, cursor: Some(&AuditLogCursor { direction: SortOrder::Desc, value: AuditLogSortValue::CreatedAt(created_at), id }) }`，返回 `AuditLogPage`（`items`、`total`、`next_cursor`、`has_more()`），错误是 `AuditLogQueryError` |
+| `AuditLogQuery { filter, limit, cursor: Some((created_at, id)) }`，返回 `CursorSlice<AuditLogEntry>` | `AuditLogQuery { filter, order: AuditLogOrder::default(), limit, cursor: Some(&AuditLogCursor { direction: SortOrder::Desc, value: AuditLogSortValue::CreatedAt(created_at), id }) }`，返回 `CursorPage<AuditLogEntry, AuditLogCursor>`（`items`、`total`、`limit`、`next_cursor`、`has_more()`），错误是 `AuditLogQueryError` |
 | Drive 的 offset 分页 `find_with_filters` | 改成游标分页：`AdminAuditLogSortBy` 一一映射到 `AuditLogSortKey`，`order: AuditLogOrder { key, direction }`，翻页用 `next_cursor` |
 | Drive 的 `find_action_page_in_range(start, end, after, limit)` | `find_created_between(start, end, last.as_ref(), limit)`，`last` 是上一页的最后一条 `AuditLogEntry`，空页结束；batch_delete 的 details 从 `entry.details` 读 |
 | 产品自己的 CSV 导出（Drive `services/ops/audit/export.rs` 的分页、快照、`csv` crate 和 `neutralize_csv_formula`） | `AuditLogStore::export_csv`，产品列实现 `AuditCsvProductColumns`；其他 CSV（例如 Drive 的 workspace activity 导出）直接用 `aster_forge_utils::csv::write_record` |

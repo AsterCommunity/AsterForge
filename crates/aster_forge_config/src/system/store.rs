@@ -1,6 +1,8 @@
 //! Database-backed system configuration store (feature `store`).
 
-use aster_forge_api::CursorSlice;
+use std::num::NonZeroU64;
+
+use aster_forge_api::{CursorPage, IdCursor};
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::lock::{self, Inserted, Locked, LockedOne, StampError};
@@ -162,15 +164,6 @@ pub struct SystemConfigUpsert {
     pub sensitivity: Option<ConfigSensitivity>,
     /// The actor recorded as the last updater.
     pub updated_by: Option<i64>,
-}
-
-/// One page request of [`SystemConfigStore::list_page`], by ascending id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SystemConfigPageRequest {
-    /// Rows per page, clamped to `1..=`[`SYSTEM_CONFIG_PAGE_MAX_LIMIT`].
-    pub limit: u64,
-    /// The last id of the previous page; `None` for the first page.
-    pub after_id: Option<i64>,
 }
 
 /// What [`SystemConfigStore::ensure_defaults`] did.
@@ -376,32 +369,45 @@ impl SystemConfigStore {
         list_entries(txn).await
     }
 
-    /// One page by ascending id, after `request.after_id`: an `aster_forge_api` cursor slice
-    /// (`items`, `total`, `has_more`), built from one overfetched row.
+    /// One page by ascending id, after `cursor` (`None` for the first page): at most `limit`
+    /// rows, clamped to `1..=`[`SYSTEM_CONFIG_PAGE_MAX_LIMIT`]. Pass the previous page's
+    /// `next_cursor`; it is `None` on the last page.
+    ///
+    /// The total and the page are read in one read-only snapshot
+    /// (`aster_forge_db::transaction::with_read_snapshot`), so they describe the same committed
+    /// state: a row written concurrently is in both or in neither.
     ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::Database`] when a query fails.
     pub async fn list_page(
         &self,
-        request: SystemConfigPageRequest,
-    ) -> Result<CursorSlice<SystemConfigEntry>> {
-        let limit = request.limit.clamp(1, SYSTEM_CONFIG_PAGE_MAX_LIMIT);
-        let total = Entity::find().count(&self.db).await.map_err(database)?;
-        let mut query = Entity::find();
-        if let Some(after_id) = request.after_id {
-            query = query.filter(Column::Id.gt(after_id));
+        limit: u64,
+        cursor: Option<&IdCursor>,
+    ) -> Result<CursorPage<SystemConfigEntry, IdCursor>> {
+        let limit = NonZeroU64::new(limit.clamp(1, SYSTEM_CONFIG_PAGE_MAX_LIMIT))
+            .unwrap_or(NonZeroU64::MIN);
+        let mut page = Entity::find().order_by_asc(Column::Id);
+        if let Some(cursor) = cursor {
+            page = page.filter(Column::Id.gt(cursor.id));
         }
-        let items = query
-            .order_by_asc(Column::Id)
-            .limit(limit.saturating_add(1))
-            .all(&self.db)
-            .await
-            .map_err(database)?
-            .into_iter()
-            .map(Model::into_entry)
-            .collect();
-        Ok(CursorSlice::from_overfetch(items, total, limit))
+        let page = page.limit(limit.get().saturating_add(1));
+        transaction::with_read_snapshot(&self.db, async |snapshot| {
+            let total = Entity::find().count(snapshot).await.map_err(database)?;
+            // Test hook: a write committed here must not reach the page read below.
+            aster_forge_db::pause_point!("system_config_page.after_count");
+            let items = page
+                .all(snapshot)
+                .await
+                .map_err(database)?
+                .into_iter()
+                .map(Model::into_entry)
+                .collect();
+            Ok(CursorPage::from_overfetch(items, total, limit, |last| {
+                IdCursor { id: last.id }
+            }))
+        })
+        .await
     }
 
     /// The row with `key`, read through the store's connection outside any transaction. Inside

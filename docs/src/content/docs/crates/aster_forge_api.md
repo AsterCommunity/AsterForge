@@ -135,17 +135,22 @@ let document = ApiDoc::openapi();
 - `OffsetPage<T>`
 - `CursorPage<T, C>`
 
-典型接入：
+`CursorPage<T, C>` 是唯一的游标页类型：Forge 的 store（审计日志 `find_with_filters_cursor`、配置 `list_page`）返回它，产品映射 `items`（和需要时的 cursor）后直接序列化。`limit` 是 store 夹过的实际页大小，产品不用再夹一次。
+
+一个 store 的写法（#728）：在一个只读快照里先 count、再多取一条，然后交给 `from_overfetch`：
 
 ```rust
-let limit = query.limit();
-// 同一过滤条件下的总数，单独 count（最好和这一页在同一个读快照里），不是 `rows.len()`。
-let total = repo::count(&filters).await?;
-let rows = repo::list(&filters, limit + 1).await?;
-let page = aster_forge_api::CursorSlice::from_overfetch(rows, total, limit);
+let limit = NonZeroU64::new(requested.clamp(1, MAX)).unwrap_or(NonZeroU64::MIN);
+aster_forge_db::transaction::with_read_snapshot(&db, async |snapshot| {
+    // 同一过滤条件下的总数，和这一页在同一个快照里，不是 `rows.len()`。
+    let total = query.clone().count(snapshot).await?;
+    let rows = query.limit(limit.get() + 1).all(snapshot).await?;
+    Ok(CursorPage::from_overfetch(rows, total, limit, |last| IdCursor { id: last.id }))
+})
+.await
 ```
 
-`CursorSlice::from_overfetch(items, total, limit)` 不会失败：多于 `limit` 条时 `has_more` 为真并截到 `limit` 条，长度和 `limit` 的整数转换都是饱和的。
+`CursorPage::from_overfetch(items, total, limit, cursor_of)` 不会失败：多于 `limit` 条时截到 `limit` 条，`next_cursor` 是 `cursor_of(最后一条)`；否则 `next_cursor` 为 `None`。`has_more()` 就是 `next_cursor.is_some()`。`limit` 是 `NonZeroU64`：下一页从这一页最后一条之后开始，空页说不出下一页在哪。长度和 `limit` 的整数转换都是饱和的。
 
 产品侧仍然负责：
 

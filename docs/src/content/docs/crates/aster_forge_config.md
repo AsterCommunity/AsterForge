@@ -527,7 +527,7 @@ system_config_store.ensure_defaults().await?;
 | 方法 | 连接 | 语义 |
 | --- | --- | --- |
 | `list_all()` | store 的连接 | 全部行，按 id |
-| `list_page(SystemConfigPageRequest { limit, after_id })` | store 的连接 | 按 id 的游标分页（#172 D4，只有游标，没有 offset），`limit` 夹到 `1..=100`，返回 `aster_forge_api::CursorSlice<SystemConfigEntry>`（`items`、`total`、`has_more`） |
+| `list_page(limit, cursor: Option<&IdCursor>)` | store 的连接，一个只读快照 | 按 id 的游标分页（#172 D4，只有游标，没有 offset），`limit` 夹到 `1..=100`，返回 `aster_forge_api::CursorPage<SystemConfigEntry, IdCursor>`（`items`、`total`、夹过的 `limit`、`next_cursor`；`has_more()`）。总数和这一页在同一个快照里读（#728），并发写入要么两边都有，要么都没有；下一页传上一页的 `next_cursor` |
 | `find(key)` | store 的连接 | 一行或 `None` |
 | `list_all_in(txn)`、`find_in(txn, key)` | 产品事务 | 同 `list_all` / `find`（共用同一个查询），在事务里读，能看到事务自己未提交的写入，不加锁 |
 | `list_visible_custom(ConfigAudience)` | store 的连接 | 客户端能看到的 custom 行，按 key：`Public` 只含 `public`，`Authenticated` 再加 `authenticated`（#172 D9，替代 `include_authenticated: bool`） |
@@ -597,7 +597,7 @@ fn map_store_error(error: aster_forge_config::system::SystemConfigStoreError) ->
 | `LegacyImport::system_config()`、`legacy::create_system_config_*` | `aster_forge_config::system::legacy::{import, create_system_config_table, create_system_config_key_unique_index}` |
 | `system_config::{Model, Entity, ActiveModel, Column}`、`StoredConfig` | `SystemConfigEntry`（多了 `namespace`、`updated_at`、`updated_by`）；entity 不再公开 |
 | `SystemConfigDbBinding::new(&REGISTRY, DEPRECATED)` / `SystemConfigDbStore::new(db, ..)` / 自由函数 | `SystemConfigStore::connect(&ready, SystemConfigStoreConfig::new(&REGISTRY, DEPRECATED))` |
-| `find_all` / `find_by_key` / `find_cursor`（`SystemConfigCursorSlice`） | `list_all` / `find` / `list_page`（`aster_forge_api::CursorSlice<SystemConfigEntry>`） |
+| `find_all` / `find_by_key` / `find_cursor`（`SystemConfigCursorSlice`） | `list_all` / `find` / `list_page`（`aster_forge_api::CursorPage<SystemConfigEntry, IdCursor>`） |
 | `find_visible_custom(db, include_authenticated)` | `list_visible_custom(ConfigAudience)` |
 | `lock_by_key(db, key)`，以及产品自己的无变化 `update_many` 锁 | `lock_key_in(txn, key)`，返回加锁后的行 |
 | `upsert_prevalidated(db, request)` | `upsert_in(txn, request)` / `upsert(request)`；`SystemConfigUpsert` 多了 `sensitivity` |

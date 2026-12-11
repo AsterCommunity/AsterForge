@@ -2055,6 +2055,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **One cursor page type, read in one snapshot (breaking, `aster_forge_api`, `aster_forge_audit`,
+  `aster_forge_config`, #728)** — `aster_forge_api::CursorPage<T, C>` is the page a store returns
+  and an API serializes: it no longer bounds `T` and `C` on the struct (serializing it and its
+  `OpenAPI` schema still need them, through the derives), so a store page of rows needs neither, and
+  it gains `CursorPage::from_overfetch(items, total, limit: NonZeroU64, cursor_of)` (cut to
+  `limit`, `next_cursor` from the last item kept) and `has_more()`. `CursorSlice` is gone: build a
+  `CursorPage` with `from_overfetch`. `aster_forge_audit::AuditLogPage` is gone:
+  `find_with_filters_cursor` returns `CursorPage<AuditLogEntry, AuditLogCursor>`, whose `limit` is
+  the clamped page size. `aster_forge_config::system::SystemConfigStore::list_page(limit, cursor:
+  Option<&IdCursor>)` replaces `list_page(SystemConfigPageRequest { limit, after_id })` (removed),
+  returns `CursorPage<SystemConfigEntry, IdCursor>` with a `next_cursor`, and reads its total and
+  page in one read-only snapshot: before, they were two reads that a concurrent write could set
+  apart. `IdCursor` is `Copy` and `Eq`. The auth pages follow in their own PR.
 - **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
   carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
   covering the callback and every later step that checks the cookie (the mail step, its link and
