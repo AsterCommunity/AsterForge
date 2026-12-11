@@ -558,6 +558,13 @@ impl AccountStore {
 /// What [`AccountStore::create_row`] did, with the transaction back when the name is taken, so a
 /// caller can claim another in it.
 #[derive(Debug)]
+#[cfg_attr(
+    not(any(feature = "flows", feature = "test-support")),
+    expect(
+        dead_code,
+        reason = "only the account flows and the test support read a creation"
+    )
+)]
 pub(crate) enum CreatedRow<'t> {
     Held(NewlyCreated<'t>),
     UsernameTaken(
