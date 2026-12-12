@@ -62,7 +62,7 @@ pub const MAIL_OUTBOX_PAYLOAD_MAX_BYTES: usize = 1024 * 1024;
 /// [`MailOutboxStore::delete_expired`] deletes it: 90 days. A finished row holds no payload (it
 /// is cleared the moment the row finishes), only the recipient, template code and delivery
 /// metadata, so the retention bounds how long that metadata stays. Products may pass another age.
-pub const DEFAULT_MAIL_OUTBOX_RETENTION: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+pub const DEFAULT_MAIL_OUTBOX_RETENTION: Duration = Duration::from_hours(90 * 24);
 
 /// Rows one batch of [`MailOutboxStore::delete_expired`] deletes at most, so one batch of keys is
 /// in memory at a time.
