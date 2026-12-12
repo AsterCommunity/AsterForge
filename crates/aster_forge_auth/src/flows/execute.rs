@@ -230,8 +230,14 @@ impl<H: AccountHooks> Inner<H> {
                             Notice::PasswordChanged => {
                                 FlowMail::PasswordChanged(NoticeMail { account, key: &key })
                             }
+                            #[cfg(feature = "mfa")]
                             Notice::SecondFactorRemoved => {
                                 FlowMail::SecondFactorRemoved(NoticeMail { account, key: &key })
+                            }
+                            // Without second factors nothing is removed, so no notice is asked.
+                            #[cfg(not(feature = "mfa"))]
+                            Notice::SecondFactorRemoved => {
+                                return Err(FlowError::LifecycleMismatch);
                             }
                             Notice::EmailChanged => FlowMail::EmailChanged(AddressNotice {
                                 account,

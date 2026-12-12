@@ -148,6 +148,7 @@ struct Record {
     /// The name each administrative audit of a deleted account named.
     audited_deleted: Mutex<Vec<(AdminAction, String)>>,
     /// What `account_created_in` was told: the account a provider created, and its display name.
+    #[cfg(feature = "external")]
     created: Mutex<Vec<(AccountId, Option<String>)>>,
     /// `email_code_factor_in` says email codes are a second factor of these accounts.
     email_codes: Mutex<HashSet<AccountId>>,

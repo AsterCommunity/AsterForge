@@ -154,6 +154,7 @@ impl AccountHooks for Product {
         std::future::ready(Ok(false))
     }
 
+    #[cfg(feature = "external")]
     fn account_created_in(
         &self,
         _txn: &AuthTxn<'_, AccountStage>,

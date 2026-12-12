@@ -254,12 +254,16 @@ pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRe
 #[cfg(feature = "mfa")]
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
+#[cfg(feature = "mfa")]
+pub use hooks::CodeMail;
 #[cfg(feature = "invitations")]
 pub use hooks::InvitationMail;
 pub use hooks::{
-    AccountHooks, AddressNotice, AdminRequest, AuditedAccount, CodeMail, ExternalStepMail,
-    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
+    AccountHooks, AddressNotice, AdminRequest, AuditedAccount, FlowAudit, FlowMail, LinkMail,
+    MailFlow, NoticeMail,
 };
+#[cfg(feature = "external")]
+pub use hooks::{ExternalStepMail, MethodNotice};
 #[cfg(feature = "invitations")]
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use password::{PasswordChange, PasswordChangeRequest};

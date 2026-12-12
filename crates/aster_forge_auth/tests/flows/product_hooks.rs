@@ -93,8 +93,10 @@ impl AccountHooks for Hooks {
             | FlowMail::PasswordChanged(_)
             | FlowMail::SecondFactorRemoved(_)
             | FlowMail::AddressInUse(_)
-            | FlowMail::EmailChanged(_)
-            | FlowMail::SignInMethodAdded(_) => serde_json::json!({}),
+            | FlowMail::EmailChanged(_) => serde_json::json!({}),
+            #[cfg(feature = "external")]
+            FlowMail::SignInMethodAdded(_) => serde_json::json!({}),
+            #[cfg(feature = "external")]
             FlowMail::ExternalMailStep(step) => serde_json::json!({
                 "link": step.link().expose(),
                 "expires_at": step.expires_at().timestamp(),
@@ -117,7 +119,9 @@ impl AccountHooks for Hooks {
             FlowMail::AddressInUse(_) => MailTemplateCode::new("address_in_use"),
             FlowMail::EmailChanged(_) => MailTemplateCode::new("email_changed"),
             FlowMail::EmailCode(_) => MailTemplateCode::new("email_code"),
+            #[cfg(feature = "external")]
             FlowMail::ExternalMailStep(_) => MailTemplateCode::new("external_mail_step"),
+            #[cfg(feature = "external")]
             FlowMail::SignInMethodAdded(_) => MailTemplateCode::new("sign_in_method_added"),
             #[cfg(feature = "invitations")]
             FlowMail::Invitation(_) => MailTemplateCode::new("invitation"),
@@ -265,6 +269,7 @@ impl AccountHooks for Hooks {
             .contains(&account.id())))
     }
 
+    #[cfg(feature = "external")]
     /// Records the account a provider created, with the display name it reported.
     fn account_created_in(
         &self,
