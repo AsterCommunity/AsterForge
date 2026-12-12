@@ -16,13 +16,14 @@ async fn sqlite_world() -> (aster_forge_test::database::TestDatabase, World) {
     (database, world(db).await)
 }
 
-/// The URLs of the link mails in the outbox, oldest first.
+/// The URLs of the link mails in the outbox, by recipient (deliveries run concurrently, so
+/// the outbox's order is not the requests').
 async fn urls(world: &World) -> Vec<String> {
     world
         .db
         .query_all_raw(Statement::from_string(
             world.db.get_database_backend(),
-            "SELECT payload_json FROM aster_forge_mail_outbox ORDER BY id",
+            "SELECT payload_json FROM aster_forge_mail_outbox ORDER BY to_address",
         ))
         .await
         .expect("outbox rows")
