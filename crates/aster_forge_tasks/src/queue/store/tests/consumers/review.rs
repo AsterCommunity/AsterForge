@@ -9,6 +9,8 @@ pub(super) async fn contract(backend: Backend) {
     a_conflict_in_the_hook_is_retried_in_place(backend).await;
     a_handler_that_ignores_its_stop_keeps_its_lease(backend).await;
     an_operator_readmits_a_task_set_aside(backend).await;
+    a_retry_of_a_task_not_set_aside_is_refused(backend).await;
+    in_place_retries_run_out(backend).await;
     a_panicking_hook_counts_as_a_failed_finish(backend).await;
     a_takeover_is_measured(backend).await;
     #[cfg(feature = "test-support")]
@@ -72,12 +74,17 @@ async fn a_handler_that_ignores_its_stop_keeps_its_lease(backend: Backend) {
         .expect("claim")
         .pop()
         .expect("claimed");
+    // Long past the claim's lease (it ends at 2): only a heartbeat can keep it.
+    tasks.at(at(30));
     let worker = consumers.lanes[0].execute(task, CancellationToken::new());
     let rival = async {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        // Long past the claim's lease: only the heartbeat keeps it.
-        tasks.at(at(30));
-        tokio::time::sleep(Duration::from_millis(400)).await;
+        // Wait for a heartbeat written at 30, after the handler was told to stop.
+        let mut reads: u32 = 0;
+        while tasks.row(id).await.last_heartbeat_at != Some(at(30)) {
+            reads = reads.saturating_add(1);
+            assert!(reads < 100_000, "no heartbeat was written");
+            tokio::task::yield_now().await;
+        }
         let reclaimed = consumers.lanes[0].claim(1).await.expect("claim");
         seen.release.notify_one();
         reclaimed
@@ -92,6 +99,57 @@ async fn a_handler_that_ignores_its_stop_keeps_its_lease(backend: Backend) {
     assert_eq!(
         (row.status.as_str(), row.error_code.as_deref()),
         ("failed", Some("state"))
+    );
+    tasks.close().await;
+}
+
+/// An operator's retry of a task that is queued again or canceling, but not set aside, changes
+/// nothing: only a task set aside for its finish is readmitted.
+async fn a_retry_of_a_task_not_set_aside_is_refused(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let seen = Arc::new(Seen::default());
+    let (queue, consumers) = consumer(&tasks, 3, &seen);
+    let retrying = enqueue(&tasks, &queue, Script::Fail).await;
+    assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
+    assert_eq!(tasks.row(retrying).await.status, "retry");
+    let canceling = enqueue(&tasks, &queue, Script::Return(1)).await;
+    tasks.at(at(2));
+    with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, canceling).await)
+        .await
+        .expect("cancel");
+    for id in [retrying, canceling] {
+        let before = tasks.row(id).await;
+        let retried = with_transaction(&tasks.db, async |txn| queue.retry_in(txn, id).await)
+            .await
+            .expect("retry");
+        assert!(matches!(retried, RetryOutcome::NotFailed(_)), "{retried:?}");
+        assert_eq!(tasks.row(id).await, before, "nothing changed");
+    }
+    tasks.close().await;
+}
+
+/// Hook errors the kind classifies as automatic run the finish again only within the deadlock
+/// budget: past it, the finish counts as failed once.
+async fn in_place_retries_run_out(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let seen = Arc::new(Seen::default());
+    let (queue, consumers) = consumer(&tasks, 3, &seen);
+    let id = enqueue(&tasks, &queue, Script::Return(4)).await;
+    inject(&seen.hook_conflicts, u32::MAX);
+    assert_eq!(run_due(&tasks, &consumers, at(1)).await, 1);
+    let row = tasks.row(id).await;
+    assert_eq!(
+        (
+            row.status.as_str(),
+            row.attempt_count,
+            row.error_code.as_deref()
+        ),
+        ("retry", 1, Some("script"))
+    );
+    assert_eq!(
+        hooks(&seen).len(),
+        4,
+        "the first run and three in-place retries"
     );
     tasks.close().await;
 }
