@@ -264,10 +264,14 @@ impl AccountHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _actor: AdminActor,
-        _request: AdminRequest<'_>,
+        request: AdminRequest<'_>,
     ) -> Result<Permission, Failed> {
         held_across_an_await().await;
-        Ok(Permission::Refused)
+        // Deletions only: the deletion test (O27) deletes an account the provider created.
+        Ok(match request {
+            AdminRequest::Delete { .. } => Permission::Allowed,
+            _ => Permission::Refused,
+        })
     }
 
     fn is_retryable(&self, _error: &Failed) -> bool {
