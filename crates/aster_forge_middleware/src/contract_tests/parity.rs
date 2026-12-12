@@ -10,6 +10,7 @@ use aster_forge_cache::GcraLimitConfig;
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_utils::net::{ClientAddress, TrustedProxies};
+use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 use axum::{
     Extension, Router, body::Body, extract::ConnectInfo, middleware, response::IntoResponse,
 };
@@ -210,6 +211,111 @@ async fn the_client_address_resolves_alike() {
             continue;
         };
         let left = actix_test::read_body(left.unwrap()).await;
+        let right = axum::body::to_bytes(right.into_body(), 1024).await.unwrap();
+        assert_eq!(left, expected.as_bytes(), "actix {parts:?}");
+        assert_eq!(right, expected.as_bytes(), "axum {parts:?}");
+    }
+}
+
+/// The configured origin the request's origin picks, on both stacks: the connection's scheme and
+/// `Host` from any peer, a trusted proxy's `X-Forwarded-Proto` / `X-Forwarded-Host` instead, and
+/// never a client's forwarded fields or forged `Host` (the first origin then). The test server
+/// speaks plain HTTP.
+#[actix_web::test]
+async fn the_request_origin_resolves_alike() {
+    const CLIENT: Option<&str> = Some("203.0.113.9:4000");
+    const PROXY: Option<&str> = Some("10.0.0.2:4000");
+    let cases: [(Parts, &str); 6] = [
+        // The connection's own scheme and host.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[("host", "lan.example.com")],
+            },
+            "http://lan.example.com",
+        ),
+        // A forged `Host` names no configured origin: the first.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[("host", "evil.example")],
+            },
+            "http://lan.example.com",
+        ),
+        // A client's forwarded fields are ignored.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[
+                    ("host", "evil.example"),
+                    ("x-forwarded-proto", "https"),
+                    ("x-forwarded-host", "drive.example.com"),
+                ],
+            },
+            "http://lan.example.com",
+        ),
+        // The scheme is the connection's: plain HTTP to the HTTPS origin's host is not it.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[("host", "drive.example.com")],
+            },
+            "http://lan.example.com",
+        ),
+        // A trusted proxy's last forwarded fields name the origin, a default port dropped.
+        (
+            Parts {
+                peer: PROXY,
+                headers: &[
+                    ("host", "backend:8080"),
+                    ("x-forwarded-proto", "https"),
+                    ("x-forwarded-host", "evil.example"),
+                    ("x-forwarded-host", "drive.example.com:443"),
+                ],
+            },
+            "https://drive.example.com",
+        ),
+        // A trusted proxy forwarding plain HTTP: not the HTTPS origin.
+        (
+            Parts {
+                peer: PROXY,
+                headers: &[
+                    ("x-forwarded-proto", "http"),
+                    ("x-forwarded-host", "drive.example.com"),
+                ],
+            },
+            "http://lan.example.com",
+        ),
+    ];
+    let pick = |origin: &RequestOrigin| {
+        let origins: PublicSiteOrigins = r#"["http://lan.example.com", "https://drive.example.com"]"#
+            .parse()
+            .unwrap();
+        origins
+            .for_request(origin)
+            .map(|origin| origin.as_str().to_owned())
+            .unwrap_or_default()
+    };
+    let actix = actix_test::init_service(
+        App::new()
+            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+                trusted(),
+            ))
+            .default_service(web::to(move |origin: web::ReqData<RequestOrigin>| async move {
+                HttpResponse::Ok().body(pick(&origin))
+            })),
+    )
+    .await;
+    let axum = Router::new()
+        .fallback(move |Extension(origin): Extension<RequestOrigin>| async move { pick(&origin) })
+        .layer(middleware::from_fn_with_state(
+            trusted(),
+            crate::client_ip::axum::client_address,
+        ));
+    for (parts, expected) in cases {
+        let left = actix_test::call_service(&actix, actix_request(parts).to_request()).await;
+        let right = axum.clone().oneshot(axum_request(parts)).await.unwrap();
+        let left = actix_test::read_body(left).await;
         let right = axum::body::to_bytes(right.into_body(), 1024).await.unwrap();
         assert_eq!(left, expected.as_bytes(), "actix {parts:?}");
         assert_eq!(right, expected.as_bytes(), "axum {parts:?}");

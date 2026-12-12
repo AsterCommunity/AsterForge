@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use ipnet::IpNet;
 
+use crate::url::RequestOrigin;
+
 /// Returns whether `host` is localhost or a loopback IP address.
 #[must_use]
 pub fn is_loopback_host(host: &str) -> bool {
@@ -85,6 +87,39 @@ impl TrustedProxies {
         let (ip, source) = resolve(forwarded_for, peer, self);
         aster_forge_logging::trace!(source = source.as_str(), "client address resolved");
         ClientAddress(ip)
+    }
+
+    /// The origin of a request whose connection peer is `peer`, whose connection's scheme is
+    /// `scheme` (`https` over TLS, else `http`) and whose `Host` is `host`, with its last
+    /// `X-Forwarded-Proto` and `X-Forwarded-Host` fields. The forwarded fields count only from a
+    /// trusted peer, as for [`Self::client_address`], and then only their last entry (the one
+    /// the nearest proxy wrote); from any other peer they are ignored, so a client can't present
+    /// an origin its connection doesn't have. Forge's client-address middleware calls this once
+    /// per request, next to [`Self::client_address`]; products read the result from the request.
+    #[must_use]
+    pub fn request_origin(
+        &self,
+        peer: IpAddr,
+        scheme: &str,
+        host: Option<&str>,
+        forwarded_proto: Option<&str>,
+        forwarded_host: Option<&str>,
+    ) -> RequestOrigin {
+        let last = |field: Option<&str>| {
+            field
+                .and_then(|value| value.rsplit(',').next())
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+        };
+        let (scheme, host) = if self.contains(peer) {
+            (
+                last(forwarded_proto).unwrap_or(scheme),
+                last(forwarded_host).or(host),
+            )
+        } else {
+            (scheme, host)
+        };
+        host.map_or(RequestOrigin::NONE, |host| RequestOrigin::of(scheme, host))
     }
 }
 

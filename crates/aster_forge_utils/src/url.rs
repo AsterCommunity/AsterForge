@@ -456,22 +456,39 @@ impl PublicOrigin {
     }
 }
 
-/// The scheme and `Host` a request came in on, as the server read them: untrusted input. Only
-/// [`PublicSiteOrigins::for_request`] reads it, to pick the configured origin it names; it never
-/// becomes part of a URL itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RequestOrigin<'a> {
-    scheme: &'a str,
-    host: &'a str,
+/// The origin a request came in on, resolved once per request by Forge's client-address
+/// middleware with the trusted proxies ([`TrustedProxies::request_origin`](crate::net::TrustedProxies::request_origin),
+/// its only constructor): the connection's scheme and `Host`, or a trusted proxy's
+/// `X-Forwarded-Proto` / `X-Forwarded-Host`. Products read it from the request
+/// (`aster_forge_middleware::client_ip`), never build it from headers. Still the client's
+/// choice among what reaches the server: only [`PublicSiteOrigins::for_request`] reads it, to
+/// pick the configured origin it names, so it never becomes part of a URL itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestOrigin(Option<String>);
+
+impl RequestOrigin {
+    /// A request that names no origin (no `Host`).
+    pub(crate) const NONE: Self = Self(None);
+
+    /// The origin of `scheme` and `host`, normalized without a default port; `None` when they
+    /// name no origin.
+    pub(crate) fn of(scheme: &str, host: &str) -> Self {
+        Self(
+            normalize_origin(&format!("{scheme}://{host}"), OriginWildcard::Refused)
+                .ok()
+                .map(|origin| without_default_port(&origin).to_owned()),
+        )
+    }
 }
 
-impl<'a> RequestOrigin<'a> {
-    /// The request's `scheme` (`https`) and `host` (`drive.example.com:8443`), as the HTTP
-    /// framework resolved them (forwarded headers included, when it trusts them).
-    #[must_use]
-    pub const fn new(scheme: &'a str, host: &'a str) -> Self {
-        Self { scheme, host }
-    }
+/// `origin` without `:443` (`https`) or `:80` (`http`), as a URL's origin serializes.
+fn without_default_port(origin: &str) -> &str {
+    let default = if origin.starts_with("https://") {
+        ":443"
+    } else {
+        ":80"
+    };
+    origin.strip_suffix(default).unwrap_or(origin)
 }
 
 /// The public site origins setting: concrete origins (no wildcard, path, query or fragment),
@@ -508,31 +525,33 @@ impl PublicSiteOrigins {
     }
 
     /// The configured origin `request` names, else the first one; `None` when none is
-    /// configured. A `Host` that names no configured origin is never echoed: the answer is
-    /// always one of these origins.
+    /// configured. Default ports compare equal to none (`https://a.test:443` is
+    /// `https://a.test`). A `Host` that names no configured origin is never echoed: the answer is
+    /// always one of these origins, as configured.
     ///
     /// ```
-    /// use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
+    /// use std::net::{IpAddr, Ipv4Addr};
+    /// use aster_forge_utils::net::TrustedProxies;
+    /// use aster_forge_utils::url::PublicSiteOrigins;
     ///
     /// let origins: PublicSiteOrigins =
     ///     r#"["https://drive.example.com", "http://192.168.1.10:8080"]"#.parse()?;
-    /// let lan = origins.for_request(RequestOrigin::new("http", "192.168.1.10:8080"));
+    /// let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+    /// let request = |scheme, host| {
+    ///     TrustedProxies::default().request_origin(peer, scheme, Some(host), None, None)
+    /// };
+    /// let lan = origins.for_request(&request("http", "192.168.1.10:8080"));
     /// assert_eq!(lan.as_ref().map(|origin| origin.as_str()), Some("http://192.168.1.10:8080"));
-    /// let forged = origins.for_request(RequestOrigin::new("https", "evil.example"));
+    /// let forged = origins.for_request(&request("https", "evil.example"));
     /// assert_eq!(forged.as_ref().map(|origin| origin.as_str()), Some("https://drive.example.com"));
-    /// assert_eq!(PublicSiteOrigins::default().for_request(RequestOrigin::new("https", "a.test")), None);
+    /// assert_eq!(PublicSiteOrigins::default().for_request(&request("https", "a.test")), None);
     /// # Ok::<(), aster_forge_utils::UtilsError>(())
     /// ```
     #[must_use]
-    pub fn for_request(&self, request: RequestOrigin<'_>) -> Option<PublicOrigin> {
-        let named = normalize_origin(
-            &format!("{}://{}", request.scheme, request.host),
-            OriginWildcard::Refused,
-        )
-        .ok();
+    pub fn for_request(&self, request: &RequestOrigin) -> Option<PublicOrigin> {
         self.0
             .iter()
-            .find(|origin| named.as_ref() == Some(*origin))
+            .find(|origin| request.0.as_deref() == Some(without_default_port(origin)))
             .or_else(|| self.0.first())
             .map(|origin| PublicOrigin(origin.clone()))
     }
@@ -923,13 +942,13 @@ mod tests {
 
     #[test]
     fn for_request_picks_the_named_origin_else_the_first() {
-        let origins: PublicSiteOrigins =
-            r#"["https://forge.example.com", "https://panel.example.com"]"#
-                .parse()
-                .unwrap();
+        let origins: PublicSiteOrigins = r#"["https://forge.example.com",
+            "https://panel.example.com", "http://lan.example.com:80", "https://alt.example.com:8443"]"#
+            .parse()
+            .unwrap();
         let pick = |scheme, host| {
             origins
-                .for_request(RequestOrigin::new(scheme, host))
+                .for_request(&RequestOrigin::of(scheme, host))
                 .map(|origin| origin.as_str().to_owned())
         };
 
@@ -947,6 +966,23 @@ mod tests {
         );
         assert_eq!(
             pick("https", "not a host").as_deref(),
+            Some("https://forge.example.com")
+        );
+        // Default ports compare equal to none, on either side; the answer is as configured.
+        assert_eq!(
+            pick("https", "panel.example.com:443").as_deref(),
+            Some("https://panel.example.com")
+        );
+        assert_eq!(
+            pick("http", "lan.example.com").as_deref(),
+            Some("http://lan.example.com:80")
+        );
+        assert_eq!(
+            pick("https", "alt.example.com:8443").as_deref(),
+            Some("https://alt.example.com:8443")
+        );
+        assert_eq!(
+            pick("https", "alt.example.com").as_deref(),
             Some("https://forge.example.com")
         );
     }
