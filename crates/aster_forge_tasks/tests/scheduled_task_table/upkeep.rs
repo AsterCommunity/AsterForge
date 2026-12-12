@@ -76,7 +76,10 @@ pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: 
     .into_iter()
     .enumerate()
     {
-        let when = at(<i64 as TryFrom<usize>>::try_from(minute).expect("minute") * 60, 0);
+        let when = at(
+            <i64 as TryFrom<usize>>::try_from(minute).expect("minute") * 60,
+            0,
+        );
         let claim = store
             .at(when)
             .claim_scheduled_task(request(&owner("runtime-a")))
