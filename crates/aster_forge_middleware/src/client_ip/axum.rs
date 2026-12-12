@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use super::{FORWARDED_FOR, NO_PEER};
+use super::FORWARDED_FOR;
 
 /// Resolves the request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) from its peer
 /// (`ConnectInfo<SocketAddr>`) and the trusted proxies, and stores it in the request's
@@ -28,7 +28,9 @@ pub async fn client_address(
         .get::<ConnectInfo<SocketAddr>>()
         .map(|peer| peer.0.ip())
     else {
-        aster_forge_logging::error!("{NO_PEER}");
+        aster_forge_logging::error!(
+            "no connection peer: use TCP; on axum use into_make_service_with_connect_info"
+        );
         return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let address = trusted.client_address(

@@ -26,7 +26,3 @@ pub mod axum;
 
 /// The header a trusted proxy appends the client to.
 const FORWARDED_FOR: &str = "x-forwarded-for";
-
-/// The ERROR a request without a connection peer logs.
-const NO_PEER: &str =
-    "no connection peer: use TCP; on axum use into_make_service_with_connect_info";

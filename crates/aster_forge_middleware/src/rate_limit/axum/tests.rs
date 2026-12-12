@@ -103,27 +103,40 @@ async fn ip_limits_isolate_clients_and_preserve_custom_429_retry_after() {
 }
 
 #[tokio::test]
-async fn untrusted_and_missing_peers_cannot_rotate_forwarded_headers_to_bypass_limits() {
-    for peer in [Some("198.51.100.1:1234"), None] {
-        let router = ip_app(RateLimitEnforcement::Enforced, 1, &["127.0.0.1"]);
+async fn untrusted_peers_cannot_rotate_forwarded_headers_and_missing_peers_fail_closed() {
+    // Without a peer nothing is keyed: every request is refused, whatever it forwards.
+    let router = ip_app(RateLimitEnforcement::Enforced, 1, &["127.0.0.1"]);
+    for forwarded in ["203.0.113.1", "203.0.113.2"] {
         assert_eq!(
             router
                 .clone()
-                .oneshot(request(peer, "203.0.113.1"))
+                .oneshot(request(None, forwarded))
                 .await
                 .unwrap()
                 .status(),
-            StatusCode::OK
-        );
-        assert_eq!(
-            router
-                .oneshot(request(peer, "203.0.113.2"))
-                .await
-                .unwrap()
-                .status(),
-            StatusCode::TOO_MANY_REQUESTS
+            StatusCode::INTERNAL_SERVER_ERROR
         );
     }
+    // An untrusted peer is the client whatever it forwards: one bucket.
+    let peer = Some("198.51.100.1:1234");
+    let router = ip_app(RateLimitEnforcement::Enforced, 1, &["127.0.0.1"]);
+    assert_eq!(
+        router
+            .clone()
+            .oneshot(request(peer, "203.0.113.1"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        router
+            .oneshot(request(peer, "203.0.113.2"))
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
 
 /// A product's static configuration section holding the trusted proxy list.

@@ -7,7 +7,7 @@ use actix_web::{
 use aster_forge_utils::net::TrustedProxies;
 use futures::future::{Either, Ready, err, ok};
 
-use super::{FORWARDED_FOR, NO_PEER};
+use super::FORWARDED_FOR;
 
 /// Resolves each request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) from its
 /// peer and `trusted`, and stores it in the request's extensions; a request without a peer (a
@@ -65,7 +65,9 @@ where
 
     fn call(&self, request: ServiceRequest) -> Self::Future {
         let Some(peer) = request.peer_addr() else {
-            aster_forge_logging::error!("{NO_PEER}");
+            aster_forge_logging::error!(
+                "no connection peer: use TCP; on axum use into_make_service_with_connect_info"
+            );
             return Either::Right(err(actix_web::error::ErrorInternalServerError(
                 "no connection peer",
             )));

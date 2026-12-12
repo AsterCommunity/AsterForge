@@ -611,7 +611,7 @@ async fn a_valid_trusted_proxy_list_from_config_keys_by_the_forwarded_client() {
 fn the_key_is_the_stored_client_address_and_none_is_a_server_error() {
     let extractor = ClientAddressKeyExtractor::default();
     let request = actix_test::TestRequest::default().to_srv_request();
-    let client = TrustedProxies::default().client_address(Some("203.0.113.7".parse().unwrap()), []);
+    let client = TrustedProxies::default().client_address("203.0.113.7".parse().unwrap(), []);
     request.extensions_mut().insert(client);
     assert_eq!(
         extractor.extract_key(&request).unwrap(),
