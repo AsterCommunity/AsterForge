@@ -1,6 +1,12 @@
 //! Exact identifiers (#379): account names in a product namespace (`WebDAV` accounts), parsed by
 //! the product's parser, bucketed and matched exactly as submitted.
 
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Mutex;
 
 use aster_forge_utils::reverse_dns::ReverseDns;
