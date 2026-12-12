@@ -2263,6 +2263,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     them in by, `replace_hash` as a conditional update on the old hash. Delete the product's own
     rehash calls.
 
+- **Revoking one session answers `Revocation` (breaking, `aster_forge_auth`, #687)** —
+  `Sessions::revoke_in`, `sign_out_in` and `revoke_bearer_in` return
+  `sessions::Revocation::{Revoked, NotLive}` (were `bool`). `NotLive` is what `false` meant:
+  nothing written, because no live session matched (unknown, another account's, already revoked,
+  or a launcher token a rotation replaced). Product adoption: match `Revocation` where the answer
+  was read as a `bool` (sign out, sign out one device, a launcher's invalidate).
+
 - **The own password change, the reset, the activation and the delivery decide in the account
   lifecycle (breaking, `aster_forge_auth`, #676 part 2)** — `accounts::lifecycle::next` decides
   four more events, and the executor writes what it decides; the flows lose their own checks.
