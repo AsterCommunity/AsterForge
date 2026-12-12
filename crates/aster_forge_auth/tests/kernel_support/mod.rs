@@ -176,7 +176,7 @@ pub async fn create_with(
 
 /// A new account with `username` and `email`, password `pw`, awaiting activation without a
 /// registration window, as an import leaves one: only a registration (`AccountFlows::register_in`,
-/// feature `flows`) gives a window, and these tests need only the standing.
+/// feature `accounts`) gives a window, and these tests need only the standing.
 pub async fn awaiting_activation(
     db: &DatabaseConnection,
     store: &AccountStore,

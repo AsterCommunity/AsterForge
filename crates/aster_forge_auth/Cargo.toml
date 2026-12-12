@@ -41,9 +41,9 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# With second factors and invitations (as AsterDrive adopts it): the MFA store, the verification tokens and
-# cooldowns, the decision events, the account import and the account flows on SQLite, with every
-# Forge set migrated, so the schema snapshot check sees all of them.
+# With second factors and invitations (as AsterDrive adopts it): the MFA store, the
+# verification tokens and cooldowns, the decision events, the account import and the account flows
+# (with the invitations) on SQLite, with the accounts, verification and MFA sets migrated.
 [[package.metadata.aster-forge.test]]
 name = "mfa"
 no-default-features = true

@@ -13,7 +13,6 @@
 //! mfa → cooldown → token → identity), before its link's token row: the issue after the
 //! address's allowance (whose slots serialize two issues to one address), the revocation first,
 //! and the acceptance after the account it creates.
-
 //!
 //! The table and its migration belong to the accounts domain with or without feature
 //! `invitations` (one schema per domain); the store's statements ([`store`]) only with it.

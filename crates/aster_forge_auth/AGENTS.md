@@ -2,7 +2,7 @@
 
 本 crate 只负责产品无关的本地会话机制：JWT 校验与 typed claims，以及（`accounts`）Forge 自己的账号表和会话表：签发、每个请求的会话检查、refresh、吊销和设备列表都由内核完成。
 
-`src/` 按领域分模块（#548），公开路径就是领域模块，每个条目只有一条路径：私有的 `shared`（id、`AuthError`、锁序见证、表名）由 crate 根 re-export（RFC 0004 规则 2，不要把它改成 `pub mod`），其余是公开的领域模块 `credentials`、`tokens`、`accounts`（账号表和 store，以及会话、pending sign-in 两张表的 entity：迁移归 accounts 这个 DB 领域）、`sessions`（会话、会话证明、pending sign-in）、`sign_in`（第一因子、`PendingSignIn`、第二因子步骤）、`mfa`、`verification`、`flows`、`external`。依赖只往下：external → flows；flows → sign_in → {sessions, accounts, mfa, verification} → {credentials, tokens} → shared；同层只允许 sessions → accounts。sign-in 和会话的加锁方法写在 `sign_in/`、`sessions/` 里的 `impl AccountStore` 块中，不要搬回 `accounts/`；`hold`、`hold_signed_in` 留在 `accounts/store.rs`，签名只用账号类型。feature 跟领域走：没有默认 feature，`tokens`、`password`、`credentials`、`accounts`、`migrations`、`mfa`、`verification`、`flows`、`external`，测试用 `test-support`、`database-container-tests`、`login-backoff-redis-tests`。
+`src/` 按领域分模块（#548），公开路径就是领域模块，每个条目只有一条路径：私有的 `shared`（id、`AuthError`、锁序见证、表名）由 crate 根 re-export（RFC 0004 规则 2，不要把它改成 `pub mod`），其余是公开的领域模块 `credentials`、`tokens`、`accounts`（账号表和 store，以及会话、pending sign-in 两张表的 entity：迁移归 accounts 这个 DB 领域）、`sessions`（会话、会话证明、pending sign-in）、`sign_in`（第一因子、`PendingSignIn`、第二因子步骤）、`mfa`、`verification`、`flows`、`external`。依赖只往下：external → flows；flows → sign_in → {sessions, accounts, mfa, verification} → {credentials, tokens} → shared；同层只允许 sessions → accounts。sign-in 和会话的加锁方法写在 `sign_in/`、`sessions/` 里的 `impl AccountStore` 块中，不要搬回 `accounts/`；`hold`、`hold_signed_in` 留在 `accounts/store.rs`，签名只用账号类型。feature 按产品选择的组合走（#692）：没有默认 feature，`password`、`accounts`（`credentials`、`tokens`、`verification`、`flows` 这几个模块都在它里面）、`mfa`、`external`、`invitations`、`migrations`，测试用 `test-support`、`database-container-tests`、`login-backoff-redis-tests`。
 
 账号内核（`accounts` feature，#692 合并了原来的 `tokens`、`credentials`、`verification`、`flows`）提供按「标识符 + 来源 IP」计数的登录失败退避（`LoginBackoff`），以及每个标识符（不含来源）在产品 `GcraLimiter` 上的尝试桶（策略的 `AttemptBucket`，#733；`LoginBackoffPolicy` 没有 `Default`，fallback 由产品选，不要加回默认值）：只有 `CredentialVerifier::verify` 在退避放行之后、lookup 和哈希之前取桶，不要给产品加单独取桶的入口，也不要把取桶挪到退避检查之前（被退避的尝试会掏空别的来源的桶）。`aster_forge_cache` 只在两个 feature 下依赖：`credentials` 用于登录失败退避，`mfa` 用于二次验证预算（`SecondFactorBudget`）。来源以 `aster_forge_utils::net::ClientAddress` 传入（#735：只有客户端地址中间件按可信代理解析出的地址，不要加回接收 `IpAddr` 的入口），解析归 `aster_forge_middleware::client_ip`；本 crate 只做来源归组（IPv6 /64、IPv4-mapped → IPv4，私有的 `login_backoff_source`）。什么算失败、调用顺序、429 渲染和开关由产品决定。
 
@@ -35,17 +35,8 @@
 ## 验证
 
 ```bash
-cargo test -p aster_forge_auth --no-default-features --features tokens --all-targets
-cargo test -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets
-cargo clippy -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets -- -D warnings
-cargo test -p aster_forge_auth --no-default-features --features credentials --all-targets
-cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis
-cargo test -p aster_forge_auth --no-default-features --features accounts,migrations,test-support --lib --test accounts --test sessions --test txn
-cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --doc
-cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
-cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations,test-support --lib --test verification --test cooldown --test decision_events --test account_import
-cargo test -p aster_forge_auth --no-default-features --features flows,migrations,test-support --lib --test flows
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test sessions --test mfa --test verification --test cooldown --test account_import --test flows
+python3 scripts/ci/crate-test-plan.py --run aster_forge_auth password accounts mfa external server-external server-mfa-invitations
+python3 scripts/ci/crate-test-plan.py --run aster_forge_auth containers login-backoff-redis   # Docker
 cargo clippy -p aster_forge_auth --all-targets --all-features -- -D warnings
 bash scripts/test-auth-features.sh
 ```
@@ -54,7 +45,7 @@ bash scripts/test-auth-features.sh
 
 登录退避的计数依赖 `CacheBackend::increment` 的原子性（每个窗口 epoch 一个计数器 + 一个截止时间 key），不要退回 set-if-absent 槽位或令牌之类的模拟。登录退避测试用注入时钟（不 sleep），memory 与 Redis 跑同一套场景（`tests/login_backoff_support`）；并发测试用 barrier，顺序敏感的竞态用可控的缓存包装强制交错，不靠调度运气。
 
-JWT 校验（`tokens` 模块）和签发都在 `accounts` 下；签发，由会话 store 调用：`SessionTokens::new(verifier)` 用 verifier 的 key 和 domain 建 crate 私有的签名器（随机 id 来源也是 crate 私有的），不要再公开签名器或可注入的 id 来源。`password`、`credentials` 不带 `tokens` 时可独立使用，依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
+JWT 校验（`tokens` 模块）和签发都在 `accounts` 下；签发，由会话 store 调用：`SessionTokens::new(verifier)` 用 verifier 的 key 和 domain 建 crate 私有的签名器（随机 id 来源也是 crate 私有的），不要再公开签名器或可注入的 id 来源。只开 `password` 时依赖图中没有 HMAC。JWT 由 `aster_forge_crypto` 的 RustCrypto HMAC 签名和验签，算法由 `JwtDomain` 选择，保留 HS256/384/512 和各自的密钥长度下限。JWT 公共接口和既有签发格式由固定向量锁定。
 
 refresh 在会话行上轮换（先锁账号再锁行），刚被换掉的 refresh id 在 `REFRESH_REUSE_GRACE` 内返回同一对，之后只吊销这个会话；不要恢复进程内协调器或按账号全部吊销。宽限窗口的年龄是墙钟差，为负（本实例时钟落后于轮换的实例、时钟回拨）时饱和为零、算在窗口内，不要加回 `age >= 0` 的下限。
 
@@ -76,4 +67,4 @@ bearer 会话（启动器）和浏览器会话在同一张表里，用 `kind` �
 
 `account-flows`（`src/flows/`）：请求路径（`request_password_reset`、`request_activation`）不能变成 `async`，也不能碰任何 store；查账号、锁、额度、链接、邮件、审计全在 worker 的一个事务里。不要给 `AccountHooks` 的方法加默认实现，也不要给 `MailFlow` 加 `#[non_exhaustive]`。`FlowStores` 只能由 `FlowStores::connect` 从一个 `ForgeReady` 得到（审计 store 用产品传入的那个的 handles 在同一个 `ready` 上重连，缺表在 connect 时拒绝），不要加接受单独 `DatabaseConnection` 的构造函数。`DeferredMailWorker::run` 在调用时（不是第一次 poll 时）开始接受请求；worker 不在时的 ERROR 和队列满时的 WARN 都是每段一次，不要改成每个请求一条。注册只经 `AccountFlows::register_in`：注册窗口是 `FlowPolicy` 的一部分，随 `set_policy` 生效（#681），不要放回 `AccountStore` 的 connect 配置或让产品传窗口。建号只经账号流程（#709）：管理员和命令行用 `AccountFlows::create_account_in`（`Event::Create` 从 `Absent` 出发，唯一的写入是插入；密码登录关闭时拒绝；审计 `Administered(Create)`；只建 `Assumed`，不要给它加 standing），注册、外部登录和邀请（#683）各自是意图级入口，共用 crate 私有的 `AccountStore::create_row`。不要把 `create_row` 或任何建号写入重新公开（`flows/creation.rs` 的 `compile_fail` doctest 钉住），也不要按 cfg 改变 `AccountStore` 的公开面；测试建号只经 `accounts::test_support::create_account`（feature `test-support`）。谁能建号由产品路由判断，没有 hook：两个产品都没有锁下的建号规则，有了调用点再加。
 
-feature 按产品真正选择的组合划分（#692、#696）：`password`（只哈希）、`accounts`（账号内核）、`mfa`、`external`、`invitations`、`migrations` 和测试 feature，每个都在 Cargo.toml 的注释和文档的 feature 表里写明谁在用。不要再拆出没有产品单独开的 feature；新 feature 先写出调用它的产品。产品只实现它开的 feature 会调用的 hook 和 `FlowMail` 变体：只被某个 feature 调用的 hook 或信件跟着那个 feature 门控（`account_created_in` 跟 `external`，`SecondFactorRemoved`、`EmailCode` 跟 `mfa`，`ExternalMailStep`、`SignInMethodAdded` 跟 `external`，邀请的一切跟 `invitations`），不要给决定类的 hook 加默认实现来省掉它。邀请表和它的迁移不跟 feature 走，留在账号 domain：每个 domain 只有一份 schema 和快照。测试 set 按组合来（password、accounts、mfa、external、runtime 加容器、Redis、隔离、消费者），每个 feature 单独能编译由隐式的 `feature-builds` 保证。
+feature 按产品真正选择的组合划分（#692、#696）：`password`（只哈希）、`accounts`（账号内核）、`mfa`、`external`、`invitations`、`migrations` 和测试 feature，每个都在 Cargo.toml 的注释和文档的 feature 表里写明谁在用。`mfa`、`external`、`invitations` 不是可加的：它们改变 `AccountHooks` 的方法和 `FlowMail` 的变体，所以一次构建里所有实现 `AccountHooks` 或匹配 `FlowMail` 的 crate 必须开同样的这三个 feature（Cargo 的 feature 合并会把一个 crate 开的带给另一个），产品也从不开 `database-container-tests`（它打开全部三个）。不要再拆出没有产品单独开的 feature；新 feature 先写出调用它的产品。产品只实现它开的 feature 会调用的 hook 和 `FlowMail` 变体：只被某个 feature 调用的 hook 或信件跟着那个 feature 门控（`account_created_in` 跟 `external`，`SecondFactorRemoved`、`EmailCode` 跟 `mfa`，`ExternalMailStep`、`SignInMethodAdded` 跟 `external`，邀请的一切跟 `invitations`），不要给决定类的 hook 加默认实现来省掉它。邀请表和它的迁移不跟 feature 走，留在账号 domain：每个 domain 只有一份 schema 和快照。测试 set 按组合来（password、accounts、mfa、external，产品服务端构建 server-external、server-mfa-invitations，加容器、Redis、隔离、消费者），每个 feature 单独能编译由隐式的 `feature-builds` 保证。

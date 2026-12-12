@@ -34,10 +34,12 @@ aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `mfa`（含 `accounts`） | TOTP、恢复码、邮件验证码、第二因子尝试额度 | AsterDrive（自己的 TOTP）；AsterYggdrasil 不用，走 `NoSecondFactors` |
 | `external`（含 `accounts`） | 外部登录内核和它的表（`external`） | AsterYggdrasil（GitHub、Google、Microsoft、QQ） |
 | `invitations`（含 `accounts`） | 邀请流程（#683）：`FlowMail::Invitation`、`AdminRequest::Invite`、`AdminAction::Invite` 和它们的审计；邀请表无论开不开都属于账号 domain（每个 domain 一份 schema） | AsterDrive；AsterYggdrasil 不用 |
-| `migrations` | 已启用能力的 Forge 迁移集合和账号导入（`accounts::import`） | 产品的迁移 crate（AsterYggdrasil 的迁移 crate 开 `accounts` 和 `migrations`）；服务端二进制不需要 |
+| `migrations` | 已启用能力的 Forge 迁移集合和账号导入（`accounts::import`） | 产品的迁移 crate，和服务端开同样的能力再加 `migrations`（AsterYggdrasil 的迁移 crate 开 `accounts`、`external`、`migrations`，否则外部登录的表不会迁移）；服务端二进制不需要 |
 | `test-support`、`database-container-tests`、`login-backoff-redis-tests` | 只给测试：store 的测试读取、容器上的 PostgreSQL/MySQL 测试、Redis 上的退避测试 | Forge 和产品的测试（只放在 `[dev-dependencies]`） |
 
 原来的 `tokens`、`credentials`、`verification`、`flows` 并入 `accounts`（#692，breaking）：没有哪个产品只开其中一个，单独开时也找不到调用方。产品把 `features` 里这四个换成 `accounts`。
+
+`mfa`、`external`、`invitations` 不是可加的：它们改变 `AccountHooks` 的方法和 `FlowMail` 的变体，所以一次构建里所有实现 `AccountHooks` 或匹配 `FlowMail` 的 crate 都要开同样的这三个 feature（Cargo 的 feature 合并会把一个 crate 开的带给另一个）；产品从不开 `database-container-tests`（它打开全部三个）。
 
 公开模块和 feature 的对应，每个条目只有一条公开路径：
 
@@ -232,7 +234,7 @@ Redis 不可用时由 `AttemptBucket::fallback` 决定，产品选，Forge 不�
 `CredentialVerifier::verify` 是所有本地密码路径（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth、external-auth 按密码绑定）的唯一入口（#152），顺序由 API 决定，产品写不出错误的顺序。一个 verifier 服务一种标识符：`CredentialVerifier<P>` 的 `P: IdentifierParser` 决定提交的标识符怎么解析，用户名或邮箱登录用 `UsernamePolicy`（解析为 `LoginIdentifier`），WebDAV 账号这类独立命名空间用产品自己的解析器（解析为 `ExactIdentifier`，见下）。`credentials` 隐含 `password`，带上登录失败退避，不需要 JWT：
 
 ```toml
-aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["credentials"] }
+aster_forge_auth = { git = "https://github.com/AsterCommunity/AsterForge", features = ["accounts"] }
 ```
 
 ```rust

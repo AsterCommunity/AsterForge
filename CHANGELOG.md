@@ -127,7 +127,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   address through `AuditedAccount::NotInvited`), and spends no allowance slot. Revoking asks
   nothing: it only takes access away, so the product's route guard decides. Breaking for
   products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`, `AdminRequest::Invite`,
-  `AdminAction::Invite` (`AdminAction::ALL` has 14), `AuditedAccount::NotInvited`,
+  `AdminAction::Invite` (`AdminAction::ALL` lists 14 with feature `invitations`, 13 without), `AuditedAccount::NotInvited`,
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
   `AccountStoreError::CorruptInvitation`.
 
@@ -2226,12 +2226,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   features call: `AccountHooks::account_created_in` needs `external`; `FlowMail::SecondFactorRemoved`
   and `EmailCode` (with `CodeMail`) need `mfa`; `ExternalMailStep` and `SignInMethodAdded` (with
   `ExternalStepMail`, `MethodNotice`) need `external`; the invitation flow, `FlowMail::Invitation`,
-  `AdminRequest::Invite`, `AdminAction::Invite`, `AuditedAccount::NotInvited` and their audits
+  `AdminRequest::Invite`, `AdminAction::Invite`, `AuditedAccount::NotInvited`,
+  `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`,
+  `AccountStoreError::CorruptInvitation`, `FlowPolicy::with_invitation_lifetime` and their audits
   need `invitations` (the invitation table stays in the accounts domain either way, one schema
-  per domain). `AdminAction::ALL` is a slice. The crate's 17 test sets are 9. Product adoption:
-  replace `tokens`, `credentials`, `verification` and `flows` with `accounts` in `features`; add
-  `invitations` if the product issues invitations; delete the mail and request arms of features
-  it doesn't enable.
+  per domain); `EmailCodePolicy` and `FlowPolicy::new`'s `email_codes` parameter need `mfa`.
+  `AdminAction::ALL` is a slice. `mfa`, `external` and `invitations` are not additive: every
+  crate in a build that implements `AccountHooks` or matches `FlowMail` enables the same ones, and
+  a product never enables `database-container-tests`. The crate's 17 test sets are 10. Product
+  adoption: replace `tokens`, `credentials`, `verification` and `flows` with `accounts` in
+  `features` (a migration crate: the server's features plus `migrations`); add `invitations` if
+  the product issues invitations; drop `email_codes` from `FlowPolicy::new` without `mfa`; delete
+  the mail and request arms of features it doesn't enable.
 
 - **The leased scheduled group registers `ScheduledTask`s and keeps their outcomes (breaking,
   `aster_forge_tasks`, #695)** — `LeasedScheduledRuntimeConfig::new(namespace, lease,

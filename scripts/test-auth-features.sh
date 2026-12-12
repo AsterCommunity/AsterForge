@@ -21,7 +21,7 @@ version = "0.0.0"
 edition = "2024"
 [features]
 password = ["aster_forge_auth/password"]
-accounts = ["aster_forge_auth/accounts"]
+accounts = ["password", "aster_forge_auth/accounts"]
 [dependencies]
 aster_forge_auth = { path = "$auth_path", default-features = false }
 aster_forge_utils = { path = "$utils_path" }

@@ -246,9 +246,9 @@ impl std::fmt::Debug for InvitationMail<'_> {
     }
 }
 
-#[cfg(feature = "external")]
 /// The external mail step's link, for [`FlowMail::ExternalMailStep`]. `Debug` hides the link and
 /// the address.
+#[cfg(feature = "external")]
 pub struct ExternalStepMail<'a> {
     pub(super) to: &'a str,
     pub(super) link: &'a LinkSecret,
@@ -310,8 +310,8 @@ impl std::fmt::Debug for ExternalStepMail<'_> {
     }
 }
 
-#[cfg(feature = "external")]
 /// A notice of a new way to sign in, for [`FlowMail::SignInMethodAdded`].
+#[cfg(feature = "external")]
 #[derive(Debug)]
 pub struct MethodNotice<'a> {
     pub(super) account: &'a Account,
@@ -341,8 +341,8 @@ impl MethodNotice<'_> {
     }
 }
 
-#[cfg(feature = "mfa")]
 /// A sign-in's email code, for [`FlowMail::EmailCode`]. `Debug` hides the code.
+#[cfg(feature = "mfa")]
 pub struct CodeMail<'a> {
     pub(super) account: &'a Account,
     pub(super) code: &'a str,

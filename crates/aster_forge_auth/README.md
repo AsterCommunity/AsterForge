@@ -41,7 +41,7 @@ This checkout targets `0.1.0-beta.1`. Check crates.io for published availability
 
 ```toml
 [dependencies]
-aster_forge_auth = { version = "=0.1.0-beta.1", features = ["tokens"] }
+aster_forge_auth = { version = "=0.1.0-beta.1", features = ["accounts"] }
 # The time source in the example above comes from utils.
 aster_forge_utils = "=0.1.0-beta.1"
 ```
@@ -50,9 +50,12 @@ aster_forge_utils = "=0.1.0-beta.1"
 
 Default features: none.
 
-Available features: `tokens`, `password`, `credentials`, `accounts`, `migrations`, `mfa`,
-`verification`, `flows`, and for tests `test-support`, `database-container-tests` and
-`login-backoff-redis-tests`.
+Available features, by the combinations products choose (#692): `password` (hashing only),
+`accounts` (the account kernel), `mfa`, `external`, `invitations`, `migrations`, and for tests
+`test-support`, `database-container-tests` and `login-backoff-redis-tests`. `mfa`, `external` and
+`invitations` are not additive: they change `AccountHooks` and `FlowMail`, so every crate in a
+build that implements one or matches the other enables the same ones, and a product never enables
+`database-container-tests`.
 
 ## Documentation
 
