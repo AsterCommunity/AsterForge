@@ -148,7 +148,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// is no local registration then (activating takes the password, D1).
     /// [`FlowError::NoPublicOrigin`] for a registration awaiting activation while no public
     /// origin is configured, whether the address is free or taken, before anything is written.
-    /// [`FlowError::Accounts`] when the claim, the insert or the hold failed. Return it, so the
+    /// [`FlowError::Accounts`] when the claim, the insert or the hold failed.
+    /// [`FlowError::LifecycleMismatch`] when the account store answers a taken address awaiting
+    /// activation without its window's end (a bug in Forge). Return any of them, so the
     /// transaction rolls back.
     ///
     /// [`registration_expires_at`]: crate::accounts::Account::registration_expires_at

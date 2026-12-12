@@ -379,11 +379,18 @@ async fn the_listeners_scheme_names_the_origin_alike() {
         peer: Some("203.0.113.9:4000"),
         headers: &[("host", "drive.example.com")],
     };
-    let left = actix_test::call_service(&actix, actix_request(parts).to_request()).await;
-    assert_eq!(
-        actix_test::read_body(left).await,
-        "https://drive.example.com"
-    );
+    for request in [
+        actix_request(parts).to_request(),
+        actix_request(parts)
+            .uri("http://drive.example.com/")
+            .to_request(),
+    ] {
+        let left = actix_test::call_service(&actix, request).await;
+        assert_eq!(
+            actix_test::read_body(left).await,
+            "https://drive.example.com"
+        );
+    }
     let mut absolute = axum_request(parts);
     *absolute.uri_mut() = "http://drive.example.com/".parse().unwrap();
     for request in [axum_request(parts), absolute] {

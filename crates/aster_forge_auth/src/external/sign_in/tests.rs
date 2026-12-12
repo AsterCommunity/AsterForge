@@ -38,19 +38,6 @@ use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::net::TrustedProxies;
 use aster_forge_utils::time::{SystemClock, TimeSource};
 use aster_forge_utils::url::RequestOrigin;
-
-/// The origin of the test requests: the configured one.
-static REQUEST: std::sync::LazyLock<RequestOrigin> = std::sync::LazyLock::new(|| {
-    TrustedProxies::default().request_origin(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
-        aster_forge_utils::net::OriginFields {
-            scheme: aster_forge_utils::net::Scheme::Https,
-            host: Some("accounts.example.test"),
-            forwarded_proto: None,
-            forwarded_host: None,
-        },
-    )
-});
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
@@ -65,6 +52,19 @@ use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, 
 use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
 use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
+
+/// The origin of the test requests: the configured one.
+static REQUEST: std::sync::LazyLock<RequestOrigin> = std::sync::LazyLock::new(|| {
+    TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Https,
+            host: Some("accounts.example.test"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    )
+});
 
 mod callback;
 mod clearing;

@@ -58,7 +58,7 @@ impl<E> From<NoOrigin> for FlowError<E> {
 ///
 /// | Call | Variants |
 /// |---|---|
-/// | `register_in` | `Disabled`, `NoPublicOrigin`, `Accounts` |
+/// | `register_in` | `Disabled`, `NoPublicOrigin`, `Accounts`, `LifecycleMismatch` |
 /// | `create_account_in` | `Disabled`, `Accounts`, `Audit`, `DeliveryKey`, `KeyTaken`, `Hook` |
 /// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
 /// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
