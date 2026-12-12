@@ -34,7 +34,7 @@ async fn a_retention_reaching_before_the_epoch_purges_nothing(backend: Backend) 
         .await
         .expect("cancel");
     // 100,000 years: a valid `TimeDelta`, so the cutoff is a time chrono holds (year -98,000).
-    let long_ago = Duration::from_secs(3_153_600_000_000);
+    let long_ago = Duration::from_hours(876_000_000);
     for retention in [Duration::MAX, long_ago] {
         let purged = tasks
             .at(at(1_000))
