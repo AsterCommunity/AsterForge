@@ -26,7 +26,7 @@ use aster_forge_db::lock;
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+use sea_orm::EntityTrait as _;
 
 use super::error::{AccountStoreError, Result};
 

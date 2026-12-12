@@ -6,7 +6,9 @@ use std::time::Duration;
 
 #[cfg(feature = "mfa")]
 use aster_forge_db::DbError;
-use aster_forge_db::lock::{KeyOrdered, LockedOne, LockingSelect as _};
+#[cfg(feature = "mfa")]
+use aster_forge_db::lock::KeyOrdered;
+use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 #[cfg(feature = "mfa")]
 use chrono::{DateTime, Utc};
