@@ -135,6 +135,10 @@ fn windows(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
     Box::pin(async move {
         reset::a_reset_past_the_window_is_refused(backend).await;
         Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
+        Box::pin(upkeep::the_account_upkeep_removes_an_expired_registration(
+            backend,
+        ))
+        .await;
         Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
         Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
         Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
