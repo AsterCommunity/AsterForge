@@ -67,7 +67,7 @@ use crate::cookies::{Answered, CookieIntent};
 use crate::{AuthTxn, Precedes, stage};
 use factors::Factors;
 use purpose::Plan;
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+use sea_orm::{ColumnTrait as _, QueryFilter as _};
 
 #[cfg(feature = "mfa")]
 mod email_codes;
@@ -557,16 +557,11 @@ impl purpose::Complete for InPlace {
     ) -> Result<Reverified<'_>, aster_forge_db::DbError> {
         let signed_in_at = held.locked_at();
         // The session's row is locked (`reverify`): move only its sign-in time.
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        crate::accounts::entity::session::Entity::update_many()
+        crate::sessions::update_locked(self.session.as_str())
             .col_expr(
                 crate::accounts::entity::session::Column::SignedInAt,
                 sea_orm::sea_query::Expr::value(signed_in_at),
             )
-            .filter(crate::accounts::entity::session::Column::Id.eq(self.session.as_str()))
             .filter(
                 crate::accounts::entity::session::Column::AccountId.eq(held.account().id().get()),
             )

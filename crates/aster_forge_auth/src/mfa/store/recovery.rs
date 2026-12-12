@@ -1,6 +1,8 @@
 //! Recovery codes in the MFA store: replacing the account's set, and using one code once.
 
-use aster_forge_db::lock::{LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{KeyOrdered, LockedOne, LockingSelect as _};
+use aster_forge_db::transaction::InTransaction;
+use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, Set};
 
@@ -50,15 +52,14 @@ impl MfaStore {
         let factor = ensure_factor(db, account).await?;
         let now = Now::read(&self.clock, &factor)?;
         let (codes, hashes) = RecoveryCodes::generate(count);
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        recovery_code::Entity::delete_many()
-            .filter(recovery_code::Column::AccountId.eq(account.get()))
-            .exec(db)
-            .await
-            .map_err(database)?;
+        // Several rows: in key order (#543), under the factor row's lock.
+        KeyOrdered::rows(
+            recovery_code::Entity::find()
+                .filter(recovery_code::Column::AccountId.eq(account.get())),
+        )
+        .delete(db)
+        .await
+        .map_err(database)?;
         recovery_code::Entity::insert_many(hashes.into_iter().map(|hash| {
             recovery_code::ActiveModel {
                 account_id: Set(account.get()),
@@ -108,7 +109,7 @@ impl MfaStore {
                 .add(recovery_code::Column::CodeHash.eq(hash.as_str()))
                 .add(recovery_code::Column::UsedAt.is_null());
             let LockedOne::Found(code) = recovery_code::Entity::find()
-                .filter(unused.clone())
+                .filter(unused)
                 .one_for_update(db)
                 .await
                 .map_err(database)?
@@ -116,19 +117,27 @@ impl MfaStore {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             let now = Now::read(&self.clock, &code)?;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-            )]
-            let updated = recovery_code::Entity::update_many()
-                .col_expr(recovery_code::Column::UsedAt, Expr::value(Some(now.at)))
-                .filter(unused)
-                .exec(db)
-                .await
-                .map_err(database)?;
-            Ok(outcome(updated.rows_affected))
+            Ok(outcome(mark_used(db, code.id, now.at).await?))
         }
         .await;
         logged_outcome("use_recovery_code", account_id, checked)
     }
+}
+
+/// Marks the recovery code `id`, its full primary key, used at `at`, and returns how many rows it
+/// wrote (0 or 1). #543's one-row exemption: the caller runs it on the row it just locked, after
+/// the factor row's lock.
+async fn mark_used(db: &impl InTransaction, id: i64, at: DateTime<Utc>) -> Result<u64> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one recovery code by its full primary key, under the row lock `use_recovery_code_in` took after the factor row's lock"
+    )]
+    let update = recovery_code::Entity::update_many();
+    let updated = update
+        .col_expr(recovery_code::Column::UsedAt, Expr::value(Some(at)))
+        .filter(recovery_code::Column::Id.eq(id))
+        .exec(db)
+        .await
+        .map_err(database)?;
+    Ok(updated.rows_affected)
 }

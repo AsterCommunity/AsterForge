@@ -2,10 +2,12 @@
 //! ([`Sessions::issue_bearer_in`]).
 
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::lock::LockedOne;
+use aster_forge_db::lock::{KeyOrdered, LockedOne};
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QuerySelect as _, Set};
+use sea_orm::{
+    ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, QuerySelect as _, Set,
+};
 
 use super::SignedIn;
 use super::entity::{self as session, Column};
@@ -246,18 +248,13 @@ impl Sessions {
                 column: "id",
             })?;
         let next = BearerToken::generate();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        session::Entity::update_many()
+        rows::update_locked(&row.id)
             .col_expr(Column::TokenHash, Expr::value(Some(hash_of(next.as_str()))))
             .col_expr(
                 Column::RefreshExpiresAt,
                 Expr::value(after(now, lifetime.get::<i64>())),
             )
             .col_expr(Column::RotatedAt, Expr::value(Some(now)))
-            .filter(Column::Id.eq(row.id.as_str()))
             .filter(Column::TokenHash.eq(presented.as_str()))
             .exec(&held.auth().transaction())
             .await?;
@@ -280,13 +277,8 @@ impl Sessions {
         let Some(row) = own_live_row(held, &presented).await? else {
             return Ok(false);
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let revoked = session::Entity::update_many()
+        let revoked = rows::update_locked(&row.id)
             .col_expr(Column::RevokedAt, Expr::value(Some(held.locked_at())))
-            .filter(Column::Id.eq(row.id.as_str()))
             .filter(Column::TokenHash.eq(presented.as_str()))
             .filter(Column::RevokedAt.is_null())
             .exec(&held.auth().transaction())
@@ -375,15 +367,13 @@ async fn revoke_beyond(
         },
     );
     let beyond: Vec<String> = live.into_iter().skip(keep).map(|(id, ..)| id).collect();
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-    )]
-    let revoked = session::Entity::update_many()
-        .col_expr(Column::RevokedAt, Expr::value(Some(now)))
-        .filter(Column::Id.is_in(beyond))
-        .filter(Column::RevokedAt.is_null())
-        .exec(txn)
-        .await?;
-    Ok(revoked.rows_affected)
+    // Several rows: in key order (#543), each still unrevoked when it is written.
+    Ok(
+        KeyOrdered::rows(session::Entity::find().filter(Column::Id.is_in(beyond)))
+            .recheck(Condition::all().add(Column::RevokedAt.is_null()))
+            .update(txn, |update| {
+                update.col_expr(Column::RevokedAt, Expr::value(Some(now)))
+            })
+            .await?,
+    )
 }
