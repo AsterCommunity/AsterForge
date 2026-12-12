@@ -147,14 +147,17 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
                 verified.claims().sub.to_string(),
                 "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
             );
-            assert_eq!(wrong_key.verify(token, kind), Err(AuthError::InvalidToken));
+            assert!(matches!(
+                wrong_key.verify(token, kind),
+                Err(AuthError::InvalidToken)
+            ));
             // Replace the first signature character with a different one.
             let first = if signature.starts_with('a') { 'b' } else { 'a' };
             let tampered = format!("{header}.{payload}.{first}{}", &signature[1..]);
-            assert_eq!(
+            assert!(matches!(
                 validator.verify(&tampered, kind),
                 Err(AuthError::InvalidToken)
-            );
+            ));
 
             for other in [
                 JwtAlgorithm::Hs256,
@@ -168,7 +171,10 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
                         JwtLeeway::secs::<0>(),
                         Arc::new(fixed(NOW)),
                     );
-                    assert_eq!(other.verify(token, kind), Err(AuthError::AlgorithmMismatch));
+                    assert!(matches!(
+                        other.verify(token, kind),
+                        Err(AuthError::AlgorithmMismatch)
+                    ));
                 }
             }
             for header in [
@@ -177,10 +183,10 @@ fn every_runtime_algorithm_preserves_wire_format_and_rejects_wrong_keys_and_algo
                 "eyJ0eXAiOiJKV1QiLCJhbGciOiJFZERTQSJ9", // EdDSA
             ] {
                 let foreign = format!("{header}.{payload}.{signature}");
-                assert_eq!(
+                assert!(matches!(
                     validator.verify(&foreign, kind),
                     Err(AuthError::AlgorithmMismatch)
-                );
+                ));
             }
         }
     }
@@ -222,19 +228,22 @@ fn runtime_algorithm_enforces_its_minimum_key_size_for_both_operations() {
                 .is_ok()
         );
         if minimum == 32 {
-            assert_eq!(JwtKey::hmac([42; 31]).unwrap_err(), AuthError::KeyTooShort);
+            assert!(matches!(
+                JwtKey::hmac([42; 31]).unwrap_err(),
+                AuthError::KeyTooShort
+            ));
         } else {
             let key = JwtKey::hmac(vec![42; minimum - 1]).unwrap();
-            assert_eq!(
+            assert!(matches!(
                 issue(&signer(key.clone(), domain.clone())),
                 Err(AuthError::KeyTooShort)
-            );
+            ));
             let verifier =
                 JwtVerifier::new(key, domain, JwtLeeway::secs::<0>(), Arc::new(fixed(NOW)));
-            assert_eq!(
+            assert!(matches!(
                 verifier.verify(&pair.access_token, AuthTokenType::Access),
                 Err(AuthError::KeyTooShort)
-            );
+            ));
         }
     }
 }
@@ -243,7 +252,7 @@ fn runtime_algorithm_enforces_its_minimum_key_size_for_both_operations() {
 fn hmac_key_construction_classifies_short_keys_without_exposing_them() {
     for length in [0, 1, 16, 31] {
         let error = JwtKey::hmac(vec![42; length]).unwrap_err();
-        assert_eq!(error, AuthError::KeyTooShort);
+        assert!(matches!(error, AuthError::KeyTooShort));
         assert!(error.to_string().contains("key is too short"));
     }
     for length in [32, 33, 48, 64, 65] {

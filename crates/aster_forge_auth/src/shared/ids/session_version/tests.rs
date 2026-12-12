@@ -12,10 +12,10 @@ fn versions_advance_and_never_wrap() {
         SessionVersion::new(u64::MAX - 1).next(),
         Ok(SessionVersion::new(u64::MAX))
     );
-    assert_eq!(
+    assert!(matches!(
         SessionVersion::new(u64::MAX).next(),
         Err(AuthError::InvalidPolicy)
-    );
+    ));
 }
 
 #[test]

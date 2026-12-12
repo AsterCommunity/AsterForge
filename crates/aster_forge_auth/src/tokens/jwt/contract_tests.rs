@@ -152,14 +152,14 @@ fn pairs_bind_the_public_id_to_one_session_and_distinct_purposes() {
             assert_eq!(refresh.exp - refresh.iat, 600);
             assert!(access.jti.is_none());
             assert_eq!(refresh.jti, Some(pair.refresh_jti));
-            assert_eq!(
+            assert!(matches!(
                 verifier(NOW).verify(&pair.access_token, AuthTokenType::Refresh),
                 Err(AuthError::WrongTokenType)
-            );
-            assert_eq!(
+            ));
+            assert!(matches!(
                 verifier(NOW).verify(&pair.refresh_token, AuthTokenType::Access),
                 Err(AuthError::WrongTokenType)
-            );
+            ));
         }
     }
 }
@@ -223,7 +223,10 @@ fn a_subject_other_than_a_canonical_v4_public_id_is_rejected() {
     ] {
         let mut value = claims();
         value["sub"] = bad.clone();
-        assert_eq!(verify(&value), Err(AuthError::InvalidToken), "{bad}");
+        assert!(
+            matches!(verify(&value), Err(AuthError::InvalidToken)),
+            "{bad}"
+        );
     }
     let canonical = verify(&claims()).unwrap().into_claims().sub;
     assert_eq!(
@@ -300,10 +303,10 @@ fn key_and_algorithm_are_checked_even_for_validly_signed_tokens() {
         JwtLeeway::secs::<0>(),
         Arc::new(fixed(NOW)),
     );
-    assert_eq!(
+    assert!(matches!(
         wrong.verify(&token, AuthTokenType::Refresh),
         Err(AuthError::InvalidToken)
-    );
+    ));
     for (algorithm, name) in [
         (JwtAlgorithm::Hs256, "HS256"),
         (JwtAlgorithm::Hs384, "HS384"),
@@ -320,10 +323,10 @@ fn key_and_algorithm_are_checked_even_for_validly_signed_tokens() {
         );
         assert!(validator.verify(&token, AuthTokenType::Refresh).is_ok());
         if algorithm != JwtAlgorithm::Hs256 {
-            assert_eq!(
+            assert!(matches!(
                 verifier(NOW).verify(&token, AuthTokenType::Refresh),
                 Err(AuthError::AlgorithmMismatch)
-            );
+            ));
         }
     }
     let mut changed = token.into_bytes();
@@ -347,10 +350,10 @@ fn exclusive_expiry_inclusive_not_before_and_future_issuance_boundaries() {
             .verify(&pair.access_token, AuthTokenType::Access)
             .is_ok()
     );
-    assert_eq!(
+    assert!(matches!(
         verifier(NOW + 60).verify(&pair.access_token, AuthTokenType::Access),
         Err(AuthError::Expired)
-    );
+    ));
     let skew = JwtVerifier::new(
         JwtKey::hmac(KEY).unwrap(),
         domain(),
@@ -367,13 +370,13 @@ fn exclusive_expiry_inclusive_not_before_and_future_issuance_boundaries() {
         JwtLeeway::secs::<5>(),
         Arc::new(fixed(NOW + 65)),
     );
-    assert_eq!(
+    assert!(matches!(
         skew_end.verify(&pair.access_token, AuthTokenType::Access),
         Err(AuthError::Expired)
-    );
+    ));
     let mut value = claims();
     value["nbf"] = json!(NOW + 1);
-    assert_eq!(verify(&value), Err(AuthError::NotYetValid));
+    assert!(matches!(verify(&value), Err(AuthError::NotYetValid)));
     assert!(
         verifier(NOW + 1)
             .verify(&signed(&value), AuthTokenType::Refresh)
@@ -381,7 +384,7 @@ fn exclusive_expiry_inclusive_not_before_and_future_issuance_boundaries() {
     );
     value = claims();
     value["iat"] = json!(NOW + 1);
-    assert_eq!(verify(&value), Err(AuthError::NotYetValid));
+    assert!(matches!(verify(&value), Err(AuthError::NotYetValid)));
 }
 
 #[test]
@@ -395,7 +398,7 @@ fn negative_inconsistent_and_overflowing_times_fail_without_panics() {
     ] {
         let mut value = claims();
         value[field] = json!(bad);
-        assert_eq!(verify(&value), Err(AuthError::InvalidToken));
+        assert!(matches!(verify(&value), Err(AuthError::InvalidToken)));
     }
     // The latest time a session row can hold still issues: whole seconds of chrono's range are
     // far inside `i64`, so `now + ttl` cannot overflow.
@@ -443,10 +446,10 @@ fn malformed_and_oversized_tokens_fail_before_unbounded_parsing() {
     ] {
         assert!(verifier(NOW).verify(token, AuthTokenType::Access).is_err());
     }
-    assert_eq!(
+    assert!(matches!(
         verifier(NOW).verify(&"x".repeat(16385), AuthTokenType::Access),
         Err(AuthError::TokenTooLarge)
-    );
+    ));
     let token = signed(&long_claims());
     for (limit, expected) in [
         (token.len() - 1, Err(AuthError::TokenTooLarge)),
@@ -507,10 +510,10 @@ fn a_pair_over_the_size_budget_is_not_issued() {
         Ok(pair.clone())
     );
     let one_less = budget(pair.refresh_token.len() - 1);
-    assert_eq!(
+    assert!(matches!(
         issue(long.with_max_token_bytes(one_less)),
         Err(AuthError::TokenTooLarge)
-    );
+    ));
 }
 
 /// Each issuance takes its own lifetimes: one signer serves live configuration.
@@ -589,10 +592,10 @@ fn compact_jws_rejects_noncanonical_encoding_and_unsupported_headers() {
         format!("{input}.{}", noncanonical(tag)),
         format!("{input}.{}", &tag[..tag.len() - 4]),
     ] {
-        assert_eq!(
+        assert!(matches!(
             verifier(NOW).verify(&token, AuthTokenType::Refresh),
             Err(AuthError::InvalidToken)
-        );
+        ));
     }
 }
 
@@ -687,7 +690,10 @@ fn domain_key_and_version_limits_are_checked() {
         JwtDomain::DEFAULT_MAX_TOKEN_BYTES
     );
     assert_eq!(domain().algorithm(), JwtAlgorithm::Hs256);
-    assert_eq!(JwtKey::hmac([0; 31]).unwrap_err(), AuthError::KeyTooShort);
+    assert!(matches!(
+        JwtKey::hmac([0; 31]).unwrap_err(),
+        AuthError::KeyTooShort
+    ));
     assert!(JwtKey::hmac([0; 32]).is_ok());
     let short = JwtVerifier::new(
         JwtKey::hmac([0; 32]).unwrap(),
@@ -695,10 +701,10 @@ fn domain_key_and_version_limits_are_checked() {
         JwtLeeway::secs::<0>(),
         Arc::new(fixed(NOW)),
     );
-    assert_eq!(
+    assert!(matches!(
         short.verify(&signed(&claims()), AuthTokenType::Refresh),
         Err(AuthError::KeyTooShort)
-    );
+    ));
     assert!(SessionVersion::new(u64::MAX).next().is_err());
     assert_eq!(SessionVersion::new(7).next().unwrap().value(), 8);
 }
@@ -708,22 +714,22 @@ fn access_cannot_carry_a_refresh_identity_and_generation_failures_do_not_leak_pa
     struct FailedIds;
     impl IdSource for FailedIds {
         fn next_id(&self) -> Result<RefreshJti> {
-            Err(AuthError::Encoding)
+            Err(AuthError::Encoding(_))
         }
     }
     let mut value = claims();
     value["token_type"] = json!("access");
-    assert_eq!(
+    assert!(matches!(
         verifier(NOW).verify(&signed(&value), AuthTokenType::Access),
         Err(AuthError::InvalidToken)
-    );
+    ));
     let failed = clocked(
         JwtKey::hmac(KEY).unwrap(),
         domain(),
         NOW,
         Arc::new(FailedIds),
     );
-    assert_eq!(
+    assert!(matches!(
         failed.issue(
             "dbf9a5ac-a36a-4bfb-8d65-4e9a8954b741"
                 .parse::<AccountPublicId>()
@@ -733,8 +739,8 @@ fn access_cannot_carry_a_refresh_identity_and_generation_failures_do_not_leak_pa
             Restriction::None,
             LIFETIMES,
         ),
-        Err(AuthError::Encoding)
-    );
+        Err(AuthError::Encoding(_))
+    ));
 }
 
 #[test]
@@ -774,9 +780,11 @@ fn a_bad_signature_is_invalid_before_any_claim_is_read() {
         let (input, tag) = token.rsplit_once('.').unwrap();
         let first = if tag.starts_with('A') { 'B' } else { 'A' };
         let forged = format!("{input}.{first}{}", &tag[1..]);
-        assert_eq!(
-            verifier(NOW).verify(&forged, AuthTokenType::Refresh),
-            Err(AuthError::InvalidToken),
+        assert!(
+            matches!(
+                verifier(NOW).verify(&forged, AuthTokenType::Refresh),
+                Err(AuthError::InvalidToken)
+            ),
             "a bad signature with a wrong {field}"
         );
     }
@@ -812,9 +820,11 @@ fn signed_payloads_must_be_one_object_without_duplicate_claims() {
             &format!("{header}.{}", URL_SAFE_NO_PAD.encode(&payload)),
             JwtAlgorithm::Hs256,
         );
-        assert_eq!(
-            verifier(NOW).verify(&token, AuthTokenType::Refresh),
-            Err(AuthError::InvalidToken),
+        assert!(
+            matches!(
+                verifier(NOW).verify(&token, AuthTokenType::Refresh),
+                Err(AuthError::InvalidToken)
+            ),
             "{payload}"
         );
     }
@@ -835,6 +845,9 @@ fn a_claim_forge_never_issues_is_refused() {
     ] {
         let mut value = claims();
         value[name] = extra;
-        assert_eq!(verify(&value), Err(AuthError::InvalidToken), "{name}");
+        assert!(
+            matches!(verify(&value), Err(AuthError::InvalidToken)),
+            "{name}"
+        );
     }
 }
