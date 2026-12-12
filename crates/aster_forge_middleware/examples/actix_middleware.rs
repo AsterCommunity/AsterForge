@@ -59,7 +59,6 @@ fn runtime_cors() -> RuntimeCors {
             |path| path == "/health",
             |error| cors_error(&error),
         )
-        // A same-origin request passes: the client-address middleware's `RequestOrigin`.
         .rejection_response(|_| {
             HttpResponse::Forbidden().json(serde_json::json!({"code": "example.cors_denied"}))
         })
@@ -77,6 +76,8 @@ async fn main() -> io::Result<()> {
             allowed_origins: CorsAllowedOrigins::List(vec!["http://localhost:5173".into()]),
             allow_credentials: true,
             max_age_secs: 600,
+            // The product's public origins setting: its own pages pass without a policy match.
+            public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
         })),
     });
     // The process's one time source, built once: the same `Arc` goes to

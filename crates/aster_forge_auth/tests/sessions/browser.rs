@@ -1,12 +1,12 @@
 //! The browser's session transport (#734): the session's cookies as Forge sets them on both
 //! transports, the checks of a cookie-authenticated request, a refresh from the cookie only, and a
-//! sign-out that revokes the session with an expired access token (#732).
+//! sign-out that revokes the session from the cookies a browser still holds, its access token
+//! expired or not (#732).
 
 use std::sync::LazyLock;
 
 use aster_forge_auth::browser::{
     BrowserAuth, BrowserRefresh, BrowserRefusal, BrowserRequest, BrowserSessions, SignOut,
-    csrf_cookie_name,
 };
 use aster_forge_auth::cookies::{CookieIntent, CookiePrefix, CookieTransport};
 use aster_forge_auth::sessions::{Refresh, RefreshRefusal};
@@ -45,13 +45,14 @@ fn origin_over(scheme: Scheme) -> RequestOrigin {
 /// The HTTPS request's origin, which every request of these tests comes in on.
 static HTTPS_ORIGIN: LazyLock<RequestOrigin> = LazyLock::new(|| origin_over(Scheme::Https));
 
+/// The product's cookie prefix.
+fn prefix() -> CookiePrefix {
+    CookiePrefix::new("aster-forge").expect("a token")
+}
+
 /// The cookie transport of a request over `scheme`.
 fn transport(scheme: Scheme) -> CookieTransport {
-    CookieTransport::for_request(
-        &origin_over(scheme),
-        &configured(),
-        CookiePrefix::new("aster-forge").expect("a token"),
-    )
+    CookieTransport::for_request(&origin_over(scheme), &configured(), prefix())
 }
 
 /// The product's public origins.
@@ -61,7 +62,7 @@ fn configured() -> PublicSiteOrigins {
 
 /// The browser transport on the session store at `now`.
 async fn browser_at(db: &DatabaseConnection, now: i64) -> BrowserSessions {
-    BrowserSessions::new(sessions_at(db, now).await, configured())
+    BrowserSessions::new(sessions_at(db, now).await, configured(), prefix())
 }
 
 /// A browser session of `account` issued at `now`: its cookies as the browser receives them.
@@ -118,7 +119,6 @@ fn request<'a>(
         method,
         cookie_headers: cookies,
         request_origin: &HTTPS_ORIGIN,
-        transport: transport(Scheme::Https),
         origin,
         referer: None,
         sec_fetch_site: None,
@@ -164,12 +164,17 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
         );
     }
     assert_eq!(
-        csrf_cookie_name(transport(Scheme::Https)),
+        browser.csrf_cookie_name(&origin_over(Scheme::Https)),
         "__Host-aster-forge-csrf"
     );
     assert_eq!(
-        csrf_cookie_name(transport(Scheme::PlainHttp)),
+        browser.csrf_cookie_name(&origin_over(Scheme::PlainHttp)),
         "aster-forge-csrf"
+    );
+    assert_eq!(
+        browser.transport(&origin_over(Scheme::PlainHttp)),
+        transport(Scheme::PlainHttp),
+        "the transport is the request's own"
     );
     let cleared: Vec<String> = browser
         .cleared()
@@ -322,36 +327,74 @@ pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
     close(database, db).await;
 }
 
-/// Sign-out with an expired access token revokes the session its refresh cookie names (#732):
-/// its refresh token is refused afterwards, and the cookies are cleared. A forged sign-out revokes
-/// nothing; a second one finds nothing live.
+/// `header` without the cookie named `name`: what a browser sends once that cookie expired.
+fn header_without(header: &str, name: &str) -> String {
+    header
+        .split("; ")
+        .filter(|pair| pair.split_once('=').map(|(found, _)| found) != Some(name))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Whether the session the refresh token `refresh_token` names is still refreshable at `now`.
+async fn refreshable(db: &DatabaseConnection, refresh_token: &str, now: i64) -> bool {
+    matches!(
+        sessions_at(db, now)
+            .await
+            .refresh(refresh_token, LIFETIMES)
+            .await
+            .expect("refresh"),
+        Refresh::Rotated(_)
+    )
+}
+
+/// How many sessions are revoked.
+async fn revoked(db: &DatabaseConnection) -> i64 {
+    scalar::<i64>(
+        db,
+        &format!(
+            "SELECT COUNT(*) FROM {} WHERE revoked_at IS NOT NULL",
+            aster_forge_auth::SESSIONS_TABLE
+        ),
+    )
+    .await
+    .expect("a count")
+}
+
+/// Sign-out once the access token expired revokes the session the refresh cookie names (#732).
+/// The browser dropped the access cookie with its `Max-Age`, so the request carries the refresh
+/// and CSRF cookies only, and still passes the source and double-submit checks first: a forged one
+/// revokes nothing and touches no cookie. Signed out, the cookies are cleared and the refresh
+/// token is refused; a second sign-out finds nothing live.
 pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let browser = browser_at(&db, T0).await;
     let cookies = browser_session(&db, &browser, &alice, T0).await;
-    let header = cookie_header(Scheme::Https, &cookies);
-    let token = value_of(&header, "__Host-aster-forge-csrf");
-    let refresh_token = value_of(&header, "__Host-aster-forge-refresh");
+    let full = cookie_header(Scheme::Https, &cookies);
+    let token = value_of(&full, "__Host-aster-forge-csrf");
+    let refresh_token = value_of(&full, "__Host-aster-forge-refresh");
+    let header = header_without(&full, "__Host-aster-forge-access");
     let headers = [header.as_str()];
-    // The access token expired; the refresh token lives.
+    // The access token expired (and its cookie with it); the refresh token lives.
     let later = browser_at(&db, T0 + 61).await;
 
-    let forged = later
-        .sign_out(&request(
-            "POST",
-            &headers,
+    for (origin, csrf, refused) in [
+        (
             Some("https://attacker.example"),
             Some(token),
-            None,
-        ))
-        .await
-        .expect("sign out");
-    assert_eq!(
-        forged.answer,
-        SignOut::Rejected(BrowserRefusal::UntrustedSource)
-    );
-    assert_eq!(forged.cookies, []);
+            BrowserRefusal::UntrustedSource,
+        ),
+        (Some(OWN), None, BrowserRefusal::CsrfMissing),
+    ] {
+        let forged = later
+            .sign_out(&request("POST", &headers, origin, csrf, None))
+            .await
+            .expect("sign out");
+        assert_eq!(forged.answer, SignOut::Rejected(refused));
+        assert_eq!(forged.cookies, []);
+    }
+    assert_eq!(revoked(&db).await, 0, "a forged sign-out revoked nothing");
 
     let signed_out = later
         .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))
@@ -360,14 +403,7 @@ pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backe
     assert_eq!(signed_out.answer, SignOut::Revoked);
     assert_eq!(signed_out.cookies, later.cleared());
     assert!(
-        matches!(
-            sessions_at(&db, T0 + 61)
-                .await
-                .refresh(refresh_token, LIFETIMES)
-                .await
-                .expect("refresh"),
-            Refresh::Refused(_)
-        ),
+        !refreshable(&db, refresh_token, T0 + 61).await,
         "the session's refresh token is refused"
     );
     let again = later
@@ -375,5 +411,73 @@ pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backe
         .await
         .expect("sign out");
     assert_eq!(again.answer, SignOut::NothingLive);
+    assert_eq!(again.cookies, later.cleared());
+    close(database, db).await;
+}
+
+/// While the access token lives, sign-out revokes the session it names, from the access and CSRF
+/// cookies alone.
+pub(super) async fn sign_out_revokes_the_live_access_cookies_session(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let browser = browser_at(&db, T0).await;
+    let cookies = browser_session(&db, &browser, &alice, T0).await;
+    let full = cookie_header(Scheme::Https, &cookies);
+    let token = value_of(&full, "__Host-aster-forge-csrf");
+    let refresh_token = value_of(&full, "__Host-aster-forge-refresh");
+    let header = header_without(&full, "__Host-aster-forge-refresh");
+    let headers = [header.as_str()];
+    let signed_out = browser
+        .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))
+        .await
+        .expect("sign out");
+    assert_eq!(signed_out.answer, SignOut::Revoked);
+    assert_eq!(signed_out.cookies, browser.cleared());
+    assert!(
+        !refreshable(&db, refresh_token, T0).await,
+        "the session the access token named is revoked"
+    );
+    close(database, db).await;
+}
+
+/// A token whose subject is not the account of the session it names revokes nothing: the session
+/// row is moved to bob, so alice's token names bob's session, and bob's lock acts on nothing. A
+/// database failure answers the error with no cookie to clear: the browser keeps its cookies and
+/// signs out again.
+pub(super) async fn a_sign_out_needs_the_sessions_own_subject_and_a_database(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
+    let browser = browser_at(&db, T0).await;
+    let cookies = browser_session(&db, &browser, &alice, T0).await;
+    let header = cookie_header(Scheme::Https, &cookies);
+    let token = value_of(&header, "__Host-aster-forge-csrf");
+    let headers = [header.as_str()];
+    let table = aster_forge_auth::SESSIONS_TABLE;
+    execute(
+        &db,
+        &format!(
+            "UPDATE {table} SET account_id = {} WHERE account_id = {}",
+            bob.id(),
+            alice.id()
+        ),
+    )
+    .await;
+    let signed_out = browser
+        .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))
+        .await
+        .expect("sign out");
+    assert_eq!(signed_out.answer, SignOut::NothingLive);
+    assert_eq!(revoked(&db).await, 0, "no session was revoked");
+
+    execute(&db, &format!("DROP TABLE {table}")).await;
+    assert!(matches!(
+        browser
+            .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))
+            .await,
+        Err(AccountStoreError::Database(_))
+    ));
     close(database, db).await;
 }

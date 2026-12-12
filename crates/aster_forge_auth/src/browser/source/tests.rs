@@ -140,6 +140,8 @@ fn a_malformed_or_oversized_source_is_refused() {
     for (origin, referer, fetch) in [
         (Some(long.as_str()), None, None),
         (Some("not an origin"), None, None),
+        // An opaque origin (a sandboxed frame, a `data:` page, a cross-origin redirect).
+        (Some("null"), None, None),
         (None, Some("no-scheme"), None),
         (None, None, Some(long_fetch.as_str())),
     ] {

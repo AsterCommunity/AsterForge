@@ -69,6 +69,8 @@ async fn contract(backend: Backend) {
     browser::a_cookie_request_needs_its_source_and_token(backend).await;
     browser::a_refresh_reads_only_the_cookie(backend).await;
     browser::sign_out_revokes_with_an_expired_access_token(backend).await;
+    browser::sign_out_revokes_the_live_access_cookies_session(backend).await;
+    browser::a_sign_out_needs_the_sessions_own_subject_and_a_database(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

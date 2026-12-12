@@ -451,48 +451,63 @@ impl PublicOrigin {
 /// middleware with the trusted proxies ([`TrustedProxies::request_origin`](crate::net::TrustedProxies::request_origin),
 /// its only constructor): the connection's scheme and `Host`, or a trusted proxy's
 /// `X-Forwarded-Proto` / `X-Forwarded-Host`. Products read it from the request
-/// (`aster_forge_middleware::client_ip`), never build it from headers. Still the client's
-/// choice among what reaches the server: only [`PublicSiteOrigins::for_request`] reads it, to
-/// pick the configured origin it names, so it never becomes part of a URL itself.
+/// (`aster_forge_middleware::client_ip`), never build it from headers.
+///
+/// The scheme is the connection's (or the trusted proxy's); the `Host` is still the client's
+/// choice, which any page can make match its own `Origin` (DNS rebinding points an attacker's
+/// name at the server). So it only picks among what the deployment configured or decides what
+/// the response itself looks like, and is never an allow decision on its own:
+/// [`PublicSiteOrigins::for_request`] picks the configured origin it names (a mailed link's
+/// origin, never the `Host` itself), `aster_forge_auth`'s cookie transport takes its scheme, and
+/// `aster_forge_auth`'s source check compares an `Origin` with it only while no public origin is
+/// configured (the browser sends that host's cookies only, so a match proves nothing about another
+/// host's session). A cross-origin policy such as CORS must not read it: its same-origin pass is
+/// [`PublicSiteOrigins::contains`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestOrigin(Option<String>);
+pub struct RequestOrigin {
+    /// The scheme it came in on, when `http` or `https`.
+    scheme: Option<crate::net::Scheme>,
+    /// `scheme://host`, normalized without a default port; `None` without a `Host`, or with one
+    /// that names no origin.
+    origin: Option<String>,
+}
 
 impl RequestOrigin {
-    /// A request that names no origin (no `Host`).
-    pub(crate) const NONE: Self = Self(None);
-
-    /// The origin of `scheme` and `host`, normalized without a default port; `None` when they
-    /// name no origin.
-    pub(crate) fn of(scheme: &str, host: &str) -> Self {
-        Self(
+    /// The origin of `scheme` and `host`, normalized without a default port. A missing or
+    /// unparsable `host` names no origin but keeps the scheme, which the connection (or a trusted
+    /// proxy) gave, not the client.
+    pub(crate) fn of(scheme: &str, host: Option<&str>) -> Self {
+        let origin = host.and_then(|host| {
             normalize_origin(&format!("{scheme}://{host}"), OriginWildcard::Refused)
                 .ok()
-                .map(|origin| without_default_port(&origin).to_owned()),
-        )
-    }
-    /// Whether `origin` (normalized, as an `Origin` header normalizes) is this request's own:
-    /// default ports compare equal to none. A request with no origin is nobody's. A comparison
-    /// only, so the request's origin never becomes part of a URL (`aster_forge_auth`'s source
-    /// check, the CORS same-origin pass).
-    #[must_use]
-    pub fn is(&self, origin: &str) -> bool {
-        self.0.as_deref() == Some(without_default_port(origin))
-    }
-
-    /// The scheme the request came in on (the listener's, or a trusted proxy's
-    /// `X-Forwarded-Proto`); `None` for a request with no origin (no `Host`), or a scheme other
-    /// than `http` and `https`. What `aster_forge_auth`'s cookie transport decides a request's
-    /// cookie attributes by.
-    #[must_use]
-    pub fn scheme(&self) -> Option<crate::net::Scheme> {
-        let origin = self.0.as_deref()?;
-        if origin.starts_with("https://") {
+                .map(|origin| without_default_port(&origin).to_owned())
+        });
+        let scheme = if scheme.eq_ignore_ascii_case("https") {
             Some(crate::net::Scheme::Https)
-        } else if origin.starts_with("http://") {
+        } else if scheme.eq_ignore_ascii_case("http") {
             Some(crate::net::Scheme::Http)
         } else {
             None
-        }
+        };
+        Self { scheme, origin }
+    }
+
+    /// Whether `origin` (normalized, as an `Origin` header normalizes) is this request's own:
+    /// default ports compare equal to none. A request with no origin is nobody's. A comparison
+    /// only, so the request's origin never becomes part of a URL: `aster_forge_auth`'s source
+    /// check on a fresh install, its one reader.
+    #[must_use]
+    pub fn is(&self, origin: &str) -> bool {
+        self.origin.as_deref() == Some(without_default_port(origin))
+    }
+
+    /// The scheme the request came in on (the listener's, or a trusted proxy's
+    /// `X-Forwarded-Proto`), with or without a usable `Host`; `None` for a forwarded scheme other
+    /// than `http` and `https`. What `aster_forge_auth`'s cookie transport decides a request's
+    /// cookie attributes by.
+    #[must_use]
+    pub const fn scheme(&self) -> Option<crate::net::Scheme> {
+        self.scheme
     }
 }
 
@@ -541,7 +556,7 @@ impl PublicSiteOrigins {
 
     /// Whether `origin` (normalized, as an `Origin` header normalizes) is one of these; default
     /// ports compare equal to none. `aster_forge_auth`'s source check trusts exactly these once
-    /// any is configured.
+    /// any is configured, and they are the CORS same-origin pass (`aster_forge_middleware`).
     #[must_use]
     pub fn contains(&self, origin: &str) -> bool {
         let origin = without_default_port(origin);
@@ -583,7 +598,7 @@ impl PublicSiteOrigins {
     pub fn for_request(&self, request: &RequestOrigin) -> Option<PublicOrigin> {
         self.0
             .iter()
-            .find(|origin| request.0.as_deref() == Some(without_default_port(origin)))
+            .find(|origin| request.origin.as_deref() == Some(without_default_port(origin)))
             .or_else(|| self.0.first())
             .map(|origin| PublicOrigin(origin.clone()))
     }

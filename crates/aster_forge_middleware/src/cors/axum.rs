@@ -9,8 +9,6 @@ use axum::{
 use http::{StatusCode, header};
 use std::sync::Arc;
 
-use aster_forge_utils::url::RequestOrigin;
-
 type PolicyResolver = dyn Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Response> + Send + Sync;
 type ExemptPredicate = dyn Fn(&str) -> bool + Send + Sync;
 type ErrorMapper = dyn Fn(CorsMiddlewareError) -> Response + Send + Sync;
@@ -108,12 +106,9 @@ pub async fn runtime_cors(
     if !policy.enforces_requests() {
         return next.run(request).await;
     }
-    // The client-address middleware's origin of the request: a same-origin request passes
-    // without a policy match. Without that middleware, no bypass.
     let decision = crate::cors::evaluate(
         request.method().as_str(),
         request.headers(),
-        request.extensions().get::<RequestOrigin>(),
         &policy,
         &config.settings,
     );

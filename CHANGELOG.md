@@ -2239,12 +2239,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   sign-in's too) is named with the product's prefix, since cookies do not isolate by port; the
   source check trusts the configured public origins, or on a fresh install the request's own origin
   (the new `RequestOrigin::is`, `RequestOrigin::scheme` and `PublicSiteOrigins::contains` in
-  `aster_forge_utils`), and `BrowserSessions::new(sessions, public_origins)` replaces the policy
-  struct;
+  `aster_forge_utils`), and `BrowserSessions::new(sessions, public_origins, prefix)` replaces the
+  policy struct: `BrowserRequest` carries the request's `RequestOrigin`, and the product renders
+  the answers with `BrowserSessions::transport(&request_origin)` (the CSRF cookie's name for the
+  page: `BrowserSessions::csrf_cookie_name(&request_origin)`). A `RequestOrigin` keeps the
+  connection's (or trusted proxy's) scheme when the `Host` is missing or unparsable;
   `response_headers` adds `Cache-Control: no-store` (`NO_STORE`) to every response carrying them.
   Over plain HTTP the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are
-  the same. The CORS middleware's same-origin pass reads the client-address middleware's
-  `RequestOrigin` from the request's extensions; `RuntimeCorsConfig::request_origin` is removed.
+  the same. The CORS middleware's same-origin pass is the new
+  `RuntimeCorsPolicy::public_origins` (the product's public origins setting; with none configured
+  the policy decides every request), never the request's `Host`: a DNS-rebinding page sends a
+  matching `Origin` and `Host`. `RuntimeCorsConfig::request_origin` is removed; every
+  `RuntimeCorsPolicy` literal gains the field.
   `aster_forge_middleware::csrf` and its Actix and Axum adapters are removed: the source
   check (`RequestSourceMode`) moved into `aster_forge_auth::browser` (`OwnOrigin` is gone), and products
   call `BrowserSessions` instead of `ensure_double_submit_token`, `ensure_request_source_allowed`

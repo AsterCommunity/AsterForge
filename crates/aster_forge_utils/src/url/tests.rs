@@ -344,7 +344,7 @@ fn for_request_picks_the_named_origin_else_the_first() {
         .unwrap();
     let pick = |scheme, host| {
         origins
-            .for_request(&RequestOrigin::of(scheme, host))
+            .for_request(&RequestOrigin::of(scheme, Some(host)))
             .map(|origin| origin.as_str().to_owned())
     };
 
@@ -398,7 +398,7 @@ fn the_http_scheme_predicate_takes_http_and_https() {
 
 #[test]
 fn a_request_origin_compares_and_names_its_scheme_only() {
-    let origin = RequestOrigin::of("https", "Forge.Example.com:443");
+    let origin = RequestOrigin::of("https", Some("Forge.Example.com:443"));
     assert!(origin.is("https://forge.example.com"));
     assert!(
         origin.is("https://forge.example.com:443"),
@@ -408,11 +408,19 @@ fn a_request_origin_compares_and_names_its_scheme_only() {
     assert!(!origin.is("https://forge.example.com:8443"));
     assert_eq!(origin.scheme(), Some(crate::net::Scheme::Https));
     assert_eq!(
-        RequestOrigin::of("http", "lan.box:8080").scheme(),
+        RequestOrigin::of("HTTP", Some("lan.box:8080")).scheme(),
         Some(crate::net::Scheme::Http)
     );
-    assert!(!RequestOrigin::NONE.is("https://forge.example.com"));
-    assert_eq!(RequestOrigin::NONE.scheme(), None);
+    for host in [None, Some("not a host")] {
+        let nameless = RequestOrigin::of("https", host);
+        assert!(!nameless.is("https://forge.example.com"), "{host:?}");
+        assert_eq!(
+            nameless.scheme(),
+            Some(crate::net::Scheme::Https),
+            "{host:?}: the scheme stays without an origin"
+        );
+    }
+    assert_eq!(RequestOrigin::of("ftp", Some("a.test")).scheme(), None);
 }
 
 #[test]

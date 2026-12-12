@@ -91,8 +91,8 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → client address → request ID → security headers → CORS → IP limit → handler。短路响应仍经过外层 request ID、安全头和 metrics。
 - 需要从 extensions 读取产品状态或 recorder 时，把 `Extension(...)` 放在相应 middleware 外层。metrics 从 `SharedMetricsRecorder` extension 读取 recorder；缺失或 disabled 时透传。使用 `Router::layer` 可以同时统计 fallback 请求；matched pattern 优先，未知路径使用低基数标签。
 - `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` + credentials 会反射具体 origin，不发送 `*`。
-- 同源放行只看 `ClientAddressMiddleware` 放进请求扩展的 `RequestOrigin`：Axum 把 client address 层放在 CORS 外层（`.layer` 后加的先执行），没装时没有同源放行。
-- CORS policy/request-origin 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CORS 校验错误交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
+- 同源放行只看策略的 `public_origins`（产品配置的公开地址，`PublicSiteOrigins::contains`，默认端口等于不写）：从不和请求自己的 `Host` 或 `RequestOrigin` 比较（DNS rebinding 的页面能让 `Origin` 和 `Host` 一致），没配置公开地址时没有同源放行，由策略决定。
+- CORS policy 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CORS 校验错误交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - `client_ip::axum::client_address` 从 `ConnectInfo<SocketAddr>` 读 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。IP 限流按它存下的 `ClientAddress` 计数（见下文 Client address），没装这个中间件时 IP 限流回 500。
 - `IpRateLimitConfig::new(enforcement: RateLimitEnforcement, &gcra_limiter, tier: RateLimitTier, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也不读地址或 key。
 - 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读传给 `GcraLimiter::new` 的时间来源。
@@ -144,7 +144,7 @@ cargo check -p aster_forge_middleware --example actix_middleware --features metr
 
 Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客户端地址（`ClientAddressMiddleware`，可信代理只在这里解析）→ 可选 metrics → request ID → security headers → CORS → Rate Limit → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
 
-代理头只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 读一次：它解析客户端地址（`ClientAddress`）和请求的源站（`RequestOrigin`，连接的 scheme 和 `Host`，可信代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`；#737，`aster_forge_auth` 的邮件链接按它选已配置的公开源站），其他中间件不读；CORS 从请求扩展里读这个 `RequestOrigin`，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
+代理头只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 读一次：它解析客户端地址（`ClientAddress`）和请求的源站（`RequestOrigin`，连接的 scheme 和 `Host`，可信代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`；#737，`aster_forge_auth` 的邮件链接按它选已配置的公开源站），其他中间件不读（CORS 的同源放行是策略里配置的公开地址，不读它），所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
 
 ## Rate Limit
 
@@ -461,7 +461,7 @@ Forge 负责产品无关的 Actix CORS 机械行为：
 
 - 读取 `Origin`。
 - 策略未启用或没有有效允许来源时，在解析 `Origin` 前原样透传请求。
-- 判断 same-origin、preflight 和普通跨源请求。
+- 放行产品配置的公开地址（same-origin），判断 preflight 和普通跨源请求。
 - 校验 `Access-Control-Request-Method` 与 `Access-Control-Request-Headers`；header 名匹配不区分大小写（配置里的 `Content-Type` 能匹配 preflight 请求的 `content-type`）。
 - 应用 `Access-Control-Allow-Origin`、`Access-Control-Allow-Credentials`、`Access-Control-Allow-Methods`、`Access-Control-Allow-Headers`、`Access-Control-Max-Age`、`Access-Control-Expose-Headers`。
 - 维护 `Vary`。

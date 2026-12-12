@@ -53,6 +53,11 @@ pub struct RuntimeCorsPolicy {
     pub allow_credentials: bool,
     /// Browser preflight cache duration.
     pub max_age_secs: u64,
+    /// The product's configured public origins (the pages it serves itself): a request whose
+    /// `Origin` is one of them passes without a policy match. The request's own `Host` never
+    /// counts (a DNS-rebinding page sends a matching `Origin` and `Host`), so with none configured
+    /// the policy decides every request.
+    pub public_origins: aster_forge_utils::url::PublicSiteOrigins,
 }
 
 impl RuntimeCorsPolicy {
@@ -135,6 +140,7 @@ mod inherited_credentials_regression {
             allowed_origins: CorsAllowedOrigins::List(vec!["https://allowed.test".into()]),
             allow_credentials: false,
             max_age_secs: 60,
+            public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
         };
         let mut headers = http::HeaderMap::new();
         headers.append(

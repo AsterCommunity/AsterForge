@@ -84,8 +84,9 @@ impl CookieTransport {
     /// HTTPS when the request's scheme is `https`, plain HTTP when it is `http`: a configured
     /// public origin ([`PublicSiteOrigins::for_request`]) matches only the identical origin, so
     /// the request's own scheme decides, configured or not, and nothing is refused on a fresh
-    /// install or over plain HTTP (the operator's choice). A request that names no origin (no
-    /// `Host`) takes the first configured origin's scheme, plain HTTP with none.
+    /// install or over plain HTTP (the operator's choice). The scheme is the connection's (or a
+    /// trusted proxy's) even when the `Host` is missing or unparsable; only a forwarded scheme
+    /// other than `http` and `https` takes the first configured origin's, plain HTTP with none.
     #[must_use]
     pub fn for_request(
         request: &RequestOrigin,

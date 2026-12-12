@@ -247,9 +247,31 @@ fn each_request_gets_the_attributes_of_the_origin_it_came_in_on() {
             },
         );
     assert!(secure(proxied, &both).ends_with("Secure"));
-    // No `Host`: the first configured origin's scheme, plain with none.
-    assert!(secure(request_origin(net::Scheme::Http, None), &both).ends_with("Secure"));
-    assert!(!secure(request_origin(net::Scheme::Https, None), &none).ends_with("Secure"));
+    // No `Host`, or an unparsable one: still the connection's scheme, not a configured one.
+    for host in [None, Some("not a host")] {
+        assert!(
+            !secure(request_origin(net::Scheme::Http, host), &both).ends_with("Secure"),
+            "{host:?}"
+        );
+        assert!(
+            secure(request_origin(net::Scheme::Https, host), &none).ends_with("Secure"),
+            "{host:?}"
+        );
+    }
+    // A trusted proxy's unknown scheme: the first configured origin's, plain with none.
+    let unknown = net::TrustedProxies::parse(&["10.0.0.0/8"])
+        .expect("proxies")
+        .request_origin(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2)),
+            net::OriginFields {
+                scheme: net::Scheme::Http,
+                host: Some("drive.example.com"),
+                forwarded_proto: Some("wss"),
+                forwarded_host: None,
+            },
+        );
+    assert!(secure(unknown.clone(), &both).ends_with("Secure"));
+    assert!(!secure(unknown, &none).ends_with("Secure"));
 }
 
 #[test]

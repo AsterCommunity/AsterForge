@@ -35,6 +35,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 allowed_origins: CorsAllowedOrigins::List(vec!["http://localhost:5173".into()]),
                 allow_credentials: true,
                 max_age_secs: 600,
+                // The product's public origins setting: its own pages pass without a policy match.
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |_| false,
@@ -55,7 +57,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .allowed_methods(["GET", "POST", "OPTIONS"])
     .allowed_headers(["content-type", "x-csrf-token"])
-    // A same-origin request passes: the client-address middleware's `RequestOrigin`.
     .exposed_headers(["x-request-id"]);
     // The process's one time source, built once: the same `Arc` goes to
     // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).

@@ -1,9 +1,10 @@
 //! Sign-out from the tokens a browser holds (#732): the session the access token names, or, the
 //! access token expired, the one its refresh token names.
 
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::transaction::{InTransaction, with_transaction};
+use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
+use sea_orm::{ColumnTrait as _, DbErr, EntityTrait as _, QueryFilter as _};
 
 use super::Sessions;
 use super::entity::{self as session, Column};
@@ -53,19 +54,30 @@ impl Sessions {
             if claims.sub != locked.public_id() {
                 return Ok(false);
             }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-            )]
-            let revoked = session::Entity::update_many()
-                .col_expr(Column::RevokedAt, Expr::value(Some(now)))
-                .filter(Column::Id.eq(claims.sid.as_str()))
-                .filter(Column::AccountId.eq(account.get()))
-                .filter(Column::RevokedAt.is_null())
-                .exec(&txn)
-                .await?;
-            Ok(revoked.rows_affected == 1)
+            Ok(revoke_row(&txn, claims.sid.as_str(), account, now).await?)
         })
         .await
     }
+}
+
+/// Revokes the session `id` of `account` unless it is already revoked, under the account lock the
+/// caller's transaction holds; whether it did.
+async fn revoke_row(
+    txn: &impl InTransaction,
+    id: &str,
+    account: AccountId,
+    now: DateTime<Utc>,
+) -> std::result::Result<bool, DbErr> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one session by its full primary key, fenced on its account and revoked_at, under the account lock the caller holds"
+    )]
+    let revoked = session::Entity::update_many()
+        .col_expr(Column::RevokedAt, Expr::value(Some(now)))
+        .filter(Column::Id.eq(id))
+        .filter(Column::AccountId.eq(account.get()))
+        .filter(Column::RevokedAt.is_null())
+        .exec(txn)
+        .await?;
+    Ok(revoked.rows_affected == 1)
 }

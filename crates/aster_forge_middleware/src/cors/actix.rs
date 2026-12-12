@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use actix_web::{
-    Error, HttpMessage as _, HttpResponse,
+    Error, HttpResponse,
     body::{EitherBody, MessageBody},
     dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
     http::{
@@ -19,8 +19,6 @@ use actix_web::{
     },
 };
 use futures::future::{LocalBoxFuture, Ready, ok};
-
-use aster_forge_utils::url::RequestOrigin;
 
 use crate::cors::{CorsDecision, CorsSettings};
 use crate::cors::{CorsMiddlewareError, CorsMiddlewareErrorKind, CorsRejection, RuntimeCorsPolicy};
@@ -187,19 +185,11 @@ where
             if !policy.enforces_requests() {
                 return Ok(svc.call(req).await?.map_into_left_body());
             }
-            // The client-address middleware's origin of the request: a same-origin request
-            // passes without a policy match. Without that middleware, no bypass.
-            let request_origin = req.extensions().get::<RequestOrigin>().cloned();
             let headers = to_http_headers(req.headers(), CorsMiddlewareErrorKind::InvalidRequest)
                 .map_err(|error| (config.map_error)(error))?;
-            let decision = crate::cors::evaluate(
-                req.method().as_str(),
-                &headers,
-                request_origin.as_ref(),
-                &policy,
-                &config.settings,
-            )
-            .map_err(|error| (config.map_error)(error))?;
+            let decision =
+                crate::cors::evaluate(req.method().as_str(), &headers, &policy, &config.settings)
+                    .map_err(|error| (config.map_error)(error))?;
             match decision {
                 CorsDecision::Pass => Ok(svc.call(req).await?.map_into_left_body()),
                 CorsDecision::Reject(reason) => {
