@@ -359,7 +359,7 @@ impl HttpExporter {
                     u64::try_from(now.timestamp()).unwrap_or_default(),
                     Ordering::Relaxed,
                 );
-                if self.export_failing.recovered() {
+                if self.export_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
                     aster_forge_logging::info!("OTLP metrics export recovered");
                 }
             }
@@ -368,7 +368,7 @@ impl HttpExporter {
                     .inner
                     .failures
                     .fetch_add(1, Ordering::Relaxed);
-                if self.export_failing.failed() {
+                if self.export_failing.failed() == aster_forge_logging::FailureRun::Started {
                     aster_forge_logging::warn!(
                         error = error as &dyn std::error::Error,
                         "OTLP metrics export failed; retrying with the next snapshot"

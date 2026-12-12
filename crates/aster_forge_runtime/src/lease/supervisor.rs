@@ -593,7 +593,7 @@ async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
 
         let acquire = match store.try_acquire(claim).await {
             Ok(acquire) => {
-                if acquire_failures.recovered() {
+                if acquire_failures.recovered() == aster_forge_logging::Recovery::RunEnded {
                     aster_forge_logging::info!("runtime lease acquisition recovered");
                 }
                 acquire
@@ -678,7 +678,7 @@ async fn supervise_runtime_lease<Store, StartFn, Workload, StopFn, StopFut>(
 /// Logs one acquisition failure, edge-triggered (#294 P3): the first of a run at WARN, repeats
 /// at DEBUG.
 fn log_acquire_failure(acquire_failures: &FailureEdge, error: &(dyn std::error::Error + 'static)) {
-    if acquire_failures.failed() {
+    if acquire_failures.failed() == aster_forge_logging::FailureRun::Started {
         aster_forge_logging::warn!(
             error,
             "runtime lease acquisition failed; retrying after the standby interval"

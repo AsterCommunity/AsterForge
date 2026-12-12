@@ -490,7 +490,7 @@ pub(super) fn report_reload_failure(
     operation: &'static str,
 ) {
     let chain = EscapedChain::new(error);
-    if edge.failed() {
+    if edge.failed() == aster_forge_logging::FailureRun::Started {
         aster_forge_logging::warn!(
             error = ?chain,
             operation,
@@ -507,7 +507,7 @@ pub(super) fn report_reload_failure(
 
 /// A reload, reconcile or check succeeded: the end of a failure run is INFO.
 pub(super) fn report_reload_success(edge: &FailureEdge) {
-    if edge.recovered() {
+    if edge.recovered() == aster_forge_logging::Recovery::RunEnded {
         aster_forge_logging::info!("runtime config reload recovered");
     }
 }

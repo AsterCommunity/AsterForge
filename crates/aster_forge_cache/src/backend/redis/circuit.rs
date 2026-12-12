@@ -3,6 +3,8 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use aster_forge_logging::{FailureRun, Recovery};
+
 /// Why a Redis operation gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum RedisFailure {
@@ -54,9 +56,10 @@ impl RedisAvailability {
         }
     }
 
-    /// Opens (or reopens) the circuit for `cooldown` and starts a new epoch; `true` only when it
-    /// was closed, so an outage reports one opening however many operations fail.
-    pub(super) fn mark_failure(&self, now: Instant, cooldown: Duration) -> bool {
+    /// Opens (or reopens) the circuit for `cooldown` and starts a new epoch;
+    /// [`FailureRun::Started`] only when it was closed, so an outage reports one opening however
+    /// many operations fail.
+    pub(super) fn mark_failure(&self, now: Instant, cooldown: Duration) -> FailureRun {
         let mut guard = self.lock_state();
         let (state, epoch) = &mut *guard;
         let was_closed = *state == CircuitState::Closed;
@@ -64,20 +67,24 @@ impl RedisAvailability {
             until: now.checked_add(cooldown).unwrap_or(now),
         };
         *epoch = epoch.wrapping_add(1);
-        was_closed
+        if was_closed {
+            FailureRun::Started
+        } else {
+            FailureRun::Continued
+        }
     }
 
-    /// Closes the circuit after a success admitted in `admitted`; `true` only when that closed
-    /// an open or probing circuit, so recovery reports once. A success admitted before the
-    /// latest opening is stale (its request may have left before the outage) and changes
-    /// nothing: its caller still gets the answer, but the circuit keeps its cooldown.
-    pub(super) fn mark_success(&self, admitted: CircuitEpoch) -> bool {
+    /// Closes the circuit after a success admitted in `admitted`; [`Recovery::RunEnded`] only
+    /// when that closed an open or probing circuit, so recovery reports once. A success admitted
+    /// before the latest opening is stale (its request may have left before the outage) and
+    /// changes nothing: its caller still gets the answer, but the circuit keeps its cooldown.
+    pub(super) fn mark_success(&self, admitted: CircuitEpoch) -> Recovery {
         let mut guard = self.lock_state();
         let (state, epoch) = &mut *guard;
-        if admitted.0 != *epoch {
-            return false;
+        if admitted.0 != *epoch || std::mem::take(state) == CircuitState::Closed {
+            return Recovery::Unchanged;
         }
-        std::mem::take(state) != CircuitState::Closed
+        Recovery::RunEnded
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, (CircuitState, u64)> {
