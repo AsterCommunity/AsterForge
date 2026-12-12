@@ -85,7 +85,10 @@ impl<H: AccountHooks> AccountFlows<H> {
             }
         };
         if new.evidence == ProviderEvidence::Authoritative {
-            inner.accounts.prove_address_in(&mut held).await?;
+            inner
+                .accounts
+                .write_in(&mut held, &crate::accounts::lifecycle::Write::Prove)
+                .await?;
         }
         let account = held.account().clone();
         inner
@@ -126,7 +129,10 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(());
         }
         let inner = &self.inner;
-        inner.accounts.prove_address_in(held).await?;
+        inner
+            .accounts
+            .write_in(held, &crate::accounts::lifecycle::Write::Prove)
+            .await?;
         let account = held.account().clone();
         inner
             .audit_owner_in(

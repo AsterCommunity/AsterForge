@@ -297,7 +297,9 @@ impl<H: AccountHooks> Inner<H> {
         {
             return self.refuse(held, &account, context).await;
         }
-        self.accounts.prove_address_in(&mut held).await?;
+        self.accounts
+            .write_in(&mut held, &crate::accounts::lifecycle::Write::Prove)
+            .await?;
         let subject = VerificationSubject::account_of(held.auth())?;
         let cooling = held.advance::<Cooldown>();
         self.cooldowns

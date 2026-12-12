@@ -220,7 +220,10 @@ async fn check_email_code<P: SignInPurpose>(
         return Ok(SecondFactorOutcome::Rejected);
     }
     if matches!(pending.held.account().standing(), EmailStanding::Assumed) {
-        offered.accounts.prove_address_in(&mut pending.held).await?;
+        offered
+            .accounts
+            .write_in(&mut pending.held, &crate::accounts::lifecycle::Write::Prove)
+            .await?;
     }
     Ok(SecondFactorOutcome::Accepted)
 }

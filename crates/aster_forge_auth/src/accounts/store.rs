@@ -258,22 +258,6 @@ impl AccountStore {
         holds::hold(&taken.auth.transaction(), username, until).await
     }
 
-    /// Marks the held account's address as proven, at the time of its lock: the activation of an
-    /// account awaiting it (the account flows), or an accepted email code to an assumed address.
-    /// The account may sign in from then on, its status allowing.
-    #[cfg(feature = "flows")]
-    pub(crate) async fn prove_address_in<H: crate::accounts::held::sealed::HoldsAccount>(
-        &self,
-        held: &mut H,
-    ) -> Result<()> {
-        let (id, at) = (held.held().id(), held.read_at());
-        rows::set_proven(&held.transaction(), id, at).await?;
-        let account = held.held_mut();
-        account.standing = EmailStanding::Proven { at };
-        account.registration_expires_at = None;
-        Ok(())
-    }
-
     /// Sets the held account's password by a password reset, at the time of its lock: the hash,
     /// no password change due, the address proven (the mail proved it: an account awaiting
     /// activation leaves its registration window, so the removal leaves it alone), and the access

@@ -26,6 +26,10 @@ pub(in crate::accounts) enum RowWrite<'a> {
     Activate,
     /// Another username.
     Rename(&'a str),
+    /// The address is proven now (the row write's `now`), and the registration window ends.
+    Prove,
+    /// The access review after a password reset is finished.
+    FinishAccessReview,
     /// The account changed its own password: its hash, no change due.
     OwnPassword(&'a PasswordHash),
     /// The address an email change awaits confirmation for, or none.
@@ -70,6 +74,19 @@ pub(in crate::accounts) async fn write(
                     ),
                 RowWrite::Rename(username) => {
                     update.col_expr(Column::Username, Expr::value(*username))
+                }
+                RowWrite::Prove => update
+                    .col_expr(
+                        Column::EmailStanding,
+                        Expr::value(StandingKind::Proven.as_str()),
+                    )
+                    .col_expr(Column::EmailProvenAt, Expr::value(now))
+                    .col_expr(
+                        Column::RegistrationExpiresAt,
+                        Expr::value(Option::<DateTime<Utc>>::None),
+                    ),
+                RowWrite::FinishAccessReview => {
+                    update.col_expr(Column::AccessReviewDue, Expr::value(false))
                 }
                 RowWrite::PendingEmail(address) => update.col_expr(
                     Column::PendingEmail,
