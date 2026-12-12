@@ -8,7 +8,7 @@ use std::pin::Pin;
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding};
 use aster_forge_auth::credentials::{
-    DEFAULT_MAX_PASSWORD_BYTES, NewPasswordError, NewPasswordHash,
+    NewPasswordError, NewPasswordHash, PasswordRejected, PasswordRuleViolation,
 };
 use aster_forge_auth::flows::{AdminOutcome, FlowError};
 use aster_forge_auth::mfa::{RecoveryCodeCount, SecondFactorBudget};
@@ -24,7 +24,6 @@ use aster_forge_auth::tokens::{
 };
 use aster_forge_cache::{GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy};
 use aster_forge_utils::reverse_dns::ReverseDns;
-use aster_forge_validation::identity::password::PasswordPolicy;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::reset::confirm_reset;
@@ -810,33 +809,34 @@ pub(super) async fn temporary_password(world: &World) -> NewPasswordHash {
         .expect("hash")
 }
 
-/// The verifier's password policy refuses a new password before any hash, counting the code
-/// points of its NFC form, within the bytes a sign-in reads. An accepted password is hashed as
-/// typed: it signs in with exactly what was typed, not with its NFC form.
+/// The password policy refuses a new password before any hash: too short, too long, a control
+/// character, anything outside ASCII. An accepted password is hashed as typed and signs in with
+/// exactly what was typed.
 pub(super) async fn new_passwords_meet_the_policy_and_are_hashed_as_typed(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    let refused = PasswordPolicy::default().rejected();
-    // 120 Hangul syllables typed as conjoining jamo: 120 code points in NFC, but 1080 bytes as
-    // typed, over the 1024 a sign-in reads.
-    let jamo = "\u{1100}\u{1161}\u{11a8}".repeat(120);
-    assert!(jamo.len() > DEFAULT_MAX_PASSWORD_BYTES.get::<usize>());
-    for password in ["密码好", "seven c", &"x".repeat(129), &jamo] {
+    let refused = world.credentials.password_policy().check("").unwrap_err();
+    for password in [
+        "密码好",
+        "密码好密码好密码好",
+        "seven c",
+        &"x".repeat(129),
+        "password\u{7}",
+    ] {
         assert!(
             matches!(
                 world.credentials.hash_new_password(password).await,
                 Err(NewPasswordError::Rejected(rejected)) if rejected == refused
             ),
-            "{} code points as typed",
-            password.chars().count()
+            "{password:?}"
         );
     }
 
-    // Eight letters typed decomposed: 16 code points as typed, 8 in NFC.
-    let typed = "e\u{301}".repeat(8);
+    // Spaces are characters like any other.
+    let typed = " correct horse ";
     let hash = world
         .credentials
-        .hash_new_password(&typed)
+        .hash_new_password(typed)
         .await
         .expect("within the policy");
     let (flows, _worker) = world.flows();
@@ -851,38 +851,85 @@ pub(super) async fn new_passwords_meet_the_policy_and_are_hashed_as_typed(backen
         .await,
         (AdminOutcome::Done, true)
     );
-    assert!(super::reset::signs_in(&world, "user6", &typed).await);
-    assert!(!super::reset::signs_in(&world, "user6", &"\u{e9}".repeat(8)).await);
+    assert!(super::reset::signs_in(&world, "user6", typed).await);
+    assert!(!super::reset::signs_in(&world, "user6", typed.trim()).await);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// The policy guards new passwords only: a stored password longer than the policy's maximum (set
-/// before the policy, or imported) still signs in with exactly what was typed.
-pub(super) async fn a_stored_long_password_still_signs_in(backend: Backend) {
+/// The policy guards new passwords only; a sign-in applies none. Stored passwords the policy
+/// would now refuse (set before it, or imported) still sign in with exactly what was typed:
+/// longer than its maximum, or with characters outside ASCII.
+pub(super) async fn stored_passwords_outside_the_policy_still_sign_in(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    let long = "x".repeat(200);
-    assert!(matches!(
-        world.credentials.hash_new_password(&long).await,
-        Err(NewPasswordError::Rejected(_))
-    ));
-    let stored = aster_forge_auth::accounts::test_support::new_password_hash(
-        hasher().hash_password(&long).await.expect("hash"),
-    );
     let (flows, _worker) = world.flows();
-    seed(&world.db, 7, "assumed", "active").await;
+    for (id, stored) in [(7, "x".repeat(200)), (8, "密码好".to_owned())] {
+        assert!(matches!(
+            world.credentials.hash_new_password(&stored).await,
+            Err(NewPasswordError::Rejected(_))
+        ));
+        let hash = aster_forge_auth::accounts::test_support::new_password_hash(
+            hasher().hash_password(&stored).await.expect("hash"),
+        );
+        seed(&world.db, id, "assumed", "active").await;
+        assert_eq!(
+            administer(
+                &world,
+                &flows,
+                id,
+                AdminChange::TemporaryPassword(&hash, OtherWaysIn::Keep)
+            )
+            .await,
+            (AdminOutcome::Done, true)
+        );
+        assert!(super::reset::signs_in(&world, &format!("user{id}"), &stored).await);
+    }
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A product rule asking for a digit.
+fn needs_digit(password: &str) -> Result<(), PasswordRuleViolation> {
+    if password.bytes().any(|byte| byte.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err(PasswordRuleViolation::new("needs_digit"))
+    }
+}
+
+/// The request validator's check (`password_policy()`) and the hash (`hash_new_password`) give
+/// the same answer, with and without the product's rule.
+pub(super) async fn the_validator_and_the_hash_agree(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let with_rule = world.credentials.clone().with_password_rule(needs_digit);
+    for verifier in [&world.credentials, &with_rule] {
+        for password in ["password", "password1", "short", "密码好密码好密码好"] {
+            let checked = verifier.password_policy().check(password);
+            let hashed = verifier.hash_new_password(password).await;
+            match (checked, hashed) {
+                (Ok(()), Ok(_)) => {}
+                (Err(rejected), Err(NewPasswordError::Rejected(hashed))) => {
+                    assert_eq!(rejected, hashed, "{password:?}");
+                }
+                (checked, hashed) => panic!("{password:?}: {checked:?} vs {hashed:?}"),
+            }
+        }
+    }
     assert_eq!(
-        administer(
-            &world,
-            &flows,
-            7,
-            AdminChange::TemporaryPassword(&stored, OtherWaysIn::Keep)
-        )
-        .await,
-        (AdminOutcome::Done, true)
+        with_rule.password_policy().check("password"),
+        Err(PasswordRejected::Rule(PasswordRuleViolation::new(
+            "needs_digit"
+        )))
     );
-    assert!(super::reset::signs_in(&world, "user7", &long).await);
+    assert!(
+        world
+            .credentials
+            .password_policy()
+            .check("password")
+            .is_ok()
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

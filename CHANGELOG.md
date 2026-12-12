@@ -2133,20 +2133,26 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
-- **A password policy in NFC code points, enforced where Forge hashes a new password (breaking,
-  #736)** — `aster_forge_validation::identity::password::PasswordPolicy` counts a new password's
-  Unicode code points after NFC normalization, 8 to 128 (`Default`), and refuses with one
-  `PasswordRejected { min, max }`. NFC is for counting only: the password is hashed and verified
-  as typed. There is one policy, `PasswordPolicy::default()`, used by
-  `CredentialVerifier::hash_new_password(password)`, which now returns `Result<NewPasswordHash, NewPasswordError>`, with
+- **A password policy, enforced where Forge hashes a new password (breaking, #736)** —
+  `aster_forge_auth::credentials::PasswordPolicy` is Forge's floor, always enforced: 8 to 128
+  printable ASCII characters (`0x20` to `0x7E`; control characters and anything outside ASCII
+  are refused), then the product's one optional rule, given at startup with
+  `CredentialVerifier::with_password_rule(fn(&str) -> Result<(), PasswordRuleViolation>)` (a
+  stable code the product maps to its message). A refusal is `PasswordRejected::Floor { min, max
+  }` or `PasswordRejected::Rule(PasswordRuleViolation)`. The password is hashed and verified as
+  typed, and sign-in applies no rule: stored passwords set before it (non-ASCII, longer) still
+  sign in. Request validators check with `CredentialVerifier::password_policy()`, the one way to
+  reach the floor and the rule. `CredentialVerifier::hash_new_password(password)` checks it and
+  now returns `Result<NewPasswordHash, NewPasswordError>`, with
   `NewPasswordError::{Rejected(PasswordRejected), Work(PasswordWorkError)}` (was
-  `Result<Option<NewPasswordHash>, PasswordWorkError>`, `None` over the byte limit).
+  `Result<Option<NewPasswordHash>, PasswordWorkError>`, `None` over the byte limit; a policy
+  password is at most 128 bytes, well inside the 1024-byte sign-in cap).
   `NewRegistration::password` and `NewAccount::password` are `&NewPasswordHash` (were
   `&PasswordHash`), so registration and administrator creation can no longer skip the policy;
   tests make one with `accounts::test_support::new_password_hash`. `PasswordChange` and
   `PasswordReset` answer `PasswordRejected(PasswordRejected)` instead of `PasswordTooLong`.
   Products delete their own byte-counting length checks, pre-check with
-  `PasswordPolicy::default().check(..)`, and map `PasswordRejected` to one code. Removed:
+  `verifier.password_policy().check(..)`, and map `PasswordRejected` to their codes. Removed:
   `CredentialLimits` and `CredentialVerifier::with_limits` (no product set other limits; the
   verifier always uses `DEFAULT_MAX_IDENTIFIER_BYTES` and `DEFAULT_MAX_PASSWORD_BYTES`).
 

@@ -12,9 +12,8 @@ use super::error::FlowError;
 use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner};
-use aster_forge_validation::identity::password::{PasswordPolicy, PasswordRejected};
 
-use crate::credentials::{NewPasswordError, NewPasswordHash};
+use crate::credentials::{NewPasswordError, NewPasswordHash, PasswordRejected};
 use crate::sessions::{IssuedSession, PasswordChangeProof, Recency, SessionLock, Sessions};
 use crate::stage::{NoAccount, Open, Token};
 use crate::tokens::TokenLifetimes;
@@ -39,8 +38,8 @@ pub enum PasswordChange {
     /// The new password is the current one, as typed: the two inputs are compared before the
     /// current one is checked. Nothing was checked or written.
     SamePassword,
-    /// The new password is outside the password policy (`PasswordPolicy::default()`), checked
-    /// before the current password is: nothing was hashed, recorded or written.
+    /// The verifier's password policy refused the new password, checked before the current
+    /// password is: nothing was hashed, recorded or written.
     PasswordRejected(PasswordRejected),
     /// The session ended, the account may no longer sign in, its password or sessions changed
     /// meanwhile, or the sign-in is not recent: confirm who you are
@@ -176,7 +175,7 @@ impl<H: AccountHooks> Inner<H> {
         };
         // The cheap check before the current password's hash: a new password the policy refuses
         // costs no Argon2 and no backoff record.
-        if let Err(rejected) = PasswordPolicy::default().check(request.new) {
+        if let Err(rejected) = self.credentials.password_policy().check(request.new) {
             return Ok(PasswordChange::PasswordRejected(rejected));
         }
         // The lock below refuses a session whose version moved since its proof: a change, a

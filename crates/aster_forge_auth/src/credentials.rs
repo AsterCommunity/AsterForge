@@ -1,7 +1,7 @@
 //! Local passwords: password-hash execution (feature `password`), and with feature `credentials`
 //! the login failure backoff, the identifiers it keys on, and the one local-password entry point
 //! (`CredentialVerifier`): identifier parsing, the backoff check, the lookup, one hash (a dummy for
-//! unknown accounts), then the account.
+//! unknown accounts), then the account; and the rule new passwords meet (`PasswordPolicy`).
 
 #[cfg(feature = "credentials")]
 mod identifier;
@@ -9,6 +9,8 @@ mod identifier;
 mod login_backoff;
 #[cfg(feature = "password")]
 mod password;
+#[cfg(feature = "credentials")]
+mod password_policy;
 #[cfg(feature = "credentials")]
 mod verifier;
 
@@ -24,6 +26,8 @@ pub use login_backoff::{
 pub use password::{
     DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
 };
+#[cfg(feature = "credentials")]
+pub use password_policy::{PasswordPolicy, PasswordRejected, PasswordRuleViolation};
 #[cfg(feature = "flows")]
 pub use verifier::NewPasswordError;
 #[cfg(feature = "accounts")]

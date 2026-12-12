@@ -11,9 +11,8 @@ use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, MailFlow, 
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AccountLock, AccountStore, Held};
-use aster_forge_validation::identity::password::PasswordRejected;
 
-use crate::credentials::{NewPasswordError, PasswordHash};
+use crate::credentials::{NewPasswordError, PasswordHash, PasswordRejected};
 use crate::sign_in::FirstFactor;
 use crate::stage::{Cooldown, Identity, NoAccount, Open, Token};
 use crate::verification::{CooldownSubject, FoundLink, LinkSecret, VerificationSubject};
@@ -41,8 +40,7 @@ pub enum ResetPreview {
 pub enum PasswordReset {
     /// The password is set; see [`ResetDone`].
     Reset(ResetDone),
-    /// The new password is outside the password policy (`PasswordPolicy::default()`): nothing
-    /// was written.
+    /// The verifier's password policy refused the new password: nothing was written.
     PasswordRejected(PasswordRejected),
     /// "Link not valid": unknown, used, expired or superseded; or the account is disabled, has
     /// another address now, is past its registration window, the product does not admit it, or

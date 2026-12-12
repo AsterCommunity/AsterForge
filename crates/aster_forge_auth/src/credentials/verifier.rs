@@ -3,10 +3,11 @@
 use std::future::Future;
 use std::sync::Arc;
 
+#[cfg(feature = "flows")]
+use crate::credentials::PasswordRejected;
+use crate::credentials::{PasswordPolicy, PasswordRuleViolation};
 use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
-#[cfg(feature = "flows")]
-use aster_forge_validation::identity::password::{PasswordPolicy, PasswordRejected};
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::password::StoredHashCheck;
@@ -321,6 +322,7 @@ impl<E> CredentialError<E> {
 pub struct CredentialVerifier<P> {
     hasher: PasswordHashRuntime,
     backoff: LoginBackoff,
+    password_policy: PasswordPolicy,
     dummy_hash: Arc<str>,
     identifiers: P,
 }
@@ -336,12 +338,11 @@ impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
 }
 
 /// A new password's hash that the verifier made after checking the password against the
-/// [`PasswordPolicy`](aster_forge_validation::identity::password::PasswordPolicy) and the
-/// password limit a sign-in checks
+/// verifier's [`PasswordPolicy`] (Forge's floor of 8 to 128 printable ASCII characters, then the
+/// product's rule)
 /// (`CredentialVerifier::hash_new_password`, feature `flows`): the only kind of hash an
 /// account's password is set to (a registration, an administrator's new account or temporary
-/// password, a reset, a change), so no path sets a password the policy refuses or
-/// its sign-in would refuse unhashed. `Debug` hides it. Outside the crate only the verifier makes
+/// password, a reset, a change), so no path sets a password the policy refuses. `Debug` hides it. Outside the crate only the verifier makes
 /// one (and, for tests, `accounts::test_support::new_password_hash`); inside it, only the
 /// verifier and test code build one from its field. The account lifecycle names it (`accounts`).
 #[cfg(feature = "accounts")]
@@ -365,8 +366,7 @@ impl std::fmt::Debug for NewPasswordHash {
 #[cfg(feature = "flows")]
 #[derive(Debug, thiserror::Error)]
 pub enum NewPasswordError {
-    /// The password is outside the [`PasswordPolicy`] (or longer than the password
-    /// limit a sign-in checks). Nothing was hashed. Map it to one stable client code.
+    /// The verifier's [`PasswordPolicy`] refused it, saying which part. Nothing was hashed.
     #[error("the new password was rejected")]
     Rejected(#[source] PasswordRejected),
     /// The hash workers are closed or failed.
@@ -376,29 +376,25 @@ pub enum NewPasswordError {
 
 #[cfg(feature = "flows")]
 impl<P> CredentialVerifier<P> {
-    /// Checks a new password against the [`PasswordPolicy`] and hashes it, as given,
-    /// with the verifier's runtime, outside any lock. The NFC form is only counted, never hashed:
-    /// the account then signs in with exactly what was typed. The one way to set an account's
+    /// Checks a new password against the verifier's [`PasswordPolicy`] (Forge's floor, then the
+    /// product's rule) and hashes it, as given,
+    /// with the verifier's runtime, outside any lock: the account then signs in with exactly what
+    /// was typed. The one way to set an account's
     /// password: a registration, an administrator's new account or temporary password
     /// (`AdminChange::TemporaryPassword`), a reset and a change all take its
     /// result, so none of them can skip the policy.
     ///
     /// # Errors
     ///
-    /// [`NewPasswordError::Rejected`] when the policy refuses it, or when it is longer than the
-    /// password limit a sign-in checks (possible only for input far from NFC); nothing is hashed.
+    /// [`NewPasswordError::Rejected`] when the policy refuses it; nothing is hashed.
     /// [`NewPasswordError::Work`] when the hash workers are closed or failed.
     pub async fn hash_new_password(
         &self,
         password: &str,
     ) -> Result<NewPasswordHash, NewPasswordError> {
-        let policy = PasswordPolicy::default();
-        // The byte cap first: an unauthenticated body is never normalised past what a sign-in
-        // reads.
-        if !within(password, DEFAULT_MAX_PASSWORD_BYTES) {
-            return Err(NewPasswordError::Rejected(policy.rejected()));
-        }
-        policy.check(password).map_err(NewPasswordError::Rejected)?;
+        self.password_policy
+            .check(password)
+            .map_err(NewPasswordError::Rejected)?;
         self.hasher
             .hash_password(password)
             .await
@@ -431,6 +427,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         Ok(Self {
             hasher,
             backoff,
+            password_policy: PasswordPolicy::FLOOR,
             dummy_hash: Arc::from(dummy_hash.as_str()),
             identifiers,
         })
@@ -440,6 +437,27 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
     #[must_use]
     pub const fn identifier_parser(&self) -> &P {
         &self.identifiers
+    }
+
+    /// Adds the product's one password rule on top of Forge's floor (8 to 128 printable ASCII
+    /// characters, always enforced): its complexity requirements, answering a stable code. Set
+    /// it here, once, at startup; a verifier without one checks the floor alone.
+    #[must_use]
+    pub const fn with_password_rule(
+        mut self,
+        rule: fn(&str) -> Result<(), PasswordRuleViolation>,
+    ) -> Self {
+        self.password_policy = PasswordPolicy::with_rule(rule);
+        self
+    }
+
+    /// The rule new passwords meet: Forge's floor and the product's rule. The one way to reach
+    /// it: a request validator checks a new password with it before the flow does (the flow
+    /// checks again, through `hash_new_password`), and a product checks the passwords of its own
+    /// tables (a `WebDAV` account's) with it.
+    #[must_use]
+    pub const fn password_policy(&self) -> &PasswordPolicy {
+        &self.password_policy
     }
 
     /// The login backoff in use, for paths that share its buckets.
