@@ -10,6 +10,10 @@ pub(super) fn transition_invariants(
     context: &dyn Fn() -> String,
 ) {
     let effects = &transition.effects;
+    // A delivery writes nothing: the allowance, the link and the mail are its own.
+    if let Event::Deliver { .. } = event {
+        return delivery_invariants(state, transition, context);
+    }
     // Only a creation makes an account live from none, and a creation only that.
     match event {
         Event::Create { new, .. } => return creation_invariants(state, new, transition, context),
@@ -127,6 +131,22 @@ pub(super) fn transition_invariants(
 /// Only a reset or an activation spends a link: the one it came by.
 fn spent_link_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
     assert_eq!(effects.spend_link, link_event(event), "{}", context());
+}
+
+/// A delivery goes to a live account its state takes (never one past its registration window,
+/// whose removal waits), and changes nothing of it.
+fn delivery_invariants(state: State, transition: &Transition<'_>, context: &dyn Fn() -> String) {
+    let State::Live(live) = state else {
+        panic!("a delivery goes to a live account: {}", context());
+    };
+    assert_ne!(
+        live.standing,
+        Standing::AwaitingActivation(Window::Ended),
+        "{}",
+        context()
+    );
+    assert_eq!(transition.state, state, "{}", context());
+    assert_eq!(transition.effects, Effects::default(), "{}", context());
 }
 
 /// An event that comes by a mailed link: a reset or an activation.

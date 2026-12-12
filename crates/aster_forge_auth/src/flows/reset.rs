@@ -4,7 +4,6 @@
 use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 
-use super::deliver::eligible;
 use super::error::FlowError;
 use super::execute::Executed;
 use super::hooks::{AccountHooks, MailFlow};
@@ -125,15 +124,23 @@ impl<E> std::fmt::Display for Abort<E> {
     }
 }
 
-/// Whether `account` takes a reset by `found` under `policy`: one a reset is mailed to (the
-/// delivery's rule), the link's address still its own, password sign-in on. The registration
-/// window is judged apart (before the lock by the unlocked clock, under it by the lock's time).
-fn takes_reset(account: &Account, found: &FoundLink, policy: &FlowPolicy) -> bool {
-    eligible(MailFlow::PasswordReset, account)
-        && found
+/// The reset by `found` of `account` (as locked, or as read before the lock) under `policy`,
+/// with the new password's hash once there is one: the facts the lifecycle decides it by.
+fn reset_event<'a>(
+    found: &'a FoundLink,
+    account: &Account,
+    policy: &FlowPolicy,
+    password: Option<&'a NewPasswordHash>,
+) -> Event<'a> {
+    Event::ConfirmReset {
+        link: found,
+        password,
+        address_matches: found
             .target()
-            .is_some_and(|target| target.value() == account.email())
-        && policy.password_sign_in() == PasswordSignIn::Enabled
+            .is_some_and(|target| target.value() == account.email()),
+        password_sign_in: policy.password_sign_in() == PasswordSignIn::Enabled,
+        admitted: None,
+    }
 }
 
 impl<H: AccountHooks> AccountFlows<H> {
@@ -267,9 +274,9 @@ impl<H: AccountHooks> Inner<H> {
         let Some(account) = self.accounts.find_in(self.db(), id).await? else {
             return Ok(None);
         };
-        if !takes_reset(&account, &found, &self.policy())
-            || self.accounts.window_ended_unlocked(&account)?
-        {
+        // The locked rule, stopping at the hash it asks for once nothing else refuses.
+        let state = State::Live(self.accounts.live_unlocked(&account)?);
+        if !lifecycle::preview(state, &reset_event(&found, &account, &self.policy(), None)) {
             return Ok(None);
         }
         Ok(Some((found, account)))
@@ -297,15 +304,7 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(Steps::Refused);
         };
         let state = State::Live(Live::of(held.account(), held.locked_at()));
-        let mut event = Event::ConfirmReset {
-            link: found,
-            password: new,
-            address_matches: found
-                .target()
-                .is_some_and(|target| target.value() == held.account().email()),
-            password_sign_in: self.policy().password_sign_in() == PasswordSignIn::Enabled,
-            admitted: None,
-        };
+        let mut event = reset_event(found, held.account(), &self.policy(), Some(new));
         let decision = loop {
             match lifecycle::next(state, &mut event) {
                 Decision::Need(Need::Admits(ask)) => {

@@ -6,7 +6,7 @@ use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
 use super::effect::{Notice, Purpose, Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
-use super::event::{Event, NameAfterDeletion, Need, SessionOrigin};
+use super::event::{Delivery, Event, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{
     AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window,
 };
@@ -60,6 +60,9 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                 admitted,
             },
         ) => confirm_activation(live, link, *address_matches && *version_matches, admitted),
+        (State::Live(live), Event::Deliver { delivery, admitted }) => {
+            deliver(live, *delivery, admitted)
+        }
         (State::Live(_), Event::Delete { name, allowed }) => delete(*name, allowed),
         (State::Deleted(name), Event::ReleaseName { allowed }) => match (*allowed, name) {
             (None, _) => Decision::Need(Need::MayReleaseName(Ask::new(allowed))),
@@ -105,11 +108,46 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             | Event::ChangeOwnPassword { .. }
             | Event::ConfirmReset { .. }
             | Event::ConfirmActivation { .. }
+            | Event::Deliver { .. }
             | Event::Delete { .. }
             | Event::FinishAccessReview { .. }
             | Event::SignIn { .. },
         )
         | (State::Absent | State::Live(_), Event::ReleaseName { .. }) => refused(Reason::NoAccount),
+    }
+}
+
+/// Whether `event` would happen in `state` as far as [`next`] decides without the answers it
+/// asks for: the check before the account's lock, read without it (a [`Need`] counts as
+/// passing; the locked decision asks it).
+#[must_use]
+pub fn preview(state: State, event: &Event<'_>) -> bool {
+    !matches!(next(state, &mut event.clone()), Decision::Refused(_))
+}
+
+/// A queued mail, under the account's lock: refused when the account's state takes no such mail
+/// (nothing at all past its registration window: its removal waits for the lock), then the
+/// product's admission. A transition writes nothing: the delivery mails.
+fn deliver(live: Live, delivery: Delivery, admitted: &mut Option<Permission>) -> Decision<'_, 'static> {
+    let window_ended = live.standing == Standing::AwaitingActivation(Window::Ended);
+    let eligible = match delivery {
+        Delivery::PasswordReset => live.status == AccountStatus::Active,
+        Delivery::Activation => {
+            live.status == AccountStatus::Active
+                && matches!(live.standing, Standing::AwaitingActivation(_))
+        }
+        Delivery::AddressTaken => true,
+    };
+    if window_ended || !eligible {
+        return refused(Reason::NotEligible);
+    }
+    match *admitted {
+        None => Decision::Need(Need::Admits(Ask::new(admitted))),
+        Some(Permission::Refused) => refused(Reason::ProductRefused),
+        Some(Permission::Allowed) => Decision::Next(Transition {
+            state: State::Live(live),
+            effects: Effects::default(),
+        }),
     }
 }
 
@@ -335,7 +373,7 @@ fn change_own_password(live: Live, password: &NewPasswordHash) -> Decision<'stat
 fn confirm_reset<'e, 'a>(
     live: Live,
     link: &'a FoundLink,
-    password: &'a NewPasswordHash,
+    password: &'e mut Option<&'a NewPasswordHash>,
     takes: bool,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {
@@ -343,6 +381,9 @@ fn confirm_reset<'e, 'a>(
     if live.status != AccountStatus::Active || window_ended || !takes {
         return refused_reset(Reason::LinkNotValid);
     }
+    let Some(password) = *password else {
+        return Decision::Need(Need::NewPasswordHash(Ask::new(password)));
+    };
     match *admitted {
         None => return Decision::Need(Need::Admits(Ask::new(admitted))),
         Some(Permission::Refused) => return refused_reset(Reason::ProductRefused),

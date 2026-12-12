@@ -2,7 +2,9 @@
 //! and admission, the allowance, the link, the mail and the audit, all within
 //! the policy's [`DeliveryDeadline`](super::DeliveryDeadline).
 
-use crate::accounts::lifecycle::{AccountEvent, Permission};
+use crate::accounts::lifecycle::{
+    self, AccountEvent, Decision, Delivery, Event, Live, Need, Permission, Reason, State,
+};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
@@ -23,7 +25,7 @@ use super::hooks::{
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
 use crate::accounts::{
-    Account, AccountLock, AccountStatus, AccountStore, AccountStoreError, EmailStanding, Held,
+    Account, AccountLock, AccountStoreError, Held,
 };
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
@@ -56,8 +58,8 @@ enum Stage {
     /// A retryable failure: the retry's backoff and the next `BEGIN`.
     Retry,
     Lock,
+    /// The product's profile and admission (`admission_in`).
     Profile,
-    Admission,
     Allowance,
     Link,
     Mail,
@@ -66,12 +68,11 @@ enum Stage {
 }
 
 impl Stage {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 9] = [
         Self::Begin,
         Self::Retry,
         Self::Lock,
         Self::Profile,
-        Self::Admission,
         Self::Allowance,
         Self::Link,
         Self::Mail,
@@ -85,7 +86,6 @@ impl Stage {
             Self::Retry => "retry",
             Self::Lock => "lock",
             Self::Profile => "profile",
-            Self::Admission => "admission",
             Self::Allowance => "allowance",
             Self::Link => "link",
             Self::Mail => "mail",
@@ -141,9 +141,7 @@ pub(super) enum Outcome {
     Unknown,
     /// The account's state does not take this flow (disabled, already active).
     NotEligible,
-    /// The product has no profile row for it.
-    NoProfile,
-    /// The product does not admit the flow for it.
+    /// The product has no profile row for it, or does not admit the flow for it.
     NotAdmitted,
     /// Its allowance is used up.
     AllowanceUsedUp,
@@ -159,7 +157,6 @@ impl Outcome {
             Self::Mailed { repeat: true } => "mailed_again",
             Self::Unknown => "unknown",
             Self::NotEligible => "not_eligible",
-            Self::NoProfile => "no_profile",
             Self::NotAdmitted => "not_admitted",
             Self::AllowanceUsedUp => "allowance_used_up",
             Self::Disabled => "disabled",
@@ -167,21 +164,14 @@ impl Outcome {
     }
 }
 
-/// Whether an account in this state takes `flow`: a reset for an account awaiting activation,
-/// unproven or proven; an activation mail for one awaiting activation; the taken-address notice
-/// for any live account (its owner should know, whatever the account's state). A reset or an
-/// activation is never for a disabled account, and no flow is for an
-/// account whose registration window has passed (judged apart, before and under the lock).
-pub(super) fn eligible(flow: MailFlow, account: &Account) -> bool {
+/// What the lifecycle calls a queued mail of `flow` (an email change's link is mailed in its
+/// request's own transaction, never queued).
+const fn delivery_of(flow: MailFlow) -> Option<Delivery> {
     match flow {
-        MailFlow::AddressTaken => true,
-        MailFlow::PasswordReset => account.status() == AccountStatus::Active,
-        MailFlow::Activation => {
-            account.status() == AccountStatus::Active
-                && matches!(account.standing(), EmailStanding::AwaitingActivation)
-        }
-        // Mailed in the request's own transaction, never queued.
-        MailFlow::EmailChange => false,
+        MailFlow::PasswordReset => Some(Delivery::PasswordReset),
+        MailFlow::Activation => Some(Delivery::Activation),
+        MailFlow::AddressTaken => Some(Delivery::AddressTaken),
+        MailFlow::EmailChange => None,
     }
 }
 
@@ -270,15 +260,18 @@ impl<H: AccountHooks> Inner<H> {
         let Some(found) = found else {
             return Ok(Outcome::Unknown);
         };
-        // An account past its registration window awaits its removal, which waits for the
-        // account's lock: every flow refuses it before the lock (a reset, an activation link, a
-        // taken-address notice), so no request for it can hold the removal up. Judged again under
-        // the lock below.
-        if self
-            .accounts
-            .window_ended_unlocked(&found)
-            .map_err(FlowError::from)?
-        {
+        // The locked rule, before the lock: an account past its registration window awaits its
+        // removal, which waits for the account's lock, so no request for it holds the removal up.
+        // Judged again under the lock below.
+        let Some(delivery) = delivery_of(request.flow) else {
+            return Ok(Outcome::NotEligible);
+        };
+        let state = State::Live(self.accounts.live_unlocked(&found)?);
+        let event = Event::Deliver {
+            delivery,
+            admitted: None,
+        };
+        if !lifecycle::preview(state, &event) {
             return Ok(Outcome::NotEligible);
         }
         let id = found.id();
@@ -346,27 +339,31 @@ impl<H: AccountHooks> Inner<H> {
         {
             return Ok(Outcome::Unknown);
         }
-        // An account whose registration window passed awaits its removal: no more mail of any
-        // flow.
-        if !eligible(flow, &account) || AccountStore::window_passed(&held) {
+        let Some(delivery) = delivery_of(flow) else {
             return Ok(Outcome::NotEligible);
-        }
-        let hooks = &self.hooks;
-        progress.reach(Stage::Profile);
-        let Some(profile) = hooks
-            .lock_profile_in(held.auth().transaction(), &account)
-            .await
-            .map_err(FlowError::Hook)?
-        else {
-            return Ok(Outcome::NoProfile);
         };
-        progress.reach(Stage::Admission);
-        if !hooks
-            .admits_in(held.auth().transaction(), &account, &profile, flow)
-            .await
-            .map_err(FlowError::Hook)?
-        {
-            return Ok(Outcome::NotAdmitted);
+        let state = State::Live(Live::of(&account, held.locked_at()));
+        let mut event = Event::Deliver {
+            delivery,
+            admitted: None,
+        };
+        progress.reach(Stage::Profile);
+        let decision = loop {
+            match lifecycle::next(state, &mut event) {
+                Decision::Need(Need::Admits(ask)) => {
+                    ask.answer(self.admission_in(&held, flow).await?);
+                }
+                decision => break decision,
+            }
+        };
+        match decision {
+            // The account takes the mail: the delivery's own allowance, link and mail follow.
+            Decision::Next(_) => {}
+            Decision::Refused(refusal) if refusal.reason == Reason::ProductRefused => {
+                return Ok(Outcome::NotAdmitted);
+            }
+            Decision::Refused(_) => return Ok(Outcome::NotEligible),
+            Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         }
         let mailed = match policy.mail(flow) {
             Some(mail) => {

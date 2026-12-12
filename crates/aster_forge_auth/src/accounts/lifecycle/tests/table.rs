@@ -103,6 +103,8 @@ impl Answers {
             Need::RemoveSecondFactors(ask) => give(ask, self.removal, "RemoveSecondFactors"),
             Need::RemoveUnactivated(ask) => give(ask, self.unactivated, "RemoveUnactivated"),
             Need::Admits(ask) => give(ask, self.permission, "Admits"),
+            // Every row's reset carries its hash.
+            Need::NewPasswordHash(_) => Err("NewPasswordHash"),
         }
     }
 }
@@ -156,8 +158,8 @@ fn events<'a>(
     events
 }
 
-/// The events that come by a mailed link (a reset, an activation), each way the link and the
-/// product answer.
+/// The events of the mails (a reset and an activation by their links, the deliveries of the
+/// queued mails), each way the link and the product answer.
 fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
     let mut rows = Vec::new();
     for (address_matches, password_sign_in, answers, title) in [
@@ -185,7 +187,7 @@ fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
             title.to_owned(),
             Event::ConfirmReset {
                 link: &inputs.link,
-                password: &inputs.hash,
+                password: Some(&inputs.hash),
                 address_matches,
                 password_sign_in,
                 admitted: None,
@@ -225,6 +227,21 @@ fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
                 link: &inputs.link,
                 address_matches,
                 version_matches,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
+    for (delivery, answers, title) in [
+        (Delivery::PasswordReset, Answers::allowed(), "Deliver a reset link, admitted"),
+        (Delivery::PasswordReset, Answers::refused(), "Deliver a reset link, not admitted"),
+        (Delivery::Activation, Answers::allowed(), "Deliver an activation link, admitted"),
+        (Delivery::AddressTaken, Answers::allowed(), "Deliver an address-taken notice, admitted"),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::Deliver {
+                delivery,
                 admitted: None,
             },
             answers,

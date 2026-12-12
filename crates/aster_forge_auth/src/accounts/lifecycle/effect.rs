@@ -58,6 +58,10 @@ pub enum Reason {
     LinkNotValid,
     /// The product declined.
     ProductRefused,
+    /// The account's state takes no such mail ([`super::Event::Deliver`]): a reset for an
+    /// account that is not active, an activation for one that does not await it, or any mail
+    /// for an account past its registration window (its removal waits).
+    NotEligible,
     /// Every change finds the account so already.
     NothingToDo,
     /// A rename's name is taken.

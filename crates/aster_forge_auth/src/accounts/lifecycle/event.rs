@@ -44,8 +44,9 @@ pub enum Event<'a> {
     ConfirmReset {
         /// The reset link it came by, spent by the reset.
         link: &'a FoundLink,
-        /// The new password, which met the policy.
-        password: &'a NewPasswordHash,
+        /// The new password, which met the policy, once hashed ([`Need::NewPasswordHash`]: a
+        /// link the account no longer takes is refused before any hash).
+        password: Option<&'a NewPasswordHash>,
         /// Whether the link's address is the account's now.
         address_matches: bool,
         /// Whether the policy lets accounts sign in with a password now (read under the lock: a
@@ -64,6 +65,16 @@ pub enum Event<'a> {
         address_matches: bool,
         /// Whether the account's session version is the one the password passed at.
         version_matches: bool,
+        /// The product's admission, once asked.
+        admitted: Option<Permission>,
+    },
+    /// A queued mail of `delivery` goes out to the account (the account flows' delivery), under
+    /// the account's lock: whether the account's state takes it, and the product's admission
+    /// ([`Need::Admits`]). The allowance, the link and the mail are the delivery's own, not the
+    /// account's state: a transition writes nothing.
+    Deliver {
+        /// What is mailed.
+        delivery: Delivery,
         /// The product's admission, once asked.
         admitted: Option<Permission>,
     },
@@ -121,6 +132,17 @@ pub enum SessionOrigin {
 
 /// A product's answer to whether an administrative request may be made
 /// (`AccountHooks::may_administer_in`).
+/// What a delivery mails ([`Event::Deliver`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// A password reset link.
+    PasswordReset,
+    /// An activation link.
+    Activation,
+    /// The notice that a registration named the account's address.
+    AddressTaken,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
     /// The request (a creation, a change, a deletion, a name's release) may be made.
@@ -220,6 +242,9 @@ pub enum Need<'e, 'a> {
     /// The product's profile of the account (`lock_profile_in`: none refuses) and its admission
     /// of the event's mail flow (`admits_in`).
     Admits(Ask<'e, Permission>),
+    /// The new password, checked against the policy and hashed: asked once nothing else refuses
+    /// the reset, so a dead link costs no hash ([`Event::ConfirmReset`]).
+    NewPasswordHash(Ask<'e, &'a NewPasswordHash>),
 }
 
 /// A batch of administrative changes and what the flow learned about each.

@@ -205,7 +205,7 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
         for password_sign_in in [false, true] {
             events.push(Event::ConfirmReset {
                 link: &inputs.link,
-                password: &inputs.hash,
+                password: Some(&inputs.hash),
                 address_matches,
                 password_sign_in,
                 admitted: None,
@@ -221,6 +221,16 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
                 admitted: None,
             });
         }
+    }
+    for delivery in [
+        Delivery::PasswordReset,
+        Delivery::Activation,
+        Delivery::AddressTaken,
+    ] {
+        events.push(Event::Deliver {
+            delivery,
+            admitted: None,
+        });
     }
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
         events.push(Event::Delete {
@@ -299,6 +309,8 @@ fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
             ],
             choice,
         ),
+        // Every explored reset carries its hash: `a_dead_link_refuses_before_any_hash` asks.
+        Need::NewPasswordHash(_) => panic!("an explored reset without its hash"),
         Need::RemoveUnactivated(ask) => pick(
             ask,
             &[ExpiredRegistration::Keep, ExpiredRegistration::Remove],
@@ -376,7 +388,8 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         | Event::SignIn { .. }
         | Event::ChangeOwnPassword { .. }
         | Event::ConfirmReset { .. }
-        | Event::ConfirmActivation { .. } => Vec::new(),
+        | Event::ConfirmActivation { .. }
+        | Event::Deliver { .. } => Vec::new(),
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => Vec::new(),
     }
@@ -412,6 +425,13 @@ async fn invariants_hold_for_every_state_and_event() {
     let creations = creations(&inputs);
     let count = every(&changes, &creations, &inputs, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
+        // The check before the lock and the locked decision agree once nothing is pending.
+        assert_eq!(
+            preview(state, event),
+            !matches!(decision, Decision::Refused(_)),
+            "{}",
+            context()
+        );
         match decision {
             Decision::Refused(refusal) if link_event(event).is_some() => {
                 // A refused reset or activation audits its refusal, once, when there is an
@@ -449,6 +469,43 @@ async fn invariants_hold_for_every_state_and_event() {
         }
     });
     assert!(count > 500_000, "the space is explored: {count}");
+}
+
+/// A reset without its hash asks for it exactly when nothing else refuses it, and is refused
+/// otherwise: a dead link refuses before any hash, and the check before the lock (which stops at
+/// the question) is the locked rule.
+#[tokio::test]
+async fn a_dead_link_refuses_before_any_hash() {
+    let inputs = inputs().await;
+    for state in states() {
+        for address_matches in [false, true] {
+            for password_sign_in in [false, true] {
+                let mut event = Event::ConfirmReset {
+                    link: &inputs.link,
+                    password: None,
+                    address_matches,
+                    password_sign_in,
+                    admitted: None,
+                };
+                let takes = match state {
+                    State::Live(live) => {
+                        live.status == AccountStatus::Active
+                            && live.standing != Standing::AwaitingActivation(Window::Ended)
+                            && address_matches
+                            && password_sign_in
+                    }
+                    State::Absent | State::Deleted(_) => false,
+                };
+                let context = format!("{state:?} / {event:?}");
+                assert_eq!(preview(state, &event), takes, "{context}");
+                match next(state, &mut event) {
+                    Decision::Need(Need::NewPasswordHash(_)) => assert!(takes, "{context}"),
+                    Decision::Refused(_) => assert!(!takes, "{context}"),
+                    decision => panic!("{context}: {decision:?}"),
+                }
+            }
+        }
+    }
 }
 
 /// The page shows every event, so the table is checked with every one of them compiled in.

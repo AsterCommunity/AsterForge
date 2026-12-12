@@ -40,11 +40,11 @@ pub use effect::{
     Purpose, Reason, Refusal, Sessions, Transition, Write,
 };
 pub use event::{
-    AddressCheck, AdminBatch, AdminChange, Ask, Event, ExpiredRegistration, Holder,
+    AddressCheck, AdminBatch, AdminChange, Ask, Delivery, Event, ExpiredRegistration, Holder,
     NameAfterDeletion, NameClaim, Need, OtherWaysIn, PasswordChangeDue, Permission,
     SecondFactorsRemoval, SessionOrigin,
 };
-pub use next::next;
+pub use next::{next, preview};
 pub(crate) use state::restriction;
 pub use state::{AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window};
 pub(crate) use write::AddressWrite;
