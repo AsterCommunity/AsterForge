@@ -16,10 +16,12 @@ fn the_secret_is_in_the_fragment() {
     let origin = origins
         .for_request(&TrustedProxies::default().request_origin(
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
-            "https",
-            Some("accounts.example.test"),
-            None,
-            None,
+            aster_forge_utils::net::OriginFields {
+                scheme: aster_forge_utils::net::Scheme::Https,
+                host: Some("accounts.example.test"),
+                forwarded_proto: None,
+                forwarded_host: None,
+            },
         ))
         .expect("origin");
     let page = LinkPage::new("/auth/reset");

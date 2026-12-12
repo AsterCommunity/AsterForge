@@ -39,10 +39,12 @@ use aster_forge_utils::url::RequestOrigin;
 static REQUEST: std::sync::LazyLock<RequestOrigin> = std::sync::LazyLock::new(|| {
     TrustedProxies::default().request_origin(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
-        "https",
-        Some("accounts.example.test"),
-        None,
-        None,
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Https,
+            host: Some("accounts.example.test"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
     )
 });
 use aster_forge_validation::email::NormalizedEmail;

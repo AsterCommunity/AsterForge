@@ -311,7 +311,7 @@ if let Some(rejection) = limiter.check("User@Example.com").await {
 每个请求只解析一次客户端地址：中间件按启动时的可信代理（`TrustedProxies`）把 `aster_forge_utils::net::ClientAddress` 存进请求的 extensions。登录退避、IP 限流、会话附加信息和审计只用它；唯一的构造入口是 `TrustedProxies::client_address`，其中的 `peer` 必须是连接的对端。
 
 - Actix：`client_ip::actix::ClientAddressMiddleware::new(trusted_proxies)`，放在最外层（Actix 最后 `.wrap` 的最先执行）。
-- Axum：`axum::middleware::from_fn_with_state(trusted_proxies, client_ip::axum::client_address)`，放在最外层（Axum 最后 `.layer` 的最先执行）。
+- Axum：`axum::middleware::from_fn_with_state(ClientAddressConfig::new(trusted_proxies, Scheme::Http), client_ip::axum::client_address)`，放在最外层（Axum 最后 `.layer` 的最先执行）。`Scheme` 是监听器说的协议：服务自己终止 TLS 时传 `Scheme::Https`，在终止 TLS 的代理后面传 `Scheme::Http`（客户端的协议由可信代理的 `X-Forwarded-Proto` 给出）。Axum 不告诉 handler 连接是不是 TLS（origin-form 的 HTTP/1.1 请求 URI 里没有 scheme），所以产品在这里说一次；Actix 从 app config 的 `secure()` 读，不用传（#737）。
 - handler 用框架自带的 extension 提取器：Actix `web::ReqData<ClientAddress>`，Axum `Extension<ClientAddress>`。没装中间件时提取失败（500），不会悄悄退回 peer。不经提取器、直接读 `request.extensions().get::<ClientAddress>()` 的代码把 `None` 当作内部错误（中间件没装），不要退回别的地址。
 - `ClientAddress::ip()` 给出地址；审计行写 `ip().to_string()`；`Debug` 不显示地址，日志里的 `?` 字段不会记下它。
 

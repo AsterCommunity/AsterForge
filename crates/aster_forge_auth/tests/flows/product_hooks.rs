@@ -6,7 +6,7 @@ use aster_forge_auth::flows::LinkPage;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
 use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 
 /// The test product's link page.
@@ -20,17 +20,19 @@ pub(super) const OTHER_ORIGIN: &str = "https://other.example.test";
 
 /// The origin of the test requests: the first configured one.
 pub(super) static REQUEST: LazyLock<RequestOrigin> =
-    LazyLock::new(|| origin_of("https", "accounts.example.test"));
+    LazyLock::new(|| origin_of(Scheme::Https, "accounts.example.test"));
 
 /// The origin a request over `scheme` with `Host: host` comes in on, from a client (no trusted
 /// proxy), as the client-address middleware resolves it.
-pub(super) fn origin_of(scheme: &str, host: &str) -> RequestOrigin {
+pub(super) fn origin_of(scheme: Scheme, host: &str) -> RequestOrigin {
     TrustedProxies::default().request_origin(
         IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9)),
-        scheme,
-        Some(host),
-        None,
-        None,
+        OriginFields {
+            scheme,
+            host: Some(host),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
     )
 }
 

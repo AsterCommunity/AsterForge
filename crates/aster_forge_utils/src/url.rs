@@ -531,20 +531,26 @@ impl PublicSiteOrigins {
     ///
     /// ```
     /// use std::net::{IpAddr, Ipv4Addr};
-    /// use aster_forge_utils::net::TrustedProxies;
+    /// use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
     /// use aster_forge_utils::url::PublicSiteOrigins;
     ///
     /// let origins: PublicSiteOrigins =
     ///     r#"["https://drive.example.com", "http://192.168.1.10:8080"]"#.parse()?;
     /// let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
     /// let request = |scheme, host| {
-    ///     TrustedProxies::default().request_origin(peer, scheme, Some(host), None, None)
+    ///     let fields = OriginFields {
+    ///         scheme,
+    ///         host: Some(host),
+    ///         forwarded_proto: None,
+    ///         forwarded_host: None,
+    ///     };
+    ///     TrustedProxies::default().request_origin(peer, fields)
     /// };
-    /// let lan = origins.for_request(&request("http", "192.168.1.10:8080"));
+    /// let lan = origins.for_request(&request(Scheme::Http, "192.168.1.10:8080"));
     /// assert_eq!(lan.as_ref().map(|origin| origin.as_str()), Some("http://192.168.1.10:8080"));
-    /// let forged = origins.for_request(&request("https", "evil.example"));
+    /// let forged = origins.for_request(&request(Scheme::Https, "evil.example"));
     /// assert_eq!(forged.as_ref().map(|origin| origin.as_str()), Some("https://drive.example.com"));
-    /// assert_eq!(PublicSiteOrigins::default().for_request(&request("https", "a.test")), None);
+    /// assert_eq!(PublicSiteOrigins::default().for_request(&request(Scheme::Https, "a.test")), None);
     /// # Ok::<(), aster_forge_utils::UtilsError>(())
     /// ```
     #[must_use]

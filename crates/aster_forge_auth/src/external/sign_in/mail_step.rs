@@ -479,7 +479,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .split_once('@')
                 .map(|(local, _)| local.to_owned()),
         ];
-        let mut names = usernames(self.accounts.usernames(), hints);
+        let mut names = usernames(*self.accounts.policy().usernames(), hints);
         let mut auth = auth;
         let held = loop {
             let Some(username) = names.next() else {

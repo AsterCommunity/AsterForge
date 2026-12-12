@@ -89,32 +89,61 @@ impl TrustedProxies {
         ClientAddress(ip)
     }
 
-    /// The origin of a request whose connection peer is `peer`, whose connection's scheme is
-    /// `scheme` (`https` over TLS, else `http`) and whose `Host` is `host`, with its last
-    /// `X-Forwarded-Proto` and `X-Forwarded-Host` fields. The forwarded fields count only from a
-    /// trusted peer, as for [`Self::client_address`], and then only their last entry (the one
-    /// the nearest proxy wrote); from any other peer they are ignored, so a client can't present
-    /// an origin its connection doesn't have. Forge's client-address middleware calls this once
-    /// per request, next to [`Self::client_address`]; products read the result from the request.
+    /// The origin of a request whose connection peer is `peer`, from what it says about its
+    /// origin (`fields`). The forwarded fields count only from a trusted peer, as for
+    /// [`Self::client_address`], and then only their last entry (the one the nearest proxy
+    /// wrote); from any other peer they are ignored, so a client can't present an origin its
+    /// connection doesn't have. Forge's client-address middleware calls this once per request,
+    /// next to [`Self::client_address`]; products read the result from the request.
     #[must_use]
-    pub fn request_origin(
-        &self,
-        peer: IpAddr,
-        scheme: &str,
-        host: Option<&str>,
-        forwarded_proto: Option<&str>,
-        forwarded_host: Option<&str>,
-    ) -> RequestOrigin {
+    pub fn request_origin(&self, peer: IpAddr, fields: OriginFields<'_>) -> RequestOrigin {
         let (scheme, host) = if self.contains(peer) {
             (
-                last_entry(forwarded_proto).unwrap_or(scheme),
-                last_entry(forwarded_host).or(host),
+                last_entry(fields.forwarded_proto).unwrap_or(fields.scheme.as_str()),
+                last_entry(fields.forwarded_host).or(fields.host),
             )
         } else {
-            (scheme, host)
+            (fields.scheme.as_str(), fields.host)
         };
         host.map_or(RequestOrigin::NONE, |host| RequestOrigin::of(scheme, host))
     }
+}
+
+/// The scheme a server's listener speaks: [`Self::Https`] when the server terminates TLS itself
+/// (behind a TLS-terminating proxy it speaks [`Self::Http`], and the proxy's
+/// `X-Forwarded-Proto` names the client's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    /// Plain HTTP.
+    Http,
+    /// HTTP over TLS.
+    Https,
+}
+
+impl Scheme {
+    /// `http` or `https`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+}
+
+/// What a request says about its origin, as the server read it, for
+/// [`TrustedProxies::request_origin`]: the connection's scheme and `Host`, and a proxy's last
+/// forwarded fields (`None` when absent or not text).
+#[derive(Clone, Copy, Debug)]
+pub struct OriginFields<'a> {
+    /// The connection's scheme (never a header).
+    pub scheme: Scheme,
+    /// The `Host` header, or the HTTP/2 `:authority`.
+    pub host: Option<&'a str>,
+    /// The last `X-Forwarded-Proto` field.
+    pub forwarded_proto: Option<&'a str>,
+    /// The last `X-Forwarded-Host` field.
+    pub forwarded_host: Option<&'a str>,
 }
 
 /// The last comma-separated entry of a forwarded `field`, trimmed; `None` when blank.

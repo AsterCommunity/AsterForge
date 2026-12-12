@@ -12,7 +12,6 @@ use super::hooks::{AccountHooks, MailFlow};
 use super::policy::PasswordSignIn;
 use super::queue::Target;
 use crate::AuthTxn;
-use crate::accounts::lifecycle::Live;
 use crate::accounts::{AccountStore, CreatedRow, NewRow, NewlyCreated, RowStanding};
 use crate::credentials::NewPasswordHash;
 use crate::sign_in::FirstFactor;
@@ -180,18 +179,14 @@ impl<H: AccountHooks> AccountFlows<H> {
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {
                 let account = created.account();
-                let pending = Live::of(account, created.locked_at()).registration_pending();
-                // An account awaiting activation took an origin above; an assumed one none.
-                let then = match (origin, pending) {
-                    (Some(origin), true) => AfterRegistration::Activation(RegistrationMail {
+                // The origin is the awaiting-activation arm's: such an account waits for its mail.
+                let then = match origin {
+                    Some(origin) => AfterRegistration::Activation(RegistrationMail {
                         flow: MailFlow::Activation,
                         target: Target::Account(account.id()),
                         origin,
                     }),
-                    (None, false) => {
-                        AfterRegistration::SignIn(FirstFactor::after_registration(account))
-                    }
-                    (Some(_), false) | (None, true) => return Err(FlowError::LifecycleMismatch),
+                    None => AfterRegistration::SignIn(FirstFactor::after_registration(account)),
                 };
                 Registration::Created { created, then }
             }
@@ -199,9 +194,11 @@ impl<H: AccountHooks> AccountFlows<H> {
             CreatedRow::EmailTaken {
                 taken,
                 registration_ends,
-            } => match (registration_ends, origin) {
-                // Awaiting activation: the name is held until the account's window would end.
-                (Some(until), Some(origin)) => {
+            } => match origin {
+                // Awaiting activation: the name is held until the account's window would end,
+                // which the store gives for that standing.
+                Some(origin) => {
+                    let until = registration_ends.ok_or(FlowError::LifecycleMismatch)?;
                     AccountStore::hold_in(&taken, new.username.as_str(), until).await?;
                     Registration::AddressTaken(RegistrationMail {
                         flow: MailFlow::AddressTaken,
@@ -209,8 +206,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         origin,
                     })
                 }
-                (None, None) => Registration::EmailTaken,
-                (Some(_), None) | (None, Some(_)) => return Err(FlowError::LifecycleMismatch),
+                None => Registration::EmailTaken,
             },
         })
     }

@@ -2237,10 +2237,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   - `aster_forge_middleware::client_ip`: `ClientAddressMiddleware` (Actix) and `client_address`
     (Axum) also store the request's `RequestOrigin` in its extensions, next to `ClientAddress`:
     the connection's scheme and `Host`, or, from a trusted proxy only, its last
-    `X-Forwarded-Proto` / `X-Forwarded-Host` (`TrustedProxies::request_origin`, the type's only
-    constructor). Handlers read it with `web::ReqData<RequestOrigin>` / `Extension<RequestOrigin>`;
-    products never build it from headers (Actix `ConnectionInfo` honours forwarded headers from
-    any client).
+    `X-Forwarded-Proto` / `X-Forwarded-Host` (`TrustedProxies::request_origin(peer,
+    OriginFields { scheme, host, forwarded_proto, forwarded_host })`, the type's only
+    constructor; `net::Scheme::{Http, Https}` is the listener's). The connection's scheme is the
+    listener's: Actix reads its app config's `secure()`; the Axum layer's state becomes
+    `client_ip::axum::ClientAddressConfig::new(trusted_proxies, Scheme)` (was the bare
+    `TrustedProxies`), since Axum doesn't tell a handler whether its connection is TLS. Handlers
+    read the origin with `web::ReqData<RequestOrigin>` / `Extension<RequestOrigin>`; products
+    never build it from headers (Actix `ConnectionInfo` honours forwarded headers from any
+    client).
   - `aster_forge_utils::url`: `PublicSiteOrigins::for_request(&RequestOrigin) -> Option<PublicOrigin>`
     replaces `public_site_origin_for_request` (default ports compare equal to none);
     `PublicOrigin` (new) is the chosen origin. Plain

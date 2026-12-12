@@ -4,7 +4,7 @@ use actix_web::{
     Error, HttpMessage,
     dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
 };
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
 use futures::future::{Either, Ready, err, ok};
 
 use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, last_field};
@@ -83,21 +83,25 @@ where
         let field = |name| last_field(headers.get_all(name).map(|value| value.to_str().ok()));
         // The connection's own scheme and host, never `ConnectionInfo` (which reads forwarded
         // headers from any client).
+        // The listener's scheme: actix marks the app config secure when the server terminates
+        // TLS itself (`bind_rustls` and the like).
         let origin = self.trusted.request_origin(
             peer.ip(),
-            if request.app_config().secure() {
-                "https"
-            } else {
-                "http"
+            OriginFields {
+                scheme: if request.app_config().secure() {
+                    Scheme::Https
+                } else {
+                    Scheme::Http
+                },
+                host: field("host").or_else(|| {
+                    request
+                        .uri()
+                        .authority()
+                        .map(actix_web::http::uri::Authority::as_str)
+                }),
+                forwarded_proto: field(FORWARDED_PROTO),
+                forwarded_host: field(FORWARDED_HOST),
             },
-            field("host").or_else(|| {
-                request
-                    .uri()
-                    .authority()
-                    .map(actix_web::http::uri::Authority::as_str)
-            }),
-            field(FORWARDED_PROTO),
-            field(FORWARDED_HOST),
         );
         request.extensions_mut().insert(address);
         request.extensions_mut().insert(origin);

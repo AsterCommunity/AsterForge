@@ -391,7 +391,7 @@ pub struct AccountFlows<H: AccountHooks> {
 }
 
 /// What the external sign-in (`crate::external`) uses of the account flows: one set of hooks,
-/// stores, username policy and outbox wakeup per product.
+/// stores, policy and outbox wakeup per product.
 #[cfg(feature = "external")]
 impl<H: AccountHooks> AccountFlows<H> {
     /// The product's hooks.
@@ -424,9 +424,9 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self.inner.mail_wakeup
     }
 
-    /// The username policy as it is now.
-    pub(crate) fn usernames(&self) -> UsernamePolicy {
-        *self.inner.policy().usernames()
+    /// The policy as it is now (its username rules, its link origins).
+    pub(crate) fn policy(&self) -> Arc<FlowPolicy> {
+        self.inner.policy()
     }
 }
 
@@ -479,12 +479,6 @@ impl<H: AccountHooks> AccountFlows<H> {
             },
             DeferredMailWorker { inner },
         )
-    }
-
-    /// The policy now (the external mail step picks its link's origin with it).
-    #[cfg(feature = "external")]
-    pub(crate) fn policy(&self) -> Arc<FlowPolicy> {
-        self.inner.policy()
     }
 
     /// Replaces the policy (a configuration reload). Requests queued before are delivered under

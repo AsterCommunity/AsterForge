@@ -124,7 +124,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             return Err(Abort::ProviderChanged);
         };
         let mut auth = auth;
-        let mut names = usernames(self.accounts.usernames(), claim_hints(claims));
+        let mut names = usernames(*self.accounts.policy().usernames(), claim_hints(claims));
         let held = loop {
             let Some(username) = names.next() else {
                 return Ok(ExternalSignIn::Rejected(ExternalRejection::TryAgain));

@@ -16,6 +16,7 @@ use super::product_hooks::{ORIGIN, OTHER_ORIGIN, origin_of};
 use super::registration::{NotRegistered, PASSWORD, register_as};
 use super::worker::profile_locks_reach;
 use super::*;
+use aster_forge_utils::net::Scheme;
 
 async fn sqlite_world() -> (aster_forge_test::database::TestDatabase, World) {
     let (database, db) = Backend::Sqlite.open().await;
@@ -122,14 +123,14 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
     seed(&world.db, 5, "proven", "active").await;
     let sessions = sessions(&world).await;
     let proof = signed_in(&world, &sessions, 5).await;
-    let other = origin_of("https", "other.example.test");
+    let other = origin_of(Scheme::Https, "other.example.test");
     let (flows, worker) = world.flows();
     let running = start(worker);
     for (id, request) in [
         (1, &other),
-        (2, &origin_of("https", "evil.example")),
-        (3, &origin_of("http", "other.example.test")),
-        (4, &origin_of("https", "other.example.test:443")),
+        (2, &origin_of(Scheme::Https, "evil.example")),
+        (3, &origin_of(Scheme::Http, "other.example.test")),
+        (4, &origin_of(Scheme::Https, "other.example.test:443")),
     ] {
         flows
             .request_password_reset(&format!("user{id}@example.com"), request, "request")

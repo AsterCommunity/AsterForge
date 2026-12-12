@@ -358,10 +358,12 @@ async fn the_ask_links_on_the_requests_origin_or_is_refused(backend: Backend) {
     ));
     let other = TrustedProxies::default().request_origin(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
-        "https",
-        Some("other.example.test"),
-        None,
-        None,
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Https,
+            host: Some("other.example.test"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
     );
     assert_eq!(
         world
