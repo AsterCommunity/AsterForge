@@ -405,7 +405,7 @@ config
   - tasks：`TaskQueue::upkeep(schedules, &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务（保留期为永久时仍调用 `purge_finished`，它负责复查 quarantine）和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引、`KeyOrdered` 加 `skip_locked` 分批删）。任务的临时目录仍由产品清理。
   - audit：`AuditLogStore::upkeep`（feature `tasks`），`com.astercosm.forge.audit.upkeep`。
   - mail：`MailOutboxStore::upkeep`（feature `runtime-component`），`com.astercosm.forge.mail.upkeep`。投递器仍是独立组件（#605）。
-  - auth：`AccountFlows::upkeep(&sessions, &settings)`（feature `flows`），`com.astercosm.forge.auth.upkeep`：结束的 session 和 pending sign-in、过期的验证链接和验证码、重新空闲的发送额度名额、过了窗口仍未激活的注册。`ExternalStores::upkeep(&settings)`（feature `external`），`com.astercosm.forge.auth.external.upkeep`：过期的登录和待关联流程。这些行各自带过期时间，没有保留期设置。
+  - auth：`AccountFlows::upkeep(&sessions, &settings)`（feature `accounts`），`com.astercosm.forge.auth.upkeep`：结束的 session 和 pending sign-in、过期的验证链接和验证码、重新空闲的发送额度名额、过了窗口仍未激活的注册。`ExternalStores::upkeep(&settings)`（feature `external`），`com.astercosm.forge.auth.external.upkeep`：过期的登录和待关联流程。这些行各自带过期时间，没有保留期设置。
 - **清理方法只给测试**：audit、mail 的 `delete_expired` 和验证 token、发送额度的 `delete_expired` 改为各 crate 内部的 trait（`AuditLogRetention`、`MailOutboxRetention`、`ExpiredRows`），只在 `test-support` 下导出，给需要自己传 `limit` 的测试用。产品只注册 upkeep。
 
 ### Scheduled task 表

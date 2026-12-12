@@ -1,5 +1,5 @@
 //! The expired-row cleanup of the verification stores, which the account flows' upkeep runs
-//! (`AccountFlows::upkeep`, feature `flows`; #706). Exported only with `test-support`, for tests
+//! (`AccountFlows::upkeep`, feature `accounts`; #706). Exported only with `test-support`, for tests
 //! that pass their own budget.
 
 use std::future::Future;
