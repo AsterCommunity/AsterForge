@@ -570,7 +570,9 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
     let running = start(worker);
     for (flow, identifier) in requests {
         let queued = match flow {
-            MailFlow::PasswordReset => flows.request_password_reset(identifier, &REQUEST, "request"),
+            MailFlow::PasswordReset => {
+                flows.request_password_reset(identifier, &REQUEST, "request")
+            }
             MailFlow::Activation => flows.request_activation(identifier, &REQUEST, "request"),
             MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
             MailFlow::EmailChange => panic!("an email change is asked for in a session"),

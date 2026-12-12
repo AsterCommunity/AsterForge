@@ -42,13 +42,20 @@ pub async fn client_address(
             .iter()
             .map(|value| value.to_str().ok()),
     );
-    let field = |name| last_field(headers.get_all(name).iter().map(|value| value.to_str().ok()));
+    let field = |name| {
+        last_field(
+            headers
+                .get_all(name)
+                .iter()
+                .map(|value| value.to_str().ok()),
+        )
+    };
     // The request's own scheme (a server request's URI carries one only when absolute) and host.
     let origin = trusted.request_origin(
         peer,
         request.uri().scheme_str().unwrap_or("http"),
         field(http::header::HOST.as_str())
-            .or_else(|| request.uri().authority().map(|host| host.as_str())),
+            .or_else(|| request.uri().authority().map(http::uri::Authority::as_str)),
         field(FORWARDED_PROTO),
         field(FORWARDED_HOST),
     );

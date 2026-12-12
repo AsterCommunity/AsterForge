@@ -288,9 +288,10 @@ async fn the_request_origin_resolves_alike() {
         ),
     ];
     let pick = |origin: &RequestOrigin| {
-        let origins: PublicSiteOrigins = r#"["http://lan.example.com", "https://drive.example.com"]"#
-            .parse()
-            .unwrap();
+        let origins: PublicSiteOrigins =
+            r#"["http://lan.example.com", "https://drive.example.com"]"#
+                .parse()
+                .unwrap();
         origins
             .for_request(origin)
             .map(|origin| origin.as_str().to_owned())
@@ -301,9 +302,11 @@ async fn the_request_origin_resolves_alike() {
             .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
                 trusted(),
             ))
-            .default_service(web::to(move |origin: web::ReqData<RequestOrigin>| async move {
-                HttpResponse::Ok().body(pick(&origin))
-            })),
+            .default_service(web::to(
+                move |origin: web::ReqData<RequestOrigin>| async move {
+                    HttpResponse::Ok().body(pick(&origin))
+                },
+            )),
     )
     .await;
     let axum = Router::new()

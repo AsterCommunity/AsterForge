@@ -90,7 +90,12 @@ where
             } else {
                 "http"
             },
-            field("host").or_else(|| request.uri().authority().map(|host| host.as_str())),
+            field("host").or_else(|| {
+                request
+                    .uri()
+                    .authority()
+                    .map(actix_web::http::uri::Authority::as_str)
+            }),
             field(FORWARDED_PROTO),
             field(FORWARDED_HOST),
         );

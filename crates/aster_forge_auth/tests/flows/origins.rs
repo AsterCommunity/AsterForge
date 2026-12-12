@@ -13,7 +13,7 @@ use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 use super::admin::sessions;
 use super::email_change::{pending_of, signed_in};
 use super::product_hooks::{ORIGIN, OTHER_ORIGIN, origin_of};
-use super::registration::{NotRegistered, PASSWORD, Product, register_as};
+use super::registration::{NotRegistered, PASSWORD, register_as};
 use super::worker::profile_locks_reach;
 use super::*;
 
@@ -23,7 +23,8 @@ async fn sqlite_world() -> (aster_forge_test::database::TestDatabase, World) {
 }
 
 /// The URLs of the link mails in the outbox, by recipient (deliveries run concurrently, so the
-/// outbox's order is not the requests').
+/// outbox's order is not the requests'). A resend supersedes the unsent mail before it, whose
+/// payload, URL included, is cleared.
 async fn urls(world: &World) -> BTreeMap<String, Vec<String>> {
     let mut urls = BTreeMap::<String, Vec<String>>::new();
     for row in world
@@ -169,9 +170,9 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
         })
         .collect();
     let expected: BTreeMap<String, Vec<String>> = [
-        ("alice@example.com", vec![OTHER_ORIGIN, OTHER_ORIGIN]),
+        ("alice@example.com", vec![OTHER_ORIGIN]),
         ("bob@example.com", vec![OTHER_ORIGIN]),
-        ("new5@example.com", vec![OTHER_ORIGIN, OTHER_ORIGIN]),
+        ("new5@example.com", vec![OTHER_ORIGIN]),
         ("user1@example.com", vec![OTHER_ORIGIN]),
         ("user2@example.com", vec![ORIGIN]),
         ("user3@example.com", vec![ORIGIN]),
@@ -242,8 +243,10 @@ pub(super) async fn no_origin_refuses_every_link_and_writes_nothing() {
     seed(&world.db, 5, "proven", "active").await;
     let sessions = sessions(&world).await;
     let proof = signed_in(&world, &sessions, 5).await;
-    let (flows, worker) =
-        world.flows_with(policy_on(PasswordSignIn::Enabled, PublicSiteOrigins::default()));
+    let (flows, worker) = world.flows_with(policy_on(
+        PasswordSignIn::Enabled,
+        PublicSiteOrigins::default(),
+    ));
     let running = start(worker);
     assert_eq!(
         flows.request_password_reset("user1@example.com", &REQUEST, "request"),
@@ -255,7 +258,7 @@ pub(super) async fn no_origin_refuses_every_link_and_writes_nothing() {
     );
     for address in ["alice@example.com", "user1@example.com"] {
         assert!(matches!(
-            register_as(&world, &flows, "alice", address, Product::Commits).await,
+            register_as(&world, &flows, "alice", address, false).await,
             Err(NotRegistered::Flow(FlowError::NoPublicOrigin))
         ));
     }
@@ -295,7 +298,9 @@ pub(super) async fn no_origin_refuses_every_link_and_writes_nothing() {
 
 /// Whether an assumed registration created its account, which signs in at once.
 async fn registers_assumed(world: &World, flows: &AccountFlows<Hooks>) -> bool {
-    let username = UsernamePolicy::ASCII_4_TO_16.parse("carol").expect("username");
+    let username = UsernamePolicy::ASCII_4_TO_16
+        .parse("carol")
+        .expect("username");
     let email = NormalizedEmail::parse("carol@example.com").expect("address");
     let hash = hasher().hash_password(PASSWORD).await.expect("hash");
     let password = aster_forge_auth::accounts::test_support::new_password_hash(hash);

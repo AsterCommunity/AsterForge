@@ -105,22 +105,24 @@ impl TrustedProxies {
         forwarded_proto: Option<&str>,
         forwarded_host: Option<&str>,
     ) -> RequestOrigin {
-        let last = |field: Option<&str>| {
-            field
-                .and_then(|value| value.rsplit(',').next())
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-        };
         let (scheme, host) = if self.contains(peer) {
             (
-                last(forwarded_proto).unwrap_or(scheme),
-                last(forwarded_host).or(host),
+                last_entry(forwarded_proto).unwrap_or(scheme),
+                last_entry(forwarded_host).or(host),
             )
         } else {
             (scheme, host)
         };
         host.map_or(RequestOrigin::NONE, |host| RequestOrigin::of(scheme, host))
     }
+}
+
+/// The last comma-separated entry of a forwarded `field`, trimmed; `None` when blank.
+fn last_entry(field: Option<&str>) -> Option<&str> {
+    field
+        .and_then(|value| value.rsplit(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 /// The client a request comes from, resolved once per request from the trusted proxies given

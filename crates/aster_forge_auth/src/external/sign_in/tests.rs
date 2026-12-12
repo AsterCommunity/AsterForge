@@ -31,8 +31,8 @@ use aster_forge_db::transaction::{TransactionRef, with_transaction};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
-use aster_forge_utils::time::{SystemClock, TimeSource};
 use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::time::{SystemClock, TimeSource};
 use aster_forge_utils::url::RequestOrigin;
 
 /// The origin of the test requests: the configured one.
