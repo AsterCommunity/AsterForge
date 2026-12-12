@@ -41,7 +41,7 @@ mod upkeep;
 
 #[cfg(feature = "mfa")]
 pub(crate) use outcome::{CodeVerdict, IssuedCode};
-pub(crate) use outcome::{FoundLink, IssuedLink, LinkPlan, VerificationRecord};
+pub(crate) use outcome::{FoundLink, IssuedLink, LinkPlan, Mailing, VerificationRecord};
 
 use entity as token;
 

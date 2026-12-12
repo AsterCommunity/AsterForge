@@ -29,7 +29,7 @@ use std::sync::Arc;
 
 #[cfg(feature = "mfa")]
 use super::{CodeVerdict, IssuedCode};
-use super::{IssuedLink, LINK, VerificationRecord, VerificationTokenStore, live, token};
+use super::{IssuedLink, LINK, Mailing, VerificationRecord, VerificationTokenStore, live, token};
 use crate::accounts::AccountStore;
 use crate::stage::Token;
 use crate::testing::{Backend, NoProduct, hold, independent_connections, lock};

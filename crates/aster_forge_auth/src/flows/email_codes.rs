@@ -158,7 +158,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     event: AccountEvent::EmailCodeSent,
                     account: AuditedAccount::Live(&account),
                     actor: None,
-                    repeat: false,
+                    mailing: None,
                     key: &key,
                 },
                 context,
