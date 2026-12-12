@@ -4,8 +4,9 @@ use super::{
     TrustedProxyIpKeyExtractor, build_ip_rate_limit_config,
 };
 use crate::rate_limit::RateLimitRejection;
+use crate::rate_limit::RateLimitTier;
+use crate::rate_limit::fixtures::{memory_limiter, tier as test_tier};
 use crate::rate_limit::sweep_probe::SweepProbe;
-use crate::rate_limit::{RateLimitTier, memory_limiter, test_tier};
 use actix_web::dev::ServiceRequest;
 use actix_web::{
     App, HttpResponse, HttpResponseBuilder, http::StatusCode, test as actix_test, web,

@@ -27,6 +27,8 @@ pub(super) const FAILING_COMMIT: Scripted = Scripted {
     rollback_fails: false,
 };
 
+impl super::super::sealed::Sealed for Scripted {}
+
 impl super::super::RootConnection for Scripted {}
 
 impl super::super::BeginTransaction for Scripted {}

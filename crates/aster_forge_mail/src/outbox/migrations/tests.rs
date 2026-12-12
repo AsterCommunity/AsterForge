@@ -24,16 +24,35 @@ fn claimed_by_fits_a_runtime_id() {
     assert_eq!(aster_forge_utils::id::RuntimeId::BYTES, 40);
 }
 
+/// Every column, in table order.
+const COLUMNS: &[&str] = &[
+    names::ID,
+    names::IDEMPOTENCY_KEY,
+    names::REQUEST_DIGEST,
+    names::TEMPLATE_CODE,
+    names::TO_ADDRESS,
+    names::TO_NAME,
+    names::PAYLOAD_JSON,
+    names::STATUS,
+    names::ATTEMPT_COUNT,
+    names::NEXT_ATTEMPT_AT,
+    names::PROCESSING_STARTED_AT,
+    names::CLAIM_STALE_AT,
+    names::SENT_AT,
+    names::LAST_ERROR,
+    names::CREATED_AT,
+    names::UPDATED_AT,
+    names::STATE_VERSION,
+    names::CLAIMED_BY,
+    names::SUPERSEDE_KEY,
+];
+
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 #[test]
 fn the_entity_uses_the_migration_names() {
     let spec = TableSpec::of::<entity::Entity>();
     assert_eq!(spec.table(), names::TABLE);
-    assert_eq!(
-        spec.columns(),
-        names::COLUMNS,
-        "entity columns, in table order"
-    );
+    assert_eq!(spec.columns(), COLUMNS, "entity columns, in table order");
 }
 
 /// The set is the mail domain's, declares exactly the store's tables, and its entry names are a

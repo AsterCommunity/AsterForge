@@ -2,7 +2,8 @@
 //!
 //! `PostgreSQL` and `MySQL` coverage lives in `tests/transaction_backends.rs`.
 
-use super::super::{begin_read_snapshot, rollback, with_read_snapshot};
+use super::super::snapshot::begin_read_snapshot;
+use super::super::{rollback, with_read_snapshot};
 use super::ProductError;
 use crate::DbError;
 use crate::ExecuteSql as _;

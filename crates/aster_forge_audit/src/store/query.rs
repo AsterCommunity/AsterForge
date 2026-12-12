@@ -1,7 +1,9 @@
 //! The reads: counts over a time range, the cursor listing in any order, and the created-at
 //! range scan.
 
-use aster_forge_api::SortOrder;
+use std::num::NonZeroU64;
+
+use aster_forge_api::{CursorPage, SortOrder};
 use aster_forge_db::DbError;
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -16,7 +18,10 @@ use super::{
 };
 
 /// The largest page [`AuditLogStore::find_with_filters_cursor`] returns.
-const LIST_LIMIT_MAX: u64 = 200;
+const LIST_LIMIT_MAX: NonZeroU64 = match NonZeroU64::new(200) {
+    Some(limit) => limit,
+    None => NonZeroU64::MIN,
+};
 /// The largest page [`AuditLogStore::find_created_between`] returns.
 const SCAN_LIMIT_MAX: u64 = 1000;
 /// The range scan's order: oldest first.
@@ -80,28 +85,8 @@ pub struct AuditLogQuery<'a> {
     /// Requested page size. Clamped to `1..=200`.
     pub limit: u64,
     /// Where the page starts: `None` for the first page, else the previous page's
-    /// [`AuditLogPage::next_cursor`], which must be a position in `order`.
+    /// [`CursorPage::next_cursor`], which must be a position in `order`.
     pub cursor: Option<&'a AuditLogCursor>,
-}
-
-/// A page of the cursor listing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AuditLogPage {
-    /// The page's rows, in the query's order.
-    pub items: Vec<AuditLogEntry>,
-    /// Every row matching the filters, read in the same snapshot as `items`; the cursor does not
-    /// change it.
-    pub total: u64,
-    /// Where the next page starts; `None` on the last page.
-    pub next_cursor: Option<AuditLogCursor>,
-}
-
-impl AuditLogPage {
-    /// Whether another page follows.
-    #[must_use]
-    pub const fn has_more(&self) -> bool {
-        self.next_cursor.is_some()
-    }
 }
 
 /// Why [`AuditLogStore::find_with_filters_cursor`] failed.
@@ -223,7 +208,7 @@ impl AuditLogStore {
     pub async fn find_with_filters_cursor(
         &self,
         query: AuditLogQuery<'_>,
-    ) -> std::result::Result<AuditLogPage, AuditLogQueryError> {
+    ) -> std::result::Result<CursorPage<AuditLogEntry, AuditLogCursor>, AuditLogQueryError> {
         if let Some(cursor) = query.cursor
             && cursor.order() != query.order
         {
@@ -233,32 +218,26 @@ impl AuditLogStore {
             });
         }
         let condition = query.filter.condition();
-        let limit = query.limit.clamp(1, LIST_LIMIT_MAX);
+        let limit =
+            NonZeroU64::new(query.limit).map_or(NonZeroU64::MIN, |limit| limit.min(LIST_LIMIT_MAX));
         let count = Entity::find().filter(condition.clone());
-        let page = keyset(condition, query.order, query.cursor).limit(limit.saturating_add(1));
+        let page =
+            keyset(condition, query.order, query.cursor).limit(limit.get().saturating_add(1));
 
         aster_forge_db::transaction::with_read_snapshot(&self.db, async |snapshot| {
             let total = count.count(snapshot).await.map_err(DbError::from)?;
             // Test hook: a write committed here must not reach the page read below.
             aster_forge_db::pause_point!("audit_log_cursor.after_count");
-            let mut items: Vec<AuditLogEntry> = page
+            let items = page
                 .all(snapshot)
                 .await
                 .map_err(DbError::from)?
                 .into_iter()
                 .map(AuditLogEntry::from)
                 .collect();
-            let has_more = u64::try_from(items.len()).unwrap_or(u64::MAX) > limit;
-            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-            let next_cursor = items
-                .last()
-                .filter(|_| has_more)
-                .map(|last| AuditLogCursor::at(query.order, last));
-            Ok(AuditLogPage {
-                items,
-                total,
-                next_cursor,
-            })
+            Ok(CursorPage::from_overfetch(items, total, limit, |last| {
+                AuditLogCursor::at(query.order, last)
+            }))
         })
         .await
     }

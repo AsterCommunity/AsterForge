@@ -49,26 +49,3 @@ pub(crate) const DUE_INDEX: &str = "idx_aster_forge_mail_outbox_due";
 pub(crate) const PROCESSING_INDEX: &str = "idx_aster_forge_mail_outbox_processing";
 /// Index name for sent-row retention scans.
 pub(crate) const SENT_AT_INDEX: &str = "idx_aster_forge_mail_outbox_sent_at";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    ID,
-    IDEMPOTENCY_KEY,
-    REQUEST_DIGEST,
-    TEMPLATE_CODE,
-    TO_ADDRESS,
-    TO_NAME,
-    PAYLOAD_JSON,
-    STATUS,
-    ATTEMPT_COUNT,
-    NEXT_ATTEMPT_AT,
-    PROCESSING_STARTED_AT,
-    CLAIM_STALE_AT,
-    SENT_AT,
-    LAST_ERROR,
-    CREATED_AT,
-    UPDATED_AT,
-    STATE_VERSION,
-    CLAIMED_BY,
-    SUPERSEDE_KEY,
-];
