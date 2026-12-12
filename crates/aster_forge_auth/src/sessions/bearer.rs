@@ -11,7 +11,7 @@ use sea_orm::{
 
 use super::SignedIn;
 use super::entity::{self as session, Column};
-use super::{SessionCredential, Sessions, after, rows, version_column};
+use super::{Revocation, SessionCredential, Sessions, after, rows, version_column};
 use crate::accounts::Account;
 use crate::accounts::{AccountStoreError, Result};
 use crate::accounts::{Held, HoldsAccount};
@@ -267,15 +267,15 @@ impl Sessions {
 
     /// Revokes the bearer session of `token` of the account `held` locks (a launcher's
     /// invalidate): fenced on the token, so a token a concurrent refresh already replaced revokes
-    /// nothing, and the rotated session stays. Returns whether a live session was revoked.
+    /// nothing, and the rotated session stays: [`Revocation::NotLive`].
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn revoke_bearer_in<S>(&self, held: &Held<'_, S>, token: &str) -> Result<bool> {
+    pub async fn revoke_bearer_in<S>(&self, held: &Held<'_, S>, token: &str) -> Result<Revocation> {
         let presented = hash_of(token);
         let Some(row) = own_live_row(held, &presented).await? else {
-            return Ok(false);
+            return Ok(Revocation::NotLive);
         };
         let revoked = rows::update_locked(&row.id)
             .col_expr(Column::RevokedAt, Expr::value(Some(held.locked_at())))
@@ -283,7 +283,7 @@ impl Sessions {
             .filter(Column::RevokedAt.is_null())
             .exec(&held.auth().transaction())
             .await?;
-        Ok(revoked.rows_affected == 1)
+        Ok(Revocation::of(revoked.rows_affected))
     }
 
     /// Revokes every live bearer session of the account `held` locks: a launcher's sign out

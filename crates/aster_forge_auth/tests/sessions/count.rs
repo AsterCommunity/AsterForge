@@ -22,7 +22,7 @@ async fn revoke(
     })
     .await
     .expect("revoke");
-    assert!(revoked, "a live session");
+    assert_eq!(revoked, Revocation::Revoked, "a live session");
 }
 
 /// How many of `browsers` (access tokens) and `bearers` (launcher tokens) `sessions` accepts.

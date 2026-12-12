@@ -232,7 +232,7 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     })
     .await
     .expect("revoke one");
-    assert!(revoked, "a live session");
+    assert_eq!(revoked, Revocation::Revoked, "a live session");
     assert!(!is_live(&db, &third.access_token, T0).await, "that one");
     assert!(is_live(&db, &second.access_token, T0).await);
 
@@ -260,7 +260,7 @@ pub(super) async fn revokes_end_one_the_others_or_this_one(backend: Backend) {
     })
     .await
     .expect("sign out");
-    assert!(signed_out);
+    assert_eq!(signed_out, Revocation::Revoked);
     assert!(!is_live(&db, &this.access_token, T0).await, "signed out");
     assert_eq!(
         in_session(&db, &store, &proof, Recency::Any).await,
@@ -278,7 +278,7 @@ pub(super) async fn the_cleanup_deletes_only_what_ended(backend: Backend) {
     let (_, revoked_live) = live_session(&db, &alice, T0).await;
     let (_expired, _) = live_session(&db, &alice, T0 - 100_000).await;
     let sessions = sessions_at(&db, T0).await;
-    with_transaction(&AuthConnection::new(&db), async |auth| {
+    let revoked = with_transaction(&AuthConnection::new(&db), async |auth| {
         let AccountLock::Held(held) = store.lock(auth, alice.id()).await? else {
             panic!("live");
         };
@@ -286,6 +286,7 @@ pub(super) async fn the_cleanup_deletes_only_what_ended(backend: Backend) {
     })
     .await
     .expect("revoke");
+    assert_eq!(revoked, Revocation::Revoked);
     let deleted = sessions
         .delete_expired(NonZeroU32::new(100).expect("limit"))
         .await
@@ -376,7 +377,7 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
         )
         .await;
     }
-    with_transaction(&AuthConnection::new(&db), async |auth| {
+    let revoked = with_transaction(&AuthConnection::new(&db), async |auth| {
         let AccountLock::Held(held) = store.lock(auth, alice.id()).await? else {
             panic!("live");
         };
@@ -384,6 +385,7 @@ pub(super) async fn extras_go_with_their_session(backend: Backend) {
     })
     .await
     .expect("revoke");
+    assert_eq!(revoked, Revocation::Revoked);
     assert_eq!(
         sessions
             .delete_expired(NonZeroU32::new(10).expect("limit"))

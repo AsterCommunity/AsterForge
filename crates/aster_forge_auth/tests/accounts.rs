@@ -26,7 +26,7 @@ use aster_forge_auth::accounts::{
     Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount,
 };
 use aster_forge_auth::sessions::SessionLock;
-use aster_forge_auth::sessions::{LiveRequest, Recency, SessionProof};
+use aster_forge_auth::sessions::{LiveRequest, Recency, Revocation, SessionProof};
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,

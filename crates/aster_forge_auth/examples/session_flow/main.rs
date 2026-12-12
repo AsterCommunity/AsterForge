@@ -12,7 +12,7 @@ use aster_forge_auth::AuthConnection;
 use aster_forge_auth::accounts::{AccountStore, Created, NewAccount};
 use aster_forge_auth::sessions::{Actor, SessionLock};
 use aster_forge_auth::sessions::{
-    LiveRequest, Recency, Refresh, SessionProof, SessionTokens, Sessions,
+    LiveRequest, Recency, Refresh, Revocation, SessionProof, SessionTokens, Sessions,
 };
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
@@ -146,7 +146,8 @@ async fn main() -> Result<(), Box<dyn Error>> {
         else {
             return Err("live".into());
         };
-        sessions.sign_out_in(&held).await?;
+        let signed_out = sessions.sign_out_in(&held).await?;
+        assert_eq!(signed_out, Revocation::Revoked);
         Ok::<_, Box<dyn Error>>(())
     })
     .await?;
