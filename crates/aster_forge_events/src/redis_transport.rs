@@ -252,13 +252,13 @@ impl RedisEventSubscription {
                 return Err(RedisEventBusError::StreamEnded);
             };
             if let Ok(payload) = message.get_payload::<String>() {
-                if self.undecodable.recovered() {
+                if self.undecodable.recovered() == aster_forge_logging::Recovery::RunEnded {
                     aster_forge_logging::info!("Redis event payloads decode again");
                 }
                 return Ok(payload);
             }
             // `get_payload::<String>` fails only on a payload that is not UTF-8 text.
-            if self.undecodable.failed() {
+            if self.undecodable.failed() == aster_forge_logging::FailureRun::Started {
                 aster_forge_logging::warn!(
                     error_kind = "payload_not_utf8",
                     "skipped an undecodable Redis event payload"

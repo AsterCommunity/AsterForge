@@ -13,10 +13,9 @@ use super::registration::{PASSWORD, find};
 use super::reset::signs_in;
 use super::*;
 
-/// Every case, boxed where it is built, run after `contract` returned: a debug build keeps a stack
-/// slot for each future a poll function builds, so `contract`'s frame (over 1 MiB) is the sum of
-/// its cases', and the 2 MiB test stack has no room for these beneath it. The caller's frame
-/// holds only this box.
+/// Every case, boxed where it is built, as each group of `contract.rs`: a debug build keeps a
+/// stack slot for each future a poll function builds, so an `async fn` awaiting many cases has a
+/// frame of the sum of theirs, on the 2 MiB test stack. The caller's frame holds only this box.
 pub(super) fn cases(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
     Box::pin(async move {
         the_command_line_creates_an_assumed_account(backend).await;

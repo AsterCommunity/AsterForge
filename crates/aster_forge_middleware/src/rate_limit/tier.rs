@@ -218,7 +218,7 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
         };
         let source = match outcome.source() {
             GcraSource::Backend => {
-                if store.recovered() {
+                if store.recovered() == aster_forge_logging::Recovery::RunEnded {
                     aster_forge_logging::info!(
                         rate_limit_tier = %self.tier.id,
                         "rate limit tier decides on the shared store again"
@@ -227,7 +227,7 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
                 RateLimitSource::Shared
             }
             GcraSource::LocalFallback => {
-                if store.failed() {
+                if store.failed() == aster_forge_logging::FailureRun::Started {
                     aster_forge_logging::warn!(
                         rate_limit_tier = %self.tier.id,
                         fallback = "local",
@@ -268,7 +268,7 @@ impl<K: RateLimitKey, C: Clock> TierLimiter<K, C> {
     /// [`GcraFallback::Refuse`], or an error that is not an outage.
     fn store_gave_no_decision(&self, store: &FailureEdge, error: GcraError) {
         let error = &error as &dyn std::error::Error;
-        if store.failed() {
+        if store.failed() == aster_forge_logging::FailureRun::Started {
             aster_forge_logging::warn!(
                 rate_limit_tier = %self.tier.id,
                 fallback = fallback_str(self.tier.fallback),

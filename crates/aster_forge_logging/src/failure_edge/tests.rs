@@ -1,46 +1,71 @@
 use std::sync::Barrier;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::FailureEdge;
+use super::{FailureEdge, FailureRun, Recovery};
 
 #[test]
 fn the_first_failure_starts_a_run_and_repeats_do_not() {
     let edge = FailureEdge::new();
-    assert!(edge.failed(), "the first failure starts a run");
-    assert!(!edge.failed(), "a repeat is not a new run");
-    assert!(!edge.failed(), "a repeat is not a new run");
+    assert_eq!(
+        edge.failed(),
+        FailureRun::Started,
+        "the first failure starts a run"
+    );
+    assert_eq!(
+        edge.failed(),
+        FailureRun::Continued,
+        "a repeat is not a new run"
+    );
+    assert_eq!(
+        edge.failed(),
+        FailureRun::Continued,
+        "a repeat is not a new run"
+    );
 }
 
 #[test]
 fn the_first_success_after_a_run_recovers_once() {
     let edge = FailureEdge::default();
-    assert!(edge.failed());
-    assert!(edge.recovered(), "the first success ends the run");
-    assert!(!edge.recovered(), "a later success is no recovery");
-    assert!(
+    assert_eq!(edge.failed(), FailureRun::Started);
+    assert_eq!(
+        edge.recovered(),
+        Recovery::RunEnded,
+        "the first success ends the run"
+    );
+    assert_eq!(
+        edge.recovered(),
+        Recovery::Unchanged,
+        "a later success is no recovery"
+    );
+    assert_eq!(
         edge.failed(),
+        FailureRun::Started,
         "a failure after the recovery starts a new run"
     );
-    assert!(edge.recovered());
+    assert_eq!(edge.recovered(), Recovery::RunEnded);
 }
 
 #[test]
 fn a_success_outside_a_run_is_no_recovery() {
     let edge = FailureEdge::new();
-    assert!(!edge.recovered());
-    assert!(!edge.recovered());
-    assert!(edge.failed(), "the success left the edge outside a run");
+    assert_eq!(edge.recovered(), Recovery::Unchanged);
+    assert_eq!(edge.recovered(), Recovery::Unchanged);
+    assert_eq!(
+        edge.failed(),
+        FailureRun::Started,
+        "the success left the edge outside a run"
+    );
 }
 
 #[test]
 fn a_static_edge_starts_outside_a_run() {
     static EDGE: FailureEdge = FailureEdge::new();
-    assert!(!EDGE.recovered());
-    assert!(EDGE.failed());
-    assert!(EDGE.recovered());
+    assert_eq!(EDGE.recovered(), Recovery::Unchanged);
+    assert_eq!(EDGE.failed(), FailureRun::Started);
+    assert_eq!(EDGE.recovered(), Recovery::RunEnded);
 }
 
-/// Runs `call` on `threads` threads released together and counts the `true` results.
+/// Runs `call` on `threads` threads released together and counts the calls that report an edge.
 fn count_concurrent(edge: &FailureEdge, threads: usize, call: fn(&FailureEdge) -> bool) -> usize {
     let start = Barrier::new(threads);
     let trues = AtomicUsize::new(0);
@@ -63,12 +88,13 @@ fn concurrent_callers_start_and_end_each_run_exactly_once() {
     let edge = FailureEdge::new();
     for run in 0..50 {
         assert_eq!(
-            count_concurrent(&edge, THREADS, FailureEdge::failed),
+            count_concurrent(&edge, THREADS, |edge| edge.failed() == FailureRun::Started),
             1,
             "run {run}: exactly one failure starts it"
         );
         assert_eq!(
-            count_concurrent(&edge, THREADS, FailureEdge::recovered),
+            count_concurrent(&edge, THREADS, |edge| edge.recovered()
+                == Recovery::RunEnded),
             1,
             "run {run}: exactly one success ends it"
         );
@@ -88,10 +114,10 @@ fn concurrent_failures_and_successes_alternate_starts_and_ends() {
                 start.wait();
                 for call in 0..1_000 {
                     if (thread + call) % 2 == 0 {
-                        if edge.failed() {
+                        if edge.failed() == FailureRun::Started {
                             starts.fetch_add(1, Ordering::Relaxed);
                         }
-                    } else if edge.recovered() {
+                    } else if edge.recovered() == Recovery::RunEnded {
                         ends.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -99,7 +125,7 @@ fn concurrent_failures_and_successes_alternate_starts_and_ends() {
         }
     });
     let (starts, ends) = (starts.into_inner(), ends.into_inner());
-    let still_failing = usize::from(edge.recovered());
+    let still_failing = usize::from(edge.recovered() == Recovery::RunEnded);
     assert_eq!(
         starts,
         ends + still_failing,

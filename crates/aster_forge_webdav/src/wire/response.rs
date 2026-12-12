@@ -363,7 +363,7 @@ pub fn conditional_plan_error_response(error: &DavConditionalPlanError) -> DavRe
 #[must_use]
 pub fn capability_plan_error_response(error: &DavCapabilityPlanError) -> DavResponse {
     static REFUSED: FailureEdge = FailureEdge::new();
-    if REFUSED.failed() {
+    if REFUSED.failed() == aster_forge_logging::FailureRun::Started {
         aster_forge_logging::error!(
             error = error as &dyn std::error::Error,
             "a WebDAV capability declaration was refused; requests to this resource answer 500"
