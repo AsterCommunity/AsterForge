@@ -45,9 +45,10 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                     hooks: vec![Hook::RemoveCredentials, Hook::AccountDeleted],
                     // The audit names the account as it was: who was deleted.
                     audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Delete))],
-                    end: End::MarkDeleted {
-                        release_name: matches!(*name, NameAfterDeletion::Release),
-                    },
+                    end: End::MarkDeleted(match name {
+                        NameAfterDeletion::Reserve => DeletedName::Reserved,
+                        NameAfterDeletion::Release => DeletedName::Released,
+                    }),
                     ..Effects::default()
                 },
             }),

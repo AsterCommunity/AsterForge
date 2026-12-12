@@ -22,8 +22,8 @@ use sea_orm::{QueryOrder as _, QuerySelect as _};
 use super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::identities::link::SNAPSHOT_MAX_BYTES;
 use super::{
-    DOMAIN, ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, login_flow,
-    pending_flow,
+    DOMAIN, Empty, ExternalAuthField, ExternalAuthStoreError, Result, check_text, database,
+    login_flow, pending_flow,
 };
 
 mod values;
@@ -223,7 +223,9 @@ fn key_taken() -> ExternalAuthStoreError {
 }
 
 fn check_optional(field: ExternalAuthField, value: Option<&str>, max_bytes: usize) -> Result<()> {
-    value.map_or(Ok(()), |value| check_text(field, value, max_bytes, false))
+    value.map_or(Ok(()), |value| {
+        check_text(field, value, max_bytes, Empty::Refused)
+    })
 }
 
 impl ExternalAuthFlowStore {
@@ -255,13 +257,13 @@ impl ExternalAuthFlowStore {
             ExternalAuthField::RedirectUri,
             flow.redirect_uri,
             URI_MAX_BYTES,
-            false,
+            Empty::Refused,
         )?;
         check_text(
             ExternalAuthField::ReturnPath,
             flow.return_path,
             URI_MAX_BYTES,
-            false,
+            Empty::Refused,
         )?;
         let db = &txn.transaction();
         let inserted = insert_locked(

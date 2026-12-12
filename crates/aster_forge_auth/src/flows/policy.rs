@@ -5,7 +5,9 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
-use crate::verification::{Allowance, CodePolicy, Lifetime, TokenTtl, VerificationPurpose};
+use crate::verification::{
+    Allowance, CodePolicy, Lifetime, LinkPlan, TokenTtl, VerificationPurpose,
+};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
@@ -93,9 +95,9 @@ impl MailPolicy {
         self.lifetime
     }
 
-    /// The allowance a link takes: the repeats' for the live link again, else the new links'.
-    pub(super) const fn allowance(&self, repeat: bool) -> &Allowance {
-        if repeat {
+    /// The allowance `plan` takes: the repeats' for the live link again, else the new links'.
+    pub(super) const fn allowance(&self, plan: &LinkPlan) -> &Allowance {
+        if plan.is_repeat() {
             &self.repeats
         } else {
             &self.new_links

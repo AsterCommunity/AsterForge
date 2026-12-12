@@ -401,7 +401,7 @@ impl<H: AccountHooks> Inner<H> {
         let cooling = held.into_held().advance::<Cooldown>();
         let opens = Opens {
             own,
-            allowance: mail.allowance(plan.is_repeat()),
+            allowance: mail.allowance(&plan),
         };
         let address_open = match self
             .take_allowances_in(cooling.auth(), &subject, address, &opens)

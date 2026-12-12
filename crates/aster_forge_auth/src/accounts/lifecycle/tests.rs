@@ -412,11 +412,7 @@ fn transition_invariants(
     }
     if matches!(transition.state, State::Deleted(_)) && matches!(state, State::Live(_)) {
         assert!(matches!(event, Event::Delete { .. }), "{}", context());
-        assert!(
-            matches!(effects.end, End::MarkDeleted { .. }),
-            "{}",
-            context()
-        );
+        assert!(matches!(effects.end, End::MarkDeleted(_)), "{}", context());
     }
     // Only an event the owner makes in a session carries that session over: the end of the
     // access review in the session the reset opened; and it always does, so its other sessions,
@@ -442,16 +438,9 @@ fn transition_invariants(
     }
     // The end matches the state after it.
     match effects.end {
-        End::MarkDeleted { release_name } => assert_eq!(
-            transition.state,
-            State::Deleted(if release_name {
-                DeletedName::Released
-            } else {
-                DeletedName::Reserved
-            }),
-            "{}",
-            context()
-        ),
+        End::MarkDeleted(name) => {
+            assert_eq!(transition.state, State::Deleted(name), "{}", context())
+        }
         End::Remove => assert_eq!(transition.state, State::Absent, "{}", context()),
         End::ReleaseName => assert_eq!(
             transition.state,

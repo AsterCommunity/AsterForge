@@ -155,7 +155,7 @@ pub struct Account {
     pub(super) email: String,
     pub(super) standing: EmailStanding,
     pub(super) status: AccountStatus,
-    pub(super) password: Password,
+    pub(crate) password: Password,
     pub(crate) session_version: SessionVersion,
     pub(super) created_at: DateTime<Utc>,
     pub(super) registration_expires_at: Option<DateTime<Utc>>,

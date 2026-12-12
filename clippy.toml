@@ -117,3 +117,6 @@ disallowed-macros = [
 # `StampError` around a `DbError`, plus the unconfirmed `Vec<AuditRecord>`) passed 128 when the
 # audit store began stamping its rows (#394, 2026-12-08). A size test in aster_forge_audit pins it.
 large-error-threshold = 160
+
+# Forge-local: no bool parameters; a parameter that chooses between two behaviours is an enum (#687).
+max-fn-params-bools = 0

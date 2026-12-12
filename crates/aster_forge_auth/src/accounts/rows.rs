@@ -22,7 +22,7 @@ use sea_orm::{
 };
 
 use super::error::{AccountStoreError, Result};
-use super::lifecycle::Password;
+use super::lifecycle::{Password, PasswordChangeDue};
 use super::model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewRow};
 use crate::credentials::PasswordHash;
 use crate::{AccountId, AccountPublicId, SessionVersion};
@@ -384,7 +384,11 @@ async fn stamp_new(
         email: new.email.as_str().to_owned(),
         standing: EmailStanding::from(new.standing),
         status: AccountStatus::Active,
-        password: Password::of(new.password.is_some(), new.must_change_password),
+        password: Password::of(new.password).with_change(if new.must_change_password {
+            PasswordChangeDue::Required
+        } else {
+            PasswordChangeDue::Waived
+        }),
         session_version: SessionVersion::new(1),
         created_at,
         registration_expires_at: registration_ends,
@@ -543,7 +547,13 @@ impl TryFrom<Model> for Account {
             email: row.email.ok_or_else(|| corrupt("email"))?,
             standing,
             status,
-            password: Password::of(row.password_hash.is_some(), row.must_change_password),
+            password: Password::of(row.password_hash.as_ref()).with_change(
+                if row.must_change_password {
+                    PasswordChangeDue::Required
+                } else {
+                    PasswordChangeDue::Waived
+                },
+            ),
             // Versions start at 1 and only grow.
             session_version: u64::try_from(row.session_version)
                 .ok()

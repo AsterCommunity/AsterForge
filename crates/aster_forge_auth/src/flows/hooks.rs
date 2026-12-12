@@ -9,6 +9,7 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
+use super::ResetCredentials;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
@@ -694,7 +695,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// ([`AccountFlows::confirm_password_reset`](super::AccountFlows::confirm_password_reset)),
     /// at the last stage of the lock order, after Forge cleared what it keeps (every other link
     /// and code, the pending address) and, for an unproven account, after
-    /// [`Self::remove_credentials_in`] (`credentials_removed`): clear the product's own pending
+    /// [`Self::remove_credentials_in`] ([`ResetCredentials::Removed`]): clear the product's own pending
     /// changes started before the reset (its own email-change rows, say), so nothing an intruder
     /// started survives the owner's reset. Every reset calls it. The lock-order rule of
     /// [`Self::remove_credentials_in`] applies.
@@ -702,7 +703,7 @@ pub trait AccountHooks: Send + Sync + 'static {
         &self,
         txn: &AuthTxn<'_, IdentityStage>,
         account: &Account,
-        credentials_removed: bool,
+        credentials: ResetCredentials,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Whether email codes are a second factor of `account` (feature `mfa`): the product's
