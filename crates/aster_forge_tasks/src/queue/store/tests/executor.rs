@@ -247,7 +247,8 @@ async fn failures_retry_within_the_budget_then_fail(backend: Backend) {
         .at(at(16))
         .claim(&lane(&["render"], 5, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(none.is_empty(), "not due before the delay: {none:?}");
     let second = claim_one(&tasks, at(17), "render").await;
     assert_eq!(second.state.token, ProcessingToken::new(2));
@@ -442,10 +443,29 @@ async fn cancellation_is_never_lost(backend: Backend) {
         "the lease stays"
     );
     assert_eq!(effects.outcome, None);
-    for change in [
-        TaskChange::Heartbeat {
+    // A handler that has not stopped yet keeps its lease; it records nothing else.
+    let (renewed, _) = written(
+        &tasks,
+        at(3),
+        held.row.id,
+        &TaskChange::Heartbeat {
             token,
             lease_ttl: LEASE,
+        },
+    )
+    .await;
+    assert_eq!(
+        renewed.state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(63)
+        }
+    );
+    let quiet = ProgressWrite::default();
+    for change in [
+        TaskChange::Progress {
+            token,
+            lease_ttl: LEASE,
+            progress: &quiet,
         },
         TaskChange::Succeed {
             token,
@@ -476,17 +496,17 @@ async fn cancellation_is_never_lost(backend: Backend) {
         TaskRefusal::AlreadyRequested
     );
     // The worker vanished: another consumer reclaims the task after the lease, still canceling.
-    let reclaimed = claim_one(&tasks, at(62), "render").await;
+    let reclaimed = claim_one(&tasks, at(64), "render").await;
     assert_eq!(
         reclaimed.state.phase,
         TaskPhase::Canceling {
-            lease_expires_at: at(122)
+            lease_expires_at: at(124)
         }
     );
     assert_eq!(
         refused(
             &tasks,
-            at(63),
+            at(65),
             held.row.id,
             &TaskChange::AcknowledgeCancel { token }
         )
@@ -496,7 +516,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
     );
     let (acknowledged, effects) = written(
         &tasks,
-        at(63),
+        at(65),
         held.row.id,
         &TaskChange::AcknowledgeCancel {
             token: reclaimed.state.token,
@@ -506,7 +526,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
     assert_eq!(
         acknowledged.state.phase,
         TaskPhase::Canceled {
-            finished_at: at(63)
+            finished_at: at(65)
         }
     );
     assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));

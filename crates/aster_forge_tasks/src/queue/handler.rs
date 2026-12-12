@@ -101,7 +101,7 @@ impl<'a, P> TaskRun<'a, P> {
 }
 
 /// How a task ended, as [`TaskHandler::on_finished_in`] sees it.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub enum TaskEnd<'a, O> {
     /// The handler returned this output.
     Succeeded(&'a O),
@@ -110,6 +110,15 @@ pub enum TaskEnd<'a, O> {
     /// The task was canceled.
     Canceled,
 }
+
+// Copied by hand: a derive would require `O: Copy`, and the variants hold only references.
+impl<O> Clone for TaskEnd<'_, O> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<O> Copy for TaskEnd<'_, O> {}
 
 /// A failure as the task records it: how it may be retried, a stable code and operator text.
 #[derive(Debug, Clone, PartialEq, Eq)]

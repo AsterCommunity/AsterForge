@@ -39,7 +39,12 @@ pub enum TaskMetric {
         /// What the attempt ended as.
         status: &'static str,
     },
-    /// The namespace's queued tasks, read after a claim: how many are pending or due for a retry,
+    /// A claim took over a task of `kind` whose worker's lease ended.
+    LeaseTakeover {
+        /// The task's kind.
+        kind: TaskKindName,
+    },
+    /// The namespace's queued tasks, read after a claim (at most once per poll interval): how many are pending or due for a retry,
     /// and how long the oldest of them has been queued.
     Backlog {
         /// Queued tasks.

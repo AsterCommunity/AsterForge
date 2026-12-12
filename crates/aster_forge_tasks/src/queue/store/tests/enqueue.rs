@@ -335,7 +335,8 @@ pub(super) async fn claim_one(tasks: &Tasks, now: DateTime<Utc>, kind: &str) -> 
             lease_ttl: LeaseTtl::secs::<60>(),
         })
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(claimed.len(), 1, "{claimed:?}");
     claimed.pop().expect("one task")
 }

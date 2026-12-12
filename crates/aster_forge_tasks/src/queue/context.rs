@@ -16,7 +16,7 @@ use super::handler::TaskStop;
 use super::store::apply::{Applied, ProgressWrite, TaskChange, TaskFence};
 use super::store::row::StoredTask;
 use super::store::{TaskStore, TaskStoreError};
-use crate::{LeaseTtl, ProcessingToken, TaskRefusal, TaskStepInfo};
+use crate::{LeaseTtl, ProcessingToken, TaskPhase, TaskRefusal, TaskStepInfo};
 
 /// What a handler reports as it runs ([`TaskContext::progress`]).
 #[derive(Debug, Clone, Copy, Default)]
@@ -60,9 +60,20 @@ struct Inner {
     write_failures: FailureEdge,
 }
 
+/// Whether the worker still holds its lease: the heartbeat renews it until the handler returns,
+/// unless the lease is gone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeaseHold {
+    /// The worker holds it (whatever stop the handler was told).
+    Held,
+    /// It is gone: lost, not renewed in time, or not confirmed.
+    Ended,
+}
+
 #[derive(Debug)]
 struct Guard {
     stop: Option<TaskStop>,
+    lease: LeaseHold,
     last_renewed: Instant,
     /// Why [`TaskStop::InvalidState`] was recorded.
     invalid_state: Option<String>,
@@ -95,6 +106,7 @@ impl TaskContext {
                 stopped: CancellationToken::new(),
                 guard: Mutex::new(Guard {
                     stop: None,
+                    lease: LeaseHold::Held,
                     last_renewed: Instant::now(),
                     invalid_state: None,
                     counts: (
@@ -129,19 +141,31 @@ impl TaskContext {
     /// The [`TaskStop`]: lease lost or not renewed in time, shutdown, a requested cancellation,
     /// a refused state.
     pub fn ensure_active(&self) -> Result<(), TaskStop> {
-        let guard = self.guard();
-        if let Some(stop) = guard.stop {
+        if self.lease() == LeaseHold::Ended {
+            return Err(self.stop(TaskStop::RenewalTimedOut));
+        }
+        let recorded = self.guard().stop;
+        if let Some(stop) = recorded {
             return Err(stop);
         }
-        let stop = if self.inner.shutdown.is_cancelled() {
-            TaskStop::Shutdown
-        } else if guard.last_renewed.elapsed() >= self.inner.renewal_timeout {
-            TaskStop::RenewalTimedOut
-        } else {
-            return Ok(());
-        };
+        if self.inner.shutdown.is_cancelled() {
+            return Err(self.stop(TaskStop::Shutdown));
+        }
+        Ok(())
+    }
+
+    /// Whether the worker still holds its lease, ending it once the renewal deadline passed.
+    pub(crate) fn lease(&self) -> LeaseHold {
+        let guard = self.guard();
+        let timed_out = guard.lease == LeaseHold::Held
+            && guard.last_renewed.elapsed() >= self.inner.renewal_timeout;
+        let lease = guard.lease;
         drop(guard);
-        Err(self.stop(stop))
+        if timed_out {
+            self.stop(TaskStop::RenewalTimedOut);
+            return LeaseHold::Ended;
+        }
+        lease
     }
 
     /// Waits until the worker must stop, and returns why.
@@ -204,7 +228,8 @@ impl TaskContext {
     /// Saves `state` for the next attempt to resume from ([`TaskView::saved_state`]), renewing
     /// the lease. It is serialized before anything is written: a state that does not serialize
     /// (or is larger than a task stores) is a product bug, and ends the attempt failed with code
-    /// `state`, whatever the handler then returns.
+    /// `state`, whatever the handler then returns. `Ok` after a transient database failure
+    /// (logged, as for a heartbeat) does not mean the state was saved: the next save writes it.
     ///
     /// [`TaskView::saved_state`]: crate::TaskView::saved_state
     ///
@@ -290,11 +315,6 @@ impl TaskContext {
         (guard.stop, guard.invalid_state.clone())
     }
 
-    /// Wakes on a recorded stop.
-    pub(crate) fn stopped(&self) -> &CancellationToken {
-        &self.inner.stopped
-    }
-
     async fn write(&self, progress: ProgressWrite) -> Result<(), TaskStop> {
         self.ensure_active()?;
         let change = TaskChange::Progress {
@@ -310,14 +330,18 @@ impl TaskContext {
     async fn applied(&self, change: &TaskChange<'_>) -> Result<(), TaskStop> {
         let inner = &self.inner;
         match inner.store.apply(&inner.namespace, inner.id, change).await {
-            Ok(Applied::Written { .. }) => {
+            Ok(Applied::Written { task, .. }) => {
                 let mut guard = self.guard();
-                if guard.stop.is_none() {
+                if guard.lease == LeaseHold::Held {
                     guard.last_renewed = Instant::now();
                 }
                 drop(guard);
                 if inner.write_failures.recovered() {
                     aster_forge_logging::info!(task_id = inner.id, "task lease renewal recovered");
+                }
+                // A heartbeat renews a lease whose cancellation was requested, and reports it.
+                if matches!(task.state.phase, TaskPhase::Canceling { .. }) {
+                    return Err(self.stop(TaskStop::CancellationRequested));
                 }
                 Ok(())
             }
@@ -366,9 +390,16 @@ impl TaskContext {
         self.stop(TaskStop::InvalidState)
     }
 
-    /// Records `stop` (the first one stands) and wakes waiters; returns the recorded stop.
+    /// Records `stop` (the first one stands; a stop that means the lease is gone ends it) and wakes
+    /// waiters; returns the recorded stop.
     fn stop(&self, stop: TaskStop) -> TaskStop {
         let mut guard = self.guard();
+        if matches!(
+            stop,
+            TaskStop::LeaseLost | TaskStop::RenewalTimedOut | TaskStop::Unconfirmed
+        ) {
+            guard.lease = LeaseHold::Ended;
+        }
         let recorded = *guard.stop.get_or_insert(stop);
         drop(guard);
         self.inner.stopped.cancel();

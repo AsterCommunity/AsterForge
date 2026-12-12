@@ -85,6 +85,7 @@ fn events(state: &TaskState) -> Vec<TaskEvent> {
         TaskEvent::Claim { lease_ttl: LEASE },
         TaskEvent::RequestCancel,
         TaskEvent::ManualRetry,
+        TaskEvent::Readmit,
         TaskEvent::Purge {
             finished_before: at(0),
         },
@@ -139,6 +140,7 @@ const fn worker_token(event: &TaskEvent) -> Option<ProcessingToken> {
         TaskEvent::Claim { .. }
         | TaskEvent::RequestCancel
         | TaskEvent::ManualRetry
+        | TaskEvent::Readmit
         | TaskEvent::Purge { .. } => None,
     }
 }
@@ -216,7 +218,10 @@ fn check(from: &TaskState, event: &TaskEvent, now: DateTime<Utc>, context: &str)
             TaskEvent::AcknowledgeCancel { .. } => {
                 assert!(matches!(to.phase, TaskPhase::Canceled { .. }), "{context}");
             }
-            TaskEvent::Claim { .. } | TaskEvent::FinishFailed { .. } => {
+            TaskEvent::Claim { .. }
+            | TaskEvent::FinishFailed { .. }
+            | TaskEvent::Heartbeat { .. }
+            | TaskEvent::Readmit => {
                 assert!(matches!(to.phase, TaskPhase::Canceling { .. }), "{context}");
             }
             _ => panic!("{context}: a pending cancellation was overwritten"),
@@ -274,7 +279,7 @@ fn check_attempts_and_effects(
         TaskEvent::Fail { .. } | TaskEvent::FinishFailed { .. } => {
             assert_eq!(Some(to.attempts), from.attempts.checked_add(1), "{context}");
         }
-        TaskEvent::ManualRetry => assert_eq!(to.attempts, 0, "{context}"),
+        TaskEvent::ManualRetry | TaskEvent::Readmit => assert_eq!(to.attempts, 0, "{context}"),
         _ => assert_eq!(to.attempts, from.attempts, "{context}"),
     }
 
@@ -319,6 +324,11 @@ fn check_attempts_and_effects(
         set_aside,
         "{context}"
     );
+    assert_eq!(
+        effects.quarantine == TaskQuarantine::Lift,
+        matches!(event, TaskEvent::Readmit),
+        "{context}: only a readmission lifts the mark"
+    );
 
     // The lease effect follows the phases; consumers wake exactly for work queued by it (a
     // cancellation of a queued task included: a consumer finishes it), never for a task set
@@ -340,7 +350,8 @@ fn check_attempts_and_effects(
     assert_eq!(effects.lease, lease, "{context}");
     let woken = !set_aside
         && (is_queued(to.phase) && !is_queued(from.phase)
-            || matches!(event, TaskEvent::RequestCancel) && is_queued(from.phase));
+            || matches!(event, TaskEvent::RequestCancel) && is_queued(from.phase)
+            || matches!(event, TaskEvent::Readmit));
     assert_eq!(effects.notify == TaskNotify::Consumers, woken, "{context}");
 }
 

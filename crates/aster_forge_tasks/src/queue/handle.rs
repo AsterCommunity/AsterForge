@@ -30,8 +30,10 @@ use crate::{EnsuredTask, TaskRefusal, TaskStatus, TaskWakeup};
 /// commit: right after it, or from the product's own
 /// [`TransactionEffects`](aster_forge_db::transaction::TransactionEffects) when the outcome may
 /// have committed (committed or unknown; an extra wake is harmless). [`Self::ensure`] commits
-/// its own transaction and wakes them itself. A missed wake costs at most one poll interval of
-/// latency, never correctness: the table is the queue, and every consumer polls it.
+/// its own transaction and wakes them itself. A missed wake costs latency, never correctness:
+/// the table is the queue, and every consumer polls it, at most `PollIntervals::idle_max` apart
+/// when idle. `wake` reaches this process's consumers only; other instances find the task at
+/// their next poll.
 #[derive(Clone, Debug)]
 pub struct TaskQueue {
     pub(super) store: TaskStore,

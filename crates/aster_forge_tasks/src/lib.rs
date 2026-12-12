@@ -57,6 +57,8 @@ pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFi
 #[cfg(feature = "store")]
 pub use queue::handler::{TaskEnd, TaskFailure, TaskHandler, TaskRun, TaskStop};
 pub use queue::kind::{TaskKind, TaskKindName, TaskLaneName};
+#[cfg(feature = "test-support")]
+pub use queue::lane::RunDueError;
 #[cfg(feature = "store")]
 pub use queue::lane::{LaneLimits, PollIntervals, TaskConsumers, TaskLaneSettings, TaskRunConfig};
 pub use queue::lease::{LeaseTooLong, LeaseTtl};

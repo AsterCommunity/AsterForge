@@ -108,7 +108,8 @@ async fn bad_rows_at_the_head_are_quarantined_once(backend: Backend) {
     let claimed = logs
         .capture_future(tasks.at(at(5)).claim(&lane(&["render"], 1, None)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [healthy.row.id]
@@ -122,7 +123,8 @@ async fn bad_rows_at_the_head_are_quarantined_once(backend: Backend) {
     let claimed = logs
         .capture_future(tasks.at(at(6)).claim(&lane(&["render"], 10, None)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [next.row.id]
@@ -132,7 +134,8 @@ async fn bad_rows_at_the_head_are_quarantined_once(backend: Backend) {
         .at(at(7))
         .claim(&lane(&["render"], 10, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(claimed.is_empty(), "{claimed:?}");
     tasks.close().await;
 }
@@ -148,7 +151,8 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
         .at(at(5))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(claimed.is_empty(), "{claimed:?}");
     assert!(tasks.quarantined(broken.row.id).await);
     let error = tasks
@@ -181,7 +185,8 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
         .at(at(11))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(claimed.is_empty(), "quarantined until a purge clears it");
     let logs = CapturedLogs::new();
     logs.capture_future(purge()).await;
@@ -202,7 +207,8 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
         .at(at(12))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [broken.row.id]
@@ -295,12 +301,14 @@ async fn a_walk_quarantines_at_most_its_cap(backend: Backend) {
     let claimed = logs
         .capture_future(tasks.at(at(5)).claim(&lane(&["render"], 1, None)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(claimed, Vec::new(), "the cap ends the claim");
     let claimed = logs
         .capture_future(tasks.at(at(6)).claim(&lane(&["render"], 1, None)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [healthy.row.id]
@@ -327,7 +335,8 @@ async fn the_recheck_rotates_past_a_batch(backend: Backend) {
         .at(at(5))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(claimed, Vec::new());
     repair(&tasks, last).await;
     let purge = || async {
@@ -436,7 +445,8 @@ async fn a_new_store_reports_quarantined_rows_once(backend: Backend) {
         .at(at(5))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(tasks.quarantined(broken.row.id).await);
     let (restarted, clock) = super::connect(&tasks.db).await;
     clock.set(at(10));

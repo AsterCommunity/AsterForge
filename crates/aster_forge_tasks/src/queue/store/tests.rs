@@ -123,6 +123,17 @@ impl TaskStore {
     }
 }
 
+/// The tasks of a claim, as written.
+trait IntoTasks {
+    fn into_tasks(self) -> Vec<StoredTask>;
+}
+
+impl IntoTasks for Vec<super::claim::Claimed> {
+    fn into_tasks(self) -> Vec<StoredTask> {
+        self.into_iter().map(|claimed| claimed.task).collect()
+    }
+}
+
 /// The filter naming every task (a purge's: every finished one).
 const EVERY_TASK: &query::TaskListFilter<'static> = &query::TaskListFilter {
     kind: None,

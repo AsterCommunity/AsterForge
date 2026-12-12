@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
-use crate::queue::lane::LaneConsumer;
+use crate::queue::lane::Built;
 use crate::{
     BackgroundTaskComponent, CancelOutcome, LaneLimits, LeaseTtl, NewTask, PollIntervals,
     TaskConsumer as _, TaskConsumerConfig, TaskContext, TaskCoreError, TaskEnd, TaskFailure,
@@ -36,7 +36,10 @@ pub(super) async fn contract(backend: Backend) {
     fences_hold_only_while_the_worker_does(backend).await;
     #[cfg(feature = "test-support")]
     run_due_runs_every_due_task(backend).await;
+    review::contract(backend).await;
 }
+
+mod review;
 
 const WORK: TaskLaneName = TaskLaneName::new("work");
 
@@ -47,6 +50,8 @@ enum Script {
     Fail,
     UntilCanceled,
     BadState,
+    /// Saves a state that does not serialize, ignores the error, and runs on until released.
+    BadStateThenWait,
     Panic,
 }
 
@@ -67,14 +72,37 @@ enum ScriptError {
     Stopped(#[from] TaskStop),
     #[error("the hook failed")]
     Hook,
+    #[error("the hook met a conflict")]
+    HookConflict,
 }
 
 /// What the handler saw: runs, hook calls, and hook failures still to inject.
 #[derive(Default)]
 struct Seen {
     runs: AtomicU32,
+    /// Hook errors to inject that the kind never retries in place.
     hook_failures: Mutex<u32>,
+    /// Hook errors to inject that the kind retries automatically (a conflict).
+    hook_conflicts: Mutex<u32>,
+    /// Hook panics to inject.
+    hook_panics: Mutex<u32>,
+    /// Finishes whose COMMIT fails with a serialization failure (`PostgreSQL` only).
+    commit_conflicts: Mutex<u32>,
     hooks: Mutex<Vec<String>>,
+    /// Releases a `BadStateThenWait` handler.
+    release: tokio::sync::Notify,
+}
+
+/// Takes one of `left`, if any.
+fn take(left: &Mutex<u32>) -> bool {
+    let mut left = left.lock().unwrap_or_else(PoisonError::into_inner);
+    let taken = *left > 0;
+    *left = left.saturating_sub(1);
+    taken
+}
+
+fn inject(left: &Mutex<u32>, count: u32) {
+    *left.lock().unwrap_or_else(PoisonError::into_inner) = count;
 }
 
 struct Scripted {
@@ -114,12 +142,24 @@ impl TaskHandler for Scripted {
                 let _ignored = ctx.save_state(&Unserializable).await;
                 Ok(1)
             }
+            Script::BadStateThenWait => {
+                let _ignored = ctx.save_state(&Unserializable).await;
+                self.seen.release.notified().await;
+                Ok(1)
+            }
             Script::Panic => panic!("the scripted handler panics"),
         }
     }
 
     fn failure(&self, error: &ScriptError) -> TaskFailure {
-        TaskFailure::new(TaskRetryClass::Auto, "script", error)
+        match error {
+            ScriptError::Failed | ScriptError::HookConflict => {
+                TaskFailure::new(TaskRetryClass::Auto, "script", error)
+            }
+            ScriptError::Hook | ScriptError::Stopped(_) => {
+                TaskFailure::new(TaskRetryClass::Manual, "script", error)
+            }
+        }
     }
 
     fn max_attempts(&self) -> NonZeroU32 {
@@ -149,30 +189,37 @@ impl TaskHandler for Scripted {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(end);
-        let failing = {
-            let mut left = self
-                .seen
-                .hook_failures
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let failing = *left > 0;
-            *left = left.saturating_sub(1);
-            failing
-        };
-        if failing {
-            Err(ScriptError::Hook)
-        } else {
-            Ok(())
+        assert!(!take(&self.seen.hook_panics), "the hook panics");
+        if take(&self.seen.commit_conflicts) {
+            // A deferred trigger that fails this transaction's COMMIT with SQLSTATE 40001.
+            for statement in [
+                "CREATE TEMP TABLE forge_conflict (id BIGINT)",
+                "CREATE FUNCTION pg_temp.forge_conflict() RETURNS trigger LANGUAGE plpgsql AS \
+                 $$ BEGIN RAISE EXCEPTION 'conflict' USING ERRCODE = '40001'; END $$",
+                "CREATE CONSTRAINT TRIGGER forge_conflict_trigger AFTER INSERT ON forge_conflict \
+                 DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pg_temp.forge_conflict()",
+                "INSERT INTO forge_conflict VALUES (1)",
+            ] {
+                txn.execute_sql(statement).await.expect("arm the conflict");
+            }
         }
+        if take(&self.seen.hook_conflicts) {
+            return Err(ScriptError::HookConflict);
+        }
+        if take(&self.seen.hook_failures) {
+            return Err(ScriptError::Hook);
+        }
+        Ok(())
     }
 }
 
-struct Settings;
+/// The lane's local limit (zero pauses it).
+struct Settings(u32);
 
 impl TaskLaneSettings for Settings {
     fn limits(&self, _: TaskLaneName) -> LaneLimits {
         LaneLimits {
-            local: 4,
+            local: self.0,
             cluster: None,
         }
     }
@@ -189,28 +236,36 @@ fn run_config() -> TaskRunConfig {
     TaskRunConfig {
         lease_ttl: LeaseTtl::secs::<60>(),
         heartbeat: Duration::from_secs(10),
-        temp_root: std::env::temp_dir()
-            .join("aster-forge-tasks-consumers")
-            .to_string_lossy()
-            .into_owned(),
+        temp_root: std::env::temp_dir().join("aster-forge-tasks-consumers"),
         shutdown: TaskConsumerConfig::default(),
     }
 }
 
-/// The queue over `tasks`' store, and its one lane consumer running `Scripted`.
-fn consumer(tasks: &Tasks, attempts: u32, seen: &Arc<Seen>) -> (TaskQueue, LaneConsumer) {
+/// The queue over `tasks`' store, and its consumers running `Scripted` on one lane.
+fn consumer(tasks: &Tasks, attempts: u32, seen: &Arc<Seen>) -> (TaskQueue, Built) {
+    consumer_with(tasks, attempts, seen, run_config(), Settings(4), None)
+}
+
+fn consumer_with(
+    tasks: &Tasks,
+    attempts: u32,
+    seen: &Arc<Seen>,
+    config: TaskRunConfig,
+    settings: Settings,
+    metrics: Option<Arc<dyn crate::TaskMetricsRecorder>>,
+) -> (TaskQueue, Built) {
     let queue = TaskQueue::new(tasks.store.clone(), NAMESPACE);
-    let (mut consumers, _) = queue
-        .consumers(run_config(), Settings)
+    let mut consumers = queue
+        .consumers(config, settings)
         .lane(WORK)
         .handler(Scripted {
             seen: Arc::clone(seen),
             attempts: NonZeroU32::new(attempts).expect("attempts"),
-        })
-        .lane_consumers()
-        .expect("consumers");
-    let consumer = consumers.pop().expect("one lane");
-    (queue, consumer)
+        });
+    if let Some(metrics) = metrics {
+        consumers = consumers.metrics(metrics);
+    }
+    (queue, consumers.build().expect("consumers"))
 }
 
 async fn enqueue(tasks: &Tasks, queue: &TaskQueue, script: Script) -> i64 {
@@ -228,13 +283,14 @@ async fn enqueue(tasks: &Tasks, queue: &TaskQueue, script: Script) -> i64 {
     }
 }
 
-/// Claims at `now` and runs every claimed task to its end.
-async fn run_due(tasks: &Tasks, consumer: &LaneConsumer, now: DateTime<Utc>) -> usize {
+/// Claims at `now`, cancellations and the lane's tasks, and runs every claimed task to its end.
+async fn run_due(tasks: &Tasks, consumers: &Built, now: DateTime<Utc>) -> usize {
     tasks.at(now);
-    let claimed = consumer.claim(4).await.expect("claim");
+    let mut claimed = consumers.cancellations.claim(4).await.expect("claim");
+    claimed.extend(consumers.lanes[0].claim(4).await.expect("claim"));
     let count = claimed.len();
     for task in claimed {
-        consumer
+        consumers.lanes[0]
             .execute(task, CancellationToken::new())
             .await
             .expect("execute");
@@ -367,9 +423,9 @@ async fn cancellations_finish_through_the_consumer(backend: Backend) {
 
     let running = enqueue(&tasks, &queue, Script::UntilCanceled).await;
     tasks.at(at(2));
-    let mut claimed = consumer.claim(1).await.expect("claim");
+    let mut claimed = consumer.lanes[0].claim(1).await.expect("claim");
     let task = claimed.pop().expect("claimed");
-    let worker = consumer.execute(task, CancellationToken::new());
+    let worker = consumer.lanes[0].execute(task, CancellationToken::new());
     let requester = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(matches!(cancel(running).await, CancelOutcome::Requested(_)));
@@ -445,7 +501,7 @@ async fn wiring_mistakes_refuse_to_start(backend: Backend) {
     assert!(matches!(
         refused(
             queue
-                .consumers(run_config(), Settings)
+                .consumers(run_config(), Settings(4))
                 .handler(handler())
                 .component(component())
         ),
@@ -454,7 +510,7 @@ async fn wiring_mistakes_refuse_to_start(backend: Backend) {
     assert!(matches!(
         refused(
             queue
-                .consumers(run_config(), Settings)
+                .consumers(run_config(), Settings(4))
                 .lane(WORK)
                 .component(component())
         ),
@@ -463,7 +519,7 @@ async fn wiring_mistakes_refuse_to_start(backend: Backend) {
     assert!(matches!(
         refused(
             queue
-                .consumers(run_config(), Settings)
+                .consumers(run_config(), Settings(4))
                 .lane(WORK)
                 .handler(handler())
                 .handler(handler())
@@ -478,7 +534,7 @@ async fn wiring_mistakes_refuse_to_start(backend: Backend) {
     assert!(matches!(
         refused(
             queue
-                .consumers(slow, Settings)
+                .consumers(slow, Settings(4))
                 .lane(WORK)
                 .handler(handler())
                 .component(component())
@@ -487,7 +543,7 @@ async fn wiring_mistakes_refuse_to_start(backend: Backend) {
     ));
     assert!(
         queue
-            .consumers(run_config(), Settings)
+            .consumers(run_config(), Settings(4))
             .lane(WORK)
             .handler(handler())
             .component(component())
@@ -570,7 +626,7 @@ async fn run_due_runs_every_due_task(backend: Backend) {
     let retried = enqueue(&tasks, &queue, Script::Fail).await;
     tasks.at(at(1));
     let ran = queue
-        .consumers(run_config(), Settings)
+        .consumers(run_config(), Settings(4))
         .lane(WORK)
         .handler(Scripted {
             seen: Arc::clone(&seen),

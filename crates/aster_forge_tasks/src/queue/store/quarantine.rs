@@ -53,6 +53,17 @@ impl Quarantine {
         }
     }
 
+    /// The columns that lift a row's mark.
+    pub(crate) fn lifted() -> [(Column, SimpleExpr); 2] {
+        [
+            (
+                Column::QuarantinedAt,
+                Expr::value(Option::<DateTime<Utc>>::None),
+            ),
+            (Column::QuarantinedFor, Expr::value(Option::<&str>::None)),
+        ]
+    }
+
     /// The columns that set a row aside at `now` for this reason.
     pub(crate) fn columns(self, now: DateTime<Utc>) -> [(Column, SimpleExpr); 2] {
         [
@@ -141,12 +152,11 @@ pub(super) async fn recheck(
                 reason = "one task row by its primary key, which the recheck's read locked"
             )]
             let update = Entity::update_many();
+            let mut update = update;
+            for (column, value) in Quarantine::lifted() {
+                update = update.col_expr(column, value);
+            }
             update
-                .col_expr(
-                    Column::QuarantinedAt,
-                    Expr::value(Option::<DateTime<Utc>>::None),
-                )
-                .col_expr(Column::QuarantinedFor, Expr::value(Option::<&str>::None))
                 .filter(Column::Id.eq(*id))
                 .exec(txn)
                 .await

@@ -88,30 +88,38 @@ fn claim() {
 
 #[test]
 fn renewal() {
-    for event in [
-        TaskEvent::Heartbeat {
-            token: token(3),
-            lease_ttl: LEASE,
-        },
-        TaskEvent::Progress {
-            token: token(3),
-            lease_ttl: LEASE,
-        },
-    ] {
+    let heartbeat = TaskEvent::Heartbeat {
+        token: token(3),
+        lease_ttl: LEASE,
+    };
+    let progress = TaskEvent::Progress {
+        token: token(3),
+        lease_ttl: LEASE,
+    };
+    for event in [heartbeat, progress] {
         let (state, effects) = applied(processing().next(&event, at(30)));
         assert_eq!(state.phase.lease_expires_at(), Some(at(90)));
         assert_eq!(effects.lease, TaskLeaseEffect::Renewed);
-        assert_eq!(
-            refused(canceling().next(&event, at(30))),
-            TaskRefusal::CancellationRequested
-        );
     }
-    let stale = TaskEvent::Heartbeat {
+    // A handler that has not stopped after a cancellation keeps its lease; it records nothing.
+    let (state, effects) = applied(canceling().next(&heartbeat, at(30)));
+    assert_eq!(
+        state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(90)
+        }
+    );
+    assert_eq!(effects.lease, TaskLeaseEffect::Renewed);
+    assert_eq!(
+        refused(canceling().next(&progress, at(30))),
+        TaskRefusal::CancellationRequested
+    );
+    let old_token = TaskEvent::Heartbeat {
         token: token(2),
         lease_ttl: LEASE,
     };
     assert_eq!(
-        refused(processing().next(&stale, at(30))),
+        refused(processing().next(&old_token, at(30))),
         TaskRefusal::Stale
     );
 }
@@ -273,6 +281,37 @@ fn failed_finishes() {
                 .next(&finish_failed(token(3), 3), at(5))
         ),
         TaskRefusal::Finished
+    );
+}
+
+#[test]
+fn readmission() {
+    let set_aside = |phase| TaskState {
+        phase,
+        attempts: 3,
+        ..processing()
+    };
+    let (state, effects) =
+        applied(set_aside(TaskPhase::Retry { due: at(99) }).next(&TaskEvent::Readmit, at(5)));
+    assert_eq!(state.phase, TaskPhase::Retry { due: at(5) });
+    assert_eq!(state.attempts, 0);
+    assert_eq!(effects.quarantine, TaskQuarantine::Lift);
+    assert_eq!(effects.notify, TaskNotify::Consumers);
+    let (state, _) = applied(
+        set_aside(TaskPhase::Canceling {
+            lease_expires_at: at(99),
+        })
+        .next(&TaskEvent::Readmit, at(5)),
+    );
+    assert_eq!(
+        state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(5)
+        }
+    );
+    assert_eq!(
+        refused(processing().next(&TaskEvent::Readmit, at(5))),
+        TaskRefusal::NotFailed
     );
 }
 

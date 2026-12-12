@@ -153,7 +153,8 @@ async fn a_fence_holds_off_reclaims_and_cancellations(backend: Backend) {
     let reclaimed = other
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(
         reclaimed.is_empty(),
         "no reclaim while the fence holds the row: {reclaimed:?}"
@@ -180,7 +181,8 @@ async fn a_fence_holds_off_reclaims_and_cancellations(backend: Backend) {
     let after = other
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(after.len(), 1, "reclaimed once the fence ended: {after:?}");
     other_db.close().await.expect("close");
     tasks.close().await;
@@ -267,7 +269,8 @@ async fn a_claim_passes_over_a_task_another_transaction_holds(backend: Backend) 
     )
     .await
     .expect("the claim does not wait for the held task")
-    .expect("claim");
+    .expect("claim")
+    .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [next.row.id]
