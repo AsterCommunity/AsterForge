@@ -67,7 +67,7 @@ pub use queue::execution::{
 pub use queue::heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
 };
-pub use queue::lease::{LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
+pub use queue::lease::{LeaseTooLong, LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
 pub use queue::lifecycle::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
     TaskOutcome, TaskPhase, TaskRefusal, TaskState, TaskTransition,

@@ -73,9 +73,12 @@ impl TaskStore {
     /// refuses is passed over without taking a slot, at most 256 per claim, and the claim goes
     /// on. A row that does not decode (written outside the store) is quarantined in the claim's
     /// transaction; claims skip it until a purge finds it decodable again and clears the mark.
-    /// The quota counts live leases of rows that are not quarantined, up to the longest lease
-    /// from now: a lease further out was written outside the store, so it is a candidate instead,
-    /// and quarantined when its row does not decode.
+    /// The quota counts live leases of rows that are not quarantined and end at most a day (the
+    /// longest lease) from now. A lease further out was written outside the store, so its task is
+    /// a candidate instead: decoding refuses a lease more than a day after the row's `updated_at`,
+    /// which such a lease always is unless `updated_at` is itself in the future, so the walk
+    /// quarantines it (otherwise the lifecycle refuses the claim as `Leased` and the walk passes
+    /// it over).
     ///
     /// # Errors
     ///
@@ -240,9 +243,9 @@ fn held_statuses() -> [&'static str; 2] {
 
 /// The tasks a claim at `now` may take, as [`TaskState::next`](crate::TaskState::next) decides a
 /// `Claim`: queued and due, or held under a lease that ended (an imported held task without a
-/// lease counts as ended). A held task whose lease ends past the longest lease from now is a
-/// candidate too: its row does not decode, so the walk quarantines it instead of letting it hold
-/// a cluster slot.
+/// lease counts as ended). A held task whose lease ends more than a day (the longest lease) from
+/// now is a candidate too, so it holds no cluster slot: decoding refuses a lease more than a day
+/// after `updated_at`, so the walk quarantines it unless `updated_at` is itself in the future.
 fn claimable(now: DateTime<Utc>) -> Condition {
     Condition::any()
         .add(

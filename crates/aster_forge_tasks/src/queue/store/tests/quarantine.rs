@@ -30,13 +30,15 @@ pub(super) async fn contract(backend: Backend) {
     the_executor_and_the_fence_refuse_a_bad_row(backend).await;
     a_walk_quarantines_at_most_its_cap(backend).await;
     the_recheck_rotates_past_a_batch(backend).await;
+    enqueue_and_ensure_name_an_unreadable_holder(backend).await;
+    a_new_store_reports_quarantined_rows_once(backend).await;
     a_failed_reconcile_after_the_commit_keeps_the_purge(backend).await;
 }
 
 /// Writes into the task `id` a value the driver cannot read:
 /// `SQLite` text `julianday` parses and `chrono` does not, a `PostgreSQL` year past `chrono`'s
 /// range, a `MySQL` zero date (written in a session with a non-strict `sql_mode`, put back after).
-pub(super) async fn corrupt_past_the_condition(tasks: &Tasks, id: i64) {
+pub(super) async fn corrupt_unreadable(tasks: &Tasks, id: i64) {
     corrupt_where(tasks, &format!("id = {id}")).await;
 }
 
@@ -141,7 +143,7 @@ async fn bad_rows_at_the_head_are_quarantined_once(backend: Backend) {
 async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let broken = tasks.enqueue(at(0), task("render")).await;
-    corrupt_past_the_condition(&tasks, broken.row.id).await;
+    corrupt_unreadable(&tasks, broken.row.id).await;
     let claimed = tasks
         .at(at(5))
         .claim(&lane(&["render"], 1, None))
@@ -221,7 +223,7 @@ async fn the_executor_and_the_fence_refuse_a_bad_row(backend: Backend) {
     let corrupt_row = |found: &TaskStoreError| matches!(found, TaskStoreError::CorruptRow { id: corrupt, .. } if *corrupt == id);
     for broken_by_driver in [false, true] {
         if broken_by_driver {
-            corrupt_past_the_condition(&tasks, id).await;
+            corrupt_unreadable(&tasks, id).await;
         } else {
             tasks
                 .db
@@ -386,4 +388,69 @@ async fn a_failed_reconcile_after_the_commit_keeps_the_purge(backend: Backend) {
     );
     reopened.close().await.expect("close");
     tasks.database.cleanup().await;
+}
+
+/// A dedupe key or a target held by a task the driver cannot read: a second enqueue with the key
+/// and an ensure for the target are `CorruptRow` naming that task, not `Database`.
+async fn enqueue_and_ensure_name_an_unreadable_holder(backend: Backend) {
+    use crate::queue::store::enqueue::NewTaskRow;
+
+    let tasks = Tasks::open(backend).await;
+    let held = || NewTaskRow {
+        dedupe_key: Some("render:1"),
+        target: Some("file:1"),
+        ..task("render")
+    };
+    let holder = tasks.enqueue(at(0), held()).await;
+    corrupt_unreadable(&tasks, holder.row.id).await;
+    let unreadable = |error: &TaskStoreError| matches!(error, TaskStoreError::CorruptRow { id, column: None } if *id == holder.row.id);
+    let store = tasks.at(at(1));
+    let enqueued = with_transaction(&tasks.db, async |txn| {
+        store.enqueue_in(txn, &NAMESPACE, held()).await
+    })
+    .await;
+    assert!(
+        enqueued.as_ref().is_err_and(unreadable),
+        "enqueue: {enqueued:?}"
+    );
+    let ensured = store.ensure(&NAMESPACE, held()).await;
+    assert!(
+        ensured.as_ref().is_err_and(unreadable),
+        "ensure: {ensured:?}"
+    );
+    tasks.close().await;
+}
+
+/// A store started over a database that already holds quarantined tasks (quarantined before this
+/// process): its first purge logs one WARN for them, its second none.
+async fn a_new_store_reports_quarantined_rows_once(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let broken = tasks.enqueue(at(0), task("render")).await;
+    corrupt_unreadable(&tasks, broken.row.id).await;
+    tasks
+        .at(at(5))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
+    assert!(tasks.quarantined(broken.row.id).await);
+    let (restarted, clock) = super::connect(&tasks.db).await;
+    clock.set(at(10));
+    let logs = CapturedLogs::new();
+    for _ in 0..2 {
+        logs.capture_future(restarted.purge_finished(&NAMESPACE, Duration::from_secs(1), 10))
+            .await
+            .expect("purge");
+    }
+    let warnings: Vec<String> = logs
+        .events()
+        .into_iter()
+        .filter(|event| {
+            event
+                .message
+                .starts_with("tasks of this namespace are quarantined")
+        })
+        .map(|event| event.field("tasks").unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(warnings, ["1"], "{}", logs.text());
+    tasks.close().await;
 }

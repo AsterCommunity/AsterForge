@@ -1,11 +1,14 @@
 //! A stored task row and its lifecycle state: the one decoding of the status, token, lease and
 //! failure columns into a [`TaskState`], and the one encoding of a [`TaskState`] into them.
 
+use aster_forge_db::is_row_decode_failure;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
+use sea_orm::{DbErr, FromQueryResult, QueryResult};
 
 use super::TaskStoreError;
 use super::entity::task::{Column, Model};
+use crate::queue::lease::MAX_LEASE_SECS;
 use crate::{ProcessingToken, TaskFailureRetry, TaskLifecycleState, TaskPhase, TaskState};
 
 /// A task row as read, with the lifecycle state its columns hold.
@@ -31,8 +34,8 @@ impl StoredTask {
     /// attempt count outside `0..=i32::MAX`, an unknown retry decision, a finished row without a
     /// finish time (the import fills it), a queued or held row whose token is `i64::MAX` (no claim
     /// could follow; 2^63 claims of one task do not happen), or a lease ending more than the
-    /// longest lease after the row was last written (a lease in the far future would hold a
-    /// cluster slot for good).
+    /// longest lease (a day) after the row was last written (a lease in the far future would
+    /// hold a cluster slot for good).
     pub(crate) fn decode(row: Model) -> std::result::Result<Self, UndecodableTask> {
         let corrupt = |column: &'static str| UndecodableTask {
             id: row.id,
@@ -118,12 +121,43 @@ impl From<UndecodableTask> for TaskStoreError {
     }
 }
 
+/// A row as read, or the task whose row the driver could not read (a value out of its type's
+/// range or format, [`is_row_decode_failure`]): one statement reads a page and a bad row is no
+/// error for the rest.
+pub(super) struct ReadRow(std::result::Result<Model, UndecodableTask>);
+
+impl ReadRow {
+    pub(super) fn id(&self) -> i64 {
+        match &self.0 {
+            Ok(model) => model.id,
+            Err(task) => task.id,
+        }
+    }
+
+    pub(super) fn decode(self) -> std::result::Result<StoredTask, UndecodableTask> {
+        self.0.and_then(StoredTask::decode)
+    }
+}
+
+impl FromQueryResult for ReadRow {
+    fn from_query_result(row: &QueryResult, pre: &str) -> std::result::Result<Self, DbErr> {
+        match Model::from_query_result(row, pre) {
+            Ok(model) => Ok(Self(Ok(model))),
+            Err(error) if is_row_decode_failure(&error) => {
+                let id: i64 = row.try_get(pre, "id")?;
+                Ok(Self(Err(UndecodableTask::unreadable(id))))
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
 /// The latest lease a row last written at `written` can hold: a claim or heartbeat writes the
-/// lease and `updated_at` together, and no lease is longer than [`crate::LeaseTtl`]'s `u32::MAX`
-/// seconds. A lease past it was written outside the store.
+/// lease and `updated_at` together, and no [`crate::LeaseTtl`] is longer than a day. A lease past
+/// it (a sentinel such as 2038 or 2099) was written outside the store.
 pub(crate) fn latest_lease(written: DateTime<Utc>) -> DateTime<Utc> {
     written
-        .checked_add_signed(TimeDelta::seconds(i64::from(u32::MAX)))
+        .checked_add_signed(TimeDelta::seconds(i64::from(MAX_LEASE_SECS)))
         .unwrap_or(DateTime::<Utc>::MAX_UTC)
 }
 

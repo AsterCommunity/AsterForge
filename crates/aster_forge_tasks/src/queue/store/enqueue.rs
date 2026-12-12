@@ -9,15 +9,18 @@
     )
 )]
 
+use aster_forge_db::is_row_decode_failure;
 use aster_forge_db::lock::{LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::{InTransaction, with_transaction};
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _};
+use sea_orm::{
+    ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
+};
 
 use super::entity::task::{ActiveModel, Column, DISPLAY_NAME_WIDTH, Entity, KEY_WIDTH, Model};
-use super::row::{StoredTask, status_str};
+use super::row::{ReadRow, StoredTask, UndecodableTask, status_str};
 use super::{
     Result, TaskField, TaskFieldProblem, TaskStore, TaskStoreError, check_json, database,
     operator_text,
@@ -211,10 +214,11 @@ async fn latest(
         .filter(Column::Kind.eq(kind))
         .filter(Column::Target.eq(target))
         .order_by_desc(Column::Id)
+        .into_model::<ReadRow>()
         .one(txn)
         .await
         .map_err(database)?
-        .map(StoredTask::decode)
+        .map(ReadRow::decode)
         .transpose()
         .map_err(TaskStoreError::from)
 }
@@ -226,13 +230,31 @@ async fn held_by(
     dedupe_key: Option<&str>,
 ) -> Result<TaskEnqueueOutcome<StoredTask>> {
     let holder = match dedupe_key {
-        Some(key) => Entity::find()
-            .filter(Column::Namespace.eq(namespace.as_str()))
-            .filter(Column::DedupeKey.eq(key))
-            .one_for_share(txn)
-            .await
-            .map_err(database)?
-            .map(Shared::into_row),
+        Some(key) => {
+            let holding = || {
+                Entity::find()
+                    .filter(Column::Namespace.eq(namespace.as_str()))
+                    .filter(Column::DedupeKey.eq(key))
+            };
+            match holding().one_for_share(txn).await {
+                Ok(holder) => holder.map(Shared::into_row),
+                // The holder is share-locked, but a value of its row does not read: name it.
+                Err(error) if is_row_decode_failure(&error) => {
+                    let id: Option<i64> = holding()
+                        .select_only()
+                        .column(Column::Id)
+                        .into_tuple()
+                        .one(txn)
+                        .await
+                        .map_err(database)?;
+                    if let Some(id) = id {
+                        return Err(UndecodableTask::unreadable(id).into());
+                    }
+                    None
+                }
+                Err(error) => return Err(database(error)),
+            }
+        }
         None => None,
     };
     let Some(holder) = holder else {

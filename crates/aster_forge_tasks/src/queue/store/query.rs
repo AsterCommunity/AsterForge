@@ -11,19 +11,18 @@
 use std::time::Duration;
 
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::is_row_decode_failure;
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{
-    ColumnTrait as _, Condition, DbErr, EntityTrait as _, FromQueryResult, PaginatorTrait as _,
-    QueryFilter as _, QueryOrder as _, QueryResult, QuerySelect as _,
+    ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _, QueryFilter as _,
+    QueryOrder as _, QuerySelect as _,
 };
 
 use super::apply::{Applied, write_transition};
-use super::entity::task::{Column, Entity, Model};
+use super::entity::task::{Column, Entity};
 use super::quarantine::recheck;
-use super::row::{StoredTask, UndecodableTask, status_str};
+use super::row::{ReadRow, StoredTask, UndecodableTask, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
 use crate::{TaskEvent, TaskLifecycleState};
@@ -234,36 +233,5 @@ impl TaskStore {
             .map_err(database)?;
         self.record_quarantined(namespace, quarantined);
         Ok(())
-    }
-}
-
-/// A row as read, or the task whose row the driver could not read (a value out of its type's
-/// range or format, [`is_row_decode_failure`]): one statement reads a page and a bad row is no
-/// error for the rest.
-struct ReadRow(std::result::Result<Model, UndecodableTask>);
-
-impl ReadRow {
-    fn id(&self) -> i64 {
-        match &self.0 {
-            Ok(model) => model.id,
-            Err(task) => task.id,
-        }
-    }
-
-    fn decode(self) -> std::result::Result<StoredTask, UndecodableTask> {
-        self.0.and_then(StoredTask::decode)
-    }
-}
-
-impl FromQueryResult for ReadRow {
-    fn from_query_result(row: &QueryResult, pre: &str) -> std::result::Result<Self, DbErr> {
-        match Model::from_query_result(row, pre) {
-            Ok(model) => Ok(Self(Ok(model))),
-            Err(error) if is_row_decode_failure(&error) => {
-                let id: i64 = row.try_get(pre, "id")?;
-                Ok(Self(Err(UndecodableTask::unreadable(id))))
-            }
-            Err(error) => Err(error),
-        }
     }
 }

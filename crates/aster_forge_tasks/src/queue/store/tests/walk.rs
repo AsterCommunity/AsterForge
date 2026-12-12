@@ -1,11 +1,11 @@
-//! The candidate walk without the SQL condition: a row that does not decode is quarantined and the
+//! The candidate walk over a namespace's tasks: a row that does not decode is quarantined and the
 //! walk goes on; rows passed over stop it after `MAX_PASSED_OVER`, counted row by row.
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
 use sea_orm::{ColumnTrait as _, Condition};
 
-use super::quarantine::corrupt_past_the_condition;
+use super::quarantine::corrupt_unreadable;
 use super::*;
 use crate::queue::store::TaskStoreError;
 use crate::queue::store::entity::task::Column;
@@ -17,8 +17,8 @@ pub(super) async fn contract(backend: Backend) {
     a_row_flagged_after_the_page_is_skipped(backend).await;
 }
 
-/// The ids the walk over the namespace's tasks returns (no `decodable` condition), each passed
-/// over as if refused, and the ids it quarantined.
+/// The ids the walk over all the namespace's tasks returns, each passed over as if refused, and
+/// the ids it quarantined.
 async fn walk(tasks: &Tasks) -> (Vec<i64>, Vec<i64>) {
     with_transaction(&tasks.db, async |txn| {
         let mut candidates = Candidates::new(
@@ -54,7 +54,7 @@ async fn a_bad_row_is_quarantined_and_the_walk_goes_on(backend: Backend) {
         ))
         .await
         .expect("corrupt");
-    corrupt_past_the_condition(&tasks, unreadable.row.id).await;
+    corrupt_unreadable(&tasks, unreadable.row.id).await;
     let (ids, quarantined) = walk(&tasks).await;
     assert_eq!(ids, [first.row.id, second.row.id]);
     assert_eq!(quarantined, [refused.row.id, unreadable.row.id]);

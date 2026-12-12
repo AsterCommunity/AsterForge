@@ -44,8 +44,8 @@ const CANDIDATE_PAGE: usize = 32;
 /// alone: a row another transaction holds is passed over; one that does not decode
 /// ([`StoredTask::decode`], or a value the driver cannot read, [`is_row_decode_failure`]) is
 /// quarantined at `now` in the walk's transaction (and so leaves `filter`), and the walk goes on.
-/// The page's `filter` (with [`super::row::decodable`]) only keeps known-bad rows out of the way;
-/// nothing depends on it.
+/// `filter` is the caller's selection (due, or finished before the retention); it says nothing
+/// about whether a row decodes.
 pub(super) struct Candidates {
     filter: Condition,
     key: Column,

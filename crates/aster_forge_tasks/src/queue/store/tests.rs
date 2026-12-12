@@ -9,7 +9,7 @@
 //! - **Claims** (`claims`): due order, the local and cluster quotas, reclaims, namespaces and
 //!   kinds.
 //! - **Retention** (`purge`), **reads** (`reads`) and the **legacy import** (`import`).
-//! - **The candidate walk** (`walk`) without its SQL condition, and the **quarantine**
+//! - **The candidate walk** (`walk`) over a namespace's tasks, and the **quarantine**
 //!   (`quarantine`) of rows the driver cannot read, its recheck, and the purge's reconcile.
 //! - **Races** (`races`, `PostgreSQL` and `MySQL`): two claims under one cluster quota, and a
 //!   heartbeat against a cancellation, ordered by the row and lane locks.
@@ -253,7 +253,7 @@ async fn contract(backend: Backend) {
     quarantine::contract(backend).await;
 }
 
-/// One namespace's set-aside count never makes another's log (on its own, so a mutant of the
+/// One namespace's quarantined count never makes another's log (on its own, so a mutant of the
 /// per-namespace state fails here first).
 #[tokio::test]
 async fn sqlite_namespaces_report_on_their_own() {
