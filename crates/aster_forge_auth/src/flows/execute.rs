@@ -321,8 +321,9 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// The stages after the second factors up to the links: the session version, the
-    /// allowances, the spent link, the links, and an upkeep's removal. It never applies `second_factors` (the caller removed them, or
-    /// they were a [`Need`](crate::accounts::lifecycle::Need)), nor the row's writes
+    /// allowances, the spent link, the links, and an upkeep's removal. It never applies
+    /// `second_factors` (the caller removed them, or they were a
+    /// [`Need`](crate::accounts::lifecycle::Need)), nor the row's writes
     /// ([`Self::write_account_in`]).
     #[expect(
         clippy::manual_async_fn,

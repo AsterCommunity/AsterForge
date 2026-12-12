@@ -157,13 +157,13 @@ impl<H: AccountHooks> AccountFlows<H> {
         secret: &str,
     ) -> Result<ResetPreview, FlowError<H::Error>> {
         let inner = &self.inner;
-        let Some((_, account)) = inner.reset_link(secret).await? else {
+        let Some((_, live)) = inner.reset_link(secret).await? else {
             return Ok(ResetPreview::LinkNotValid);
         };
-        Ok(if account.standing().is_proven() {
-            ResetPreview::KeepsCredentials
-        } else {
-            ResetPreview::RemovesCredentials
+        // The reset's own rule, on the state the check before the lock read.
+        Ok(match live.reset_credentials() {
+            ResetCredentials::Kept => ResetPreview::KeepsCredentials,
+            ResetCredentials::Removed => ResetPreview::RemovesCredentials,
         })
     }
 
@@ -252,12 +252,12 @@ impl<H: AccountHooks> AccountFlows<H> {
 }
 
 impl<H: AccountHooks> Inner<H> {
-    /// The live reset link `secret` and its account, read without a lock, if the account takes
-    /// the reset now: the checks before any hash.
+    /// The live reset link `secret` and its account's state, read without a lock, if the account
+    /// takes the reset now: the checks before any hash.
     async fn reset_link(
         &self,
         secret: &str,
-    ) -> Result<Option<(FoundLink, Account)>, FlowError<H::Error>> {
+    ) -> Result<Option<(FoundLink, Live)>, FlowError<H::Error>> {
         let Some(secret) = LinkSecret::parse(secret) else {
             return Ok(None);
         };
@@ -275,11 +275,12 @@ impl<H: AccountHooks> Inner<H> {
             return Ok(None);
         };
         // The locked rule, stopping at the hash it asks for once nothing else refuses.
-        let state = State::Live(self.accounts.live_unlocked(&account)?);
-        if !lifecycle::preview(state, &reset_event(&found, &account, &self.policy(), None)) {
+        let live = self.accounts.live_unlocked(&account)?;
+        let event = reset_event(&found, &account, &self.policy(), None);
+        if !lifecycle::preview(State::Live(live), &event) {
             return Ok(None);
         }
-        Ok(Some((found, account)))
+        Ok(Some((found, live)))
     }
 
     /// The reset transaction: the account under its lock, then [`Event::ConfirmReset`] decided

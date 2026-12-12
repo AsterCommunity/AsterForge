@@ -2262,6 +2262,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     `AccountHooks::account_recovered_in` takes it from there. The link a reset or an activation
     came by is an opaque `lifecycle::MailedLink` (the verification store's `FoundLink` is
     crate-private, #792).
+  - `Live::reset_credentials()` is the one rule for what a reset does with the account's
+    credentials: the reset decides by it, and `preview_password_reset` shows it.
+  - The delivery's debug log: the outcome `no_profile` is now `not_admitted` (the product's
+    profile and admission are one step), and the stage `admission` is now `profile`.
   - Adoption: products that implement `account_recovered_in` import `ResetCredentials` from
     `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
     `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.

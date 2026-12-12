@@ -35,44 +35,32 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (State::Live(live), Event::ChangeOwnPassword { password }) => {
             change_own_password(live, password)
         }
+        // A link takes the account only when its address is the account's and password sign-in
+        // is on (a reset), or the session version is the one the password passed at (an
+        // activation); the state decides the rest.
         (
             State::Live(live),
             Event::ConfirmReset {
                 link,
                 password,
-                address_matches,
-                password_sign_in,
+                address_matches: true,
+                password_sign_in: true,
                 admitted,
             },
-        ) => confirm_reset(
-            live,
-            link,
-            password,
-            if *address_matches && *password_sign_in {
-                LinkCheck::Takes
-            } else {
-                LinkCheck::Refuses
-            },
-            admitted,
-        ),
+        ) => confirm_reset(live, *link, password, admitted),
+        (State::Live(_), Event::ConfirmReset { .. }) => refused_reset(Reason::LinkNotValid),
         (
             State::Live(live),
             Event::ConfirmActivation {
                 link,
-                address_matches,
-                version_matches,
+                address_matches: true,
+                version_matches: true,
                 admitted,
             },
-        ) => confirm_activation(
-            live,
-            link,
-            if *address_matches && *version_matches {
-                LinkCheck::Takes
-            } else {
-                LinkCheck::Refuses
-            },
-            admitted,
-        ),
+        ) => confirm_activation(live, *link, admitted),
+        (State::Live(_), Event::ConfirmActivation { .. }) => {
+            refused_activation(Reason::LinkNotValid)
+        }
         (State::Live(live), Event::Deliver { delivery, admitted }) => {
             deliver(live, *delivery, admitted)
         }
@@ -384,20 +372,10 @@ fn change_own_password<'e>(live: Live, password: &NewPasswordHash) -> Decision<'
     })
 }
 
-/// Whether the link an event came by still takes the account, by the facts the flow found (a
-/// reset: its address the account's and password sign-in on; an activation: its address the
-/// account's and the session version the one the password passed at).
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LinkCheck {
-    /// It does.
-    Takes,
-    /// It doesn't: the event is refused.
-    Refuses,
-}
-
-/// A reset by a mailed link, under the account's lock. Refused, with the refusal audited, unless
-/// the account is active and inside any registration window, the link still `takes` it (its
-/// address the account's, password sign-in on), and the product admits it. Then the password is
+/// A reset by a mailed link that still takes the account (its address the account's, password
+/// sign-in on: [`next`] refuses it otherwise), under the account's lock. Refused, with the
+/// refusal audited, unless the account is active and inside any registration window and the
+/// product admits it. Then the password is
 /// set (no change due), any email change dropped, the address proven (the mail proved it, which
 /// ends a registration window) and the access review made due; every session ends; the reset
 /// allowance is cleared, the link spent and every other link and code of the account ended (an
@@ -408,11 +386,10 @@ fn confirm_reset<'e, 'a>(
     live: Live,
     link: MailedLink<'a>,
     password: &'e mut Option<&'a NewPasswordHash>,
-    link_check: LinkCheck,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {
     let window_ended = live.standing == Standing::AwaitingActivation(Window::Ended);
-    if live.status != AccountStatus::Active || window_ended || link_check == LinkCheck::Refuses {
+    if live.status != AccountStatus::Active || window_ended {
         return refused_reset(Reason::LinkNotValid);
     }
     let Some(password) = *password else {
@@ -423,11 +400,7 @@ fn confirm_reset<'e, 'a>(
         Some(Permission::Refused) => return refused_reset(Reason::ProductRefused),
         Some(Permission::Allowed) => {}
     }
-    let credentials = if live.standing == Standing::Proven {
-        ResetCredentials::Kept
-    } else {
-        ResetCredentials::Removed
-    };
+    let credentials = live.reset_credentials();
     let mut hooks = Vec::new();
     let mut audits = vec![Audit {
         event: AccountEvent::PasswordReset,
@@ -467,24 +440,23 @@ fn refused_reset<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
     })
 }
 
-/// An activation by a mailed link and the password, under the account's lock. Refused, with the
-/// refusal audited, unless the account is active and awaits activation with no window or one
-/// still running (an ended window refuses it, 47 #676 Q4: the upkeep removes such an account),
-/// the link still `takes` it (its address the account's, the session version the one the
-/// password passed at), and the product admits it. Then the address is proven (which ends the
+/// An activation by a mailed link that still takes the account (its address the account's, the
+/// session version the one the password passed at: [`next`] refuses it otherwise) and the
+/// password, under the account's lock. Refused, with the refusal audited, unless the account is
+/// active and awaits activation with no window or one still running (an ended window refuses it,
+/// 47 #676 Q4: the upkeep removes such an account), and the product admits it. Then the address is proven (which ends the
 /// wait and its window), the activation allowance cleared, the link spent, and the activation
 /// audited.
 fn confirm_activation<'e, 'a>(
     live: Live,
     link: MailedLink<'a>,
-    link_check: LinkCheck,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {
     let awaits = matches!(
         live.standing,
         Standing::AwaitingActivation(Window::Open | Window::None)
     );
-    if live.status != AccountStatus::Active || !awaits || link_check == LinkCheck::Refuses {
+    if live.status != AccountStatus::Active || !awaits {
         return refused_activation(Reason::LinkNotValid);
     }
     match *admitted {

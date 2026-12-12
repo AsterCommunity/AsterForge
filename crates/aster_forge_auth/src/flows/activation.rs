@@ -112,8 +112,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// the password is checked with the product's verifier and its backoff (one hash), and, in
     /// one transaction under the account's lock, the account is checked again (awaiting
     /// activation with its registration window not ended, active, its session version unchanged
-    /// since the password passed, its address still the link's), the product's profile and admission are asked, the address is proven,
-    /// the activation allowance cleared, the link consumed and the activation recorded. A
+    /// since the password passed, its address still the link's), the product's profile and
+    /// admission are asked, the address is proven, the activation allowance cleared, the link
+    /// consumed and the activation recorded. A
     /// refused link is recorded ([`AccountEvent::ActivationRefused`]) with nothing else written,
     /// and a wrong password on a live link too ([`AccountEvent::ActivationFailed`], in a short
     /// transaction of its own under the account's lock).

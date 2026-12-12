@@ -428,13 +428,6 @@ async fn invariants_hold_for_every_state_and_event() {
     let creations = creations(&inputs);
     let count = every(&changes, &creations, &inputs, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
-        // The check before the lock and the locked decision agree once nothing is pending.
-        assert_eq!(
-            preview(state, event),
-            !matches!(decision, Decision::Refused(_)),
-            "{}",
-            context()
-        );
         match decision {
             Decision::Refused(refusal) if link_event(event).is_some() => {
                 // A refused reset or activation audits its refusal, once, when there is an
@@ -472,6 +465,51 @@ async fn invariants_hold_for_every_state_and_event() {
         }
     });
     assert!(count > 500_000, "the space is explored: {count}");
+}
+
+/// The check before the lock is the locked rule: where the preview of the unanswered event (a
+/// reset before its hash, a queued mail before the product's admission) refuses, every answer of
+/// what the locked decision asks refuses too; where it passes, some answer lets the event happen.
+#[tokio::test]
+async fn the_check_before_the_lock_is_the_locked_rule() {
+    let inputs = inputs().await;
+    let mut pairs = Vec::new();
+    for address_matches in [false, true] {
+        for password_sign_in in [false, true] {
+            let reset = |password| Event::ConfirmReset {
+                link: MailedLink(&inputs.link),
+                password,
+                address_matches,
+                password_sign_in,
+                admitted: None,
+            };
+            pairs.push((reset(None), reset(Some(&inputs.hash))));
+        }
+    }
+    for delivery in [
+        Delivery::PasswordReset,
+        Delivery::Activation,
+        Delivery::AddressTaken,
+    ] {
+        let deliver = Event::Deliver {
+            delivery,
+            admitted: None,
+        };
+        pairs.push((deliver.clone(), deliver));
+    }
+    for state in states() {
+        for (before_the_lock, locked) in &pairs {
+            let mut happens = false;
+            decide(state, locked.clone(), &mut |_, decision| {
+                happens |= matches!(decision, Decision::Next(_));
+            });
+            assert_eq!(
+                preview(state, before_the_lock),
+                happens,
+                "{state:?} / {before_the_lock:?}"
+            );
+        }
+    }
 }
 
 /// A reset without its hash asks for it exactly when nothing else refuses it, and is refused
