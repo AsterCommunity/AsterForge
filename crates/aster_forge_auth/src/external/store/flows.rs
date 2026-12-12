@@ -529,6 +529,62 @@ impl ExternalAuthFlowStore {
         Ok(row.map(pending))
     }
 
+    /// Whether the login flow of `state` in the browser `binding` is stored and over (consumed or
+    /// expired), read without a lock: a callback that took nothing clears that browser's cookie
+    /// only when its sign-in is over. `false` for an unknown flow or another browser's.
+    ///
+    /// # Errors
+    ///
+    /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
+    pub(crate) async fn login_ended(
+        &self,
+        state: &StateHash,
+        binding: &BrowserBinding,
+    ) -> Result<bool> {
+        let Some(row) = login_flow::Entity::find()
+            .filter(login_flow::Column::StateHash.eq(state.as_str()))
+            .filter(login_flow::Column::BrowserBindingHash.eq(binding.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(database)?
+        else {
+            return Ok(false);
+        };
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(|_| ExternalAuthStoreError::Clock)?;
+        Ok(row.consumed_at.is_some() || row.expires_at <= now)
+    }
+
+    /// Whether the pending flow `flow` of the browser `binding` is stored and over (consumed or
+    /// expired), read without a lock: a step that wrote nothing clears that browser's cookie only
+    /// when its sign-in is over. `false` for an unknown flow, another browser's, or a live one.
+    ///
+    /// # Errors
+    ///
+    /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
+    pub(crate) async fn pending_ended(
+        &self,
+        flow: &FlowHash,
+        binding: &BrowserBinding,
+    ) -> Result<bool> {
+        let Some(row) = pending_flow::Entity::find()
+            .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
+            .filter(pending_flow::Column::BrowserBindingHash.eq(binding.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(database)?
+        else {
+            return Ok(false);
+        };
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(|_| ExternalAuthStoreError::Clock)?;
+        Ok(row.consumed_at.is_some() || row.expires_at <= now)
+    }
+
     /// Consumes the live pending flow `flow` of the browser `binding` and returns it as it was. `None` for an unknown, consumed or expired flow and for another
     /// browser's, with nothing written. Of concurrent consumers, exactly one gets the flow.
     ///

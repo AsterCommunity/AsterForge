@@ -52,6 +52,7 @@ async fn ask(world: &World, link: &PendingLink, email: &str) -> MailStepRequest 
         .request_email_verification(link, browser(), email, &"ask")
         .await
         .expect("ask")
+        .answer
 }
 
 async fn confirm(world: &World, secret: &str, link: &PendingLink) -> MailStepConfirmation {
@@ -201,7 +202,8 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
                 &"ask"
             )
             .await
-            .expect("ask"),
+            .expect("ask")
+            .answer,
         MailStepRequest::StartAgain
     );
     assert_eq!(

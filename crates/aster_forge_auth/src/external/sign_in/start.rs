@@ -173,7 +173,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
 
     /// Takes the callback of `state` in the browser that started it (one of its sign-in cookies
     /// among `cookies`, the request's `Cookie` headers): consumes its login flow, once. `None` for
-    /// an unknown, used or expired flow, or another browser's: "start again".
+    /// an unknown, used or expired flow, or another browser's: "start again", clearing this
+    /// browser's cookie of that flow when its row is still stored (used or expired); a row
+    /// already removed leaves the cookie to its `Max-Age`.
     ///
     /// # Errors
     ///
@@ -182,7 +184,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         state: &str,
         cookies: CookieHeaders<'_>,
-    ) -> Result<Option<LoginCallback>, ExternalFlowError<H::Error>> {
+    ) -> Result<Answered<Option<LoginCallback>>, ExternalFlowError<H::Error>> {
         let browser = &BrowserProofs::read(cookies);
         let state = StateHash::of(state);
         let flows = &self.stores.flows;
@@ -204,10 +206,22 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             |error: &ExternalFlowError<H::Error>| error.is_retryable(|_| false),
         )
         .await?;
-        Ok(found.map(|flow| LoginCallback {
-            clear: browser.clear_of(flow.binding()),
-            flow,
-        }))
+        if let Some(flow) = found {
+            return Ok(Answered::new(
+                Some(LoginCallback {
+                    clear: browser.clear_of(flow.binding()),
+                    flow,
+                }),
+                Vec::new(),
+            ));
+        }
+        // Nothing taken, nothing written: clear the cookie of a flow that is over.
+        for binding in browser.bindings() {
+            if flows.login_ended(&state, &binding).await? {
+                return Ok(Answered::new(None, browser.clear_of(&binding)));
+            }
+        }
+        Ok(Answered::new(None, Vec::new()))
     }
 }
 

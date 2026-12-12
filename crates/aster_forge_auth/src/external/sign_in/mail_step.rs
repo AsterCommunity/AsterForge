@@ -24,7 +24,7 @@ use super::create::usernames;
 use super::start::BrowserProofs;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
 use crate::cookies::{Answered, CookieHeaders};
-use crate::external::store::flows::{FlowHash, FlowLifetime, PendingFlow};
+use crate::external::store::flows::{BrowserBinding, FlowHash, FlowLifetime, PendingFlow};
 use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
 
 /// The purpose of the mail step's links and its allowances.
@@ -176,10 +176,10 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         cookies: CookieHeaders<'_>,
         email: &str,
         context: &H::Context,
-    ) -> Result<MailStepRequest, ExternalFlowError<H::Error>> {
+    ) -> Result<Answered<MailStepRequest>, ExternalFlowError<H::Error>> {
         let browser = &BrowserProofs::read(cookies);
         let Ok(address) = NormalizedEmail::parse(email) else {
-            return Ok(MailStepRequest::InvalidAddress);
+            return Ok(Answered::new(MailStepRequest::InvalidAddress, Vec::new()));
         };
         let hooks = self.accounts.hooks();
         let asked = with_transaction_retrying(
@@ -209,7 +209,19 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             outcome = mail_step_outcome(answer),
             "external mail step asked"
         );
-        Ok(answer)
+        // "Start again" wrote nothing: the cookie clears if its flow is over. Every other answer
+        // keeps the flow live, and its cookie.
+        let cookies = match answer {
+            MailStepRequest::StartAgain => {
+                self.clear_ended(&FlowHash::of(link.as_str()), browser)
+                    .await?
+            }
+            MailStepRequest::Sent
+            | MailStepRequest::Limited { .. }
+            | MailStepRequest::Refused(_)
+            | MailStepRequest::InvalidAddress => Vec::new(),
+        };
+        Ok(Answered::new(answer, cookies))
     }
 
     /// The ask's transaction: whether a mail went, and the flow's provider.
@@ -353,33 +365,31 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ) -> Result<Answered<MailStepConfirmation>, ExternalFlowError<H::Error>> {
         let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
-        let answer = self.confirm(secret, &flow_hash, browser, context).await?;
-        // Signed in, or refused: the sign-in ended. "Sign in to link" goes on to the link page,
-        // and "paste it in the starting window" waits for the right browser.
-        let cookies = match answer {
-            MailStepConfirmation::SignedIn { .. } | MailStepConfirmation::Rejected(_) => {
-                self.cookie_of(&flow_hash, browser).await?
-            }
-            MailStepConfirmation::SignInToLink { .. }
-            | MailStepConfirmation::PasteInStartingWindow => Vec::new(),
+        let (answer, consumed) = self.confirm(secret, &flow_hash, browser, context).await?;
+        // Signed in: the committed confirmation consumed the flow, whose own row names the
+        // cookie. Any other answer committed nothing: the cookie clears if the flow is over.
+        let cookies = match consumed {
+            Some(binding) => browser.clear_of(&binding),
+            None => self.clear_ended(&flow_hash, browser).await?,
         };
         Ok(Answered::new(answer, cookies))
     }
 
-    /// [`Self::confirm_email_verification`]'s decision.
+    /// [`Self::confirm_email_verification`]'s decision, with the binding of the flow it consumed
+    /// when it committed one.
     async fn confirm(
         &self,
         secret: &str,
         flow_hash: &FlowHash,
         browser: &BrowserProofs<'_>,
         context: &H::Context,
-    ) -> Result<MailStepConfirmation, ExternalFlowError<H::Error>> {
+    ) -> Result<(MailStepConfirmation, Option<BrowserBinding>), ExternalFlowError<H::Error>> {
         let flow_hash = flow_hash.clone();
         let Some(found) = self.found_link(secret, &flow_hash).await? else {
-            return Ok(MailStepConfirmation::PasteInStartingWindow);
+            return Ok((MailStepConfirmation::PasteInStartingWindow, None));
         };
         let Some((flow, address)) = self.flow_of(&found, &flow_hash, browser).await? else {
-            return Ok(MailStepConfirmation::PasteInStartingWindow);
+            return Ok((MailStepConfirmation::PasteInStartingWindow, None));
         };
         if self
             .stores
@@ -388,8 +398,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             .await?
             .is_some()
         {
-            return Ok(MailStepConfirmation::Rejected(
-                MailStepRejection::SignInWithProviderAgain,
+            return Ok((
+                MailStepConfirmation::Rejected(MailStepRejection::SignInWithProviderAgain),
+                None,
             ));
         }
         if self
@@ -399,9 +410,12 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             .await?
             .is_some()
         {
-            return Ok(MailStepConfirmation::SignInToLink {
-                return_path: flow.return_path,
-            });
+            return Ok((
+                MailStepConfirmation::SignInToLink {
+                    return_path: flow.return_path,
+                },
+                None,
+            ));
         }
         let hooks = self.accounts.hooks();
         let created = with_transaction_retrying(
@@ -418,9 +432,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         .await;
         match created {
             Ok(answer) => Ok(answer),
-            Err(Abort::Refused(why)) => Ok(MailStepConfirmation::Rejected(why)),
+            Err(Abort::Refused(why)) => Ok((MailStepConfirmation::Rejected(why), None)),
             Err(Abort::Paste | Abort::Limited(_)) => {
-                Ok(MailStepConfirmation::PasteInStartingWindow)
+                Ok((MailStepConfirmation::PasteInStartingWindow, None))
             }
             Err(Abort::Failed(error)) => Err(error),
         }
@@ -472,7 +486,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     }
 
     /// The account of a confirmed address: created, then the flow and the link spent, the
-    /// provider re-checked, the identity linked.
+    /// provider re-checked, the identity linked. With the binding of the flow it consumed, when
+    /// it committed one.
     async fn create_confirmed_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -481,7 +496,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         address: &NormalizedEmail,
         browser: &BrowserProofs<'_>,
         context: &H::Context,
-    ) -> Result<MailStepConfirmation, Abort<H::Error>> {
+    ) -> Result<(MailStepConfirmation, Option<BrowserBinding>), Abort<H::Error>> {
         let hints = [
             flow.preferred_username.clone(),
             flow.display_name.clone(),
@@ -512,19 +527,22 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 ProviderCreated::UsernameTaken(back) => auth = back,
                 ProviderCreated::EmailTaken(_) => {
                     // Taken since the look-up: its owner signs in to link.
-                    return Ok(MailStepConfirmation::SignInToLink {
-                        return_path: flow.return_path.clone(),
-                    });
+                    return Ok((
+                        MailStepConfirmation::SignInToLink {
+                            return_path: flow.return_path.clone(),
+                        },
+                        None,
+                    ));
                 }
             }
         };
         let held = held.advance::<Flow>();
-        if !self
+        let Some(consumed) = self
             .consume_flow_in(held.auth(), &flow.flow, browser)
             .await?
-        {
+        else {
             return Err(Abort::Paste);
-        }
+        };
         let held = held.advance::<Token>();
         if self
             .accounts
@@ -557,33 +575,36 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             },
         };
         match self.stores.identities.link_in(held.auth(), new).await? {
-            LinkOutcome::Linked(_) => Ok(MailStepConfirmation::SignedIn {
-                first_factor: FirstFactor::provider(held.account()),
-                return_path: flow.return_path.clone(),
-            }),
+            LinkOutcome::Linked(_) => Ok((
+                MailStepConfirmation::SignedIn {
+                    first_factor: FirstFactor::provider(held.account()),
+                    return_path: flow.return_path.clone(),
+                },
+                Some(consumed),
+            )),
             _ => Err(Abort::Refused(MailStepRejection::SignInWithProviderAgain)),
         }
     }
 
-    /// Consumes the live flow `flow_hash` in one of `browser`'s cookies: whether one was.
+    /// Consumes the live flow `flow_hash` in one of `browser`'s cookies: the binding of the one
+    /// it consumed.
     pub(super) async fn consume_flow_in<S: crate::stage::Holder>(
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,
         browser: &BrowserProofs<'_>,
-    ) -> Result<bool, ExternalFlowError<H::Error>> {
+    ) -> Result<Option<BrowserBinding>, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
-            if self
+            if let Some(flow) = self
                 .stores
                 .flows
                 .consume_pending_in(auth, flow_hash, &binding)
                 .await?
-                .is_some()
             {
-                return Ok(true);
+                return Ok(Some(flow.binding));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     /// The product's provider `provider`, locked shared and read again; `None` when gone or off.

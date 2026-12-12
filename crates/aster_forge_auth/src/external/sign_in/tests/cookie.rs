@@ -74,7 +74,8 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
                 .flows
                 .request_email_verification(&link, browser(), "kim@mail.example", &"ask")
                 .await
-                .expect("ask"),
+                .expect("ask")
+                .answer,
             MailStepRequest::Sent,
             "ask {ask} at the flow's last microsecond"
         );
@@ -198,6 +199,7 @@ pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
                 )
                 .await
                 .expect("callback")
+                .answer
                 .is_some()
         }
     };

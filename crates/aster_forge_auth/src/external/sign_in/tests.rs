@@ -531,6 +531,7 @@ async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
         )
         .await
         .expect("callback")
+        .answer
 }
 
 /// A request's `Cookie` header carrying an external sign-in cookie of each of `values`, in order,
@@ -873,6 +874,7 @@ async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
                 )
                 .await
                 .expect("callback")
+                .answer
                 .is_some()
         }
     };
