@@ -19,6 +19,11 @@ use super::{
     AttemptBucket, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
 };
 
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
+
 #[tokio::test]
 async fn a_clock_before_the_epoch_warns_once_then_debug() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
@@ -32,7 +37,7 @@ async fn a_clock_before_the_epoch_warns_once_then_debug() {
         )),
     );
     let identifier = LoginIdentifier::parse("canary", &UsernamePolicy::ASCII_4_TO_16).unwrap();
-    let key = LoginBackoffKey::new(&identifier, "198.51.100.77".parse().unwrap());
+    let key = LoginBackoffKey::new(&identifier, client("198.51.100.77"));
     let logs = CapturedLogs::new();
     logs.capture_future(async {
         for _ in 0..3 {

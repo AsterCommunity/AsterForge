@@ -97,7 +97,7 @@ async fn input_limits_are_inclusive() {
                     CredentialAttempt {
                         identifier,
                         password,
-                        source: SOURCE.parse().unwrap(),
+                        source: client(SOURCE),
                     },
                     |identifier: &LoginIdentifier| {
                         let found = accounts

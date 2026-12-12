@@ -1,14 +1,12 @@
 //! The activation itself (§3.2): the link and the password, under the account's lock.
 
-use std::net::IpAddr;
-
 use aster_forge_auth::flows::{Activation, FlowError};
 
 use super::registration::{NotRegistered, PASSWORD, find, register_as, registered};
 use super::*;
 
-fn source() -> IpAddr {
-    "192.0.2.1".parse().expect("address")
+fn source() -> aster_forge_utils::net::ClientAddress {
+    client("192.0.2.1")
 }
 
 /// The link of the last mail to `to`.
@@ -391,12 +389,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
         .expect("bump");
     let mut task = tokio::spawn(async move {
         confirming
-            .confirm_activation(
-                &link,
-                PASSWORD,
-                "192.0.2.1".parse().expect("address"),
-                &"confirm",
-            )
+            .confirm_activation(&link, PASSWORD, source(), &"confirm")
             .await
             .expect("confirm")
     });
@@ -460,12 +453,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
         .expect("spend the link");
     let mut task = tokio::spawn(async move {
         confirming
-            .confirm_activation(
-                &link,
-                PASSWORD,
-                "192.0.2.1".parse().expect("address"),
-                &"confirm",
-            )
+            .confirm_activation(&link, PASSWORD, source(), &"confirm")
             .await
             .expect("confirm")
     });

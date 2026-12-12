@@ -5,7 +5,6 @@
 //! window-long epoch of that clock: during their own epoch and the next one.
 
 use aster_forge_utils::reverse_dns::ReverseDns;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -40,12 +39,8 @@ fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).expect("in range")
 }
 
-fn ip(value: &str) -> IpAddr {
-    value.parse().unwrap()
-}
-
 fn key(identifier: &str, source: &str) -> LoginBackoffKey {
-    LoginBackoffKey::new(&support_id(identifier), ip(source))
+    LoginBackoffKey::new(&support_id(identifier), client(source))
 }
 
 pub fn support_id(identifier: &str) -> aster_forge_validation::identity::login::LoginIdentifier {
@@ -317,3 +312,8 @@ use schedule::{
     failures_count_for_one_to_two_windows, no_failures_are_allowed_and_checks_are_one_read,
     success_resets_only_its_own_source, threshold_schedule_and_cap,
 };
+
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+pub fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
