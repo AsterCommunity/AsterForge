@@ -322,6 +322,23 @@ async fn ensure_follows_the_state_contract(backend: Backend) {
     tasks.close().await;
 }
 
+/// Claims the one cancellation of `kind` waiting to be finished at `now`, as the cancellation
+/// consumer does.
+pub(super) async fn claim_cancellation_one(
+    tasks: &Tasks,
+    now: DateTime<Utc>,
+    kind: &str,
+) -> StoredTask {
+    let mut claimed = tasks
+        .at(now)
+        .claim_cancellations(&NAMESPACE, &[kind], 1, LeaseTtl::secs::<60>())
+        .await
+        .expect("claim")
+        .into_tasks();
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    claimed.pop().expect("one task")
+}
+
 /// Claims the one due task of `kind` at `now`.
 pub(super) async fn claim_one(tasks: &Tasks, now: DateTime<Utc>, kind: &str) -> StoredTask {
     let mut claimed = tasks

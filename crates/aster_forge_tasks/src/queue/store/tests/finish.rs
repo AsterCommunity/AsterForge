@@ -5,7 +5,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::enqueue::claim_one;
+use super::enqueue::{claim_cancellation_one, claim_one};
 use super::executor::lane;
 use super::*;
 use crate::queue::store::apply::{Applied, FailureWrite, TaskChange};
@@ -134,7 +134,7 @@ async fn a_failed_cancellation_stays_requested(backend: Backend) {
             if task.state.phase == TaskPhase::Canceling { lease_expires_at: at(1) }),
         "{requested:?}"
     );
-    let claimed = claim_one(&tasks, at(1), "render").await;
+    let claimed = claim_cancellation_one(&tasks, at(1), "render").await;
     assert!(matches!(claimed.state.phase, TaskPhase::Canceling { .. }));
     let waiting = fail_finish(&tasks, at(2), &claimed).await;
     assert_eq!(
@@ -143,7 +143,7 @@ async fn a_failed_cancellation_stays_requested(backend: Backend) {
             lease_expires_at: at(32)
         }
     );
-    let again = claim_one(&tasks, at(32), "render").await;
+    let again = claim_cancellation_one(&tasks, at(32), "render").await;
     assert!(
         matches!(again.state.phase, TaskPhase::Canceling { .. }),
         "the next claim finishes the cancellation"

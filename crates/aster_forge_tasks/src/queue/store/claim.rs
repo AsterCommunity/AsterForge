@@ -139,8 +139,8 @@ impl TaskStore {
     /// handler, so a paused or full lane does not keep it `Canceling`. Each goes through the
     /// lifecycle's `Claim` (token + 1, a lease of `lease_ttl`), oldest first, with `SKIP LOCKED`.
     ///
-    /// The clock is read before the transaction, which may wait for another writer at its
-    /// `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with `SKIP LOCKED`.
+    /// The clock is read in the transaction before its first statement: no lock precedes it (no
+    /// lane row is locked), and every row lock after it is taken with `SKIP LOCKED`.
     ///
     /// # Errors
     ///
@@ -181,21 +181,9 @@ impl TaskStore {
                         task::Column::NextRunAt,
                         now,
                     );
-                    let mut claimed = Vec::new();
-                    while claimed.len() < wanted {
-                        let Some(task) = candidates
-                            .next(txn, wanted.saturating_sub(claimed.len()))
-                            .await?
-                        else {
-                            break;
-                        };
-                        if !self
-                            .claim_one(txn, task, lease_ttl, now, &mut claimed)
-                            .await?
-                        {
-                            candidates.pass_over();
-                        }
-                    }
+                    let claimed = self
+                        .claim_candidates(txn, &mut candidates, wanted, lease_ttl, now)
+                        .await?;
                     Ok::<_, TaskStoreError>((claimed, candidates.into_quarantined()))
                 })
             },
@@ -251,32 +239,46 @@ impl TaskStore {
             task::Column::NextRunAt,
             now,
         );
-        let mut claimed = Vec::new();
-        while claimed.len() < available {
-            let wanted = available.saturating_sub(claimed.len());
-            let Some(task) = candidates.next(txn, wanted).await? else {
-                break;
-            };
-            if !self
-                .claim_one(txn, task, request.lease_ttl, now, &mut claimed)
-                .await?
-            {
-                candidates.pass_over();
-            }
-        }
+        let claimed = self
+            .claim_candidates(txn, &mut candidates, available, request.lease_ttl, now)
+            .await?;
         Ok(LaneClaimed::Tasks(claimed, candidates.into_quarantined()))
     }
 
-    /// Claims the locked candidate `task` into `claimed` if the lifecycle still finds it
-    /// claimable; whether it did.
+    /// Claims up to `wanted` of the walk's candidates, each locked: one the lifecycle no longer
+    /// finds claimable is passed over.
+    async fn claim_candidates(
+        &self,
+        txn: &impl InTransaction,
+        candidates: &mut Candidates,
+        wanted: usize,
+        lease_ttl: LeaseTtl,
+        now: DateTime<Utc>,
+    ) -> Result<Vec<Claimed>> {
+        let mut claimed = Vec::new();
+        while claimed.len() < wanted {
+            let Some(task) = candidates
+                .next(txn, wanted.saturating_sub(claimed.len()))
+                .await?
+            else {
+                break;
+            };
+            match self.claim_one(txn, task, lease_ttl, now).await? {
+                Some(task) => claimed.push(task),
+                None => candidates.pass_over(),
+            }
+        }
+        Ok(claimed)
+    }
+
+    /// Claims the locked candidate `task` if the lifecycle still finds it claimable.
     async fn claim_one(
         &self,
         txn: &impl InTransaction,
         task: StoredTask,
         lease_ttl: LeaseTtl,
         now: DateTime<Utc>,
-        claimed: &mut Vec<Claimed>,
-    ) -> Result<bool> {
+    ) -> Result<Option<Claimed>> {
         let claim = TaskEvent::Claim { lease_ttl };
         let origin = match task.state.phase {
             TaskPhase::Processing { .. } => ClaimOrigin::TakenOver,
@@ -313,11 +315,8 @@ impl TaskStore {
         })
         .await?;
         Ok(match applied {
-            Applied::Written { task, .. } => {
-                claimed.push(Claimed { task, origin });
-                true
-            }
-            Applied::Refused { .. } | Applied::Purged | Applied::Missing => false,
+            Applied::Written { task, .. } => Some(Claimed { task, origin }),
+            Applied::Refused { .. } | Applied::Purged | Applied::Missing => None,
         })
     }
 }
@@ -354,7 +353,9 @@ fn claimable(now: DateTime<Utc>) -> Condition {
         )
         .add(
             Condition::all()
-                .add(task::Column::Status.is_in(held_statuses()))
+                // A `Canceling` task whose lease ended is the cancellation consumer's
+                // (`claim_cancellations`): a lane never spends its quota finishing one.
+                .add(task::Column::Status.eq(status_str(TaskStatus::Processing)))
                 .add(
                     Condition::any()
                         .add(task::Column::LeaseExpiresAt.lte(now))

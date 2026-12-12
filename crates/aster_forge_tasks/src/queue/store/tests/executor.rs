@@ -9,7 +9,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::enqueue::claim_one;
+use super::enqueue::{claim_cancellation_one, claim_one};
 use super::*;
 use crate::queue::store::apply::{Applied, FailureWrite, ProgressWrite, TaskChange, TaskFence};
 use crate::queue::store::claim::LaneClaim;
@@ -404,7 +404,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
         refused(&tasks, at(2), queued.row.id, &TaskChange::RequestCancel).await,
         TaskRefusal::AlreadyRequested
     );
-    let finisher = claim_one(&tasks, at(2), "render").await;
+    let finisher = claim_cancellation_one(&tasks, at(2), "render").await;
     assert_eq!(
         (finisher.row.id, finisher.state.phase),
         (
@@ -496,7 +496,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
         TaskRefusal::AlreadyRequested
     );
     // The worker vanished: another consumer reclaims the task after the lease, still canceling.
-    let reclaimed = claim_one(&tasks, at(64), "render").await;
+    let reclaimed = claim_cancellation_one(&tasks, at(64), "render").await;
     assert_eq!(
         reclaimed.state.phase,
         TaskPhase::Canceling {
