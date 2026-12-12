@@ -29,23 +29,6 @@ pub(crate) const USER_AGENT: &str = "user_agent";
 pub(crate) const TRUNCATED: &str = "truncated";
 /// Row creation timestamp column.
 pub(crate) const CREATED_AT: &str = "created_at";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    ID,
-    IDEMPOTENCY_KEY,
-    REQUEST_DIGEST,
-    USER_ID,
-    ACTION,
-    ENTITY_TYPE,
-    ENTITY_ID,
-    ENTITY_NAME,
-    DETAILS,
-    IP_ADDRESS,
-    USER_AGENT,
-    TRUNCATED,
-    CREATED_AT,
-];
 /// Unique index name for the idempotency key.
 pub(crate) const IDEMPOTENCY_KEY_INDEX: &str = "idx_aster_forge_audit_logs_idempotency_key";
 /// Index name for created-at scans.

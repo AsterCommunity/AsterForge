@@ -4,6 +4,7 @@
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 
 use super::*;
+use crate::file::generated_secrets::file_access::{FileAccess, OpenReason};
 use crate::file::write::read_config;
 
 const WITH_SECRET: &str = "[auth]\nmfa_secret_key = \"do-not-print\"\n";

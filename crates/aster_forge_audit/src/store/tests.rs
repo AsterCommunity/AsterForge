@@ -11,10 +11,11 @@ use chrono::{TimeZone, Utc};
 
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 
+use super::batch::StoredBatch;
 use super::entity::{KeyColumn, Model, TruncationColumn};
 use super::{
     AuditLogCreate, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogStoreError,
-    AuditLogTruncation, AuditRecord, StoredBatch, retention_cutoff,
+    AuditLogTruncation, AuditRecord, retention_cutoff,
 };
 use super::{MIN_ALLOWED_PACKET, rows_per_statement};
 use std::collections::HashSet;

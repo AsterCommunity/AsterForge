@@ -488,14 +488,6 @@ async fn discover_microsoft_provider(
     super::logged_step(provider.provider_kind, ProviderStep::Discovery, result)
 }
 
-/// [`discover_microsoft_provider`] for the shared transport tests in `oidc`.
-#[cfg(test)]
-pub(super) async fn discover_for_tests(
-    provider: &ExternalAuthProviderConfig,
-) -> Result<CoreProviderMetadata> {
-    discover_microsoft_provider(provider).await
-}
-
 fn microsoft_discovery_url(configured_issuer: &str) -> Result<reqwest::Url> {
     let issuer = parse_issuer_url(configured_issuer)?;
     if issuer.scheme() == "https" && issuer.host_str() == Some(MICROSOFT_LOGIN_HOST) {

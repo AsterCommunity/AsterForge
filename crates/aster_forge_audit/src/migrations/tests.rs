@@ -14,16 +14,29 @@ use super::{m20261204_000001_audit_logs, migrations, names};
 use crate::AuditLogStore;
 use crate::store::entity;
 
+/// Every column, in table order.
+const COLUMNS: &[&str] = &[
+    names::ID,
+    names::IDEMPOTENCY_KEY,
+    names::REQUEST_DIGEST,
+    names::USER_ID,
+    names::ACTION,
+    names::ENTITY_TYPE,
+    names::ENTITY_ID,
+    names::ENTITY_NAME,
+    names::DETAILS,
+    names::IP_ADDRESS,
+    names::USER_AGENT,
+    names::TRUNCATED,
+    names::CREATED_AT,
+];
+
 /// The entity carries its names as literals; the frozen entries use [`names`]. They agree.
 #[test]
 fn the_entity_uses_the_migration_names() {
     let spec = TableSpec::of::<entity::Entity>();
     assert_eq!(spec.table(), names::TABLE);
-    assert_eq!(
-        spec.columns(),
-        names::COLUMNS,
-        "entity columns, in table order"
-    );
+    assert_eq!(spec.columns(), COLUMNS, "entity columns, in table order");
 }
 
 /// The limits admission checks are the migration's column definitions, on every backend: every

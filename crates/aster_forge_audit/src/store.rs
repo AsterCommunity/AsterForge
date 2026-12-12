@@ -32,8 +32,6 @@ mod order;
 mod query;
 mod truncation;
 
-#[cfg(test)]
-use batch::StoredBatch;
 pub(crate) use batch::create_rows;
 use batch::{MIN_ALLOWED_PACKET, create_rows_in, create_rows_in_chunks, rows_per_statement};
 use create::create_row;
@@ -42,7 +40,7 @@ use entity::{Column, Entity};
 pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome, AuditLogEntry};
 pub(crate) use export::ExportScan;
 pub use order::{AuditLogCursor, AuditLogOrder, AuditLogSortKey, AuditLogSortValue};
-pub use query::{AuditLogFilter, AuditLogPage, AuditLogQuery, AuditLogQueryError};
+pub use query::{AuditLogFilter, AuditLogQuery, AuditLogQueryError};
 pub use truncation::AuditLogTruncation;
 
 /// The audit domain: the name of its migration set, the prefix of its migration entries
