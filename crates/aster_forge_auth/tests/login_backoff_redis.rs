@@ -66,7 +66,7 @@ async fn redis_cache_satisfies_the_backoff_contract() {
 struct NoAccount;
 
 impl aster_forge_auth::credentials::CredentialAccount for NoAccount {
-    fn login_key(&self) -> &str {
+    fn login_key(&self) -> &'static str {
         ""
     }
 

@@ -404,7 +404,9 @@ impl LoginBackoff {
         };
         if blocked_until > now {
             LoginBackoffDecision::Backoff {
-                retry_after_seconds: (blocked_until - now).min(store.policy.max_delay_seconds()),
+                retry_after_seconds: blocked_until
+                    .saturating_sub(now)
+                    .min(store.policy.max_delay_seconds()),
             }
         } else {
             LoginBackoffDecision::Allowed
@@ -500,7 +502,9 @@ impl LoginBackoff {
         let Some((store, now)) = self.store_and_now() else {
             return;
         };
-        let epoch = now / store.policy.window_seconds();
+        let epoch = now
+            .checked_div(store.policy.window_seconds())
+            .unwrap_or_default();
         let mut keys: Vec<String> = [epoch.checked_sub(1), Some(epoch), epoch.checked_add(1)]
             .into_iter()
             .flatten()
