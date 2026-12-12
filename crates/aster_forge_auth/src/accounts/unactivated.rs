@@ -11,7 +11,8 @@ use chrono::{DateTime, Utc};
 use super::error::{AccountStoreError, Result};
 use super::held::Held;
 use super::holds::upkeep::{self, ExpiredHold};
-use super::model::{Account, EmailStanding};
+use super::lifecycle::Live;
+use super::model::Account;
 use super::rows;
 use super::store::AccountStore;
 use crate::stage::{NoAccount, Open};
@@ -28,24 +29,18 @@ impl AccountStore {
             .map_err(AccountStoreError::Clock)
     }
 
-    /// Whether `account`, as read without a lock, awaits activation past its registration window
-    /// by a clock reading without a lock: a delivery of its activation link refuses it before it
-    /// locks the account, so asking for the link never holds up the removal, which waits for the
-    /// account's lock. A window that ends between this reading and the lock is judged under the
-    /// lock.
-    pub(crate) fn window_ended_unlocked(&self, account: &Account) -> Result<bool> {
+    /// `account`'s state as read without a lock, its window judged by a clock reading without a
+    /// lock: the flows' checks before they lock the account (a delivery of a mail to an account
+    /// past its window refuses it there, so asking for the mail never holds up the removal,
+    /// which waits for the account's lock). Judged again under the lock.
+    pub(crate) fn live_unlocked(&self, account: &Account) -> Result<Live> {
         let now = self
             .clock()
             .now_unlocked(WaitBound::RowLocksOf(
                 "a delivery that would lock an account past its registration window",
             ))
             .map_err(AccountStoreError::Clock)?;
-        Ok(
-            matches!(account.standing(), EmailStanding::AwaitingActivation)
-                && account
-                    .registration_expires_at()
-                    .is_some_and(|end| end <= now),
-        )
+        Ok(Live::of(account, now))
     }
 
     /// Deletes up to `limit` placeholders (rows that hold no name), batch after batch.
@@ -93,31 +88,9 @@ impl AccountStore {
         upkeep::delete(&auth.transaction(), username).await
     }
 
-    /// Whether the held account still awaits its activation with a registration window
-    /// ([`Account::registration_expires_at`]): its registration is still pending. Imported
-    /// accounts have no window and never qualify.
-    ///
-    /// [`Account::registration_expires_at`]: super::Account::registration_expires_at
-    pub(crate) fn registration_pending<S>(held: &Held<'_, S>) -> bool {
-        let account = held.account();
-        matches!(account.standing(), EmailStanding::AwaitingActivation)
-            && account.registration_expires_at().is_some()
-    }
-
-    /// Whether the held account's registration window has ended without an activation: still
-    /// pending ([`Self::registration_pending`]), and its window's end at or before the lock's
-    /// time.
-    pub(crate) fn window_passed<S>(held: &Held<'_, S>) -> bool {
-        Self::registration_pending(held)
-            && held
-                .account()
-                .registration_expires_at()
-                .is_some_and(|end| end <= held.locked_at())
-    }
-
     /// Deletes the held account's row for good, at the last stage, after the product's rows and
     /// Forge's own rows of it are gone: an account that never activated, judged under this lock
-    /// ([`Self::window_passed`]). Whether it deleted the row.
+    /// (`Event::RemoveUnactivated`). Whether it deleted the row.
     ///
     /// A key into the account table that the product did not remove first refuses the delete
     /// (`RESTRICT`): [`AccountStoreError::Database`], a foreign-key violation; return it so the

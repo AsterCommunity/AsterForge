@@ -37,6 +37,8 @@ impl AccountStore {
             Write::Create { .. } => return Err(AccountStoreError::LifecycleMismatch),
             Write::PasswordDue { to } => RowWrite::PasswordDue(*to),
             Write::TemporaryPassword(hash) => RowWrite::TemporaryPassword { hash },
+            Write::Password(hash) => RowWrite::OwnPassword(hash),
+            Write::Reset(hash) => RowWrite::Reset(hash),
             Write::Status(status) => RowWrite::Status(*status),
             Write::Activate => RowWrite::Activate,
             Write::Rename(to) => RowWrite::Rename(to.as_str()),

@@ -14,12 +14,10 @@ use super::error::Result;
 use super::first_account;
 use super::held::{AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress};
 use super::holds::{self, Claim};
-use super::lifecycle::Password;
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedEntry,
 };
-use super::model::EmailStanding;
 use super::model::{Account, LoginAccount, NewRow, RowStanding};
 use super::rows;
 use crate::credentials::PasswordHash;
@@ -247,41 +245,6 @@ impl AccountStore {
         until: DateTime<Utc>,
     ) -> Result<()> {
         holds::hold(&taken.auth.transaction(), username, until).await
-    }
-
-    /// Sets the held account's password by a password reset, at the time of its lock: the hash,
-    /// no password change due, the address proven (the mail proved it: an account awaiting
-    /// activation leaves its registration window, so the removal leaves it alone), and the access
-    /// review due. The account flows' reset confirmation bumps the session version with it.
-    pub(crate) async fn reset_password_in(
-        &self,
-        held: &mut Held<'_>,
-        hash: &PasswordHash,
-    ) -> Result<()> {
-        let (id, at) = (held.account().id(), held.locked_at());
-        rows::set_reset_password(&held.auth().transaction(), id, hash, at).await?;
-        let account = held.account_mut();
-        account.password = Password::Set;
-        account.standing = EmailStanding::Proven { at };
-        account.registration_expires_at = None;
-        account.access_review_due = true;
-        account.pending_email = false;
-        Ok(())
-    }
-
-    /// Sets the password the held account chose for itself (the account flows' password change),
-    /// with no change due: the hash only, in its transaction. The session version and the links
-    /// are the flow's.
-    pub(crate) async fn change_own_password_in<S>(
-        &self,
-        held: &mut Held<'_, S>,
-        hash: &PasswordHash,
-    ) -> Result<()> {
-        let (id, at) = (held.account().id(), held.locked_at());
-        let row = rows::row_write::RowWrite::OwnPassword(hash);
-        rows::row_write::write(&held.auth().transaction(), id, &row, at).await?;
-        row.apply(held.account_mut(), at);
-        Ok(())
     }
 
     /// Stores a stronger hash of the password that just passed

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use super::super::*;
+use super::Inputs;
 use crate::accounts::NewAccount;
 
 const START: &str = "<!-- lifecycle-table:start -->";
@@ -25,7 +26,7 @@ const UPDATE: &str = "ASTER_FORGE_UPDATE_LIFECYCLE_TABLE";
 ///
 /// The page is found from `CARGO_MANIFEST_DIR` in the workspace (`../../docs/...`): this test runs
 /// in the repository, not from a packaged crate, which ships no docs.
-pub(super) fn check(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) {
+pub(super) fn check(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>], inputs: &Inputs) {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/src/content/docs/crates/aster_forge_auth.md"
@@ -38,7 +39,7 @@ pub(super) fn check(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) {
     let (Some(start), Some(end)) = (page.find(START), page.find(END)) else {
         panic!("{} has no {START} … {END} section", path.display());
     };
-    let rendered = render(changes, creations);
+    let rendered = render(changes, creations, inputs);
     let current = &page[start + START.len()..end];
     if std::env::var(UPDATE).is_ok_and(|value| value == "1") {
         let updated = format!("{}{START}{rendered}{}", &page[..start], &page[end..]);
@@ -101,6 +102,9 @@ impl Answers {
             Need::CheckAddress { ask, .. } => give(ask, self.address, "CheckAddress"),
             Need::RemoveSecondFactors(ask) => give(ask, self.removal, "RemoveSecondFactors"),
             Need::RemoveUnactivated(ask) => give(ask, self.unactivated, "RemoveUnactivated"),
+            Need::Admits(ask) => give(ask, self.permission, "Admits"),
+            // Every row's reset carries its hash.
+            Need::NewPasswordHash(_) => Err("NewPasswordHash"),
         }
     }
 }
@@ -109,7 +113,11 @@ impl Answers {
 type Row<'a> = (String, Event<'a>, Answers);
 
 /// The events of the table, each with its answers and its title.
-fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -> Vec<Row<'a>> {
+fn events<'a>(
+    changes: &'a [AdminChange<'a>],
+    creations: &'a [NewAccount<'a>],
+    inputs: &'a Inputs,
+) -> Vec<Row<'a>> {
     let mut events: Vec<Row<'a>> = creations
         .iter()
         .map(|new| {
@@ -137,9 +145,131 @@ fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -
             Answers::refused(),
         ));
     }
+    events.extend(link_rows(inputs));
     events.extend(administered(changes));
     events.extend(upkeep());
     events
+}
+
+/// The owner's own password change, and the events of the mails (a reset and an activation by
+/// their links, the deliveries of the queued mails), each way the link and the product answer.
+fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
+    let mut rows = vec![(
+        "Change own password".to_owned(),
+        Event::ChangeOwnPassword {
+            password: &inputs.hash,
+        },
+        Answers::default(),
+    )];
+    for (address_matches, password_sign_in, answers, title) in [
+        (true, true, Answers::allowed(), "Confirm a reset, admitted"),
+        (
+            true,
+            true,
+            Answers::refused(),
+            "Confirm a reset, not admitted",
+        ),
+        (
+            false,
+            true,
+            Answers::allowed(),
+            "Confirm a reset, the link's address not the account's",
+        ),
+        (
+            true,
+            false,
+            Answers::allowed(),
+            "Confirm a reset, password sign-in off",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::ConfirmReset {
+                link: MailedLink(&inputs.link),
+                password: Some(&inputs.hash),
+                address_matches,
+                password_sign_in,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
+    for (address_matches, version_matches, answers, title) in [
+        (
+            true,
+            true,
+            Answers::allowed(),
+            "Confirm an activation, admitted",
+        ),
+        (
+            true,
+            true,
+            Answers::refused(),
+            "Confirm an activation, not admitted",
+        ),
+        (
+            false,
+            true,
+            Answers::allowed(),
+            "Confirm an activation, the link's address not the account's",
+        ),
+        (
+            true,
+            false,
+            Answers::allowed(),
+            "Confirm an activation, the session version moved",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::ConfirmActivation {
+                link: MailedLink(&inputs.link),
+                address_matches,
+                version_matches,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
+    rows.extend(delivery_rows());
+    rows
+}
+
+/// The deliveries of the queued mails, each way the product answers.
+fn delivery_rows<'a>() -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
+    for (delivery, answers, title) in [
+        (
+            Delivery::PasswordReset,
+            Answers::allowed(),
+            "Deliver a reset link, admitted",
+        ),
+        (
+            Delivery::PasswordReset,
+            Answers::refused(),
+            "Deliver a reset link, not admitted",
+        ),
+        (
+            Delivery::Activation,
+            Answers::allowed(),
+            "Deliver an activation link, admitted",
+        ),
+        (
+            Delivery::AddressTaken,
+            Answers::allowed(),
+            "Deliver an address-taken notice, admitted",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::Deliver {
+                delivery,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
+    rows
 }
 
 /// Each administrative change alone, the product allowing it, each fact every way.
@@ -337,9 +467,9 @@ fn describe(change: &AdminChange<'_>) -> String {
 }
 
 /// The whole table: one section per event.
-fn render(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) -> String {
+fn render(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>], inputs: &Inputs) -> String {
     let mut out = String::from("\n");
-    for (title, event, answers) in events(changes, creations) {
+    for (title, event, answers) in events(changes, creations, inputs) {
         let mut groups: BTreeMap<String, Vec<State>> = BTreeMap::new();
         for state in super::states() {
             groups
@@ -392,11 +522,24 @@ fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
                     parts.push("second factors removed (as asked)".to_owned());
                 }
             }
-            if effects.allowances == Allowances::Delete {
-                parts.push("allowances cleared".to_owned());
+            match effects.allowances {
+                Allowances::Keep => {}
+                Allowances::Delete => parts.push("allowances cleared".to_owned()),
+                Allowances::Clear(purpose) => parts.push(format!("allowance {purpose:?} cleared")),
+            }
+            if effects.spend_link.is_some() {
+                parts.push("link spent".to_owned());
             }
             if !effects.links.is_empty() {
-                parts.push(format!("links {:?}", effects.links));
+                let links: Vec<String> = effects
+                    .links
+                    .iter()
+                    .map(|links| match links {
+                        Links::Of(purpose) => format!("{purpose:?}"),
+                        Links::All => "All".to_owned(),
+                    })
+                    .collect();
+                parts.push(format!("links [{}]", links.join(", ")));
             }
             if !effects.hooks.is_empty() {
                 parts.push(format!("hooks {:?}", effects.hooks));
@@ -425,6 +568,8 @@ fn write_name(write: &Write<'_>) -> String {
             must_change_password,
         } => format!("Create(must_change_password: {must_change_password})"),
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
+        Write::Password(_) => "Password".to_owned(),
+        Write::Reset(_) => "Reset".to_owned(),
         Write::Rename(_) => "Rename".to_owned(),
         Write::Email { standing, .. } => format!("Email({standing:?})"),
         other => format!("{other:?}"),
