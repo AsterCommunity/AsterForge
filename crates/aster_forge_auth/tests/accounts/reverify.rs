@@ -54,7 +54,7 @@ async fn reverified_with(
             return Ok::<_, AccountStoreError>(None);
         };
         Ok(steps
-            .sign_in(pending.advance::<Mfa>(), input)
+            .sign_in(pending, input)
             .await?
             .map(|reverified| Confirmed {
                 session: reverified.session().clone(),

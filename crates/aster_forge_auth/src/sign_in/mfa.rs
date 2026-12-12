@@ -1,10 +1,12 @@
 //! The second-factor step of a sign-in: [`MfaStore::second_factor_in`].
 
+use std::future::Future;
 use std::time::Duration;
 
 use super::email_codes::Offered;
 use super::purpose::Plan;
 use super::{EmailCodes, NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
+use crate::Precedes;
 use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
 use crate::stage::Mfa;
 use aster_forge_db::lock::LockedOne;
@@ -97,72 +99,80 @@ impl MfaStore {
     /// [`MfaStoreError::Clock`](crate::mfa::MfaStoreError::Clock) and
     /// [`MfaStoreError::Database`](crate::mfa::MfaStoreError::Database) (the factor row's lock
     /// included). Return the error from the callback so the transaction rolls back.
-    pub async fn second_factor_in<'t, P: SignInPurpose>(
+    pub fn second_factor_in<'t, S: Precedes<Mfa>, P: SignInPurpose>(
         &self,
-        mut pending: PendingSignIn<'t, Mfa, P>,
+        pending: PendingSignIn<'t, S, P>,
         input: P::Input<'_>,
         budget: &SecondFactorBudget,
         email_codes: &EmailCodes<'_>,
-    ) -> Result<SignInDecision<'t, P>> {
-        // Bound to this sign-in, offered or not: another's answer is a product bug, not "none".
-        let email_codes = email_codes
-            .for_sign_in(pending.account().id(), pending.id())
-            .map_err(crate::mfa::MfaStoreError::EmailCode)?;
-        let mailed = email_codes.is_some() && PendingSignIn::<'t, Mfa, P>::takes_email_codes();
-        let checked = match pending.plan(input) {
-            Plan::Accept => SecondFactorOutcome::Accepted,
-            Plan::Totp(code) => {
-                self.verify_totp_in(pending.step_auth(), budget, code)
-                    .await?
-            }
-            Plan::RecoveryCode(code) => {
-                self.use_recovery_code_in(pending.step_auth(), budget, code)
-                    .await?
-            }
-            Plan::EmailCode(code) => {
-                check_email_code(&mut pending, budget, email_codes, code).await?
-            }
-            Plan::UnlessTotp => {
-                if mailed || has_totp(pending.step_auth()).await? {
-                    return needed(pending).await;
+    ) -> impl Future<Output = Result<SignInDecision<'t, P>>> {
+        // Forge moves to its own stage: the product passes the sign-in as it holds it.
+        // Moving before the future is built keeps one copy of it in the future; an
+        // `async fn` would keep both, and this future nests in every sign-in handler.
+        let mut pending = pending.advance::<Mfa>();
+        async move {
+            // Bound to this sign-in, offered or not: another's answer is a product bug, not "none".
+            let email_codes = email_codes
+                .for_sign_in(pending.account().id(), pending.id())
+                .map_err(crate::mfa::MfaStoreError::EmailCode)?;
+            let mailed = email_codes.is_some() && PendingSignIn::<'t, Mfa, P>::takes_email_codes();
+            let checked = match pending.plan(input) {
+                Plan::Accept => SecondFactorOutcome::Accepted,
+                Plan::Totp(code) => {
+                    self.verify_totp_in(pending.step_auth(), budget, code)
+                        .await?
                 }
-                SecondFactorOutcome::Accepted
-            }
-            Plan::Pending(input) => {
-                if !mailed && !has_totp(pending.step_auth()).await? {
-                    let ended = pending
-                        .abandon()
+                Plan::RecoveryCode(code) => {
+                    self.use_recovery_code_in(pending.step_auth(), budget, code)
+                        .await?
+                }
+                Plan::EmailCode(code) => {
+                    check_email_code(&mut pending, budget, email_codes, code).await?
+                }
+                Plan::UnlessTotp => {
+                    if mailed || has_totp(pending.step_auth()).await? {
+                        return needed(pending).await;
+                    }
+                    SecondFactorOutcome::Accepted
+                }
+                Plan::Pending(input) => {
+                    if !mailed && !has_totp(pending.step_auth()).await? {
+                        let ended = pending
+                            .abandon()
+                            .await
+                            .map_err(crate::mfa::MfaStoreError::Database)?;
+                        return Ok(decided(SignInDecision::SignInAgain(ended)));
+                    }
+                    match input {
+                        SecondFactorInput::None => return needed(pending).await,
+                        SecondFactorInput::Totp(code) => {
+                            self.verify_totp_in(pending.step_auth(), budget, code)
+                                .await?
+                        }
+                        SecondFactorInput::RecoveryCode(code) => {
+                            self.use_recovery_code_in(pending.step_auth(), budget, code)
+                                .await?
+                        }
+                        SecondFactorInput::EmailCode(code) => {
+                            check_email_code(&mut pending, budget, email_codes, code).await?
+                        }
+                    }
+                }
+                Plan::Refuse => SecondFactorOutcome::Rejected,
+            };
+            Ok(decided(match checked {
+                SecondFactorOutcome::Accepted => SignInDecision::Completed(
+                    pending
+                        .complete()
                         .await
-                        .map_err(crate::mfa::MfaStoreError::Database)?;
-                    return Ok(decided(SignInDecision::SignInAgain(ended)));
+                        .map_err(crate::mfa::MfaStoreError::Database)?,
+                ),
+                SecondFactorOutcome::Rejected => SignInDecision::Rejected,
+                SecondFactorOutcome::Limited { retry_after } => {
+                    SignInDecision::Limited { retry_after }
                 }
-                match input {
-                    SecondFactorInput::None => return needed(pending).await,
-                    SecondFactorInput::Totp(code) => {
-                        self.verify_totp_in(pending.step_auth(), budget, code)
-                            .await?
-                    }
-                    SecondFactorInput::RecoveryCode(code) => {
-                        self.use_recovery_code_in(pending.step_auth(), budget, code)
-                            .await?
-                    }
-                    SecondFactorInput::EmailCode(code) => {
-                        check_email_code(&mut pending, budget, email_codes, code).await?
-                    }
-                }
-            }
-            Plan::Refuse => SecondFactorOutcome::Rejected,
-        };
-        Ok(decided(match checked {
-            SecondFactorOutcome::Accepted => SignInDecision::Completed(
-                pending
-                    .complete()
-                    .await
-                    .map_err(crate::mfa::MfaStoreError::Database)?,
-            ),
-            SecondFactorOutcome::Rejected => SignInDecision::Rejected,
-            SecondFactorOutcome::Limited { retry_after } => SignInDecision::Limited { retry_after },
-        }))
+            }))
+        }
     }
 }
 

@@ -35,7 +35,6 @@ use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
-use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
     JwtAlgorithm, JwtKey, JwtLeeway, JwtVerifier, Restriction, TokenLifetime,
 };

@@ -6,8 +6,8 @@
 use aster_forge_db::ExecuteSql as _;
 use std::sync::Arc;
 
-use crate::stage::{Identity, NoAccount};
-use crate::{AccountId, AuthConnection, AuthTxn};
+use crate::stage::Identity;
+use crate::{AccountId, AuthConnection};
 use aster_forge_db::schema::ForgeStore as _;
 use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
@@ -142,8 +142,8 @@ async fn unlink(
 ) -> Outcome<bool> {
     let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let held = hold(&accounts, auth, account).await.advance::<Identity>();
-        store.unlink_in(held.auth(), identity).await
+        let held = hold(&accounts, auth, account).await;
+        store.unlink_in(held, identity).await
     })
     .await
 }

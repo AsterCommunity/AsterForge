@@ -9,7 +9,7 @@ use aster_forge_auth::sign_in::{
     ContinuedLock, FirstFactor, PasskeyVerification, ReverifyLock, SecondFactorInput,
     SignInDecision, SignInLock,
 };
-use aster_forge_auth::stage::{Flow, Mfa};
+use aster_forge_auth::stage::Flow;
 
 use super::admin::{budget, find_account, mfa, notices, sessions};
 use super::email_change::signed_in;
@@ -66,10 +66,9 @@ async fn start_from(
         else {
             panic!("the account may sign in");
         };
-        let pending = pending.advance::<Flow>();
         let email_codes = flows.email_codes_in(&pending).await?;
         let decision = store
-            .second_factor_in(pending.advance::<Mfa>(), input, &budget, &email_codes)
+            .second_factor_in(pending, input, &budget, &email_codes)
             .await
             .map_err(FlowError::Mfa)?;
         Ok::<_, FlowError<HookFailed>>(match decision {
@@ -142,7 +141,7 @@ async fn verify(
         let email_codes = flows.email_codes_in(&pending).await?;
         let decision = store
             .second_factor_in(
-                pending.advance::<Mfa>(),
+                pending,
                 SecondFactorInput::EmailCode(code),
                 budget,
                 &email_codes,
@@ -269,7 +268,6 @@ pub(super) async fn codes_go_only_to_vouched_addresses(backend: Backend) {
         else {
             panic!("a live session");
         };
-        let pending = pending.advance::<Flow>();
         Ok::<_, FlowError<HookFailed>>(flows.email_codes_in(&pending).await?.offered())
     })
     .await
@@ -563,12 +561,7 @@ async fn step_with(
             panic!("the account may sign in");
         };
         let decision = store
-            .second_factor_in(
-                pending.advance::<Mfa>(),
-                SecondFactorInput::None,
-                &budget,
-                kept,
-            )
+            .second_factor_in(pending, SecondFactorInput::None, &budget, kept)
             .await
             .map_err(FlowError::Mfa)?;
         Ok(decision.as_str())

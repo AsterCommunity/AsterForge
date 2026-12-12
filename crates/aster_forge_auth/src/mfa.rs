@@ -4,10 +4,9 @@
 //! - [`MfaStore`] owns `aster_forge_auth_totp_factors` and `aster_forge_auth_recovery_codes`
 //!   (domain [`MFA_DOMAIN`], `com.astercosm.forge.auth.mfa`). It stages, confirms and verifies
 //!   TOTP secrets, replaces and consumes recovery codes, and removes an account's factors. Every
-//!   write runs in the product's transaction through an [`AuthTxn`](crate::AuthTxn) at the
-//!   [`Mfa`](crate::stage::Mfa) stage of the lock order, in a transaction of an
-//!   [`AuthConnection`](crate::AuthConnection): its writes commit or roll back with the
-//!   callback's result.
+//!   write runs in the product's transaction (an [`AuthConnection`](crate::AuthConnection)'s),
+//!   on the account's lock as the product holds it: Forge moves to its own stage of the lock
+//!   order itself (#704), and its writes commit or roll back with the callback's result.
 //! - [`SecondFactorBudget`] is the attempt budget, one GCRA tier per account on the cache's
 //!   `GcraLimiter`: every check spends one attempt before any other work.
 //! - `migrations()` (with feature `migrations`) is the MFA domain's migration set. A product
@@ -47,7 +46,8 @@
 //!         return Ok(Answer::SignInAgain);
 //!     };
 //!     let input = SecondFactorInput::Totp(&code); // or `None` on the first request
-//!     Ok(match store.second_factor_in(pending.advance::<Mfa>(), input, &login_budget).await? {
+//!     let email_codes = flows.email_codes_in(&pending).await?;
+//!     Ok(match store.second_factor_in(pending, input, &login_budget, &email_codes).await? {
 //!         SignInDecision::Completed(signed_in) => {
 //!             let (_held, issued) = sessions.issue_in(signed_in, lifetimes).await?;
 //!             Answer::Session(issued)
