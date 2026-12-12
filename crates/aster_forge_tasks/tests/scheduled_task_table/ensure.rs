@@ -146,12 +146,13 @@ pub(super) async fn store_calls_run_the_fewest_statements(backend: Backend) {
         FencedWrite::Applied
     );
     // The row is locked (the fence is checked on what it reads), then written; an idle run of a
-    // healthy task appends no event.
-    assert_eq!(
-        log.take(),
-        [Succeeded(Select), Succeeded(Update)],
-        "a completion"
-    );
+    // healthy task appends no event. `PostgreSQL` probes for an aborted transaction before its
+    // commit (`SELECT 1`).
+    let completion = match db.get_database_backend() {
+        DatabaseBackend::Postgres => vec![Succeeded(Select), Succeeded(Update), Succeeded(Select)],
+        _ => vec![Succeeded(Select), Succeeded(Update)],
+    };
+    assert_eq!(log.take(), completion, "a completion");
     handles.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
