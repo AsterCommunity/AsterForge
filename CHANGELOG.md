@@ -2195,7 +2195,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   #729)** — the new `cookies` module is the one place a Forge cookie's name, value, `Max-Age` and
   attributes are decided. A flow that sets or clears a cookie answers `Answered<T> { answer,
   cookies: Vec<CookieIntent> }`; the product renders each intent with its `CookieTransport`
-  (`Https`, or `PlainHttpDevelopment` without `Secure` and `__Host-`, which logs one WARN) through
+  (`Https`, or `PlainHttp`, the operator's choice, without `Secure` and `__Host-`, so their
+  guarantees are lost) through
   `CookieTransport::render(&intent) -> SetCookie` and copies the header onto the response, whatever
   the answer. Reading goes the same way: the product hands Forge the request's raw `Cookie` headers
   (`CookieHeaders::new(&values, transport)`), and Forge picks its own cookies (the newest eight of a

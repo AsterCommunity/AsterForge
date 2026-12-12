@@ -25,8 +25,8 @@ fn https_cookies_are_host_prefixed_and_secure() {
 }
 
 #[test]
-fn plain_http_development_cookies_have_neither() {
-    let set = CookieTransport::PlainHttpDevelopment.render(&KIND.set("abc", "secret"));
+fn plain_http_cookies_have_neither() {
+    let set = CookieTransport::PlainHttp.render(&KIND.set("abc", "secret"));
     assert_eq!(
         set.as_str(),
         "aster-forge-test-kind-abc=secret; Max-Age=300; Path=/; HttpOnly; SameSite=Lax"
@@ -51,7 +51,7 @@ fn a_kind_reads_its_own_cookies_of_its_transport() {
         ["one"],
         "only this kind, the __Host- prefix over HTTPS, with a suffix"
     );
-    assert_eq!(values(CookieTransport::PlainHttpDevelopment), ["plain"]);
+    assert_eq!(values(CookieTransport::PlainHttp), ["plain"]);
 }
 
 #[test]

@@ -21,23 +21,20 @@ use std::time::Duration;
 pub enum CookieTransport {
     /// Over HTTPS: cookies are `Secure` and carry the `__Host-` prefix.
     Https,
-    /// Plain HTTP on a development machine: cookies are neither `Secure` nor `__Host-`, so a
-    /// subdomain or another path could set them. Never in production: every cookie it renders
-    /// logs a warning the first time.
-    PlainHttpDevelopment,
+    /// Plain HTTP, the operator's choice (a LAN install, say): cookies are neither `Secure` nor
+    /// `__Host-`, so the prefix's guarantees are lost: a subdomain or another path could set
+    /// them, and they travel in clear.
+    PlainHttp,
 }
 
 impl CookieTransport {
     /// The `Set-Cookie` header of `intent`, with every attribute Forge sets: the one assembler.
     #[must_use]
     pub fn render(self, intent: &CookieIntent) -> SetCookie {
-        if self == Self::PlainHttpDevelopment {
-            warn_plain_http();
-        }
         let name = intent.kind.name(self, &intent.suffix);
         let secure = match self {
             Self::Https => "; Secure",
-            Self::PlainHttpDevelopment => "",
+            Self::PlainHttp => "",
         };
         let (value, max_age) = match &intent.action {
             Action::Set { value } => (value.as_str(), intent.kind.max_age.as_secs()),
@@ -52,20 +49,9 @@ impl CookieTransport {
     const fn prefix(self) -> &'static str {
         match self {
             Self::Https => "__Host-aster-forge-",
-            Self::PlainHttpDevelopment => "aster-forge-",
+            Self::PlainHttp => "aster-forge-",
         }
     }
-}
-
-/// Logs, once per process, that cookies go out without `Secure` and `__Host-`.
-fn warn_plain_http() {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    WARNED.call_once(|| {
-        aster_forge_logging::warn!(
-            reason = "plain_http_development",
-            "auth cookies are rendered without Secure and the __Host- prefix: development only"
-        );
-    });
 }
 
 /// A cookie a flow sets or clears: render it with [`CookieTransport::render`] and copy the header
