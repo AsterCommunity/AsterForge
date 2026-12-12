@@ -267,7 +267,7 @@ registry.register_bundle(aster_forge_runtime::DatabaseHealthComponent::new(
 
 `RuntimeComponentBundle::register` 带一个只有本 crate 能构造的 `Registration` 参数：产品可以实现这个 trait，但不能自己调用它；注册进 registry 只有 `register_bundle(x)` 一条路。一个 bundle 可以把收到的 `Registration` 转给内层 bundle，但只能在一次注册之内。裸 `RuntimeComponentRegistry::new()` 的 token 永不取消，只用于组件图和健康检查测试：在裸 registry 上注册后台任务组会启动停不下来的 worker。registry 的 `startup()` / `shutdown()` 是 crate 私有的：执行 phase 只有 `AsterRuntime` 这一条路。产品的组件图测试只检查 descriptor 和 `validate()`；要验证关机顺序，用一个立即返回的服务跑 `AsterRuntime::builder()..run()`，在 phase 里记录事件。`run_health(scope)` 仍然公开，它是生产的健康检查路径。
 
-在 registry 上注册的写法：`registry.component(name)` 返回 `RuntimeComponentBuilder`，链式 `.kind(..)`、`.depends_on(..)` / `.depends_on_all(..)`、`.startup(..)`、`.health(..)`、`.task(..)`、`.shutdown(..)`、`.shutdown_once(..)`；一组注册用 `register_bundle(bundle)`（闭包 `|registry: &mut RuntimeComponentRegistry| { .. }` 也是 bundle）。`component_startup`、`component_health_with_options`、`component_task`、`component_shutdown`、`component_shutdown_once` 这些转发和 `configured`、`configure`、`health_registry`、`health_registry_mut` 已删除。子系统暴露一个组件类型或工厂，调用方只负责把它交给 `.component(...)` 或 `register_bundle(...)`。
+在 registry 上注册的写法：`registry.component(name)` 返回 `RuntimeComponentBuilder`，链式 `.kind(..)`、`.depends_on(..)` / `.depends_on_all(..)`、`.startup(..)`、`.health(..)`、`.shutdown(..)`、`.shutdown_once(..)`；一组注册用 `register_bundle(bundle)`（闭包 `|registry: &mut RuntimeComponentRegistry| { .. }` 也是 bundle）。`component_startup`、`component_health_with_options`、`component_task`、`component_shutdown`、`component_shutdown_once` 这些转发和 `configured`、`configure`、`health_registry`、`health_registry_mut` 已删除。子系统暴露一个组件类型或工厂，调用方只负责把它交给 `.component(...)` 或 `register_bundle(...)`。
 
 ```rust
 use aster_forge_runtime::{RuntimeComponentBundle, RuntimeComponentRegistry};
@@ -349,7 +349,6 @@ AsterRuntime::builder()
     .component(http_component)
     .component(
         aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
-            .definitions(registered_runtime_tasks())
             .spawn(|shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token)),
     )
     .component(mail_outbox)

@@ -57,12 +57,13 @@ pub(super) async fn the_store_round_trip(backend: Backend) {
     let wrong_owner = renew_only_the_current_claim(&store, &claim, now).await;
 
     // Release: a stale release leaves the live claim; the owner's release keeps the firing due.
-    assert!(
-        !store
+    assert_eq!(
+        store
             .at(now)
             .release_scheduled_task_claim(&wrong_owner)
             .await
-            .expect("release")
+            .expect("release"),
+        FencedWrite::Fenced
     );
     assert!(
         store
@@ -73,12 +74,13 @@ pub(super) async fn the_store_round_trip(backend: Backend) {
             .is_none(),
         "a stale release leaves the live claim alone"
     );
-    assert!(
+    assert_eq!(
         store
             .at(now)
             .release_scheduled_task_claim(&claim)
             .await
-            .expect("release")
+            .expect("release"),
+        FencedWrite::Applied
     );
     let taken = store
         .at(now + chrono::Duration::seconds(1))
@@ -87,12 +89,13 @@ pub(super) async fn the_store_round_trip(backend: Backend) {
         .expect("claim")
         .expect("released firing is claimable at once");
     assert_eq!(taken.scheduled_at, claim.scheduled_at, "next_run_at kept");
-    assert!(
-        !store
+    assert_eq!(
+        store
             .at(now)
             .release_scheduled_task_claim(&claim)
             .await
             .expect("release"),
+        FencedWrite::Fenced,
         "the old owner's late release cannot clear the new claim"
     );
 
@@ -113,18 +116,19 @@ async fn renew_only_the_current_claim(
     let mut wrong_time = claim.clone();
     wrong_time.claimed_at += chrono::Duration::microseconds(1);
     for stale in [&wrong_owner, &wrong_time] {
-        assert!(
-            !store
+        assert_eq!(
+            store
                 .at(now + chrono::Duration::seconds(10))
                 .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                     claim: stale,
                     claim_ttl: CLAIM_TTL,
                 })
                 .await
-                .expect("renew")
+                .expect("renew"),
+            FencedWrite::Fenced
         );
     }
-    assert!(
+    assert_eq!(
         store
             .at(now + chrono::Duration::seconds(10))
             .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
@@ -132,7 +136,8 @@ async fn renew_only_the_current_claim(
                 claim_ttl: CLAIM_TTL,
             })
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     wrong_owner
 }
@@ -147,16 +152,19 @@ async fn complete_only_the_current_claim(
 ) {
     let completed_at = now + chrono::Duration::seconds(2);
     let interval = std::time::Duration::from_hours(1);
-    assert!(
-        !store
+    assert_eq!(
+        store
             .at(completed_at)
             .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: superseded.clone(),
+                outcome: ScheduledRunOutcome::Idle,
+                started_at: now + chrono::Duration::seconds(1),
                 finished_at: now + chrono::Duration::seconds(1),
                 interval,
             })
             .await
             .expect("complete"),
+        FencedWrite::Fenced,
         "the superseded claim cannot complete"
     );
     // A reading more than the interval behind the claimed due time would make the firing due
@@ -165,6 +173,8 @@ async fn complete_only_the_current_claim(
         .at(taken.scheduled_at - chrono::Duration::hours(2))
         .complete_scheduled_task(ScheduledTaskCompletion {
             claim: taken.clone(),
+            outcome: ScheduledRunOutcome::Idle,
+            started_at: now + chrono::Duration::seconds(1),
             finished_at: now + chrono::Duration::seconds(1),
             interval,
         })
@@ -177,16 +187,19 @@ async fn complete_only_the_current_claim(
             problem: ScheduledTaskFieldProblem::NotAfterScheduledAt,
         }
     ));
-    assert!(
+    assert_eq!(
         store
             .at(completed_at)
             .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: taken,
+                outcome: ScheduledRunOutcome::Idle,
+                started_at: now + chrono::Duration::seconds(1),
                 finished_at: now + chrono::Duration::seconds(1),
                 interval,
             })
             .await
-            .expect("complete")
+            .expect("complete"),
+        FencedWrite::Applied
     );
     let next_run_at = completed_at + chrono::Duration::hours(1);
     assert!(
