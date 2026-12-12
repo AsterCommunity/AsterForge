@@ -839,6 +839,10 @@ async fn postgres_flows() {
     .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
+    Box::pin(
+        snapshot::a_release_after_its_plain_read_removes_rows_written_meanwhile(Backend::Postgres),
+    )
+    .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
         Backend::Postgres,
     ))
@@ -895,6 +899,10 @@ async fn mysql_flows() {
     ))
     .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
+    Box::pin(
+        snapshot::a_release_after_its_plain_read_removes_rows_written_meanwhile(Backend::MySql),
+    )
+    .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
     Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
         Backend::MySql,
@@ -964,6 +972,9 @@ mod registration;
 mod reset;
 #[path = "flows/rows.rs"]
 mod rows;
+#[cfg(feature = "database-container-tests")]
+#[path = "flows/snapshot.rs"]
+mod snapshot;
 #[path = "flows/stack.rs"]
 mod stack;
 #[path = "flows/unactivated.rs"]
