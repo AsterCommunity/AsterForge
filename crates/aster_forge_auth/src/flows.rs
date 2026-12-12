@@ -109,7 +109,8 @@
 //! An administrator, or the server's command line, creates an account with
 //! [`AccountFlows::create_account_in`]: refused while password sign-in is off, the actor judged
 //! under its lock, the product's [`AccountHooks::may_administer_in`] asked
-//! ([`AdminRequest::Create`]), audited.
+//! ([`AdminRequest::Create`]), audited. Issuing an invitation asks it too
+//! ([`AdminRequest::Invite`]).
 //!
 //! ```ignore
 //! let stores = FlowStores::connect(
@@ -223,6 +224,7 @@ mod email_codes;
 mod error;
 mod execute;
 mod hooks;
+mod invitation;
 mod password;
 mod policy;
 #[cfg(feature = "external")]
@@ -246,8 +248,9 @@ pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{
     AccountHooks, AddressNotice, AdminRequest, AuditedAccount, CodeMail, ExternalStepMail,
-    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
+    FlowAudit, FlowMail, InvitationMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
+pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,

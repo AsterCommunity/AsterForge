@@ -26,6 +26,7 @@
 mod audit;
 mod effect;
 mod event;
+pub mod invitation;
 mod next;
 mod state;
 #[cfg(all(test, feature = "flows"))]

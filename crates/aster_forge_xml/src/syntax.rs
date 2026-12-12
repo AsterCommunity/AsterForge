@@ -312,10 +312,19 @@ pub(crate) fn unbound_prefix() -> XmlError {
     XmlSyntaxError::new(XmlSyntaxProblem::UnboundPrefix).into()
 }
 
+/// The tag an element is read or written with: a start tag (`<a>`, closed by a later end tag) or
+/// an empty-element tag (`<a/>`, XML 1.0 §3.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ElementTag {
+    Start,
+    Empty,
+}
+
 /// XML 1.0 §2.8 `prolog ::= XMLDecl? Misc* (doctypedecl Misc*)?`: the XML declaration, if
-/// present, is the first event of the document, so it appears at most once.
-pub(crate) fn check_declaration_is_first(is_first_event: bool) -> Result<(), XmlError> {
-    if is_first_event {
+/// present, is the first event of the document, so it appears at most once. `event_number`
+/// counts the declaration itself, from 1.
+pub(crate) fn check_declaration_is_first(event_number: usize) -> Result<(), XmlError> {
+    if event_number == 1 {
         Ok(())
     } else {
         Err(XmlSyntaxError::new(XmlSyntaxProblem::MisplacedDeclaration).into())

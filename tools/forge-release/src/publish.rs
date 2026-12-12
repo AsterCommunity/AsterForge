@@ -1,7 +1,7 @@
 //! Publication validates a reviewed batch before delegating archives and uploads.
 
 use crate::{
-    model::{CrateVersion, ReleaseManifest, Workspace},
+    model::{CrateVersion, ReleaseManifest, RunMode, Workspace},
     prepare::validate_new_version,
     registry::Registry,
 };
@@ -11,7 +11,7 @@ use std::{collections::BTreeSet, path::Path, process::Command};
 /// Backend boundary between archive verification and real registry uploads.
 pub trait Publisher {
     /// Dry-run or upload precisely this batch; never select the whole workspace implicitly.
-    fn run(&mut self, packages: &[CrateVersion], dry_run: bool) -> Result<()>;
+    fn run(&mut self, packages: &[CrateVersion], mode: RunMode) -> Result<()>;
 }
 
 /// Verify batch archives, then use native Cargo for ordered uploads and visibility waits.
@@ -25,8 +25,8 @@ impl<'a> CargoPublisher<'a> {
     }
 }
 impl Publisher for CargoPublisher<'_> {
-    fn run(&mut self, packages: &[CrateVersion], dry_run: bool) -> Result<()> {
-        if dry_run {
+    fn run(&mut self, packages: &[CrateVersion], mode: RunMode) -> Result<()> {
+        if mode == RunMode::DryRun {
             return crate::archive::verify_batch(self.root, packages);
         }
         for package in packages {
@@ -59,7 +59,7 @@ pub fn publish_release<R: Registry, P: Publisher>(
     manifest: &ReleaseManifest,
     registry: &R,
     publisher: &mut P,
-    upload: bool,
+    mode: RunMode,
 ) -> Result<Vec<PublishOutcome>> {
     validate_manifest(workspace, manifest)?;
     let selected: BTreeSet<_> = manifest
@@ -90,10 +90,9 @@ pub fn publish_release<R: Registry, P: Publisher>(
             pending.push(package.clone());
             outcomes.push(PublishOutcome {
                 package: package.clone(),
-                status: if upload {
-                    PublishStatus::Published
-                } else {
-                    PublishStatus::DryRun
+                status: match mode {
+                    RunMode::Apply => PublishStatus::Published,
+                    RunMode::DryRun => PublishStatus::DryRun,
                 },
             });
         }
@@ -125,8 +124,8 @@ pub fn publish_release<R: Registry, P: Publisher>(
         }
     }
     if !pending.is_empty() {
-        publisher.run(&pending, !upload)?;
-        if upload {
+        publisher.run(&pending, mode)?;
+        if mode == RunMode::Apply {
             for package in &pending {
                 let visible = registry.refresh(&package.name)?;
                 let version = semver::Version::parse(&package.version)?;

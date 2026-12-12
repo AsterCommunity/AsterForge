@@ -116,6 +116,11 @@ fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -
             )
         })
         .collect();
+    events.push((
+        "Accept an invitation".to_owned(),
+        Event::AcceptInvitation,
+        Answers::default(),
+    ));
     if let Some(new) = creations.first() {
         events.push((
             "Create, declined by the product".to_owned(),

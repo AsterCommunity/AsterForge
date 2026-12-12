@@ -6,6 +6,7 @@ use quick_xml::XmlVersion;
 use quick_xml::events::BytesStart;
 
 use super::CachedAttributeValue;
+use crate::fragment::OuterBindings;
 use crate::namespaces::{NamespaceTable, UnboundPrefix, has_duplicate_name};
 use crate::syntax::{
     check_attribute_text, check_namespace_binding, duplicate_attribute, invalid_name,
@@ -39,9 +40,13 @@ impl StreamNamespaces {
         &self.table
     }
 
-    /// Returns whether a declaration outside the current element is in scope.
-    pub(super) fn has_outer_bindings(&self) -> bool {
-        self.outer.last().is_some_and(|bindings| *bindings > 0)
+    /// Whether a declaration outside the current element is in scope.
+    pub(super) fn outer_bindings(&self) -> OuterBindings {
+        if self.outer.last().is_some_and(|bindings| *bindings > 0) {
+            OuterBindings::InScope
+        } else {
+            OuterBindings::Absent
+        }
     }
 
     /// Closes the scope of the previous empty element or end tag.

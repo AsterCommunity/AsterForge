@@ -80,13 +80,24 @@ impl Default for XmlSafetyPolicy {
 pub struct ParseOptions {
     /// Finite resource and declaration limits applied while scanning.
     pub safety: XmlSafetyPolicy,
-    /// Drops text that is XML white space only and trims the rest, once per run of character
-    /// data: text and the entity and character references in it form one run, so the white space
-    /// around a reference, as in `Tom &amp; Jerry`, is kept. CDATA sections are trimmed on their
-    /// own. Use it only where white space is formatting.
+    /// [`Whitespace::Trimmed`] drops text that is XML white space only and trims the rest, once per
+    /// run of character data: text and the entity and character references in it form one run, so
+    /// the white space around a reference, as in `Tom &amp; Jerry`, is kept. CDATA sections are
+    /// trimmed on their own. Use it only where white space is formatting.
     /// [`XmlFragment::from_element`](crate::XmlFragment::from_element) is not affected: a fragment
     /// keeps all character data.
-    pub trim_whitespace: bool,
+    pub whitespace: Whitespace,
+}
+
+/// What [`ParseOptions`] does with the white space of character data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Whitespace {
+    /// All character data is kept as written.
+    #[default]
+    Kept,
+    /// Text that is XML white space only is dropped and the rest is trimmed, once per run of
+    /// character data (see [`ParseOptions::whitespace`]).
+    Trimmed,
 }
 
 impl ParseOptions {
@@ -145,10 +156,10 @@ impl ParseOptions {
         self
     }
 
-    /// Controls trimming of whitespace-only text nodes.
+    /// Sets what happens to the white space of character data.
     #[must_use]
-    pub fn trim_whitespace(mut self, trim: bool) -> Self {
-        self.trim_whitespace = trim;
+    pub fn whitespace(mut self, whitespace: Whitespace) -> Self {
+        self.whitespace = whitespace;
         self
     }
 }
@@ -320,7 +331,7 @@ fn scan_xml(bytes: &[u8], options: &ParseOptions) -> Result<Option<String>, XmlE
             Event::GeneralRef(reference) => {
                 state.count_text(&decode_reference(&reference)?, options.safety)?;
             }
-            Event::Decl(_) => check_declaration_is_first(state.events == 1)?,
+            Event::Decl(_) => check_declaration_is_first(state.events)?,
             // Every document type declaration is refused: it is where external entities and
             // entity expansion live ([`XmlSafetyError::ExternalEntity`]).
             Event::DocType(_) => return Err(XmlSafetyError::ExternalEntity.into()),

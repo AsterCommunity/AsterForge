@@ -59,15 +59,13 @@ pub(crate) async fn wait_direct(child: &mut dyn ChildWrapper) -> io::Result<Exit
         .await
 }
 
+/// Wait until the process group is empty; the direct child is reaped already, so only the group
+/// is consulted.
 pub(crate) async fn wait_tree(
-    child: &mut dyn ChildWrapper,
+    _child: &mut dyn ChildWrapper,
     process_id: TreeIdentity,
-    direct_exited: bool,
 ) -> io::Result<()> {
     const CLEANUP_BUDGET: Duration = Duration::from_secs(2);
-    if !direct_exited {
-        let _ = wait_direct(child).await?;
-    }
     // Do not delegate to process-wrap's blocking group wait here. In a host
     // that is not a child subreaper, an adopted descendant can become a zombie
     // owned by PID 1 and remain visible to `kill(-pgid, 0)` indefinitely.
