@@ -52,7 +52,13 @@ impl From<TotpImportError> for DbErr {
             TotpImportError::Database(
                 DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
             ) => driver.into_driver(),
-            other => Self::Migration(other.report()),
+            other @ (TotpImportError::TargetMissing { .. }
+            | TotpImportError::Refused(_)
+            | TotpImportError::Clock(_)
+            | TotpImportError::Store(_)
+            | TotpImportError::Database(
+                DbError::PastDeadline { .. } | DbError::Inferred { .. },
+            )) => Self::Migration(other.report()),
         }
     }
 }
@@ -72,7 +78,9 @@ impl TotpImportError {
                     .iter()
                     .map(|refusal| format!("account {}: {}", refusal.account, refusal.problem)),
             ),
-            _ => report,
+            Self::TargetMissing { .. } | Self::Clock(_) | Self::Store(_) | Self::Database(_) => {
+                report
+            }
         }
         .into_string()
     }
