@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use aster_forge_auth::flows::{
-    AfterRegistration, EmailChangeRequest, FlowError, InvitationIssue, NewRegistration,
-    NewStanding, Registration,
+    AfterRegistration, EmailChangeRequest, FlowError, NewRegistration, NewStanding, Registration,
 };
-use aster_forge_auth::sessions::Actor;
+#[cfg(feature = "invitations")]
+use aster_forge_auth::{flows::InvitationIssue, sessions::Actor};
 use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 
 use super::admin::sessions;
@@ -95,6 +95,7 @@ async fn register_from(
 }
 
 /// Issues an invitation to `email` from `request`.
+#[cfg(feature = "invitations")]
 async fn invite(
     world: &World,
     flows: &AccountFlows<Hooks>,
@@ -112,7 +113,8 @@ async fn invite(
 
 /// Every call that mails a link puts it on the configured origin its request named: a reset,
 /// a registration's activation mail, its resend, an email change and its resend, and an
-/// invitation (the external mail step: `external::sign_in::tests::mail_step`). A request naming
+/// invitation (feature `invitations`; the external mail step:
+/// `external::sign_in::tests::mail_step`). A request naming
 /// no configured origin (a forged `Host`, the other origin over another scheme) gets the first;
 /// a default port names the origin without one.
 pub(super) async fn every_link_points_at_the_origin_its_request_named() {
@@ -154,6 +156,7 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
             .expect("resend"),
         EmailChangeRequest::Sent
     );
+    #[cfg(feature = "invitations")]
     assert!(matches!(
         invite(&world, &flows, "bob@example.com", &other).await,
         Ok(InvitationIssue::Issued(_))
@@ -170,9 +173,8 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
             (to, origins)
         })
         .collect();
-    let expected: BTreeMap<String, Vec<String>> = [
+    let mut expected: BTreeMap<String, Vec<String>> = [
         ("alice@example.com", vec![OTHER_ORIGIN]),
-        ("bob@example.com", vec![OTHER_ORIGIN]),
         ("new5@example.com", vec![OTHER_ORIGIN]),
         ("user1@example.com", vec![OTHER_ORIGIN]),
         ("user2@example.com", vec![ORIGIN]),
@@ -187,6 +189,8 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
         )
     })
     .collect();
+    #[cfg(feature = "invitations")]
+    expected.insert("bob@example.com".to_owned(), vec![OTHER_ORIGIN.to_owned()]);
     assert_eq!(origins, expected);
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -235,7 +239,8 @@ pub(super) async fn a_queued_link_keeps_its_origin_across_a_policy_change() {
 
 /// A policy with no origin builds (a fresh install, before its setup writes one), and every call
 /// that would mail a link is refused before it writes anything: the queued requests, a
-/// registration awaiting activation (its address free or taken alike), an invitation, and an
+/// registration awaiting activation (its address free or taken alike), an invitation (feature
+/// `invitations`), and an
 /// email change and its resend (no pending address, no allowance slot). An assumed registration
 /// mails nothing and goes on.
 pub(super) async fn no_origin_refuses_every_link_and_writes_nothing() {
@@ -263,6 +268,7 @@ pub(super) async fn no_origin_refuses_every_link_and_writes_nothing() {
             Err(NotRegistered::Flow(FlowError::NoPublicOrigin))
         ));
     }
+    #[cfg(feature = "invitations")]
     assert!(matches!(
         invite(&world, &flows, "bob@example.com", &REQUEST).await,
         Err(FlowError::NoPublicOrigin)
