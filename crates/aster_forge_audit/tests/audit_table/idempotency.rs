@@ -224,18 +224,13 @@ pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backen
     database.cleanup().await;
 }
 
-/// A retry inside a repeatable-read transaction whose snapshot predates the row (a plain count
-/// in it still sees nothing after the other connection committed). The dialects differ, and both
-/// are handled explicitly (`SQLite` has one writer: the other connection could not commit while
-/// this transaction reads):
-///
-/// - `MySQL` (repeatable read by default, asserted): the insert finds the key taken, and the read
-///   after the conflict is a locking read, which sees the latest committed row: `AlreadyPresent`
-///   for one entry, the stored batch for a batch.
-/// - `PostgreSQL` (repeatable read set explicitly): `INSERT ... ON CONFLICT DO NOTHING` against a
-///   row the snapshot cannot see is a retryable serialization failure, for one entry and for a
-///   batch, and aborts the transaction. The product rolls back and reruns its transaction, and
-///   the retry in a fresh snapshot finds the rows.
+/// A retry inside a `PostgreSQL` transaction set to repeatable read whose snapshot predates the
+/// row (a plain count in it still sees nothing after the other connection committed):
+/// `INSERT ... ON CONFLICT DO NOTHING` against a row the snapshot cannot see is a retryable
+/// serialization failure, for one entry and for a batch, and aborts the transaction. The product
+/// rolls back and reruns its transaction, and the retry in a fresh snapshot finds the rows.
+/// (`MySQL` has no such snapshot in Forge's write transactions, which are `READ COMMITTED`, #799;
+/// `SQLite` has one writer: the other connection could not commit while this transaction reads.)
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -290,50 +285,32 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
             "the snapshot predates the rows"
         );
     }
-    match db.get_database_backend() {
-        DatabaseBackend::MySql => {
-            let outcome = store.create_in(&txn, entry).await.expect("the retry");
-            // Committed first: its locks would hold the batch's lock waits otherwise. The
-            // batch's snapshot is still the old one.
-            transaction::commit(txn).await.expect("commit");
-            let stored = store
-                .create_many_in(&batch_txn, entries)
-                .await
-                .expect("the batch retry");
-            transaction::commit(batch_txn).await.expect("commit");
-            assert_eq!(outcome, AuditLogCreateOutcome::AlreadyPresent(created));
-            assert_eq!(batch_entries(stored), 2);
-        }
-        DatabaseBackend::Postgres => {
-            serialization_failure(
-                store
-                    .create_in(&txn, entry.clone())
-                    .await
-                    .map(AuditLogCreateOutcome::into_entry)
-                    .expect_err("the retry in the old snapshot"),
-            );
-            serialization_failure(
-                store
-                    .create_many_in(&batch_txn, entries.clone())
-                    .await
-                    .expect_err("the batch in the old snapshot"),
-            );
-            // Each failed statement aborted its transaction: the product rolls back.
-            transaction::rollback(txn).await.expect("rollback");
-            transaction::rollback(batch_txn).await.expect("rollback");
-            // The product reruns its transaction: a fresh snapshot finds the rows.
-            let txn = repeatable_read(&db).await;
-            let outcome = store.create_in(&txn, entry).await.expect("the rerun");
-            let stored = store
-                .create_many_in(&txn, entries)
-                .await
-                .expect("the batch rerun");
-            transaction::commit(txn).await.expect("commit");
-            assert_eq!(outcome, AuditLogCreateOutcome::AlreadyPresent(created));
-            assert_eq!(batch_entries(stored), 2);
-        }
-        other => panic!("no snapshot scenario for {other:?}"),
-    }
+    serialization_failure(
+        store
+            .create_in(&txn, entry.clone())
+            .await
+            .map(AuditLogCreateOutcome::into_entry)
+            .expect_err("the retry in the old snapshot"),
+    );
+    serialization_failure(
+        store
+            .create_many_in(&batch_txn, entries.clone())
+            .await
+            .expect_err("the batch in the old snapshot"),
+    );
+    // Each failed statement aborted its transaction: the product rolls back.
+    transaction::rollback(txn).await.expect("rollback");
+    transaction::rollback(batch_txn).await.expect("rollback");
+    // The product reruns its transaction: a fresh snapshot finds the rows.
+    let txn = repeatable_read(&db).await;
+    let outcome = store.create_in(&txn, entry).await.expect("the rerun");
+    let stored = store
+        .create_many_in(&txn, entries)
+        .await
+        .expect("the batch rerun");
+    transaction::commit(txn).await.expect("commit");
+    assert_eq!(outcome, AuditLogCreateOutcome::AlreadyPresent(created));
+    assert_eq!(batch_entries(stored), 2);
     assert_eq!(count_rows(&db, TABLE).await, 3);
     other.close().await.expect("close");
     db.close().await.expect("close");
@@ -353,32 +330,13 @@ fn serialization_failure(error: AuditLogStoreError) {
     assert!(error.is_retryable());
 }
 
-/// A transaction at repeatable read: set explicitly on `PostgreSQL` (whose default is read
-/// committed), asserted as `MySQL`'s default.
+/// A `PostgreSQL` transaction set to repeatable read (the server default is read committed).
 #[cfg(feature = "database-container-tests")]
 async fn repeatable_read(db: &DatabaseConnection) -> sea_orm::DatabaseTransaction {
     let txn = transaction::begin_write(db).await.expect("begin");
-    match db.get_database_backend() {
-        DatabaseBackend::Postgres => {
-            txn.execute_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
-                .await
-                .expect("repeatable read");
-        }
-        DatabaseBackend::MySql => {
-            let level: String = txn
-                .query_one_raw(Statement::from_string(
-                    DatabaseBackend::MySql,
-                    "SELECT @@transaction_isolation",
-                ))
-                .await
-                .expect("isolation level")
-                .expect("row")
-                .try_get_by_index(0)
-                .expect("text");
-            assert_eq!(level, "REPEATABLE-READ");
-        }
-        other => panic!("no snapshot scenario for {other:?}"),
-    }
+    txn.execute_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .await
+        .expect("repeatable read");
     txn
 }
 

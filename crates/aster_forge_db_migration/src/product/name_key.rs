@@ -82,9 +82,10 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
 /// four scope expressions holds about 64 MB, up to twice that while a vector grows; the names are
 /// read only for the rows of a group.
 ///
-/// On `MySQL` the `FOR UPDATE` reads hold inserts off through gap locks, which exist under the
-/// default `REPEATABLE READ` only: under `READ COMMITTED` a writer outside the stopped product
-/// can still insert during `fill`.
+/// On `MySQL` the `FOR UPDATE` reads lock the rows they read and nothing more: `fill` runs in a
+/// Forge write transaction, at `READ COMMITTED` (#799), so no gap lock holds inserts off, and a
+/// writer outside the stopped product can still insert during `fill`. The product's instances
+/// must be stopped, as for every step before the unique index exists.
 ///
 /// The scope must be exactly the rest of the unique index the product creates after `fill`, in
 /// meaning: an expression that differs (`folder_id` here, `COALESCE(folder_id, 0)` in the

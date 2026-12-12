@@ -113,9 +113,7 @@ pub(in crate::accounts) async fn delete(txn: &impl InTransaction, username: &str
 /// A batch reads its candidates without a lock, then, in its transaction, locks those no one
 /// holds in key order (one primary-key lookup each, `SKIP LOCKED`), and deletes by primary key
 /// those still placeholders ([`KeyOrdered`], #543). So it waits for no registration, and a name held meanwhile keeps its
-/// hold. On `MySQL` (repeatable read) the lookup of a candidate deleted since the read takes a gap
-/// lock until the batch commits, which a claim of a name in that gap waits for: briefly, as the
-/// batch locks nothing else. Deleting a placeholder frees no name, so nothing is judged by time.
+/// hold. Deleting a placeholder frees no name, so nothing is judged by time.
 pub(in crate::accounts) async fn delete_placeholders(
     db: &DatabaseConnection,
     limit: NonZeroU32,

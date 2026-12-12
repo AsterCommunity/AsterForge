@@ -352,8 +352,14 @@ impl Drop for TransactionObservation {
 /// never a nested begin alone. On `MySQL`, a begin dropped while it waits for a pool connection stays in the
 /// pool's queue until it gets one, and gives it back, or the pool's acquire timeout ends it.
 ///
-/// `PostgreSQL` and `MySQL` ignore the `SQLite` mode. On an existing transaction it begins a
-/// savepoint, as before; the mode applies only to the top-level BEGIN.
+/// `PostgreSQL` and `MySQL` ignore the `SQLite` mode. On `MySQL` a top-level write transaction runs
+/// at `READ COMMITTED` (#799), as Forge's `PostgreSQL` write transactions do (the server default
+/// there): every statement, a plain `SELECT` included, reads the latest committed rows, so a read
+/// that follows a lock sees what the lock's last holder committed, whatever the transaction read
+/// before. Product SQL inside these transactions runs at that level too. `MySQL` then needs
+/// row-based binary logging (`binlog_format=ROW`, the default since 8.0) for writes. On an
+/// existing transaction it begins a savepoint, as before; the mode and the level apply only to
+/// the top-level BEGIN.
 ///
 /// # Errors
 ///
@@ -361,12 +367,9 @@ impl Drop for TransactionObservation {
 /// writer lock that stays held for the whole busy timeout fails here as
 /// [`crate::DatabaseErrorKind::LockTimeout`].
 pub async fn begin_write<C: BeginTransaction>(db: &C) -> Result<C::Transaction> {
-    db.begin_transaction(sea_orm::TransactionOptions {
-        sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
-        ..sea_orm::TransactionOptions::default()
-    })
-    .await
-    .map_err(|error| driver_error(DriverStage::Begin, error))
+    db.begin_transaction(db.write_options())
+        .await
+        .map_err(|error| driver_error(DriverStage::Begin, error))
 }
 
 /// Commits a transaction and maps errors consistently.

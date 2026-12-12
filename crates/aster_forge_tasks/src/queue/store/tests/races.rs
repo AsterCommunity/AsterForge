@@ -286,14 +286,16 @@ async fn a_claim_passes_over_a_task_another_transaction_holds(backend: Backend) 
 }
 
 /// Two instances' first claims on a lane without a row (`MySQL`): the first reads the missing
-/// row (a gap lock under `REPEATABLE READ`) and pauses; the second's ensure of the lane row waits
-/// for it. Neither inserts the row inside the claim's own transaction, so the first's commit lets
-/// the second through, and both claims succeed instead of one failing as a deadlock (1213).
+/// row and pauses. Its read holds nothing (Forge's write transactions are `READ COMMITTED`, #799,
+/// so a locking read of a missing key takes no gap lock), and neither claim inserts the row inside
+/// its claim transaction: the second ensures the row in its own short transaction and claims while
+/// the first is paused, the first then finds the row, and both claims succeed instead of one
+/// failing as a deadlock (1213).
 async fn two_first_claims_of_a_lane_do_not_deadlock(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     tasks.enqueue(at(0), task("render")).await;
     tasks.enqueue(at(0), task("render")).await;
-    let (other_db, other, other_clock, session) = contender(&tasks).await;
+    let (other_db, other, other_clock, _session) = contender(&tasks).await;
     other_clock.set(at(5));
 
     let scenario = Scenario::new();
@@ -306,21 +308,16 @@ async fn two_first_claims_of_a_lane_do_not_deadlock(backend: Backend) {
         .reached()
         .await
         .expect("the first claim read no lane row");
-    let request = lane(&["render"], 1, None);
-    let second = other.claim(&request);
-    tokio::pin!(second);
-    wait_for_lock_waiter(
-        &tasks.db,
-        &[session],
-        &mut second,
-        "the second claim's lane ensure waits for the first's gap lock",
-    )
-    .await;
+    let second = other
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("second claim, while the first is paused: no deadlock");
     paused.release();
-    // Both run on: each one's ensure may wait for the other's.
-    let (first, second) = tokio::join!(first.join(), second);
-    let first = first.expect("first task").expect("first claim");
-    let second = second.expect("second claim: no deadlock");
+    let first = first
+        .join()
+        .await
+        .expect("first task")
+        .expect("first claim");
     assert_eq!(first.len() + second.len(), 2, "{first:?} {second:?}");
     other_db.close().await.expect("close");
     tasks.close().await;

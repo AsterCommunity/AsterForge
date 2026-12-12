@@ -360,7 +360,7 @@ async fn contract(backend: Backend) {
     keys_differing_in_case_are_distinct(backend).await;
     a_cancelled_create_stores_nothing_and_a_retry_one_row(backend).await;
     #[cfg(feature = "database-container-tests")]
-    if !matches!(backend, Backend::Sqlite) {
+    if matches!(backend, Backend::Postgres) {
         a_retry_in_an_older_snapshot(backend).await;
     }
     concurrent_creates_of_one_request_store_one_row(backend).await;

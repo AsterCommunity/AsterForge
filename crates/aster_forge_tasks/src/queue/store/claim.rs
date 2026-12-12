@@ -76,8 +76,8 @@ impl TaskStore {
     /// is read after that lock (D1); the tasks the lane holds (a live lease) are counted against
     /// the quota; the due tasks are read and each is locked with `SKIP LOCKED`. A lane without
     /// a row yet gets one in a short transaction of its own ([`Self::ensure_lane`]), and the
-    /// claim runs again: on `MySQL` a locking read of a missing key takes a gap lock, and two
-    /// first claims inserting the row in that same transaction would deadlock.
+    /// claim runs again, so the first claims of two instances never insert the same row inside
+    /// their claim transactions, where each would wait for the other's.
     ///
     /// The candidates are walked in `(next_run_at, id)` order ([`Candidates`]): a task another
     /// transaction holds (a heartbeat, a product's cancellation or fence) or one the lifecycle

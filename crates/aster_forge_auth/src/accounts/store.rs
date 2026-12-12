@@ -101,8 +101,7 @@ impl AccountStore {
     /// Locks the live account `id`, the first lock of the order. For work that no session
     /// authorises: a product's own token refresh (check the old token again under this lock), a
     /// system task. Call it before any other statement of the transaction, the product's earlier
-    /// locks aside. On `MySQL` a lock on an id that does not exist takes a gap lock that holds back
-    /// new accounts: end the transaction promptly on [`AccountLock::NotFound`].
+    /// locks aside.
     ///
     /// # Errors
     ///

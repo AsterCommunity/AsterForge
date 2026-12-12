@@ -2239,6 +2239,23 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Forge's `MySQL` write transactions run at `READ COMMITTED` (breaking, `aster_forge_db`, #799)** —
+  `begin_write`, and so every boundary (`with_transaction`, `with_transaction_effects` and both
+  retrying runners), begins a top-level `MySQL` transaction at `READ COMMITTED`, the level
+  Forge's `PostgreSQL` write transactions already run at (the server default there). Every
+  statement, a plain `SELECT` included, now reads the latest committed rows instead of a snapshot
+  fixed at the transaction's first plain read. Before, a transaction that read anything before it
+  waited for a lock could miss rows the lock's holder committed: a `lock::KeyOrdered` key read
+  then left them unwritten (an identity linked during a provider deletion, a token written during
+  an expired registration's removal). Product SQL inside Forge's transactions runs at this level
+  too. `MySQL` no longer takes gap locks for those transactions' searches, and releases the locks
+  of rows that fail a condition; nothing in Forge relied on gap locks (its locking holds on
+  `PostgreSQL`, which has none), and `KeyOrdered`'s `MySQL`-only caveats are gone. A savepoint
+  keeps its outer transaction's level; `PostgreSQL` and `SQLite` get no setting; there is no
+  switch back. **Deployment:** writes at `READ COMMITTED` need row-based binary logging
+  (`binlog_format=ROW`, `MySQL`'s default since 8.0; `MIXED` switches to it, `STATEMENT` is
+  refused). `with_read_snapshot` is unchanged.
+
 - **Forge owns the browser session's transport (breaking, `aster_forge_auth`,
   `aster_forge_middleware`, #734, #732)** — `aster_forge_auth::browser::BrowserSessions` sets and
   reads a browser session's `<prefix>-access`, `<prefix>-refresh` (`HttpOnly`) and `<prefix>-csrf`

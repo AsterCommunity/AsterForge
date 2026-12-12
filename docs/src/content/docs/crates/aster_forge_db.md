@@ -519,6 +519,22 @@ SQLite 上 `begin_write`、`with_transaction`、`with_transaction_retrying`、`w
   一个数据库文件时。
 - PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
 
+MySQL 上这些写事务以 `READ COMMITTED` 开启（#799），和 PostgreSQL 上 Forge 写事务的级别（那里的服务器默认值）一致：
+每条语句（包括普通 `SELECT`）都读最新已提交的行，不再从事务第一次普通读固定下来的快照里读。于是锁之后的读一定能看到
+上一个持锁者提交的内容，不管这个事务之前读过什么（`KeyOrdered` 的读主键就依赖这一点：在 `REPEATABLE READ` 下，
+先做过一次普通读的事务会漏掉等锁期间别人提交的行）。
+
+- 产品在 Forge 开的事务里跑的 SQL 也是这个级别。PostgreSQL 不发这个设置（本来就是），SQLite 没有对应的级别；
+  savepoint 沿用外层事务的级别（MySQL 不允许在事务中途 `SET TRANSACTION`）。没有切回 `REPEATABLE READ` 的开关。
+- `READ COMMITTED` 下 MySQL 的搜索和索引扫描不加间隙锁（只有外键和唯一键检查还会加），没匹配上的行在判断后就放锁。
+  Forge 的加锁机制本来就要在 PostgreSQL（没有间隙锁）上成立，不依赖间隙锁。
+- MySQL 部署要求：写入需要基于行的二进制日志（`binlog_format=ROW`，8.0 起的默认值）。`STATEMENT` 格式下
+  `READ COMMITTED` 事务里的写会被服务器拒绝（`MIXED` 会自动改用行格式）。
+- 只读快照（`with_read_snapshot`）不变：仍以 `REPEATABLE READ READ ONLY` 开启。迁移期直接 `begin()` 的两处一次性
+  旧表导入（`aster_forge_db_migration` 的 legacy 导入、`aster_forge_tasks` 的 legacy 任务导入）和 SQLite、PostgreSQL 上
+  包住迁移的那个事务不经 `begin_write`，按服务器默认级别运行：它们在迁移锁下，产品停机，没有并发的写者。迁移里
+  经 `with_transaction` 开的事务和别处一样。
+
 在连接上开始事务是取消安全的：`begin_write`、`with_read_snapshot` 或任何事务边界的 future 在开始事务时被丢弃，这个事务会回滚。
 savepoint 属于外层事务：内层 begin 失败时，把错误从外层回调返回；要取消就取消整个外层边界，不要只取消内层 begin。
 两个 retry 形式只在连接上运行，因为能重跑的只有整个外层事务。
@@ -983,12 +999,11 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
   多次调用会叠加。
 - 语句数：读主键 1 条，每行 1 条（`skip_locked` 时 PostgreSQL/MySQL 每行 2 条）。不用加锁之后的一条 `IN` 列表写：
   MySQL 上那条语句仍可能扫过别人持有的行。
-- 读出之后被删掉的行不再写；MySQL（可重复读）上这样的主键会在那个位置加间隙锁，直到事务结束。
+- 读出之后被删掉的行不再写。
 - SQLite 上事务从 `BEGIN IMMEDIATE` 起持有写锁，各步之间没有别的写者，`skip_locked` 什么也不会跳过。
 - 主键顺序是 Rust 对键值的 `Ord`。别的写者用 SQL `ORDER BY` 锁同样的行时，只有数据库的排序和 Rust 一致才同序：
   整数、UUID、逐字节比较的字符串（`binary_key`、`"C"` 排序规则）；按区域或 `_ci` 排序规则比较的文本键可能不一致。
-- PostgreSQL 的重新判断依赖 `READ COMMITTED`（Forge 写事务的隔离级别）；MySQL 上等待模式里没通过 `recheck` 的行也
-  一直锁到事务结束（PostgreSQL 不锁），都不改变加锁顺序。
+- 重新判断依赖 `READ COMMITTED`（Forge 写事务在 PostgreSQL 和 MySQL 上的隔离级别，#799）。
 - Forge 里 sea-orm 的批量写（`EntityTrait::delete_many`/`update_many`、`Delete::many`、`Update::many`、sea-query 的
   `Query::delete`/`update`）由 clippy 拦下：`clippy.toml` 里 aster-automation 管理块之外的 Forge 本地
   `disallowed-methods`，别名、glob 导入和宏里的调用都认得。多行写用 `KeyOrdered`。以下三种放进每个 store 一个的具名 helper，

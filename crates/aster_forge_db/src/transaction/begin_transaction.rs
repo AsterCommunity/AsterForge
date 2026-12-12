@@ -3,7 +3,7 @@
 use aster_forge_logging::Instrument;
 use sea_orm::{
     DatabaseBackend, DatabaseConnection, DatabaseExecutor, DatabaseTransaction, DbErr,
-    TransactionOptions, TransactionTrait,
+    IsolationLevel, TransactionOptions, TransactionTrait,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -45,9 +45,33 @@ pub type BeginFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, DbErr>> + Se
 /// How a [`BeginTransaction`] begins. Not exported, which seals it.
 pub trait Begin: TransactionTrait {
     fn begin_transaction(&self, options: TransactionOptions) -> BeginFuture<'_, Self::Transaction>;
+
+    /// The options of a write transaction begun here ([`super::begin_write`]).
+    fn write_options(&self) -> TransactionOptions;
+}
+
+/// The options of a write transaction: `BEGIN IMMEDIATE` on `SQLite`, which `PostgreSQL` and
+/// `MySQL` ignore.
+fn write_options() -> TransactionOptions {
+    TransactionOptions {
+        sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
+        ..TransactionOptions::default()
+    }
 }
 
 impl Begin for DatabaseConnection {
+    /// A top-level transaction: on `MySQL` also `READ COMMITTED` (#799), the level Forge's
+    /// `PostgreSQL` write transactions run at, so every statement reads the latest committed rows
+    /// instead of a snapshot fixed at the transaction's first plain read. `PostgreSQL` is already
+    /// `READ COMMITTED` and `SQLite` has no such level: neither gets the setting.
+    fn write_options(&self) -> TransactionOptions {
+        TransactionOptions {
+            isolation_level: (self.get_database_backend() == DatabaseBackend::MySql)
+                .then_some(IsolationLevel::ReadCommitted),
+            ..write_options()
+        }
+    }
+
     fn begin_transaction(&self, options: TransactionOptions) -> BeginFuture<'_, Self::Transaction> {
         if self.get_database_backend() != DatabaseBackend::MySql {
             return direct(self, options);
@@ -74,6 +98,12 @@ impl Begin for DatabaseTransaction {
     fn begin_transaction(&self, options: TransactionOptions) -> BeginFuture<'_, Self::Transaction> {
         direct(self, options)
     }
+
+    /// A savepoint keeps its outer transaction's level: `MySQL` refuses `SET TRANSACTION` inside
+    /// a transaction.
+    fn write_options(&self) -> TransactionOptions {
+        write_options()
+    }
 }
 
 impl Begin for DatabaseExecutor<'_> {
@@ -85,6 +115,14 @@ impl Begin for DatabaseExecutor<'_> {
             Self::Connection(db) => db.begin_transaction(options),
             Self::Transaction(txn) => txn.begin_transaction(options),
             Self::OwnedTransaction(txn) => txn.begin_transaction(options),
+        }
+    }
+
+    fn write_options(&self) -> TransactionOptions {
+        match self {
+            Self::Connection(db) => db.write_options(),
+            Self::Transaction(txn) => txn.write_options(),
+            Self::OwnedTransaction(txn) => txn.write_options(),
         }
     }
 }

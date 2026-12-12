@@ -69,12 +69,7 @@ pub struct MailOutboxCreate {
 /// cleared and it is never claimed. A row a dispatcher already claimed is not recalled, so both
 /// may go out (delivery is at least once). "Only the newest survives" is exact when the caller
 /// serializes its enqueues for one recipient, as the account flows do under the account lock;
-/// two concurrent enqueues that each commit before seeing the other may both stay. On `MySQL`
-/// (repeatable read) it also needs that lock to come before the transaction's first plain read:
-/// the supersede finds the unsent rows with a consistent read, whose snapshot is taken at that
-/// first read, so a mail another transaction committed while this one waited for the lock would
-/// stay. The account flows lock the account before they read anything; `PostgreSQL` and `SQLite`
-/// have no such condition.
+/// two concurrent enqueues that each commit before seeing the other may both stay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailSupersede {
     /// The mail replaces nothing: a notice, any mail each of which matters (Forge's invitation
