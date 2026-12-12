@@ -26,7 +26,7 @@ pub(super) async fn delete_fenced<E: EntityTrait, R: TryGetableMany>(
     fenced: impl Fn(&R) -> Condition,
 ) -> Result<u64, DbErr> {
     let mut remaining = limit.get();
-    let mut deleted = 0;
+    let mut deleted = 0_u64;
     while remaining > 0 {
         let batch = remaining.min(DELETE_BATCH);
         let rows: Vec<R> = expired()
