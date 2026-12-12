@@ -4,7 +4,8 @@ use aster_forge_logging::Instrument as _;
 use sea_orm::sea_query::{IntoValueTuple as _, LockBehavior, LockType};
 use sea_orm::{
     ColumnTrait as _, Condition, DbErr, EntityTrait, Iterable as _, PrimaryKeyToColumn,
-    PrimaryKeyTrait, QueryFilter as _, QuerySelect as _, Select, UpdateMany,
+    PrimaryKeyTrait, QueryFilter as _, QuerySelect as _, QueryTrait as _, Select, TryGetableMany,
+    UpdateMany,
 };
 
 use super::{LockMode, RowLock, supports_row_locks};
@@ -129,9 +130,9 @@ where
     /// Returns the driver error when a statement fails, including a lock-wait timeout, which
     /// [`crate::database_error_kind`] classifies; rows written before it stay written in the
     /// transaction.
-    pub async fn delete(self, txn: &impl InTransaction) -> Result<u64, DbErr> {
+    pub fn delete(self, txn: &impl InTransaction) -> impl Future<Output = Result<u64, DbErr>> {
+        // A plain `fn`: an `async fn` would keep `self` once more around `write`'s future (#759).
         self.write(txn, Write::<fn(UpdateMany<E>) -> UpdateMany<E>>::Delete)
-            .await
     }
 
     /// Updates the rows with what `set` adds to each row's `UPDATE` (its `col_expr`s and
@@ -142,70 +143,86 @@ where
     /// Returns the driver error when a statement fails, including a lock-wait timeout, which
     /// [`crate::database_error_kind`] classifies; rows written before it stay written in the
     /// transaction.
-    #[expect(
-        clippy::future_not_send,
-        reason = "generic: the future is `Send` when the caller's `set` closure is"
-    )]
-    pub async fn update(
+    pub fn update(
         self,
         txn: &impl InTransaction,
         set: impl Fn(UpdateMany<E>) -> UpdateMany<E>,
-    ) -> Result<u64, DbErr> {
-        self.write(txn, Write::Update(set)).await
+    ) -> impl Future<Output = Result<u64, DbErr>> {
+        // A plain `fn`: an `async fn` would keep `self` once more around `write`'s future (#759).
+        self.write(txn, Write::Update(set))
     }
 
-    /// Steps 1 to 3.
-    #[expect(
-        clippy::future_not_send,
-        reason = "generic: the future is `Send` when the caller's `set` closure is"
-    )]
-    async fn write<S: Fn(UpdateMany<E>) -> UpdateMany<E>>(
+    /// Steps 1 to 3. The key select is built before the future exists, so the future keeps a
+    /// `Statement`, never the `Select` (#759).
+    fn write<S: Fn(UpdateMany<E>) -> UpdateMany<E>>(
         self,
         txn: &impl InTransaction,
         write: Write<S>,
-    ) -> Result<u64, DbErr> {
+    ) -> impl Future<Output = Result<u64, DbErr>> {
         let Self {
             matching,
             when_held,
             recheck,
         } = self;
+        let backend = txn.get_database_backend();
+        let select = matching
+            .select_only()
+            .columns(key_columns::<E>())
+            .build(backend);
+        let skip = matches!(when_held, WhenHeld::Skip) && supports_row_locks(backend);
         let lock = RowLock::new::<E>(LockMode::KeyOrdered);
         let span = lock.span();
-        let written = async move {
-            let mut keys: Vec<Key<E>> = matching
-                .select_only()
-                .columns(key_columns::<E>())
-                .into_tuple()
-                .all(txn)
-                .await?;
-            keys.sort_unstable();
-            keys.dedup();
-            let skip = matches!(when_held, WhenHeld::Skip)
-                && supports_row_locks(txn.get_database_backend());
-            let mut written = 0;
-            for key in keys {
-                let row = key_condition::<E>(key).add(recheck.clone());
-                if skip && lock_unless_held::<E>(txn, row.clone()).await? == Probe::Skipped {
-                    continue;
+        async move {
+            let written = async move {
+                // Each row's statements are built from its key, then run through the
+                // connection's own (boxed) call, not sea-orm's executor futures (#759).
+                let mut keys = txn
+                    .query_all_raw(select)
+                    .await?
+                    .iter()
+                    .map(|row| Key::<E>::try_get_many_by_index(row).map_err(DbErr::from))
+                    .collect::<Result<Vec<_>, _>>()?;
+                keys.sort_unstable();
+                keys.dedup();
+                let mut written = 0;
+                for key in keys {
+                    let row = key_condition::<E>(key).add(recheck.clone());
+                    if skip
+                        && txn
+                            .query_one_raw(lock_unless_held::<E>(row.clone()).build(backend))
+                            .await?
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    let statement = match &write {
+                        Write::Delete => backend.build(&delete_row::<E>(row)),
+                        Write::Update(set) => {
+                            let update = update_row(set, row);
+                            // An update that sets nothing writes nothing, as sea-orm's
+                            // `Updater::is_noop` skips it (executor/update.rs:124-126, :208-210).
+                            if update.get_values().is_empty() {
+                                continue;
+                            }
+                            backend.build(&update)
+                        }
+                    };
+                    written = u64::saturating_add(
+                        written,
+                        txn.execute_raw(statement).await?.rows_affected(),
+                    );
                 }
-                written = u64::saturating_add(
-                    written,
-                    match &write {
-                        Write::Delete => delete_row::<E>(txn, row).await?,
-                        Write::Update(set) => update_row(txn, set, row).await?,
-                    },
-                );
+                Ok(written)
             }
-            Ok(written)
+            .instrument(span)
+            .await;
+            lock.end(
+                written,
+                |written| {
+                    if *written == 0 { "absent" } else { "found" }
+                },
+            )
         }
-        .instrument(span)
-        .await;
-        lock.end(
-            written,
-            |written| {
-                if *written == 0 { "absent" } else { "found" }
-            },
-        )
     }
 }
 
@@ -221,36 +238,26 @@ fn key_columns<E: EntityTrait>() -> impl Iterator<Item = E::Column> {
     E::PrimaryKey::iter().map(PrimaryKeyToColumn::into_column)
 }
 
-/// Deletes the one row `row` names (its full primary key and the recheck): whether it did, as a
-/// count.
-async fn delete_row<E: EntityTrait>(
-    txn: &impl InTransaction,
-    row: Condition,
-) -> Result<u64, DbErr> {
+/// The `DELETE` of the one row `row` names (its full primary key and the recheck).
+fn delete_row<E: EntityTrait>(row: Condition) -> sea_orm::sea_query::DeleteStatement {
     #[expect(
         clippy::disallowed_methods,
         reason = "the primitive itself: one statement per full primary key, in key order"
     )]
-    let deleted = E::delete_many().filter(row).exec(txn).await?.rows_affected;
-    Ok(deleted)
+    E::delete_many().filter(row).into_query()
 }
 
-/// Updates the one row `row` names (its full primary key and the recheck) with what `set` adds.
-async fn update_row<E: EntityTrait>(
-    txn: &impl InTransaction,
+/// The `UPDATE` of the one row `row` names (its full primary key and the recheck), with what
+/// `set` adds.
+fn update_row<E: EntityTrait>(
     set: impl Fn(UpdateMany<E>) -> UpdateMany<E>,
     row: Condition,
-) -> Result<u64, DbErr> {
+) -> sea_orm::sea_query::UpdateStatement {
     #[expect(
         clippy::disallowed_methods,
         reason = "the primitive itself: one statement per full primary key, in key order"
     )]
-    let updated = set(E::update_many())
-        .filter(row)
-        .exec(txn)
-        .await?
-        .rows_affected;
-    Ok(updated)
+    set(E::update_many()).filter(row).into_query()
 }
 
 /// The row of `key`: each primary-key column equal to its value.
@@ -262,37 +269,19 @@ fn key_condition<E: EntityTrait>(key: Key<E>) -> Condition {
         })
 }
 
-/// What [`lock_unless_held`] found.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Probe {
-    /// The row is now locked by this transaction.
-    Locked,
-    /// Another transaction holds it, or it no longer matches: skip it.
-    Skipped,
-}
-
-/// Locks the row `row` names with `FOR UPDATE SKIP LOCKED`.
-async fn lock_unless_held<E: EntityTrait>(
-    txn: &impl InTransaction,
-    row: Condition,
-) -> Result<Probe, DbErr> {
+/// The `SELECT … FOR UPDATE SKIP LOCKED` of the row `row` names: a row back means this
+/// transaction now holds it; none means another transaction holds it, or it no longer matches.
+fn lock_unless_held<E: EntityTrait>(row: Condition) -> Select<E> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "KeyOrdered's own skip-locked probe: it reads only the key columns (into_tuple), and the witness is the KeyOrdered write that follows in this transaction"
+        reason = "KeyOrdered's own skip-locked probe: it reads only the key columns, and the witness is the KeyOrdered write that follows in this transaction"
     )]
-    let locked: Option<Key<E>> = E::find()
+    E::find()
         .select_only()
         .columns(key_columns::<E>())
         .filter(row)
         .lock_with_behavior(LockType::Update, LockBehavior::SkipLocked)
-        .into_tuple()
-        .one(txn)
-        .await?;
-    Ok(if locked.is_some() {
-        Probe::Locked
-    } else {
-        Probe::Skipped
-    })
+        .limit(1)
 }
 
 // They open SQLite databases.

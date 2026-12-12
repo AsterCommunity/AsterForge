@@ -284,6 +284,29 @@ async fn nothing_selected_writes_nothing() {
     assert_eq!(remaining(&db).await.len(), 6);
 }
 
+/// An update that sets nothing runs no `UPDATE` and counts no row, as sea-orm's
+/// `Updater::is_noop` skips it; the rows stay as they were.
+#[tokio::test]
+async fn an_update_that_sets_nothing_runs_no_statement() {
+    let (db, log) = fixture().await;
+    let before = remaining(&db).await;
+    let updated = with_transaction(&db, async |txn| {
+        KeyOrdered::rows(Entity::find().filter(Column::Owner.eq("a")))
+            .update(txn, |update| update)
+            .await
+            .map_err(DbError::from)
+    })
+    .await
+    .expect("update");
+    assert_eq!(updated, 0);
+    assert!(
+        !log.take()
+            .contains(&LoggedStatement::Succeeded(DbQueryKind::Update)),
+        "no update ran"
+    );
+    assert_eq!(remaining(&db).await, before);
+}
+
 /// A select that names a row more than once (a join) writes it once: each of owner `a`'s rows
 /// comes back twice through its two tags, and is incremented once, by one statement.
 #[tokio::test]
