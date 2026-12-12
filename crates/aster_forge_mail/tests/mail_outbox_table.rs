@@ -544,7 +544,16 @@ async fn claimed_through(
 
 // --- Backends -----------------------------------------------------------------------------------
 
+/// The whole contract, in three parts, each boxed: in a debug build one function awaiting every
+/// step keeps a stack slot per step in its poll frame, which overflowed the test thread's stack.
 async fn contract(backend: Backend) {
+    Box::pin(contract_store(backend)).await;
+    Box::pin(contract_dispatch(backend)).await;
+    Box::pin(contract_retention(backend)).await;
+}
+
+/// The store: readiness, creation, idempotency.
+async fn contract_store(backend: Backend) {
     the_mail_set_makes_the_store_ready(backend).await;
     without_the_mail_set_the_table_is_missing(backend).await;
     a_dropped_column_fails_startup_with_that_column(backend).await;
@@ -565,6 +574,10 @@ async fn contract(backend: Backend) {
     if !matches!(backend, Backend::Sqlite) {
         a_retry_in_an_older_snapshot_finds_the_row(backend).await;
     }
+}
+
+/// Dispatch, claims, the consumer, clocks and the legacy import.
+async fn contract_dispatch(backend: Backend) {
     dispatch_marks_sent_and_retry(backend).await;
     every_delivery_of_a_row_carries_its_message_id(backend).await;
     a_delivery_that_did_not_send_is_not_marked_sent(backend).await;
@@ -607,17 +620,18 @@ async fn contract(backend: Backend) {
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
     adoption_refuses_a_taken_legacy_key(backend).await;
+}
+
+/// Retention, the upkeep and superseding.
+async fn contract_retention(backend: Backend) {
     retention::retention_deletes_only_finished_rows_past_the_cutoff(backend).await;
     retention::retention_deletes_in_bounded_batches(backend).await;
     retention::retention_counts_from_when_a_row_finished(backend).await;
-    // Boxed: the contract's future already holds every step's; this one overflowed the test
-    // thread's stack on MySQL in a debug build.
-    Box::pin(upkeep::the_outbox_upkeep_deletes_finished_rows_past_the_retention(backend)).await;
+    upkeep::the_outbox_upkeep_deletes_finished_rows_past_the_retention(backend).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
-        // Boxed, like the upkeep step: the contract's future holds every step's.
-        Box::pin(retention::retention_skips_a_held_row(backend)).await;
-        Box::pin(retention::retention_stops_at_a_batch_of_held_rows(backend)).await;
+        retention::retention_skips_a_held_row(backend).await;
+        retention::retention_stops_at_a_batch_of_held_rows(backend).await;
     }
     supersede::an_enqueue_supersedes_the_unsent_mail_before_it(backend).await;
     supersede::a_mail_waiting_for_a_retry_is_superseded(backend).await;
