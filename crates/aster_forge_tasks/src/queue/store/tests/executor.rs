@@ -9,7 +9,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use super::enqueue::claim_one;
+use super::enqueue::{claim_cancellation_one, claim_one};
 use super::*;
 use crate::queue::store::apply::{Applied, FailureWrite, ProgressWrite, TaskChange, TaskFence};
 use crate::queue::store::claim::LaneClaim;
@@ -203,7 +203,8 @@ async fn a_worker_renews_records_progress_and_succeeds(backend: Backend) {
         TaskEffects {
             lease: TaskLeaseEffect::Ended,
             notify: TaskNotify::Nobody,
-            outcome: Some(TaskOutcome::Succeeded)
+            outcome: Some(TaskOutcome::Succeeded),
+            quarantine: crate::TaskQuarantine::No,
         }
     );
     assert_eq!(done.state.attempts, 0, "a success counts no failure");
@@ -246,7 +247,8 @@ async fn failures_retry_within_the_budget_then_fail(backend: Backend) {
         .at(at(16))
         .claim(&lane(&["render"], 5, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(none.is_empty(), "not due before the delay: {none:?}");
     let second = claim_one(&tasks, at(17), "render").await;
     assert_eq!(second.state.token, ProcessingToken::new(2));
@@ -274,13 +276,7 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
     ] {
         let queued = tasks.enqueue(at(0), task("render")).await;
         assert_eq!(
-            refused(
-                &tasks,
-                at(0),
-                queued.row.id,
-                &TaskChange::ManualRetry { steps_json: None }
-            )
-            .await,
+            refused(&tasks, at(0), queued.row.id, &TaskChange::ManualRetry).await,
             TaskRefusal::NotFailed
         );
         let claimed = claim_one(&tasks, at(1), "render").await;
@@ -310,24 +306,13 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
         );
         if retry == TaskFailureRetry::Never {
             assert_eq!(
-                refused(
-                    &tasks,
-                    at(3),
-                    queued.row.id,
-                    &TaskChange::ManualRetry { steps_json: None }
-                )
-                .await,
+                refused(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await,
                 TaskRefusal::NotRetryable
             );
             continue;
         }
-        let (again, effects) = written(
-            &tasks,
-            at(3),
-            queued.row.id,
-            &TaskChange::ManualRetry { steps_json: None },
-        )
-        .await;
+        let (again, effects) =
+            written(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await;
         assert_eq!(again.state.phase, TaskPhase::Pending { due: at(3) });
         assert_eq!(again.state.attempts, 0);
         assert_eq!(
@@ -388,7 +373,8 @@ async fn a_release_requeues_without_an_attempt(backend: Backend) {
         TaskEffects {
             lease: TaskLeaseEffect::Ended,
             notify: TaskNotify::Consumers,
-            outcome: None
+            outcome: None,
+            quarantine: crate::TaskQuarantine::No,
         }
     );
     assert_eq!(
@@ -398,22 +384,51 @@ async fn a_release_requeues_without_an_attempt(backend: Backend) {
     tasks.close().await;
 }
 
-/// A queued task is canceled at once; a held one is marked, its worker's outcomes are refused
-/// until it acknowledges, and a reclaim keeps the request.
+/// A queued task's cancellation is requested and claimable at once (a consumer finishes it); a
+/// held one is marked, its worker's outcomes are refused until it acknowledges, and a reclaim
+/// keeps the request.
 async fn cancellation_is_never_lost(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queued = tasks.enqueue(at(0), task("render")).await;
-    let (canceled, effects) =
+    let (requested, effects) =
         written(&tasks, at(1), queued.row.id, &TaskChange::RequestCancel).await;
     assert_eq!(
-        canceled.state.phase,
-        TaskPhase::Canceled { finished_at: at(1) }
+        requested.state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(1)
+        }
     );
-    assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));
+    assert_eq!(effects.outcome, None);
+    assert_eq!(effects.notify, TaskNotify::Consumers);
     assert_eq!(
         refused(&tasks, at(2), queued.row.id, &TaskChange::RequestCancel).await,
         TaskRefusal::AlreadyRequested
     );
+    let finisher = claim_cancellation_one(&tasks, at(2), "render").await;
+    assert_eq!(
+        (finisher.row.id, finisher.state.phase),
+        (
+            queued.row.id,
+            TaskPhase::Canceling {
+                lease_expires_at: at(62)
+            }
+        ),
+        "a consumer claims it to finish the cancellation"
+    );
+    let (canceled, effects) = written(
+        &tasks,
+        at(2),
+        queued.row.id,
+        &TaskChange::AcknowledgeCancel {
+            token: finisher.state.token,
+        },
+    )
+    .await;
+    assert_eq!(
+        canceled.state.phase,
+        TaskPhase::Canceled { finished_at: at(2) }
+    );
+    assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));
 
     let held = tasks.enqueue(at(0), task("render")).await;
     let claimed = claim_one(&tasks, at(1), "render").await;
@@ -428,10 +443,29 @@ async fn cancellation_is_never_lost(backend: Backend) {
         "the lease stays"
     );
     assert_eq!(effects.outcome, None);
-    for change in [
-        TaskChange::Heartbeat {
+    // A handler that has not stopped yet keeps its lease; it records nothing else.
+    let (renewed, _) = written(
+        &tasks,
+        at(3),
+        held.row.id,
+        &TaskChange::Heartbeat {
             token,
             lease_ttl: LEASE,
+        },
+    )
+    .await;
+    assert_eq!(
+        renewed.state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(63)
+        }
+    );
+    let quiet = ProgressWrite::default();
+    for change in [
+        TaskChange::Progress {
+            token,
+            lease_ttl: LEASE,
+            progress: &quiet,
         },
         TaskChange::Succeed {
             token,
@@ -462,17 +496,17 @@ async fn cancellation_is_never_lost(backend: Backend) {
         TaskRefusal::AlreadyRequested
     );
     // The worker vanished: another consumer reclaims the task after the lease, still canceling.
-    let reclaimed = claim_one(&tasks, at(62), "render").await;
+    let reclaimed = claim_cancellation_one(&tasks, at(64), "render").await;
     assert_eq!(
         reclaimed.state.phase,
         TaskPhase::Canceling {
-            lease_expires_at: at(122)
+            lease_expires_at: at(124)
         }
     );
     assert_eq!(
         refused(
             &tasks,
-            at(63),
+            at(65),
             held.row.id,
             &TaskChange::AcknowledgeCancel { token }
         )
@@ -482,7 +516,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
     );
     let (acknowledged, effects) = written(
         &tasks,
-        at(63),
+        at(65),
         held.row.id,
         &TaskChange::AcknowledgeCancel {
             token: reclaimed.state.token,
@@ -492,7 +526,7 @@ async fn cancellation_is_never_lost(backend: Backend) {
     assert_eq!(
         acknowledged.state.phase,
         TaskPhase::Canceled {
-            finished_at: at(63)
+            finished_at: at(65)
         }
     );
     assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));

@@ -26,7 +26,7 @@ pub trait TaskConsumer: Clone + Send + Sync + 'static {
 
     /// Stable product-defined consumer/lane identity, logged as `consumer`; never a task payload
     /// or user value.
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
     /// Current maximum executions owned by this process. Zero pauses acquisition.
     fn concurrency(&self) -> usize;
     /// Maximum idle polling delay. Notifications are an optimization, never a prerequisite.
