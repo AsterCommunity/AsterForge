@@ -908,6 +908,8 @@ async fn postgres_sign_in() {
         Backend::Postgres,
     ))
     .await;
+    Box::pin(race::a_provider_deleted_after_a_plain_read_keeps_no_identity(Backend::Postgres))
+        .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -920,6 +922,7 @@ async fn mysql_sign_in() {
         Backend::MySql,
     ))
     .await;
+    Box::pin(race::a_provider_deleted_after_a_plain_read_keeps_no_identity(Backend::MySql)).await;
 }
 
 /// The test product's mail-step page.

@@ -321,3 +321,102 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
     world.db.clone().close().await.expect("close");
     database.cleanup().await;
 }
+
+/// #795 review (scratch, not for merge): as
+/// [`a_provider_deleted_during_a_sign_in_keeps_no_identity`], but the deletion's transaction does
+/// a plain read before `delete_provider_in`, while the sign-in still holds the provider row shared
+/// and has not linked yet. On `MySQL` (`REPEATABLE READ`) that read fixes the snapshot, the
+/// sign-in links and commits, and `KeyOrdered`'s key read of the provider's identities answers
+/// from the snapshot: the new identity is not deleted. `PostgreSQL` reads each statement fresh.
+pub(super) async fn a_provider_deleted_after_a_plain_read_keeps_no_identity(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    for sql in [
+        "CREATE TABLE product_providers (id BIGINT PRIMARY KEY)".to_owned(),
+        format!(
+            "INSERT INTO product_providers (id) VALUES ({})",
+            super::PROVIDER.get()
+        ),
+    ] {
+        world.db.execute_sql(&sql).await.expect("provider row");
+    }
+    world
+        .product
+        .0
+        .provider_table
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (flows, session, connection) = second_flows(&database, &world).await;
+    let (reached, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let claims = profile("gone", Some("gone@mail.example"), Verified);
+    let first_callback = callback(&world, super::PROVIDER).await;
+    // The creation's lock: the judgement locks the row first, then the creation again.
+    let creation = world
+        .product
+        .0
+        .provider_locks
+        .load(std::sync::atomic::Ordering::SeqCst)
+        + 2;
+    *world.product.0.provider_pause.lock().expect("pause") =
+        Some((creation, (reached.clone(), release.clone())));
+    let sign_in = tokio::spawn({
+        let world = world.clone();
+        async move {
+            world
+                .flows
+                .finish_callback(first_callback, &claims, &"sign-in")
+                .await
+        }
+    });
+    reached.notified().await;
+    let mut deletion = tokio::spawn(async move {
+        let deleted = with_transaction(&AuthConnection::new(&connection), async |auth| {
+            // The product's own plain read first, as `delete_provider_row_in` or the product's
+            // SQL before the call may do: on `MySQL` it fixes the transaction's snapshot here,
+            // before the sign-in links its identity and commits.
+            auth.transaction()
+                .execute_sql("SELECT COUNT(*) FROM product_providers")
+                .await
+                .expect("a plain read");
+            flows.delete_provider_in(auth, super::PROVIDER).await
+        })
+        .await;
+        connection.close().await.expect("close");
+        deleted
+    });
+    wait_for_lock_waiter(
+        &world.db,
+        &[session],
+        &mut deletion,
+        "the deletion waits on the sign-in's shared lock of the provider row",
+    )
+    .await;
+    release.notify_one();
+    let signed_in = sign_in
+        .await
+        .expect("sign-in")
+        .expect("an answer, not an error")
+        .answer;
+    assert!(
+        matches!(signed_in, ExternalSignIn::SignedIn { .. }),
+        "{signed_in:?}"
+    );
+    let deleted = deletion
+        .await
+        .expect("deletion")
+        .expect("deleted, not an error");
+    assert!(deleted, "the product had the row");
+    assert_eq!(
+        links_of(&world, "gone").await,
+        0,
+        "no identity of the deleted provider survives"
+    );
+    assert_eq!(
+        scalar::<i64>(&world, "SELECT COUNT(*) FROM product_providers".to_owned()).await,
+        0
+    );
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}
