@@ -15,12 +15,12 @@ pub(crate) fn refresh() {
 fn report<T, E: std::error::Error + 'static>(failing: &FailureEdge, result: Result<T, E>) {
     match result {
         Ok(_) => {
-            if failing.recovered() {
+            if failing.recovered() == aster_forge_logging::Recovery::RunEnded {
                 aster_forge_logging::info!("jemalloc stats epoch refresh recovered");
             }
         }
         Err(error) => {
-            if failing.failed() {
+            if failing.failed() == aster_forge_logging::FailureRun::Started {
                 aster_forge_logging::warn!(
                     error = &error as &dyn std::error::Error,
                     "failed to refresh jemalloc stats epoch; stats may be stale"

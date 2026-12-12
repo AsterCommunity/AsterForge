@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use aster_forge_cache::{CacheBackend, GcraDecision, GcraFallback, GcraLimitConfig, GcraLimiter};
 
-use aster_forge_logging::FailureEdge;
+use aster_forge_logging::{FailureEdge, FailureRun, Recovery};
 use aster_forge_utils::net::ClientAddress;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
@@ -563,7 +563,7 @@ impl LoginBackoff {
             Ok(GcraDecision::Refused { .. }) => refill,
             Err(error) => {
                 let error = &error as &dyn std::error::Error;
-                if self.bucket_edge.failed() {
+                if self.bucket_edge.failed() == FailureRun::Started {
                     aster_forge_logging::warn!(
                         error,
                         "login attempt bucket gave no decision; refusing"
@@ -583,7 +583,7 @@ impl LoginBackoff {
 
     /// The bucket decided: the end of a stretch without decisions is reported once.
     fn bucket_decides(&self) {
-        if self.bucket_edge.recovered() {
+        if self.bucket_edge.recovered() == Recovery::RunEnded {
             aster_forge_logging::info!("login attempt bucket decides again");
         }
     }

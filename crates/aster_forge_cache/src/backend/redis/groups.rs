@@ -61,7 +61,8 @@ where
             .await
         {
             Ok(()) => {
-                if self.pending.settle(&kept) == Settled::Empty && self.pending_collapse.recovered()
+                if self.pending.settle(&kept) == Settled::Empty
+                    && self.pending_collapse.recovered() == aster_forge_logging::Recovery::RunEnded
                 {
                     aster_forge_logging::info!(
                         operation = RedisOperation::GroupDelete.as_str(),
@@ -73,7 +74,7 @@ where
             Err(failure) => {
                 if !keys.is_empty() && self.pending.record(keys) == Recorded::CollapsedToRoots {
                     self.metrics.record(CacheEvent::GroupDeletesCollapsed);
-                    if self.pending_collapse.failed() {
+                    if self.pending_collapse.failed() == aster_forge_logging::FailureRun::Started {
                         aster_forge_logging::warn!(
                             operation = RedisOperation::GroupDelete.as_str(),
                             "redis cache group deletes kept past their bound; invalidating \

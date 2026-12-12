@@ -489,12 +489,12 @@ async fn system_metrics_updater_task(
             sample_system_metrics(&sample_recorder, &mut sampler.lock(), sysinfo::System::new);
         });
         if task.await.is_ok() {
-            if sampler_failing.recovered() {
+            if sampler_failing.recovered() == aster_forge_logging::Recovery::RunEnded {
                 aster_forge_logging::info!("system metrics sampler recovered");
             }
         } else {
             recorder.provider.record_collection_failure();
-            if sampler_failing.failed() {
+            if sampler_failing.failed() == aster_forge_logging::FailureRun::Started {
                 aster_forge_logging::warn!("system metrics sampler failed");
             } else {
                 aster_forge_logging::debug!("system metrics sampler failed");
@@ -522,13 +522,17 @@ fn sample_system_metrics(
         match initialize() {
             Ok(initialized) => {
                 sampler.system = Some(initialized);
-                if sampler.initialization_failing.recovered() {
+                if sampler.initialization_failing.recovered()
+                    == aster_forge_logging::Recovery::RunEnded
+                {
                     aster_forge_logging::info!("system metrics sampler initialization recovered");
                 }
             }
             Err(error) => {
                 recorder.provider.record_collection_failure();
-                if sampler.initialization_failing.failed() {
+                if sampler.initialization_failing.failed()
+                    == aster_forge_logging::FailureRun::Started
+                {
                     aster_forge_logging::warn!(
                         error = &error as &dyn std::error::Error,
                         "system metrics sampler initialization failed; retrying next interval"

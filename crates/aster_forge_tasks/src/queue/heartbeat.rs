@@ -116,7 +116,9 @@ where
     match result {
         Ok(TaskHeartbeatOutcome::Renewed) => {
             lease_guard.record_renewed();
-            if lease_guard.heartbeat_failures().recovered() {
+            if lease_guard.heartbeat_failures().recovered()
+                == aster_forge_logging::Recovery::RunEnded
+            {
                 aster_forge_logging::info!(
                     task_id = lease.task_id,
                     processing_token = lease.processing_token,
@@ -139,7 +141,8 @@ where
         }
         Err(error) => {
             let error = &error as &dyn std::error::Error;
-            if lease_guard.heartbeat_failures().failed() {
+            if lease_guard.heartbeat_failures().failed() == aster_forge_logging::FailureRun::Started
+            {
                 aster_forge_logging::warn!(
                     task_id = lease.task_id,
                     processing_token = lease.processing_token,
