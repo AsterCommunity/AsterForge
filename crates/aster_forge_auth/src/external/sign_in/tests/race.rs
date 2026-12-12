@@ -20,7 +20,7 @@ use super::{
 use crate::external::sign_in::ExternalFlows;
 use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
 use crate::external::store::{IdentityNamespace, IdentitySubject};
-use crate::external::testing::{Backend, racing_connections};
+use crate::testing::{Backend, racing_connections};
 use aster_forge_external_auth::flow::EmailVerification::Verified;
 use aster_forge_test::database::TestDatabase;
 

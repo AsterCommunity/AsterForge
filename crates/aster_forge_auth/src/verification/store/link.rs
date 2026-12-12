@@ -39,7 +39,7 @@ impl VerificationTokenStore {
     /// for an account subject the transaction does not hold;
     /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub async fn plan_link_in<S, H: Holder>(
+    pub(crate) async fn plan_link_in<S, H: Holder>(
         &self,
         txn: &AuthTxn<'_, S, H>,
         purpose: &VerificationPurpose,
@@ -105,8 +105,8 @@ impl VerificationTokenStore {
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
     /// Return the error from the callback so the transaction rolls back; a timeout around this
     /// call too (see the type's docs), or the commit could keep a dead placeholder row.
-    /// [`Self::issue_code_in`] writes the same way.
-    pub async fn mail_link_in<H: Holder>(
+    /// Codes are written the same way (`reissue_code_in`).
+    pub(crate) async fn mail_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
         plan: LinkPlan,
@@ -136,7 +136,6 @@ impl VerificationTokenStore {
             let expires_at = shorten_expiry(db, purpose, subject, &ensured, now, lifetime).await?;
             return Ok(IssuedLink {
                 secret: LinkSecret::derive(&self.link_key, purpose, subject, &issue_id),
-                issue_id,
                 expires_at,
                 repeat: true,
             });
@@ -154,7 +153,6 @@ impl VerificationTokenStore {
         let expires_at = write_issue(db, issue, now, secret.hash(), &issue_id).await?;
         Ok(IssuedLink {
             secret,
-            issue_id,
             expires_at,
             repeat: false,
         })
@@ -195,7 +193,7 @@ impl VerificationTokenStore {
     /// # Errors
     ///
     /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub async fn find_link(
+    pub(crate) async fn find_link(
         &self,
         purpose: &VerificationPurpose,
         secret: &LinkSecret,
@@ -228,7 +226,7 @@ impl VerificationTokenStore {
     /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) when the link is for an account the
     /// transaction does not hold; [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub async fn consume_link_in<H: Holder>(
+    pub(crate) async fn consume_link_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
         found: FoundLink,

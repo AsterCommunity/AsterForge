@@ -2,7 +2,7 @@
 //! target, binding and key are unchanged; a new link otherwise, never a dead one. The mail judges
 //! the row it locked, whatever the plan read.
 
-use aster_forge_auth::verification::LinkPlan;
+use crate::verification::LinkPlan;
 
 use super::*;
 
@@ -19,7 +19,6 @@ pub(super) async fn a_live_link_is_mailed_again_until_half_its_lifetime(backend:
     clock.set(T0 + 299);
     let again = issue_link(&db, &store, ALICE, &RESET, None).await;
     assert!(again.is_repeat(), "more than half left: mailed again");
-    assert_eq!(again.issue_id(), first.issue_id(), "the same issue");
     assert_eq!(
         again.secret().expose(),
         first.secret().expose(),
@@ -30,13 +29,11 @@ pub(super) async fn a_live_link_is_mailed_again_until_half_its_lifetime(backend:
         at(T0 + 600),
         "a repeat keeps the expiry"
     );
-    let pending = store
-        .find_pending(&RESET, &account_subject(&db, ALICE).await)
+    let pending = live_row(&store, &RESET, &account_subject(&db, ALICE).await)
         .await
-        .expect("pending")
         .expect("live");
     assert_eq!(
-        (pending.issued_at(), pending.expires_at()),
+        (pending.issued_at, pending.expires_at),
         (at(T0), at(T0 + 600)),
         "the stored issue is untouched"
     );
@@ -46,7 +43,7 @@ pub(super) async fn a_live_link_is_mailed_again_until_half_its_lifetime(backend:
     clock.set(T0 + 300);
     let new = issue_link(&db, &store, ALICE, &RESET, None).await;
     assert!(!new.is_repeat(), "half left: a new link");
-    assert_ne!(new.issue_id(), first.issue_id());
+    assert_ne!(new.secret().expose(), first.secret().expose());
     assert_eq!(new.expires_at(), at(T0 + 900));
     assert!(
         store
@@ -84,18 +81,16 @@ pub(super) async fn a_repeat_only_ever_shortens_the_expiry(backend: Backend) {
         }
     };
     let stored = async || {
-        store
-            .find_pending(&RESET, &alice)
+        live_row(&store, &RESET, &alice)
             .await
-            .expect("pending")
             .expect("live")
-            .expires_at()
+            .expires_at
     };
 
     clock.set(T0 + 100);
     let capped = mail(ttl(600).not_after(at(T0 + 400))).await;
     assert!(capped.is_repeat());
-    assert_eq!(capped.issue_id(), first.issue_id());
+    assert_eq!(capped.secret().expose(), first.secret().expose());
     assert_eq!(
         capped.expires_at(),
         at(T0 + 400),
@@ -160,11 +155,19 @@ pub(super) async fn a_changed_target_issues_a_new_link(backend: Backend) {
     ] {
         let mailed = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, target).await;
         assert!(!mailed.is_repeat(), "{why}: a new link");
-        assert_ne!(mailed.issue_id(), previous.issue_id(), "{why}");
+        assert_ne!(
+            mailed.secret().expose(),
+            previous.secret().expose(),
+            "{why}"
+        );
         let record = confirm_link(&db, &store, &EMAIL_CHANGE, mailed.secret().expose())
             .await
             .expect("the new link works");
-        assert_eq!(record.target(), target, "{why}: it carries the new target");
+        assert_eq!(
+            record.target.as_ref(),
+            target,
+            "{why}: it carries the new target"
+        );
         // That link is consumed; the next round compares against a live link of `first` again.
         previous = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, Some(&first)).await;
         assert!(
@@ -200,8 +203,15 @@ pub(super) async fn a_key_change_issues_a_new_link(backend: Backend) {
         !mailed.is_repeat(),
         "the new key does not derive the live link"
     );
-    assert_ne!(mailed.issue_id(), first.issue_id());
     assert_ne!(mailed.secret().expose(), first.secret().expose());
+    assert!(
+        rotated
+            .find_link(&RESET, first.secret())
+            .await
+            .expect("find")
+            .is_none(),
+        "the new issue superseded the link of the old key"
+    );
     assert!(
         confirm_link(&db, &rotated, &RESET, mailed.secret().expose())
             .await
@@ -224,12 +234,15 @@ pub(super) async fn a_dead_link_is_never_mailed_again(backend: Backend) {
     assert!(was_live);
     let after_revoke = issue_link(&db, &store, ALICE, &RESET, None).await;
     assert!(!after_revoke.is_repeat(), "revoked: a new link");
-    assert_ne!(after_revoke.issue_id(), revoked.issue_id());
+    assert_ne!(after_revoke.secret().expose(), revoked.secret().expose());
 
     clock.set(T0 + 600);
     let after_expiry = issue_link(&db, &store, ALICE, &RESET, None).await;
     assert!(!after_expiry.is_repeat(), "expired: a new link");
-    assert_ne!(after_expiry.issue_id(), after_revoke.issue_id());
+    assert_ne!(
+        after_expiry.secret().expose(),
+        after_revoke.secret().expose()
+    );
     assert!(
         confirm_link(&db, &store, &RESET, after_expiry.secret().expose())
             .await
@@ -259,7 +272,7 @@ pub(super) async fn a_stale_plan_mails_the_link_on_the_row(backend: Backend) {
         !mailed.is_repeat(),
         "planned repeat, half gone under the lock: a new link"
     );
-    assert_ne!(mailed.issue_id(), planned.issue_id());
+    assert_ne!(mailed.secret().expose(), planned.secret().expose());
 
     // A plan of a new link, then another request issues one: that one is mailed again, so the
     // plan's request never ends the link the other just mailed.
@@ -276,7 +289,7 @@ pub(super) async fn a_stale_plan_mails_the_link_on_the_row(backend: Backend) {
         mailed.is_repeat(),
         "planned new: the other request's link again"
     );
-    assert_eq!(mailed.issue_id(), other.issue_id());
+    assert_eq!(mailed.secret().expose(), other.secret().expose());
     assert!(
         store
             .find_link(&RESET, other.secret())
@@ -335,9 +348,9 @@ pub(super) async fn concurrent_resends_share_one_link(backend: Backend) {
         second.is_repeat(),
         "the second mailed it again, judged on the locked row"
     );
-    assert_eq!(second.issue_id(), first.issue_id());
     assert_eq!(second.secret().expose(), first.secret().expose());
-    assert_ne!(first.issue_id(), earlier.issue_id());
+    assert_eq!(second.secret().expose(), first.secret().expose());
+    assert_ne!(first.secret().expose(), earlier.secret().expose());
     assert!(
         store
             .find_link(&RESET, first.secret())

@@ -21,7 +21,7 @@ use super::{
 };
 use crate::external::store::ExternalIdentityStore;
 use crate::external::store::{identity, login_flow, pending_flow};
-use crate::external::testing::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
+use crate::testing::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
 
 /// Every identity column, in table order.
 const IDENTITY_COLUMNS: &[&str] = &[

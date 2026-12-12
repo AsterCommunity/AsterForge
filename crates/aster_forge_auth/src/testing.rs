@@ -1,4 +1,4 @@
-//! Test support: the backends the external auth table tests run on (one empty
+//! Test support: the backends the crate's database tests run on (one empty
 //! `aster_forge_test::database::TestDatabase` per call, a file-backed `SQLite` database or one
 //! database on the shared `PostgreSQL` and `MySQL` test containers with
 //! `database-container-tests`), the migrated stores, the accounts identities belong to, and
@@ -9,17 +9,14 @@
     reason = "test code: a panic fails the test"
 )]
 
+#[cfg(feature = "external")]
 use std::sync::Arc;
 
 use crate::accounts::{AccountLock, AccountStore, Held};
 use crate::stage::{NoAccount, Open};
 use crate::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthTxn};
-use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
-use aster_forge_db_migration::{
-    ForgeMigrations, ForgeMigrationsError, MigrationLockOptions, run_product_migrations,
-};
+use aster_forge_db_migration::MigrationLockOptions;
 use aster_forge_test::database::TestDatabase;
-use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ConnectOptions, ConnectionTrait, Database, DatabaseBackend, DatabaseConnection, DbErr,
@@ -27,8 +24,15 @@ use sea_orm::{
 };
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
-use crate::external::store::ExternalAuthFlowStore;
-use crate::external::store::ExternalIdentityStore;
+// The external sign-in tests' migrated stores and hand-set clocks (feature `external`).
+#[cfg(feature = "external")]
+use crate::external::store::{ExternalAuthFlowStore, ExternalIdentityStore};
+#[cfg(feature = "external")]
+use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+#[cfg(feature = "external")]
+use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_product_migrations};
+#[cfg(feature = "external")]
+use aster_forge_utils::time::TimeSource;
 
 /// The backends a scenario runs on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,11 +50,11 @@ impl Backend {
     /// On `SQLite` the pool is a single connection, as the stores' writer pool is in a product.
     pub(crate) async fn open(self) -> (TestDatabase, DatabaseConnection) {
         let database = match self {
-            Self::Sqlite => TestDatabase::sqlite("external-auth-tables"),
+            Self::Sqlite => TestDatabase::sqlite("auth-store-tables"),
             #[cfg(feature = "database-container-tests")]
-            Self::Postgres => TestDatabase::postgres(suite(), "external").await,
+            Self::Postgres => TestDatabase::postgres(suite(), "stores").await,
             #[cfg(feature = "database-container-tests")]
-            Self::MySql => TestDatabase::mysql(suite(), "external").await,
+            Self::MySql => TestDatabase::mysql(suite(), "stores").await,
         };
         let db = database.connect().await;
         (database, db)
@@ -61,9 +65,8 @@ impl Backend {
 fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
     static SUITE: std::sync::OnceLock<aster_forge_test::suite::TestContainerSuite> =
         std::sync::OnceLock::new();
-    SUITE.get_or_init(|| {
-        aster_forge_test::suite::TestContainerSuite::new("aster-forge-external-auth")
-    })
+    SUITE
+        .get_or_init(|| aster_forge_test::suite::TestContainerSuite::new("aster-forge-auth-stores"))
 }
 
 /// `n` connections for transactions that race. On `PostgreSQL` and `MySQL` they are
@@ -72,6 +75,7 @@ fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
 /// (`aster_forge_db::testing::lock_wait::Session::of`). On `SQLite` they share `db`, the one-connection
 /// writer pool, as the stores' writer does in a product, so the transactions run one after
 /// another.
+#[cfg(feature = "external")]
 pub(crate) async fn racing_connections(
     database: &TestDatabase,
     db: &DatabaseConnection,
@@ -117,10 +121,11 @@ impl MigratorTrait for NoProduct {
 }
 
 pub(crate) fn lock() -> MigrationLockOptions {
-    MigrationLockOptions::new("aster-forge-external-auth-test")
+    MigrationLockOptions::new("aster-forge-auth-store-test")
 }
 
 /// The product startup with the external auth domain extended, its stores reading `clock`.
+#[cfg(feature = "external")]
 pub(crate) async fn migrate(
     db: &DatabaseConnection,
     clock: Arc<dyn TimeSource>,
@@ -137,6 +142,7 @@ pub(crate) async fn migrate(
 }
 
 /// The account ids most scenarios name, and the users the legacy rows reference.
+#[cfg(feature = "external")]
 pub(crate) const ACCOUNTS: std::ops::RangeInclusive<i64> = 1..=9;
 
 /// A live account for each of `ids` that has no row yet, written with its id as the account
@@ -193,6 +199,7 @@ pub(crate) async fn seed_accounts(
 
 /// The account store a transaction locks its account with, on the system clock (the stores' own
 /// clocks decide; the lock's reading is not used). Migrating again finds nothing to run.
+#[cfg(feature = "external")]
 pub(crate) async fn accounts_of(db: &DatabaseConnection) -> AccountStore {
     let ready = migrate(db, Arc::new(aster_forge_utils::time::SystemClock))
         .await
@@ -215,6 +222,7 @@ pub(crate) async fn hold<'t>(
 
 /// Both stores over a migrated database, reading `clock` (each call migrates again, which finds
 /// nothing to run, so a test can have stores on several clocks).
+#[cfg(feature = "external")]
 pub(crate) async fn stores(
     db: &DatabaseConnection,
     clock: Arc<dyn TimeSource>,
@@ -228,14 +236,17 @@ pub(crate) async fn stores(
 }
 
 /// `seconds` since the Unix epoch, which every test time here is.
+#[cfg(feature = "external")]
 fn unix(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).unwrap_or(DateTime::<Utc>::MIN_UTC)
 }
 
 /// A clock set by hand in whole Unix seconds, over utils' `ManualClock` (#219): the tests count
 /// seconds, the stores read microseconds.
+#[cfg(feature = "external")]
 pub(crate) struct SecondsClock(aster_forge_utils::time::ManualClock);
 
+#[cfg(feature = "external")]
 impl SecondsClock {
     pub(crate) fn at(seconds: i64) -> Arc<Self> {
         Arc::new(Self(aster_forge_utils::time::ManualClock::new(unix(
@@ -253,6 +264,7 @@ impl SecondsClock {
     }
 }
 
+#[cfg(feature = "external")]
 impl TimeSource for SecondsClock {
     #[expect(
         clippy::disallowed_methods,

@@ -1,8 +1,10 @@
-//! How long a token lives ([`Lifetime`]) and how a code is shaped ([`CodePolicy`]).
+//! How long a token lives ([`Lifetime`]) and how a code is shaped (`CodePolicy`, feature `mfa`).
 
 use chrono::{DateTime, Utc};
 
-use crate::shared::setting::{CodeAttempts, CodeDigits, TokenTtl};
+use crate::shared::setting::TokenTtl;
+#[cfg(feature = "mfa")]
+use crate::shared::setting::{CodeAttempts, CodeDigits};
 
 /// How long a token is valid after the store issues it ([`TokenTtl`]), and optionally the
 /// latest expiry the caller allows ([`Self::not_after`]). The store reads its clock after its
@@ -48,7 +50,9 @@ impl Lifetime {
     }
 }
 
-/// The shape of an issued code: its [`CodeDigits`], its [`CodeAttempts`] and its [`Lifetime`].
+/// The shape of an issued code (feature `mfa`, the email codes): its [`CodeDigits`], its
+/// [`CodeAttempts`] and its [`Lifetime`].
+#[cfg(feature = "mfa")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CodePolicy {
     digits: CodeDigits,
@@ -56,6 +60,7 @@ pub struct CodePolicy {
     lifetime: Lifetime,
 }
 
+#[cfg(feature = "mfa")]
 impl CodePolicy {
     /// A policy of `digits` digits and `max_attempts` attempts, valid for `lifetime`.
     #[must_use]

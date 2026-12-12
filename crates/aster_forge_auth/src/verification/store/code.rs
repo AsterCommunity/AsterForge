@@ -1,4 +1,5 @@
-//! Codes: issuing one (never equal to the code it supersedes) and checking an input against it.
+//! Codes (feature `mfa`, the email codes): issuing an account's code (never equal to the code it
+//! supersedes) and checking an input against it.
 
 use sea_orm::sea_query::Expr;
 use sea_orm::{EntityTrait as _, QueryFilter as _};
@@ -14,55 +15,26 @@ use super::{
     ensure_locked, key, live, lock_existing, log_consumed, record, token, write_issue,
 };
 use crate::AuthTxn;
-use crate::stage::{Holder, Token};
+use crate::stage::{AccountHeld, Token};
 
 impl VerificationTokenStore {
-    /// Issues a code of `policy` for `purpose` and `subject`, superseding any token there. It
-    /// expires at `min(now + policy's lifetime, its not_after)` (microseconds,
-    /// [`Lifetime::not_after`](crate::verification::Lifetime::not_after) truncated to them), with `now` read from the store's
-    /// clock after the row lock.
+    /// Issues an account's code of `policy` for `purpose` and `target`, superseding any token
+    /// there. Mailed again to the same target (address and binding), the new code keeps the
+    /// attempts the one it replaces had left, so mailing again never adds attempts; a code for
+    /// another target starts with the policy's. `None` when none are left: nothing is written,
+    /// and only a new target (a new sign-in) gets a code. It expires at `now` plus the policy's
+    /// lifetime, `now` read from the store's clock after the row lock.
     ///
     /// Send the code only after the transaction call returned `Ok` (committed).
     ///
     /// # Errors
     ///
-    /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) for an account subject the transaction does
-    /// not hold; [`VerificationStoreError::InvalidEntry`](crate::verification::VerificationStoreError::InvalidEntry) when the lifetime's cap is not after
-    /// `now` (field [`VerificationField::NotAfter`](crate::verification::VerificationField::NotAfter));
-    /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database). Return the
-    /// error from the callback so the transaction rolls back; a timeout around this call too (see
-    /// the type's docs), or the commit could keep a dead placeholder row.
-    pub async fn issue_code_in<H: Holder>(
-        &self,
-        txn: &AuthTxn<'_, Token, H>,
-        purpose: &VerificationPurpose,
-        subject: &VerificationSubject,
-        target: Option<&VerificationTarget>,
-        policy: CodePolicy,
-    ) -> Result<IssuedCode> {
-        check_holder(txn, subject)?;
-        let db = &txn.transaction();
-        let ensured = ensure_locked(db, purpose, subject).await?;
-        self.write_code(
-            db,
-            ensured,
-            purpose,
-            subject,
-            target,
-            policy,
-            attempts(policy),
-        )
-        .await
-    }
-
-    /// [`Self::issue_code_in`] for an account's code mailed again to the same target (address and
-    /// binding): the new code keeps the attempts the one it replaces had left, so mailing again
-    /// never adds attempts. A code for another target starts with the policy's. `None` when none
-    /// are left: nothing is written, and only a new target (a new sign-in) gets a code.
-    #[cfg(feature = "mfa")]
+    /// `AccountNotHeld` for a subject the transaction does not hold, `InvalidEntry` when the
+    /// lifetime's cap is not after `now`, `Clock` and `Database`. Return the error from the
+    /// callback so the transaction rolls back.
     pub(crate) async fn reissue_code_in(
         &self,
-        txn: &AuthTxn<'_, Token, crate::stage::AccountHeld>,
+        txn: &AuthTxn<'_, Token, AccountHeld>,
         purpose: &VerificationPurpose,
         subject: &VerificationSubject,
         target: &VerificationTarget,
@@ -133,11 +105,7 @@ impl VerificationTokenStore {
             lifetime: policy.lifetime(),
         };
         let expires_at = write_issue(db, issue, now, token_hash, &issue_id).await?;
-        Ok(IssuedCode {
-            code,
-            issue_id,
-            expires_at,
-        })
+        Ok(IssuedCode { code, expires_at })
     }
 
     /// Checks `input` against the live code of `purpose` and `subject`: on a match the code is
@@ -148,38 +116,17 @@ impl VerificationTokenStore {
     /// **Commit after `Rejected`**: the spent attempt is a write of this transaction, so the
     /// attempt budget holds only if the callback returns `Ok` and the transaction commits.
     ///
+    /// It takes the account's own lock at any stage after it: the second-factor step checks an
+    /// email code at the `Mfa` stage, then completes the sign-in there. An account subject's rows
+    /// are locked only under that account's lock (every store checks the holder), so where they
+    /// sit in the lock order cannot deadlock two transactions.
+    ///
     /// # Errors
     ///
-    /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) for an account subject the transaction does
-    /// not hold; [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
-    pub async fn consume_code_in<H: Holder>(
-        &self,
-        txn: &AuthTxn<'_, Token, H>,
-        purpose: &VerificationPurpose,
-        subject: &VerificationSubject,
-        input: &str,
-    ) -> Result<CodeVerdict> {
-        self.consume_code(txn, purpose, subject, input).await
-    }
-
-    /// [`Self::consume_code_in`] for an account's own code, at any stage after its lock: the
-    /// second-factor step checks an email code at the `Mfa` stage, then completes the sign-in
-    /// there. An account subject's rows are locked only under that account's lock (every store
-    /// checks the holder), so where they sit in the lock order cannot deadlock two transactions.
-    #[cfg(feature = "mfa")]
+    /// `AccountNotHeld` for a subject the transaction does not hold, `Clock` and `Database`.
     pub(crate) async fn consume_account_code_in<S>(
         &self,
-        txn: &AuthTxn<'_, S, crate::stage::AccountHeld>,
-        purpose: &VerificationPurpose,
-        subject: &VerificationSubject,
-        input: &str,
-    ) -> Result<CodeVerdict> {
-        self.consume_code(txn, purpose, subject, input).await
-    }
-
-    async fn consume_code<S, H: Holder>(
-        &self,
-        txn: &AuthTxn<'_, S, H>,
+        txn: &AuthTxn<'_, S, AccountHeld>,
         purpose: &VerificationPurpose,
         subject: &VerificationSubject,
         input: &str,

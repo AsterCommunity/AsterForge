@@ -10,7 +10,7 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
     let store = ready_store(&db, clock.clone()).await;
     let reset = issue_link(&db, &store, ALICE, &RESET, None).await;
     issue_link(&db, &store, ALICE, &EMAIL_CHANGE, None).await;
-    issue_code(&db, &store, ALICE, 5).await;
+    issue_link(&db, &store, ALICE, &EMAIL_CODE, None).await;
     let bob = issue_link(&db, &store, BOB, &RESET, None).await;
 
     let revoked = as_account!(&db, ALICE, |subject, token| store
@@ -40,7 +40,10 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
 
     let removed = as_account!(&db, ALICE, |_subject, token| store.delete_account_in(token))
         .expect("delete account");
-    assert_eq!(removed, 2, "the email change link and the code");
+    assert_eq!(
+        removed, 2,
+        "the email change and email code purposes' links"
+    );
     assert_eq!(
         row_count(&db).await,
         0,
