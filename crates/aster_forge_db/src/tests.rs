@@ -601,3 +601,37 @@ async fn a_statement_the_server_refused_is_rolled_back() {
     );
     assert_eq!(error.kind(), crate::DbErrorKind::RolledBack, "{error:?}");
 }
+
+/// A row value the driver cannot read is told from a failed statement or connection.
+#[cfg(any(feature = "sqlite", feature = "postgres", feature = "mysql"))]
+#[test]
+fn row_decode_failures_are_told_from_statement_failures() {
+    use sea_orm::{DbErr, RuntimeErr};
+    use std::sync::Arc;
+
+    let query = |error: sea_orm::sqlx::Error| DbErr::Query(RuntimeErr::SqlxError(Arc::new(error)));
+    for error in [
+        query(sea_orm::sqlx::Error::ColumnDecode {
+            index: "\"attempt_count\"".to_owned(),
+            source: "out of range integral type conversion attempted".into(),
+        }),
+        query(sea_orm::sqlx::Error::Decode("bad time text".into())),
+        DbErr::Type("a null value in a column the type does not allow".to_owned()),
+    ] {
+        assert!(crate::is_row_decode_failure(&error), "{error:?}");
+    }
+    for error in [
+        query(sea_orm::sqlx::Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionReset,
+            "reset",
+        ))),
+        query(sea_orm::sqlx::Error::PoolTimedOut),
+        query(sea_orm::sqlx::Error::Protocol(
+            "unexpected message".to_owned(),
+        )),
+        DbErr::Custom("other".to_owned()),
+        DbErr::RecordNotFound("gone".to_owned()),
+    ] {
+        assert!(!crate::is_row_decode_failure(&error), "{error:?}");
+    }
+}

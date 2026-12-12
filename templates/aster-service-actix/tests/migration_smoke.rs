@@ -5,9 +5,11 @@ use sea_orm::{ConnectionTrait as _, Database};
 use sea_orm_migration::prelude::MigratorTrait;
 use sea_orm_migration::prelude::SchemaManager;
 
-const FORGE_TABLES: [&str; 5] = [
+const FORGE_TABLES: [&str; 7] = [
     "aster_forge_runtime_leases",
     "aster_forge_scheduled_tasks",
+    "aster_forge_tasks",
+    "aster_forge_task_lanes",
     "aster_forge_system_config",
     "aster_forge_mail_outbox",
     "aster_forge_audit_logs",
@@ -62,6 +64,8 @@ async fn forge_tables_come_from_their_own_migration_sets() {
     for entry in [
         "com.astercosm.forge.runtime/m20261204_000001_runtime_leases",
         "com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks",
+        "com.astercosm.forge.tasks/m20261211_000001_tasks",
+        "com.astercosm.forge.tasks/m20261211_000002_task_lanes",
         "com.astercosm.forge.mail/m20261204_000001_mail_outbox",
         "com.astercosm.forge.audit/m20261204_000001_audit_logs",
         "com.astercosm.forge.config/m20261204_000001_system_config",

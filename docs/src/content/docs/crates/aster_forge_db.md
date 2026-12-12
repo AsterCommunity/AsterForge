@@ -322,6 +322,8 @@ Forge 只重试整个事务：`transaction::with_transaction_retrying` / `with_t
 store 自己从数据库的返回推断出的冲突（插入时键被占、随后读不到那一行）没有驱动错误，用
 `DbError::Inferred { kind, what }`：`kind` 按驱动会给的分类填，`what` 是 store 写死的固定文本。
 
+
+`is_row_decode_failure(&sea_orm::DbErr)`（#695）区分“语句执行了、连接正常，但返回行里的某个值读不进它的 Rust 类型”（SQLx `ColumnDecode`/`Decode`，SeaORM `Type`/`TryIntoErr`：SQLite 列里超过 `i32::MAX` 的 int、解析不了的时间文本、PostgreSQL 的 `infinity`）和语句、连接、锁、约束失败。逐行读取的 store 可以据此把这一行当作坏行跳过，而不是整次读取失败（`aster_forge_tasks` 的 claim、purge、`find`、`list` 这样用）。**只用于读**：带 `RETURNING` 的写入返回同样的错误时，写入已经生效，只是返回的行解码失败，不能当作没写处理或重试。
 ### 驱动错误不进文本（#305、#261）
 
 驱动的错误文本会带出连接 URL（含凭据）、SQL 片段和约束拒绝的值（MySQL 的 duplicate entry）。`DbError`
