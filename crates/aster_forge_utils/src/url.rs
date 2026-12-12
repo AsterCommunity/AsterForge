@@ -539,6 +539,17 @@ impl PublicSiteOrigins {
         self.0
     }
 
+    /// Whether `origin` (normalized, as an `Origin` header normalizes) is one of these; default
+    /// ports compare equal to none. `aster_forge_auth`'s source check trusts exactly these once
+    /// any is configured.
+    #[must_use]
+    pub fn contains(&self, origin: &str) -> bool {
+        let origin = without_default_port(origin);
+        self.0
+            .iter()
+            .any(|configured| without_default_port(configured) == origin)
+    }
+
     /// The configured origin `request` names, else the first one; `None` when none is
     /// configured. Default ports compare equal to none (`https://a.test:443` is
     /// `https://a.test`). A `Host` that names no configured origin is never echoed: the answer is
@@ -568,17 +579,6 @@ impl PublicSiteOrigins {
     /// assert_eq!(PublicSiteOrigins::default().for_request(&request(Scheme::Https, "a.test")), None);
     /// # Ok::<(), aster_forge_utils::UtilsError>(())
     /// ```
-    /// Whether `origin` (normalized, as an `Origin` header normalizes) is one of these; default
-    /// ports compare equal to none. `aster_forge_auth`'s source check trusts exactly these once
-    /// any is configured.
-    #[must_use]
-    pub fn contains(&self, origin: &str) -> bool {
-        let origin = without_default_port(origin);
-        self.0
-            .iter()
-            .any(|configured| without_default_port(configured) == origin)
-    }
-
     #[must_use]
     pub fn for_request(&self, request: &RequestOrigin) -> Option<PublicOrigin> {
         self.0
@@ -1035,7 +1035,10 @@ mod tests {
     fn a_request_origin_compares_and_names_its_scheme_only() {
         let origin = RequestOrigin::of("https", "Forge.Example.com:443");
         assert!(origin.is("https://forge.example.com"));
-        assert!(origin.is("https://forge.example.com:443"), "default ports equal none");
+        assert!(
+            origin.is("https://forge.example.com:443"),
+            "default ports equal none"
+        );
         assert!(!origin.is("http://forge.example.com"));
         assert!(!origin.is("https://forge.example.com:8443"));
         assert_eq!(origin.scheme(), Some(crate::net::Scheme::Https));
@@ -1050,7 +1053,9 @@ mod tests {
     #[test]
     fn the_configured_origins_contain_an_origin_by_its_default_port_too() {
         let origins: PublicSiteOrigins =
-            r#"["https://forge.example.com", "http://lan.example.com:80"]"#.parse().unwrap();
+            r#"["https://forge.example.com", "http://lan.example.com:80"]"#
+                .parse()
+                .unwrap();
         assert!(origins.contains("https://forge.example.com"));
         assert!(origins.contains("https://forge.example.com:443"));
         assert!(origins.contains("http://lan.example.com"));

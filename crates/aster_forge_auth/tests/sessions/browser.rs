@@ -9,9 +9,9 @@ use aster_forge_auth::browser::{
     csrf_cookie_name,
 };
 use aster_forge_auth::cookies::{CookieIntent, CookiePrefix, CookieTransport};
+use aster_forge_auth::sessions::{Refresh, RefreshRefusal};
 use aster_forge_utils::net::{OriginFields, TrustedProxies};
 use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
-use aster_forge_auth::sessions::{Refresh, RefreshRefusal};
 
 use super::*;
 
@@ -163,8 +163,14 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
             ]
         );
     }
-    assert_eq!(csrf_cookie_name(transport(Scheme::Https)), "__Host-aster-forge-csrf");
-    assert_eq!(csrf_cookie_name(transport(Scheme::PlainHttp)), "aster-forge-csrf");
+    assert_eq!(
+        csrf_cookie_name(transport(Scheme::Https)),
+        "__Host-aster-forge-csrf"
+    );
+    assert_eq!(
+        csrf_cookie_name(transport(Scheme::PlainHttp)),
+        "aster-forge-csrf"
+    );
     let cleared: Vec<String> = browser
         .cleared()
         .iter()
@@ -179,6 +185,11 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
     close(database, db).await;
 }
 
+/// The credential `request` carries.
+async fn auth(browser: &BrowserSessions, request: BrowserRequest<'_>) -> BrowserAuth {
+    browser.authenticate(&request).await.expect("authenticate")
+}
+
 /// The access cookie authenticates; with an unsafe method only from a trusted source with the
 /// double-submit token. `Authorization: Bearer` needs neither, and the cookie wins over it.
 pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend) {
@@ -190,21 +201,21 @@ pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend
     let token = value_of(&header, "__Host-aster-forge-csrf");
     let access = value_of(&header, "__Host-aster-forge-access");
     let headers = [header.as_str()];
-    let auth = |request: BrowserRequest<'_>| {
-        let browser = browser.clone();
-        async move { browser.authenticate(&request).await.expect("authenticate") }
-    };
     assert!(matches!(
-        auth(request("GET", &headers, None, None, None)).await,
+        auth(&browser, request("GET", &headers, None, None, None)).await,
         BrowserAuth::Cookie(_)
     ));
     assert!(matches!(
-        auth(request("POST", &headers, Some(OWN), Some(token), None)).await,
+        auth(
+            &browser,
+            request("POST", &headers, Some(OWN), Some(token), None)
+        )
+        .await,
         BrowserAuth::Cookie(_)
     ));
     assert!(
         matches!(
-            auth(request("POST", &headers, None, Some(token), None)).await,
+            auth(&browser, request("POST", &headers, None, Some(token), None)).await,
             BrowserAuth::Cookie(_)
         ),
         "no source header: the token decides"
@@ -225,7 +236,7 @@ pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend
     ] {
         assert!(
             matches!(
-                auth(request("POST", &headers, origin, csrf, None)).await,
+                auth(&browser, request("POST", &headers, origin, csrf, None)).await,
                 BrowserAuth::Refused(found) if found == refused
             ),
             "{refused:?}"
@@ -233,13 +244,13 @@ pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend
     }
     let bearer = format!("Bearer {access}");
     assert!(matches!(
-        auth(request("POST", &[], None, None, Some(&bearer))).await,
+        auth(&browser, request("POST", &[], None, None, Some(&bearer))).await,
         BrowserAuth::Bearer(_)
     ));
     let stale = ["__Host-aster-forge-access=stale"];
     assert!(
         matches!(
-            auth(request("GET", &stale, None, None, Some(&bearer))).await,
+            auth(&browser, request("GET", &stale, None, None, Some(&bearer))).await,
             BrowserAuth::Anonymous
         ),
         "the cookie wins, dead or alive"
@@ -247,7 +258,7 @@ pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend
     let plain = ["aster-forge-access=whatever"];
     assert!(
         matches!(
-            auth(request("GET", &plain, None, None, None)).await,
+            auth(&browser, request("GET", &plain, None, None, None)).await,
             BrowserAuth::Anonymous
         ),
         "over HTTPS only the __Host- cookie counts"
@@ -340,7 +351,7 @@ pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backe
         forged.answer,
         SignOut::Rejected(BrowserRefusal::UntrustedSource)
     );
-    assert!(forged.cookies.is_empty());
+    assert_eq!(forged.cookies, []);
 
     let signed_out = later
         .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))

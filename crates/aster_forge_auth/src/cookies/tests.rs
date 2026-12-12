@@ -213,27 +213,39 @@ fn each_request_gets_the_attributes_of_the_origin_it_came_in_on() {
     // One install, an HTTPS and a LAN HTTP origin: each request its own attributes.
     let both = origins(&["https://drive.example.com", "http://192.168.1.10:8080"]);
     assert_eq!(
-        secure(request_origin(net::Scheme::Https, Some("drive.example.com")), &both),
+        secure(
+            request_origin(net::Scheme::Https, Some("drive.example.com")),
+            &both
+        ),
         "__Host-aster-forge-test-kind=v; Max-Age=300; Path=/; HttpOnly; SameSite=Lax; Secure"
     );
     assert_eq!(
-        secure(request_origin(net::Scheme::Http, Some("192.168.1.10:8080")), &both),
+        secure(
+            request_origin(net::Scheme::Http, Some("192.168.1.10:8080")),
+            &both
+        ),
         "aster-forge-test-kind=v; Max-Age=300; Path=/; HttpOnly; SameSite=Lax"
     );
     // A fresh install: the request's own scheme, never refused.
     let none = PublicSiteOrigins::default();
-    assert!(secure(request_origin(net::Scheme::Https, Some("a.example")), &none).ends_with("Secure"));
-    assert!(!secure(request_origin(net::Scheme::Http, Some("a.example")), &none).ends_with("Secure"));
-    // Behind a TLS-terminating proxy: the listener is HTTP, the browser's scheme is HTTPS.
-    let proxied = net::TrustedProxies::parse(&["10.0.0.0/8"]).expect("proxies").request_origin(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2)),
-        net::OriginFields {
-            scheme: net::Scheme::Http,
-            host: Some("internal:8080"),
-            forwarded_proto: Some("https"),
-            forwarded_host: Some("drive.example.com"),
-        },
+    assert!(
+        secure(request_origin(net::Scheme::Https, Some("a.example")), &none).ends_with("Secure")
     );
+    assert!(
+        !secure(request_origin(net::Scheme::Http, Some("a.example")), &none).ends_with("Secure")
+    );
+    // Behind a TLS-terminating proxy: the listener is HTTP, the browser's scheme is HTTPS.
+    let proxied = net::TrustedProxies::parse(&["10.0.0.0/8"])
+        .expect("proxies")
+        .request_origin(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2)),
+            net::OriginFields {
+                scheme: net::Scheme::Http,
+                host: Some("internal:8080"),
+                forwarded_proto: Some("https"),
+                forwarded_host: Some("drive.example.com"),
+            },
+        );
     assert!(secure(proxied, &both).ends_with("Secure"));
     // No `Host`: the first configured origin's scheme, plain with none.
     assert!(secure(request_origin(net::Scheme::Http, None), &both).ends_with("Secure"));
@@ -244,9 +256,16 @@ fn each_request_gets_the_attributes_of_the_origin_it_came_in_on() {
 fn a_cookie_set_on_one_origin_is_read_back_there_only() {
     let https_request = || request_origin(net::Scheme::Https, Some("drive.example.com"));
     let none = PublicSiteOrigins::default();
-    let set = CookieTransport::for_request(&https_request(), &none, prefix())
-        .render(&KIND.set(None, "v", FIVE_MINUTES));
-    let pair = set.as_str().split_once(';').map(|(pair, _)| pair).expect("a pair");
+    let set = CookieTransport::for_request(&https_request(), &none, prefix()).render(&KIND.set(
+        None,
+        "v",
+        FIVE_MINUTES,
+    ));
+    let pair = set
+        .as_str()
+        .split_once(';')
+        .map(|(pair, _)| pair)
+        .expect("a pair");
     let headers = [pair];
     let next = CookieTransport::for_request(&https_request(), &none, prefix());
     assert_eq!(CookieHeaders::new(&headers, next).one(KIND), Some("v"));

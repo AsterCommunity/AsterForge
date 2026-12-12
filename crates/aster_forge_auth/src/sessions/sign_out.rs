@@ -1,7 +1,7 @@
 //! Sign-out from the tokens a browser holds (#732): the session the access token names, or, the
 //! access token expired, the one its refresh token names.
 
-use aster_forge_db::transaction::{InTransaction as _, with_transaction};
+use aster_forge_db::transaction::with_transaction;
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
@@ -27,13 +27,13 @@ impl Sessions {
         access: Option<&str>,
         refresh: Option<&str>,
     ) -> Result<bool> {
-        let verifier = &self.tokens().verifier;
-        let verified = access
-            .and_then(|token| verifier.verify(token, AuthTokenType::Access).ok())
+        let tokens = &self.tokens().verifier;
+        let checked = access
+            .and_then(|token| tokens.verify(token, AuthTokenType::Access).ok())
             .or_else(|| {
-                refresh.and_then(|token| verifier.verify(token, AuthTokenType::Refresh).ok())
+                refresh.and_then(|token| tokens.verify(token, AuthTokenType::Refresh).ok())
             });
-        let Some(claims) = verified.map(|verified| verified.into_claims()) else {
+        let Some(claims) = checked.map(crate::tokens::VerifiedToken::into_claims) else {
             return Ok(false);
         };
         let Some(row) = session::Entity::find_by_id(claims.sid.as_str().to_owned())

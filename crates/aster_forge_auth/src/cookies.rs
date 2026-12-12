@@ -35,12 +35,18 @@ use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 /// scoped per host, and a host's `__Host-` and unprefixed names are two cookies, so each origin
 /// gets its own attributes: one install served at `https://drive.example.com` and
 /// `http://192.168.1.10` sets `Secure` cookies on the first and plain ones on the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CookieTransport {
+    scheme: Scheme,
+    prefix: &'static str,
+}
+
 /// Whether the request's browser came over HTTPS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scheme {
     /// Cookies are `Secure` and carry the `__Host-` prefix.
     Https,
-    /// Plain HTTP on some origin, the operator's choice: cookies are neither `Secure` nor
+    /// Plain HTTP, the operator's choice: cookies are neither `Secure` nor
     /// `__Host-` (browsers drop `Secure` cookies over plain HTTP, and `__Host-` requires it), so
     /// the prefix's guarantees are lost and they travel in clear.
     PlainHttp,
