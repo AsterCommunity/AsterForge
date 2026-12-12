@@ -2,6 +2,11 @@
 //! completion writes, read back with `statuses` and `events`, and what a completion whose claim
 //! moved on writes (nothing).
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::num::NonZeroU32;
 
 use aster_forge_api::IdCursor;
