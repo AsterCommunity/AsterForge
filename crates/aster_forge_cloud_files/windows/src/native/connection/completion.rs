@@ -67,19 +67,24 @@ pub(super) fn fail_preflight_request(
             reason = "a CFAPI callback returns nothing, so a failed completion has nowhere to go; \
                       CFAPI times the operation out"
         )]
-        let _ = preflight.acknowledge_inner(failure, false);
+        let _ = preflight.acknowledge_inner(PreflightVerdict::Deny(failure));
     }
+}
+
+/// The product's answer to a preflight callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreflightVerdict {
+    Approve,
+    Deny(WindowsFetchDataFailure),
 }
 
 pub(crate) fn complete_preflight(
     snapshot: &WindowsPreflightSnapshot,
-    failure: WindowsFetchDataFailure,
-    approved: bool,
+    verdict: PreflightVerdict,
 ) -> Result<()> {
-    let status = if approved {
-        STATUS_SUCCESS
-    } else {
-        failure_status(failure)
+    let status = match verdict {
+        PreflightVerdict::Approve => STATUS_SUCCESS,
+        PreflightVerdict::Deny(failure) => failure_status(failure),
     };
     let kind = match snapshot {
         WindowsPreflightSnapshot::ValidateData { .. } => PreflightKind::ValidateData,

@@ -25,7 +25,7 @@ use aster_forge_cloud_files_core::{
 };
 use aster_forge_cloud_files_linux::{
     LINUX_ROOT_INODE, LinuxAttributePolicy, LinuxCloudFilesError, LinuxFileAccess, LinuxInode,
-    LinuxInodeGeneration, LinuxInodeRecord, LinuxInodeTable, LinuxReadOnlyEngine,
+    LinuxInodeGeneration, LinuxInodeRecord, LinuxInodeTable, LinuxReadOnlyEngine, LinuxSyncScope,
     LinuxWritableEngine, LinuxWriteCommit, LinuxWriteOpenRequest, LinuxWriteSession,
     LinuxWriteSessionId, LinuxWritebackStore,
 };
@@ -484,7 +484,7 @@ impl LinuxWritebackStore for MemoryWritebackStore {
     async fn sync(
         &self,
         session: &LinuxWriteSessionId,
-        _data_only: bool,
+        _scope: LinuxSyncScope,
     ) -> StoreResult<Option<LinuxWriteCommit>> {
         let state = lock(&self.state);
         Self::active_generation(&state, session)?;
