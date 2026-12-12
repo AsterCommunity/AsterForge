@@ -22,7 +22,7 @@ use super::entity::task::{
     STATUS_TEXT_WIDTH,
 };
 use super::quarantine::Quarantine;
-use super::row::{StoredTask, state_columns, written};
+use super::row::{StoredTask, delete_locked, state_columns, update_locked, written};
 use super::{
     Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text, reading,
 };
@@ -510,15 +510,7 @@ pub(super) async fn write_transition(
     match task.state.next(event, now) {
         TaskTransition::Refused(refusal) => Ok(Applied::Refused { task, refusal }),
         TaskTransition::Purged => {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "one task row by its primary key, which the executor's read locked"
-            )]
-            let deleted = Entity::delete_many()
-                .filter(Column::Id.eq(id))
-                .exec(txn)
-                .await
-                .map_err(database)?;
+            let deleted = delete_locked(id).exec(txn).await.map_err(database)?;
             one_row(deleted.rows_affected)?;
             Ok(Applied::Purged)
         }
@@ -538,19 +530,11 @@ pub(super) async fn write_transition(
                 }
                 TaskQuarantine::No => {}
             }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "one task row by its primary key, which the executor's read locked"
-            )]
-            let mut update = Entity::update_many();
+            let mut update = update_locked(id);
             for (column, value) in set {
                 update = update.col_expr(column, value);
             }
-            let updated = update
-                .filter(Column::Id.eq(id))
-                .exec(txn)
-                .await
-                .map_err(database)?;
+            let updated = update.exec(txn).await.map_err(database)?;
             one_row(updated.rows_affected)?;
             Ok(Applied::Written {
                 task: StoredTask {
