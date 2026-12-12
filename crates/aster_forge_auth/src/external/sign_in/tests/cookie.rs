@@ -53,7 +53,7 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
         .flows
         .finish_callback(
             callback,
-            &profile("c1", Some("kim@mail.example"), false),
+            &profile("c1", Some("kim@mail.example"), EmailVerification::Unverified),
             &"callback",
         )
         .await
@@ -137,7 +137,7 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
         .flows
         .finish_callback(
             callback,
-            &profile("c3", Some("user4@example.com"), true),
+            &profile("c3", Some("user4@example.com"), EmailVerification::Verified),
             &"callback",
         )
         .await

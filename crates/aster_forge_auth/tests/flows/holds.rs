@@ -31,25 +31,20 @@ async fn stores_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hooks
     flows
 }
 
-/// Registers `username` with `email` in its own transaction on `db`: awaiting activation when
-/// `hold` (a taken address holds the name), else assumed (a taken address only claims it).
+/// Registers `username` with `email` in its own transaction on `db`, in `standing`: awaiting
+/// activation, a taken address holds the name; assumed, it only claims it.
 async fn register(
     db: &DatabaseConnection,
     flows: &AccountFlows<Hooks>,
     username: &str,
     email: &str,
-    hold: bool,
+    standing: NewStanding,
 ) -> Registered {
     let username = UsernamePolicy::ASCII_4_TO_16
         .parse(username)
         .expect("username");
     let email = NormalizedEmail::parse(email).expect("address");
     let password = hasher().hash_password("pw").await.expect("hash");
-    let standing = if hold {
-        NewStanding::AwaitingActivation
-    } else {
-        NewStanding::Assumed
-    };
     with_transaction(&AuthConnection::new(db), async |auth| {
         let new = NewRegistration {
             username: &username,
@@ -81,30 +76,30 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
 
     // A free address, then the name again.
     assert_eq!(
-        register(&world.db, &stores, "carol", "carol@example.com", true).await,
+        register(&world.db, &stores, "carol", "carol@example.com", NewStanding::AwaitingActivation).await,
         Registered::Account
     );
     assert_eq!(
-        register(&world.db, &stores, "carol", "carol2@example.com", true).await,
+        register(&world.db, &stores, "carol", "carol2@example.com", NewStanding::AwaitingActivation).await,
         Registered::UsernameTaken
     );
     // A taken address, then the name again: the same answer.
     assert_eq!(
-        register(&world.db, &stores, "bobby", taken, true).await,
+        register(&world.db, &stores, "bobby", taken, NewStanding::AwaitingActivation).await,
         Registered::NameHeld
     );
     assert_eq!(
-        register(&world.db, &stores, "bobby", "bobby@example.com", true).await,
+        register(&world.db, &stores, "bobby", "bobby@example.com", NewStanding::AwaitingActivation).await,
         Registered::UsernameTaken,
         "the hold answers as an account would"
     );
     // An assumed registration does not hold the name: the claim's placeholder holds nothing.
     assert_eq!(
-        register(&world.db, &stores, "dave", taken, false).await,
+        register(&world.db, &stores, "dave", taken, NewStanding::Assumed).await,
         Registered::NameHeld
     );
     assert_eq!(
-        register(&world.db, &stores, "dave", "dave@example.com", true).await,
+        register(&world.db, &stores, "dave", "dave@example.com", NewStanding::AwaitingActivation).await,
         Registered::Account,
         "a claim alone holds nothing"
     );
@@ -112,7 +107,7 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
     // keeps its name until the upkeep removes it.
     world.clock.set(at(T0 + 3600));
     assert_eq!(
-        register(&world.db, &stores, "bobby", "bobby@example.com", true).await,
+        register(&world.db, &stores, "bobby", "bobby@example.com", NewStanding::AwaitingActivation).await,
         Registered::UsernameTaken,
         "an expired hold counts until the upkeep deletes it"
     );
@@ -179,7 +174,7 @@ pub(super) async fn a_concurrent_create_of_a_held_name_waits(backend: Backend) {
     held.notified().await;
     let session = Session::of(&second).await.unwrap().expect("not SQLite");
     let mut task = tokio::spawn(async move {
-        let answer = register(&second, &second_stores, "bobby", "bobby@example.com", true).await;
+        let answer = register(&second, &second_stores, "bobby", "bobby@example.com", NewStanding::AwaitingActivation).await;
         second.close().await.expect("close");
         answer
     });
@@ -223,7 +218,7 @@ pub(super) async fn registrations_with_one_taken_address_do_not_deadlock(backend
                 &stores,
                 &format!("probe{index}"),
                 "user1@example.com",
-                true,
+                NewStanding::AwaitingActivation,
             )
             .await;
             conn.close().await.expect("close");

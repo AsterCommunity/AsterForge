@@ -99,7 +99,7 @@ pub(super) async fn a_reset_ends_a_pending_change(backend: Backend) {
     assert_eq!(pending_of(&world, 52).await, None);
     assert_eq!(
         *world.hooks.0.recovered.lock().expect("recovered"),
-        [(AccountId::new(52), false)]
+        [(AccountId::new(52), ResetCredentials::Kept)]
     );
     // The owner's review of what keeps access, done (a reset makes it due).
     world

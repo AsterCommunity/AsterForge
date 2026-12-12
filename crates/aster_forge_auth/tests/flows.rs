@@ -46,7 +46,8 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
     EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
+    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, ResetCredentials,
+    SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
 use aster_forge_auth::stage::Account as AccountStage;
@@ -154,7 +155,7 @@ struct Record {
     /// `admits_new_address_in` refuses every address.
     refuse_address: std::sync::atomic::AtomicBool,
     /// What `account_recovered_in` was told: the account, and whether its credentials went.
-    recovered: Mutex<Vec<(AccountId, bool)>>,
+    recovered: Mutex<Vec<(AccountId, ResetCredentials)>>,
     /// `may_administer_in` refuses every request.
     refuse_admin: std::sync::atomic::AtomicBool,
     /// `may_administer_in` refuses renames.

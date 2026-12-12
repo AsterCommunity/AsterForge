@@ -106,7 +106,14 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
     let codes = in_txn!(store, &db, ALICE, |auth| store
         .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<3>()))
     .expect("codes");
-    exactly_one_winner(&database, &db, &store, codes.codes()[0], true).await;
+    exactly_one_winner(
+        &database,
+        &db,
+        &store,
+        codes.codes()[0],
+        SecondFactorInput::RecoveryCode,
+    )
+    .await;
     assert_eq!(
         store
             .status(ALICE)

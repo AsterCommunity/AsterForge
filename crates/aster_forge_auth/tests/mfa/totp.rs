@@ -388,7 +388,7 @@ pub(super) async fn concurrent_verifications_of_one_code_have_one_winner(backend
         &db,
         &store,
         &raw_code_at(FIXED, T0 + 2 * STEP),
-        false,
+        SecondFactorInput::Totp,
     )
     .await;
     db.close().await.expect("close");

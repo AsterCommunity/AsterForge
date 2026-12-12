@@ -140,7 +140,11 @@ pub(super) async fn a_reset_sets_the_password(backend: Backend) {
     let PasswordReset::Reset(done) = confirm_reset(&flows, &link, NEW_PASSWORD).await else {
         panic!("a live link resets");
     };
-    assert!(!done.credentials_removed(), "a proven account keeps them");
+    assert_eq!(
+        done.credentials(),
+        ResetCredentials::Kept,
+        "a proven account keeps them"
+    );
     assert_eq!(done.first_factor().account(), AccountId::new(1));
     assert_eq!(done.first_factor().session_version().value(), 2);
     let after = account(&world, 1).await;
@@ -241,7 +245,7 @@ pub(super) async fn an_unproven_reset_removes_credentials(backend: Backend) {
     let PasswordReset::Reset(done) = confirm_reset(&flows, &link, NEW_PASSWORD).await else {
         panic!("a live link resets");
     };
-    assert!(done.credentials_removed());
+    assert_eq!(done.credentials(), ResetCredentials::Removed);
     assert_eq!(
         *world.hooks.0.credentials_removed.lock().expect("removed"),
         [AccountId::new(2)],
@@ -436,7 +440,7 @@ pub(super) async fn a_reset_proves_an_account_awaiting_activation(backend: Backe
     let PasswordReset::Reset(done) = confirm_reset(&flows, &link, NEW_PASSWORD).await else {
         panic!("a reset inside the window");
     };
-    assert!(done.credentials_removed());
+    assert_eq!(done.credentials(), ResetCredentials::Removed);
     let alice = find(&world, "alice").await.expect("alice");
     assert!(alice.standing().is_proven());
     assert_eq!(alice.registration_expires_at(), None, "out of its window");

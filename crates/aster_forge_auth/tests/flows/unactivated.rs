@@ -13,7 +13,9 @@ use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::activation::confirm;
-use super::registration::{Answer, PASSWORD, answer, find, mails_of, register_as, registered};
+use super::registration::{
+    Answer, PASSWORD, Product, answer, find, mails_of, register_as, registered,
+};
 use super::*;
 
 /// The username hold table.
@@ -692,7 +694,7 @@ pub(super) async fn a_hold_taken_while_placeholders_go_survives(backend: Backend
         .expect("the upkeep selected dave's placeholder");
     let running = start(worker);
     assert_eq!(
-        register_as(&world, &flows, "dave", "alice@example.com", false)
+        register_as(&world, &flows, "dave", "alice@example.com", Product::Commits)
             .await
             .expect("registered"),
         Answer::CheckYourMail,

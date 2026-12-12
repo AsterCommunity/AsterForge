@@ -425,6 +425,10 @@ impl RaceError {
     }
 }
 
+/// The factor a racing check submits its code as: `SecondFactorInput::Totp` or
+/// `SecondFactorInput::RecoveryCode`.
+type Factor = fn(&str) -> SecondFactorInput<'_>;
+
 /// One racing check in its own transaction on its own connection: the outcome (committed), or
 /// the structured error of any step (rolled back).
 async fn race(
@@ -432,14 +436,10 @@ async fn race(
     store: Stores,
     budget: Arc<SecondFactorBudget>,
     code: String,
-    recovery: bool,
+    factor: Factor,
 ) -> Result<SecondFactorOutcome, RaceError> {
     let first = one_factor(&db, &store, ALICE).await;
-    let input = if recovery {
-        SecondFactorInput::RecoveryCode(&code)
-    } else {
-        SecondFactorInput::Totp(&code)
-    };
+    let input = factor(&code);
     with_transaction(&AuthConnection::new(&db), async |auth| {
         check_in(&store, auth, &first, &budget, input)
             .await
@@ -466,7 +466,7 @@ async fn exactly_one_winner(
     db: &DatabaseConnection,
     store: &Stores,
     code: &str,
-    recovery: bool,
+    factor: Factor,
 ) {
     let budget = Arc::new(ample().await);
     let barrier = Arc::new(tokio::sync::Barrier::new(8));
@@ -482,7 +482,7 @@ async fn exactly_one_winner(
             );
             tokio::spawn(async move {
                 barrier.wait().await;
-                let result = race(db.clone(), store, budget, code, recovery).await;
+                let result = race(db.clone(), store, budget, code, factor).await;
                 db.close().await.expect("close");
                 result
             })

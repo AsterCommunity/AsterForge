@@ -174,7 +174,7 @@ pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backe
         "{error}"
     );
     clock.set(253_402_300_799 - i64::from(PENDING_TTL) + 1);
-    let error = insert_pending(&db, &store, &origin, &FlowHash::of("late"), false)
+    let error = insert_pending(&db, &store, &origin, &FlowHash::of("late"), Then::Commit)
         .await
         .expect_err("pending expiry past the stored range");
     assert!(

@@ -8,7 +8,7 @@ use super::*;
 pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await;
     let carol = account_by(&world, "carol@mail.example").await;
     world
         .db
@@ -21,7 +21,7 @@ pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backe
         .expect("awaiting activation");
     assert!(
         matches!(
-            finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+            finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
             ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
         ),
         "awaiting activation"
@@ -35,7 +35,7 @@ pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backe
         .await
         .expect("disabled");
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+        finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
         ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
     ));
     world
@@ -49,7 +49,7 @@ pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backe
         .expect("deleted");
     assert!(
         matches!(
-            finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+            finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
             ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
         ),
         "O54: a deleted account"
@@ -76,7 +76,7 @@ pub(super) async fn the_creation_judges_again(backend: Backend) {
                 .flows
                 .finish_callback(
                     callback,
-                    &profile("c1", Some("dana@mail.example"), true),
+                    &profile("c1", Some("dana@mail.example"), EmailVerification::Verified),
                     &"c1",
                 )
                 .await
@@ -124,7 +124,7 @@ pub(super) async fn a_taken_address_is_judged_again(backend: Backend) {
         let judged = scenario.arm("external_auth.create.judged").expect("arm");
         let create = scenario.spawn("create", {
             let world = world.clone();
-            let claims = profile(subject, Some(address), true);
+            let claims = profile(subject, Some(address), EmailVerification::Verified);
             async move { world.flows.finish_callback(flow, &claims, &"create").await }
         });
         let paused = judged.reached().await.expect("judged a creation");
@@ -169,7 +169,7 @@ pub(super) async fn exhausted_usernames_answer_try_again(backend: Backend) {
         .await
         .expect("alice taken");
     assert!(matches!(
-        finish(&world, &profile("u1", Some("erin@mail.example"), true)).await,
+        finish(&world, &profile("u1", Some("erin@mail.example"), EmailVerification::Verified)).await,
         ExternalSignIn::Rejected(ExternalRejection::TryAgain)
     ));
     assert!(world.product.0.created.lock().expect("created").is_empty());

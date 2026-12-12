@@ -137,7 +137,7 @@ impl AccountHooks for NoEmailCodes {
         &self,
         _txn: &AuthTxn<'_, Identity>,
         _account: &Account,
-        _credentials_removed: bool,
+        _credentials: aster_forge_auth::flows::ResetCredentials,
     ) -> impl Future<Output = Result<(), Never>> + Send {
         std::future::ready(Ok(()))
     }

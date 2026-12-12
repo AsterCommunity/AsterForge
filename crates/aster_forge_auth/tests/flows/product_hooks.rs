@@ -3,14 +3,6 @@
 
 use super::*;
 
-/// The answer of a product that allows when `allowed`.
-const fn permission(allowed: bool) -> Permission {
-    if allowed {
-        Permission::Allowed
-    } else {
-        Permission::Refused
-    }
-}
 
 impl AccountHooks for Hooks {
     type Error = HookFailed;
@@ -233,7 +225,11 @@ impl AccountHooks for Hooks {
                 .await
                 .map_err(|_| HookFailed { retryable: false })?;
             }
-            Ok(permission(!refused))
+            Ok(if refused {
+                Permission::Refused
+            } else {
+                Permission::Allowed
+            })
         }
     }
 
@@ -282,13 +278,13 @@ impl AccountHooks for Hooks {
         &self,
         _txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
         account: &Account,
-        credentials_removed: bool,
+        credentials: ResetCredentials,
     ) -> impl Future<Output = Result<(), HookFailed>> + Send {
         self.0
             .recovered
             .lock()
             .expect("recovered")
-            .push((account.id(), credentials_removed));
+            .push((account.id(), credentials));
         std::future::ready(Ok(()))
     }
 
