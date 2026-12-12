@@ -41,13 +41,13 @@ os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# With second factors (as AsterDrive adopts it): the MFA store, the verification tokens and
+# With second factors and invitations (as AsterDrive adopts it): the MFA store, the verification tokens and
 # cooldowns, the decision events, the account import and the account flows on SQLite, with every
 # Forge set migrated, so the schema snapshot check sees all of them.
 [[package.metadata.aster-forge.test]]
 name = "mfa"
 no-default-features = true
-features = ["mfa", "migrations", "test-support"]
+features = ["mfa", "invitations", "migrations", "test-support"]
 tests = ["lib", "mfa", "verification", "cooldown", "decision_events", "account_import", "flows"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
@@ -69,7 +69,7 @@ checks = ["test", "doctest", "clippy", "doc"]
 [[package.metadata.aster-forge.test]]
 name = "runtime"
 no-default-features = true
-features = ["mfa", "external"]
+features = ["mfa", "external", "invitations"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
@@ -119,7 +119,7 @@ toolchain = "msrv"
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = ["accounts", "mfa", "external", "migrations"]
+features = ["accounts", "mfa", "external", "invitations", "migrations"]
 
 [features]
 default = []
@@ -137,7 +137,7 @@ password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
 #   backoff, the lookup, one hash (a dummy for unknown accounts), then the account;
 # - one-time verification tokens and the cooldowns between sends (`verification`);
 # - the account flows (`flows`): resets, registration and activation, email changes,
-#   administration, deletion, invitations, with the product's part in `AccountHooks`, their mail
+#   administration, deletion, with the product's part in `AccountHooks`, their mail
 #   through the Forge outbox and their audit.
 # The migration sets come with `migrations`. Never selects a database TLS backend.
 accounts = [
@@ -177,6 +177,11 @@ mfa = ["accounts", "aster_forge_crypto/secret-envelope", "dep:percent-encoding"]
 # `external::store::migrations()` with `migrations`). Builds no provider driver: the product
 # enables the ones it uses on `aster_forge_external_auth`.
 external = ["accounts", "dep:aster_forge_external_auth"]
+# Invitations as a Forge flow (AsterDrive's invitations, #683): an administrator issues one, the
+# link goes only by mail, and accepting it creates the account with the address proven. The
+# flow, `FlowMail::Invitation`, `AdminRequest::Invite`, `AdminAction::Invite` and their audits.
+# The invitation table stays in the accounts domain without it (one schema per domain).
+invitations = ["accounts"]
 # The Forge migration sets of the enabled capabilities and the account import
 # (`accounts::import`), for the component that runs the migrations (a product's migration crate).
 migrations = [
@@ -194,7 +199,7 @@ test-support = ["accounts", "aster_forge_db/test-support"]
 login-backoff-redis-tests = ["accounts", "aster_forge_cache/redis"]
 # Test-only: the account, MFA, verification token and cooldown tables, the flows, external
 # sign-in and the account import on PostgreSQL and MySQL containers (needs Docker).
-database-container-tests = ["mfa", "external", "migrations", "test-support"]
+database-container-tests = ["mfa", "external", "invitations", "migrations", "test-support"]
 
 [dependencies]
 # `SortOrder` of the account list (`accounts`).

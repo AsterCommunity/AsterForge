@@ -3,7 +3,7 @@
 
 use aster_forge_auth::accounts::lifecycle::{AccountEvent, AdminAction};
 
-const EVENTS: [AccountEvent; 20] = [
+const EVENTS: &[AccountEvent] = &[
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -23,14 +23,16 @@ const EVENTS: [AccountEvent; 20] = [
     AccountEvent::CreatedThroughProvider,
     AccountEvent::ProvenThroughProvider,
     AccountEvent::IdentityLinked,
+    #[cfg(feature = "invitations")]
     AccountEvent::CreatedThroughInvitation,
 ];
 
 /// Every event, the administrative ones of each action included.
 pub(super) fn every_event() -> impl Iterator<Item = AccountEvent> {
     EVENTS
-        .into_iter()
-        .chain(AdminAction::ALL.into_iter().flat_map(|action| {
+        .iter()
+        .copied()
+        .chain(AdminAction::ALL.iter().copied().flat_map(|action| {
             [
                 AccountEvent::Administered(action),
                 AccountEvent::AdministrationRefused(action),

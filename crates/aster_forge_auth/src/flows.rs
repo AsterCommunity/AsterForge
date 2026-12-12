@@ -231,6 +231,7 @@ mod email_codes;
 mod error;
 mod execute;
 mod hooks;
+#[cfg(feature = "invitations")]
 mod invitation;
 mod password;
 mod policy;
@@ -253,10 +254,13 @@ pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRe
 #[cfg(feature = "mfa")]
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
+#[cfg(feature = "invitations")]
+pub use hooks::InvitationMail;
 pub use hooks::{
     AccountHooks, AddressNotice, AdminRequest, AuditedAccount, CodeMail, ExternalStepMail,
-    FlowAudit, FlowMail, InvitationMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
+    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
+#[cfg(feature = "invitations")]
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{

@@ -91,6 +91,7 @@ pub enum FlowMail<'a> {
     /// ([`AccountFlows::issue_invitation_in`](super::AccountFlows::issue_invitation_in)): no
     /// account yet. The mail is the only way the link leaves Forge, which is why accepting the
     /// invitation proves the address.
+    #[cfg(feature = "invitations")]
     Invitation(InvitationMail<'a>),
 }
 
@@ -108,6 +109,7 @@ impl FlowMail<'_> {
             Self::EmailCode(mail) => mail.account.email(),
             Self::SignInMethodAdded(notice) => notice.account.email(),
             Self::ExternalMailStep(mail) => mail.to,
+            #[cfg(feature = "invitations")]
             Self::Invitation(mail) => mail.to,
         }
     }
@@ -125,6 +127,7 @@ impl FlowMail<'_> {
             Self::EmailCode(mail) => mail.key,
             Self::SignInMethodAdded(notice) => notice.key,
             Self::ExternalMailStep(mail) => mail.key,
+            #[cfg(feature = "invitations")]
             Self::Invitation(mail) => mail.key,
         }
     }
@@ -140,9 +143,10 @@ impl FlowMail<'_> {
             | Self::AddressTaken(_)
             | Self::AddressInUse(_)
             | Self::EmailCode(_)
-            | Self::ExternalMailStep(_)
+            | Self::ExternalMailStep(_) => MailSupersede::Unsent,
             // A newer invitation to the address revoked the older one with its link.
-            | Self::Invitation(_) => MailSupersede::Unsent,
+            #[cfg(feature = "invitations")]
+            Self::Invitation(_) => MailSupersede::Unsent,
             Self::PasswordChanged(_)
             | Self::SecondFactorRemoved(_)
             | Self::EmailChanged(_)
@@ -191,6 +195,7 @@ impl AddressNotice<'_> {
 }
 
 /// An invitation's link, for [`FlowMail::Invitation`]. `Debug` hides the link and the address.
+#[cfg(feature = "invitations")]
 pub struct InvitationMail<'a> {
     pub(super) to: &'a str,
     pub(super) link: &'a LinkSecret,
@@ -198,6 +203,7 @@ pub struct InvitationMail<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "invitations")]
 impl InvitationMail<'_> {
     /// The invited address the link goes to.
     #[must_use]
@@ -219,6 +225,7 @@ impl InvitationMail<'_> {
     }
 }
 
+#[cfg(feature = "invitations")]
 impl std::fmt::Debug for InvitationMail<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -471,6 +478,7 @@ pub enum AuditedAccount<'a> {
     /// The address a refused invitation would have invited
     /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Invite`): no account has it;
     /// name it by the address.
+    #[cfg(feature = "invitations")]
     NotInvited(&'a NormalizedEmail),
 }
 
@@ -481,7 +489,9 @@ impl AuditedAccount<'_> {
         match self {
             Self::Live(account) => Some(account.id()),
             Self::Deleted(account) => Some(account.id()),
-            Self::NotCreated(_) | Self::NotInvited(_) => None,
+            Self::NotCreated(_) => None,
+            #[cfg(feature = "invitations")]
+            Self::NotInvited(_) => None,
         }
     }
 }
@@ -527,6 +537,7 @@ pub enum AdminRequest<'a> {
     },
     /// Invite `email` (`AccountFlows::issue_invitation_in`). Revoking an invitation asks nothing:
     /// it only takes access away, so the product's route guard is enough.
+    #[cfg(feature = "invitations")]
     Invite {
         /// The address to invite.
         email: &'a NormalizedEmail,

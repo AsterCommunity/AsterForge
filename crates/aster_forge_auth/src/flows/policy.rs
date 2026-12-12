@@ -5,13 +5,16 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
-use crate::verification::{Allowance, CodePolicy, Lifetime, TokenTtl, VerificationPurpose};
+#[cfg(feature = "invitations")]
+use crate::verification::TokenTtl;
+use crate::verification::{Allowance, CodePolicy, Lifetime, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.password-reset"));
 /// The purpose of invitation links, and of the allowance of invitation mails per address.
 /// Crate-private: no product names it (the invitation flows are its only users).
+#[cfg(feature = "invitations")]
 pub(crate) const INVITATION: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.invitation"));
 /// The purpose of activation links and their allowance.
@@ -136,6 +139,7 @@ pub struct FlowPolicy {
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
     registration_window: RegistrationWindow,
+    #[cfg(feature = "invitations")]
     invitation_lifetime: TokenTtl,
 }
 
@@ -143,6 +147,7 @@ pub struct FlowPolicy {
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
 
 /// The invitation lifetime of a [`FlowPolicy`] that does not set one: seven days.
+#[cfg(feature = "invitations")]
 pub(crate) const DEFAULT_INVITATION_LIFETIME: TokenTtl = TokenTtl::secs::<604_800>();
 
 /// The registration window of a [`FlowPolicy`] that does not set one: one day.
@@ -174,6 +179,7 @@ impl FlowPolicy {
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
             registration_window: DEFAULT_REGISTRATION_WINDOW,
+            #[cfg(feature = "invitations")]
             invitation_lifetime: DEFAULT_INVITATION_LIFETIME,
         }
     }
@@ -192,12 +198,14 @@ impl FlowPolicy {
     /// This policy with another invitation lifetime (seven days otherwise):
     /// how long an invitation, and its link, wait for the invitee. An issue takes the lifetime
     /// of the policy at its moment; a later change leaves the end it was given.
+    #[cfg(feature = "invitations")]
     #[must_use]
     pub fn with_invitation_lifetime(mut self, lifetime: TokenTtl) -> Self {
         self.invitation_lifetime = lifetime;
         self
     }
 
+    #[cfg(feature = "invitations")]
     pub(super) const fn invitation_lifetime(&self) -> TokenTtl {
         self.invitation_lifetime
     }

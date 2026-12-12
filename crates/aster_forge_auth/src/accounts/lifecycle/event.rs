@@ -27,6 +27,7 @@ pub enum Event<'a> {
     /// [`super::State::Absent`] only. Only the mail to the invited address carried the link, so
     /// opening it proved that mailbox: the address starts proven. The invitation itself has a
     /// lifecycle of its own ([`super::invitation`]).
+    #[cfg(feature = "invitations")]
     AcceptInvitation,
     /// A batch of administrative changes (`AccountFlows::administer_in`).
     Administer(AdminBatch<'a>),

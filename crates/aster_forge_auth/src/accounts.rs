@@ -76,7 +76,9 @@ pub use held::{
     AccountLock, AdminActor, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount,
     NewlyCreated, TakenAddress,
 };
+#[cfg(feature = "invitations")]
 pub(crate) use invitations::LockedInvitation;
+#[cfg(feature = "invitations")]
 pub use invitations::{Invitation, InvitationId};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,

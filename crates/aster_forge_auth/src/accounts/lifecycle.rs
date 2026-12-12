@@ -26,6 +26,7 @@
 mod audit;
 mod effect;
 mod event;
+#[cfg(feature = "invitations")]
 pub mod invitation;
 mod next;
 mod state;

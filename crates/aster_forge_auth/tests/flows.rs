@@ -855,6 +855,7 @@ mod events;
 use events::every_event;
 #[path = "flows/holds.rs"]
 mod holds;
+#[cfg(feature = "invitations")]
 #[path = "flows/invitations.rs"]
 mod invitations;
 #[path = "flows/losses.rs"]
