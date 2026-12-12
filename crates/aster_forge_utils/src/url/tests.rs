@@ -438,12 +438,13 @@ fn the_configured_origins_contain_an_origin_by_its_default_port_too() {
 
 #[test]
 fn the_configured_scheme_is_the_one_at_the_request_s_host() {
+    use crate::net::Scheme::{Http, Https};
+
     let origins: PublicSiteOrigins =
         r#"["https://drive.example.com", "http://lan.box:8080", "https://dual.example.com", "http://dual.example.com"]"#
             .parse()
             .unwrap();
     let scheme = |scheme, host| origins.scheme_for(&RequestOrigin::of(scheme, host));
-    use crate::net::Scheme::{Http, Https};
     // The host decides, whatever scheme the request reads as.
     assert_eq!(scheme("http", Some("drive.example.com")), Some(Https));
     assert_eq!(scheme("https", Some("Drive.Example.com:443")), Some(Https));
