@@ -208,7 +208,8 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
     let CredentialOutcome::Accepted(accepted) = outcome else {
         panic!("{outcome:?}");
     };
-    assert!(format!("{accepted:?}").contains("needs_rehash: true"));
+    let (_, hashes) = admit_counting(&verifier, accepted).await;
+    assert_eq!(hashes, 1, "the outdated hash is replaced");
 }
 
 #[tokio::test]

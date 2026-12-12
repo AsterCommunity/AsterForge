@@ -1,6 +1,8 @@
 //! A password login's admission for Forge's accounts ([`LoginStore`] for [`AccountStore`]), and
 //! the sign-in rule it shares with the locked sign-in.
 
+use std::future::Future;
+
 use super::lifecycle::{self, Decision, Effects, Event, Live, Reason, SessionOrigin, State};
 use super::{AccountStore, AccountStoreError, LoginAccount, Result, rows};
 use crate::credentials::{LoginStore, PasswordHash};
@@ -33,8 +35,15 @@ impl LoginStore<LoginAccount> for AccountStore {
     type Refusal = Reason;
     type Error = AccountStoreError;
 
-    fn refusal(&self, login: &LoginAccount) -> Result<Option<Reason>> {
-        sign_in_refusal(self.live_unlocked(&login.account)?, SessionOrigin::SignIn)
+    /// Decided at once on the account as read: no statement.
+    fn refusal(
+        &self,
+        login: &LoginAccount,
+    ) -> impl Future<Output = Result<Option<Reason>>> + Send {
+        std::future::ready(
+            self.live_unlocked(&login.account)
+                .and_then(|live| sign_in_refusal(live, SessionOrigin::SignIn)),
+        )
     }
 
     /// One statement outside any transaction, while the hash is the one `login` was read with;

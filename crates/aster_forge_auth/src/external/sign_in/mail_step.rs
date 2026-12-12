@@ -591,7 +591,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         match self.stores.identities.link_in(held.auth(), new).await? {
             LinkOutcome::Linked(_) => Ok((
                 MailStepConfirmation::SignedIn {
-                    first_factor: FirstFactor::provider(held.account()),
+                    first_factor: FirstFactor::established(held.account()),
                     return_path: flow.return_path.clone(),
                 },
                 Some(consumed),

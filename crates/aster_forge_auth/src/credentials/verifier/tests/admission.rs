@@ -115,7 +115,6 @@ async fn an_admitted_login_replaces_an_outdated_hash() {
     let verifier = verifier(16).await;
     let store = Arc::new(Store::default());
     let accepted = accepted(&verifier, alice()).await;
-    assert!(format!("{accepted:?}").contains("needs_rehash: true"));
     let (admission, hashes) = admit(&verifier, accepted, &store).await;
     let Admission::Admitted(admitted) = admission else {
         panic!("{admission:?}");

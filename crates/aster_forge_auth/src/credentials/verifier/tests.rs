@@ -19,6 +19,7 @@ use aster_forge_crypto::{
 };
 
 use super::*;
+use crate::credentials::{Admission, Admitted, LoginStore};
 use aster_forge_db::testing::interleave::{Scenario, ScenarioTask};
 use aster_forge_utils::time::ManualClock;
 
@@ -130,6 +131,58 @@ fn hold(
     scenario.spawn("holder", async move {
         hasher.verify_password("password", "no hash").await
     })
+}
+
+/// A store that admits every login and replaces every hash, for any account type.
+struct Admitting;
+
+impl<A> LoginStore<A> for Admitting {
+    type Refusal = Infallible;
+    type Error = Infallible;
+
+    fn refusal(
+        &self,
+        _: &A,
+    ) -> impl Future<Output = Result<Option<Infallible>, Infallible>> + Send {
+        std::future::ready(Ok(None))
+    }
+
+    fn replace_hash(
+        &self,
+        _: &A,
+        _: &PasswordHash,
+    ) -> impl Future<Output = Result<(), Infallible>> + Send {
+        std::future::ready(Ok(()))
+    }
+}
+
+/// Admits `accepted` through a store that admits every login: the admitted login, and how many
+/// hashes the admission ran (counted at the hash budget's permit, [`PERMIT_ACQUIRED`]).
+pub(super) async fn admit_counting<P, A>(
+    verifier: &CredentialVerifier<P>,
+    accepted: VerifiedCredential<A, P::Identifier>,
+) -> (Admitted<A, P::Identifier>, usize)
+where
+    P: IdentifierParser + Clone + Send + Sync + 'static,
+    P::Identifier: Send + 'static,
+    A: Send + 'static,
+{
+    let scenario = Scenario::new();
+    let permit = scenario.arm(PERMIT_ACQUIRED).unwrap();
+    permit.pass(usize::MAX);
+    let verifier = verifier.clone();
+    let admission = scenario
+        .spawn("admit", async move {
+            verifier.admit(accepted, &Admitting).await.unwrap()
+        })
+        .join()
+        .await
+        .unwrap();
+    let admitted = match admission {
+        Admission::Admitted(admitted) => admitted,
+        Admission::Refused(never) => match never {},
+    };
+    (admitted, permit.hits())
 }
 
 struct Fixture {

@@ -146,8 +146,16 @@ pub enum CredentialOutcome<A, I> {
     },
 }
 
-/// An account whose password matched, not yet admitted: the product checks it, then
-/// [`CredentialVerifier::admit`] is the only way to the account. `Debug` hides the account, the
+/// An account whose password matched, not yet admitted: opaque to the product, whose checks run
+/// in its [`LoginStore`]. [`CredentialVerifier::admit`] is the only way to the account.
+///
+/// A product that skips the admission has no account to use:
+///
+/// ```compile_fail,E0624
+/// fn peek<A, I>(accepted: &aster_forge_auth::credentials::VerifiedCredential<A, I>) -> &A {
+///     accepted.account()
+/// }
+/// ``` `Debug` hides the account, the
 /// login identifier and the password: the product's account type may print its login and
 /// password hash.
 pub struct VerifiedCredential<A, I> {
@@ -170,17 +178,11 @@ impl<A, I> std::fmt::Debug for VerifiedCredential<A, I> {
 }
 
 impl<A, I> VerifiedCredential<A, I> {
-    /// The account the product looked up, for the product's own checks before
-    /// [`CredentialVerifier::admit`], which alone hands it out.
-    #[must_use]
-    pub const fn account(&self) -> &A {
+    /// The account as the lookup read it, for the account flows' own password checks (an
+    /// activation, a password change), which admit no login. Products have no way to it but
+    /// [`CredentialVerifier::admit`].
+    pub(crate) const fn account(&self) -> &A {
         &self.account
-    }
-
-    /// The parsed identifier the account was looked up by.
-    #[must_use]
-    pub const fn identifier(&self) -> &I {
-        &self.identifier
     }
 }
 
@@ -237,15 +239,18 @@ impl CredentialRejectionReason {
     }
 }
 
-/// Infrastructure failures of [`CredentialVerifier::verify`]. Nothing is
-/// recorded in the backoff when one occurs. Each variant displays fixed text;
+/// Infrastructure failures of [`CredentialVerifier::verify`] and
+/// [`CredentialVerifier::admit`]. Nothing is recorded in the backoff when one
+/// occurs; `admit` returns only [`Self::Lookup`], when its store could not
+/// decide (an outdated hash that could not be upgraded is logged, never
+/// returned). Each variant displays fixed text;
 /// driver and library messages stay in [`source`](std::error::Error::source)
 /// for logs and never reach `Display`.
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError<E> {
     /// The product's lookup failed, or in [`CredentialVerifier::admit`] its
-    /// [`LoginStore`]; its error is carried unchanged as the source. `Display`
-    /// is this fixed text and never includes it.
+    /// [`LoginStore::refusal`]; its error is carried unchanged as the source.
+    /// `Display` is this fixed text and never includes it.
     #[error("credential lookup failed")]
     Lookup(#[source] E),
     /// Password verification could not run (the hash worker is closed or
@@ -297,13 +302,15 @@ impl<E> CredentialError<E> {
 ///    account's hash, or against a dummy hash (made with the same policy) when
 ///    there is no account, no local password or an unusable stored hash, on
 ///    one queued permit, so every account-dependent path costs one hash.
-/// 4. Only an accepted password hands the account back
-///    ([`CredentialOutcome::Accepted`]); the product checks account state
-///    (disabled, unactivated, MFA) afterwards, so state is never observable
-///    without the password. Every rejection is the same opaque
+/// 4. An accepted password gives an opaque [`VerifiedCredential`]
+///    ([`CredentialOutcome::Accepted`]); the account comes out only through
+///    [`CredentialVerifier::admit`], whose [`LoginStore`] judges its state
+///    (disabled, unactivated, the product's own checks) first, so state is never
+///    observable without the password, and a refused account's right password
+///    costs no more than a wrong one. Every rejection is the same opaque
 ///    [`CredentialRejection`], whose reason is for audit and metrics only.
 /// 5. A rejection of a parsed identifier records a backoff failure, an
-///    acceptance a success, before the product's state checks.
+///    acceptance a success, before the admission.
 ///
 /// Accepted residual risk: a stored hash made with older, cheaper (or
 /// costlier) Argon2 parameters is verified with those parameters, so its

@@ -176,7 +176,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         if verified.id() != id {
             return Ok(Activation::LinkNotValid);
         }
-        let first_factor = FirstFactor::after_activation(&verified);
+        let first_factor = FirstFactor::established(&verified);
         let version = verified.session_version();
         let activated = with_transaction_retrying(
             &AuthConnection::new(inner.db()),

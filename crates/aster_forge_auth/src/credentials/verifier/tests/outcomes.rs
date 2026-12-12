@@ -13,14 +13,15 @@ async fn the_right_password_hands_back_the_account_whatever_its_state() {
     for (identifier, id) in [("alice", 1), (" ALICE ", 1), ("dora", 2)] {
         match fixture.verify(identifier, "right horse").await {
             CredentialOutcome::Accepted(verified) => {
-                assert_eq!(verified.account().id, id);
+                let (admitted, hashes) = admit_counting(&fixture.verifier, verified).await;
+                assert_eq!(admitted.account().id, id);
                 assert_eq!(
-                    verified.identifier().canonical(),
+                    admitted.identifier().canonical(),
                     identifier.trim().to_lowercase()
                 );
-                assert!(format!("{verified:?}").contains("needs_rehash: false"));
-                // State is the product's to check, only now.
-                assert_eq!(verified.account().disabled, id == 2);
+                assert_eq!(hashes, 0, "a current hash");
+                // State is the store's to judge, at the admission.
+                assert_eq!(admitted.account().disabled, id == 2);
             }
             other => panic!("{identifier}: {other:?}"),
         }

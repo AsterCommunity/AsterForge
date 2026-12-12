@@ -194,7 +194,8 @@ async fn legacy_parameter_hashes_cost_their_own_parameters_an_accepted_residual_
     let CredentialOutcome::Accepted(accepted) = outcome else {
         panic!("{outcome:?}");
     };
-    assert!(format!("{accepted:?}").contains("needs_rehash: true"));
+    let (_, hashes) = admit_counting(&verifier, accepted).await;
+    assert_eq!(hashes, 1, "the legacy-parameter hash is replaced");
     assert_eq!(permits, 1);
 }
 

@@ -233,6 +233,94 @@ pub(super) async fn the_admission_is_the_sign_in_rule(backend: Backend) {
     close(database, db).await;
 }
 
+/// The admission end to end on the account table (#801): a hash stored at m=8, verified under a
+/// verifier at m=16 and admitted, is replaced in the row by one of the same password at m=16. A
+/// login whose access review is due is refused in the same setup, its row untouched.
+pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
+    use aster_forge_auth::credentials::{
+        Admission, CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
+        PasswordHashConcurrency, PasswordHashRuntime,
+    };
+    use aster_forge_crypto::{
+        PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+    };
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let stronger = PasswordHashRuntime::with_policy(
+        PasswordHashConcurrency::new::<1>(),
+        PasswordHashPolicy::new(
+            PasswordHashWorkFactor::new(16, 1, 1, 32).expect("work factor"),
+            PasswordHashVerificationLimits::new(64, 1, 1, 32).expect("limits"),
+        )
+        .expect("policy"),
+    );
+    let verifier = CredentialVerifier::new(stronger.clone(), LoginBackoff::disabled(), POLICY)
+        .await
+        .expect("verifier");
+    let accepted = async || {
+        let outcome = verifier
+            .verify(
+                CredentialAttempt {
+                    identifier: "alice",
+                    password: "pw",
+                    source: aster_forge_utils::net::TrustedProxies::default()
+                        .client_address("192.0.2.1".parse().expect("address"), []),
+                },
+                |identifier: &LoginIdentifier| {
+                    let (store, db, identifier) = (store.clone(), db.clone(), identifier.clone());
+                    async move { store.find_login_in(&db, &identifier).await }
+                },
+            )
+            .await
+            .expect("verify");
+        let CredentialOutcome::Accepted(accepted) = outcome else {
+            panic!("the right password: {outcome:?}");
+        };
+        accepted
+    };
+    let stored = stored_hash(&db, alice.id()).await.expect("a hash");
+    assert!(stored.contains("$m=8,"), "{stored}");
+
+    let review = |due: bool| {
+        format!(
+            "UPDATE {TABLE} SET access_review_due = {due} WHERE id = {}",
+            alice.id()
+        )
+    };
+    execute(&db, &review(true)).await;
+    let admission = verifier
+        .admit(accepted().await, &store)
+        .await
+        .expect("admit");
+    assert!(
+        matches!(admission, Admission::Refused(Reason::AccessReviewInProgress)),
+        "{admission:?}"
+    );
+    assert_eq!(
+        stored_hash(&db, alice.id()).await.as_deref(),
+        Some(stored.as_str()),
+        "a refused login writes nothing"
+    );
+
+    execute(&db, &review(false)).await;
+    let admission = verifier
+        .admit(accepted().await, &store)
+        .await
+        .expect("admit");
+    let Admission::Admitted(admitted) = admission else {
+        panic!("{admission:?}");
+    };
+    assert_eq!(admitted.account().account().id(), alice.id());
+    let upgraded = stored_hash(&db, alice.id()).await.expect("a hash");
+    assert!(upgraded.contains("$m=16,"), "{upgraded}");
+    let check = stronger
+        .verify_password("pw", &upgraded)
+        .await
+        .expect("verify");
+    assert!(check.is_valid() && !check.needs_rehash(), "the same password, now current");
+    close(database, db).await;
+}
+
 /// No lookup, lock or write sees a deleted account: it is unknown to each. Only `any_ever_in`
 /// counts it, its username stays taken, and its address is free.
 pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backend) {
