@@ -74,7 +74,8 @@ pub struct MailOutboxCreate {
 /// have no such condition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailSupersede {
-    /// The mail replaces nothing: an invitation, a notice, any mail each of which matters.
+    /// The mail replaces nothing: a notice, any mail each of which matters (Forge's invitation
+    /// mail replaces the unsent one to its address: a newer invitation revoked the older).
     Never,
     /// The mail replaces the unsent mails of its purpose to its recipient: a verification link
     /// or code mailed again makes the older one obsolete.
