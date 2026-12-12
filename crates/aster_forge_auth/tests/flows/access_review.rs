@@ -21,7 +21,6 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::admin::{LIFETIMES, budget, find_account, mfa, notices, sessions, sign_in, step};
 use super::admin::{administer, administer_as, temporary_password};
-use aster_forge_auth::stage::Mfa;
 
 use super::password::change;
 use super::password_others::with_totp;
@@ -820,7 +819,7 @@ async fn sign_in_by_with_code(
         let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
         let SignInDecision::Completed(signed_in) = store
             .second_factor_in(
-                pending.advance::<Mfa>(),
+                pending,
                 SecondFactorInput::Totp(&code),
                 &budget,
                 &email_codes,

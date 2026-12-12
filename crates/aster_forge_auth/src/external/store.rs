@@ -45,6 +45,7 @@ pub use migrations::{legacy, migrations};
 
 pub(crate) use entity::{identity, login_flow, pending_flow};
 pub(crate) use flows::ExternalAuthFlowStore;
+pub(crate) use identities::delete_account_identities_in;
 
 /// The external auth domain: the name of its migration set, the prefix of its migration entries
 /// (`com.astercosm.forge.external_auth/<entry>`) and the stores' `ForgeStore::DOMAIN`.

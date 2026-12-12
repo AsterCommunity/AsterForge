@@ -13,9 +13,10 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
 use super::policy::EMAIL_CODE;
+use crate::Precedes;
 use crate::accounts::{Account, AccountStoreError, EmailStanding};
 use crate::sign_in::{Continued, EmailCodes, PendingSignIn, SignInPurpose};
-use crate::stage::{Cooldown, Flow, Token};
+use crate::stage::{Cooldown, Flow, Mfa, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
 };
@@ -51,28 +52,27 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// `MfaStore::second_factor_in`: for a new session or a continued sign-in (never a
     /// confirmation in place), of an account whose address is assumed or proven (never unchecked
     /// or awaiting: a code is only mailed to an address someone vouched for), when the product's
-    /// [`AccountHooks::email_code_factor_in`] says so. Read under the account's lock, at the
-    /// `Flow` stage, before the step. It is the only way to the `EmailCodes` the step takes, so the
+    /// [`AccountHooks::email_code_factor_in`] says so. Read under the account's lock, before the
+    /// step, with the sign-in as the product holds it. It is the only way to the `EmailCodes` the step takes, so the
     /// step always runs with the product's answer: a product without email codes returns `false`
     /// from the hook.
     ///
     /// ```ignore
-    /// let pending = pending.advance::<Flow>();
     /// let email_codes = flows.email_codes_in(&pending).await?;
     /// let decision = mfa
-    ///     .second_factor_in(pending.advance(), input, &budget, &email_codes)
+    ///     .second_factor_in(pending, input, &budget, &email_codes)
     ///     .await?;
     /// ```
     ///
     /// # Errors
     ///
     /// [`FlowError::Hook`] when the hook failed; return it so the transaction rolls back.
-    pub async fn email_codes_in<P: SignInPurpose>(
+    pub async fn email_codes_in<S: Precedes<Mfa>, P: SignInPurpose>(
         &self,
-        pending: &PendingSignIn<'_, Flow, P>,
+        pending: &PendingSignIn<'_, S, P>,
     ) -> Result<EmailCodes<'_>, FlowError<H::Error>> {
         let (account, sign_in) = (pending.account().id(), pending.id());
-        if !PendingSignIn::<'_, Flow, P>::takes_email_codes()
+        if !PendingSignIn::<'_, S, P>::takes_email_codes()
             || !self.has_email_codes_in(pending).await?
         {
             return Ok(EmailCodes::not_offered(account, sign_in));
@@ -171,9 +171,9 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Whether email codes are a second factor of `pending`'s account: an address someone vouched
     /// for, and the product's word.
-    async fn has_email_codes_in<P>(
+    async fn has_email_codes_in<S, P>(
         &self,
-        pending: &PendingSignIn<'_, Flow, P>,
+        pending: &PendingSignIn<'_, S, P>,
     ) -> Result<bool, FlowError<H::Error>> {
         let account = pending.account();
         if !matches!(
@@ -184,7 +184,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         }
         self.inner
             .hooks
-            .email_code_factor_in(pending.auth(), account)
+            .email_code_factor_in(pending.auth().transaction(), account)
             .await
             .map_err(FlowError::Hook)
     }

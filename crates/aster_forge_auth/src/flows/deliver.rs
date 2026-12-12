@@ -326,7 +326,7 @@ impl<H: AccountHooks> Inner<H> {
         let hooks = &self.hooks;
         progress.reach(Stage::Profile);
         let Some(profile) = hooks
-            .lock_profile_in(held.auth(), &account)
+            .lock_profile_in(held.auth().transaction(), &account)
             .await
             .map_err(FlowError::Hook)?
         else {
@@ -334,7 +334,7 @@ impl<H: AccountHooks> Inner<H> {
         };
         progress.reach(Stage::Admission);
         if !hooks
-            .admits_in(held.auth(), &account, &profile, flow)
+            .admits_in(held.auth().transaction(), &account, &profile, flow)
             .await
             .map_err(FlowError::Hook)?
         {

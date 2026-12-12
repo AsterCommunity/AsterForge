@@ -104,8 +104,8 @@ pub(super) async fn a_totp_account_needs_its_second_factor(backend: Backend) {
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     adopt_fixed(&db, &store, ALICE).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     let recovery = codes.codes()[0].to_owned();
     let alice = account(&store, &db, ALICE).await;
@@ -501,8 +501,8 @@ pub(super) async fn reverify_takes_the_code_on_a_totp_account(backend: Backend) 
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     adopt_fixed(&db, &store, ALICE).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     let recovery = codes.codes()[0].to_owned();
     let alice = account(&store, &db, ALICE).await;

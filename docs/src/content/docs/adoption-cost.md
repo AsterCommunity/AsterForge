@@ -39,6 +39,8 @@ PR6（ops）、PR7（MFA）、PR8（遗留项）还没开始。
 
 ### 各领域成本
 
+下表是 #704 之前的基线：之后产品不再写阶段类型，hook 只接收 `TransactionRef`，也不再调 `advance`。
+
 | 领域 | Hook / trait 方法（impl 行数） | 胶水行数 | 写出的泛型与阶段类型 | feature |
 |---|---|---|---|---|
 | auth accounts | `AccountHooks`：14 个方法 + 3 个关联类型（244）。14 个全部必须实现（开 `mfa` 时 15 个），没有默认实现。 | 600 | hook 签名里 `AuthTxn<'_, Account>` ×8、`AuthTxn<'_, Identity>` ×3；`CredentialVerifier<UsernamePolicy>` | auth `flows`、`password`、`tokens`、`verification`；迁移 crate 的 auth `accounts`、`migrations` |
