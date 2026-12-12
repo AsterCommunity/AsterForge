@@ -23,17 +23,11 @@ use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _
 use sea_orm::{QueryFilter as _, QueryOrder as _, QuerySelect as _};
 use std::num::NonZeroU64;
 
-#[cfg(feature = "flows")]
 use aster_forge_db::lock::LockingSelect as _;
-#[cfg(feature = "flows")]
 use aster_forge_db::transaction::InTransaction;
-#[cfg(feature = "flows")]
 use aster_forge_validation::email::NormalizedEmail;
-#[cfg(feature = "flows")]
 use sea_orm::ConnectionTrait;
-#[cfg(feature = "flows")]
 use sea_orm::Set;
-#[cfg(feature = "flows")]
 use sea_orm::sea_query::Expr;
 
 use super::AccountStore;
@@ -191,7 +185,6 @@ impl std::fmt::Debug for Invitation {
 
 /// An invitation read under its row's lock, with the clock read after the lock: what a flow
 /// asks the invitation lifecycle about, and the time its write records.
-#[cfg(feature = "flows")]
 #[derive(Debug)]
 pub(crate) struct LockedInvitation {
     pub(crate) invitation: Invitation,
@@ -252,7 +245,6 @@ impl AccountStore {
 
     /// The invitation `id`, by a plain read on `conn`, judged now: what the invitee's page shows
     /// before the form, and an acceptance's check before its first lock.
-    #[cfg(feature = "flows")]
     pub(crate) async fn find_invitation(
         &self,
         conn: &impl ConnectionTrait,
@@ -264,7 +256,6 @@ impl AccountStore {
     }
 
     /// Locks the invitation `id` and reads the clock after the lock; `None` when there is none.
-    #[cfg(feature = "flows")]
     pub(crate) async fn lock_invitation_in(
         &self,
         txn: &impl InTransaction,
@@ -294,7 +285,6 @@ impl AccountStore {
     /// insert then meets another issue's. The issue makes the read after the address's allowance
     /// (a locking read), so on `MySQL` its snapshot begins after an issue to the same address that
     /// held the allowance committed.
-    #[cfg(feature = "flows")]
     pub(crate) async fn pending_invitation_ids(
         &self,
         conn: &impl ConnectionTrait,
@@ -326,7 +316,6 @@ impl AccountStore {
     /// [`AccountStoreError::AfterInsert`] once the row was written (return it, so the transaction
     /// rolls back), [`AccountStoreError::GeneratedKeyTaken`] when the generated id was taken (a
     /// lagging sequence), and [`AccountStoreError::Database`].
-    #[cfg(feature = "flows")]
     pub(crate) async fn insert_invitation_in(
         &self,
         txn: &impl InTransaction,
@@ -376,7 +365,6 @@ impl AccountStore {
     /// Ends the invitation `locked` holds as `ended`, at the time of its lock: revoked, or
     /// accepted by `accepted` (which then has its address: the row keeps none). Returns it as
     /// written.
-    #[cfg(feature = "flows")]
     pub(crate) async fn end_invitation_in(
         &self,
         txn: &impl InTransaction,

@@ -244,6 +244,7 @@ impl AccountHooks for Product {
         Ok(())
     }
 
+    #[cfg(feature = "mfa")]
     async fn email_code_factor_in(
         &self,
         _txn: &AuthTxn<'_, Flow>,

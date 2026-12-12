@@ -7,39 +7,27 @@
 //! [`SettingError`](aster_forge_utils::setting::SettingError) that names the setting.
 //! [`SettingError::is_for`](aster_forge_utils::setting::SettingError::is_for) says which one.
 
-#[cfg(any(
-    feature = "tokens",
-    feature = "credentials",
-    feature = "verification",
-    feature = "flows"
-))]
+#[cfg(feature = "accounts")]
 use aster_forge_utils::setting::DurationBounds;
-#[cfg(any(
-    feature = "tokens",
-    feature = "password",
-    feature = "credentials",
-    feature = "verification",
-    feature = "mfa",
-    feature = "flows"
-))]
+#[cfg(feature = "password")]
 use aster_forge_utils::setting::{Bounded, Bounds, CountBounds};
 
 // The settings. Each marker is uninhabited: it only names a setting and its range.
 
 /// An access or refresh token's lifetime: 1 second to 365 days. A token issued at any time the
 /// clock can read expires at a representable time, so issuing never fails on the lifetime.
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum TokenLifetimeBounds {}
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl Bounds for TokenLifetimeBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 365 * 24 * 60 * 60;
     const NAME: &'static str = "token lifetime (seconds)";
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl DurationBounds for TokenLifetimeBounds {}
 
 /// A value of [`TokenLifetimeBounds`]. A constant out of range does not compile:
@@ -51,22 +39,22 @@ impl DurationBounds for TokenLifetimeBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::tokens::TokenLifetime = aster_forge_auth::tokens::TokenLifetime::secs::<0>();
 /// ```
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub type TokenLifetime = Bounded<TokenLifetimeBounds>;
 
 /// The clock skew a JWT verifier accepts: 0 to 300 seconds.
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum JwtLeewayBounds {}
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl Bounds for JwtLeewayBounds {
     const MIN: u64 = 0;
     const MAX: u64 = 5 * 60;
     const NAME: &'static str = "JWT leeway (seconds)";
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl DurationBounds for JwtLeewayBounds {}
 
 /// A value of [`JwtLeewayBounds`]. A constant out of range does not compile:
@@ -74,22 +62,22 @@ impl DurationBounds for JwtLeewayBounds {}
 /// ```compile_fail,E0080
 /// const TOO_LARGE: aster_forge_auth::tokens::JwtLeeway = aster_forge_auth::tokens::JwtLeeway::secs::<301>();
 /// ```
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub type JwtLeeway = Bounded<JwtLeewayBounds>;
 
 /// The largest JWT a signer issues or a verifier parses: 1 KiB to 64 KiB.
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum TokenBytesBounds {}
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl Bounds for TokenBytesBounds {
     const MIN: u64 = 1024;
     const MAX: u64 = 64 * 1024;
     const NAME: &'static str = "JWT size (bytes)";
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl CountBounds for TokenBytesBounds {}
 
 /// A value of [`TokenBytesBounds`]. A constant out of range does not compile:
@@ -101,7 +89,7 @@ impl CountBounds for TokenBytesBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::tokens::TokenBytes = aster_forge_auth::tokens::TokenBytes::new::<1023>();
 /// ```
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub type TokenBytes = Bounded<TokenBytesBounds>;
 
 /// The live bearer sessions (launchers) one account keeps: 1 to 100. Issuing one more revokes
@@ -160,18 +148,18 @@ impl CountBounds for PasswordHashConcurrencyBounds {}
 pub type PasswordHashConcurrency = Bounded<PasswordHashConcurrencyBounds>;
 
 /// The failures inside a login backoff window that start the first backoff: 1 to 16.
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum BackoffThresholdBounds {}
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 impl Bounds for BackoffThresholdBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 16;
     const NAME: &'static str = "login backoff threshold";
 }
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 impl CountBounds for BackoffThresholdBounds {}
 
 /// A value of [`BackoffThresholdBounds`]. A constant out of range does not compile:
@@ -183,23 +171,23 @@ impl CountBounds for BackoffThresholdBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::credentials::BackoffThreshold = aster_forge_auth::credentials::BackoffThreshold::new::<0>();
 /// ```
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 pub type BackoffThreshold = Bounded<BackoffThresholdBounds>;
 
 /// A login backoff window or delay: 1 second to 30 days. Both become cache lifetimes, which every
 /// cache backend represents in this range.
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum BackoffSecondsBounds {}
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 impl Bounds for BackoffSecondsBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 30 * 24 * 60 * 60;
     const NAME: &'static str = "login backoff window or delay (seconds)";
 }
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 impl DurationBounds for BackoffSecondsBounds {}
 
 /// A value of [`BackoffSecondsBounds`]. A constant out of range does not compile:
@@ -211,22 +199,22 @@ impl DurationBounds for BackoffSecondsBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::credentials::BackoffSeconds = aster_forge_auth::credentials::BackoffSeconds::secs::<0>();
 /// ```
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 pub type BackoffSeconds = Bounded<BackoffSecondsBounds>;
 
 /// The longest identifier or password a credential check reads: 1 byte to 64 KiB.
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum InputBytesBounds {}
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 impl Bounds for InputBytesBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 64 * 1024;
     const NAME: &'static str = "credential input size (bytes)";
 }
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 impl CountBounds for InputBytesBounds {}
 
 /// A value of [`InputBytesBounds`]. A constant out of range does not compile:
@@ -238,7 +226,7 @@ impl CountBounds for InputBytesBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::credentials::InputBytes = aster_forge_auth::credentials::InputBytes::new::<0>();
 /// ```
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 pub type InputBytes = Bounded<InputBytesBounds>;
 
 /// How long a registration waits for its activation (feature `flows`): a username a
@@ -246,18 +234,18 @@ pub type InputBytes = Bounded<InputBytesBounds>;
 /// activation is kept as long. One value for both, so a taken address and a free one look the
 /// same throughout. 10 minutes to 30 days. Part of the flows' policy, so a configuration reload
 /// changes it for the next registration; a registration already made keeps the end it was given.
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum RegistrationWindowBounds {}
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 impl Bounds for RegistrationWindowBounds {
     const MIN: u64 = 10 * 60;
     const MAX: u64 = 30 * 24 * 60 * 60;
     const NAME: &'static str = "registration window (seconds)";
 }
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 impl DurationBounds for RegistrationWindowBounds {}
 
 /// A value of [`RegistrationWindowBounds`]. A constant out of range does not compile:
@@ -269,22 +257,22 @@ impl DurationBounds for RegistrationWindowBounds {}
 /// ```compile_fail,E0080
 /// const TOO_LONG: aster_forge_auth::flows::RegistrationWindow = aster_forge_auth::flows::RegistrationWindow::secs::<2592001>();
 /// ```
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 pub type RegistrationWindow = Bounded<RegistrationWindowBounds>;
 
 /// A verification link's or code's lifetime: 1 second to 30 days.
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum TokenTtlBounds {}
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl Bounds for TokenTtlBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 30 * 24 * 60 * 60;
     const NAME: &'static str = "verification token lifetime (seconds)";
 }
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl DurationBounds for TokenTtlBounds {}
 
 /// A value of [`TokenTtlBounds`]. A constant out of range does not compile:
@@ -296,22 +284,22 @@ impl DurationBounds for TokenTtlBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::verification::TokenTtl = aster_forge_auth::verification::TokenTtl::secs::<0>();
 /// ```
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 pub type TokenTtl = Bounded<TokenTtlBounds>;
 
 /// How long a started cooldown refuses the next start: 1 second to 1 day.
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum CooldownPeriodBounds {}
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl Bounds for CooldownPeriodBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 24 * 60 * 60;
     const NAME: &'static str = "cooldown period (seconds)";
 }
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl DurationBounds for CooldownPeriodBounds {}
 
 /// A value of [`CooldownPeriodBounds`]. A constant out of range does not compile:
@@ -323,22 +311,22 @@ impl DurationBounds for CooldownPeriodBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::verification::CooldownPeriod = aster_forge_auth::verification::CooldownPeriod::secs::<0>();
 /// ```
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 pub type CooldownPeriod = Bounded<CooldownPeriodBounds>;
 
 /// How long one account flow delivery may take, its retries included: 1 to 60 seconds.
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum DeliveryDeadlineBounds {}
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 impl Bounds for DeliveryDeadlineBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 60;
     const NAME: &'static str = "delivery deadline (seconds)";
 }
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 impl DurationBounds for DeliveryDeadlineBounds {}
 
 /// A value of [`DeliveryDeadlineBounds`]. A constant out of range does not compile:
@@ -350,22 +338,22 @@ impl DurationBounds for DeliveryDeadlineBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SHORT: aster_forge_auth::flows::DeliveryDeadline = aster_forge_auth::flows::DeliveryDeadline::secs::<0>();
 /// ```
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 pub type DeliveryDeadline = Bounded<DeliveryDeadlineBounds>;
 
 /// How many takes an allowance window admits per period: 1 to 16 (each is a stored slot).
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum AllowanceCountBounds {}
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl Bounds for AllowanceCountBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 16;
     const NAME: &'static str = "allowance count";
 }
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl CountBounds for AllowanceCountBounds {}
 
 /// A value of [`AllowanceCountBounds`]. A constant out of range does not compile:
@@ -377,22 +365,22 @@ impl CountBounds for AllowanceCountBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::verification::AllowanceCount = aster_forge_auth::verification::AllowanceCount::new::<0>();
 /// ```
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 pub type AllowanceCount = Bounded<AllowanceCountBounds>;
 
 /// The decimal digits of a verification code: 6 to 10.
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum CodeDigitsBounds {}
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl Bounds for CodeDigitsBounds {
     const MIN: u64 = 6;
     const MAX: u64 = 10;
     const NAME: &'static str = "verification code digits";
 }
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl CountBounds for CodeDigitsBounds {}
 
 /// A value of [`CodeDigitsBounds`]. A constant out of range does not compile:
@@ -404,22 +392,22 @@ impl CountBounds for CodeDigitsBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::verification::CodeDigits = aster_forge_auth::verification::CodeDigits::new::<5>();
 /// ```
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 pub type CodeDigits = Bounded<CodeDigitsBounds>;
 
 /// The attempts a verification code allows: 1 to 20.
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 #[derive(Debug)]
 pub enum CodeAttemptsBounds {}
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl Bounds for CodeAttemptsBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 20;
     const NAME: &'static str = "verification code attempts";
 }
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 impl CountBounds for CodeAttemptsBounds {}
 
 /// A value of [`CodeAttemptsBounds`]. A constant out of range does not compile:
@@ -431,7 +419,7 @@ impl CountBounds for CodeAttemptsBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::verification::CodeAttempts = aster_forge_auth::verification::CodeAttempts::new::<0>();
 /// ```
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 pub type CodeAttempts = Bounded<CodeAttemptsBounds>;
 
 /// The recovery codes one replacement issues: 1 to 32.

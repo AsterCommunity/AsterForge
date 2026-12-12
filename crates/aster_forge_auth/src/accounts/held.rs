@@ -185,7 +185,6 @@ pub enum AdminActor {
 
 impl AdminActor {
     /// The acting account, `None` for the command line (as `FlowAudit::actor` names it).
-    #[cfg(feature = "flows")]
     pub(crate) const fn account(self) -> Option<AccountId> {
         match self {
             Self::Account(id) => Some(id),
@@ -246,14 +245,12 @@ impl<'t, S> AdminHeld<'t, S> {
         self.target.locked_at()
     }
 
-    #[cfg(feature = "flows")]
     /// The target's lock and the actor, for the lifecycle's executor, which writes through the
     /// target's lock and audits with the actor.
     pub(crate) fn into_parts(self) -> (Held<'t, S>, AdminActor) {
         (self.target, self.actor)
     }
 
-    #[cfg(feature = "flows")]
     /// The lock of `target` by `actor`, put back together.
     pub(crate) const fn from_parts(target: Held<'t, S>, actor: AdminActor) -> Self {
         Self { target, actor }
@@ -312,7 +309,6 @@ impl<'t> DeletedHeld<'t> {
         &self.account
     }
 
-    #[cfg(feature = "flows")]
     pub(super) const fn account_mut(&mut self) -> &mut DeletedAccount {
         &mut self.account
     }
@@ -333,7 +329,6 @@ impl<'t> DeletedHeld<'t> {
 /// A deleted account an administrator locked, and the acting account
 /// ([`AccountStore::lock_deleted_for_admin`](super::AccountStore::lock_deleted_for_admin)): the
 /// witness the release of a deleted account's name takes (`AccountFlows::release_deleted_name_in`).
-#[cfg(feature = "flows")]
 #[derive(Debug)]
 #[must_use = "the accounts stay locked until the transaction ends"]
 pub struct DeletedAdminHeld<'t> {
@@ -341,7 +336,6 @@ pub struct DeletedAdminHeld<'t> {
     actor: AdminActor,
 }
 
-#[cfg(feature = "flows")]
 impl<'t> DeletedAdminHeld<'t> {
     pub(crate) const fn new(target: DeletedHeld<'t>, actor: AdminActor) -> Self {
         Self { target, actor }

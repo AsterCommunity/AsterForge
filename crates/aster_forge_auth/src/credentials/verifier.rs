@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 use crate::credentials::PasswordRejected;
 use crate::credentials::{PasswordPolicy, PasswordRuleViolation};
 use aster_forge_utils::net::ClientAddress;
@@ -364,7 +364,7 @@ impl std::fmt::Debug for NewPasswordHash {
 }
 
 /// Why [`CredentialVerifier::hash_new_password`] made no hash.
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 #[derive(Debug, thiserror::Error)]
 pub enum NewPasswordError {
     /// The verifier's [`PasswordPolicy`] refused it, saying which part. Nothing was hashed.
@@ -375,7 +375,7 @@ pub enum NewPasswordError {
     Work(#[source] PasswordWorkError),
 }
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 impl<P> CredentialVerifier<P> {
     /// Checks a new password against the verifier's [`PasswordPolicy`] (Forge's floor, then the
     /// product's rule) and hashes it, as given,

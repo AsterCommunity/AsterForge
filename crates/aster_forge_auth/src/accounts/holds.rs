@@ -31,7 +31,6 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 use super::error::{AccountStoreError, Result};
 
 mod entity;
-#[cfg(feature = "flows")]
 pub(super) mod upkeep;
 
 use entity::{Column, Entity, Model};

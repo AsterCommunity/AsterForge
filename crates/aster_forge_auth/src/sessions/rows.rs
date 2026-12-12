@@ -151,7 +151,6 @@ pub(super) enum LiveOf<'a> {
     /// The bearer sessions: a launcher's sign out.
     Bearer,
     /// All of them, of both kinds, but this one: the account changed its own password in it.
-    #[cfg(feature = "flows")]
     AllBut(&'a SessionId),
 }
 
@@ -174,7 +173,6 @@ pub(super) async fn revoke_live(
         LiveOf::Bearer => {
             live = live.add(Column::Kind.eq(credential_name(SessionCredential::Bearer)));
         }
-        #[cfg(feature = "flows")]
         LiveOf::AllBut(except) => {
             live = live.add(Column::Id.ne(except.as_str()));
         }

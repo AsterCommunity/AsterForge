@@ -350,13 +350,6 @@ impl<'t> AuthTxn<'t, Open, NoAccount> {
 
     /// Records that this transaction holds the lock on `account`'s row, the first lock of the
     /// order. Only `AccountStore`'s locks call it, right after they locked that row.
-    #[cfg_attr(
-        not(any(feature = "accounts", all(test, feature = "verification"))),
-        expect(
-            dead_code,
-            reason = "only the account store (and the verification unit tests) record a held account"
-        )
-    )]
     pub(crate) fn account_locked(self, account: AccountId) -> AuthTxn<'t, Account, AccountHeld> {
         AuthTxn {
             txn: self.txn,
@@ -397,10 +390,6 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
 impl<S, H: stage::Holder> AuthTxn<'_, S, H> {
     /// The account whose row the product locked, or `None` without one: for store methods
     /// that also serve anonymous flows and check an account subject against it.
-    #[cfg_attr(
-        not(feature = "verification"),
-        expect(dead_code, reason = "only the verification store checks the holder")
-    )]
     pub(crate) fn held_account(&self) -> Option<AccountId> {
         sealed::Holder::held(&self.holder)
     }

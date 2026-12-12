@@ -10,16 +10,16 @@ pub(crate) mod report;
 pub(crate) mod setting;
 #[cfg(feature = "accounts")]
 mod tables;
-#[cfg(any(feature = "tokens", feature = "credentials"))]
+#[cfg(feature = "accounts")]
 pub(crate) mod time;
 #[cfg(feature = "accounts")]
 mod txn;
 
 pub use error::{AuthError, Result};
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub(crate) use ids::validate_identifier;
 pub use ids::{AccountId, AccountPublicId, AccountPublicIdError, SessionVersion};
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub use ids::{RefreshJti, SessionId};
 #[cfg(feature = "accounts")]
 pub use tables::{ACCOUNT_PROFILES_TABLE, ACCOUNTS_TABLE, PENDING_SIGN_INS_TABLE, SESSIONS_TABLE};

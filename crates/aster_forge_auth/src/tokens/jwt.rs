@@ -1,11 +1,9 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::shared::time::unix_seconds;
-#[cfg(feature = "accounts")]
 use crate::tokens::IdSource;
 use crate::tokens::{JwtLeeway, TokenBytes, TokenLifetime};
 use crate::{AccountPublicId, AuthError, RefreshJti, Result, SessionId, SessionVersion};
-#[cfg(feature = "accounts")]
 use aster_forge_crypto::hmac_sign;
 use aster_forge_crypto::{HmacAlgorithm, hmac_verify};
 use aster_forge_utils::time::TimeSource;
@@ -241,7 +239,6 @@ impl fmt::Debug for AuthTokenPair {
 
 /// The claims of one access and refresh pair, as a session row fixes them: signing the same
 /// claims again gives the same pair (the refresh grace window).
-#[cfg(feature = "accounts")]
 #[derive(Clone, Debug)]
 pub(crate) struct PairClaims {
     /// The account's public id.
@@ -265,14 +262,12 @@ pub(crate) struct PairClaims {
 /// The signer of session tokens (feature `accounts`), crate-private: only the session store
 /// (`sessions::Sessions`) signs, from a session row it wrote, so a token always has a session
 /// behind it. `SessionTokens::new` builds it from the verifier's key and domain, with random ids.
-#[cfg(feature = "accounts")]
 #[derive(Clone)]
 pub(crate) struct JwtSigner {
     key: JwtKey,
     domain: JwtDomain,
     ids: Arc<dyn IdSource>,
 }
-#[cfg(feature = "accounts")]
 impl fmt::Debug for JwtSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JwtSigner")
@@ -280,7 +275,6 @@ impl fmt::Debug for JwtSigner {
             .finish_non_exhaustive()
     }
 }
-#[cfg(feature = "accounts")]
 impl JwtSigner {
     /// The signer of `verifier`'s key and domain, drawing unpredictable ids
     /// ([`RandomIdSource`](crate::tokens::RandomIdSource)), so the two can't disagree.
@@ -499,7 +493,6 @@ impl From<JwtAlgorithm> for JwsAlgorithm {
     }
 }
 
-#[cfg(feature = "accounts")]
 fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
     let header = serde_json::to_vec(&JoseHeader {
         typ: JwtType::Jwt,
@@ -587,9 +580,9 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
         .map_err(|_| AuthError::InvalidToken)
 }
 
-#[cfg(all(test, feature = "accounts"))]
+#[cfg(test)]
 mod algorithm_tests;
-#[cfg(all(test, feature = "accounts"))]
+#[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
 mod tests;

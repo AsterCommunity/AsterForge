@@ -53,12 +53,12 @@ pub use shared::{
 pub use shared::{
     AccountId, AccountPublicId, AccountPublicIdError, AuthError, Result, SessionVersion,
 };
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub use shared::{RefreshJti, SessionId};
 
 #[cfg(feature = "password")]
 pub mod credentials;
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub mod tokens;
 
 #[cfg(feature = "accounts")]
@@ -71,10 +71,10 @@ pub mod sign_in;
 #[cfg(feature = "mfa")]
 pub mod mfa;
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 pub mod verification;
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 pub mod flows;
 
 #[cfg(feature = "external")]

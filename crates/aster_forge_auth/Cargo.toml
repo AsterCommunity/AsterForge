@@ -17,31 +17,61 @@ layer = "L2"
 # The account flows write their link mail and audit through the Forge outbox and audit stores.
 same-layer-deps = ["aster_forge_audit", "aster_forge_mail"]
 
-# CI test sets (RFC 0002) on Linux, macOS and Windows at the workspace MSRV.
+# CI test sets (RFC 0002) at the workspace MSRV, one per feature combination a product chooses
+# (#692): `password` alone, the account kernel, with second factors, with external sign-in.
 [[package.metadata.aster-forge.test]]
-name = "tokens"
+name = "password"
 no-default-features = true
-features = ["tokens"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy"]
-
-[[package.metadata.aster-forge.test]]
-name = "tokens-credentials"
-no-default-features = true
-features = ["tokens", "credentials"]
+features = ["password"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# Password hashing, the login backoff and credentials with the tokens disabled.
+# The account kernel without second factors or external sign-in (as AsterYggdrasil's panel
+# builds it, external aside): the account table, its store and migrations on SQLite, the
+# lock-order witness, the sessions, the login backoff, and the session example. `test-support`
+# for the session cleanup's pause points and the accounts the tests create.
 [[package.metadata.aster-forge.test]]
-name = "no-tokens"
+name = "accounts"
 no-default-features = true
-features = ["credentials"]
+features = ["accounts", "migrations", "test-support"]
+tests = ["lib", "accounts", "sessions", "txn", "login_backoff"]
+examples = ["session_flow"]
 os = ["linux", "macos", "windows"]
 toolchain = "msrv"
-checks = ["test", "clippy"]
+checks = ["test", "doctest", "clippy", "doc"]
+
+# With second factors (as AsterDrive adopts it): the MFA store, the verification tokens and
+# cooldowns, the decision events, the account import and the account flows on SQLite, with every
+# Forge set migrated, so the schema snapshot check sees all of them.
+[[package.metadata.aster-forge.test]]
+name = "mfa"
+no-default-features = true
+features = ["mfa", "migrations", "test-support"]
+tests = ["lib", "mfa", "verification", "cooldown", "decision_events", "account_import", "flows"]
+os = ["linux", "macos", "windows"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# With external sign-in and no second factors (as AsterYggdrasil builds it): the kernel, its
+# tables and their migrations on SQLite (#230).
+[[package.metadata.aster-forge.test]]
+name = "external"
+no-default-features = true
+features = ["external", "migrations", "test-support"]
+tests = ["lib"]
+toolchain = "msrv"
+checks = ["test", "doctest", "clippy", "doc"]
+
+# What a product's server builds: every runtime feature, without the migration crate or the
+# test support, linted and documented (rustdoc with `-D warnings` catches links to items that
+# exist only with `migrations`). The implicit `feature-builds` set checks each feature alone.
+[[package.metadata.aster-forge.test]]
+name = "runtime"
+no-default-features = true
+features = ["mfa", "external"]
+toolchain = "msrv"
+checks = ["clippy", "doc"]
 
 # The login backoff contract against a Redis container.
 [[package.metadata.aster-forge.test]]
@@ -52,109 +82,8 @@ services = ["redis"]
 toolchain = "msrv"
 checks = ["test"]
 
-# The account table, its store and its migrations on SQLite, and the lock-order witness over it
-# (`AuthConnection` commits and rolls back); the doctests hold the proofs' compile-fail cases.
-# `test-support` for the session cleanup's pause points and the accounts the tests create
-# (`accounts::test_support`).
-[[package.metadata.aster-forge.test]]
-name = "accounts"
-no-default-features = true
-features = ["accounts", "migrations", "test-support"]
-tests = ["lib", "accounts", "sessions", "txn"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy", "doc"]
-
-# A runtime-only consumer of the accounts: no migrations.
-[[package.metadata.aster-forge.test]]
-name = "accounts-store"
-no-default-features = true
-features = ["accounts"]
-toolchain = "msrv"
-checks = ["clippy", "doc"]
-
-# Second factors: the primitives, the MFA store and its migrations on SQLite, over the account
-# table its rows reference (`test-support` for the accounts the tests create).
-[[package.metadata.aster-forge.test]]
-name = "mfa"
-no-default-features = true
-features = ["accounts", "mfa", "migrations", "test-support"]
-tests = ["lib", "mfa"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy", "doc"]
-
-# What a runtime-only consumer builds: `mfa` (with `accounts`) and no migrations, linted and
-# documented (rustdoc with `-D warnings` catches links to items that exist only with
-# `migrations`).
-[[package.metadata.aster-forge.test]]
-name = "mfa-store"
-no-default-features = true
-features = ["mfa"]
-toolchain = "msrv"
-checks = ["clippy", "doc"]
-
-# One-time verification tokens and cooldowns: the stores and their migrations on SQLite; with
-# `accounts` and `mfa` too, so the schema snapshot check sees every set of the crate; and the
-# account import, whose interruption tests need `test-support`'s pause points.
-[[package.metadata.aster-forge.test]]
-name = "verification"
-no-default-features = true
-features = ["accounts", "mfa", "verification", "migrations", "test-support"]
-tests = ["lib", "verification", "cooldown", "decision_events", "account_import"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy", "doc"]
-
-# A runtime-only consumer of the tokens and cooldowns: `verification` (with `accounts`) and no
-# migrations.
-[[package.metadata.aster-forge.test]]
-name = "verification-store"
-no-default-features = true
-features = ["verification"]
-toolchain = "msrv"
-checks = ["clippy", "doc"]
-
-# The account flows on SQLite: the request path, the queue, the worker, every request row, and
-# the administration (whose second factors need `mfa`); the session example, which creates its
-# account through them.
-[[package.metadata.aster-forge.test]]
-name = "flows"
-no-default-features = true
-features = ["flows", "mfa", "migrations", "test-support"]
-tests = ["lib", "flows"]
-examples = ["session_flow"]
-os = ["linux", "macos", "windows"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy", "doc"]
-
-# A runtime-only consumer of the account flows: no migrations.
-[[package.metadata.aster-forge.test]]
-name = "flows-store"
-no-default-features = true
-features = ["flows"]
-toolchain = "msrv"
-checks = ["clippy", "doc"]
-
-# External sign-in on SQLite: the kernel, its tables and their migrations (#230).
-[[package.metadata.aster-forge.test]]
-name = "external"
-no-default-features = true
-features = ["external", "mfa", "migrations", "test-support"]
-tests = ["lib"]
-toolchain = "msrv"
-checks = ["test", "doctest", "clippy", "doc"]
-
-# External sign-in without the migration crate, as a runtime-only component builds it.
-[[package.metadata.aster-forge.test]]
-name = "external-store"
-no-default-features = true
-features = ["external"]
-toolchain = "msrv"
-checks = ["clippy", "doc"]
-
-# The account, MFA, verification token and cooldown tables, the schema snapshots and the account
-# import on PostgreSQL and MySQL.
+# The account, MFA, verification token and cooldown tables, the schema snapshots, the account
+# import, the flows and external sign-in on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
 no-default-features = true
@@ -173,15 +102,16 @@ services = ["postgres", "mysql"]
 toolchain = "msrv"
 checks = ["test"]
 
-# `accounts` alone, with `mfa` and with `verification` builds without the migration crate,
-# sea-orm-migration or a database TLS backend (the script checks every domain crate's store; it
-# runs here so auth changes trigger it).
+# `accounts` alone and with `mfa` build without the migration crate, sea-orm-migration or a
+# database TLS backend (the script checks every domain crate's store; it runs here so auth
+# changes trigger it).
 [[package.metadata.aster-forge.test]]
 name = "runtime-isolation"
 script = "scripts/ci/check-db-runtime-isolation.py"
 toolchain = "msrv"
 
-# Isolated consumers check the tokens and the credentials capabilities and their dependency boundaries.
+# Isolated consumers check the `password` and `accounts` features and their dependency
+# boundaries.
 [[package.metadata.aster-forge.test]]
 name = "feature-consumers"
 script = "scripts/test-auth-features.sh"
@@ -189,140 +119,82 @@ toolchain = "msrv"
 
 [package.metadata.docs.rs]
 no-default-features = true
-features = [
-    "tokens",
-    "credentials",
-    "accounts",
-    "mfa",
-    "verification",
-    "flows",
-    "external",
-    "migrations",
-]
+features = ["accounts", "mfa", "external", "migrations"]
 
 [features]
 default = []
-# JWT token contracts (`tokens`): claims, keys, domains and the verifier; with `accounts` the
-# signer the session store uses.
-tokens = [
+# Password-hash execution only (`credentials::PasswordHashRuntime`), for a consumer that only
+# hashes or verifies a stored hash: `aster_forge_middleware`'s `metrics-auth`, a product's own
+# password checks before it adopts the account kernel.
+password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
+# The account kernel (#692: one feature for what every product that keeps accounts builds;
+# AsterYggdrasil's panel and launcher, AsterDrive at adoption):
+# - the account table (domain `com.astercosm.forge.auth.accounts`) and its store, the sessions and
+#   sign-ins over it, and the lock-order witness of auth writes (`AuthTxn`) over a transaction a
+#   boundary begins on an `AuthConnection`;
+# - the JWT contracts (`tokens`): claims, keys, domains, the verifier and the session signer;
+# - the one local-password entry point (`credentials`): identifier parsing, the login failure
+#   backoff, the lookup, one hash (a dummy for unknown accounts), then the account;
+# - one-time verification tokens and the cooldowns between sends (`verification`);
+# - the account flows (`flows`): resets, registration and activation, email changes,
+#   administration, deletion, invitations, with the product's part in `AccountHooks`, their mail
+#   through the Forge outbox and their audit.
+# The migration sets come with `migrations`. Never selects a database TLS backend.
+accounts = [
+    "password",
+    "dep:aster_forge_api",
+    "dep:aster_forge_audit",
+    "aster_forge_audit/store",
+    "dep:aster_forge_cache",
     "dep:aster_forge_crypto",
     "aster_forge_crypto/hmac",
-    "dep:base64",
-    "dep:serde_json",
-]
-# Password-hash execution only (`credentials::PasswordHashRuntime`), for a consumer that only
-# hashes.
-password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
-# The one local-password entry point: identifier parsing, the login failure backoff, the lookup,
-# one hash (a dummy for unknown accounts), then the account. No JWT.
-credentials = [
-    "password",
-    "dep:aster_forge_cache",
+    "aster_forge_crypto/master-key",
     "aster_forge_crypto/sha256",
-    "dep:aster_forge_validation",
-    "dep:unicode-properties",
-]
-# Runs the login backoff against a real Redis container (needs Docker).
-login-backoff-redis-tests = ["credentials", "aster_forge_cache/redis"]
-# The account table (domain `com.astercosm.forge.auth.accounts`, `accounts::migrations()` with
-# `migrations`) and its store, the sessions and sign-ins over it, and the lock-order witness of
-# auth writes (`shared::AuthTxn`) over a transaction a boundary begins on a
-# `shared::AuthConnection`. Never selects a database TLS backend.
-accounts = [
-    "dep:aster_forge_api",
     "dep:aster_forge_db",
-    "dep:sea-orm",
-    "credentials",
-    "tokens",
-    "aster_forge_crypto/sha256",
+    "dep:aster_forge_mail",
+    "aster_forge_mail/store",
+    "dep:aster_forge_tasks",
+    "aster_forge_tasks/runtime",
+    "dep:aster_forge_validation",
+    "dep:base64",
     "dep:chrono",
+    "dep:data-encoding",
+    "dep:rand",
+    "dep:sea-orm",
+    "dep:serde_json",
+    "dep:unicode-properties",
+    "dep:zeroize",
+    "tokio/macros",
+    "tokio/time",
 ]
-# The Forge migration sets of the enabled capabilities, for the component that
-# runs the migrations, and with `accounts` the account import (`accounts::import`).
+# Second factors (AsterDrive's TOTP): TOTP and recovery codes in Forge-owned tables (domain
+# `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), email codes, and the
+# second-factor attempt budget. A product without it signs in through `NoSecondFactors`.
+mfa = ["accounts", "aster_forge_crypto/secret-envelope", "dep:percent-encoding"]
+# External sign-in (AsterYggdrasil's GitHub, Google, Microsoft and QQ logins, #230): the sign-in
+# kernel over `aster_forge_external_auth`'s provider drivers and its tables (domain
+# `com.astercosm.forge.external_auth`: linked identities, login and pending flows;
+# `external::store::migrations()` with `migrations`). Builds no provider driver: the product
+# enables the ones it uses on `aster_forge_external_auth`.
+external = ["accounts", "dep:aster_forge_external_auth"]
+# The Forge migration sets of the enabled capabilities and the account import
+# (`accounts::import`), for the component that runs the migrations (a product's migration crate).
 migrations = [
     "dep:aster_forge_db",
     "dep:sea-orm",
     "dep:aster_forge_db_migration",
     "dep:sea-orm-migration",
 ]
-# Second factors: TOTP and recovery codes in Forge-owned tables (domain
-# `com.astercosm.forge.auth.mfa`, `mfa::migrations()` with `migrations`), email codes, and
-# the second-factor attempt budget on the cache's `GcraLimiter`. The rows belong to accounts,
-# and every write takes an account the account store locked, so it implies `accounts`. Whether
-# email codes are a second factor of an account is the product's `AccountHooks` answer, which
-# the second-factor step needs every time, so it implies `flows`.
-mfa = [
-    "accounts",
-    "flows",
-    "dep:aster_forge_cache",
-    "dep:aster_forge_crypto",
-    "aster_forge_crypto/hmac",
-    "aster_forge_crypto/secret-envelope",
-    "aster_forge_crypto/sha256",
-    "dep:chrono",
-    "dep:data-encoding",
-    "dep:percent-encoding",
-    "dep:rand",
-    "dep:zeroize",
-]
-# One-time verification tokens (links and codes) and the cooldowns between sends, in
-# Forge-owned tables (domain `com.astercosm.forge.auth`, `verification::migrations()` with
-# `migrations`). An account subject needs an account the account store locked, so it implies
-# `accounts`.
-verification = [
-    "accounts",
-    "dep:aster_forge_crypto",
-    "aster_forge_crypto/hmac",
-    "aster_forge_crypto/master-key",
-    "dep:aster_forge_validation",
-    "dep:chrono",
-    "dep:data-encoding",
-    "dep:rand",
-    "dep:zeroize",
-]
-# The account flows that mail a link: a password reset and the activation mail asked for again,
-# queued by a request path that does no database work and delivered by `DeferredMailWorker`, with
-# the product's part in `AccountHooks`.
-flows = [
-    "accounts",
-    "verification",
-    "credentials",
-    "tokio/macros",
-    "tokio/time",
-    "dep:aster_forge_audit",
-    "aster_forge_audit/store",
-    "dep:aster_forge_mail",
-    "aster_forge_mail/store",
-    "dep:aster_forge_tasks",
-    "aster_forge_tasks/runtime",
-]
-# External sign-in (`external`, #230): the sign-in kernel over `aster_forge_external_auth`'s
-# provider drivers (the login start, the callback, accounts a provider creates, the mail step and
-# the link page) and its tables (domain `com.astercosm.forge.external_auth`: linked identities,
-# login and pending flows; `external::store::migrations()` with `migrations`). Builds no provider
-# driver: the product enables the ones it uses on `aster_forge_external_auth`.
-external = [
-    "flows",
-    "dep:aster_forge_external_auth",
-    "dep:aster_forge_validation",
-    "dep:rand",
-]
 # Test-only: reads of the verification token and cooldown tables for product tests
 # (`VerificationTokenStore::list`, `CooldownStore::slots`). Enable it in `[dev-dependencies]`, never
 # in `[dependencies]`: it enables `aster_forge_db/test-support`, whose build script fails a
 # release-profile build, so a shipping build that enables it does not compile.
-test-support = ["verification", "aster_forge_db/test-support"]
-# Test-only: the account, MFA, verification token and cooldown tables and the account import on
-# PostgreSQL and MySQL containers (needs Docker).
-database-container-tests = [
-    "accounts",
-    "mfa",
-    "verification",
-    "flows",
-    "external",
-    "migrations",
-    "test-support",
-]
+test-support = ["accounts", "aster_forge_db/test-support"]
+# Test-only: runs the login backoff against a real Redis container (needs Docker).
+login-backoff-redis-tests = ["accounts", "aster_forge_cache/redis"]
+# Test-only: the account, MFA, verification token and cooldown tables, the flows, external
+# sign-in and the account import on PostgreSQL and MySQL containers (needs Docker).
+database-container-tests = ["mfa", "external", "migrations", "test-support"]
 
 [dependencies]
 # `SortOrder` of the account list (`accounts`).
@@ -387,12 +259,12 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 [[example]]
 name = "session_flow"
 path = "examples/session_flow/main.rs"
-required-features = ["flows", "migrations"]
+required-features = ["accounts", "migrations"]
 
 [[test]]
 name = "login_backoff"
 path = "tests/login_backoff.rs"
-required-features = ["credentials"]
+required-features = ["accounts"]
 
 [[test]]
 name = "txn"
@@ -412,27 +284,27 @@ required-features = ["accounts", "migrations", "test-support"]
 [[test]]
 name = "mfa"
 path = "tests/mfa.rs"
-required-features = ["accounts", "mfa", "migrations", "test-support"]
+required-features = ["mfa", "migrations", "test-support"]
 
 [[test]]
 name = "flows"
 path = "tests/flows.rs"
-required-features = ["flows", "mfa", "migrations", "test-support"]
+required-features = ["mfa", "migrations", "test-support"]
 
 [[test]]
 name = "verification"
 path = "tests/verification.rs"
-required-features = ["accounts", "verification", "migrations", "test-support"]
+required-features = ["accounts", "migrations", "test-support"]
 
 [[test]]
 name = "cooldown"
 path = "tests/cooldown.rs"
-required-features = ["accounts", "verification", "migrations", "test-support"]
+required-features = ["accounts", "migrations", "test-support"]
 
 [[test]]
 name = "decision_events"
 path = "tests/decision_events.rs"
-required-features = ["accounts", "mfa", "verification", "migrations", "test-support"]
+required-features = ["mfa", "migrations", "test-support"]
 
 [[test]]
 name = "account_import"
