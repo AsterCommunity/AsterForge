@@ -174,6 +174,17 @@ pub(super) async fn a_pending_sign_in_completes_once(backend: Backend) {
         1,
         "the row of the first request"
     );
+    // Forge's cookie: named after the sign-in, its token the value, living the pending lifetime,
+    // with every attribute; nothing for the product to choose.
+    assert_eq!(
+        CookieTransport::Https.render(&token.cookie()).as_str(),
+        format!(
+            "__Host-aster-forge-pending-sign-in-{}={}; Max-Age=300; Path=/; HttpOnly; SameSite=Lax; \
+             Secure",
+            token.id(),
+            token_of(&token)
+        )
+    );
     let go = |input| continued(&db, &store, &store.accounts, &token, ALICE, input);
     assert_eq!(
         go(SecondFactorInput::None).await,

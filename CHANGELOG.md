@@ -2191,6 +2191,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Forge sets and reads its sign-in cookies through cookie intents (breaking, `aster_forge_auth`,
+  #729)** — the new `cookies` module is the one place a Forge cookie's name, value, `Max-Age` and
+  attributes are decided. A flow that sets or clears a cookie answers `Answered<T> { answer,
+  cookies: Vec<CookieIntent> }`; the product renders each intent with its `CookieTransport`
+  (`Https`, or `PlainHttpDevelopment` without `Secure` and `__Host-`, which logs one WARN) through
+  `CookieTransport::render(&intent) -> SetCookie` and copies the header onto the response, whatever
+  the answer. Reading goes the same way: the product hands Forge the request's raw `Cookie` headers
+  (`CookieHeaders::new(&values, transport)`), and Forge picks its own cookies (the newest eight of a
+  kind). The external sign-in: `start_login` answers `Answered<LoginStart>` (`LoginStart` keeps only
+  `authorization_url`; `browser_secret` and `cookie_max_age` are gone, the cookie is
+  `__Host-aster-forge-external-sign-in-<random>` for 70 minutes), `begin_callback`,
+  `describe_link`, `request_email_verification`, `complete_link`, `decline_link` and
+  `confirm_email_verification` take `CookieHeaders` instead of `BrowserProofs`, and
+  `finish_callback`, `complete_link`, `decline_link` and `confirm_email_verification` answer
+  `Answered<_>`, clearing the cookie on every answer that ends the sign-in. The pending sign-in:
+  `PendingToken::cookie()` replaces `token()` (`__Host-aster-forge-pending-sign-in-<id>`, its
+  token as value, for `PENDING_SIGN_IN_LIFETIME`), `Sessions::find_pending(CookieHeaders)` reads it
+  (newest first), and `PendingLookup::clear_cookie()` clears it. Also (#708): a callback decided
+  after the login flow's deadline that would leave a pending flow (the link page, the mail step) is
+  `ExternalRejection::LoginExpired` and writes nothing, so every pending flow starts while the
+  cookie covers it.
+
 - **XML options take enums, not `bool` (breaking, `aster_forge_xml`, #687)** — `ParseOptions`'s
   `trim_whitespace: bool` field and setter become `whitespace: Whitespace` and
   `ParseOptions::whitespace(Whitespace::{Kept, Trimmed})` (default `Kept`), and `XmlWriteOptions`'s

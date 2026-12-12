@@ -40,7 +40,9 @@
 //!
 //! ```ignore
 //! // `Sessions` finds it on its connection, before the transaction:
-//! let Some(found) = sessions.find_pending(&cookie_token).await? else { return Ok(SignIn::Again) };
+//! // The request's raw `Cookie` headers: Forge picks the pending sign-in's cookie from them.
+//! let cookies = CookieHeaders::new(&cookie_headers, transport);
+//! let Some(found) = sessions.find_pending(cookies).await? else { return Ok(SignIn::Again) };
 //! // `AccountStore` locks the account, then the row, as the transaction's first statements:
 //! let ContinuedLock::Pending(pending) = accounts.continue_sign_in(txn, &found).await? else {
 //!     return Ok(SignIn::Again);
