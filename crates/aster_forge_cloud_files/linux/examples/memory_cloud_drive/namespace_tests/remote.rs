@@ -42,7 +42,7 @@ async fn namespace_mutation_runner_reconciles_create_rename_and_delete_idempoten
             "remote-dir",
             LINUX_ROOT_INODE,
             "renamed-remote-dir",
-            false,
+            LinuxRenameMode::Replace,
         )
         .await
         .unwrap();

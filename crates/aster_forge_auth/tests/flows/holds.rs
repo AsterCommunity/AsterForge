@@ -54,7 +54,9 @@ async fn register(
         let new = NewRegistration {
             username: &username,
             email: &email,
-            password: &password,
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                password.clone(),
+            ),
             standing,
         };
         Ok::<_, FlowError<HookFailed>>(match flows.register_in(auth, new).await? {
@@ -156,7 +158,9 @@ pub(super) async fn a_concurrent_create_of_a_held_name_waits(backend: Backend) {
                 let new = NewRegistration {
                     username: &username,
                     email: &email,
-                    password: &password,
+                    password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                        password.clone(),
+                    ),
                     standing: NewStanding::AwaitingActivation,
                 };
                 let Registration::AddressTaken(_notice) = flows.register_in(auth, new).await?

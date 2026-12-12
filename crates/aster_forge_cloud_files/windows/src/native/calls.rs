@@ -78,6 +78,24 @@ pub enum WindowsPinState {
     Inherit,
 }
 
+/// A placeholder's in-sync state (`CfSetInSyncState`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsInSyncState {
+    /// The placeholder matches the cloud.
+    InSync,
+    /// The placeholder has local changes the cloud does not have yet.
+    NotInSync,
+}
+
+/// How `dehydrate_placeholder` runs (`CF_DEHYDRATE_FLAG_BACKGROUND`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowsDehydrateMode {
+    /// The call returns once the data is dehydrated.
+    Foreground,
+    /// CFAPI dehydrates in the background, as for a system-initiated dehydration.
+    Background,
+}
+
 /// Recursive behavior for a pin-state operation.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum WindowsPinRecursion {
@@ -137,12 +155,11 @@ pub fn unregister_sync_root(sync_root_path: &Path) -> Result<()> {
 ///
 /// Returns an error when the path cannot be opened as a cloud file or CFAPI rejects the state
 /// update.
-pub fn set_placeholder_in_sync(path: &Path, in_sync: bool) -> Result<()> {
+pub fn set_placeholder_in_sync(path: &Path, state: WindowsInSyncState) -> Result<()> {
     let handle = WindowsCloudFileHandle::open_for_update(path)?;
-    let state = if in_sync {
-        CF_IN_SYNC_STATE_IN_SYNC
-    } else {
-        CF_IN_SYNC_STATE_NOT_IN_SYNC
+    let state = match state {
+        WindowsInSyncState::InSync => CF_IN_SYNC_STATE_IN_SYNC,
+        WindowsInSyncState::NotInSync => CF_IN_SYNC_STATE_NOT_IN_SYNC,
     };
     // SAFETY: the protected handle is live for this synchronous call; the optional USN pointer is
     // omitted and no native pointer escapes.
@@ -188,7 +205,7 @@ pub fn set_placeholder_pin_state(
 pub fn dehydrate_placeholder(
     path: &Path,
     range: Option<aster_forge_cloud_files_core::ByteRange>,
-    background: bool,
+    mode: WindowsDehydrateMode,
 ) -> Result<()> {
     let handle = WindowsCloudFileHandle::open_for_update(path)?;
     let (offset, length) = match range {
@@ -228,10 +245,9 @@ pub fn dehydrate_placeholder(
         }
         None => (0, -1),
     };
-    let flags = if background {
-        CF_DEHYDRATE_FLAG_BACKGROUND
-    } else {
-        CF_DEHYDRATE_FLAG_NONE
+    let flags = match mode {
+        WindowsDehydrateMode::Foreground => CF_DEHYDRATE_FLAG_NONE,
+        WindowsDehydrateMode::Background => CF_DEHYDRATE_FLAG_BACKGROUND,
     };
     // SAFETY: the protected handle and scalar range remain valid for this synchronous call;
     // overlapped I/O is disabled and no pointer escapes.
