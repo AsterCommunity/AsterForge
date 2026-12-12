@@ -114,7 +114,7 @@ let identifier = LoginIdentifier::parse(input, &USERNAMES)?; // 含 @ 为邮箱�
 
 ## 新密码长度
 
-`identity::password::PasswordPolicy` 是新密码唯一的长度规则（#736）：按 NFC 形式的 Unicode 码点计数，8 到 128 个（`PasswordPolicy::default()`，NIST SP 800-63B 要求下限不低于 8、上限不低于 64），没有组成规则，不去空白。一个 CJK 字符是 1 个码点而不是 3 个字节，`e` + 组合重音和预组合的 `é` 一样长；3 个 CJK 字符的密码被拒绝。NFC 只用于计数：密码本身不被规范化，哈希的是原样输入，所以已存的哈希仍用原样输入验证。`check(password)` 的拒绝是一个类型 `PasswordRejected`（`min()`、`max()`，太短和太长同一个回答），产品映射成一个稳定的错误码。只有一个策略、没有 setter：`aster_forge_auth` 的 `CredentialVerifier` 持有它，在 `hash_new_password` 里执行，产品经 `verifier.password_policy()` 用同一个 `check` 做请求预检和自己表里的密码（Drive 的 WebDAV 账号）。
+`identity::password::PasswordPolicy` 是新密码唯一的长度规则（#736）：按 NFC 形式的 Unicode 码点计数，8 到 128 个（`PasswordPolicy::default()`，NIST SP 800-63B 要求下限不低于 8、上限不低于 64），没有组成规则，不去空白。一个 CJK 字符是 1 个码点而不是 3 个字节，`e` + 组合重音和预组合的 `é` 一样长；3 个 CJK 字符的密码被拒绝。NFC 只用于计数：密码本身不被规范化，哈希的是原样输入，所以已存的哈希仍用原样输入验证。`check(password)` 的拒绝是一个类型 `PasswordRejected`（`min()`、`max()` 给消息用，太短和太长同一个回答），产品映射成一个稳定的错误码。只有一个策略、没有构造参数或 setter：`aster_forge_auth` 的 `CredentialVerifier::hash_new_password` 用 `PasswordPolicy::default()` 执行，产品用同一个 `PasswordPolicy::default().check(..)` 做请求预检和自己表里的密码（Drive 的 WebDAV 账号）。要可配置时另开 issue，带真实调用点。
 
 ## Email Policy
 

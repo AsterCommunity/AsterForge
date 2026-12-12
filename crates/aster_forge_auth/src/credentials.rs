@@ -31,9 +31,9 @@ pub use verifier::NewPasswordError;
 pub use verifier::NewPasswordHash;
 #[cfg(feature = "credentials")]
 pub use verifier::{
-    CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
-    CredentialRejection, CredentialRejectionReason, CredentialVerifier,
-    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
+    CredentialAccount, CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejection,
+    CredentialRejectionReason, CredentialVerifier, DEFAULT_MAX_IDENTIFIER_BYTES,
+    DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };
 
 #[cfg(feature = "credentials")]

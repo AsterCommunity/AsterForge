@@ -45,7 +45,6 @@ fn a_rejection_carries_the_bounds() {
     assert_eq!(short, long);
     assert_eq!(short, policy.rejected());
     assert_eq!((short.min(), short.max()), (8, 128));
-    assert_eq!((policy.min(), policy.max()), (8, 128));
     assert_eq!(
         short.to_string(),
         "the password must be 8 to 128 characters long"

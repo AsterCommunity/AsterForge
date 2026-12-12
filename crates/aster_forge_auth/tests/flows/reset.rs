@@ -228,6 +228,11 @@ pub(super) async fn an_unproven_reset_removes_credentials(backend: Backend) {
         confirm_reset(&flows, &link, &too_long()).await,
         PasswordReset::PasswordRejected(_)
     ));
+    // Too short is the same answer, and the link stays usable.
+    assert!(matches!(
+        confirm_reset(&flows, &link, "short").await,
+        PasswordReset::PasswordRejected(_)
+    ));
     assert_eq!(written(&world, 2).await, before, "nothing written");
     assert_eq!(
         preview(&flows, &link).await,

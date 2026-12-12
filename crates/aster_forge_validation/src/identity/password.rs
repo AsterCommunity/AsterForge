@@ -26,18 +26,6 @@ impl Default for PasswordPolicy {
 }
 
 impl PasswordPolicy {
-    /// Fewest code points a new password may have.
-    #[must_use]
-    pub const fn min(&self) -> u32 {
-        self.min
-    }
-
-    /// Most code points a new password may have.
-    #[must_use]
-    pub const fn max(&self) -> u32 {
-        self.max
-    }
-
     /// Whether `password` may become an account's password: its NFC form has `min..=max` code
     /// points. Whitespace counts like any other character and nothing is trimmed.
     ///

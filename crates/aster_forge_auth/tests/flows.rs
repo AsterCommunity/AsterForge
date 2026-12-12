@@ -662,6 +662,10 @@ async fn contract(backend: Backend) {
     Box::pin(admin::a_rename_claims_the_name(backend)).await;
     Box::pin(admin::the_product_decides_and_the_actor_is_audited(backend)).await;
     Box::pin(admin::new_passwords_meet_the_policy_and_are_hashed_as_typed(backend)).await;
+    Box::pin(admin::a_stored_password_over_the_policy_still_signs_in(
+        backend,
+    ))
+    .await;
     Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
     Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
     Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;

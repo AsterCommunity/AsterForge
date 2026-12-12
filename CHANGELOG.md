@@ -2126,15 +2126,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   #736)** — `aster_forge_validation::identity::password::PasswordPolicy` counts a new password's
   Unicode code points after NFC normalization, 8 to 128 (`Default`), and refuses with one
   `PasswordRejected { min, max }`. NFC is for counting only: the password is hashed and verified
-  as typed. `CredentialVerifier` holds the one policy (`password_policy()`), and
-  `hash_new_password(password)` now returns `Result<NewPasswordHash, NewPasswordError>`, with
+  as typed. There is one policy, `PasswordPolicy::default()`, used by
+  `CredentialVerifier::hash_new_password(password)`, which now returns `Result<NewPasswordHash, NewPasswordError>`, with
   `NewPasswordError::{Rejected(PasswordRejected), Work(PasswordWorkError)}` (was
   `Result<Option<NewPasswordHash>, PasswordWorkError>`, `None` over the byte limit).
   `NewRegistration::password` and `NewAccount::password` are `&NewPasswordHash` (were
   `&PasswordHash`), so registration and administrator creation can no longer skip the policy;
   tests make one with `accounts::test_support::new_password_hash`. `PasswordChange` and
   `PasswordReset` answer `PasswordRejected(PasswordRejected)` instead of `PasswordTooLong`.
-  Products delete their own byte-counting length checks and map `PasswordRejected` to one code.
+  Products delete their own byte-counting length checks, pre-check with
+  `PasswordPolicy::default().check(..)`, and map `PasswordRejected` to one code. Removed:
+  `CredentialLimits` and `CredentialVerifier::with_limits` (no product set other limits; the
+  verifier always uses `DEFAULT_MAX_IDENTIFIER_BYTES` and `DEFAULT_MAX_PASSWORD_BYTES`).
 
 - **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
   #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is

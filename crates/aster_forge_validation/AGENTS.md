@@ -9,7 +9,7 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 
 ## Ownership Boundaries
 
-- This crate owns the one length rule of new passwords (`identity::password::PasswordPolicy`, NFC code points, #736; `aster_forge_auth`'s verifier enforces it), display-text and public-asset URL handling, email normalization, email allow/block entry parsing, filename normalization, generic copy-name mechanics, and the case- and form-insensitive name key (`name_key`, feature `name-key`, #474).
+- This crate owns the one length rule of new passwords (`identity::password::PasswordPolicy::default()`, NFC code points, #736; `aster_forge_auth`'s `hash_new_password` enforces it), display-text and public-asset URL handling, email normalization, email allow/block entry parsing, filename normalization, generic copy-name mechanics, and the case- and form-insensitive name key (`name_key`, feature `name-key`, #474).
 - Products own username policy, branding defaults, allowlist switches and precedence, uniqueness, permissions, error codes, and localization.
 - Internal object-key safety belongs to `aster_forge_storage_core`; do not use filename validation as a substitute.
 

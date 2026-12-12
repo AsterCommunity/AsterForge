@@ -243,6 +243,8 @@ pub(super) async fn a_refused_change_writes_nothing(backend: Backend) {
         ("not the password", NEW, "wrong_password"),
         (CURRENT, too_long.as_str(), "password_rejected"),
         (CURRENT, "short", "password_rejected"),
+        // The policy is checked before the current password: no Argon2, no backoff record.
+        ("not the password", "short", "password_rejected"),
     ] {
         assert_eq!(
             change(&flows, &sessions, &token, current, new)

@@ -41,7 +41,8 @@ pub enum ResetPreview {
 pub enum PasswordReset {
     /// The password is set; see [`ResetDone`].
     Reset(ResetDone),
-    /// The new password is outside the verifier's password policy: nothing was written.
+    /// The new password is outside the password policy (`PasswordPolicy::default()`): nothing
+    /// was written.
     PasswordRejected(PasswordRejected),
     /// "Link not valid": unknown, used, expired or superseded; or the account is disabled, has
     /// another address now, is past its registration window, the product does not admit it, or

@@ -76,7 +76,7 @@ auth 从产品配置接收的每个时长和数量都是一个类型，范围写
 | `TokenBytes` | 1 KiB 到 64 KiB（默认 16 KiB） | `JwtDomain::with_max_token_bytes` |
 | `PasswordHashConcurrency` | 1 到 64（默认 2） | `PasswordHashRuntime::new` / `with_policy` |
 | `BackoffThreshold`、`BackoffSeconds` | 1 到 16；1 秒到 30 天 | `LoginBackoffPolicy::new` |
-| `InputBytes` | 1 字节到 64 KiB | `CredentialLimits::new` |
+| `InputBytes` | 1 字节到 64 KiB | `DEFAULT_MAX_IDENTIFIER_BYTES`、`DEFAULT_MAX_PASSWORD_BYTES` |
 | `verification::TokenTtl` | 1 秒到 30 天 | `Lifetime::new` |
 | `verification::CooldownPeriod`、`AllowanceCount` | 1 秒到 1 天；1 到 16 | `AllowanceWindow::new` |
 | `verification::CodeDigits`、`CodeAttempts` | 6 到 10；1 到 20 | `CodePolicy::new` |
@@ -251,15 +251,15 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 
 - **顺序**：(1) 提交的标识符由 verifier 的 `IdentifierParser` 解析：`UsernamePolicy`（产品唯一的那一个）解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名），产品的精确解析器解析为 `ExactIdentifier`；(2) 用解析出的标识符 + 来源检查 `LoginBackoff`，再从这个标识符的尝试桶取一次，被退避或桶空的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
 - **第二次检查是事后约束**：在第一次失败被记录前全部完成第二次检查的并发请求仍各自得到结果。需要严格上限时，按桶串行处理（例如在账号行锁内）。
-- **工作量**：空的、超长的或无法解析的标识符（默认上限 512 字节，`CredentialLimits` 可调，含边界）不检查退避、不 lookup、不哈希、不记录：没有任何账号能匹配它，能否解析只取决于公开规则而不取决于已存账号，所以快速拒绝不泄露信息，也不需要为它单独开一个退避桶。退避时什么都不做。空的或超长的密码（默认 1024 字节）不 lookup、不哈希，记录一次失败。其他所有情况（未知账号、无本地密码、不可用的 hash、密码错或对）恰好排队取得一个哈希许可，使用排队语义，不用 `try_verify_password`。
+- **工作量**：空的、超长的或无法解析的标识符（上限 512 字节 `DEFAULT_MAX_IDENTIFIER_BYTES`，含边界）不检查退避、不 lookup、不哈希、不记录：没有任何账号能匹配它，能否解析只取决于公开规则而不取决于已存账号，所以快速拒绝不泄露信息，也不需要为它单独开一个退避桶。退避时什么都不做。空的或超长的密码（上限 1024 字节 `DEFAULT_MAX_PASSWORD_BYTES`）不 lookup、不哈希，记录一次失败。其他所有情况（未知账号、无本地密码、不可用的 hash、密码错或对）恰好排队取得一个哈希许可，使用排队语义，不用 `try_verify_password`。
 - **记录**：已解析标识符的每个拒绝恰好记录一次失败，包括未知账号；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
 - **类型**：`CredentialRejection` 不透明，只有审计用的 `reason()`（`CredentialRejectionReason`，`#[non_exhaustive]`）。只有 `Backoff` 可区分（429），未知账号同样会退避，因此不泄露账号是否存在。
 - **账号匹配**：`CredentialAccount::login_key()` 返回查找匹配到的存储值（用户名、邮箱或账号名列），verifier 与标识符的 `login_key()`（`LoginIdentifier` 的规范键、`ExactIdentifier` 的原样值）逐字节比较，不一致按未知账号处理（仍做 dummy 哈希）。产品列的排序规则比字节宽（大小写或重音不敏感）时，变体也进不了别的账号的退避桶。
 - **不可用的存储 hash**：存储的 hash 为空、损坏、是 bcrypt 等旧格式、过长或超出验证上限时，在**同一个许可、同一个 blocking 任务**里改验 dummy，记录警告并拒绝为 `UnusableStoredHash`，计入退避。它与未知账号一样只排队一次，紧张的哈希预算也无法区分二者。
 - **错误**：`CredentialError::Lookup(E)` 把产品错误作为 `source` 原样携带，`CredentialError::PasswordWork` 表示哈希无法执行（worker 关闭或失败）；两者的 `Display` 都是固定文本，不转发驱动或库的消息。两者都不记录退避。在密码哈希完成前取消 future 不记录任何东西，阻塞哈希仍在自己的许可上跑完；在记录阶段取消与退避自身的 `record_failure` / `record_success` 相同。
 - **已接受的剩余风险**：dummy hash 使用当前策略；仍保存旧参数的账号用它自己的参数验证（不额外再算一次 dummy），已存在账号与未知账号的耗时会有可测差异，差异大小取决于参数差距。`needs_rehash` 会在下次成功登录时把账号升级到当前策略，差异随之收敛。这一行为由测试固定，修改时同步修改本说明。
-- **新密码（#736）**：账号的密码只能设成 `NewPasswordHash`，只有 `CredentialVerifier::hash_new_password(password)`（feature `flows`）造得出（测试另有 `accounts::test_support::new_password_hash`）：注册（`NewRegistration`）、管理员和命令行建号（`NewAccount`）、临时密码、重置、改密、邀请都收它，没有哪条路径能跳过检查。它先按 verifier 持有的唯一 `PasswordPolicy`（`aster_forge_validation::identity::password`，8 到 128 个 NFC 码点）检查，再按登录读取的字节上限检查（只有远离 NFC 的输入才会在这里被拒，比如用组合字母输入的韩文），都通过才在锁外哈希原样输入；拒绝是 `NewPasswordError::Rejected(PasswordRejected)`，哈希失败是 `NewPasswordError::Work`。NFC 只用来计数，哈希和验证都用原样输入，已存的哈希不受影响。产品经 `password_policy()` 用同一个 `check` 做请求预检和自己表里的密码，删掉自己按字节数的长度检查。
-- **精确标识符（`ExactIdentifier`，#379）**：WebDAV 账号等不是用户名也不是邮箱的账号名。`ExactIdentifier::new(namespace, value)` 只拒绝任何命名空间都不能安全保存的值：空值、超过 `MAX_EXACT_IDENTIFIER_BYTES`（255 字节）、含控制字符（`char::is_control`）或不可见的格式字符（Unicode Cf 类，如零宽空格、双向控制符，与用户名和邮箱解析一致），错误是 `identifier` 字段的 `ValidationError`，不带输入。值原样保存（可以含 `@`、`.`、空格和大小写），只通过 `CredentialIdentifier::login_key()` 读取（lookup 用的就是这个值），`Debug` 只显示命名空间。产品更严格的规则放在自己的 `IdentifierParser` 里、在构造之前检查（Drive 的 WebDAV 账号是 1–64 字节、不含空格和 `:` 的可见 ASCII `0x21–0x7e`，RFC 7617）。通过原始输入检查（非空、不超过 `CredentialLimits` 的标识符上限，否则是 `InvalidInput`）之后被解析器拒绝的输入，与其他无法解析的标识符一样是 `MalformedIdentifier`；两者都不碰退避桶、不 lookup、不哈希：
+- **新密码（#736）**：账号的密码只能设成 `NewPasswordHash`，只有 `CredentialVerifier::hash_new_password(password)`（feature `flows`）造得出（测试另有 `accounts::test_support::new_password_hash`）：注册（`NewRegistration`）、管理员和命令行建号（`NewAccount`）、临时密码、重置、改密都收它，没有哪条路径能跳过检查。它先按登录读取的字节上限检查（不规范化超过登录会读的输入；只有远离 NFC 的输入才会只在这里被拒，比如用组合字母输入的韩文），再按唯一的 `PasswordPolicy::default()`（`aster_forge_validation::identity::password`，8 到 128 个 NFC 码点）检查，都通过才在锁外哈希原样输入；拒绝是 `NewPasswordError::Rejected(PasswordRejected)`，哈希失败是 `NewPasswordError::Work`。NFC 只用来计数，哈希和验证都用原样输入，已存的哈希不受影响。产品用同一个 `PasswordPolicy::default().check(..)` 做请求预检和自己表里的密码，删掉自己按字节数的长度检查。改密时策略在验证当前密码（Argon2）之前检查。
+- **精确标识符（`ExactIdentifier`，#379）**：WebDAV 账号等不是用户名也不是邮箱的账号名。`ExactIdentifier::new(namespace, value)` 只拒绝任何命名空间都不能安全保存的值：空值、超过 `MAX_EXACT_IDENTIFIER_BYTES`（255 字节）、含控制字符（`char::is_control`）或不可见的格式字符（Unicode Cf 类，如零宽空格、双向控制符，与用户名和邮箱解析一致），错误是 `identifier` 字段的 `ValidationError`，不带输入。值原样保存（可以含 `@`、`.`、空格和大小写），只通过 `CredentialIdentifier::login_key()` 读取（lookup 用的就是这个值），`Debug` 只显示命名空间。产品更严格的规则放在自己的 `IdentifierParser` 里、在构造之前检查（Drive 的 WebDAV 账号是 1–64 字节、不含空格和 `:` 的可见 ASCII `0x21–0x7e`，RFC 7617）。通过原始输入检查（非空、不超过标识符上限 `DEFAULT_MAX_IDENTIFIER_BYTES`，否则是 `InvalidInput`）之后被解析器拒绝的输入，与其他无法解析的标识符一样是 `MalformedIdentifier`；两者都不碰退避桶、不 lookup、不哈希：
 
   ```rust
   use aster_forge_auth::credentials::{CredentialIdentifier, CredentialVerifier, ExactIdentifier, IdentifierParser};
@@ -716,7 +716,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **各项变更**：
   - `PasswordChange(PasswordChangeDue::Required)`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。已经要求改密码时照样写一次、照样结束会话。
   - `PasswordChange(PasswordChangeDue::Waived)`：管理员免除改密码（47，2026-12-12，#720：无条件，是管理员的决定，不是 Forge 的）。要求改密码时清掉标记、会话版本加一，所有会话结束，下一个会话不再受改密码限制（复查到期时仍受复查限制 `ReviewAccess`）；密码本身不动（没有密码的账号仍然没有）。没有要求时 `NothingToDo`，什么都不写。紧跟在 `TemporaryPassword` 之后（同一批或下一批）也照样免除：临时密码继续有效、登录不受改密码限制；复查到期时同一批的临时密码结束复查，于是登录不受任何限制。这是预期行为（47）；不想要的产品在 `may_administer_in` 里看到 `target.access_review_due()` 时拒绝这项免除。审计是自己的 `admin_password_change_waived`，不寄信。产品的 `may_administer_in` 照样能拒绝它（比如只让部分管理员免除）。两者是同一种变更（一批里只能出现一次，`AdminAction` 分成 `RequirePasswordChange` 和 `WaivePasswordChange`）；产品把 PATCH 的 `must_change_password: Option<bool>` 映射成这一个变更。
-  - `TemporaryPassword(&NewPasswordHash, OtherWaysIn)`（哈希由 `CredentialVerifier::hash_new_password` 在锁外算：先查密码策略，再查登录用的字节上限，所以不会因为过长的临时密码把账号锁死；重置、改密、注册、建号、邀请用的也是这一个入口）：写哈希、必须改密码、会话版本加一、结束未用的重置链接、寄"密码已修改"通知；地址状态不变（待激活的账号仍然不能登录，要能用就在同一批里加 `Activate`）；`OtherWaysIn::Remove` 同时经 `remove_credentials_in` 移除不用登录就能进来的东西（第二因子保留）。停用的账号拒绝（同一批里先 `Status(Active)` 就可以）。
+  - `TemporaryPassword(&NewPasswordHash, OtherWaysIn)`（哈希由 `CredentialVerifier::hash_new_password` 在锁外算：先查登录用的字节上限，再查密码策略，所以不会因为过长的临时密码把账号锁死；重置、改密、注册、建号用的也是这一个入口）：写哈希、必须改密码、会话版本加一、结束未用的重置链接、寄"密码已修改"通知；地址状态不变（待激活的账号仍然不能登录，要能用就在同一批里加 `Activate`）；`OtherWaysIn::Remove` 同时经 `remove_credentials_in` 移除不用登录就能进来的东西（第二因子保留）。停用的账号拒绝（同一批里先 `Status(Active)` 就可以）。
   - `Status(Active | Disabled)`：会话版本加一；停用时结束重置链接，重新启用后之前的链接也不会复活。状态不变时什么都不做。
   - `EndSessions`：会话版本加一（"登出所有设备"）。
   - `Activate`：待激活的账号变成已假定（`Assumed`：管理员可以免掉地址证明，但不能代为证明，设计 §1.3），并离开注册窗口，清理不再删除它。其他账号什么都不做。

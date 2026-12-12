@@ -856,3 +856,33 @@ pub(super) async fn new_passwords_meet_the_policy_and_are_hashed_as_typed(backen
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// The policy guards new passwords only: a stored password longer than the policy's maximum (set
+/// before the policy, or imported) still signs in with exactly what was typed.
+pub(super) async fn a_stored_password_over_the_policy_still_signs_in(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let long = "x".repeat(200);
+    assert!(matches!(
+        world.credentials.hash_new_password(&long).await,
+        Err(NewPasswordError::Rejected(_))
+    ));
+    let stored = aster_forge_auth::accounts::test_support::new_password_hash(
+        hasher().hash_password(&long).await.expect("hash"),
+    );
+    let (flows, _worker) = world.flows();
+    seed(&world.db, 7, "assumed", "active").await;
+    assert_eq!(
+        administer(
+            &world,
+            &flows,
+            7,
+            AdminChange::TemporaryPassword(&stored, OtherWaysIn::Keep)
+        )
+        .await,
+        (AdminOutcome::Done, true)
+    );
+    assert!(super::reset::signs_in(&world, "user7", &long).await);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

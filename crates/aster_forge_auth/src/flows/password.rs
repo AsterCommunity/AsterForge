@@ -12,7 +12,7 @@ use super::error::FlowError;
 use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::PASSWORD_RESET;
 use super::{AccountFlows, Inner};
-use aster_forge_validation::identity::password::PasswordRejected;
+use aster_forge_validation::identity::password::{PasswordPolicy, PasswordRejected};
 
 use crate::credentials::{NewPasswordError, NewPasswordHash};
 use crate::sessions::{IssuedSession, PasswordChangeProof, Recency, SessionLock, Sessions};
@@ -39,7 +39,8 @@ pub enum PasswordChange {
     /// The new password is the current one, as typed: the two inputs are compared before the
     /// current one is checked. Nothing was checked or written.
     SamePassword,
-    /// The new password is outside the verifier's password policy. Nothing was written.
+    /// The new password is outside the password policy (`PasswordPolicy::default()`), checked
+    /// before the current password is: nothing was hashed, recorded or written.
     PasswordRejected(PasswordRejected),
     /// The session ended, the account may no longer sign in, its password or sessions changed
     /// meanwhile, or the sign-in is not recent: confirm who you are
@@ -71,7 +72,7 @@ pub struct PasswordChangeRequest<'a> {
     pub proof: &'a PasswordChangeProof,
     /// The current password, as submitted.
     pub current: &'a str,
-    /// The new password, as submitted; the verifier's password policy checks it.
+    /// The new password, as submitted; the password policy checks it.
     pub new: &'a str,
     /// The client address, resolved as for the IP rate limiter.
     pub source: IpAddr,
@@ -172,6 +173,11 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(PasswordChange::SignInAgain);
         };
+        // The cheap check before the current password's hash: a new password the policy refuses
+        // costs no Argon2 and no backoff record.
+        if let Err(rejected) = PasswordPolicy::default().check(request.new) {
+            return Ok(PasswordChange::PasswordRejected(rejected));
+        }
         // The lock below refuses a session whose version moved since its proof: a change, a
         // reset or a sign-out everywhere between this check and the lock refuses the change.
         match self
