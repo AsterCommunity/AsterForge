@@ -31,7 +31,11 @@ impl TaskHeartbeatStore for TestHeartbeatStore {
         // The store dates the renewal itself; Forge hands it only the lease length.
         assert_eq!(lease_ttl, TEST_TTL);
         self.touches.fetch_add(1, Ordering::SeqCst);
-        Ok(self.should_match.load(Ordering::SeqCst).into())
+        Ok(if self.should_match.load(Ordering::SeqCst) {
+            TaskHeartbeatOutcome::Renewed
+        } else {
+            TaskHeartbeatOutcome::Lost
+        })
     }
 }
 

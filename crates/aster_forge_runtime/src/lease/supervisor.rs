@@ -250,6 +250,17 @@ pub struct RuntimeLeaseOwner {
     pub expires_at: DateTime<Utc>,
 }
 
+/// Whether a fenced write (one matched by lease id, owner id and generation) applied, or found
+/// the fence moved on: the lease was released, taken over, or is held by a newer generation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use = "a fenced-out renewal means the lease is lost"]
+pub enum FencedWrite {
+    /// The write matched the fence and took effect.
+    Applied,
+    /// The fence no longer matches; nothing was written.
+    Fenced,
+}
+
 /// Result of one acquisition attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeLeaseAcquire {
@@ -298,10 +309,15 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
     ) -> Result<RuntimeLeaseAcquire, Self::Error>;
 
     /// Renews an owned lease to expire at [`runtime_lease_expires_at`]`(now, ttl)` for the
-    /// store's reading `now`, and returns whether ownership was still held.
+    /// store's reading `now`: [`FencedWrite::Applied`] while ownership was still held,
+    /// [`FencedWrite::Fenced`] once it is lost.
     ///
     /// Matches lease id, owner id and generation, and never changes the generation.
-    async fn renew(&self, fence: &RuntimeLeaseFence, ttl: Duration) -> Result<bool, Self::Error>;
+    async fn renew(
+        &self,
+        fence: &RuntimeLeaseFence,
+        ttl: Duration,
+    ) -> Result<FencedWrite, Self::Error>;
 
     /// Releases an owned lease during cooperative shutdown.
     ///
@@ -309,7 +325,7 @@ pub(crate) trait RuntimeLeaseStore: Send + Sync + 'static {
     /// immediately acquirable while keeping its generation, so the next
     /// acquisition still receives a higher generation. Once a release for a
     /// fence has succeeded, every later `renew` with that fence must return
-    /// `Ok(false)`, including a renewal that was sent before the release but
+    /// `Ok(FencedWrite::Fenced)`, including a renewal that was sent before the release but
     /// reaches the store after it (dropping a renewal future does not recall
     /// the request). `RuntimeLeaseDbStore` does this with its release marker,
     /// and every double must too.
@@ -471,14 +487,24 @@ impl RuntimeLeaseHealth {
     /// Records one outcome. `available` is stored before `observed`: a reader that sees
     /// `observed` also sees this outcome, and `ready` needs both, so no reader takes a stale
     /// `available` for a first observation.
-    fn observe(&self, available: bool) {
-        self.0
-            .available
-            .store(available, std::sync::atomic::Ordering::Release);
+    fn observe(&self, answer: StoreAnswer) {
+        self.0.available.store(
+            answer == StoreAnswer::Available,
+            std::sync::atomic::Ordering::Release,
+        );
         self.0
             .observed
             .store(true, std::sync::atomic::Ordering::Release);
     }
+}
+
+#[cfg(any(feature = "store", test))]
+/// What the store's last answer says about the lease's health: it answered, and a renewal kept
+/// the lease, or not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoreAnswer {
+    Available,
+    Unavailable,
 }
 
 #[cfg(any(feature = "store", test))]
@@ -497,7 +523,7 @@ struct UnsettledRenewal<'a>(Option<&'a RuntimeLeaseHealth>);
 impl Drop for UnsettledRenewal<'_> {
     fn drop(&mut self) {
         if let Some(health) = self.0 {
-            health.observe(false);
+            health.observe(StoreAnswer::Unavailable);
         }
     }
 }
@@ -512,15 +538,28 @@ impl<S: RuntimeLeaseStore> RuntimeLeaseStore for ObservedStore<S> {
         claim: RuntimeLeaseClaim<'_>,
     ) -> Result<RuntimeLeaseAcquire, Self::Error> {
         let result = self.inner.try_acquire(claim).await;
-        self.health.observe(result.is_ok());
+        self.health.observe(if result.is_ok() {
+            StoreAnswer::Available
+        } else {
+            StoreAnswer::Unavailable
+        });
         result
     }
 
-    async fn renew(&self, fence: &RuntimeLeaseFence, ttl: Duration) -> Result<bool, Self::Error> {
+    async fn renew(
+        &self,
+        fence: &RuntimeLeaseFence,
+        ttl: Duration,
+    ) -> Result<FencedWrite, Self::Error> {
         let mut unsettled = UnsettledRenewal(Some(&self.health));
         let result = self.inner.renew(fence, ttl).await;
         unsettled.0 = None;
-        self.health.observe(matches!(result, Ok(true)));
+        self.health
+            .observe(if matches!(result, Ok(FencedWrite::Applied)) {
+                StoreAnswer::Available
+            } else {
+                StoreAnswer::Unavailable
+            });
         result
     }
 
@@ -758,7 +797,7 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
             result = store.renew(fence, config.effective_ttl()) => result,
         };
         match result {
-            Ok(true) => {
+            Ok(FencedWrite::Applied) => {
                 // The renewal may resolve in the same poll in which the old
                 // deadline elapsed, before its timer fired: a renewal that
                 // lands after the deadline must not extend it.
@@ -769,7 +808,7 @@ async fn renew_until_exit<Store: RuntimeLeaseStore>(
                 next_send = sent_at.checked_add(renew_interval);
                 aster_forge_logging::trace!("runtime lease renewed");
             }
-            Ok(false) => return OwnedLeaseExit::Lost,
+            Ok(FencedWrite::Fenced) => return OwnedLeaseExit::Lost,
             Err(error) => {
                 aster_forge_logging::warn!(
                     error = &error as &dyn std::error::Error,

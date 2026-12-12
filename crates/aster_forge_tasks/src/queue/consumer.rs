@@ -153,9 +153,10 @@ impl TaskRuntimeStatus {
         RunningGuard(self.clone())
     }
     #[cfg(feature = "runtime-component")]
-    pub(crate) fn observe_available(&self, available: bool) {
+    /// A claim answered: the consumer is initialized and its last claim did not fail.
+    pub(crate) fn observe_claim_answered(&self) {
         self.0.initialized.store(true, Ordering::Release);
-        self.0.claim_failed.store(!available, Ordering::Release);
+        self.0.claim_failed.store(false, Ordering::Release);
     }
 
     /// Reports whether the runner is ready to claim work: running, initialized, not draining,

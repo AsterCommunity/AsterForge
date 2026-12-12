@@ -2122,6 +2122,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **A lease renewal answers with `FencedWrite` (breaking, `aster_forge_runtime`, `aster_forge_tasks`,
+  #687)** — `RuntimeLeaseStore::renew` and `RuntimeLeaseDbStore::renew` return
+  `FencedWrite::{Applied, Fenced}` instead of whether ownership was still held. A store double
+  returns `Ok(FencedWrite::Fenced)` after a release where it returned `Ok(false)`.
+  `aster_forge_tasks::TaskHeartbeatOutcome` loses `From<bool>`: a product heartbeat store names
+  the outcome (`Renewed` or `Lost`).
 - **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
   #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
   `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.
