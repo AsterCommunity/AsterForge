@@ -1,6 +1,8 @@
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::*;
+use crate::client_ip::axum::client_address;
 use crate::rate_limit::sweep_probe::SweepProbe;
+use aster_forge_utils::net::TrustedProxies;
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
@@ -39,12 +41,15 @@ fn ip_app(enforcement: RateLimitEnforcement, burst: u32, trusted: &[&str]) -> Ro
             )
             .unwrap(),
         ),
-        TrustedProxies::parse(trusted).unwrap(),
         reject,
     );
     Router::new()
         .route("/", get(|| async { "called" }))
         .layer(middleware::from_fn_with_state(config, ip_rate_limit))
+        .layer(middleware::from_fn_with_state(
+            TrustedProxies::parse(trusted).unwrap(),
+            client_address,
+        ))
 }
 fn request(peer: Option<&str>, forwarded: &str) -> HttpRequest<Body> {
     let mut request = HttpRequest::builder()
@@ -156,12 +161,15 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
             )
             .unwrap(),
         ),
-        loaded.trusted_proxies,
         reject,
     );
     let router = Router::new()
         .route("/", get(|| async { "called" }))
-        .layer(middleware::from_fn_with_state(config, ip_rate_limit));
+        .layer(middleware::from_fn_with_state(config, ip_rate_limit))
+        .layer(middleware::from_fn_with_state(
+            loaded.trusted_proxies,
+            client_address,
+        ));
     // Two clients behind the configured proxies get their own buckets; the second request of
     // the first client through the other proxy is limited.
     for (peer, forwarded, expected) in [
@@ -187,7 +195,7 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
 }
 
 #[tokio::test]
-async fn disabled_ip_limit_never_extracts_the_peer() {
+async fn disabled_ip_limit_never_reads_the_client_address() {
     let config = IpRateLimitConfig::new(
         RateLimitEnforcement::Disabled,
         &crate::rate_limit::fixtures::memory_limiter(),
@@ -198,10 +206,9 @@ async fn disabled_ip_limit_never_extracts_the_peer() {
             )
             .unwrap(),
         ),
-        TrustedProxies::default(),
         reject,
-    )
-    .peer_resolver(|_| panic!("disabled limiter must not invoke peer resolver"));
+    );
+    // No client-address middleware: a disabled limiter never asks for the address.
     let router = Router::new()
         .route("/", get(|| async { "called" }))
         .layer(middleware::from_fn_with_state(config, ip_rate_limit));
@@ -356,7 +363,6 @@ fn fake_ip_config(
             )
             .unwrap(),
         ),
-        TrustedProxies::default(),
         reject,
         clock.clone(),
     );
@@ -368,6 +374,10 @@ fn fake_ip_app(config: &IpRateLimitConfig<FakeRelativeClock>) -> Router {
         .layer(middleware::from_fn_with_state(
             config.clone(),
             ip_rate_limit,
+        ))
+        .layer(middleware::from_fn_with_state(
+            TrustedProxies::default(),
+            client_address,
         ))
 }
 fn peer_request(index: u32) -> HttpRequest<Body> {
@@ -549,5 +559,19 @@ async fn keyed_limit_sweeps_expired_keys_without_a_product_call() {
     assert_eq!(
         status(&router, keyed(" fresh ")).await,
         StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+/// An enforced IP limit without the client-address middleware refuses with a 500 instead of
+/// keying by an unresolved address.
+#[tokio::test]
+async fn an_enforced_ip_limit_without_the_middleware_is_a_server_error() {
+    let (_clock, config) = fake_ip_config(60, 5);
+    let router = Router::new()
+        .route("/", get(|| async { "called" }))
+        .layer(middleware::from_fn_with_state(config, ip_rate_limit));
+    assert_eq!(
+        status(&router, peer_request(1)).await,
+        StatusCode::INTERNAL_SERVER_ERROR
     );
 }

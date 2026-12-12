@@ -166,9 +166,8 @@ let backoff = LoginBackoff::new(
     time_source.clone(),
 );
 
-// 请求里：来源必须与 IP 限流器同一套可信代理解析。
-let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
-    req.headers(), peer_ip, &trusted_proxies);
+// 请求里：来源是客户端地址中间件解析好的 ClientAddress（与 IP 限流同一个，#735）。
+let source = client.ip(); // client: web::ReqData<aster_forge_utils::net::ClientAddress>
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
 let identifier = aster_forge_validation::identity::login::LoginIdentifier::parse(input, &USERNAMES)?;
@@ -214,8 +213,8 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
 let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernamePolicy::ASCII_4_TO_16).await?;
 
-// 请求里：source 是经可信代理规则解析出的真实客户端 IP（aster_forge_middleware::client_ip）。
-let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
+// 请求里：source 是请求的 ClientAddress（aster_forge_middleware::client_ip）。
+let attempt = CredentialAttempt { identifier, password, source: client.ip() };
 match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_key())).await? {
     CredentialOutcome::Accepted(verified) => {
         // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；

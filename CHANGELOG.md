@@ -2055,6 +2055,21 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
+  #735)** — `aster_forge_utils::net::ClientAddress` is the request's client, resolved once by
+  `TrustedProxies::client_address(peer, forwarded_for)`; it has no constructor from a bare `IpAddr`,
+  `Display` writes it and `Debug` hides it. `aster_forge_middleware::client_ip::actix::
+  ClientAddressMiddleware::new(trusted_proxies)` and `client_ip::axum::client_address` (with
+  `from_fn_with_state(trusted_proxies, ..)`) store it in the request's extensions; handlers read it
+  with `web::ReqData<ClientAddress>` / `Extension<ClientAddress>`, which fail with a 500 without the
+  middleware. A request without a peer resolves to `127.0.0.1`. Removed: `client_ip::{actix,
+  axum}::{client_ip, real_ip_from_headers, direct_peer}`, `client_ip::MISSING_PEER_KEY` and
+  `aster_forge_utils::net::real_ip_from_forwarded_for`. The IP rate limiters key by the stored
+  address and no longer take `TrustedProxies`: `TrustedProxyIpKeyExtractor::new(trusted)` is
+  `ClientAddressKeyExtractor::default()`, `build_ip_rate_limit_config{,_with_rejection_response}` and
+  `IpRateLimitConfig::{new, with_clock}` lose their `trusted` argument, and the axum
+  `peer_resolver` is gone (no product used it). Install the client-address middleware outermost;
+  without it an enforced IP limit answers 500.
 - **One cursor page type, read in one snapshot (breaking, `aster_forge_api`, `aster_forge_audit`,
   `aster_forge_config`, #728)** — `aster_forge_api::CursorPage<T, C>` is the page a store returns
   and an API serializes: it no longer bounds `T` and `C` on the struct (serializing it and its

@@ -9,25 +9,22 @@ use crate::rate_limit::{
 };
 use crate::rate_limit::{RateLimitRefusal, TierLimiter};
 use aster_forge_cache::GcraLimiter;
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::net::ClientAddress;
 use axum::{
     extract::{Request, State},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use governor::clock::{Clock, DefaultClock};
 use std::{net::IpAddr, sync::Arc};
 
-type PeerResolver = dyn Fn(&Request) -> Option<IpAddr> + Send + Sync;
 type RejectionMapper = dyn Fn(RateLimitRejection) -> Response + Send + Sync;
 type KeyResolver = dyn Fn(&Request) -> Result<String, Response> + Send + Sync;
 
 /// State for `from_fn_with_state(config, ip_rate_limit)`. Clones share the same quota buckets.
 pub struct IpRateLimitConfig<C: Clock = DefaultClock> {
     enforcement: RateLimitEnforcement,
-    trusted: TrustedProxies,
     limiter: Arc<TierLimiter<IpAddr, C>>,
-    peer: Arc<PeerResolver>,
     rejection: Arc<RejectionMapper>,
 }
 
@@ -35,9 +32,7 @@ impl<C: Clock> Clone for IpRateLimitConfig<C> {
     fn clone(&self) -> Self {
         Self {
             enforcement: self.enforcement,
-            trusted: self.trusted.clone(),
             limiter: Arc::clone(&self.limiter),
-            peer: Arc::clone(&self.peer),
             rejection: Arc::clone(&self.rejection),
         }
     }
@@ -46,15 +41,12 @@ impl<C: Clock> Clone for IpRateLimitConfig<C> {
 impl IpRateLimitConfig<DefaultClock> {
     /// Builds the IP limiter of `tier` on the product's GCRA `limiter`, in the mode its cache
     /// selects (see [`RateLimitTier`]); the product supplies its 429 envelope and Retry-After
-    /// policy.
-    ///
-    /// `trusted` is validated when it is parsed ([`TrustedProxies::parse`] or the configuration's
-    /// deserialization), so an invalid entry refuses startup before any limiter exists.
+    /// policy. It keys by the request's [`ClientAddress`]: install
+    /// [`client_address`](crate::client_ip::axum::client_address) outside it.
     pub fn new<F>(
         enforcement: RateLimitEnforcement,
         limiter: &GcraLimiter,
         tier: RateLimitTier,
-        trusted: TrustedProxies,
         rejection: F,
     ) -> Self
     where
@@ -64,7 +56,6 @@ impl IpRateLimitConfig<DefaultClock> {
             enforcement,
             limiter,
             tier,
-            trusted,
             rejection,
             DefaultClock::default(),
         )
@@ -78,7 +69,6 @@ impl<C: Clock> IpRateLimitConfig<C> {
         enforcement: RateLimitEnforcement,
         limiter: &GcraLimiter,
         tier: RateLimitTier,
-        trusted: TrustedProxies,
         rejection: F,
         clock: C,
     ) -> Self
@@ -87,25 +77,9 @@ impl<C: Clock> IpRateLimitConfig<C> {
     {
         Self {
             enforcement,
-            trusted,
             limiter: Arc::new(TierLimiter::new(limiter, tier, clock)),
-            peer: Arc::new(crate::client_ip::axum::direct_peer),
             rejection: Arc::new(rejection),
         }
-    }
-    /// Overrides direct-peer extraction for an alternate trusted transport extension.
-    /// This resolver must never infer a peer from unverified request headers.
-    ///
-    /// Axum only: Axum reads the peer from a `ConnectInfo` extension the server may or may not
-    /// install, while Actix always reads it from the connection (`HttpRequest::peer_addr`), so the
-    /// Actix extractor has no counterpart.
-    #[must_use]
-    pub fn peer_resolver<P>(mut self, peer: P) -> Self
-    where
-        P: Fn(&Request) -> Option<IpAddr> + Send + Sync + 'static,
-    {
-        self.peer = Arc::new(peer);
-        self
     }
     /// Removes expired in-process buckets immediately (nothing on a shared cache).
     ///
@@ -116,26 +90,23 @@ impl<C: Clock> IpRateLimitConfig<C> {
     }
 }
 
-/// Applies trusted-proxy IP limits. Missing peers/UDS share a localhost bucket and ignore headers.
-/// Products should disable IP limits or use keyed limits on UDS deployments.
+/// Applies IP limits keyed by the request's [`ClientAddress`]. Requests without a connection
+/// peer (UDS) resolve to `127.0.0.1` and share one bucket: products disable IP limits or use keyed
+/// limits on UDS deployments. Without the client-address middleware the request is refused with a
+/// 500, never keyed by an unresolved address.
 pub async fn ip_rate_limit<C: Clock + Send + Sync>(
     State(config): State<IpRateLimitConfig<C>>,
     request: Request,
     next: Next,
 ) -> Response {
     if config.enforcement == RateLimitEnforcement::Enforced {
-        // A missing-peer key is a bucket key, never proof that a proxy sent these headers.
-        let key = crate::client_ip::client_ip(
-            (config.peer)(&request),
-            request
-                .headers()
-                .get_all("x-forwarded-for")
-                .iter()
-                .map(|value| value.to_str().ok()),
-            &config.trusted,
-        )
-        .unwrap_or(crate::client_ip::MISSING_PEER_KEY);
-        if let Err(rejection) = config.limiter.check(&key).await {
+        let Some(client) = request.extensions().get::<ClientAddress>().copied() else {
+            aster_forge_logging::error!(
+                "the IP rate limit has no client address: install client_address outside it"
+            );
+            return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        };
+        if let Err(rejection) = config.limiter.check(&client.ip()).await {
             return (config.rejection)(rejection);
         }
     }

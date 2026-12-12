@@ -1,6 +1,14 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::net::IpAddr;
 
-use super::{TrustedProxies, TrustedProxyError, is_loopback_host, real_ip_from_forwarded_for};
+use aster_forge_logging::Level;
+use aster_forge_logging::test_support::CapturedLogs;
+
+use super::{
+    ClientIpSource, TrustedProxies, TrustedProxyError, is_loopback_host,
+    real_ip_from_forwarded_for, resolve,
+};
 
 fn proxies(entries: &[&str]) -> TrustedProxies {
     TrustedProxies::parse(entries).unwrap()
@@ -287,4 +295,99 @@ mod serde {
             );
         }
     }
+}
+
+fn addr(value: &str) -> IpAddr {
+    value.parse().unwrap()
+}
+
+#[test]
+fn the_source_says_which_rule_picked_the_address() {
+    let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
+    for (peer, values, expected, source) in [
+        (
+            "198.51.100.2",
+            vec![Some("203.0.113.10")],
+            "198.51.100.2",
+            ClientIpSource::Peer,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10, 10.0.0.9")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), Some("10.0.0.9")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        ("10.0.0.5", vec![], "10.0.0.5", ClientIpSource::PeerFallback),
+        (
+            "10.0.0.5",
+            vec![Some("10.0.0.8, 10.0.0.9")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("not-an-ip")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), Some(" ")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), None],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+    ] {
+        assert_eq!(
+            resolve(values.clone(), addr(peer), &trusted),
+            (addr(expected), source),
+            "peer={peer}, values={values:?}"
+        );
+    }
+}
+
+#[test]
+fn the_trace_event_carries_the_source_and_never_an_address() {
+    let trusted = proxies(&["10.0.0.0/8"]);
+    let logs = CapturedLogs::new();
+    let resolved =
+        logs.capture(|| trusted.client_address(Some(addr("10.0.0.5")), [Some("203.0.113.10")]));
+    assert_eq!(resolved.ip(), addr("203.0.113.10"));
+
+    let events = logs.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].level, Level::Trace);
+    assert_eq!(events[0].field("source"), Some("forwarded_for"));
+    let text = logs.text();
+    assert!(!text.contains("203.0.113.10"));
+    assert!(!text.contains("10.0.0.5"));
+}
+
+/// Without a peer the client is loopback, whatever the headers say; the source says so.
+#[test]
+fn a_request_without_a_peer_is_loopback_and_ignores_headers() {
+    let trusted = proxies(&["0.0.0.0/0"]);
+    let logs = CapturedLogs::new();
+    let resolved = logs.capture(|| trusted.client_address(None, [Some("203.0.113.10")]));
+    assert_eq!(resolved.ip(), addr("127.0.0.1"));
+    assert_eq!(logs.events()[0].field("source"), Some("missing_peer"));
+}
+
+/// `Display` writes the address for storage; `Debug` hides it from `?` log fields.
+#[test]
+fn display_writes_the_address_and_debug_hides_it() {
+    let resolved = proxies(&[]).client_address(Some(addr("2001:db8::1")), []);
+    assert_eq!(resolved.to_string(), "2001:db8::1");
+    assert_eq!(format!("{resolved:?}"), "ClientAddress(..)");
 }
