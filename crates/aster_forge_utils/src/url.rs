@@ -451,25 +451,70 @@ impl PublicOrigin {
 /// middleware with the trusted proxies ([`TrustedProxies::request_origin`](crate::net::TrustedProxies::request_origin),
 /// its only constructor): the connection's scheme and `Host`, or a trusted proxy's
 /// `X-Forwarded-Proto` / `X-Forwarded-Host`. Products read it from the request
-/// (`aster_forge_middleware::client_ip`), never build it from headers. Still the client's
-/// choice among what reaches the server: only [`PublicSiteOrigins::for_request`] reads it, to
-/// pick the configured origin it names, so it never becomes part of a URL itself.
+/// (`aster_forge_middleware::client_ip`), never build it from headers.
+///
+/// The scheme is the connection's (or the trusted proxy's); the `Host` is still the client's
+/// choice, which any page can make match its own `Origin` (DNS rebinding points an attacker's
+/// name at the server). So it only picks among what the deployment configured or decides what
+/// the response itself looks like, and is never an allow decision on its own:
+/// [`PublicSiteOrigins::for_request`] picks the configured origin it names (a mailed link's
+/// origin, never the `Host` itself), `aster_forge_auth`'s cookie transport takes the configured scheme of its host
+/// ([`PublicSiteOrigins::scheme_for`]) or else its own scheme, and
+/// `aster_forge_auth`'s source check compares an `Origin` with it only while no public origin is
+/// configured (the browser sends that host's cookies only, so a match proves nothing about another
+/// host's session). A cross-origin policy such as CORS must not read it: its same-origin pass is
+/// [`PublicSiteOrigins::contains`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RequestOrigin(Option<String>);
+pub struct RequestOrigin {
+    /// The scheme it came in on, when `http` or `https`.
+    scheme: Option<crate::net::Scheme>,
+    /// `scheme://host`, normalized without a default port; `None` without a `Host`, or with one
+    /// that names no origin.
+    origin: Option<String>,
+}
 
 impl RequestOrigin {
-    /// A request that names no origin (no `Host`).
-    pub(crate) const NONE: Self = Self(None);
-
-    /// The origin of `scheme` and `host`, normalized without a default port; `None` when they
-    /// name no origin.
-    pub(crate) fn of(scheme: &str, host: &str) -> Self {
-        Self(
+    /// The origin of `scheme` and `host`, normalized without a default port. A missing or
+    /// unparsable `host` names no origin but keeps the scheme, which the connection (or a trusted
+    /// proxy) gave, not the client.
+    pub(crate) fn of(scheme: &str, host: Option<&str>) -> Self {
+        let origin = host.and_then(|host| {
             normalize_origin(&format!("{scheme}://{host}"), OriginWildcard::Refused)
                 .ok()
-                .map(|origin| without_default_port(&origin).to_owned()),
-        )
+                .map(|origin| without_default_port(&origin).to_owned())
+        });
+        let scheme = if scheme.eq_ignore_ascii_case("https") {
+            Some(crate::net::Scheme::Https)
+        } else if scheme.eq_ignore_ascii_case("http") {
+            Some(crate::net::Scheme::Http)
+        } else {
+            None
+        };
+        Self { scheme, origin }
     }
+
+    /// Whether `origin` (normalized, as an `Origin` header normalizes) is this request's own:
+    /// default ports compare equal to none. A request with no origin is nobody's. A comparison
+    /// only, so the request's origin never becomes part of a URL: `aster_forge_auth`'s source
+    /// check on a fresh install, its one reader.
+    #[must_use]
+    pub fn is(&self, origin: &str) -> bool {
+        self.origin.as_deref() == Some(without_default_port(origin))
+    }
+
+    /// The scheme the request came in on (the listener's, or a trusted proxy's
+    /// `X-Forwarded-Proto`), with or without a usable `Host`; `None` for a forwarded scheme other
+    /// than `http` and `https`. What `aster_forge_auth`'s cookie transport decides a request's
+    /// cookie attributes by.
+    #[must_use]
+    pub const fn scheme(&self) -> Option<crate::net::Scheme> {
+        self.scheme
+    }
+}
+
+/// The authority (`host[:port]`) of the normalized origin `origin`.
+fn authority_of(origin: &str) -> Option<&str> {
+    origin.split_once("://").map(|(_, authority)| authority)
 }
 
 /// `origin` without `:443` (`https`) or `:80` (`http`), as a URL's origin serializes.
@@ -515,6 +560,44 @@ impl PublicSiteOrigins {
         self.0
     }
 
+    /// Whether `origin` (normalized, as an `Origin` header normalizes) is one of these; default
+    /// ports compare equal to none. `aster_forge_auth`'s source check trusts exactly these once
+    /// any is configured, and they are the CORS same-origin pass (`aster_forge_middleware`).
+    #[must_use]
+    pub fn contains(&self, origin: &str) -> bool {
+        let origin = without_default_port(origin);
+        self.0
+            .iter()
+            .any(|configured| without_default_port(configured) == origin)
+    }
+
+    /// The scheme of the configured origin at the host (and port) `request` came in on: its own
+    /// origin when that is configured, else one configured with the other scheme at that host;
+    /// `None` when none is (or the request named no host). `aster_forge_auth`'s cookie transport
+    /// decides by it, so a configured `https` origin keeps `Secure` cookies when an untrusted
+    /// proxy terminated TLS and the request reads as `http` (a real plain-HTTP visit then gets
+    /// cookies its browser drops, which shows the misconfiguration).
+    #[must_use]
+    pub fn scheme_for(&self, request: &RequestOrigin) -> Option<crate::net::Scheme> {
+        let own = request.origin.as_deref()?;
+        let host = authority_of(own);
+        self.0
+            .iter()
+            .find(|origin| without_default_port(origin) == own)
+            .or_else(|| {
+                self.0
+                    .iter()
+                    .find(|origin| authority_of(without_default_port(origin)) == host)
+            })
+            .map(|origin| {
+                if origin.starts_with("https://") {
+                    crate::net::Scheme::Https
+                } else {
+                    crate::net::Scheme::Http
+                }
+            })
+    }
+
     /// The configured origin `request` names, else the first one; `None` when none is
     /// configured. Default ports compare equal to none (`https://a.test:443` is
     /// `https://a.test`). A `Host` that names no configured origin is never echoed: the answer is
@@ -548,7 +631,7 @@ impl PublicSiteOrigins {
     pub fn for_request(&self, request: &RequestOrigin) -> Option<PublicOrigin> {
         self.0
             .iter()
-            .find(|origin| request.0.as_deref() == Some(without_default_port(origin)))
+            .find(|origin| request.origin.as_deref() == Some(without_default_port(origin)))
             .or_else(|| self.0.first())
             .map(|origin| PublicOrigin(origin.clone()))
     }
@@ -598,401 +681,4 @@ pub fn join_origin_and_path(base: &str, path: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::UrlProblem;
-    use super::{
-        HttpBaseUrlOptions, OriginWildcard, PublicSiteOrigins, RequestOrigin, has_http_scheme,
-        normalize_http_base_url, normalize_origin, parse_url, url_with_credentials,
-    };
-    use crate::UtilsError;
-    use percent_encoding::percent_decode_str;
-    use url::Url;
-
-    fn decode_userinfo(value: &str) -> String {
-        percent_decode_str(value)
-            .decode_utf8()
-            .unwrap()
-            .into_owned()
-    }
-
-    #[test]
-    fn credentials_are_percent_encoded_once_and_round_trip() {
-        let username = "user#[]{}^+=*@:/?%\u{63a7}\u{5236}";
-        let password = "pass#[]{}^+=*@:/?%\u{0001}\u{5bc6}\u{7801}";
-        let url = url_with_credentials(
-            "postgres://db.example:5432/app?sslmode=require#driver",
-            Some(username),
-            Some(password),
-            "database base URL",
-        )
-        .unwrap();
-
-        assert_eq!(url.host_str(), Some("db.example"));
-        assert_eq!(url.path(), "/app");
-        assert_eq!(url.query(), Some("sslmode=require"));
-        assert_eq!(url.fragment(), Some("driver"));
-        assert_eq!(decode_userinfo(url.username()), username);
-        assert_eq!(decode_userinfo(url.password().unwrap()), password);
-        assert!(!url.as_str().contains(username));
-        assert!(!url.as_str().contains(password));
-        assert_eq!(Url::parse(url.as_str()).unwrap(), url);
-    }
-
-    #[test]
-    fn credentials_with_percent_escapes_round_trip_unchanged() {
-        // A raw `%2F` must stay the three characters `%`, `2`, `F` after the consumer decodes
-        // the userinfo, not become `/`.
-        for raw in ["raw%2F#\u{5bc6}\u{7801}", "%41%", "100%25"] {
-            let url = url_with_credentials(
-                "redis://cache.example:6379/0",
-                Some(raw),
-                Some(raw),
-                "Redis base URL",
-            )
-            .unwrap();
-            assert_eq!(decode_userinfo(url.username()), raw);
-            assert_eq!(decode_userinfo(url.password().unwrap()), raw);
-        }
-    }
-
-    #[test]
-    fn credentials_support_password_only_and_empty_username() {
-        let password_only = url_with_credentials(
-            "redis://cache.example:6379/2?protocol=resp3",
-            None,
-            Some("#secret[]"),
-            "Redis base URL",
-        )
-        .unwrap();
-        assert_eq!(password_only.username(), "");
-        assert_eq!(
-            decode_userinfo(password_only.password().unwrap()),
-            "#secret[]"
-        );
-
-        let empty_username = url_with_credentials(
-            "redis://cache.example:6379/2",
-            Some(""),
-            Some("secret"),
-            "Redis base URL",
-        )
-        .unwrap();
-        assert_eq!(empty_username.username(), "");
-        assert_eq!(empty_username.password(), Some("secret"));
-    }
-
-    #[test]
-    fn credentials_reject_existing_userinfo_without_exposing_raw_password() {
-        for base_url in [
-            "redis://user@cache.example/0",
-            "redis://:password@cache.example/0",
-            "redis://@cache.example/0",
-        ] {
-            let error = url_with_credentials(
-                base_url,
-                Some("replacement"),
-                Some("raw#replacement"),
-                "Redis base URL",
-            )
-            .unwrap_err();
-            assert_eq!(
-                error,
-                UtilsError::InvalidUrl {
-                    field: "Redis base URL",
-                    problem: UrlProblem::HasUserinfo
-                }
-            );
-            assert!(!error.to_string().contains("raw#replacement"));
-        }
-    }
-
-    #[test]
-    fn credentials_reject_hostless_and_invalid_base_urls() {
-        for base_url in [
-            "mailto:user@example.com",
-            "data:text/plain,hello",
-            "redis+unix:///tmp/redis.sock",
-        ] {
-            let error =
-                url_with_credentials(base_url, None, Some("raw#secret"), "credential base URL")
-                    .unwrap_err();
-            assert_eq!(
-                error.to_string(),
-                "invalid credential base URL: must include an authority host for credentials"
-            );
-            assert!(!error.to_string().contains("raw#secret"));
-        }
-
-        let error = url_with_credentials(
-            "not a URL",
-            Some("user"),
-            Some("raw#secret"),
-            "credential base URL",
-        )
-        .unwrap_err();
-        assert!(matches!(
-            error,
-            UtilsError::InvalidUrl {
-                problem: UrlProblem::NotAbsolute(_),
-                ..
-            }
-        ));
-        assert!(!error.to_string().contains("raw#secret"));
-    }
-
-    #[test]
-    fn parse_url_maps_parser_errors_with_the_field() {
-        let parsed = parse_url("https://example.com/callback", "callback URL").unwrap();
-        assert_eq!(parsed.scheme(), "https");
-        assert_eq!(parsed.host_str(), Some("example.com"));
-
-        let error = parse_url("not a url", "callback URL").unwrap_err();
-        assert_eq!(
-            error.to_string(),
-            "invalid callback URL: must be an absolute URL (relative URL without a base)"
-        );
-    }
-
-    #[test]
-    fn http_base_url_normalization_trims_and_removes_trailing_slashes() {
-        assert_eq!(
-            normalize_http_base_url(
-                " https://example.test/root// ",
-                "demo_url",
-                HttpBaseUrlOptions::required_without_query_fragment(),
-            )
-            .unwrap(),
-            Some("https://example.test/root".to_string())
-        );
-    }
-
-    #[test]
-    fn http_base_url_normalization_handles_empty_values() {
-        assert_eq!(
-            normalize_http_base_url(
-                "  ",
-                "demo_url",
-                HttpBaseUrlOptions::optional_without_query_fragment(),
-            )
-            .unwrap(),
-            None
-        );
-        assert!(
-            normalize_http_base_url(
-                "  ",
-                "demo_url",
-                HttpBaseUrlOptions::required_without_query_fragment(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn http_base_url_normalization_rejects_bad_scheme_and_query_fragment() {
-        assert!(
-            normalize_http_base_url(
-                "ftp://example.test/root",
-                "demo_url",
-                HttpBaseUrlOptions::required_without_query_fragment(),
-            )
-            .is_err()
-        );
-        assert!(
-            normalize_http_base_url(
-                "https://example.test/root?x=1",
-                "demo_url",
-                HttpBaseUrlOptions::required_without_query_fragment(),
-            )
-            .is_err()
-        );
-        assert!(
-            normalize_http_base_url(
-                "https://example.test/root#frag",
-                "demo_url",
-                HttpBaseUrlOptions::required_without_query_fragment(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn normalize_origin_trims_trailing_slash_and_lowercases() {
-        assert_eq!(
-            normalize_origin(" HTTPS://Example.COM:8443/ ", OriginWildcard::Refused).unwrap(),
-            "https://example.com:8443"
-        );
-    }
-
-    #[test]
-    fn normalize_origin_accepts_wildcard_only_when_allowed() {
-        assert_eq!(normalize_origin("*", OriginWildcard::Allowed).unwrap(), "*");
-        assert!(normalize_origin("*", OriginWildcard::Refused).is_err());
-    }
-
-    #[test]
-    fn normalize_origin_rejects_invalid_origin_components() {
-        for (origin, expected) in [
-            ("  ", UrlProblem::Empty),
-            ("https://app.example.com/path", UrlProblem::HasPath),
-            ("https://app.example.com?x=1", UrlProblem::HasQuery),
-            ("https://user@app.example.com", UrlProblem::HasUserinfo),
-            ("ftp://app.example.com", UrlProblem::UnsupportedScheme),
-            ("app.example.com", UrlProblem::MissingScheme),
-            ("https://bad host", UrlProblem::MalformedOrigin),
-        ] {
-            let error = normalize_origin(origin, OriginWildcard::Refused).unwrap_err();
-            assert_eq!(
-                error,
-                UtilsError::InvalidUrl {
-                    field: "origin",
-                    problem: expected
-                },
-                "{origin}"
-            );
-            if !origin.trim().is_empty() {
-                assert!(!error.to_string().contains(origin.trim()), "{error}");
-            }
-        }
-        assert!(normalize_origin("https:///missing-host", OriginWildcard::Refused).is_err());
-    }
-
-    #[test]
-    fn normalize_origin_accepts_only_explicit_additional_schemes() {
-        use super::normalize_origin_with_additional_schemes;
-
-        let extension_origin = "chrome-extension://iikmkjmpaadaobahmlepeloendndfphd";
-        assert!(normalize_origin(extension_origin, OriginWildcard::Refused).is_err());
-        assert_eq!(
-            normalize_origin_with_additional_schemes(
-                extension_origin,
-                OriginWildcard::Refused,
-                &["chrome-extension"],
-            )
-            .unwrap(),
-            extension_origin
-        );
-        assert!(
-            normalize_origin_with_additional_schemes(
-                "custom-extension://example",
-                OriginWildcard::Refused,
-                &["chrome-extension"],
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn public_site_origins_are_normalized_and_deduplicated() {
-        let origins: PublicSiteOrigins =
-            r#"[" HTTPS://Forge.EXAMPLE.com/ ","https://Panel.example.com","https://forge.example.com"]"#
-                .parse()
-                .unwrap();
-        let stored = origins.to_string();
-        assert_eq!(
-            stored,
-            r#"["https://forge.example.com","https://panel.example.com"]"#
-        );
-        // The stored form parses back unchanged, so an existing row is never rewritten.
-        assert_eq!(stored.parse::<PublicSiteOrigins>().unwrap(), origins);
-        assert_eq!(
-            r#"["https://forge.example.com","","https://api.example.com"]"#
-                .parse::<PublicSiteOrigins>()
-                .unwrap()
-                .into_vec(),
-            vec![
-                "https://forge.example.com".to_string(),
-                "https://api.example.com".to_string()
-            ]
-        );
-        assert_eq!(PublicSiteOrigins::default().to_string(), "[]");
-        assert_eq!(
-            "[]".parse::<PublicSiteOrigins>().unwrap(),
-            PublicSiteOrigins::default()
-        );
-    }
-
-    #[test]
-    fn public_site_origins_reject_invalid_entries() {
-        for (value, expected) in [
-            (r#"["https://forge.example.com/app"]"#, UrlProblem::HasPath),
-            (
-                r#"["ftp://forge.example.com"]"#,
-                UrlProblem::UnsupportedScheme,
-            ),
-            (r#"["*"]"#, UrlProblem::Wildcard),
-            (r#""https://forge.example.com""#, UrlProblem::NotOriginArray),
-            ("", UrlProblem::NotOriginArray),
-        ] {
-            let error = value.parse::<PublicSiteOrigins>().unwrap_err();
-            assert_eq!(
-                error,
-                UtilsError::InvalidUrl {
-                    field: "public_site_url",
-                    problem: expected
-                },
-                "{value}"
-            );
-            assert!(!error.to_string().contains("forge.example.com"), "{error}");
-        }
-    }
-
-    #[test]
-    fn for_request_picks_the_named_origin_else_the_first() {
-        let origins: PublicSiteOrigins = r#"["https://forge.example.com",
-            "https://panel.example.com", "http://lan.example.com:80", "https://alt.example.com:8443"]"#
-            .parse()
-            .unwrap();
-        let pick = |scheme, host| {
-            origins
-                .for_request(&RequestOrigin::of(scheme, host))
-                .map(|origin| origin.as_str().to_owned())
-        };
-
-        assert_eq!(
-            pick("https", "Panel.Example.com").as_deref(),
-            Some("https://panel.example.com")
-        );
-        assert_eq!(
-            pick("https", "evil.example.com").as_deref(),
-            Some("https://forge.example.com")
-        );
-        assert_eq!(
-            pick("http", "panel.example.com").as_deref(),
-            Some("https://forge.example.com")
-        );
-        assert_eq!(
-            pick("https", "not a host").as_deref(),
-            Some("https://forge.example.com")
-        );
-        // Default ports compare equal to none, on either side; the answer is as configured.
-        assert_eq!(
-            pick("https", "panel.example.com:443").as_deref(),
-            Some("https://panel.example.com")
-        );
-        assert_eq!(
-            pick("http", "lan.example.com").as_deref(),
-            Some("http://lan.example.com:80")
-        );
-        assert_eq!(
-            pick("https", "alt.example.com:8443").as_deref(),
-            Some("https://alt.example.com:8443")
-        );
-        assert_eq!(
-            pick("https", "alt.example.com").as_deref(),
-            Some("https://forge.example.com")
-        );
-    }
-
-    #[test]
-    fn the_http_scheme_predicate_takes_http_and_https() {
-        let https = parse_url("https://example.com/callback", "callback").unwrap();
-        let http_loopback = parse_url("http://127.0.0.1/callback", "callback").unwrap();
-        let http_public = parse_url("http://example.com/callback", "callback").unwrap();
-        let ftp = parse_url("ftp://example.com/file", "file").unwrap();
-
-        assert!(has_http_scheme(&https));
-        assert!(has_http_scheme(&http_loopback));
-        assert!(!has_http_scheme(&ftp));
-        assert!(has_http_scheme(&http_public));
-    }
-}
+mod tests;

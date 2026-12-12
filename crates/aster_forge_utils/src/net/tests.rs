@@ -480,7 +480,7 @@ fn the_request_origin_trusts_forwarded_fields_only_from_a_trusted_peer() {
     use super::{OriginFields, Scheme};
     use crate::url::RequestOrigin;
     let trusted = proxies(&["10.0.0.0/8"]);
-    let of = |scheme: &str, host: &str| RequestOrigin::of(scheme, host);
+    let of = |scheme: &str, host: &str| RequestOrigin::of(scheme, Some(host));
     let fields = |scheme, host, forwarded_proto, forwarded_host| OriginFields {
         scheme,
         host,
@@ -540,8 +540,19 @@ fn the_request_origin_trusts_forwarded_fields_only_from_a_trusted_peer() {
     );
     assert_eq!(
         trusted.request_origin(client, fields(Scheme::Https, None, None, None)),
-        RequestOrigin::NONE
+        RequestOrigin::of("https", None),
+        "no Host: no origin, the connection's scheme"
     );
+    let unparsable = trusted.request_origin(
+        proxy,
+        fields(Scheme::Http, Some("not a host"), Some("https"), None),
+    );
+    assert_eq!(
+        unparsable.scheme(),
+        Some(Scheme::Https),
+        "an unparsable Host keeps the trusted proxy's scheme"
+    );
+    assert!(!unparsable.is("https://not a host"));
     assert_eq!(
         trusted.request_origin(
             client,

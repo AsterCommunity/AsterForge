@@ -105,7 +105,7 @@ impl TrustedProxies {
         } else {
             (fields.scheme.as_str(), fields.host)
         };
-        host.map_or(RequestOrigin::NONE, |host| RequestOrigin::of(scheme, host))
+        RequestOrigin::of(scheme, host)
     }
 }
 

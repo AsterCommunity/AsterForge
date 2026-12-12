@@ -1,9 +1,5 @@
 //! Actix composition based on `AsterDrive`'s app-data, policy resolver and response adapters.
-use actix_web::{
-    App, Error, HttpResponse, HttpServer,
-    dev::{Service, ServiceRequest},
-    web,
-};
+use actix_web::{App, Error, HttpResponse, HttpServer, web};
 use aster_forge_cache::GcraLimitConfig;
 use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
@@ -14,10 +10,6 @@ use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::csrf::actix as csrf;
-use aster_forge_middleware::csrf::{
-    CsrfTokenNames, OwnOrigin, RequestSourceMode, RequestSourcePolicy, is_unsafe_method,
-};
 use aster_forge_middleware::rate_limit::actix::{
     RateLimit, build_ip_rate_limit_config_with_rejection_response,
 };
@@ -25,22 +17,16 @@ use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_middleware::request_id::actix::RequestIdMiddleware;
 use aster_forge_middleware::security_headers::actix::default_headers;
 use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};
-use futures::{
-    FutureExt,
-    future::{Either, ready},
-};
 use std::{
     io,
     num::{NonZeroU32, NonZeroU64},
     sync::{Arc, RwLock},
 };
 
+// A cookie-authenticated product checks CSRF with `aster_forge_auth::browser::BrowserSessions`
+// (#734): the session transport owns its cookies, the source check and the double-submit token.
 struct AppState {
     cors: RwLock<Arc<RuntimeCorsPolicy>>,
-    csrf_names: CsrfTokenNames,
-    /// The trusted request origin and public origins, from configuration: never the request's
-    /// `Host` or forwarded headers.
-    request_source: RequestSourcePolicy,
 }
 
 fn cors_error(error: &CorsMiddlewareError) -> Error {
@@ -73,27 +59,13 @@ fn runtime_cors() -> RuntimeCors {
             |path| path == "/health",
             |error| cors_error(&error),
         )
-        // The service's own origin, from configuration: same-origin requests pass.
-        .request_origin(|_| Ok(Some("http://127.0.0.1:3000".to_owned())))
         .rejection_response(|_| {
             HttpResponse::Forbidden().json(serde_json::json!({"code": "example.cors_denied"}))
         })
         .allowed_methods(["GET", "POST", "OPTIONS"])
-        .allowed_headers(["content-type", "x-example-csrf"])
+        .allowed_headers(["content-type", "x-csrf-token"])
         .exposed_headers(["x-request-id"]),
     )
-}
-
-fn protect_write(request: &ServiceRequest) -> Result<(), Error> {
-    if !is_unsafe_method(request.method()) {
-        return Ok(());
-    }
-    let state = request
-        .app_data::<web::Data<AppState>>()
-        .ok_or_else(|| actix_web::error::ErrorInternalServerError("missing example state"))?;
-    csrf::ensure_request_source_allowed(request.request(), &state.request_source)
-        .and_then(|()| csrf::ensure_double_submit_token(request.request(), &state.csrf_names))
-        .map_err(|error| actix_web::error::ErrorForbidden(format!("CSRF: {:?}", error.kind())))
 }
 
 #[actix_web::main]
@@ -104,17 +76,9 @@ async fn main() -> io::Result<()> {
             allowed_origins: CorsAllowedOrigins::List(vec!["http://localhost:5173".into()]),
             allow_credentials: true,
             max_age_secs: 600,
+            // The product's public origins setting: its own pages pass without a policy match.
+            public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
         })),
-        csrf_names: CsrfTokenNames::new("example_csrf", "X-Example-CSRF")
-            .map_err(io::Error::other)?,
-        request_source: RequestSourcePolicy {
-            own_origin: OwnOrigin::Configured {
-                scheme: "http".into(),
-                host: "127.0.0.1:3000".into(),
-            },
-            public_site_origins: vec!["http://localhost:5173".into()],
-            mode: RequestSourceMode::Required,
-        },
     });
     // The process's one time source, built once: the same `Arc` goes to
     // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).
@@ -157,17 +121,8 @@ async fn main() -> io::Result<()> {
     HttpServer::new(move || {
         let app = App::new()
             .app_data(state.clone())
-            // A product installs this scope after deciding its cookie-authentication boundary.
             .service(
                 web::scope("/api")
-                    .wrap_fn(|request, service| match protect_write(&request) {
-                        Ok(()) => Either::Left(service.call(request).map(|result| {
-                            result.map(actix_web::dev::ServiceResponse::map_into_left_body)
-                        })),
-                        Err(error) => Either::Right(ready(Ok(request
-                            .into_response(error.error_response())
-                            .map_into_right_body()))),
-                    })
                     .route(
                         "/demo",
                         web::get().to(|| async { HttpResponse::Ok().body("ok") }),
@@ -196,7 +151,7 @@ async fn main() -> io::Result<()> {
             ))
             .wrap(aster_forge_middleware::metrics::actix::MetricsMiddleware);
         // No middleware reads `Host` or forwarded headers: the request origin is configuration
-        // (`request_origin`, `RequestSourcePolicy`) and the client address follows `TrustedProxies`.
+        // (`request_origin`) and the client address follows `TrustedProxies`.
         app
     })
     .bind(("127.0.0.1", 3000))?

@@ -21,6 +21,20 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// The origin the client-address middleware resolves for a request to `host`: over HTTP, from
+/// its `Host`. CORS must not let it make a request same-origin.
+fn origin_of(host: &str) -> aster_forge_utils::url::RequestOrigin {
+    aster_forge_utils::net::TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Http,
+            host: Some(host),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Outcome {
     Handler,
@@ -151,9 +165,11 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-/// Same-origin is the product-trusted origin only (`request_origin`), never the request's own
-/// `Host` or `X-Forwarded-Host`: the same on both stacks (#615 follow-up).
-fn same_origin_cases(actual: Case) -> [Case; 2] {
+/// Same-origin is one of the product's configured public origins (`http://api.test`), never the
+/// request's own `Host`, `X-Forwarded-Host` or the origin the client-address middleware resolves
+/// from them: the same on both stacks (#615 follow-up). A DNS-rebinding page sends an `Origin`
+/// that matches its `Host`.
+fn same_origin_cases(actual: Case) -> [Case; 3] {
     [
         Case {
             origin: Some("http://api.test"),
@@ -163,6 +179,11 @@ fn same_origin_cases(actual: Case) -> [Case; 2] {
         Case {
             origin: Some("http://spoofed.test"),
             host: "spoofed.test",
+            ..actual
+        },
+        Case {
+            origin: Some("http://rebind.attacker:8080"),
+            host: "rebind.attacker:8080",
             ..actual
         },
     ]
@@ -178,6 +199,7 @@ fn policy(path: &str) -> Arc<RuntimeCorsPolicy> {
         },
         allow_credentials: false,
         max_age_secs: 600,
+        public_origins: r#"["http://api.test"]"#.parse().unwrap(),
     })
 }
 
@@ -360,7 +382,6 @@ async fn axum_wire(case: Case) -> Wire {
             (status, format!("{:?}", error.kind())).into_response()
         },
     )
-    .request_origin(|_| Ok(Some("http://api.test".into())))
     .allowed_methods(["GET", "POST"])
     .allowed_headers(["content-type"]);
     if case.custom {
@@ -382,7 +403,10 @@ async fn axum_wire(case: Case) -> Wire {
             handlers.handlers.fetch_add(1, Ordering::SeqCst);
             async { StatusCode::FORBIDDEN }
         }))
-        .layer(middleware::from_fn_with_state(config.clone(), runtime_cors));
+        .layer(middleware::from_fn_with_state(config.clone(), runtime_cors))
+        // The client-address middleware's origin of the request, from its `Host`: present, and
+        // never what makes it same-origin.
+        .layer(axum::Extension(origin_of(case.host)));
     let mut request = http::Request::builder()
         .method(case.method)
         .uri(case.path)
@@ -432,8 +456,6 @@ async fn actix_wire(case: Case) -> Wire {
             }
         },
     )
-    // The same product-trusted origin as the Axum stack: never the request's Host (#615).
-    .request_origin(|_| Ok(Some("http://api.test".into())))
     .allowed_methods(["GET", "POST"])
     .allowed_headers(["content-type"]);
     if case.custom {
@@ -471,7 +493,10 @@ async fn actix_wire(case: Case) -> Wire {
             request = request.insert_header((name, value));
         }
     }
-    let response = match test::try_call_service(&app, request.to_request()).await {
+    let request = request.to_request();
+    // The client-address middleware's origin of the request, as on the Axum stack.
+    actix_web::HttpMessage::extensions_mut(&request).insert(origin_of(case.host));
+    let response = match test::try_call_service(&app, request).await {
         Ok(response) => response.map_into_boxed_body().into_parts().1,
         Err(error) => error.error_response(),
     };

@@ -13,9 +13,10 @@
 //! - **Budget**: an exhausted budget answers without touching the store, refills, keeps scopes
 //!   apart, and a full bucket map is "not admitted".
 
-use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
+use aster_forge_auth::cookies::CookieHeaders;
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
+mod cookie_support;
 mod database_support;
 mod no_email_codes_support;
 
@@ -58,6 +59,7 @@ use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Utc};
+use cookie_support::{https, pending_header};
 use database_support::{Backend, NoProduct, independent_connections, lock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
@@ -857,20 +859,9 @@ use totp_import::{
 
 /// The pending sign-in token `cookie` carries, as the browser keeps it.
 fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
+    let set = https().render(&pending.cookie());
     let pair = set.as_str().split(';').next().unwrap_or_default();
     pair.split_once('=')
         .map(|(_, token)| token.to_owned())
         .unwrap_or_default()
-}
-
-/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
-/// and valued as Forge set it.
-fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
-    set.as_str()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
 }

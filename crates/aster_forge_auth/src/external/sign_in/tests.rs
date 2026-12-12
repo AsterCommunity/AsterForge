@@ -47,7 +47,7 @@ use super::{
     AccountCreation, ExternalFlows, ExternalHooks, ExternalRejection, ExternalSignIn,
     ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
 };
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::CookieHeaders;
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
 use crate::testing::{Backend, NoProduct, lock, seed_accounts};
@@ -615,7 +615,7 @@ async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
             state,
             CookieHeaders::new(
                 &[cookie_header(&["other", "browser"]).as_str()],
-                CookieTransport::Https,
+                crate::cookies::tests::https(),
             ),
         )
         .await

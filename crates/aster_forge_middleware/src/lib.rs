@@ -23,7 +23,6 @@
 pub mod basic_auth;
 pub mod client_ip;
 pub mod cors;
-pub mod csrf;
 #[cfg(all(feature = "metrics", any(feature = "actix", feature = "axum")))]
 pub mod metrics;
 #[cfg(feature = "metrics-auth")]
