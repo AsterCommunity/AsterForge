@@ -174,7 +174,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   beside a handler that has not stopped. The finishing transaction runs again after a deadlock,
   a serialization failure or a hook error the kind classifies as automatic, before anything
   counts; a panic in `on_finished_in` counts as a failed finish (code `panic`). An operator's
-  retry readmits a task set aside (`TaskEvent::Readmit`: the mark lifted, attempts reset). Tasks
+  retry readmits a task set aside (`TaskState::set_aside`, decided by `TaskEvent::ManualRetry`:
+  the mark lifted, attempts reset). Tasks
   run at least once. `TaskMetricsRecorder` receives
   handler, transition, lease takeover and backlog measurements; `aster_forge_metrics::TaskQueueMetrics`
   (feature `tasks`) records them on the `aster.task.*` instruments.
