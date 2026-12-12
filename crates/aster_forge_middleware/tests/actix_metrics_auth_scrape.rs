@@ -8,13 +8,12 @@ use aster_forge_crypto::{
 use aster_forge_metrics::{
     MetricDescriptor, MetricsBasicAuthConfig, MetricsProvider, ObservabilityConfig, ProductCounter,
 };
-use aster_forge_middleware::metrics_auth::actix::{
-    MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
-};
+use aster_forge_middleware::basic_auth::actix::BasicRealm;
+use aster_forge_middleware::metrics_auth::actix::{MetricsBasicAuth, MetricsBasicAuthMiddleware};
 use aster_forge_observability::actix::prometheus_resource;
 use base64::{Engine, prelude::BASE64_STANDARD};
 
-const REALM: MetricsRealm = MetricsRealm::new("Forge metrics");
+const REALM: BasicRealm = BasicRealm::new("Forge metrics");
 
 fn scrape_config() -> MetricsBasicAuthConfig {
     let policy = PasswordHashPolicy::new(
@@ -88,7 +87,7 @@ async fn product_config_validates_and_gates_the_real_scrape_resource() {
     assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         denied.headers().get(header::WWW_AUTHENTICATE).unwrap(),
-        "Basic realm=\"Forge metrics\""
+        "Basic realm=\"Forge metrics\", charset=\"UTF-8\""
     );
     assert_eq!(
         denied.headers().get(header::CACHE_CONTROL).unwrap(),

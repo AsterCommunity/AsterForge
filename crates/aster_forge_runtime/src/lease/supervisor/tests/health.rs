@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use crate::lease::supervisor::{ObservedStore, RuntimeLeaseStore};
-use crate::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseHealth};
+use crate::{
+    FencedWrite, RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseHealth,
+};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 
@@ -29,11 +31,15 @@ impl RuntimeLeaseStore for StandbyStore {
         }
     }
 
-    async fn renew(&self, _: &RuntimeLeaseFence, _: Duration) -> Result<bool, std::io::Error> {
+    async fn renew(
+        &self,
+        _: &RuntimeLeaseFence,
+        _: Duration,
+    ) -> Result<FencedWrite, std::io::Error> {
         if self.stall_renewal.load(Ordering::Acquire) {
             std::future::pending::<()>().await;
         }
-        Ok(false)
+        Ok(FencedWrite::Fenced)
     }
 
     async fn release(&self, _: &RuntimeLeaseFence) -> Result<(), std::io::Error> {
@@ -80,11 +86,12 @@ async fn the_health_follows_every_acquisition_and_renewal() {
         owner_id: owner.clone(),
         generation: 1,
     };
-    assert!(
-        !store
+    assert_eq!(
+        store
             .renew(&fence, Duration::from_secs(30))
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Fenced
     );
     assert!(!health.available(), "a lost renewal is unavailable");
     store.try_acquire(claim).await.expect("standby");

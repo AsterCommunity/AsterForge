@@ -20,7 +20,9 @@ use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
-use super::{Entity, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError};
+use super::{
+    Entity, FencedWrite, RuntimeLeaseDbStore, RuntimeLeaseFenceError, RuntimeLeaseStoreError,
+};
 use crate::{RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::time::ManualClock;
@@ -65,7 +67,7 @@ impl Leases {
         fence: &RuntimeLeaseFence,
         at: DateTime<Utc>,
         expires_at: DateTime<Utc>,
-    ) -> Result<bool, RuntimeLeaseStoreError> {
+    ) -> Result<FencedWrite, RuntimeLeaseStoreError> {
         self.clock.set(at);
         let ttl = (expires_at - at).to_std().expect("a positive TTL");
         self.store.renew(fence, ttl).await
@@ -249,11 +251,12 @@ async fn every_takeover_increments_the_generation_and_renewal_never_does() {
     );
     for second in 0..3 {
         let at = now + chrono::Duration::milliseconds(200 * (second + 1));
-        assert!(
+        assert_eq!(
             store
                 .renew(&fence("node-a", 1), at, at + chrono::Duration::seconds(1))
                 .await
-                .expect("renew should query")
+                .expect("renew should query"),
+            FencedWrite::Applied
         );
         assert_eq!(stored_generation(&store).await, 1);
     }
@@ -384,13 +387,17 @@ async fn renew_requires_matching_owner_and_generation() {
     let expires = now + chrono::Duration::seconds(31);
 
     for stale in [fence("node-b", 1), fence("node-a", 0), fence("node-a", 2)] {
-        assert!(!store.renew(&stale, later, expires).await.expect("renew"));
+        assert_eq!(
+            store.renew(&stale, later, expires).await.expect("renew"),
+            FencedWrite::Fenced
+        );
     }
-    assert!(
+    assert_eq!(
         store
             .renew(&fence("node-a", 1), later, expires)
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
 }
 
@@ -431,11 +438,12 @@ async fn a_renewal_arriving_after_release_cannot_revive_the_lease() {
         .release(&leader_a, now + chrono::Duration::seconds(2))
         .await
         .expect("release");
-    assert!(
-        !store
+    assert_eq!(
+        store
             .renew(&leader_a, sent, sent + chrono::Duration::seconds(30))
             .await
             .expect("renew"),
+        FencedWrite::Fenced,
         "a released lease is not renewable"
     );
     // A claimant whose clock is behind the releaser's still takes over at once.
@@ -450,7 +458,7 @@ async fn a_naturally_expired_untaken_lease_can_still_be_renewed() {
     let store = sqlite_store().await;
     let now = start();
     acquire(&store, "node-a", now - chrono::Duration::seconds(60), 1).await;
-    assert!(
+    assert_eq!(
         store
             .renew(
                 &fence("node-a", 1),
@@ -458,7 +466,8 @@ async fn a_naturally_expired_untaken_lease_can_still_be_renewed() {
                 now + chrono::Duration::seconds(30)
             )
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     assert!(matches!(
         acquire(&store, "node-b", now, 30).await,
@@ -509,11 +518,12 @@ async fn clean_handoff_has_no_false_rejections() {
     let leader_a = fence("node-a", 1);
     for (id, at) in [(1, 1), (2, 2)] {
         let at = now + chrono::Duration::seconds(at);
-        assert!(
+        assert_eq!(
             store
                 .renew(&leader_a, at, at + chrono::Duration::seconds(30))
                 .await
-                .expect("renew")
+                .expect("renew"),
+            FencedWrite::Applied
         );
         guarded_write(&store, &leader_a, id)
             .await
@@ -616,12 +626,13 @@ async fn writes_are_dated_by_the_store_clock_and_refuse_an_unstorable_reading() 
 
     let renewed_at = at + chrono::Duration::seconds(5);
     store.clock.set(renewed_at);
-    assert!(
+    assert_eq!(
         store
             .store
             .renew(&fence("node-a", 1), Duration::from_secs(10))
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     let renewed = row().await.expect("row exists");
     assert_eq!(renewed.last_renewed_at, renewed_at);
@@ -743,7 +754,7 @@ async fn a_fenced_write_touches_only_its_own_lease() {
     let before = other_row().await;
 
     let later = now + chrono::Duration::seconds(1);
-    assert!(
+    assert_eq!(
         store
             .renew(
                 &fence("node-a", 1),
@@ -751,7 +762,8 @@ async fn a_fenced_write_touches_only_its_own_lease() {
                 now + chrono::Duration::seconds(60)
             )
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     assert_eq!(
         other_row().await,

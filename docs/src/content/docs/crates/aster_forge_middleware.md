@@ -189,9 +189,10 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客
 
 - `id`：反向域名（`com.example.product.rate-limit.auth`）。它是共享 cache 上档位 bucket 的命名空间：同 id 的档位在所有实例间共享 bucket，所以每个档位用自己的 id；同时它也是指标的 `tier` 标签和日志的 `rate_limit_tier` 字段。
 - `limit`：产品 `[rate_limit]` 里该档位的 `{ seconds_per_request, burst_size }`。
-- `fallback`：只在共享 cache 上、Redis 不可用时生效，没有默认值，产品构造每个档位时显式选择：
-  - 防滥用档位选 `GcraFallback::Local`：Redis 不可用时每个实例用自己的本地 bucket 决定，N 个实例一次最多放行 `N × burst`；
-  - 守护凭据的档位（登录、验证、发信）选 `GcraFallback::Refuse`：Redis 回来之前每个请求都得到 429。
+- `fallback`：只在共享 cache 上、Redis 不可用时生效。Forge 没有默认值，由产品构造每个档位时显式选择：
+  - `GcraFallback::Local` 保可用：Redis 不可用时每个实例用自己的本地 bucket 决定，N 个实例一次最多放行 `N × burst`；
+  - `GcraFallback::Refuse` 严格：Redis 回来之前每个请求都得到 429。
+  - Redis 宕机是极端情况。可用性优先的产品（Drive、Ygg）的限流和尝试计数档位都传 `Local`。
   - Redis 回答了命令错误（权限、脚本错误等，不是宕机）时，两种档位都拒绝，不会在 Redis 看似健康时悄悄退化成按实例限流。
 - `metrics`：`RateLimitMetrics::new(recorder)` 或显式的 `RateLimitMetrics::disabled()`。
 
@@ -226,7 +227,7 @@ Forge 负责产品无关的 rate-limit 机械行为：
 产品侧仍然负责：
 
 - 配置结构（各档位用 `GcraLimitConfig`，加 `redis_eviction`）、默认值、热更新策略。
-- 每个档位的 id 和 `GcraFallback`（防滥用 `Local`，守护凭据 `Refuse`）。
+- 每个档位的 id 和 `GcraFallback`（保可用选 `Local`，严格选 `Refuse`）。
 - `429 Too Many Requests` 的 response body、错误码和本地化文案。
 - 决定哪些路由使用 IP 限流，哪些协议端点使用 username/email/provider id 等业务 key 限流。
 - 审计和安全事件记录；指标 recorder 的选择（`RateLimitClientMetrics` 或自己的实现）。
@@ -286,11 +287,11 @@ use aster_forge_middleware::rate_limit::{
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 let limit: GcraLimitConfig = config.rate_limit.auth; // { seconds_per_request = 60, burst_size = 1 }
-// 守护凭据的档位：Redis 不可用时拒绝。
+// 产品选择 Redis 不可用时的行为；可用性优先选 Local（严格时选 Refuse）。
 let tier = RateLimitTier::new(
     ReverseDns::new("com.example.product.rate-limit.authenticate"),
     limit,
-    GcraFallback::Refuse,
+    GcraFallback::Local,
     RateLimitMetrics::disabled(),
 );
 let limiter = NormalizedStringRateLimiter::new(RateLimitEnforcement::Enforced, &gcra_limiter, tier);
@@ -317,6 +318,7 @@ if let Some(rejection) = limiter.check("User@Example.com").await {
 解析规则（`TrustedProxies::client_address`）：
 
 - peer 不是可信代理时，peer 就是客户端，header 一律不读。
+- peer 和每一跳都先规范化：IPv4 映射的 IPv6 地址（双栈监听上的 `::ffff:10.0.0.5`）按 IPv4 比较、按 IPv4 返回（#748）。
 - peer 是可信代理时，从右向左读 `X-Forwarded-For`（多行按顺序拼成一条链），跳过可信代理，第一个不可信的一跳是客户端；支持裸 IPv4/IPv6 和 `IPv4:port`、`[IPv6]:port`。任一行不是可见 ASCII 或为空白、链里有非法值、或整条链都是可信代理时，回退到 peer。`Forwarded` 从不读。
 - 没有连接对端（Unix socket；Axum 没用 `into_make_service_with_connect_info`）时中间件回 500 并记 ERROR：没有可计数、可审计的客户端，一个共用的兜底地址会让所有客户端进同一个限流桶和同一个退避来源。
 
@@ -373,8 +375,7 @@ label 低基数。
 - `MetricsBasicAuth`：进程级检查器，以 `web::Data<MetricsBasicAuth>` 注册到 app data。
 - `MetricsBasicAuthMiddleware`：挂到抓取 resource 上的 Actix `Transform`，与 `MetricsMiddleware` 读 recorder、`prometheus_resource` 读 provider 一样从 app data 取检查器。
 - `MetricsBasicAuth::authorize(&request)`：中间件内部用的同一次检查，返回 `#[must_use]` 的 `ScrapeAccess::{Allowed, Refused}`。产品自己拼抓取 handler 时才直接调用；挂中间件时不用。
-- `MetricsRealm`：challenge 里的 realm。`MetricsRealm::new` 是 `const fn`，只接受非空、可打印 ASCII 且不含 `"` 和 `\` 的字面量（能不经转义放进 HTTP quoted-string）；写在 `const` 里时非法 realm 编译失败。没有运行时解析入口：realm 总是产品字面量。
-- `MAX_AUTHORIZATION_HEADER_LEN`（8192）、`MAX_USERNAME_LEN`（256）、`MAX_PASSWORD_LEN`（4096），均按字节计，等于上限时接受。
+- realm 是 [Basic credentials](#basic-credentials) 的 `BasicRealm`；凭据的解析与上限也在那里（`BasicCredentials::parse`），challenge 是 `basic_challenge(realm)`。
 
 `metrics-auth` 只启用 `aster_forge_auth` 的 `password` feature。产品按自身会话需求启用 `tokens` 或 `accounts`。
 
@@ -386,12 +387,11 @@ aster_forge_metrics = { git = "https://github.com/AsterCommunity/AsterForge", fe
 接入方式：
 
 ```rust
-use aster_forge_middleware::metrics_auth::actix::{
-    MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
-};
+use aster_forge_middleware::basic_auth::actix::BasicRealm;
+use aster_forge_middleware::metrics_auth::actix::{MetricsBasicAuth, MetricsBasicAuthMiddleware};
 
 // 编译期校验。
-const METRICS_REALM: MetricsRealm = MetricsRealm::new("AsterDrive metrics");
+const METRICS_REALM: BasicRealm = BasicRealm::new("AsterDrive metrics");
 
 // 每进程一次，放在 HttpServer::new 工厂之外；产品决定配置来源与 realm。构造不会失败。
 let scrape_auth = web::Data::new(MetricsBasicAuth::new(
@@ -415,11 +415,37 @@ HttpServer::new(move || {
 - **与登录隔离**：运行时归检查器私有，抓取流量与登录流量互不耗尽对方预算。
 - **Busy fail-closed**：使用 `try_verify_password`，预算饱和立即返回 401 并记 `DEBUG`（`reason = "password_budget_saturated"`；登录风暴期间抓取端间歇 401 是容量问题，不是故障，也不是凭据失效），不排队；permit 归 blocking job 所有，HTTP future 被丢弃也不会提前释放。其他验证错误（例如损坏的 hash）同样 401 并记 `WARN`。
 - **先验密码再比用户名**：用户名错误与密码错误付出同样的 Argon2 成本，用户名用常量时间比较。
-- **解析**：恰好一个 `Authorization` 头（重复头拒绝），scheme 大小写不敏感，与凭据之间是一个或多个空格（RFC 9110 `1*SP`，制表符等其他空白拒绝），规范 Base64（带 padding），UTF-8，第一个 `:` 分隔用户名与密码（后续 `:` 属于密码），任一字段含控制字符即拒绝。所有拒绝都发生在密码工作之前。
-- **响应**：缺失头、格式错误、用户名错误、密码错误、预算饱和都返回同一个空 body 的 401，带 `WWW-Authenticate: Basic realm="<realm>"` 与 `Cache-Control: no-store`，请求不会到达导出 handler。放行的响应保留下游 status、body 与 content-type，`Cache-Control` 强制为 `no-store`。
+- **解析**：`BasicCredentials::parse`（见 [Basic credentials](#basic-credentials)）。所有拒绝都发生在密码工作之前。
+- **响应**：缺失头、格式错误、用户名错误、密码错误、预算饱和都返回同一个空 body 的 401，带 `WWW-Authenticate: Basic realm="<realm>", charset="UTF-8"` 与 `Cache-Control: no-store`，请求不会到达导出 handler。放行的响应保留下游 status、body 与 content-type，`Cache-Control` 强制为 `no-store`。
 - **未配置即直通**：`enabled = false`（含 `MetricsBasicAuthConfig::default()`）时不解析任何头，直接放行并仍设置 `no-store`，产品可以无条件挂载。
 
 产品保留：配置 schema（通常是 `observability.prometheus.basic_auth`，由 `ObservabilityConfig` 校验）、realm 命名、挂载路径，以及何时挂载抓取 resource。产品侧原有的 `MetricsAuth` 与手写中间件在接入时删除，不保留转发层。
+
+## Basic credentials
+
+模块：`aster_forge_middleware::basic_auth::actix`（`actix` feature，#738）
+
+HTTP Basic（RFC 7617）的解析和 challenge，抓取端点（上一节）和产品的 WebDAV 都用这一份：
+
+- `BasicCredentials::parse(headers) -> Option<BasicCredentials>`：恰好一个 `Authorization` 头（缺失或重复都是 `None`），scheme 大小写不敏感（RFC 9110 §11.1），与凭据之间是一个或多个空格（`1*SP`，制表符等其他空白拒绝），规范 Base64（带 padding），UTF-8，第一个 `:` 分隔用户名与密码（后续 `:` 属于密码）。值超过 `MAX_AUTHORIZATION_HEADER_LEN`（8192）、用户名超过 `MAX_USERNAME_LEN`（256）、密码超过 `MAX_PASSWORD_LEN`（4096，均按字节，等于上限时接受）或任一字段含控制字符时是 `None`。`username()` / `password()` 原样返回；`Debug` 不显示两者。
+- `basic_challenge(realm) -> HeaderValue`：`Basic realm="<realm>", charset="UTF-8"`（RFC 7617 §2.1：客户端按 UTF-8 编码非 ASCII 凭据，正是 `parse` 期望的）。
+- `BasicRealm`：challenge 里的 realm。`BasicRealm::new` 是 `const fn`，只接受非空、可打印 ASCII 且不含 `"` 和 `\` 的字面量（能不经转义放进 HTTP quoted-string）；写在 `const` 里时非法 realm 编译失败。realm 总是产品字面量。
+
+`parse` 返回 `None` 时，按凭据错误同样回 401 和 `basic_challenge`，不区分原因。用户名和密码交给产品的 `CredentialVerifier`（WebDAV 账号用 `ExactIdentifier`）。
+
+```rust
+use aster_forge_middleware::basic_auth::actix::{BasicCredentials, BasicRealm, basic_challenge};
+
+const WEBDAV_REALM: BasicRealm = BasicRealm::new("AsterDrive WebDAV");
+
+let Some(credentials) = BasicCredentials::parse(request.headers()) else {
+    return HttpResponse::Unauthorized()
+        .insert_header((header::WWW_AUTHENTICATE, basic_challenge(WEBDAV_REALM)))
+        .finish();
+};
+let identifier = ExactIdentifier::new(WEBDAV_NAMESPACE, credentials.username())?;
+// verifier.verify(CredentialAttempt { identifier, password: credentials.password(), source }, ..)
+```
 
 ## Runtime CORS
 
