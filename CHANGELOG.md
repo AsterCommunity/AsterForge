@@ -2239,6 +2239,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Revoking one session answers `Revocation` (breaking, `aster_forge_auth`, #687)** —
+  `Sessions::revoke_in`, `sign_out_in` and `revoke_bearer_in` return
+  `sessions::Revocation::{Revoked, NotLive}` (were `bool`). `NotLive` is what `false` meant:
+  nothing written, because no live session matched (unknown, another account's, already revoked,
+  or a launcher token a rotation replaced). Product adoption: match `Revocation` where the answer
+  was read as a `bool` (sign out, sign out one device, a launcher's invalidate).
+
 - **Forge owns the browser session's transport (breaking, `aster_forge_auth`,
   `aster_forge_middleware`, #734, #732)** — `aster_forge_auth::browser::BrowserSessions` sets and
   reads a browser session's `<prefix>-access`, `<prefix>-refresh` (`HttpOnly`) and `<prefix>-csrf`
