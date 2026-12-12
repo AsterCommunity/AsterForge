@@ -3,9 +3,12 @@
 use std::num::NonZeroU32;
 
 use sea_orm::{
-    Condition, DatabaseConnection, DbErr, EntityTrait, QueryFilter as _, QuerySelect as _, Select,
-    TryGetableMany,
+    Condition, DatabaseConnection, DbErr, EntityTrait, PrimaryKeyTrait, QueryFilter as _,
+    QuerySelect as _, Select, TryGetableMany,
 };
+
+/// The primary-key value of `E`: one column's value, or a tuple of them.
+type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 
 /// Rows selected per batch.
 pub(super) const DELETE_BATCH: u32 = 256;
@@ -15,15 +18,16 @@ pub(super) const DELETE_BATCH: u32 = 256;
 ///
 /// `expired` selects the expired rows, oldest first, as tuples `R` of the key columns and the
 /// fence: a value that changes whenever the row is renewed (a token's issue id, a cooldown's
-/// end); each batch reads at most [`DELETE_BATCH`] of them. `fenced(row)` is the condition
-/// matching that row, by its full primary key, only while its fence is still the selected value.
-/// So a row renewed between the select and the delete survives, even when the renewing instance's
-/// clock lags this one's far enough that the renewed row also looks expired here.
+/// end); each batch reads at most [`DELETE_BATCH`] of them. `fenced(row)` is that row's full
+/// primary key and the condition that its fence is still the selected value. So a row renewed
+/// between the select and the delete survives, even when the renewing instance's clock lags this
+/// one's far enough that the renewed row also looks expired here. Rows deleted before an error,
+/// in its batch too, stay deleted.
 pub(super) async fn delete_fenced<E: EntityTrait, R: TryGetableMany>(
     db: &DatabaseConnection,
     limit: NonZeroU32,
     expired: impl Fn() -> Select<E>,
-    fenced: impl Fn(&R) -> Condition,
+    fenced: impl Fn(R) -> (Key<E>, Condition),
 ) -> Result<u64, DbErr> {
     let mut remaining = limit.get();
     let mut deleted = 0_u64;
@@ -39,8 +43,9 @@ pub(super) async fn delete_fenced<E: EntityTrait, R: TryGetableMany>(
         }
         aster_forge_db::pause_point!("verification_cleanup.expired_selected");
         let found = u32::try_from(rows.len()).unwrap_or(batch);
-        for row in &rows {
-            deleted = deleted.saturating_add(delete_one::<E>(db, fenced(row)).await?);
+        for row in rows {
+            let (key, fence) = fenced(row);
+            deleted = deleted.saturating_add(delete_one::<E>(db, key, fence).await?);
         }
         if found < batch {
             break;
@@ -50,18 +55,18 @@ pub(super) async fn delete_fenced<E: EntityTrait, R: TryGetableMany>(
     Ok(deleted)
 }
 
-/// Deletes the one row of `E` that `fenced` names by its full primary key (and its fence), and
-/// returns how many rows it deleted (0 or 1). #543's one-row exemption: one statement on the
-/// pool, never a caller's transaction, so it locks that row and nothing else, and there is no
-/// lock order to keep.
+/// Deletes the row of `E` with the full primary key `key` while it matches `fence`, and returns
+/// how many rows it deleted (0 or 1): #543's one-row exemption, one statement by the full key
+/// (`delete_by_id`, so never a range), run on its own on the pool, never in a caller's
+/// transaction, so it locks that row and nothing else, and there is no lock order to keep.
 async fn delete_one<E: EntityTrait>(
     db: &DatabaseConnection,
-    fenced: Condition,
+    key: Key<E>,
+    fence: Condition,
 ) -> Result<u64, DbErr> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#543 one-row exemption: one row by its full primary key (the fence names it), on its own on the pool"
-    )]
-    let delete = E::delete_many();
-    Ok(delete.filter(fenced).exec(db).await?.rows_affected)
+    Ok(E::delete_by_id(key)
+        .filter(fence)
+        .exec(db)
+        .await?
+        .rows_affected)
 }

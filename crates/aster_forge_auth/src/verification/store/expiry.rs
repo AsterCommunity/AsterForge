@@ -16,8 +16,9 @@ use super::{VerificationTokenStore, clock_error, database, token};
 impl ExpiredRows for VerificationTokenStore {
     type Error = VerificationStoreError;
 
-    /// Deletes up to `limit` tokens that expired by now, oldest first, in batches of at most 256
-    /// rows each committed on its own, and returns how many it deleted. A token re-issued between
+    /// Deletes up to `limit` tokens that expired by now, oldest first, reading at most 256 per
+    /// batch and deleting each in its own statement, committed on its own, and returns how many
+    /// it deleted. A token re-issued between
     /// the select and the delete is not deleted: the delete matches each row's selected issue id,
     /// so a re-issue counts even when the re-issuing instance's clock lags this one's by more
     /// than the lifetime. The table holds at most one row per purpose and subject, and
@@ -25,8 +26,8 @@ impl ExpiredRows for VerificationTokenStore {
     ///
     /// # Errors
     ///
-    /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database); batches
-    /// deleted before an error stay deleted.
+    /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database); tokens
+    /// deleted before an error, in its batch too, stay deleted.
     async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
         let now = self
             .clock
@@ -49,10 +50,10 @@ impl ExpiredRows for VerificationTokenStore {
             // Every issue has a new id, so the selected one is gone after a re-issue (whatever the
             // re-issuing clock read).
             |(subject, purpose, issue_id)| {
-                Condition::all()
-                    .add(token::Column::Subject.eq(subject.as_str()))
-                    .add(token::Column::Purpose.eq(purpose.as_str()))
-                    .add(token::Column::IssueId.eq(issue_id.as_str()))
+                (
+                    (subject, purpose),
+                    Condition::all().add(token::Column::IssueId.eq(issue_id)),
+                )
             },
         )
         .await
