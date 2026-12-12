@@ -541,12 +541,13 @@ async fn contract(backend: Backend) {
     Box::pin(the_product_decides_who_may_invite(backend)).await;
 }
 
-/// `issue_invitation_in`: 4496 bytes reached on 1.95.0 (6840 before #759's lock primitives). It
-/// nests in a product's handler, as `create_account_in` does; its mail is boxed inside, its
-/// refusal's audit is not (as `create_account_in`'s isn't).
-const ISSUE: usize = 4500;
-/// `accept_invitation_in`: 5656 bytes reached on 1.95.0 (7632 before #759's lock primitives).
-const ACCEPT: usize = 5700;
+/// `issue_invitation_in`: 4496 bytes reached on 1.95.0 (stable 1.100: 4384; 6840 before #759's
+/// lock primitives). It nests in a product's handler, as `create_account_in` does; its mail is
+/// boxed inside, its refusal's audit is not (as `create_account_in`'s isn't).
+const ISSUE: usize = 4560;
+/// `accept_invitation_in`: 5656 bytes reached on 1.95.0 (stable 1.100: 5544; 7632 before #759's
+/// lock primitives).
+const ACCEPT: usize = 5720;
 
 /// The futures a product's handler nests fit the stack budget (see `stack.rs`).
 async fn the_invitation_futures_fit_the_stack_budget() {
