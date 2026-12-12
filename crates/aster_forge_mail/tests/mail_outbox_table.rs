@@ -37,6 +37,8 @@
 //! - **Product failures**: a row the product's `deliver` cannot render (unknown code,
 //!   undecodable payload) is retried unsent and then failed; a test sender's
 //!   `SmtpFailure::refused` fails or retries the row as the server's refusal would.
+//! - **Retention** (#749): `delete_expired` deletes only finished rows past the cutoff, in
+//!   bounded batches, skipping a row another transaction holds.
 //! - **Adoption**: the legacy `mail_outbox` table imported by `legacy::import()`.
 
 #![expect(
@@ -605,6 +607,13 @@ async fn contract(backend: Backend) {
     adoption_on_a_fresh_install(backend).await;
     adoption_moves_rows_and_ids(backend).await;
     adoption_refuses_a_taken_legacy_key(backend).await;
+    retention::retention_deletes_only_finished_rows_past_the_cutoff(backend).await;
+    retention::retention_deletes_in_bounded_batches(backend).await;
+    retention::retention_counts_from_when_a_row_finished(backend).await;
+    #[cfg(feature = "database-container-tests")]
+    if !matches!(backend, Backend::Sqlite) {
+        retention::retention_skips_a_held_row(backend).await;
+    }
     supersede::an_enqueue_supersedes_the_unsent_mail_before_it(backend).await;
     supersede::a_mail_waiting_for_a_retry_is_superseded(backend).await;
     supersede::a_claimed_mail_is_not_superseded(backend).await;
@@ -708,6 +717,8 @@ mod failures;
 mod idempotency;
 #[path = "mail_outbox_table/reads.rs"]
 mod reads;
+#[path = "mail_outbox_table/retention.rs"]
+mod retention;
 #[path = "mail_outbox_table/startup.rs"]
 mod startup;
 #[path = "mail_outbox_table/supersede.rs"]
