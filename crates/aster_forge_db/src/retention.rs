@@ -70,11 +70,13 @@ where
             for column in oldest_first {
                 matching = matching.order_by_asc(*column);
             }
-            Ok(KeyOrdered::rows(matching)
+            let removed = KeyOrdered::rows(matching)
                 .skip_locked()
                 .recheck(expired())
                 .delete(txn)
-                .await?)
+                .await?;
+            crate::pause_point!("retention.batch.deleted");
+            Ok(removed)
         })
         .await?;
         deleted = deleted.saturating_add(removed);

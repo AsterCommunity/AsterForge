@@ -7,9 +7,10 @@ use crate::AuthTxn;
 use crate::stage::Flow;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::lock::{Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked};
+use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
+use aster_forge_db::retention::delete_in_batches;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
-use aster_forge_db::transaction::{InTransaction, with_transaction};
+use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -18,7 +19,6 @@ use sea_orm::{
     ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, Iterable as _,
     PrimaryKeyToColumn, PrimaryKeyTrait, QueryFilter as _, Set, UpdateMany,
 };
-use sea_orm::{QueryOrder as _, QuerySelect as _};
 
 use super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::identities::link::SNAPSHOT_MAX_BYTES;
@@ -37,9 +37,6 @@ const NONCE_MAX_BYTES: usize = 512;
 const PKCE_VERIFIER_MAX_BYTES: usize = 256;
 /// The longest redirect URI or return path, in bytes.
 const URI_MAX_BYTES: usize = 2048;
-/// Rows [`ExternalAuthFlowStore::delete_expired`] deletes per batch.
-const DELETE_BATCH: u32 = 256;
-
 /// Logs one flow step at DEBUG (#294): the operation, the provider when the step knows it, and
 /// the outcome. Never a state, a flow token, a binding, a nonce, a verifier or a URI.
 fn log_flow(operation: &'static str, provider: Option<ProviderId>, outcome: &'static str) {
@@ -377,12 +374,9 @@ impl ExternalAuthFlowStore {
     /// Creates the pending flow `flow` for the identity a callback reported, from the login flow
     /// `origin` that callback consumed: it copies the provider, the browser binding and the
     /// return path, so the flow continues only in the browser that started the sign-in. It
-    /// expires `lifetime` after the insert. At any stage, as the transaction's last write: the
-    /// row's key is a fresh 256-bit hash, but on `MySQL` the insert lands in ranges others lock
-    /// (the epoch placeholder `expires_at` inside the expiry sweep's next-key locks, a gap of the
-    /// primary key that a lookup of an unknown hash locks). Those lockers never wait on the
-    /// provider, a username claim or an account, so writing it last, after the provider's lock,
-    /// forms no cycle; at worst it waits behind one sweep batch.
+    /// expires `lifetime` after the insert. At any stage: the row's key is a fresh 256-bit hash,
+    /// and the expiry sweep and the lookups of an unknown hash lock rows by key, never a range
+    /// (Forge's write transactions take no gap locks, #799), so the insert waits for no one.
     ///
     /// # Errors
     ///
@@ -631,19 +625,19 @@ impl ExternalAuthFlowStore {
         Ok(Some(flow))
     }
 
-    /// Deletes up to `limit` login and pending flows that expired by now, login flows first, in
-    /// batches of at most 256 rows, and returns how many it deleted.
+    /// Deletes up to `limit` login and pending flows that expired by now, login flows first, and
+    /// returns how many it deleted.
     /// Maintenance, outside any auth transaction (as `VerificationTokenStore::delete_expired`).
-    /// Each table's part of a batch is a transaction of its own (#543): it reads the keys of the
-    /// oldest expired rows, then deletes them one primary key at a time in key order
-    /// (`aster_forge_db::lock::KeyOrdered`), each only if no other transaction holds it
-    /// (`SKIP LOCKED`) and it is still expired under its lock. So it never waits for a step that
+    /// Each table goes through `aster_forge_db::retention::delete_in_batches` (#543): oldest
+    /// first, at most 256 rows per transaction, one primary key at a time in key order, each only
+    /// if no other transaction holds it (`SKIP LOCKED`) and it is still expired under its lock;
+    /// a batch that deletes nothing ends that table's part. So it never waits for a step that
     /// holds a flow (a callback may lock one just before it expires, and a step that finds an
-    /// expired flow locks it before it reads the clock): that row stays for a later run. On
-    /// `SQLite` the transaction waits for the writer lock instead, within the busy timeout. A
-    /// batch's login transaction commits before its pending transaction begins, so cleanup never
-    /// holds a lock on one flow table while it touches the other, and two cleanups that select
-    /// the same rows skip each other's instead of waiting.
+    /// expired flow locks it before it reads the clock) or for another cleanup: what they hold
+    /// stays for a later run. On `SQLite` each batch waits for the writer lock instead, within
+    /// the busy timeout. The login flows' last transaction commits before the pending flows'
+    /// first begins, so cleanup never holds a lock on one flow table while it touches the other;
+    /// the pending flows get what the login flows left of `limit`.
     /// The recheck `expires_at <= now` is the only fence a row needs: rows are insert-once under
     /// a fresh 256-bit key (a taken key fails, never upserts) and later writes only set
     /// `consumed_at` or move `expires_at` of a live row ([`Self::extend_pending_in`]), never of an
@@ -660,40 +654,30 @@ impl ExternalAuthFlowStore {
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(|_| ExternalAuthStoreError::Clock)?;
-        let mut remaining = limit.get();
-        let mut deleted = 0_u64;
-        while remaining > 0 {
-            let batch = remaining.min(DELETE_BATCH);
-            // Login flows first, committed before the pending table is read: a failure there
-            // returns the error but keeps the login flows already removed.
-            let (mut read, mut removed) = delete_expired_batch::<login_flow::Entity>(
-                &self.db,
-                login_flow::Column::ExpiresAt,
-                now,
-                batch,
-            )
-            .await?;
-            if read < batch {
-                // The rest of the batch's budget goes to pending flows.
-                let (pending_read, pending_removed) = delete_expired_batch::<pending_flow::Entity>(
+        let login = delete_in_batches::<login_flow::Entity>(
+            &self.db,
+            &[login_flow::Column::ExpiresAt],
+            || Condition::all().add(login_flow::Column::ExpiresAt.lte(now)),
+            limit,
+        )
+        .await?;
+        let left = u32::try_from(login)
+            .ok()
+            .and_then(|login| limit.get().checked_sub(login))
+            .and_then(NonZeroU32::new);
+        let pending = match left {
+            Some(left) => {
+                delete_in_batches::<pending_flow::Entity>(
                     &self.db,
-                    pending_flow::Column::ExpiresAt,
-                    now,
-                    batch - read,
+                    &[pending_flow::Column::ExpiresAt],
+                    || Condition::all().add(pending_flow::Column::ExpiresAt.lte(now)),
+                    left,
                 )
-                .await?;
-                read += pending_read;
-                removed = removed.saturating_add(pending_removed);
+                .await?
             }
-            deleted = deleted.saturating_add(removed);
-            // A short read: no expired row is left. A batch that deleted nothing is held whole by
-            // other transactions (an overlapping cleanup deleting the same rows): reading it
-            // again would only spend the budget.
-            if read < batch || removed == 0 {
-                break;
-            }
-            remaining -= batch;
-        }
+            None => 0,
+        };
+        let deleted = login.saturating_add(pending);
         aster_forge_logging::debug!(
             deleted,
             limit = limit.get(),
@@ -701,48 +685,6 @@ impl ExternalAuthFlowStore {
         );
         Ok(deleted)
     }
-}
-
-/// Deletes up to `limit` rows of the flow table `E` that expired by `now`, oldest first, in a
-/// transaction of its own: reads their keys, then deletes, in key order, each that no other
-/// transaction holds and that is still expired under its lock. How many keys it read, and how
-/// many rows it deleted.
-async fn delete_expired_batch<E>(
-    db: &DatabaseConnection,
-    expires_at: E::Column,
-    now: DateTime<Utc>,
-    limit: u32,
-) -> Result<(u32, u64)>
-where
-    E: EntityTrait,
-    E::PrimaryKey: PrimaryKeyTrait<ValueType = String>,
-{
-    with_transaction(db, async |txn| -> Result<(u32, u64)> {
-        let keys: Vec<String> = E::find()
-            .select_only()
-            .columns(E::PrimaryKey::iter().map(PrimaryKeyToColumn::into_column))
-            .filter(expires_at.lte(now))
-            .order_by_asc(expires_at)
-            .limit(u64::from(limit))
-            .into_tuple()
-            .all(txn)
-            .await
-            .map_err(database)?;
-        if keys.is_empty() {
-            return Ok((0, 0));
-        }
-        let read = u32::try_from(keys.len()).unwrap_or(limit);
-        let removed = KeyOrdered::rows(E::find().filter(by_key::<E>(|key| {
-            key.is_in(keys.iter().map(String::as_str))
-        })))
-        .skip_locked()
-        .recheck(Condition::all().add(expires_at.lte(now)))
-        .delete(txn)
-        .await
-        .map_err(database)?;
-        Ok((read, removed))
-    })
-    .await
 }
 
 /// The condition `on` makes of the primary key of the flow table `E`, its one text column

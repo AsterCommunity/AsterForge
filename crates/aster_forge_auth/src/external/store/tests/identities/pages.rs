@@ -27,10 +27,11 @@ pub(super) async fn pages_are_stable(backend: Backend) {
     let cursor = first.next_cursor.expect("more");
     assert_eq!(cursor, expected[1].cursor());
     // Unlinking a seen identity changes nothing ahead of the cursor; the total follows it.
-    assert!(
+    assert_eq!(
         unlink(&db, &store, ALICE, expected[0].id)
             .await
-            .expect("unlink")
+            .expect("unlink"),
+        Unlink::Unlinked
     );
     let second = store
         .list_for_account(ALICE, 2, Some(&cursor))

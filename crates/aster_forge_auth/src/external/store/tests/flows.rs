@@ -323,7 +323,10 @@ async fn contract(backend: Backend) {
         a_login_insert_reads_the_clock_after_the_insert(backend).await;
         a_pending_insert_reads_the_clock_after_the_insert(backend).await;
         #[cfg(feature = "database-container-tests")]
-        sweep::concurrent_cleanups_skip_held_flows(backend).await;
+        {
+            sweep::a_cleanup_skips_a_held_flow(backend).await;
+            sweep::a_cleanup_skips_a_batch_another_cleanup_holds(backend).await;
+        }
     }
     a_consumption_rolls_back_with_the_transaction(backend).await;
     pending_flows_follow_their_browser(backend).await;

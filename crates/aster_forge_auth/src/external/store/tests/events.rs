@@ -15,7 +15,7 @@ use super::super::flows::{
 };
 use super::super::identities::link::{NewIdentity, ProfileSnapshot};
 use crate::external::store::{
-    ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
+    ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId, Unlink,
 };
 use crate::testing::{Backend, SecondsClock, accounts_of, hold, stores};
 
@@ -216,7 +216,7 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
         })
         .await
         .expect("unlink");
-        assert!(unlinked);
+        assert_eq!(unlinked, Unlink::Unlinked);
     })
     .await;
 

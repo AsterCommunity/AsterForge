@@ -14,8 +14,7 @@ use super::*;
 /// Deleting alice's identities (`a2`, then `a1`) and GitHub's (`b1`, then `a1`) share `a1`, the
 /// highest id. While a holder has it, each delete takes its own lower row and then waits for
 /// `a1`, and neither holds a row it does not delete: carol's `c1`, between them in key order,
-/// locks at once from a third transaction (a statement that scanned the table, as `MySQL` does
-/// for a predicate over a small table, would hold it). Once the holder is gone both finish,
+/// locks at once from a third transaction. Once the holder is gone both finish,
 /// without a deadlock, and only carol's identity is left. `PostgreSQL` and `MySQL` only: on
 /// `SQLite` a held write lock blocks every writer.
 pub(super) async fn identity_deletes_queue_in_key_order(backend: Backend) {

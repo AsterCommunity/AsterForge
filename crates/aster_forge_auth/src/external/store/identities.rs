@@ -26,6 +26,17 @@ pub(crate) mod link;
 /// The most identities one [`ExternalIdentityStore::list_for_account`] page holds.
 pub const MAX_IDENTITY_PAGE: u64 = 100;
 
+/// What [`ExternalIdentityStore::unlink_in`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Unlink {
+    /// The identity was linked to the held account and is deleted.
+    Unlinked,
+    /// Nothing written: no identity with that id is linked to the held account (unknown,
+    /// another account's, or already unlinked).
+    NotLinked,
+}
+
 /// A linked external identity.
 ///
 /// `Debug` shows whether the snapshots are present, not their values: they are personal data,
@@ -266,9 +277,9 @@ impl ExternalIdentityStore {
     }
 
     /// Unlinks the identity `identity` from the account `held` locks (as `lock_session` gives it:
-    /// Forge moves to the identity stage itself). Returns whether it was linked to that account;
-    /// an identity of another account is left alone. Whether the account keeps another way to
-    /// sign in is the product's rule.
+    /// Forge moves to the identity stage itself). An identity of another account is left alone
+    /// ([`Unlink::NotLinked`]). Whether the account keeps another way to sign in is the product's
+    /// rule.
     ///
     /// # Errors
     ///
@@ -278,18 +289,21 @@ impl ExternalIdentityStore {
         &self,
         held: Held<'_, S>,
         identity: IdentityId,
-    ) -> Result<bool> {
+    ) -> Result<Unlink> {
         let held = held.advance::<Identity>();
         let txn = held.auth();
-        let unlinked = delete_linked(&txn.transaction(), identity, txn.account()).await?;
+        let unlink = delete_linked(&txn.transaction(), identity, txn.account()).await?;
         aster_forge_db::pause_point!("external_auth_identities.unlink.deleted");
         aster_forge_logging::debug!(
             identity_id = identity.get(),
             account_id = txn.account().get(),
-            outcome = if unlinked { "unlinked" } else { "not_linked" },
+            outcome = match unlink {
+                Unlink::Unlinked => "unlinked",
+                Unlink::NotLinked => "not_linked",
+            },
             "external identity unlink decided"
         );
-        Ok(unlinked)
+        Ok(unlink)
     }
 
     /// Deletes every identity linked through `provider`, after the product's provider row, for
@@ -325,12 +339,12 @@ pub(crate) async fn delete_account_identities_in(
 }
 
 /// Deletes the identity `identity` if it is linked to `account`, at the identity stage under the
-/// account lock the caller holds; whether it did.
+/// account lock the caller holds.
 async fn delete_linked(
     db: &impl InTransaction,
     identity: IdentityId,
     account: AccountId,
-) -> Result<bool> {
+) -> Result<Unlink> {
     #[expect(
         clippy::disallowed_methods,
         reason = "#543 one-row exemption: one identity by its full primary key, fenced on its account, under the account lock the caller holds"
@@ -341,7 +355,11 @@ async fn delete_linked(
         .exec(db)
         .await
         .map_err(database)?;
-    Ok(removed.rows_affected == 1)
+    Ok(if removed.rows_affected == 1 {
+        Unlink::Unlinked
+    } else {
+        Unlink::NotLinked
+    })
 }
 
 /// Writes the identity `identity` with what `set` adds, under the lock the caller took on its

@@ -35,9 +35,18 @@ pub(super) async fn a_sign_in_is_fenced_on_the_found_identity(backend: Backend) 
     let (store, _) = stores(&db, clock.clone()).await;
     let none = ProfileSnapshot::default();
     let found = linked(&db, &store, ALICE, GITHUB, (ISSUER, "alice")).await;
-    assert!(!unlink(&db, &store, BOB, found.id).await.expect("bob"));
-    assert!(unlink(&db, &store, ALICE, found.id).await.expect("unlink"));
-    assert!(!unlink(&db, &store, ALICE, found.id).await.expect("again"));
+    assert_eq!(
+        unlink(&db, &store, BOB, found.id).await.expect("bob"),
+        Unlink::NotLinked
+    );
+    assert_eq!(
+        unlink(&db, &store, ALICE, found.id).await.expect("unlink"),
+        Unlink::Unlinked
+    );
+    assert_eq!(
+        unlink(&db, &store, ALICE, found.id).await.expect("again"),
+        Unlink::NotLinked
+    );
     assert_eq!(
         sign_in(&db, &store, &found, GITHUB, none)
             .await
@@ -94,7 +103,10 @@ pub(super) async fn a_sign_in_waits_for_an_unlink(backend: Backend) {
         wait_for_lock_waiter(&db, &[session], &mut signing, "sign-in waits").await;
     }
     paused.release();
-    assert!(unlinking.join().await.expect("join").expect("unlink"));
+    assert_eq!(
+        unlinking.join().await.expect("join").expect("unlink"),
+        Unlink::Unlinked
+    );
     assert_eq!(
         signing.await.expect("task").expect("sign in"),
         SignIn::NotLinked

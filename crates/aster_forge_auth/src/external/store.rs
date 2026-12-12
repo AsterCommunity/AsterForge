@@ -37,7 +37,9 @@ mod migrations;
 mod tests;
 
 pub use identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
-pub use identities::{ExternalIdentity, ExternalIdentityStore, IdentityCursor, MAX_IDENTITY_PAGE};
+pub use identities::{
+    ExternalIdentity, ExternalIdentityStore, IdentityCursor, MAX_IDENTITY_PAGE, Unlink,
+};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 

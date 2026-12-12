@@ -2239,13 +2239,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 ### Changed
 
 - **The external sign-in's flow cleanup skips held rows, and its identity deletes lock in key
-  order (`aster_forge_auth`, #543)** — `ExternalStores::delete_expired_flows` deletes each batch's
-  login flows, then its pending flows, in a transaction each through `lock::KeyOrdered` with
-  `skip_locked` and the recheck `expires_at <= now`: a flow a sign-in step holds is left for the
-  next run instead of waited for. Deleting a provider's identities and an account's identities
+  order (`aster_forge_auth`, #543)** — `ExternalStores::delete_expired_flows` deletes the expired
+  login flows, then the pending flows, through `aster_forge_db::retention::delete_in_batches`
+  (`lock::KeyOrdered` with `skip_locked` and the recheck `expires_at <= now`): a flow a sign-in
+  step or another cleanup holds is left for the next run instead of waited for. Deleting a provider's identities and an account's identities
   goes one primary key at a time in key order, so the two never deadlock over the same rows.
   Consuming a login or pending flow, extending a pending flow, unlinking an identity and recording
   a sign-in are one-row writes under the lock their step already holds.
+
+- **`ExternalIdentityStore::unlink_in` answers `Unlink` (breaking, `aster_forge_auth`, #687)** —
+  it returns `Unlink::Unlinked` or `Unlink::NotLinked` (unknown, another account's, already
+  unlinked) instead of a `bool`; a product answering "not found" for an identity the account does
+  not have matches `NotLinked`.
 
 - **Forge's write transactions run at `READ COMMITTED` on `MySQL` and `PostgreSQL`, set explicitly
   (breaking, `aster_forge_db`, #799)** — `begin_write`, and so every boundary

@@ -20,7 +20,7 @@ use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, 
 use crate::accounts::AccountStore;
 use crate::external::store::{
     ExternalAuthField, ExternalAuthStoreError, ExternalIdentity, ExternalIdentityStore, IdentityId,
-    IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
+    IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId, Unlink,
 };
 use crate::testing::{
     Backend, NoProduct, SecondsClock, accounts_of, hold, independent_connections, lock,
@@ -139,7 +139,7 @@ async fn unlink(
     store: &ExternalIdentityStore,
     account: AccountId,
     identity: IdentityId,
-) -> Outcome<bool> {
+) -> Outcome<Unlink> {
     let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
         let held = hold(&accounts, auth, account).await;
