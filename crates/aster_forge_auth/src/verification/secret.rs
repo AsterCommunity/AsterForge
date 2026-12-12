@@ -208,7 +208,7 @@ pub(super) fn generate_code(policy: CodePolicy) -> Zeroizing<String> {
     let mut rng = rand::rng();
     let mut code = Zeroizing::new(String::with_capacity(MAX_CODE_DIGITS));
     for _ in 0..policy.digits().get::<u32>() {
-        code.push(char::from(b'0' + rng.random_range(0..10_u8)));
+        code.push(char::from(rng.random_range(b'0'..=b'9')));
     }
     code
 }

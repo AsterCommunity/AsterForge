@@ -106,7 +106,9 @@ impl From<crate::verification::VerificationStoreError> for MfaStoreError {
         match error {
             E::Database(error) => Self::Database(error),
             E::Clock => Self::Clock,
-            other => Self::EmailCode(EmailCodeError::Tokens(other)),
+            other @ (E::InvalidEntry { .. } | E::AccountNotHeld) => {
+                Self::EmailCode(EmailCodeError::Tokens(other))
+            }
         }
     }
 }
@@ -115,7 +117,21 @@ impl From<crate::accounts::AccountStoreError> for MfaStoreError {
     fn from(error: crate::accounts::AccountStoreError) -> Self {
         match error {
             crate::accounts::AccountStoreError::Database(error) => Self::Database(error),
-            other => Self::EmailCode(EmailCodeError::Accounts(other)),
+            other @ (crate::accounts::AccountStoreError::CorruptRow { .. }
+            | crate::accounts::AccountStoreError::SessionVersionExhausted { .. }
+            | crate::accounts::AccountStoreError::GeneratedKeyTaken
+            | crate::accounts::AccountStoreError::CursorOrderMismatch { .. }
+            | crate::accounts::AccountStoreError::Clock(_)
+            | crate::accounts::AccountStoreError::AfterInsert(_)
+            | crate::accounts::AccountStoreError::ClaimLost
+            | crate::accounts::AccountStoreError::LifecycleMismatch
+            | crate::accounts::AccountStoreError::Signing(_)) => {
+                Self::EmailCode(EmailCodeError::Accounts(other))
+            }
+            #[cfg(feature = "invitations")]
+            other @ crate::accounts::AccountStoreError::CorruptInvitation { .. } => {
+                Self::EmailCode(EmailCodeError::Accounts(other))
+            }
         }
     }
 }

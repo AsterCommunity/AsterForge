@@ -9,6 +9,11 @@ use super::sequence::quoted;
 use crate::ACCOUNTS_TABLE;
 
 /// Every table with a row whose foreign key names an account, by name, sorted.
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds \
+              later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub(super) async fn referencing(conn: &impl ConnectionTrait) -> Result<Vec<String>, DbErr> {
     let backend = conn.get_database_backend();
     let keys = match backend {
