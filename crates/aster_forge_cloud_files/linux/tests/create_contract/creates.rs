@@ -82,7 +82,11 @@ async fn create_write_read_sync_release_reopen_and_directory_snapshot_work() {
         .await
         .expect("write should persist");
     engine
-        .sync_file(node.attributes().inode(), handle, false)
+        .sync_file(
+            node.attributes().inode(),
+            handle,
+            LinuxSyncScope::DataAndMetadata,
+        )
         .await
         .expect("sync should succeed");
     engine

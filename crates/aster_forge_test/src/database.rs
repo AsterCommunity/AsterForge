@@ -4,6 +4,11 @@
 //! `MysqlTestContainer::create_database`; each backend needs its feature). Tests that need one
 //! backend's own controls (templates, shared fixtures, grants) use those containers directly.
 
+#![expect(
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 #[cfg(feature = "mysql")]
 use crate::mysql::{MysqlTestContainer, MysqlTestDatabase};
 #[cfg(feature = "postgres")]

@@ -8,11 +8,12 @@ use aster_forge_cloud_files_core::{
     ByteRange, ContentReadResponse, ContentRevision, SessionGeneration,
 };
 use aster_forge_cloud_files_windows::{
-    Result, WindowsCallbackQueueMetrics, WindowsCallbackRequest, WindowsDisconnectOutcome,
-    WindowsFetchDataFailure, WindowsFetchDataProgress, WindowsFetchDataProgressReporter,
-    WindowsFetchDataRequest, WindowsFetchDataWaiterRegistry, WindowsPinRecursion, WindowsPinState,
-    WindowsRestartHydration, WindowsSyncRootConnectOptions, WindowsSyncRootConnection,
-    connect_sync_root, dehydrate_placeholder, set_placeholder_in_sync, set_placeholder_pin_state,
+    Result, WindowsCallbackQueueMetrics, WindowsCallbackRequest, WindowsDehydrateMode,
+    WindowsDisconnectOutcome, WindowsFetchDataFailure, WindowsFetchDataProgress,
+    WindowsFetchDataProgressReporter, WindowsFetchDataRequest, WindowsFetchDataWaiterRegistry,
+    WindowsInSyncState, WindowsPinRecursion, WindowsPinState, WindowsRestartHydration,
+    WindowsSyncRootConnectOptions, WindowsSyncRootConnection, connect_sync_root,
+    dehydrate_placeholder, set_placeholder_in_sync, set_placeholder_pin_state,
     unregister_sync_root,
 };
 
@@ -50,10 +51,11 @@ fn windows_connection_api_keeps_owned_sender_generation_and_raii_handle() {
     let queue_metrics: fn(&WindowsSyncRootConnection) -> WindowsCallbackQueueMetrics =
         WindowsSyncRootConnection::queue_metrics;
     let unregister: fn(&Path) -> Result<()> = unregister_sync_root;
-    let in_sync: fn(&Path, bool) -> Result<()> = set_placeholder_in_sync;
+    let in_sync: fn(&Path, WindowsInSyncState) -> Result<()> = set_placeholder_in_sync;
     let pin: fn(&Path, WindowsPinState, WindowsPinRecursion) -> Result<()> =
         set_placeholder_pin_state;
-    let dehydrate: fn(&Path, Option<ByteRange>, bool) -> Result<()> = dehydrate_placeholder;
+    let dehydrate: fn(&Path, Option<ByteRange>, WindowsDehydrateMode) -> Result<()> =
+        dehydrate_placeholder;
 
     assert_api(connect);
     assert_api(disconnect);

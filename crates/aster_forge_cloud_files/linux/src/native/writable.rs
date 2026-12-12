@@ -15,8 +15,8 @@ use super::{
     reply_entry, request_inode,
 };
 use crate::{
-    LinuxDirectoryHandle, LinuxFileHandle, LinuxNodeKind, LinuxRequestDispatcher,
-    LinuxWritableEngine, LinuxWritebackStore, Result,
+    LinuxDirectoryHandle, LinuxFileHandle, LinuxNodeKind, LinuxRenameMode, LinuxRequestDispatcher,
+    LinuxSyncScope, LinuxWritableEngine, LinuxWritebackStore, Result,
 };
 
 /// Native writable FUSE filesystem with direct-I/O writeback and optional durable create.
@@ -257,11 +257,14 @@ where
         owner: Owner,
         reply: ReplyCreate,
     ) {
-        if let Err(error) = check_creation_privileges(
-            self.engine.readonly().attribute_policy(),
-            owner,
-            kill_suid_gid,
-        ) {
+        // A kernel-requested SUID/SGID kill is a privilege change this adapter cannot honor.
+        if kill_suid_gid {
+            reply.error(Errno::ENOSYS);
+            return;
+        }
+        if let Err(error) =
+            check_creation_privileges(self.engine.readonly().attribute_policy(), owner)
+        {
             reply.error(error);
             return;
         }
@@ -311,7 +314,7 @@ where
         reply: ReplyEntry,
     ) {
         if let Err(error) =
-            check_creation_privileges(self.engine.readonly().attribute_policy(), owner, false)
+            check_creation_privileges(self.engine.readonly().attribute_policy(), owner)
         {
             reply.error(error);
             return;
@@ -391,10 +394,14 @@ where
             }
         };
         let engine = self.engine.clone();
-        let no_replace = flags.contains(RenameFlags::RENAME_NOREPLACE);
+        let mode = if flags.contains(RenameFlags::RENAME_NOREPLACE) {
+            LinuxRenameMode::NoReplace
+        } else {
+            LinuxRenameMode::Replace
+        };
         reservation.spawn(async move {
             match engine
-                .rename(parent, &name, new_parent, &new_name, no_replace)
+                .rename(parent, &name, new_parent, &new_name, mode)
                 .await
             {
                 Ok(()) => reply.ok(),
@@ -487,7 +494,7 @@ where
         _lock_owner: LockOwner,
         reply: ReplyEmpty,
     ) {
-        self.sync_request(inode, handle, false, reply);
+        self.sync_request(inode, handle, LinuxSyncScope::DataAndMetadata, reply);
     }
 
     fn fsync(
@@ -498,7 +505,12 @@ where
         data_only: bool,
         reply: ReplyEmpty,
     ) {
-        self.sync_request(inode, handle, data_only, reply);
+        let scope = if data_only {
+            LinuxSyncScope::DataOnly
+        } else {
+            LinuxSyncScope::DataAndMetadata
+        };
+        self.sync_request(inode, handle, scope, reply);
     }
 
     fn release(
@@ -626,7 +638,13 @@ where
     B: CloudFilesBackend + 'static,
     S: LinuxWritebackStore + 'static,
 {
-    fn sync_request(&self, inode: INodeNo, handle: FileHandle, data_only: bool, reply: ReplyEmpty) {
+    fn sync_request(
+        &self,
+        inode: INodeNo,
+        handle: FileHandle,
+        scope: LinuxSyncScope,
+        reply: ReplyEmpty,
+    ) {
         let result = request_inode(inode).and_then(|inode| {
             LinuxFileHandle::new(u64::from(handle)).map(|handle| (inode, handle))
         });
@@ -646,7 +664,7 @@ where
         };
         let engine = self.engine.clone();
         reservation.spawn(async move {
-            match engine.sync_file(inode, handle, data_only).await {
+            match engine.sync_file(inode, handle, scope).await {
                 Ok(()) => reply.ok(),
                 Err(error) => reply.error(errno(error.error_code())),
             }

@@ -19,7 +19,7 @@ use windows::Win32::{
 };
 
 use super::{
-    CallbackIngressOutcome, ObservationKind, PreflightKind, complete_preflight,
+    CallbackIngressOutcome, ObservationKind, PreflightKind, PreflightVerdict, complete_preflight,
     completion::{
         fail_fetch_from_raw, fail_fetch_request, fail_fetch_snapshot, fail_preflight_from_raw,
         fail_preflight_request,
@@ -197,8 +197,7 @@ fn handle_preflight(
         )]
         let _ = complete_preflight(
             &snapshot,
-            WindowsFetchDataFailure::ProviderTerminated,
-            false,
+            PreflightVerdict::Deny(WindowsFetchDataFailure::ProviderTerminated),
         );
         return;
     };

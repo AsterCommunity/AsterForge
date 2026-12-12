@@ -2255,6 +2255,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   (`com.astercosm.forge.audit.upkeep`), so a task a Forge domain builds never collides with a
   product's one-segment names. `ScheduledTaskNameError`'s messages name the segment rules.
 
+- **The Linux and Windows cloud files adapters take enums, not `bool` (breaking,
+  `aster_forge_cloud_files_linux`, `aster_forge_cloud_files_windows`, #687)**:
+  - Linux: `LinuxMountConfig::with_kernel_threads(threads, LinuxFuseDevice::{Shared,
+    ClonedPerWorker})`, and its `clone_fd()` getter becomes `fuse_device()`.
+    `LinuxWritebackStore::sync` and `LinuxWritableEngine::sync_file` take
+    `LinuxSyncScope::{DataAndMetadata, DataOnly}` where they took `data_only`.
+    `LinuxWritableEngine::rename` and `LinuxRenameRequest::new` take
+    `LinuxRenameMode::{Replace, NoReplace}`, and the `no_replace()` getter becomes `mode()`.
+  - Windows: `set_placeholder_in_sync(path, WindowsInSyncState::{InSync, NotInSync})` and
+    `dehydrate_placeholder(path, range, WindowsDehydrateMode::{Foreground, Background})`.
+  - A product implementing `LinuxWritebackStore` changes the type of `sync`'s second parameter.
 - **A password policy, enforced where Forge hashes a new password (breaking, #736)** —
   `aster_forge_auth::credentials::PasswordPolicy` is Forge's floor, always enforced: 8 to 128
   printable ASCII characters (`0x20` to `0x7E`; control characters and anything outside ASCII

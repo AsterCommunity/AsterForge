@@ -1,5 +1,11 @@
 //! Real child-process fixtures for integration and end-to-end tests.
 
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use std::fs::File;
 use std::io::Read;
 use std::net::TcpListener;
