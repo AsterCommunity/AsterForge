@@ -93,15 +93,23 @@ pub(in crate::accounts) async fn lock_expired(
 
 /// Deletes the hold on `username`, which this transaction locked.
 pub(in crate::accounts) async fn delete(txn: &impl InTransaction, username: &str) -> Result<()> {
+    delete_locked(txn, username).await?;
+    Ok(())
+}
+
+/// Deletes the hold on `username` (its full primary key), which `txn` holds locked: the one-row
+/// delete of #543's exemption. Returns how many rows it deleted (0 or 1).
+async fn delete_locked(txn: &impl InTransaction, username: &str) -> Result<u64> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "pending #543 PR2: auth store, #585: one hold by its username (the key) under the lock this transaction took"
+        reason = "one hold by its full primary key (the username), under the row lock this transaction already holds (a release's lock_expired, or the placeholder sweep's SKIP LOCKED lock); #543 exemption"
     )]
-    Entity::delete_many()
+    let deleted = Entity::delete_many()
         .filter(Column::Username.eq(username))
         .exec(txn)
-        .await?;
-    Ok(())
+        .await?
+        .rows_affected;
+    Ok(deleted)
 }
 
 /// Deletes up to `limit` of the placeholders every `AccountStore::create_row` leaves (rows that
@@ -176,16 +184,7 @@ async fn delete_batch(
             if held_until != *selected {
                 continue;
             }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR2: auth store, moved by #585: an expired hold by its username after its SKIP LOCKED lock"
-            )]
-            let deleted = Entity::delete_many()
-                .filter(Column::Username.eq(username.as_str()))
-                .exec(txn)
-                .await?
-                .rows_affected;
-            removed += deleted;
+            removed += delete_locked(txn, username).await?;
         }
         Ok(removed)
     })
