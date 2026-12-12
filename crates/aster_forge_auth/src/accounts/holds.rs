@@ -85,16 +85,12 @@ pub(super) async fn hold(
     username: &str,
     until: DateTime<Utc>,
 ) -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-    )]
-    let held = Entity::update_many()
-        .col_expr(Column::HeldUntil, sea_orm::sea_query::Expr::value(until))
-        .filter(Column::Username.eq(username))
-        .exec(txn)
-        .await?
-        .rows_affected;
+    // The hold by its key, under the lock the claim took (#543).
+    let held = lock::KeyOrdered::rows(Entity::find_by_id(username.to_owned()))
+        .update(txn, |update| {
+            update.col_expr(Column::HeldUntil, sea_orm::sea_query::Expr::value(until))
+        })
+        .await?;
     if held == 1 {
         Ok(())
     } else {
