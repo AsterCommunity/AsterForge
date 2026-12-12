@@ -96,7 +96,8 @@ use std::marker::PhantomData;
 use aster_forge_logging::Instrument as _;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
-    Condition, DatabaseBackend, DbErr, EntityTrait, QueryFilter as _, QuerySelect, Select,
+    Condition, DatabaseBackend, DbErr, EntityTrait, FromQueryResult as _, QueryFilter as _,
+    QuerySelect, QueryTrait as _, Select,
 };
 
 use crate::transaction::InTransaction;
@@ -483,10 +484,12 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
-        let query = for_update_on(self, txn.get_database_backend());
+        let backend = txn.get_database_backend();
+        let read =
+            E::Model::find_by_statement(for_update_on(self, backend).limit(1).build(backend));
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
-        async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
+        async move { lock.end(read.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
             .instrument(span)
     }
 
@@ -494,11 +497,12 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
-        let query = for_update_on(self, txn.get_database_backend());
+        let backend = txn.get_database_backend();
+        let read = E::Model::find_by_statement(for_update_on(self, backend).build(backend));
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
         async move {
-            let rows = query
+            let rows = read
                 .all(txn)
                 .await
                 .map(|rows| rows.into_iter().map(Locked::new).collect());
@@ -516,10 +520,15 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::SkipLocked);
+        let backend = txn.get_database_backend();
+        let read = E::Model::find_by_statement(
+            lock_clause(self, backend, Clause::SkipLocked)
+                .limit(1)
+                .build(backend),
+        );
         let lock = RowLock::new::<E>(LockMode::SkipLocked);
         let span = lock.span();
-        async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
+        async move { lock.end(read.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
             .instrument(span)
     }
 
@@ -527,11 +536,14 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::SkipLocked);
+        let backend = txn.get_database_backend();
+        let read = E::Model::find_by_statement(
+            lock_clause(self, backend, Clause::SkipLocked).build(backend),
+        );
         let lock = RowLock::new::<E>(LockMode::SkipLocked);
         let span = lock.span();
         async move {
-            let rows = query
+            let rows = read
                 .all(txn)
                 .await
                 .map(|rows| rows.into_iter().map(Locked::new).collect());
@@ -549,16 +561,18 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Option<Shared<'_, E::Model>>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::Shared);
+        let backend = txn.get_database_backend();
+        let read = E::Model::find_by_statement(
+            lock_clause(self, backend, Clause::Shared)
+                .limit(1)
+                .build(backend),
+        );
         let lock = RowLock::new::<E>(LockMode::ForShare);
         let span = lock.span();
         async move {
-            lock.end(
-                query.one(txn).await.map(|row| row.map(Shared::new)),
-                |row| {
-                    if row.is_some() { "found" } else { "absent" }
-                },
-            )
+            lock.end(read.one(txn).await.map(|row| row.map(Shared::new)), |row| {
+                if row.is_some() { "found" } else { "absent" }
+            })
         }
         .instrument(span)
     }
@@ -567,11 +581,13 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Shared<'_, E::Model>>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::Shared);
+        let backend = txn.get_database_backend();
+        let read =
+            E::Model::find_by_statement(lock_clause(self, backend, Clause::Shared).build(backend));
         let lock = RowLock::new::<E>(LockMode::ForShare);
         let span = lock.span();
         async move {
-            let rows = query
+            let rows = read
                 .all(txn)
                 .await
                 .map(|rows| rows.into_iter().map(Shared::new).collect());
@@ -598,17 +614,17 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
 /// # Errors
 ///
 /// Returns the driver error when a statement fails, including a lock-wait timeout or deadlock.
-pub async fn touch_one_for_update<E: EntityTrait>(
+pub fn touch_one_for_update<E: EntityTrait>(
     txn: &impl InTransaction,
     filter: Condition,
     touch: E::Column,
-) -> Result<LockedOne<'_, E::Model>, DbErr> {
-    if supports_row_locks(txn.get_database_backend()) {
-        return E::find().filter(filter).one_for_update(txn).await;
-    }
-    let lock = RowLock::new::<E>(LockMode::Touch);
-    let span = lock.span();
-    async move {
+) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> {
+    // Every statement is built before the future exists (#759): `PostgreSQL` and `MySQL` take
+    // the locking read; `SQLite` the touch, then the plain read.
+    let backend = txn.get_database_backend();
+    let path = if supports_row_locks(backend) {
+        Touch::Locking(E::find().filter(filter).one_for_update(txn))
+    } else {
         #[expect(
             clippy::disallowed_methods,
             reason = "SQLite only: a no-op update of one row by a unique key, which takes the writer lock"
@@ -616,17 +632,49 @@ pub async fn touch_one_for_update<E: EntityTrait>(
         let touched = E::update_many()
             .col_expr(touch, Expr::col(touch))
             .filter(filter.clone())
-            .exec(txn)
-            .await;
-        let locked = match touched {
-            Ok(touched) if touched.rows_affected == 0 => Ok(LockedOne::Absent),
-            Ok(_) => E::find().filter(filter).one(txn).await.map(LockedOne::of),
-            Err(error) => Err(error),
-        };
-        lock.end(locked, LockedOne::outcome)
+            .build(backend);
+        let read = E::Model::find_by_statement(E::find().filter(filter).limit(1).build(backend));
+        let lock = RowLock::new::<E>(LockMode::Touch);
+        Touch::Written {
+            touched,
+            read,
+            lock,
+        }
+    };
+    async move {
+        match path {
+            Touch::Locking(locking) => locking.await,
+            Touch::Written {
+                touched,
+                read,
+                lock,
+            } => {
+                let span = lock.span();
+                async move {
+                    let locked = match txn.execute_raw(touched).await {
+                        Ok(touched) if touched.rows_affected() == 0 => Ok(LockedOne::Absent),
+                        Ok(_) => read.one(txn).await.map(LockedOne::of),
+                        Err(error) => Err(error),
+                    };
+                    lock.end(locked, LockedOne::outcome)
+                }
+                .instrument(span)
+                .await
+            }
+        }
     }
-    .instrument(span)
-    .await
+}
+
+/// [`touch_one_for_update`]'s statements, per backend.
+enum Touch<L, R> {
+    /// `PostgreSQL` and `MySQL`: the locking read.
+    Locking(L),
+    /// `SQLite`: the touch, then the plain read.
+    Written {
+        touched: sea_orm::Statement,
+        read: R,
+        lock: RowLock,
+    },
 }
 
 /// Whether the backend takes row locks with `SELECT ... FOR UPDATE`.
