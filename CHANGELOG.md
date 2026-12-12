@@ -2191,6 +2191,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Provider URLs may be plain `http` (breaking, `aster_forge_external_auth`, `aster_forge_utils`,
+  #729)** — whether a deployment runs over `http` is the operator's choice (a self-hosted provider
+  on a LAN), so a provider's issuer, endpoints and icon URL take `http` or `https` on any host;
+  other schemes and fragments are still refused. `ExternalAuthFieldProblem::NotHttps` is gone (an
+  `ftp:` URL is `NotHttpScheme`), and `NotPathOrHttps` becomes `NotPathOrHttpUrl`.
+  `aster_forge_utils::url::is_https_or_loopback_http` is removed (no caller left; use
+  `has_http_scheme`). Microsoft's fixed `https://login.microsoftonline.com` checks are unchanged.
+
 - **Forge sets and reads its sign-in cookies through cookie intents (breaking, `aster_forge_auth`,
   #729)** — the new `cookies` module is the one place a Forge cookie's name, value, `Max-Age` and
   attributes are decided. A flow that sets or clears a cookie answers `Answered<T> { answer,
