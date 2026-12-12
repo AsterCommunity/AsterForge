@@ -19,7 +19,7 @@ use super::entity::{lane, task};
 use super::row::{StoredTask, latest_lease, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
-use crate::{LeaseTtl, TaskEvent, TaskLifecycleState};
+use crate::{LeaseTtl, TaskEvent, TaskStatus};
 
 /// One claim of a lane's due tasks.
 #[derive(Clone, Copy, Debug)]
@@ -228,8 +228,8 @@ fn of_lane(request: &LaneClaim<'_>) -> Condition {
 /// The statuses whose task a worker holds: with a live lease, they count against the quota.
 fn held_statuses() -> [&'static str; 2] {
     [
-        status_str(TaskLifecycleState::Processing),
-        status_str(TaskLifecycleState::Canceling),
+        status_str(TaskStatus::Processing),
+        status_str(TaskStatus::Canceling),
     ]
 }
 
@@ -243,8 +243,8 @@ fn claimable(now: DateTime<Utc>) -> Condition {
         .add(
             Condition::all()
                 .add(task::Column::Status.is_in([
-                    status_str(TaskLifecycleState::Pending),
-                    status_str(TaskLifecycleState::Retry),
+                    status_str(TaskStatus::Pending),
+                    status_str(TaskStatus::Retry),
                 ]))
                 .add(task::Column::NextRunAt.lte(now)),
         )

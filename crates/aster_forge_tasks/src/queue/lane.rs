@@ -26,11 +26,13 @@ use super::store::apply::{Applied, FailureWrite, ProgressWrite, TaskChange};
 use super::store::claim::LaneClaim;
 use super::store::row::StoredTask;
 use super::view::TaskView;
+use crate::runtime::temp::task_token_temp_dir;
 use crate::{
     BackgroundTaskComponent, LeaseTtl, TaskConsumer, TaskConsumerConfig, TaskCoreError,
     TaskDispatchOutcome, TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskRetryClass,
-    TaskWakeup, default_task_retry_delay_secs,
+    TaskWakeup, cleanup_task_temp_dir_for_task, default_task_retry_delay_secs,
 };
+use aster_forge_utils::fs::cleanup_temp_dir;
 
 /// A lane's worker limits, read before each claim.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,7 +71,7 @@ pub struct TaskRunConfig {
     pub heartbeat: Duration,
     /// The directory under which each attempt gets its scratch directory
     /// ([`TaskContext::temp_dir`]).
-    pub temp_root: PathBuf,
+    pub temp_root: String,
     /// The shutdown budget of each lane's consumer.
     pub shutdown: TaskConsumerConfig,
 }
@@ -216,6 +218,35 @@ impl TaskConsumers {
             })));
         }
         Ok((consumers, shutdown))
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl TaskConsumers {
+    /// Test support (feature `test-support`, `[dev-dependencies]` only): runs every due task of
+    /// every lane to its end now, claiming again until a claim finds nothing, and returns how
+    /// many attempts ran. A product test calls it instead of running the component.
+    ///
+    /// # Errors
+    ///
+    /// The wiring refusals of [`Self::component`], and a claim's [`TaskStoreError`].
+    pub async fn run_due(self) -> Result<usize, Box<dyn std::error::Error + Send + Sync>> {
+        let (consumers, _) = self.lane_consumers()?;
+        let mut ran: usize = 0;
+        loop {
+            let mut claimed_any = false;
+            for consumer in &consumers {
+                let available = consumer.concurrency().max(1);
+                for task in consumer.claim(available).await? {
+                    claimed_any = true;
+                    consumer.execute(task, CancellationToken::new()).await?;
+                    ran = ran.saturating_add(1);
+                }
+            }
+            if !claimed_any {
+                return Ok(ran);
+            }
+        }
     }
 }
 
@@ -432,18 +463,14 @@ async fn attempt<H: TaskHandler>(handler: &H, execution: Execution<'_>) -> Ended
         shutdown,
     } = execution;
     let queue = &run.queue;
-    let temp_dir = run
-        .config
-        .temp_root
-        .join("tasks")
-        .join(task.row.id.to_string())
-        .join(task.state.token.get().to_string());
+    let temp_root = run.config.temp_root.as_str();
+    let temp_dir = task_token_temp_dir(temp_root, task.row.id, task.state.token);
     let ctx = TaskContext::new(
         queue.store.clone(),
         queue.namespace.clone(),
         &task,
         (run.config.lease_ttl, run.config.heartbeat),
-        temp_dir.clone(),
+        PathBuf::from(&temp_dir),
         shutdown,
     );
     let finisher = Finisher {
@@ -467,13 +494,13 @@ async fn attempt<H: TaskHandler>(handler: &H, execution: Execution<'_>) -> Ended
             finisher.fail(&failure).await
         }
     };
-    remove_dir(&temp_dir).await;
     if matches!(
         ended,
         Ended::Succeeded | Ended::Failed | Ended::Canceled | Ended::SetAside
-    ) && let Some(task_dir) = temp_dir.parent()
-    {
-        remove_dir(task_dir).await;
+    ) {
+        cleanup_task_temp_dir_for_task(temp_root, task.row.id).await;
+    } else {
+        cleanup_temp_dir(temp_dir).await;
     }
     ended
 }
@@ -550,17 +577,6 @@ async fn heartbeat(ctx: &TaskContext, interval: Duration, done: &CancellationTok
     }
 }
 
-async fn remove_dir(dir: &std::path::Path) {
-    if let Err(error) = tokio::fs::remove_dir_all(dir).await
-        && error.kind() != std::io::ErrorKind::NotFound
-    {
-        aster_forge_logging::warn!(
-            error = &error as &dyn std::error::Error,
-            "removing a task's scratch directory failed"
-        );
-    }
-}
-
 /// Writes how an attempt ended: an outcome and, when it ends the task, the kind's
 /// `on_finished_in`, in one transaction.
 struct Finisher<'a, H> {
@@ -615,7 +631,7 @@ impl<H: TaskHandler> Finisher<'_, H> {
             retry_delay: self.retry_delay(),
             failure: FailureWrite {
                 code: failure.code(),
-                message: failure.message(),
+                message: failure.operator_text(),
                 steps_json: None,
             },
         };
@@ -702,7 +718,7 @@ impl<H: TaskHandler> Finisher<'_, H> {
             retry_delay: self.retry_delay(),
             failure: FailureWrite {
                 code: failure.code(),
-                message: failure.message(),
+                message: failure.operator_text(),
                 steps_json: None,
             },
         };

@@ -17,8 +17,9 @@ use super::{
     Result, TaskField, TaskFieldProblem, TaskStore, TaskStoreError, check_json, database,
     operator_text,
 };
+use crate::queue::ensure::TaskEnqueueOutcome;
 use crate::queue::ensure::decide_ensured_task;
-use crate::{EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, TaskState};
+use crate::{EnsuredTask, TaskState, TaskStatus};
 
 /// A task to queue, as the queue handle encodes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -74,7 +75,7 @@ impl NewTaskRow<'_> {
             id: 0,
             namespace: namespace.as_str().to_owned(),
             kind: self.kind.to_owned(),
-            status: status_str(TaskLifecycleState::Pending).to_owned(),
+            status: status_str(TaskStatus::Pending).to_owned(),
             display_name: operator_text(self.display_name, DISPLAY_NAME_WIDTH),
             target: self.target.map(str::to_owned),
             dedupe_key: self.dedupe_key.map(str::to_owned),
@@ -184,11 +185,10 @@ impl TaskStore {
         };
         task.validate()?;
         with_transaction(&self.db, async |txn| {
-            decide_ensured_task(
-                || latest(txn, namespace, task.kind, target),
-                || self.enqueue_in(txn, namespace, task.clone()),
-                || (),
-            )
+            let latest = latest(txn, namespace, task.kind, target).await?;
+            decide_ensured_task(latest, async || {
+                self.enqueue_in(txn, namespace, task.clone()).await
+            })
             .await
         })
         .await
@@ -261,10 +261,4 @@ async fn held_by(
     Ok(TaskEnqueueOutcome::Deduplicated(StoredTask::decode(
         holder,
     )?))
-}
-
-impl LifecycleTaskRecord for StoredTask {
-    fn lifecycle_state(&self) -> TaskLifecycleState {
-        self.state.phase.status()
-    }
 }

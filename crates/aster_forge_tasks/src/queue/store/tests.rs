@@ -37,7 +37,7 @@ use super::enqueue::NewTaskRow;
 use super::entity::task::{Entity, Model};
 use super::query::{self, TaskListing};
 use super::row::{StoredTask, UndecodableTask};
-use crate::TaskEnqueueOutcome;
+use crate::queue::ensure::TaskEnqueueOutcome;
 
 mod claims;
 mod consumers;

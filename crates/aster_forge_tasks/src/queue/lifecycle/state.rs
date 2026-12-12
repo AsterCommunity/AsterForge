@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::{TaskLifecycleState, TaskRetryClass};
+use crate::{TaskRetryClass, TaskStatus};
 
 /// The token a claim writes on a task: a worker's writes count only while the stored token is
 /// still the one its claim wrote. Only a claim changes it, by exactly one.
@@ -113,15 +113,15 @@ pub enum TaskPhase {
 impl TaskPhase {
     /// The phase's status, as stored and shown.
     #[must_use]
-    pub const fn status(self) -> TaskLifecycleState {
+    pub const fn status(self) -> TaskStatus {
         match self {
-            Self::Pending { .. } => TaskLifecycleState::Pending,
-            Self::Retry { .. } => TaskLifecycleState::Retry,
-            Self::Processing { .. } => TaskLifecycleState::Processing,
-            Self::Canceling { .. } => TaskLifecycleState::Canceling,
-            Self::Succeeded { .. } => TaskLifecycleState::Succeeded,
-            Self::Failed { .. } => TaskLifecycleState::Failed,
-            Self::Canceled { .. } => TaskLifecycleState::Canceled,
+            Self::Pending { .. } => TaskStatus::Pending,
+            Self::Retry { .. } => TaskStatus::Retry,
+            Self::Processing { .. } => TaskStatus::Processing,
+            Self::Canceling { .. } => TaskStatus::Canceling,
+            Self::Succeeded { .. } => TaskStatus::Succeeded,
+            Self::Failed { .. } => TaskStatus::Failed,
+            Self::Canceled { .. } => TaskStatus::Canceled,
         }
     }
 

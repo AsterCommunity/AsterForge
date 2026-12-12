@@ -34,6 +34,8 @@ pub(super) async fn contract(backend: Backend) {
     an_undecodable_payload_fails_for_good(backend).await;
     wiring_mistakes_refuse_to_start(backend).await;
     fences_hold_only_while_the_worker_does(backend).await;
+    #[cfg(feature = "test-support")]
+    run_due_runs_every_due_task(backend).await;
 }
 
 const WORK: TaskLaneName = TaskLaneName::new("work");
@@ -187,7 +189,10 @@ fn run_config() -> TaskRunConfig {
     TaskRunConfig {
         lease_ttl: LeaseTtl::secs::<60>(),
         heartbeat: Duration::from_secs(10),
-        temp_root: std::env::temp_dir().join("aster-forge-tasks-consumers"),
+        temp_root: std::env::temp_dir()
+            .join("aster-forge-tasks-consumers")
+            .to_string_lossy()
+            .into_owned(),
         shutdown: TaskConsumerConfig::default(),
     }
 }
@@ -551,5 +556,31 @@ async fn fences_hold_only_while_the_worker_does(backend: Backend) {
         assert_eq!(fenced, Some(Err(TaskStop::Unconfirmed)));
         assert_eq!(ctx.ensure_active(), Err(TaskStop::Unconfirmed));
     }
+    tasks.close().await;
+}
+
+/// `run_due` runs every due task to its end, and a task that fails into a later retry is not
+/// run again until it is due.
+#[cfg(feature = "test-support")]
+async fn run_due_runs_every_due_task(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let seen = Arc::new(Seen::default());
+    let queue = TaskQueue::new(tasks.store.clone(), NAMESPACE);
+    let done = enqueue(&tasks, &queue, Script::Return(2)).await;
+    let retried = enqueue(&tasks, &queue, Script::Fail).await;
+    tasks.at(at(1));
+    let ran = queue
+        .consumers(run_config(), Settings)
+        .lane(WORK)
+        .handler(Scripted {
+            seen: Arc::clone(&seen),
+            attempts: NonZeroU32::new(3).expect("attempts"),
+        })
+        .run_due()
+        .await
+        .expect("run due");
+    assert_eq!(ran, 2);
+    assert_eq!(tasks.row(done).await.status, "succeeded");
+    assert_eq!(tasks.row(retried).await.status, "retry");
     tasks.close().await;
 }

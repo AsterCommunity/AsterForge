@@ -31,12 +31,11 @@ script = "scripts/ci/check-db-runtime-isolation.py"
 toolchain = "msrv"
 
 # The table and its migrations sit behind `store` and `migrations`, which the default-feature
-# run leaves off; the table tests also read rows through `test-support`, and the ensure wake
-# contract is asserted through its `WakeObserver`.
+# run leaves off; the table tests also read rows through `test-support`.
 [[package.metadata.aster-forge.test]]
 name = "migrations"
 features = ["migrations", "test-support"]
-tests = ["lib", "scheduled_task_table", "ensure_wakeup"]
+tests = ["lib", "scheduled_task_table"]
 checks = ["test", "doctest"]
 
 # What a runtime-only consumer builds: `store` alone, linted and documented (rustdoc with
@@ -128,11 +127,6 @@ uuid = { workspace = true, features = ["v4"] }
 name = "scheduled_task_table"
 path = "tests/scheduled_task_table.rs"
 required-features = ["migrations", "test-support"]
-
-[[test]]
-name = "ensure_wakeup"
-path = "tests/ensure_wakeup.rs"
-required-features = ["test-support"]
 
 [[example]]
 name = "consumer_wakeup"

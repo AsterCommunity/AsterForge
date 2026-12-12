@@ -277,12 +277,11 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                 self.executing.spawn(
                     async move {
                         let queue_delay_ms = duration_to_u64_millis_saturating(scheduled.elapsed());
-                        aster_forge_logging::trace!("task consumer execution started");
-                        crate::queue::execution::with_queue_delay(
+                        aster_forge_logging::trace!(
                             queue_delay_ms,
-                            runner.execute(task, cancellation),
-                        )
-                        .await
+                            "task consumer execution started"
+                        );
+                        runner.execute(task, cancellation).await
                     }
                     .in_current_span()
                     .with_current_dispatch(),

@@ -19,7 +19,7 @@ use super::*;
 use crate::queue::store::apply::{FailureWrite, TaskChange};
 use crate::{
     CancelOutcome, Enqueued, NewTask, RetryOutcome, TaskEntry, TaskFilter, TaskKind, TaskKindName,
-    TaskLifecycleState, TaskQueue, TaskRetryClass, TaskStepSpec, TaskStepStatus, TaskStoreError,
+    TaskQueue, TaskRetryClass, TaskStatus, TaskStepSpec, TaskStepStatus, TaskStoreError,
 };
 
 pub(super) async fn contract(backend: Backend) {
@@ -129,10 +129,12 @@ async fn typed_tasks_round_trip(backend: Backend) {
     .await
     .expect("enqueue");
     assert_eq!(again, Enqueued::Deduplicated(view.clone()));
+    let mut woken = queue.wakeup.observe();
     let first = queue
         .ensure(NewTask::<Thumbnail>::new("Thumb", "a.png".to_owned()).target("file:1"))
         .await
         .expect("ensure");
+    assert!(woken.take(), "an ensure that queues wakes the consumers");
     let second = queue
         .ensure(NewTask::<Thumbnail>::new("Thumb", "a.png".to_owned()).target("file:1"))
         .await
@@ -183,7 +185,7 @@ async fn cancellation_outcomes(backend: Backend) {
     };
     assert!(
         matches!(cancel(queued.row.id).await, CancelOutcome::Requested(view)
-            if view.id() == queued.row.id && view.lifecycle().phase.status() == TaskLifecycleState::Canceling),
+            if view.id() == queued.row.id && view.lifecycle().phase.status() == TaskStatus::Canceling),
         "a queued task is not finished here: a consumer finishes it"
     );
     assert!(
@@ -321,7 +323,7 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
     let renders = TaskFilter {
         kind: Some(Compress::KIND),
         subject: Some("user:1"),
-        statuses: &[TaskLifecycleState::Pending],
+        statuses: &[TaskStatus::Pending],
     };
     let page = queue.list(&renders, 10, None).await.expect("list");
     assert_eq!(page.total, 2);
@@ -414,13 +416,13 @@ async fn purges_take_the_list_filter(backend: Backend) {
             .expect("purge")
     };
     let only_live = purge(TaskFilter {
-        statuses: &[TaskLifecycleState::Pending, TaskLifecycleState::Processing],
+        statuses: &[TaskStatus::Pending, TaskStatus::Processing],
         ..TaskFilter::default()
     })
     .await;
     assert_eq!(only_live, 0, "live statuses name no finished task");
     let succeeded = purge(TaskFilter {
-        statuses: &[TaskLifecycleState::Succeeded],
+        statuses: &[TaskStatus::Succeeded],
         ..TaskFilter::default()
     })
     .await;
@@ -428,7 +430,7 @@ async fn purges_take_the_list_filter(backend: Backend) {
     let renders_of_one = purge(TaskFilter {
         kind: Some(Compress::KIND),
         subject: Some("user:1"),
-        statuses: &[TaskLifecycleState::Canceled, TaskLifecycleState::Pending],
+        statuses: &[TaskStatus::Canceled, TaskStatus::Pending],
     })
     .await;
     assert_eq!(renders_of_one, 1);

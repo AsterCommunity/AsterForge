@@ -18,7 +18,7 @@ use super::quarantine::recheck;
 use super::row::{ReadRow, StoredTask, UndecodableTask, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
-use crate::{TaskEvent, TaskLifecycleState};
+use crate::{TaskEvent, TaskStatus};
 
 /// The ceiling on one [`TaskStore::list`] page: an overflow guard, not a page size. A product
 /// pages with its own smaller limit (`AsterDrive`'s `task_list_max_limit` setting, at most 1000;
@@ -48,18 +48,14 @@ pub(crate) struct TaskListFilter<'a> {
     /// Only this subject.
     pub(crate) subject: Option<&'a str>,
     /// Only these statuses (all when empty).
-    pub(crate) statuses: &'a [TaskLifecycleState],
+    pub(crate) statuses: &'a [TaskStatus],
 }
 
 impl TaskListFilter<'_> {
     /// The tasks of `namespace` with this filter's kind and subject and, when `statuses` is set,
     /// one of them (none when it is empty). Without it, a row whose status does not decode
     /// matches too.
-    fn condition(
-        &self,
-        namespace: &ReverseDns,
-        statuses: Option<&[TaskLifecycleState]>,
-    ) -> Condition {
+    fn condition(&self, namespace: &ReverseDns, statuses: Option<&[TaskStatus]>) -> Condition {
         let mut condition = Condition::all().add(Column::Namespace.eq(namespace.as_str()));
         if let Some(kind) = self.kind {
             condition = condition.add(Column::Kind.eq(kind));
@@ -77,10 +73,10 @@ impl TaskListFilter<'_> {
 }
 
 /// The statuses a purge deletes.
-const FINISHED: [TaskLifecycleState; 3] = [
-    TaskLifecycleState::Succeeded,
-    TaskLifecycleState::Failed,
-    TaskLifecycleState::Canceled,
+const FINISHED: [TaskStatus; 3] = [
+    TaskStatus::Succeeded,
+    TaskStatus::Failed,
+    TaskStatus::Canceled,
 ];
 
 impl TaskStore {
@@ -189,7 +185,7 @@ impl TaskStore {
             .ok()
             .and_then(|retention| now.checked_sub_signed(retention))
             .unwrap_or(DateTime::<Utc>::MIN_UTC);
-        let statuses: Vec<TaskLifecycleState> = if filter.statuses.is_empty() {
+        let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
             FINISHED.to_vec()
         } else {
             FINISHED
@@ -245,8 +241,8 @@ impl TaskStore {
         let queued = Entity::find()
             .filter(Column::Namespace.eq(namespace.as_str()))
             .filter(Column::Status.is_in([
-                status_str(TaskLifecycleState::Pending),
-                status_str(TaskLifecycleState::Retry),
+                status_str(TaskStatus::Pending),
+                status_str(TaskStatus::Retry),
             ]))
             .filter(Column::QuarantinedAt.is_null());
         let pending = queued.clone().count(&self.db).await.map_err(database)?;

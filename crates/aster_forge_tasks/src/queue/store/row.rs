@@ -9,7 +9,7 @@ use sea_orm::{DbErr, FromQueryResult, QueryResult};
 use super::TaskStoreError;
 use super::entity::task::{Column, Model};
 use crate::queue::lease::MAX_LEASE_SECS;
-use crate::{ProcessingToken, TaskFailureRetry, TaskLifecycleState, TaskPhase, TaskState};
+use crate::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskState, TaskStatus};
 
 /// A task row as read, with the lifecycle state its columns hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,22 +50,22 @@ impl StoredTask {
         };
         let finished = || row.finished_at.ok_or_else(|| corrupt("finished_at"));
         let phase = match parse_status(&row.status).ok_or_else(|| corrupt("status"))? {
-            TaskLifecycleState::Pending => TaskPhase::Pending {
+            TaskStatus::Pending => TaskPhase::Pending {
                 due: row.next_run_at,
             },
-            TaskLifecycleState::Retry => TaskPhase::Retry {
+            TaskStatus::Retry => TaskPhase::Retry {
                 due: row.next_run_at,
             },
-            TaskLifecycleState::Processing => TaskPhase::Processing {
+            TaskStatus::Processing => TaskPhase::Processing {
                 lease_expires_at: lease,
             },
-            TaskLifecycleState::Canceling => TaskPhase::Canceling {
+            TaskStatus::Canceling => TaskPhase::Canceling {
                 lease_expires_at: lease,
             },
-            TaskLifecycleState::Succeeded => TaskPhase::Succeeded {
+            TaskStatus::Succeeded => TaskPhase::Succeeded {
                 finished_at: finished()?,
             },
-            TaskLifecycleState::Failed => TaskPhase::Failed {
+            TaskStatus::Failed => TaskPhase::Failed {
                 finished_at: finished()?,
                 retry: match row.failure_retry.as_deref() {
                     Some("manual") => TaskFailureRetry::Manual,
@@ -73,7 +73,7 @@ impl StoredTask {
                     Some(_) => return Err(corrupt("failure_retry")),
                 },
             },
-            TaskLifecycleState::Canceled => TaskPhase::Canceled {
+            TaskStatus::Canceled => TaskPhase::Canceled {
                 finished_at: finished()?,
             },
         };
@@ -162,21 +162,21 @@ pub(crate) fn latest_lease(written: DateTime<Utc>) -> DateTime<Utc> {
 }
 
 /// The stored wire value of `status`: the values both products' tables already hold.
-pub(crate) const fn status_str(status: TaskLifecycleState) -> &'static str {
+pub(crate) const fn status_str(status: TaskStatus) -> &'static str {
     match status {
-        TaskLifecycleState::Pending => "pending",
-        TaskLifecycleState::Processing => "processing",
-        TaskLifecycleState::Canceling => "canceling",
-        TaskLifecycleState::Retry => "retry",
-        TaskLifecycleState::Succeeded => "succeeded",
-        TaskLifecycleState::Failed => "failed",
-        TaskLifecycleState::Canceled => "canceled",
+        TaskStatus::Pending => "pending",
+        TaskStatus::Processing => "processing",
+        TaskStatus::Canceling => "canceling",
+        TaskStatus::Retry => "retry",
+        TaskStatus::Succeeded => "succeeded",
+        TaskStatus::Failed => "failed",
+        TaskStatus::Canceled => "canceled",
     }
 }
 
 /// The status a stored wire value names.
-fn parse_status(value: &str) -> Option<TaskLifecycleState> {
-    TaskLifecycleState::ALL
+fn parse_status(value: &str) -> Option<TaskStatus> {
+    TaskStatus::ALL
         .into_iter()
         .find(|status| status_str(*status) == value)
 }

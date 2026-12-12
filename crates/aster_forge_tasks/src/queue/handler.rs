@@ -116,17 +116,19 @@ pub enum TaskEnd<'a, O> {
 pub struct TaskFailure {
     class: TaskRetryClass,
     code: &'static str,
-    message: String,
+    operator_text: String,
 }
 
 impl TaskFailure {
-    /// A failure of `class`, with the stable `code` (cut to the column) and `message`'s text.
+    /// A failure of `class`, with the stable `code` (cut to the column) and `text` as the
+    /// operator text the task stores (`last_error`): it may hold what the error quotes, so the
+    /// task's readers see it, never the logs.
     #[must_use]
-    pub fn new(class: TaskRetryClass, code: &'static str, message: impl fmt::Display) -> Self {
+    pub fn new(class: TaskRetryClass, code: &'static str, text: impl fmt::Display) -> Self {
         Self {
             class,
             code,
-            message: message.to_string(),
+            operator_text: text.to_string(),
         }
     }
 
@@ -144,8 +146,8 @@ impl TaskFailure {
 
     /// The operator text.
     #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
+    pub fn operator_text(&self) -> &str {
+        &self.operator_text
     }
 }
 

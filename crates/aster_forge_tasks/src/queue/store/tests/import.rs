@@ -35,7 +35,7 @@ async fn an_id_another_namespace_holds_is_a_conflict(backend: Backend) {
     })
     .await
     .expect("enqueue");
-    let crate::TaskEnqueueOutcome::Inserted(other) = other else {
+    let crate::queue::ensure::TaskEnqueueOutcome::Inserted(other) = other else {
         panic!("{other:?}")
     };
     let manager = SchemaManager::new(&tasks.db);

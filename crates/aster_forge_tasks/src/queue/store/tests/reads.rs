@@ -9,7 +9,7 @@ use aster_forge_db::ExecuteSql as _;
 
 use super::executor::lane;
 use super::*;
-use crate::TaskLifecycleState;
+use crate::TaskStatus;
 use crate::queue::store::TaskStoreError;
 use crate::queue::store::query::TaskListFilter;
 use crate::queue::store::row::UndecodableTask;
@@ -141,7 +141,7 @@ async fn listings_filter_and_page(backend: Backend) {
     assert_eq!(
         ids(list(
             TaskListFilter {
-                statuses: &[TaskLifecycleState::Canceled],
+                statuses: &[TaskStatus::Canceled],
                 ..TaskListFilter::default()
             },
             None,

@@ -10,13 +10,14 @@ use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 
+use super::ensure::TaskEnqueueOutcome;
 use super::kind::{TaskKind, TaskKindName};
 use super::new_task::NewTask;
 use super::store::apply::{Applied, TaskChange};
 use super::store::query::TaskListFilter;
 use super::store::{TaskStore, TaskStoreError};
 use super::view::TaskView;
-use crate::{EnsuredTask, TaskEnqueueOutcome, TaskLifecycleState, TaskRefusal, TaskWakeup};
+use crate::{EnsuredTask, TaskRefusal, TaskStatus, TaskWakeup};
 
 /// The product's task queue: one per product namespace, cloned freely (clones share the store's
 /// pool and the wakeup). Built at startup from the [`TaskStore`] the migrations made ready.
@@ -85,7 +86,7 @@ pub struct TaskFilter<'a> {
     /// Only this kind.
     pub kind: Option<TaskKindName>,
     /// Only these statuses (all when empty).
-    pub statuses: &'a [TaskLifecycleState],
+    pub statuses: &'a [TaskStatus],
     /// Only this subject (`user:7`).
     pub subject: Option<&'a str>,
 }

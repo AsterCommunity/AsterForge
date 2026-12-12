@@ -12,7 +12,7 @@ use std::time::Duration;
 use chrono::{DateTime, TimeDelta, TimeZone, Utc};
 
 use super::*;
-use crate::{LeaseTtl, TaskLifecycleState, TaskRetryClass};
+use crate::{LeaseTtl, TaskRetryClass, TaskStatus};
 
 mod table;
 
@@ -228,7 +228,7 @@ fn check(from: &TaskState, event: &TaskEvent, now: DateTime<Utc>, context: &str)
         to.phase.lease_expires_at().is_some(),
         matches!(
             to.phase.status(),
-            TaskLifecycleState::Processing | TaskLifecycleState::Canceling
+            TaskStatus::Processing | TaskStatus::Canceling
         ),
         "{context}"
     );

@@ -43,40 +43,23 @@ mod scheduled;
 /// Stable component name used for background task workers.
 pub const BACKGROUND_TASKS_COMPONENT: &str = "background_tasks";
 
-pub use error::{Result, TaskCodecStep, TaskCoreError};
+pub use error::{Result, TaskCoreError};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 #[cfg(feature = "runtime")]
 pub use queue::consumer::{TaskConsumer, TaskConsumerConfig, TaskRuntimeStatus};
 #[cfg(feature = "store")]
 pub use queue::context::{TaskContext, TaskProgress};
-#[cfg(feature = "test-support")]
-pub use queue::dispatch::drain_dispatcher;
-pub use queue::dispatch::{
-    ClaimableTaskRecord, ClaimedTask, DispatchLane, DispatchStats, TaskClaimCandidate,
-    TaskClaimRequest, TaskClaimStore, TaskDispatchOutcome, TaskLaneConfig, available_lane_capacity,
-    claim_due_for_lane, claim_limit_to_u64, task_claim_candidates,
-};
-pub use queue::ensure::{
-    EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, ensure_active_task,
-};
-#[cfg(feature = "test-support")]
-pub use queue::execution::run_claimed_task_batch_with_store;
-pub use queue::execution::{
-    ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
-    TaskPermanentFailure, TaskRetryUpdate, process_claimed_task,
-};
+pub use queue::dispatch::{DispatchStats, TaskDispatchOutcome};
+pub use queue::ensure::{EnsuredTask, TaskStatus};
 #[cfg(feature = "store")]
 pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFilter, TaskQueue};
 #[cfg(feature = "store")]
 pub use queue::handler::{TaskEnd, TaskFailure, TaskHandler, TaskRun, TaskStop};
-pub use queue::heartbeat::{
-    TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
-};
 pub use queue::kind::{TaskKind, TaskKindName, TaskLaneName};
 #[cfg(feature = "store")]
 pub use queue::lane::{LaneLimits, PollIntervals, TaskConsumers, TaskLaneSettings, TaskRunConfig};
-pub use queue::lease::{LeaseTooLong, LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
+pub use queue::lease::{LeaseTooLong, LeaseTtl};
 pub use queue::lifecycle::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
     TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskState, TaskTransition,
@@ -84,12 +67,7 @@ pub use queue::lifecycle::{
 pub use queue::metrics::{TaskMetric, TaskMetricsRecorder};
 #[cfg(feature = "store")]
 pub use queue::new_task::NewTask;
-pub use queue::registry::TaskRecord;
 pub use queue::retry::{TaskRetryClass, default_task_retry_delay_secs};
-pub use queue::spec::{
-    BackgroundTaskSpec, ErasedBackgroundTaskSpec, TaskProcessFuture, TaskSpecAdapter,
-    decode_payload_as, decode_result_as, serialize_payload, serialize_result,
-};
 pub use queue::steps::{
     TaskStepInfo, TaskStepSpec, TaskStepStatus, initial_task_steps_from_specs,
     mark_active_step_failed, set_task_step_active, set_task_step_skipped, set_task_step_succeeded,
@@ -105,10 +83,7 @@ pub use runtime::loops::{
     BACKGROUND_TASK_SHUTDOWN_GRACE, BackgroundTasks, PeriodicTask, RecordedTaskHooks,
     run_periodic_task,
 };
-pub use runtime::temp::{
-    cleanup_task_temp_dir_for_lease, cleanup_task_temp_dir_for_task, prepare_task_temp_dir,
-    task_temp_dir, task_token_temp_dir,
-};
+pub use runtime::temp::{cleanup_task_temp_dir_for_task, task_temp_dir};
 #[cfg(feature = "runtime")]
 pub use runtime::wakeup::TaskWakeup;
 #[cfg(feature = "test-support")]
