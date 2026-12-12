@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 
 use aster_forge_mail::DEFAULT_MAIL_OUTBOX_RETENTION;
 
+use super::failures::RefusingSender;
 use super::*;
 
 fn limit(rows: u32) -> NonZeroU32 {
@@ -121,14 +122,21 @@ pub(super) async fn retention_deletes_only_finished_rows_past_the_cutoff(backend
             .await,
         Err(MailOutboxStoreError::Clock(_))
     ));
-    assert_eq!(
-        at_time(&store, &clock, past)
-            .delete_expired(std::time::Duration::MAX, NonZeroU32::MAX)
-            .await
-            .expect("delete nothing"),
-        0,
-        "a retention reaching back before the Unix epoch"
-    );
+    // A finite retention reaching back before the Unix epoch (and before the year 1000, which
+    // `MySQL` refuses to bind), and one past `chrono`'s range.
+    for before_epoch in [
+        std::time::Duration::from_hours(3000 * 365 * 24),
+        std::time::Duration::MAX,
+    ] {
+        assert_eq!(
+            at_time(&store, &clock, past)
+                .delete_expired(before_epoch, NonZeroU32::MAX)
+                .await
+                .expect("delete nothing"),
+            0,
+            "a retention reaching back before the Unix epoch"
+        );
+    }
     assert_eq!(
         at_time(&store, &clock, past - TICK)
             .delete_expired(retention, NonZeroU32::MAX)
@@ -236,6 +244,76 @@ pub(super) async fn retention_skips_a_held_row(backend: Backend) {
     assert_eq!(deleted, 299, "every expired row but the held one");
     assert_eq!(remaining_ids(&db).await, [held], "the held row stays");
     holder.close().await.expect("close the holder");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The age is counted from when a row finished (`updated_at`, written by its final mark), not
+/// from when it was queued: a mail queued at `start` and sent, or failed for good, through the
+/// dispatcher a whole retention later stays one tick after `start + retention`, and goes once a
+/// retention has passed since it finished.
+pub(super) async fn retention_counts_from_when_a_row_finished(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let start = instant();
+    let (store, clock) = dispatcher(&db, start).await;
+    let retention = std::time::Duration::from_hours(24);
+    let finished_at = start + Duration::from_std(retention).expect("retention");
+    let sent = enqueue(
+        at_time(&store, &clock, start),
+        &db,
+        request("sent@example.com"),
+    )
+    .await
+    .expect("row")
+    .created()
+    .id;
+    assert_eq!(claimed_at(&store, &clock, finished_at).await, 1, "sent");
+    let failed = enqueue(
+        at_time(&store, &clock, start),
+        &db,
+        request("refused@example.com"),
+    )
+    .await
+    .expect("row")
+    .created()
+    .id;
+    let refusing: Arc<dyn MailSender> = Arc::new(RefusingSender(550));
+    assert_eq!(
+        claimed_through(&store, &clock, &refusing, finished_at).await,
+        1,
+        "failed for good"
+    );
+    for (id, status) in [
+        (sent, MailOutboxStatus::Sent),
+        (failed, MailOutboxStatus::Failed),
+    ] {
+        let row = store.find(id).await.expect("find").expect("row");
+        assert_eq!(
+            (row.status, row.created_at, row.updated_at),
+            (status, start, finished_at)
+        );
+    }
+    assert_eq!(
+        at_time(&store, &clock, finished_at + TICK)
+            .delete_expired(retention, NonZeroU32::MAX)
+            .await
+            .expect("delete nothing"),
+        0,
+        "queued a retention ago, finished just now"
+    );
+    assert_eq!(remaining_ids(&db).await, [sent, failed]);
+    assert_eq!(
+        at_time(
+            &store,
+            &clock,
+            finished_at + Duration::from_std(retention).expect("retention") + TICK
+        )
+        .delete_expired(retention, NonZeroU32::MAX)
+        .await
+        .expect("delete"),
+        2,
+        "a retention after they finished"
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }

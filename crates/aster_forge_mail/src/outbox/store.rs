@@ -22,8 +22,8 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, DatabaseConnection, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder,
-    QuerySelect,
+    ColumnTrait, Condition, DatabaseConnection, EntityTrait, Iterable as _, PaginatorTrait,
+    QueryFilter, QueryOrder, QuerySelect,
 };
 
 use crate::{MailOutboxFieldProblem, MailOutboxStatus};
@@ -147,9 +147,8 @@ fn database(error: sea_orm::DbErr) -> MailOutboxStoreError {
 /// mail alone), dispatch with `MailOutboxConsumer` (feature `runtime-component`), read the
 /// backlog with [`Self::count_active`], and delete finished rows past their retention with
 /// [`Self::delete_expired`] from a maintenance task; claiming and marking rows stay inside the
-/// dispatcher. Product
-/// tests inspect rows with `find` and `find_latest` (feature `test-support`, dev-dependencies
-/// only).
+/// dispatcher. Product tests inspect rows with `find` and `find_latest` (feature
+/// `test-support`, dev-dependencies only).
 ///
 /// The entity is crate-private and there is no other constructor:
 ///
@@ -309,18 +308,17 @@ impl MailOutboxStore {
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(MailOutboxStoreError::Clock)?;
-        let Some(cutoff) = chrono::Duration::from_std(retention)
-            .ok()
-            .and_then(|retention| now.checked_sub_signed(retention))
-            .filter(|cutoff| *cutoff > DateTime::<Utc>::UNIX_EPOCH)
-        else {
+        let Some(cutoff) = retention_cutoff(now, retention) else {
             return Ok(0);
         };
-        let finished = [
-            MailOutboxStatus::Sent,
-            MailOutboxStatus::Failed,
-            MailOutboxStatus::Superseded,
-        ];
+        let finished: Vec<MailOutboxStatus> = MailOutboxStatus::iter()
+            .filter(|status| status.is_terminal())
+            .collect();
+        let expired = || {
+            Condition::all()
+                .add(Column::Status.is_in(finished.clone()))
+                .add(Column::UpdatedAt.lt(cutoff))
+        };
         let mut deleted = 0_u64;
         let mut left = limit.get();
         while left > 0 {
@@ -330,8 +328,7 @@ impl MailOutboxStore {
                     let ids: Vec<i64> = Entity::find()
                         .select_only()
                         .column(Column::Id)
-                        .filter(Column::Status.is_in(finished))
-                        .filter(Column::UpdatedAt.lt(cutoff))
+                        .filter(expired())
                         .order_by_asc(Column::Id)
                         .limit(u64::from(batch))
                         .into_tuple()
@@ -344,6 +341,7 @@ impl MailOutboxStore {
                     let read = u32::try_from(ids.len()).unwrap_or(batch);
                     let removed = KeyOrdered::rows(Entity::find().filter(Column::Id.is_in(ids)))
                         .skip_locked()
+                        .recheck(expired())
                         .delete(txn)
                         .await
                         .map_err(database)?;
@@ -361,6 +359,16 @@ impl MailOutboxStore {
         }
         Ok(deleted)
     }
+}
+
+/// `now - retention`, or `None` when that is at or before the Unix epoch (or outside `chrono`'s
+/// range): every stored time is after the epoch, so nothing is older, and a cutoff far before it
+/// is a value `MySQL` refuses to bind.
+fn retention_cutoff(now: DateTime<Utc>, retention: Duration) -> Option<DateTime<Utc>> {
+    chrono::Duration::from_std(retention)
+        .ok()
+        .and_then(|retention| now.checked_sub_signed(retention))
+        .filter(|cutoff| *cutoff > DateTime::UNIX_EPOCH)
 }
 
 // The store's tests drive the dispatcher's claims and marks, which exist with

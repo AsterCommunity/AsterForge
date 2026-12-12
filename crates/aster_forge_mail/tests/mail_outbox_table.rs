@@ -609,6 +609,7 @@ async fn contract(backend: Backend) {
     adoption_refuses_a_taken_legacy_key(backend).await;
     retention::retention_deletes_only_finished_rows_past_the_cutoff(backend).await;
     retention::retention_deletes_in_bounded_batches(backend).await;
+    retention::retention_counts_from_when_a_row_finished(backend).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
         retention::retention_skips_a_held_row(backend).await;
