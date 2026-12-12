@@ -41,6 +41,7 @@ use std::sync::{Arc, Mutex};
 
 use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
+use aster_forge_auth::accounts::lifecycle::ResetCredentials;
 use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, AdminActor};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
@@ -50,8 +51,7 @@ use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
     FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, ResetCredentials,
-    SecondFactors,
+    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};

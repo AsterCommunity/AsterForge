@@ -30,6 +30,8 @@ use crate::stage::Holder;
 mod code;
 pub(crate) mod entity;
 mod expiry;
+#[cfg(test)]
+pub(crate) mod fixtures;
 mod link;
 mod outcome;
 #[cfg(all(test, feature = "migrations"))]

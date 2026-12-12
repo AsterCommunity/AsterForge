@@ -428,7 +428,9 @@ impl<H: AccountHooks> Inner<H> {
             Ok(Executed::Removed) => Ok(Outcome::Removed),
             Ok(Executed::Gone) => Err(Abort::Gone),
             Ok(Executed::Kept { .. }) => Ok(Outcome::Released),
-            Ok(Executed::Deleted(_)) => Err(Abort::Failed(FlowError::LifecycleMismatch)),
+            Ok(Executed::Deleted(_) | Executed::LinkGone) => {
+                Err(Abort::Failed(FlowError::LifecycleMismatch))
+            }
             Err(FlowError::Accounts(error)) if removal && refused(&error) => {
                 Err(Abort::Skip(id, FlowError::Accounts(error)))
             }

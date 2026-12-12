@@ -1,6 +1,7 @@
 //! The lifecycle over every state and every event: invariants that hold for each pair (not a
 //! second copy of the table), and the documentation's table, rendered from [`next`].
 
+mod invariants;
 #[cfg(feature = "invitations")]
 mod table;
 
@@ -20,6 +21,7 @@ use crate::credentials::{
     CredentialVerifier, LoginBackoff, NewPasswordHash, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use crate::tokens::Restriction;
+use crate::verification::FoundLink;
 
 /// Every state.
 fn states() -> Vec<State> {
@@ -67,6 +69,8 @@ struct Inputs {
     address: NormalizedEmail,
     /// A new account's password.
     password: crate::credentials::NewPasswordHash,
+    /// The reset link a reset comes by.
+    link: FoundLink,
 }
 
 async fn inputs() -> Inputs {
@@ -119,6 +123,7 @@ async fn inputs() -> Inputs {
             .hash_new_password("a temporary one")
             .await
             .expect("hashed"),
+        link: crate::verification::store::fixtures::found_link(),
         username: UsernamePolicy::ASCII_4_TO_16
             .parse("renamed")
             .expect("a username"),
@@ -174,9 +179,12 @@ fn batches<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Vec<AdminChange<'a>>> {
     batches
 }
 
-/// Every event without a batch, each fact unknown.
-fn events<'a>() -> Vec<Event<'a>> {
+/// Every event without a batch or a creation, each fact unknown.
+fn events(inputs: &Inputs) -> Vec<Event<'_>> {
     let mut events = vec![
+        Event::ChangeOwnPassword {
+            password: &inputs.hash,
+        },
         Event::FinishAccessReview {
             session: SessionOrigin::PasswordReset,
         },
@@ -193,6 +201,37 @@ fn events<'a>() -> Vec<Event<'a>> {
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation,
     ];
+    for address_matches in [false, true] {
+        for password_sign_in in [false, true] {
+            events.push(Event::ConfirmReset {
+                link: MailedLink(&inputs.link),
+                password: Some(&inputs.hash),
+                address_matches,
+                password_sign_in,
+                admitted: None,
+            });
+        }
+    }
+    for address_matches in [false, true] {
+        for version_matches in [false, true] {
+            events.push(Event::ConfirmActivation {
+                link: MailedLink(&inputs.link),
+                address_matches,
+                version_matches,
+                admitted: None,
+            });
+        }
+    }
+    for delivery in [
+        Delivery::PasswordReset,
+        Delivery::Activation,
+        Delivery::AddressTaken,
+    ] {
+        events.push(Event::Deliver {
+            delivery,
+            admitted: None,
+        });
+    }
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
         events.push(Event::Delete {
             name,
@@ -251,9 +290,10 @@ fn answer(need: Need<'_, '_>, choice: usize, administer: &[Permission]) -> bool 
     let permissions = [Permission::Refused, Permission::Allowed];
     match need {
         Need::MayAdminister { ask, .. } => pick(ask, administer, choice),
-        Need::MayCreate(ask) | Need::MayDelete(ask) | Need::MayReleaseName(ask) => {
-            pick(ask, &permissions, choice)
-        }
+        Need::MayCreate(ask)
+        | Need::MayDelete(ask)
+        | Need::MayReleaseName(ask)
+        | Need::Admits(ask) => pick(ask, &permissions, choice),
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -272,6 +312,8 @@ fn answer(need: Need<'_, '_>, choice: usize, administer: &[Permission]) -> bool 
             ],
             choice,
         ),
+        // Every explored reset carries its hash: `a_dead_link_refuses_before_any_hash` asks.
+        Need::NewPasswordHash(_) => panic!("an explored reset without its hash"),
         Need::RemoveUnactivated(ask) => pick(
             ask,
             &[ExpiredRegistration::Keep, ExpiredRegistration::Remove],
@@ -309,12 +351,13 @@ fn decide<'a>(
 fn every(
     changes: &[AdminChange<'_>],
     creations: &[NewAccount<'_>],
+    inputs: &Inputs,
     mut visit: impl FnMut(State, &Event<'_>, &Decision<'_, '_>),
 ) -> usize {
     let batches = batches(changes);
     let mut count = 0;
     for state in states() {
-        let events = events()
+        let events = events(inputs)
             .into_iter()
             .chain(
                 creations
@@ -345,9 +388,21 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
         Event::RemoveUnactivated { .. }
         | Event::FinishAccessReview { .. }
-        | Event::SignIn { .. } => Vec::new(),
+        | Event::SignIn { .. }
+        | Event::ChangeOwnPassword { .. }
+        | Event::ConfirmReset { .. }
+        | Event::ConfirmActivation { .. }
+        | Event::Deliver { .. } => Vec::new(),
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => Vec::new(),
+    }
+}
+
+/// The link `event` came by: a reset's or an activation's.
+fn link_event<'a>(event: &Event<'a>) -> Option<MailedLink<'a>> {
+    match event {
+        Event::ConfirmReset { link, .. } | Event::ConfirmActivation { link, .. } => Some(*link),
+        _ => None,
     }
 }
 
@@ -371,9 +426,23 @@ async fn invariants_hold_for_every_state_and_event() {
     let inputs = inputs().await;
     let changes = changes(&inputs);
     let creations = creations(&inputs);
-    let count = every(&changes, &creations, |state, event, decision| {
+    let count = every(&changes, &creations, &inputs, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
         match decision {
+            Decision::Refused(refusal) if link_event(event).is_some() => {
+                // A refused reset or activation audits its refusal, once, when there is an
+                // account.
+                let refused = match event {
+                    Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
+                    _ => AccountEvent::ActivationRefused,
+                };
+                let audits = if matches!(state, State::Live(_)) {
+                    vec![Audit::of(refused)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(refusal.audits, audits, "{}", context());
+            }
             Decision::Refused(refusal) => {
                 // A refusal mails nothing, and audits only refusals of the batch's own
                 // changes, at most one each; nothing it audits was written.
@@ -390,7 +459,7 @@ async fn invariants_hold_for_every_state_and_event() {
                 }
             }
             Decision::Next(transition) => {
-                transition_invariants(state, event, transition, &context);
+                invariants::transition_invariants(state, event, transition, &context);
             }
             Decision::Need(_) => panic!("answered: {}", context()),
         }
@@ -398,369 +467,84 @@ async fn invariants_hold_for_every_state_and_event() {
     assert!(count > 500_000, "the space is explored: {count}");
 }
 
-fn transition_invariants(
-    state: State,
-    event: &Event<'_>,
-    transition: &Transition<'_>,
-    context: &dyn Fn() -> String,
-) {
-    let effects = &transition.effects;
-    // Only a creation makes an account live from none, and a creation only that.
-    match event {
-        Event::Create { new, .. } => return creation_invariants(state, new, transition, context),
-        #[cfg(feature = "invitations")]
-        Event::AcceptInvitation => return acceptance_invariants(state, transition, context),
-        _ => {}
-    }
-    // No other event makes an account live from none, none makes a deleted one live, and only a
-    // deletion makes a live one deleted.
-    if !matches!(state, State::Live(_)) {
-        assert!(!matches!(transition.state, State::Live(_)), "{}", context());
-    }
-    if matches!(transition.state, State::Deleted(_)) && matches!(state, State::Live(_)) {
-        assert!(matches!(event, Event::Delete { .. }), "{}", context());
-        assert!(matches!(effects.end, End::MarkDeleted(_)), "{}", context());
-    }
-    // Only an event the owner makes in a session carries that session over: the end of the
-    // access review in the session the reset opened; and it always does, so its other sessions,
-    // restricted to it, end. No other session finishes the review.
-    assert_eq!(
-        effects.sessions == Some(Sessions::CarryOver),
-        matches!(
-            event,
-            Event::FinishAccessReview {
-                session: SessionOrigin::PasswordReset
-            }
-        ),
-        "{}",
-        context()
-    );
-    // A session goes on only for an account that may sign in, before and after: the lock found
-    // it live, and it must stay usable.
-    if effects.sessions == Some(Sessions::CarryOver) {
-        let (State::Live(before), State::Live(after)) = (state, transition.state) else {
-            panic!("a carry-over keeps a live account: {}", context());
-        };
-        assert!(before.may_sign_in() && after.may_sign_in(), "{}", context());
-    }
-    // The end matches the state after it.
-    match effects.end {
-        End::MarkDeleted(name) => {
-            assert_eq!(transition.state, State::Deleted(name), "{}", context());
-        }
-        End::Remove => assert_eq!(transition.state, State::Absent, "{}", context()),
-        End::ReleaseName => assert_eq!(
-            transition.state,
-            State::Deleted(DeletedName::Released),
-            "{}",
-            context()
-        ),
-        End::Keep | End::ReleaseHold => {}
-    }
-    let (State::Live(before), State::Live(after)) = (state, transition.state) else {
-        return;
-    };
-    let changes = batch_of(event);
-    let wrote = |pick: fn(&Write<'_>) -> bool| effects.writes.iter().any(pick);
-    // Every new password ends the reset links.
-    if wrote(|write| matches!(write, Write::TemporaryPassword(_))) {
-        assert!(
-            effects.links.contains(&Links::PasswordReset),
-            "{}",
-            context()
-        );
-    }
-    // A stricter restriction, a disabled account or a new password: every session ends.
-    let stricter = restriction_rank(after.restriction()) > restriction_rank(before.restriction());
-    let disabled =
-        before.status == AccountStatus::Active && after.status == AccountStatus::Disabled;
-    if stricter || disabled || wrote(|write| matches!(write, Write::TemporaryPassword(_))) {
-        assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
-    }
-    // Leaving the wait for activation is an activation.
-    if matches!(before.standing, Standing::AwaitingActivation(_))
-        && !matches!(after.standing, Standing::AwaitingActivation(_))
-    {
-        assert!(
-            changes
-                .iter()
-                .any(|change| matches!(change, AdminChange::Activate)),
-            "{}",
-            context()
-        );
-    }
-    // Nothing here proves an address.
-    if after.standing == Standing::Proven {
-        assert_eq!(before.standing, Standing::Proven, "{}", context());
-    }
-    // An account that may not sign in becomes one that may only through an administrator's
-    // change of its status or activation.
-    if !before.may_sign_in() && after.may_sign_in() {
-        assert!(
-            changes.iter().any(|change| matches!(
-                change,
-                AdminChange::Activate | AdminChange::Status(AccountStatus::Active)
-            )),
-            "{}",
-            context()
-        );
-    }
-    batch_invariants(event, effects, context);
-    review_invariants(before, after, event, effects, context);
-    writes_invariants(before, after, effects, context);
-}
-
-/// How an access review ends (47, #689): only the reset's session finishing it, or an
-/// administrator's temporary password (who vouches for the account); nothing makes one due
-/// here (a password reset does). Every other change that ends the sessions leaves it due, so
-/// the reset's session ends and the owner resets again.
-fn review_invariants(
-    before: Live,
-    after: Live,
-    event: &Event<'_>,
-    effects: &Effects<'_>,
-    context: &dyn Fn() -> String,
-) {
-    let finished = effects.writes.contains(&Write::FinishAccessReview);
-    let by_owner = matches!(
-        event,
-        Event::FinishAccessReview {
-            session: SessionOrigin::PasswordReset
-        }
-    );
-    let by_temporary_password = batch_of(event)
-        .iter()
-        .any(|change| matches!(change, AdminChange::TemporaryPassword(..)))
-        && effects
-            .writes
-            .iter()
-            .any(|write| matches!(write, Write::TemporaryPassword(_)));
-    assert_eq!(
-        finished,
-        before.access_review == AccessReview::Due && (by_owner || by_temporary_password),
-        "{}",
-        context()
-    );
-    assert_eq!(
-        after.access_review,
-        if finished {
-            AccessReview::Done
-        } else {
-            before.access_review
-        },
-        "{}",
-        context()
-    );
-    // The administrator's end of a review leaves the account to the temporary password: every
-    // session ends, and the next one is restricted to the password change, unless the same
-    // administrator waived the change too (47, #720: unconditional), which leaves it unrestricted.
-    if finished && !by_owner {
-        let waived = batch_of(event).iter().any(|change| {
-            matches!(
-                change,
-                AdminChange::PasswordChange(PasswordChangeDue::Waived)
-            )
-        });
-        let (password, restriction) = if waived {
-            (Password::Set, Restriction::None)
-        } else {
-            (Password::Temporary, Restriction::MustChangePassword)
-        };
-        assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
-        assert_eq!(after.password, password, "{}", context());
-        assert_eq!(after.restriction(), restriction, "{}", context());
-    }
-    // The audit names the end of the review once, whoever ended it.
-    let audited = effects
-        .audits
-        .iter()
-        .filter(|audit| audit.event == AccountEvent::AccessReviewFinished)
-        .count();
-    assert_eq!(audited, usize::from(finished), "{}", context());
-}
-
-/// A creation: from no account only, to one that may sign in with the password it was given,
-/// whose address nobody proved, with nothing pending; its one write is the insert, its one audit
-/// the creation, and no notice.
-fn creation_invariants(
-    state: State,
-    new: &NewAccount<'_>,
-    transition: &Transition<'_>,
-    context: &dyn Fn() -> String,
-) {
-    assert_eq!(state, State::Absent, "{}", context());
-    let State::Live(after) = transition.state else {
-        panic!("a creation makes a live account: {}", context());
-    };
-    assert!(after.may_sign_in(), "{}", context());
-    assert_eq!(after.standing, Standing::Assumed, "{}", context());
-    assert_eq!(after.email_change, EmailChange::None, "{}", context());
-    assert_eq!(after.access_review, AccessReview::Done, "{}", context());
-    assert!(after.password.is_set(), "{}", context());
-    assert_eq!(
-        after.password.must_change(),
-        new.must_change_password,
-        "{}",
-        context()
-    );
-    assert_eq!(
-        transition.effects,
-        Effects {
-            writes: vec![Write::Create {
-                must_change_password: new.must_change_password,
-            }],
-            audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
-            ..Effects::default()
-        },
-        "{}",
-        context()
-    );
-}
-
-/// An invitation's acceptance makes an account live from none only, active, its address proven,
-/// a password set and nothing due: the insert, then the proof, audited once.
-#[cfg(feature = "invitations")]
-fn acceptance_invariants(state: State, transition: &Transition<'_>, context: &dyn Fn() -> String) {
-    assert_eq!(state, State::Absent, "{}", context());
-    let State::Live(after) = transition.state else {
-        panic!("an acceptance makes a live account: {}", context());
-    };
-    assert_eq!(after.status, AccountStatus::Active, "{}", context());
-    assert_eq!(after.standing, Standing::Proven, "{}", context());
-    assert_eq!(after.password, Password::Set, "{}", context());
-    assert_eq!(after.email_change, EmailChange::None, "{}", context());
-    assert_eq!(after.access_review, AccessReview::Done, "{}", context());
-    assert_eq!(
-        transition.effects,
-        Effects {
-            writes: vec![
-                Write::Create {
-                    must_change_password: false,
-                },
-                Write::Prove,
-            ],
-            audits: vec![Audit::of(AccountEvent::CreatedThroughInvitation)],
-            ..Effects::default()
-        },
-        "{}",
-        context()
-    );
-}
-
-/// What a batch audits and mails.
-fn batch_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
-    if let Event::Administer(_) = event {
-        // A batch audits each change it names at most once, each audit an administered change,
-        // and beside them the end of the access review its temporary password ended, once.
-        let mut seen = Vec::new();
-        let mut reviews_finished = 0_usize;
-        for audit in &effects.audits {
-            let action = match audit.event {
-                AccountEvent::Administered(action) => action,
-                AccountEvent::AccessReviewFinished => {
-                    reviews_finished += 1;
-                    assert_eq!(audit.notice, None, "{}", context());
-                    continue;
-                }
-                _ => panic!("a batch audits what it administered: {}", context()),
+/// The check before the lock is the locked rule: where the preview of the unanswered event (a
+/// reset before its hash, a queued mail before the product's admission) refuses, every answer of
+/// what the locked decision asks refuses too; where it passes, some answer lets the event happen.
+#[tokio::test]
+async fn the_check_before_the_lock_is_the_locked_rule() {
+    let inputs = inputs().await;
+    let mut pairs = Vec::new();
+    for address_matches in [false, true] {
+        for password_sign_in in [false, true] {
+            let reset = |password| Event::ConfirmReset {
+                link: MailedLink(&inputs.link),
+                password,
+                address_matches,
+                password_sign_in,
+                admitted: None,
             };
-            assert!(!seen.contains(&action), "{}", context());
-            seen.push(action);
+            pairs.push((reset(None), reset(Some(&inputs.hash))));
         }
-        assert!(!seen.is_empty(), "{}", context());
-        assert_eq!(
-            reviews_finished,
-            usize::from(effects.writes.contains(&Write::FinishAccessReview)),
-            "{}",
-            context()
-        );
-        // The owner hears of every new password, every new address and every removed second
-        // factor, once, and of nothing else.
-        let notices = |notice: Notice| {
-            effects
-                .audits
-                .iter()
-                .filter(|audit| audit.notice == Some(notice))
-                .count()
+    }
+    for delivery in [
+        Delivery::PasswordReset,
+        Delivery::Activation,
+        Delivery::AddressTaken,
+    ] {
+        let deliver = Event::Deliver {
+            delivery,
+            admitted: None,
         };
-        let new_passwords = effects
-            .writes
-            .iter()
-            .filter(|write| matches!(write, Write::TemporaryPassword(_)))
-            .count();
-        let new_addresses = effects
-            .writes
-            .iter()
-            .filter(|write| matches!(write, Write::Email { .. }))
-            .count();
-        assert_eq!(
-            notices(Notice::PasswordChanged),
-            new_passwords,
-            "{}",
-            context()
-        );
-        assert_eq!(
-            notices(Notice::EmailChanged),
-            new_addresses,
-            "{}",
-            context()
-        );
-        assert_eq!(
-            notices(Notice::SecondFactorRemoved),
-            usize::from(effects.second_factors != FactorRemoval::Keep),
-            "{}",
-            context()
-        );
+        pairs.push((deliver.clone(), deliver));
+    }
+    for state in states() {
+        for (before_the_lock, locked) in &pairs {
+            let mut happens = false;
+            decide(state, locked.clone(), &mut |_, decision| {
+                happens |= matches!(decision, Decision::Next(_));
+            });
+            assert_eq!(
+                preview(state, before_the_lock),
+                happens,
+                "{state:?} / {before_the_lock:?}"
+            );
+        }
     }
 }
 
-/// Every write is reflected in the state after it: the writes name it, the store writes exactly
-/// them.
-fn writes_invariants(
-    before: Live,
-    after: Live,
-    effects: &Effects<'_>,
-    context: &dyn Fn() -> String,
-) {
-    for write in &effects.writes {
-        match *write {
-            Write::PasswordDue { to } => {
-                assert_eq!(after.password, to, "{}", context());
-            }
-            Write::TemporaryPassword(_) => {
-                // A waiver after it in the batch leaves it set, no change due.
-                let waived = effects
-                    .writes
-                    .contains(&Write::PasswordDue { to: Password::Set });
-                let expected = if waived {
-                    Password::Set
-                } else {
-                    Password::Temporary
+/// A reset without its hash asks for it exactly when nothing else refuses it, and is refused
+/// otherwise: a dead link refuses before any hash, and the check before the lock (which stops at
+/// the question) is the locked rule.
+#[tokio::test]
+async fn a_dead_link_refuses_before_any_hash() {
+    let inputs = inputs().await;
+    for state in states() {
+        for address_matches in [false, true] {
+            for password_sign_in in [false, true] {
+                let mut event = Event::ConfirmReset {
+                    link: MailedLink(&inputs.link),
+                    password: None,
+                    address_matches,
+                    password_sign_in,
+                    admitted: None,
                 };
-                assert_eq!(after.password, expected, "{}", context());
-            }
-            Write::Status(status) => assert_eq!(after.status, status, "{}", context()),
-            Write::Activate => assert_eq!(after.standing, Standing::Assumed, "{}", context()),
-            Write::Email { standing, .. } => {
-                assert_eq!(after.email_change, EmailChange::None, "{}", context());
-                match standing {
-                    AddressStanding::Assumed => {
-                        assert_eq!(after.standing, Standing::Assumed, "{}", context());
+                let takes = match state {
+                    State::Live(live) => {
+                        live.status == AccountStatus::Active
+                            && live.standing != Standing::AwaitingActivation(Window::Ended)
+                            && address_matches
+                            && password_sign_in
                     }
-                    AddressStanding::KeepAwaiting => {
-                        assert_eq!(after.standing, before.standing, "{}", context());
-                    }
-                    AddressStanding::Proven => {
-                        assert_eq!(after.standing, Standing::Proven, "{}", context());
-                    }
+                    State::Absent | State::Deleted(_) => false,
+                };
+                let context = format!("{state:?} / {event:?}");
+                assert_eq!(preview(state, &event), takes, "{context}");
+                match next(state, &mut event) {
+                    Decision::Need(Need::NewPasswordHash(_)) => assert!(takes, "{context}"),
+                    Decision::Refused(_) => assert!(!takes, "{context}"),
+                    decision => panic!("{context}: {decision:?}"),
                 }
             }
-            Write::FinishAccessReview => {
-                assert_eq!(after.access_review, AccessReview::Done, "{}", context());
-            }
-            Write::Prove => assert_eq!(after.standing, Standing::Proven, "{}", context()),
-            Write::Rename(_) => {}
-            Write::Create { .. } => panic!("only a creation inserts: {}", context()),
         }
     }
 }
@@ -773,7 +557,7 @@ fn the_table_in_the_docs_is_the_code_s() {
         .build()
         .expect("runtime");
     let inputs = runtime.block_on(inputs());
-    table::check(&changes(&inputs), &creations(&inputs));
+    table::check(&changes(&inputs), &creations(&inputs), &inputs);
 }
 
 /// A batch is applied in one order whatever order the product gave: the status first, then the

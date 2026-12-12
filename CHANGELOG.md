@@ -2239,6 +2239,37 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The own password change, the reset, the activation and the delivery decide in the account
+  lifecycle (breaking, `aster_forge_auth`, #676 part 2)** — `accounts::lifecycle::next` decides
+  four more events, and the executor writes what it decides; the flows lose their own checks.
+  The flows' public API and behaviour stay, except that an activation after the account's
+  registration window ended is now refused (47, #676 Q4; the upkeep removes such an account).
+  - New events: `Event::ChangeOwnPassword`, `Event::ConfirmReset` (the `MailedLink` it came by,
+    the new password's hash once there is one, the link's address and password sign-in as facts),
+    `Event::ConfirmActivation` (its link, the address and the session version as facts) and
+    `Event::Deliver` with `Delivery { PasswordReset, Activation, AddressTaken }` (whether the
+    account's state takes a queued mail; the allowance, the link and the mail stay the delivery's).
+  - New needs: `Need::Admits` (the product's profile and admission of the mail flow) and
+    `Need::NewPasswordHash` (asked once nothing else refuses the reset, so a dead link still costs
+    no hash). `lifecycle::preview(state, &event)` is the check before the lock: the locked rule,
+    a `Need` counting as passing.
+  - New effects: `Write::Password`, `Write::Reset`, `Allowances::Clear(Purpose)`,
+    `Effects::spend_link` (the link the event came by, spent first at the link stage; one spent
+    meanwhile rolls the transaction back) and `Hook::AccountRecovered(ResetCredentials)`. `Links`
+    names a `Purpose` (`Links::Of(Purpose) | Links::All`, was `PasswordReset | EmailChange | All`).
+    New reasons: `Reason::LinkNotValid`, `Reason::NotEligible`.
+  - `ResetCredentials` moves from `flows` to `accounts::lifecycle` (the lifecycle decides it);
+    `AccountHooks::account_recovered_in` takes it from there. The link a reset or an activation
+    came by is an opaque `lifecycle::MailedLink` (the verification store's `FoundLink` is
+    crate-private, #792).
+  - `Live::reset_credentials()` is the one rule for what a reset does with the account's
+    credentials: the reset decides by it, and `preview_password_reset` shows it.
+  - The delivery's debug log: the outcome `no_profile` is now `not_admitted` (the product's
+    profile and admission are one step), and the stage `admission` is now `profile`.
+  - Adoption: products that implement `account_recovered_in` import `ResetCredentials` from
+    `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
+    `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
+
 - **Forge owns the browser session's transport (breaking, `aster_forge_auth`,
   `aster_forge_middleware`, #734, #732)** — `aster_forge_auth::browser::BrowserSessions` sets and
   reads a browser session's `<prefix>-access`, `<prefix>-refresh` (`HttpOnly`) and `<prefix>-csrf`
