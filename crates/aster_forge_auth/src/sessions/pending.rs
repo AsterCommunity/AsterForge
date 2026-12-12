@@ -81,19 +81,9 @@ pub struct PendingLookup {
     pub(crate) id: String,
     pub(crate) account: crate::AccountId,
     pub(crate) token_hash: String,
-    clear: CookieIntent,
-}
-
-impl PendingLookup {
-    /// The cookie that clears this sign-in's cookie from the browser: render it and copy it onto
-    /// the response of every answer that ends the sign-in (signed in, "sign in again", a refusal
-    /// that starts over). The product's one step here: skipped, the cookie still ends with its
-    /// sign-in, at most [`PENDING_SIGN_IN_LIFETIME`] later, and continues nothing once its row is
-    /// gone.
-    #[must_use]
-    pub fn clear_cookie(&self) -> CookieIntent {
-        self.clear.clone()
-    }
+    /// The clearing of the sign-in's cookie, which every ending answer of
+    /// `AccountStore::continue_sign_in` and the second-factor step carries.
+    pub(crate) clear: CookieIntent,
 }
 
 impl std::fmt::Debug for PendingLookup {

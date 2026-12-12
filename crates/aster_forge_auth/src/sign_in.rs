@@ -62,6 +62,7 @@ use chrono::{DateTime, Utc};
 use crate::SessionId;
 use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, AccountStoreError, Held};
+use crate::cookies::{Answered, CookieIntent};
 use crate::{AuthTxn, Precedes, stage};
 use factors::Factors;
 use purpose::Plan;
@@ -194,9 +195,10 @@ impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
         purpose::Complete::needed(self.purpose, self.held).await
     }
 
-    /// The sign-in can never complete: a continued one deletes its pending row.
+    /// The sign-in can never complete: a continued one deletes its pending row and clears its
+    /// cookie.
     #[cfg(feature = "mfa")]
-    async fn abandon(self) -> Result<(), aster_forge_db::DbError> {
+    async fn abandon(self) -> Result<P::Ended, aster_forge_db::DbError> {
         purpose::Complete::abandon(self.purpose, self.held).await
     }
 }
@@ -328,6 +330,10 @@ mod purpose {
         /// confirmation in place, which already have their own.
         #[cfg(feature = "mfa")]
         type Needed: std::fmt::Debug;
+        /// What "sign in again" carries when the factor a sign-in waited for is gone: the
+        /// clearing of a continued sign-in's cookie; nothing for the others.
+        #[cfg(feature = "mfa")]
+        type Ended: std::fmt::Debug;
 
         /// The pending row's id of a continued sign-in, which its email codes are bound to;
         /// `None` for the others (a new session has no row yet, so no code was mailed for it).
@@ -352,14 +358,13 @@ mod purpose {
         ) -> impl Future<Output = Result<Self::Needed, aster_forge_db::DbError>> + Send;
 
         /// The sign-in can never complete (the factor it waited for is gone): a continued
-        /// sign-in deletes its pending row on `held`; nothing for the others.
+        /// sign-in deletes its pending row on `held` and clears its cookie; nothing for the
+        /// others.
         #[cfg(feature = "mfa")]
         fn abandon(
             self,
-            _held: Held<'_, stage::Mfa>,
-        ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
-            std::future::ready(Ok(()))
-        }
+            held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<Self::Ended, aster_forge_db::DbError>> + Send;
     }
 }
 
@@ -386,6 +391,8 @@ impl purpose::Complete for NewSession {
     type Done<'t> = SignedIn<'t>;
     #[cfg(feature = "mfa")]
     type Needed = crate::sessions::PendingToken;
+    #[cfg(feature = "mfa")]
+    type Ended = ();
 
     fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match (self.factors, input) {
@@ -417,6 +424,14 @@ impl purpose::Complete for NewSession {
         )
         .await
     }
+
+    #[cfg(feature = "mfa")]
+    fn abandon(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// A sign-in continued from its pending row
@@ -429,11 +444,17 @@ impl purpose::Complete for NewSession {
 pub struct Continued {
     pending: String,
     origin: SessionOrigin,
+    /// The clearing of the sign-in's cookie, for every answer that ends it.
+    clear: CookieIntent,
 }
 
 impl Continued {
-    const fn new(pending: String, origin: SessionOrigin) -> Self {
-        Self { pending, origin }
+    const fn new(pending: String, origin: SessionOrigin, clear: CookieIntent) -> Self {
+        Self {
+            pending,
+            origin,
+            clear,
+        }
     }
 }
 
@@ -450,9 +471,12 @@ impl SignInPurpose for Continued {}
 impl purpose::Complete for Continued {
     const EMAIL_CODES: bool = true;
     type Input<'a> = SecondFactorInput<'a>;
-    type Done<'t> = SignedIn<'t>;
+    /// Signed in, and the sign-in's cookie cleared: put [`Answered::cookies`] on the response.
+    type Done<'t> = Answered<SignedIn<'t>>;
     #[cfg(feature = "mfa")]
     type Needed = ();
+    #[cfg(feature = "mfa")]
+    type Ended = CookieIntent;
 
     fn pending_row(&self) -> Option<&str> {
         Some(&self.pending)
@@ -465,9 +489,12 @@ impl purpose::Complete for Continued {
     async fn complete(
         self,
         held: Held<'_, stage::Mfa>,
-    ) -> Result<SignedIn<'_>, aster_forge_db::DbError> {
+    ) -> Result<Answered<SignedIn<'_>>, aster_forge_db::DbError> {
         crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?;
-        Ok(SignedIn::new(held, self.origin))
+        Ok(Answered::new(
+            SignedIn::new(held, self.origin),
+            vec![self.clear],
+        ))
     }
 
     #[cfg(feature = "mfa")]
@@ -479,8 +506,12 @@ impl purpose::Complete for Continued {
     }
 
     #[cfg(feature = "mfa")]
-    async fn abandon(self, held: Held<'_, stage::Mfa>) -> Result<(), aster_forge_db::DbError> {
-        Ok(crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?)
+    async fn abandon(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<CookieIntent, aster_forge_db::DbError> {
+        crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?;
+        Ok(self.clear)
     }
 }
 
@@ -506,6 +537,8 @@ impl purpose::Complete for InPlace {
     type Done<'t> = Reverified<'t>;
     #[cfg(feature = "mfa")]
     type Needed = ();
+    #[cfg(feature = "mfa")]
+    type Ended = ();
 
     fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match input {
@@ -554,6 +587,14 @@ impl purpose::Complete for InPlace {
 
     #[cfg(feature = "mfa")]
     fn needed(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    #[cfg(feature = "mfa")]
+    fn abandon(
         self,
         _held: Held<'_, stage::Mfa>,
     ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {

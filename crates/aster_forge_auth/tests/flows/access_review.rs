@@ -692,7 +692,7 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     let continued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
         Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await? {
             ContinuedLock::Pending(_) => "pending",
-            ContinuedLock::SignInAgain => "sign_in_again",
+            ContinuedLock::SignInAgain(_) => "sign_in_again",
         })
     })
     .await;
@@ -839,7 +839,7 @@ async fn sign_in_by_with_code(
         else {
             panic!("the code completes it");
         };
-        Ok::<_, AccountStoreError>(sessions.issue_in(signed_in, LIFETIMES).await?.1)
+        Ok::<_, AccountStoreError>(sessions.issue_in(signed_in.answer, LIFETIMES).await?.1)
     })
     .await
     .expect("issue")

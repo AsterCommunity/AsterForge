@@ -35,7 +35,8 @@ pub enum SignInDecision<'t, P: SignInPurpose = NewSession> {
     },
     /// A continued sign-in waited for the account's TOTP, which is gone: start a new sign-in,
     /// which needs no code now. No attempt was spent; the pending row was deleted, so commit.
-    SignInAgain,
+    /// For a continued sign-in, the clearing of its cookie: put it on the response.
+    SignInAgain(P::Ended),
 }
 
 impl<P: SignInPurpose> SignInDecision<'_, P> {
@@ -47,7 +48,7 @@ impl<P: SignInPurpose> SignInDecision<'_, P> {
             Self::SecondFactorNeeded(_) => "second_factor_needed",
             Self::Rejected => "rejected",
             Self::Limited { .. } => "limited",
-            Self::SignInAgain => "sign_in_again",
+            Self::SignInAgain(_) => "sign_in_again",
         }
     }
 }
@@ -129,11 +130,11 @@ impl MfaStore {
             }
             Plan::Pending(input) => {
                 if !mailed && !has_totp(pending.step_auth()).await? {
-                    pending
+                    let ended = pending
                         .abandon()
                         .await
                         .map_err(crate::mfa::MfaStoreError::Database)?;
-                    return Ok(decided(SignInDecision::SignInAgain));
+                    return Ok(decided(SignInDecision::SignInAgain(ended)));
                 }
                 match input {
                     SecondFactorInput::None => return needed(pending).await,
