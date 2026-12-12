@@ -31,10 +31,12 @@ use std::num::NonZeroU32;
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{
-    ColumnTrait as _, DatabaseConnection, EntityTrait as _, QueryFilter as _, QueryOrder as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
+    QueryOrder as _, Set,
 };
 
 use crate::accounts::entity::session as entity;
@@ -278,6 +280,29 @@ impl IssuedSession {
     }
 }
 
+/// What a revocation of one session did ([`Sessions::revoke_in`], [`Sessions::sign_out_in`],
+/// [`Sessions::revoke_bearer_in`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use]
+pub enum Revocation {
+    /// The session was revoked: its tokens stop at the next request.
+    Revoked,
+    /// Nothing written: no live session matched (unknown, another account's, already revoked,
+    /// or, for a launcher token, replaced by a rotation).
+    NotLive,
+}
+
+impl Revocation {
+    /// The answer of a fenced one-row revocation that wrote `rows_affected` rows.
+    const fn of(rows_affected: u64) -> Self {
+        if rows_affected == 1 {
+            Self::Revoked
+        } else {
+            Self::NotLive
+        }
+    }
+}
+
 /// An access token checked against its live session row ([`Sessions::live`]): the only source of
 /// a session proof.
 #[derive(Debug)]
@@ -478,28 +503,32 @@ impl Sessions {
         }))
     }
 
-    /// Revokes `session` of the account `held` locks (sign out one device). Returns whether a
-    /// live session was revoked.
+    /// Revokes `session` of the account `held` locks (sign out one device).
+    /// [`Revocation::NotLive`], with nothing written, when it is unknown, another account's, or
+    /// already revoked.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn revoke_in<S>(&self, held: &Held<'_, S>, session: &SessionId) -> Result<bool> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let revoked = entity::Entity::update_many()
-            .col_expr(
-                Column::RevokedAt,
-                sea_orm::sea_query::Expr::value(Some(held.locked_at())),
+    pub async fn revoke_in<S>(
+        &self,
+        held: &Held<'_, S>,
+        session: &SessionId,
+    ) -> Result<Revocation> {
+        // The session row by its key, under the account's lock, written only while it is still
+        // this account's and live (#543).
+        let at = held.locked_at();
+        let revoked = KeyOrdered::rows(entity::Entity::find_by_id(session.as_str().to_owned()))
+            .recheck(
+                Condition::all()
+                    .add(Column::AccountId.eq(held.account().id().get()))
+                    .add(Column::RevokedAt.is_null()),
             )
-            .filter(Column::Id.eq(session.as_str()))
-            .filter(Column::AccountId.eq(held.account().id().get()))
-            .filter(Column::RevokedAt.is_null())
-            .exec(&held.auth().transaction())
+            .update(&held.auth().transaction(), |update| {
+                update.col_expr(Column::RevokedAt, sea_orm::sea_query::Expr::value(Some(at)))
+            })
             .await?;
-        Ok(revoked.rows_affected == 1)
+        Ok(Revocation::of(revoked))
     }
 
     /// Revokes every other live browser session of the account `held` locks, keeping its own
@@ -519,12 +548,13 @@ impl Sessions {
         .await
     }
 
-    /// Revokes the session `held` acts for (sign out). Returns whether it was live.
+    /// Revokes the session `held` acts for (sign out). [`Revocation::NotLive`] when it was already
+    /// revoked.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn sign_out_in(&self, held: &HeldSession<'_>) -> Result<bool> {
+    pub async fn sign_out_in(&self, held: &HeldSession<'_>) -> Result<Revocation> {
         self.revoke_in(held.held(), held.session()).await
     }
 
