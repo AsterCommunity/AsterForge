@@ -123,7 +123,10 @@ impl<R: Send + Sync + 'static> UpkeepSettings<R> {
     /// after every run (a stored value that does not read is the key's default, with one WARN per
     /// failure run), and `run`, the run's body. For the domain crates' `upkeep` methods.
     ///
-    /// The body is a boxed future: a returned task's closure cannot name an `async` block's type.
+    /// The body is a boxed future, a language limit rather than a lint workaround: a closure
+    /// returned from a domain's `upkeep` method cannot name its `async` block's type (`impl Trait`
+    /// in an `Fn` bound's return type is not stable), so the future is erased. It costs one
+    /// allocation per run, at an upkeep's cadence (an hour by default).
     #[must_use]
     pub fn task<Run>(
         &self,
