@@ -25,6 +25,7 @@ item `must_change_password` tinyint(1) NOT NULL
 item `password_hash` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `pending_email` varchar(254) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `public_id` varchar(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `purged_at` datetime(6) DEFAULT NULL
 item `registration_expires_at` datetime(6) DEFAULT NULL
 item `session_version` bigint NOT NULL
 item `status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
