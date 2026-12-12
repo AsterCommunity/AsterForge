@@ -219,7 +219,7 @@ async fn supervise<S>(
         } else {
             EventConnectionState::Recovered
         };
-        if outage.recovered() {
+        if outage.recovered() == aster_forge_logging::Recovery::RunEnded {
             aster_forge_logging::info!(reconnect_attempt, "event subscription recovered");
         }
         if !send_connection_update(
@@ -295,7 +295,7 @@ fn report_failure(
 ) {
     let backoff_ms = duration_to_u64_millis_saturating(delay);
     let chain = EscapedChain::new(error);
-    if outage.failed() {
+    if outage.failed() == aster_forge_logging::FailureRun::Started {
         aster_forge_logging::warn!(
             operation,
             reconnect_attempt,

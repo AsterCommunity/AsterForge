@@ -398,13 +398,13 @@ pub(crate) fn measured(
 ) -> Option<DateTime<Utc>> {
     match clock.now_unlocked(WaitBound::NoLock) {
         Ok(reading) => {
-            if failures.recovered() {
+            if failures.recovered() == aster_forge_logging::Recovery::RunEnded {
                 aster_forge_logging::info!(which, "background task time readable again");
             }
             Some(reading)
         }
         Err(problem) => {
-            if failures.failed() {
+            if failures.failed() == aster_forge_logging::FailureRun::Started {
                 aster_forge_logging::warn!(
                     which,
                     error = &problem as &dyn std::error::Error,

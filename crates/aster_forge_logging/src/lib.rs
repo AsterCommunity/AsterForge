@@ -135,7 +135,7 @@ pub use config::{
     OutputConfig, Retention, Rotation,
 };
 pub use escaped_chain::EscapedChain;
-pub use failure_edge::FailureEdge;
+pub use failure_edge::{FailureEdge, FailureRun, Recovery};
 pub use filter::{DirectiveProblem, RustLogError};
 pub use init::{Logging, LoggingGuard, LoggingInitError};
 pub use level::{Level, LevelFilter, UnknownLevel};
