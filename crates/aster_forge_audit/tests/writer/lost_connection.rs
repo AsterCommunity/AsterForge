@@ -68,9 +68,14 @@ async fn forward(
             }
             read = server.read(&mut answer) => {
                 let Ok(length @ 1..) = read else { return };
-                let cut = message
-                    .windows(cut_at.len())
-                    .any(|window| window == cut_at.as_bytes());
+                // A whole word: `COMMIT` is not the start of `READ COMMITTED` (#799's
+                // `SET TRANSACTION`).
+                let cut = message.windows(cut_at.len()).enumerate().any(|(at, window)| {
+                    window == cut_at.as_bytes()
+                        && !message
+                            .get(at + cut_at.len())
+                            .is_some_and(u8::is_ascii_alphanumeric)
+                });
                 if cut && armed.swap(false, Ordering::SeqCst) {
                     return;
                 }

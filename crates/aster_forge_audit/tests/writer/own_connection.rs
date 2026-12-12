@@ -45,7 +45,13 @@ impl Rules {
 }
 
 fn contains(message: &[u8], text: &str) -> bool {
-    message.windows(text.len()).any(|w| w == text.as_bytes())
+    // A whole word: `COMMIT` is not the start of `READ COMMITTED` (#799's `SET TRANSACTION`).
+    message.windows(text.len()).enumerate().any(|(at, window)| {
+        window == text.as_bytes()
+            && !message
+                .get(at + text.len())
+                .is_some_and(u8::is_ascii_alphanumeric)
+    })
 }
 
 async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
