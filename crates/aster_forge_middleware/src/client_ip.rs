@@ -25,4 +25,5 @@ pub mod actix;
 pub mod axum;
 
 /// The header a trusted proxy appends the client to.
+#[cfg(any(feature = "actix", feature = "axum"))]
 const FORWARDED_FOR: &str = "x-forwarded-for";
