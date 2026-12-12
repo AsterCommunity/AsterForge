@@ -179,6 +179,11 @@ fn explore(state: ScheduledRunState, depth: usize, run: u32, now: i64, visited: 
 #[test]
 fn every_sequence_keeps_the_invariants() {
     let mut visited = 0;
-    explore(ScheduledRunState::NEW, DEPTH, 0, 0, &mut visited);
+    // A task that never ran.
+    let new = ScheduledRunState {
+        health: ScheduledHealth::Healthy,
+        last_worked_at: None,
+    };
+    explore(new, DEPTH, 0, 0, &mut visited);
     assert!(visited > 9_000, "{visited} runs");
 }

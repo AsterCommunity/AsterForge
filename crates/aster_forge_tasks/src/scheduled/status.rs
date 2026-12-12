@@ -96,12 +96,6 @@ pub struct ScheduledRunTransition {
 }
 
 impl ScheduledRunState {
-    /// A task that never ran.
-    pub const NEW: Self = Self {
-        health: ScheduledHealth::Healthy,
-        last_worked_at: None,
-    };
-
     /// What a run with `outcome`, finished at `finished_at`, does. Pure: the store reads the
     /// state under the claim's fence and writes what this returns.
     ///
