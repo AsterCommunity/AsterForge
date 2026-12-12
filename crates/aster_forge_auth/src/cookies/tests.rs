@@ -2,7 +2,7 @@
 
 use super::*;
 
-const KIND: CookieKind = CookieKind::new("test-kind", Duration::from_secs(300));
+const KIND: CookieKind = CookieKind::new("test-kind", Duration::from_mins(5));
 
 #[test]
 fn https_cookies_are_host_prefixed_and_secure() {

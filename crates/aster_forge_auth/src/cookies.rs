@@ -96,16 +96,7 @@ impl std::fmt::Debug for CookieIntent {
 /// Whether an intent sets its cookie, with its value, or clears it.
 #[derive(Clone, PartialEq, Eq)]
 enum Action {
-    #[cfg_attr(
-        not(any(feature = "mfa", feature = "external")),
-        expect(
-            dead_code,
-            reason = "only the flows that set cookies build these (`mfa`, `external`)"
-        )
-    )]
-    Set {
-        value: String,
-    },
+    Set { value: String },
     Clear,
 }
 
@@ -215,7 +206,7 @@ impl CookieKind {
     /// The cookie of this kind named with `suffix` (unique per cookie: a sign-in's id), carrying
     /// `value`.
     #[cfg_attr(
-        not(any(feature = "mfa", feature = "external")),
+        not(any(test, feature = "mfa", feature = "external")),
         expect(
             dead_code,
             reason = "only the flows that set cookies build these (`mfa`, `external`)"
