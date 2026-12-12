@@ -172,7 +172,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///    [`DeliveryDeadline`](super::DeliveryDeadline): the account is checked again (password
     ///    sign-in read from the policy now, so a link mailed before it was switched off stops
     ///    working), the product's profile and admission are asked (a refusal is audited,
-    ///    [`AccountEvent::ResetRefused`], with nothing else written). Then, in this order:
+    ///    [`AccountEvent::ResetRefused`](crate::accounts::lifecycle::AccountEvent::ResetRefused),
+    ///    with nothing else written). Then, in this order:
     ///    - the password is set, a due password change and a pending address cleared, the
     ///      address proven (an account awaiting activation inside its window becomes proven and
     ///      leaves its window), the access review made due, and the session version bumped
@@ -184,9 +185,13 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///    - an unproven account loses what gives access without a sign-in
     ///      ([`AccountHooks::remove_credentials_in`], at the end of the lock order; its second
     ///      factors stay);
-    ///    - the "password changed" notice is queued ([`FlowMail::PasswordChanged`]) and the
-    ///      reset audited ([`AccountEvent::PasswordReset`], and
-    ///      [`AccountEvent::CredentialsRemoved`] when they were removed).
+    ///    - the "password changed" notice is queued
+    ///      ([`FlowMail::PasswordChanged`](super::FlowMail::PasswordChanged)) and the reset
+    ///      audited
+    ///      ([`AccountEvent::PasswordReset`](crate::accounts::lifecycle::AccountEvent::PasswordReset),
+    ///      and
+    ///      [`AccountEvent::CredentialsRemoved`](crate::accounts::lifecycle::AccountEvent::CredentialsRemoved)
+    ///      when they were removed).
     ///
     /// After the commit the outbox consumer is woken for the notice.
     ///

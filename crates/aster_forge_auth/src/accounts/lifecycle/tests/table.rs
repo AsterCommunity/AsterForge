@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use super::Inputs;
 use super::super::*;
+use super::Inputs;
 use crate::accounts::NewAccount;
 
 const START: &str = "<!-- lifecycle-table:start -->";
@@ -26,11 +26,7 @@ const UPDATE: &str = "ASTER_FORGE_UPDATE_LIFECYCLE_TABLE";
 ///
 /// The page is found from `CARGO_MANIFEST_DIR` in the workspace (`../../docs/...`): this test runs
 /// in the repository, not from a packaged crate, which ships no docs.
-pub(super) fn check(
-    changes: &[AdminChange<'_>],
-    creations: &[NewAccount<'_>],
-    inputs: &Inputs,
-) {
+pub(super) fn check(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>], inputs: &Inputs) {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/src/content/docs/crates/aster_forge_auth.md"
@@ -156,9 +152,24 @@ fn events<'a>(
     ));
     for (address_matches, password_sign_in, answers, title) in [
         (true, true, Answers::allowed(), "Confirm a reset, admitted"),
-        (true, true, Answers::refused(), "Confirm a reset, not admitted"),
-        (false, true, Answers::allowed(), "Confirm a reset, the link's address not the account's"),
-        (true, false, Answers::allowed(), "Confirm a reset, password sign-in off"),
+        (
+            true,
+            true,
+            Answers::refused(),
+            "Confirm a reset, not admitted",
+        ),
+        (
+            false,
+            true,
+            Answers::allowed(),
+            "Confirm a reset, the link's address not the account's",
+        ),
+        (
+            true,
+            false,
+            Answers::allowed(),
+            "Confirm a reset, password sign-in off",
+        ),
     ] {
         events.push((
             title.to_owned(),
@@ -372,11 +383,7 @@ fn describe(change: &AdminChange<'_>) -> String {
 }
 
 /// The whole table: one section per event.
-fn render(
-    changes: &[AdminChange<'_>],
-    creations: &[NewAccount<'_>],
-    inputs: &Inputs,
-) -> String {
+fn render(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>], inputs: &Inputs) -> String {
     let mut out = String::from("\n");
     for (title, event, answers) in events(changes, creations, inputs) {
         let mut groups: BTreeMap<String, Vec<State>> = BTreeMap::new();

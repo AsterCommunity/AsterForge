@@ -17,11 +17,11 @@ use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 
 use super::*;
 use crate::accounts::{AccountStatus, NewAccount};
-use crate::verification::FoundLink;
 use crate::credentials::{
     CredentialVerifier, LoginBackoff, NewPasswordHash, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use crate::tokens::Restriction;
+use crate::verification::FoundLink;
 
 /// Every state.
 fn states() -> Vec<State> {
@@ -269,7 +269,8 @@ fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
         Need::MayAdminister { ask, .. }
         | Need::MayCreate(ask)
         | Need::MayDelete(ask)
-        | Need::MayReleaseName(ask) => pick(ask, &permissions, choice),
+        | Need::MayReleaseName(ask)
+        | Need::Admits(ask) => pick(ask, &permissions, choice),
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -293,7 +294,6 @@ fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
             &[ExpiredRegistration::Keep, ExpiredRegistration::Remove],
             choice,
         ),
-        Need::Admits(ask) => pick(ask, &permissions, choice),
     }
 }
 
@@ -391,44 +391,39 @@ async fn invariants_hold_for_every_state_and_event() {
     let inputs = inputs().await;
     let changes = changes(&inputs);
     let creations = creations(&inputs);
-    let count = every(
-        &changes,
-        &creations,
-        &inputs,
-        |state, event, decision| {
-            let context = || format!("{state:?} / {event:?}");
-            match decision {
-                Decision::Refused(refusal) if matches!(event, Event::ConfirmReset { .. }) => {
-                    // A refused reset audits its refusal, once, when there is an account.
-                    let audits = if matches!(state, State::Live(_)) {
-                        vec![Audit::of(AccountEvent::ResetRefused)]
-                    } else {
-                        Vec::new()
-                    };
-                    assert_eq!(refusal.audits, audits, "{}", context());
-                }
-                Decision::Refused(refusal) => {
-                    // A refusal mails nothing, and audits only refusals of the batch's own
-                    // changes, at most one each; nothing it audits was written.
-                    let actions = actions_of(event);
-                    let mut seen = Vec::new();
-                    for audit in &refusal.audits {
-                        let AccountEvent::AdministrationRefused(action) = audit.event else {
-                            panic!("a refusal audits only refusals: {}", context());
-                        };
-                        assert!(actions.contains(&action), "{}", context());
-                        assert!(!seen.contains(&action), "{}", context());
-                        seen.push(action);
-                        assert_eq!(audit.notice, None, "{}", context());
-                    }
-                }
-                Decision::Next(transition) => {
-                    invariants::transition_invariants(state, event, transition, &context);
-                }
-                Decision::Need(_) => panic!("answered: {}", context()),
+    let count = every(&changes, &creations, &inputs, |state, event, decision| {
+        let context = || format!("{state:?} / {event:?}");
+        match decision {
+            Decision::Refused(refusal) if matches!(event, Event::ConfirmReset { .. }) => {
+                // A refused reset audits its refusal, once, when there is an account.
+                let audits = if matches!(state, State::Live(_)) {
+                    vec![Audit::of(AccountEvent::ResetRefused)]
+                } else {
+                    Vec::new()
+                };
+                assert_eq!(refusal.audits, audits, "{}", context());
             }
-        },
-    );
+            Decision::Refused(refusal) => {
+                // A refusal mails nothing, and audits only refusals of the batch's own
+                // changes, at most one each; nothing it audits was written.
+                let actions = actions_of(event);
+                let mut seen = Vec::new();
+                for audit in &refusal.audits {
+                    let AccountEvent::AdministrationRefused(action) = audit.event else {
+                        panic!("a refusal audits only refusals: {}", context());
+                    };
+                    assert!(actions.contains(&action), "{}", context());
+                    assert!(!seen.contains(&action), "{}", context());
+                    seen.push(action);
+                    assert_eq!(audit.notice, None, "{}", context());
+                }
+            }
+            Decision::Next(transition) => {
+                invariants::transition_invariants(state, event, transition, &context);
+            }
+            Decision::Need(_) => panic!("answered: {}", context()),
+        }
+    });
     assert!(count > 500_000, "the space is explored: {count}");
 }
 

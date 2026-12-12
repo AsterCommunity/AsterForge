@@ -52,13 +52,7 @@ pub(super) fn transition_invariants(
         };
         assert!(before.may_sign_in() && after.may_sign_in(), "{}", context());
     }
-    // Only a reset spends a link: the one it came by.
-    match event {
-        Event::ConfirmReset { link, .. } => {
-            assert_eq!(effects.spend_link, Some(*link), "{}", context());
-        }
-        _ => assert_eq!(effects.spend_link, None, "{}", context()),
-    }
+    spent_link_invariants(event, effects, context);
     // The end matches the state after it.
     match effects.end {
         End::MarkDeleted { release_name } => assert_eq!(
@@ -128,6 +122,16 @@ pub(super) fn transition_invariants(
     batch_invariants(event, effects, context);
     review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// Only a reset spends a link: the one it came by.
+fn spent_link_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
+    match event {
+        Event::ConfirmReset { link, .. } => {
+            assert_eq!(effects.spend_link, Some(*link), "{}", context());
+        }
+        _ => assert_eq!(effects.spend_link, None, "{}", context()),
+    }
 }
 
 /// A reset by a mailed link (design §3.3): only of an active account inside any registration
