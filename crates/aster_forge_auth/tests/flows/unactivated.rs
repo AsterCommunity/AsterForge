@@ -127,6 +127,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         links(),
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        super::product_hooks::origin(),
     ));
     let running = start(worker);
     resending
@@ -169,6 +170,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         links(),
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        super::product_hooks::origin(),
     ));
     let running = start(worker);
     resending

@@ -454,6 +454,7 @@ pub(super) fn generous_policy() -> FlowPolicy {
         mail(),
         email_codes(),
         allowance(&[(10, 3600)]),
+        super::product_hooks::origin(),
     )
 }
 

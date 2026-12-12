@@ -2,6 +2,40 @@
 //! saw in [`Record`].
 
 use super::*;
+use aster_forge_auth::flows::LinkPage;
+use aster_forge_utils::url::PublicOrigin;
+
+/// The test product's link page.
+pub(super) const LINK_PAGE: LinkPage = LinkPage::new("/link");
+
+/// The test product's public origin.
+const ORIGIN: &str = "https://accounts.example.test";
+
+/// The policy's public origin.
+pub(super) fn origin() -> PublicOrigin {
+    PublicOrigin::parse(ORIGIN).expect("origin")
+}
+
+/// The secret of a link mail's payload, after checking that its URL is the origin, the page and
+/// the secret in the fragment, and nothing else.
+pub(super) fn linked(payload: &serde_json::Value) -> String {
+    let link = payload["link"].as_str().unwrap_or_default().to_owned();
+    assert_eq!(
+        payload["url"].as_str().unwrap_or_default(),
+        format!("{ORIGIN}/link#token={link}")
+    );
+    link
+}
+
+/// The value of `key` in a link URL's fragment.
+pub(super) fn fragment_value(url: &str, key: &str) -> String {
+    let (_, fragment) = url.split_once('#').expect("a fragment");
+    fragment
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+        .expect("the key")
+        .to_owned()
+}
 
 /// The answer of a product that allows when `allowed`.
 const fn permission(allowed: bool) -> Permission {
@@ -85,7 +119,8 @@ impl AccountHooks for Hooks {
         }
         let payload = match mail {
             FlowMail::Link(link) => serde_json::json!({
-                "link": link.link().expose(),
+                "url": link.url(LINK_PAGE),
+                "link": fragment_value(&link.url(LINK_PAGE), "token"),
                 "expires_at": link.expires_at().timestamp(),
                 "repeat": link.is_repeat(),
             }),
@@ -96,11 +131,13 @@ impl AccountHooks for Hooks {
             | FlowMail::EmailChanged(_)
             | FlowMail::SignInMethodAdded(_) => serde_json::json!({}),
             FlowMail::ExternalMailStep(step) => serde_json::json!({
-                "link": step.link().expose(),
+                "url": step.url(LINK_PAGE),
+                "link": fragment_value(&step.url(LINK_PAGE), "token"),
                 "expires_at": step.expires_at().timestamp(),
             }),
             FlowMail::Invitation(invitation) => serde_json::json!({
-                "link": invitation.link().expose(),
+                "url": invitation.url(LINK_PAGE),
+                "link": fragment_value(&invitation.url(LINK_PAGE), "token"),
                 "expires_at": invitation.expires_at().timestamp(),
             }),
             FlowMail::EmailCode(code) => serde_json::json!({

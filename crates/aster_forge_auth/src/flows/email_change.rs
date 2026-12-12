@@ -430,10 +430,12 @@ impl<H: AccountHooks> Inner<H> {
             });
             self.queue_mail_in(linking.auth(), &notice, context).await?;
         } else if address_open {
+            let policy = self.policy();
             let mail = FlowMail::Link(LinkMail {
                 flow: MailFlow::EmailChange,
                 account: &account,
                 to: address.as_str(),
+                origin: policy.origin(),
                 link: link.secret(),
                 expires_at: link.expires_at(),
                 repeat: link.is_repeat(),

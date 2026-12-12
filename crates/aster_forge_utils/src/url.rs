@@ -438,6 +438,40 @@ pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
     })
 }
 
+/// The product's one public origin, `scheme://authority` as [`normalize_public_site_origin`]
+/// accepts it: the origin a mailed link points at (`aster_forge_auth`'s link mails build their URL
+/// on it). Built only by [`PublicOrigin::parse`].
+///
+/// ```
+/// use aster_forge_utils::url::PublicOrigin;
+///
+/// let origin = PublicOrigin::parse(" HTTPS://Drive.Example.com/ ")?;
+/// assert_eq!(origin.as_str(), "https://drive.example.com");
+/// assert!(PublicOrigin::parse("https://drive.example.com/app").is_err());
+/// assert!(PublicOrigin::parse("").is_err());
+/// # Ok::<(), aster_forge_utils::UtilsError>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicOrigin(String);
+
+impl PublicOrigin {
+    /// The origin `origin` names, normalized.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`normalize_public_site_origin`]: empty, a wildcard, not HTTP(S), or with a
+    /// path, query, fragment or userinfo.
+    pub fn parse(origin: &str) -> Result<Self> {
+        normalize_public_site_origin(origin).map(Self)
+    }
+
+    /// The origin, `scheme://authority` without a trailing slash.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The public site origins setting: concrete origins (no wildcard, path, query or fragment),
 /// normalized, de-duplicated in the order given and stored as a JSON array of strings. Blank
 /// entries are dropped; an empty value is refused (an empty list is stored as `[]`).

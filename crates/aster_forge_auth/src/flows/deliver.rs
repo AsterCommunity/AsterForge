@@ -469,10 +469,12 @@ impl<H: AccountHooks> Inner<H> {
             .await?;
         let repeat = link.is_repeat();
         let key = fresh_key(flow.as_str())?;
+        let policy = self.policy();
         let mail = FlowMail::Link(LinkMail {
             flow,
             account: &account,
             to: account.email(),
+            origin: policy.origin(),
             link: link.secret(),
             expires_at: link.expires_at(),
             repeat,

@@ -616,8 +616,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         let lifetime = Lifetime::new(ttl).not_after(invitation.expires_at());
         let link = inner.tokens.mail_link_in(token, plan, lifetime).await?;
         let key = fresh_key("invitation")?;
+        let policy = inner.policy();
         let mail = FlowMail::Invitation(InvitationMail {
             to: email.as_str(),
+            origin: policy.origin(),
             link: link.secret(),
             expires_at: link.expires_at(),
             key: &key,

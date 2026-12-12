@@ -6,9 +6,11 @@ use std::future::Future;
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_mail::{MailOutboxCreate, MailSupersede};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
+use super::link_page::{LinkPage, link_url};
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
@@ -193,6 +195,7 @@ impl AddressNotice<'_> {
 /// An invitation's link, for [`FlowMail::Invitation`]. `Debug` hides the link and the address.
 pub struct InvitationMail<'a> {
     pub(super) to: &'a str,
+    pub(super) origin: &'a PublicOrigin,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) key: &'a IdempotencyKey,
@@ -205,11 +208,11 @@ impl InvitationMail<'_> {
         self.to
     }
 
-    /// The secret for the link's URL: the invitee's page gives it back to
-    /// [`AccountFlows::find_invitation`](super::AccountFlows::find_invitation).
+    /// The link's URL to `page` (see [`LinkPage`]): the invitee's page gives the fragment's
+    /// `token` back to [`AccountFlows::find_invitation`](super::AccountFlows::find_invitation).
     #[must_use]
-    pub const fn link(&self) -> &LinkSecret {
-        self.link
+    pub fn url(&self, page: LinkPage) -> String {
+        link_url(self.origin, page, self.link, None)
     }
 
     /// When the invitation ends, for the mail to name.
@@ -232,6 +235,7 @@ impl std::fmt::Debug for InvitationMail<'_> {
 /// the address.
 pub struct ExternalStepMail<'a> {
     pub(super) to: &'a str,
+    pub(super) origin: &'a PublicOrigin,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) provider: &'a str,
@@ -241,23 +245,18 @@ pub struct ExternalStepMail<'a> {
 }
 
 impl ExternalStepMail<'_> {
-    /// The pending sign-in's public id, for the link's URL beside [`Self::link`]: the page it
-    /// opens continues that sign-in, in the browser that started it.
-    #[must_use]
-    pub const fn pending(&self) -> &str {
-        self.pending
-    }
-
     /// The address the link goes to, and confirms.
     #[must_use]
     pub const fn to(&self) -> &str {
         self.to
     }
 
-    /// The secret for the link's URL.
+    /// The link's URL to `page` (see [`LinkPage`]): `#token=…&pending=…`, the pending sign-in's
+    /// public id beside the secret, so the page continues that sign-in in the browser that
+    /// started it.
     #[must_use]
-    pub const fn link(&self) -> &LinkSecret {
-        self.link
+    pub fn url(&self, page: LinkPage) -> String {
+        link_url(self.origin, page, self.link, Some(self.pending))
     }
 
     /// When the link stops working, for the mail to name.
@@ -361,6 +360,7 @@ pub struct LinkMail<'a> {
     pub(super) flow: MailFlow,
     pub(super) account: &'a Account,
     pub(super) to: &'a str,
+    pub(super) origin: &'a PublicOrigin,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) repeat: bool,
@@ -386,10 +386,11 @@ impl LinkMail<'_> {
         self.to
     }
 
-    /// The secret for the link's URL.
+    /// The link's URL to `page`, the product's page for [`Self::flow`] (see [`LinkPage`]):
+    /// the policy's public origin, the page, and the secret in the fragment.
     #[must_use]
-    pub const fn link(&self) -> &LinkSecret {
-        self.link
+    pub fn url(&self, page: LinkPage) -> String {
+        link_url(self.origin, page, self.link, None)
     }
 
     /// When the link stops working, for the mail to name.

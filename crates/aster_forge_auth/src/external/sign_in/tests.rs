@@ -136,8 +136,8 @@ impl AccountHooks for Product {
             FlowMail::ExternalMailStep(step) => Sent {
                 kind: "external_mail_step",
                 to: step.to().to_owned(),
-                link: Some(step.link().expose().to_owned()),
-                pending: Some(step.pending().to_owned()),
+                link: Some(fragment_value(&step.url(LINK_PAGE), "token")),
+                pending: Some(fragment_value(&step.url(LINK_PAGE), "pending")),
             },
             FlowMail::SignInMethodAdded(_) => Sent {
                 kind: "sign_in_method_added",
@@ -352,6 +352,8 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
             allowance(),
         ),
         allowance(),
+        aster_forge_utils::url::PublicOrigin::parse("https://accounts.example.test")
+            .expect("origin"),
     )
 }
 
@@ -930,4 +932,19 @@ async fn mysql_sign_in() {
     contract(Backend::MySql).await;
     Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
     Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::MySql)).await;
+}
+
+/// The test product's mail-step page.
+const LINK_PAGE: crate::flows::LinkPage = crate::flows::LinkPage::new("/auth/external/confirm");
+
+/// The value of `key` in a link URL's fragment, after checking the URL's origin and page.
+fn fragment_value(url: &str, key: &str) -> String {
+    let fragment = url
+        .strip_prefix("https://accounts.example.test/auth/external/confirm#")
+        .expect("the origin, the page, then the fragment");
+    fragment
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+        .expect("the key")
+        .to_owned()
 }

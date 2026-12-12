@@ -115,7 +115,7 @@ async fn invitation_mails(world: &World) -> Vec<(String, String, bool)> {
             let payload: serde_json::Value = serde_json::from_str(&text(1)).expect("payload");
             (
                 text(0),
-                payload["link"].as_str().unwrap_or_default().to_owned(),
+                super::product_hooks::linked(&payload),
                 text(2) == "superseded",
             )
         })

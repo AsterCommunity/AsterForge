@@ -2191,6 +2191,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Forge builds the URLs of mailed links (breaking, `aster_forge_auth`, `aster_forge_utils`,
+  #737)** — `LinkMail`, `ExternalStepMail` and `InvitationMail` lose `link()` (and
+  `ExternalStepMail::pending()`) and gain `url(page: LinkPage) -> String`: the policy's public
+  origin, the product's page path, and the secret in the fragment (`#token=…`, plus `&pending=…`
+  for the external mail step), so the secret leaves Forge only there, never in a query, a path or
+  a `Referer`. `FlowPolicy::new` takes a required `aster_forge_utils::url::PublicOrigin` (new, built
+  only by `PublicOrigin::parse`, the normalized `scheme://authority`): there is no policy, and no
+  mail flow, without one; it is replaced with the policy at runtime. `flows::LinkPage::new(path)`
+  (const, checked: one leading `/`, visible ASCII, no `?` or `#`) is the product's page.
+  `flows::LINK_PAGE_REFERRER_POLICY` is the header a landing page sends; the page reads the
+  fragment with script and submits it with `POST`. Products drop their own URL building and the
+  relative-path fallback without a configured origin.
+
 - **XML options take enums, not `bool` (breaking, `aster_forge_xml`, #687)** — `ParseOptions`'s
   `trim_whitespace: bool` field and setter become `whitespace: Whitespace` and
   `ParseOptions::whitespace(Whitespace::{Kept, Trimmed})` (default `Kept`), and `XmlWriteOptions`'s

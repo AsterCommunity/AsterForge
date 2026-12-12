@@ -225,6 +225,7 @@ mod error;
 mod execute;
 mod hooks;
 mod invitation;
+mod link_page;
 mod password;
 mod policy;
 #[cfg(feature = "external")]
@@ -251,6 +252,7 @@ pub use hooks::{
     FlowAudit, FlowMail, InvitationMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
+pub use link_page::{LINK_PAGE_REFERRER_POLICY, LinkPage};
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,

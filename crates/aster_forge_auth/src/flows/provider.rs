@@ -167,8 +167,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         let key = fresh_key("external_mail_step")?;
+        let policy = self.inner.policy();
         let mail = FlowMail::ExternalMailStep(ExternalStepMail {
             to: step.to.as_str(),
+            origin: policy.origin(),
             link: step.link,
             expires_at: step.expires_at,
             provider: step.provider,

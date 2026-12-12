@@ -274,6 +274,7 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
         mail(),
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        product_hooks::origin(),
     )
     .with_registration_window(REGISTRATION_WINDOW)
 }
@@ -433,7 +434,7 @@ impl World {
                         .find(|flow| template(*flow).as_str() == template_code)
                         .expect("a flow's template"),
                     to: text(1),
-                    link: payload["link"].as_str().unwrap_or_default().to_owned(),
+                    link: product_hooks::linked(&payload),
                     expires_at: payload["expires_at"]
                         .as_i64()
                         .map(|seconds| DateTime::from_timestamp(seconds, 0).expect("time")),

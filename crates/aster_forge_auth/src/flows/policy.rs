@@ -1,6 +1,7 @@
 //! How long links live and how often they are mailed: [`FlowPolicy`].
 
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
@@ -137,6 +138,7 @@ pub struct FlowPolicy {
     delivery_deadline: DeliveryDeadline,
     registration_window: RegistrationWindow,
     invitation_lifetime: TokenTtl,
+    origin: PublicOrigin,
 }
 
 /// The delivery deadline of a [`FlowPolicy`] that does not set one: 10 seconds.
@@ -153,7 +155,8 @@ impl FlowPolicy {
     /// new address each; the address's slot is taken whether it gets the link (free) or its owner
     /// the notice (another account's), so both write alike. `address_taken_notices` is how often
     /// the owner of an address is told someone tried to register with it (the design's "one an
-    /// hour, three a day").
+    /// hour, three a day"). `origin` is the public origin every mailed link points at
+    /// (`LinkMail::url`): the flows mail links, so there is no policy, and no flow, without one.
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,
@@ -163,6 +166,7 @@ impl FlowPolicy {
         email_change: MailPolicy,
         email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
+        origin: PublicOrigin,
     ) -> Self {
         Self {
             usernames,
@@ -175,7 +179,13 @@ impl FlowPolicy {
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
             registration_window: DEFAULT_REGISTRATION_WINDOW,
             invitation_lifetime: DEFAULT_INVITATION_LIFETIME,
+            origin,
         }
+    }
+
+    /// The public origin of the links this policy's mails carry.
+    pub(super) const fn origin(&self) -> &PublicOrigin {
+        &self.origin
     }
 
     /// This policy with another registration window ([`DEFAULT_REGISTRATION_WINDOW`]
