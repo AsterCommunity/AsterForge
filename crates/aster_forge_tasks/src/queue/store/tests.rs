@@ -44,6 +44,7 @@ mod executor;
 mod import;
 mod purge;
 mod quarantine;
+mod queue_handle;
 #[cfg(feature = "database-container-tests")]
 mod races;
 mod reads;
@@ -256,6 +257,7 @@ async fn contract(backend: Backend) {
     import::contract(backend).await;
     walk::contract(backend).await;
     quarantine::contract(backend).await;
+    queue_handle::contract(backend).await;
 }
 
 /// One namespace's quarantined count never makes another's log (on its own, so a mutant of the

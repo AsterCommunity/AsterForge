@@ -274,13 +274,7 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
     ] {
         let queued = tasks.enqueue(at(0), task("render")).await;
         assert_eq!(
-            refused(
-                &tasks,
-                at(0),
-                queued.row.id,
-                &TaskChange::ManualRetry { steps_json: None }
-            )
-            .await,
+            refused(&tasks, at(0), queued.row.id, &TaskChange::ManualRetry).await,
             TaskRefusal::NotFailed
         );
         let claimed = claim_one(&tasks, at(1), "render").await;
@@ -310,24 +304,13 @@ async fn an_operator_retries_a_manual_failure_only(backend: Backend) {
         );
         if retry == TaskFailureRetry::Never {
             assert_eq!(
-                refused(
-                    &tasks,
-                    at(3),
-                    queued.row.id,
-                    &TaskChange::ManualRetry { steps_json: None }
-                )
-                .await,
+                refused(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await,
                 TaskRefusal::NotRetryable
             );
             continue;
         }
-        let (again, effects) = written(
-            &tasks,
-            at(3),
-            queued.row.id,
-            &TaskChange::ManualRetry { steps_json: None },
-        )
-        .await;
+        let (again, effects) =
+            written(&tasks, at(3), queued.row.id, &TaskChange::ManualRetry).await;
         assert_eq!(again.state.phase, TaskPhase::Pending { due: at(3) });
         assert_eq!(again.state.attempts, 0);
         assert_eq!(

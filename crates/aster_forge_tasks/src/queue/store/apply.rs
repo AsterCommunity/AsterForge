@@ -33,6 +33,7 @@ use super::row::{StoredTask, state_columns, written};
 use super::{
     Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text, reading,
 };
+use crate::queue::steps::restart_steps_json;
 use crate::{ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition};
 
 /// What a worker's progress writes besides renewing its lease, and what a success writes as the
@@ -121,12 +122,9 @@ pub(crate) enum TaskChange<'a> {
     },
     /// The product asks to cancel the task.
     RequestCancel,
-    /// An operator queues a failed task again: the run starts over, with the kind's initial
-    /// steps when it has steps.
-    ManualRetry {
-        /// The kind's initial steps.
-        steps_json: Option<&'a str>,
-    },
+    /// An operator queues a failed task again: the run starts over, and the stored steps start
+    /// over with it (the same keys and titles, the first one waiting for a worker).
+    ManualRetry,
 }
 
 impl TaskChange<'_> {
@@ -153,7 +151,7 @@ impl TaskChange<'_> {
             Self::Release { token } => TaskEvent::Release { token },
             Self::AcknowledgeCancel { token } => TaskEvent::AcknowledgeCancel { token },
             Self::RequestCancel => TaskEvent::RequestCancel,
-            Self::ManualRetry { .. } => TaskEvent::ManualRetry,
+            Self::ManualRetry => TaskEvent::ManualRetry,
         }
     }
 
@@ -175,11 +173,11 @@ impl TaskChange<'_> {
                 progress(p)
             }
             Self::Fail { failure, .. } => check_json(TaskField::Steps, failure.steps_json),
-            Self::ManualRetry { steps_json } => check_json(TaskField::Steps, *steps_json),
             Self::Heartbeat { .. }
             | Self::Release { .. }
             | Self::AcknowledgeCancel { .. }
-            | Self::RequestCancel => Ok(()),
+            | Self::RequestCancel
+            | Self::ManualRetry => Ok(()),
         }
     }
 
@@ -222,7 +220,7 @@ impl TaskChange<'_> {
             }
             // An operator's retry starts the run over: no progress, start, result or failure
             // stands any more.
-            Self::ManualRetry { steps_json } => {
+            Self::ManualRetry => {
                 columns.run_ended();
                 columns.status_text(None);
                 columns.result(None);
@@ -233,8 +231,14 @@ impl TaskChange<'_> {
                     .push((Column::ProgressCurrent, Expr::value(0_i64)));
                 columns.row.started_at = None;
                 columns.set.push((Column::StartedAt, none_time()));
-                if let Some(steps) = steps_json {
-                    columns.steps(steps);
+                // Steps that do not decode (written outside the store) stay as they are.
+                let restarted = columns
+                    .row
+                    .steps_json
+                    .as_deref()
+                    .and_then(|steps| restart_steps_json(steps, now));
+                if let Some(steps) = restarted {
+                    columns.steps(&steps);
                 }
             }
             Self::RequestCancel => {}

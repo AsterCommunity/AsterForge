@@ -64,6 +64,8 @@ pub use queue::execution::{
     ClaimedTaskExecutionConfig, ClaimedTaskExecutionStore, ExecutableTaskRecord,
     TaskPermanentFailure, TaskRetryUpdate, process_claimed_task,
 };
+#[cfg(feature = "store")]
+pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskFilter, TaskPage, TaskQueue};
 pub use queue::heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
 };
@@ -73,6 +75,8 @@ pub use queue::lifecycle::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
     TaskOutcome, TaskPhase, TaskRefusal, TaskState, TaskTransition,
 };
+#[cfg(feature = "store")]
+pub use queue::new_task::NewTask;
 pub use queue::registry::TaskRecord;
 pub use queue::retry::{TaskRetryClass, default_task_retry_delay_secs};
 pub use queue::spec::{
@@ -85,6 +89,8 @@ pub use queue::steps::{
 };
 #[cfg(feature = "store")]
 pub use queue::store::{TaskField, TaskFieldProblem, TaskStore, TaskStoreError};
+#[cfg(feature = "store")]
+pub use queue::view::TaskView;
 #[cfg(feature = "runtime-component")]
 pub use runtime::component::{BACKGROUND_TASKS_SHUTDOWN_PHASE, BackgroundTaskComponent};
 #[cfg(feature = "runtime")]

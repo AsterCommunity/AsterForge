@@ -135,6 +135,16 @@ pub enum TaskStoreError {
         /// The column, when the lifecycle refused its value.
         column: Option<&'static str>,
     },
+    /// A task's payload, output, saved state or steps did not serialize, or a stored one did not
+    /// decode as its kind's type. The text of `serde_json`'s error stays out of `Display`.
+    #[error("{field} is not the kind's JSON")]
+    Json {
+        /// The value.
+        field: TaskField,
+        /// The codec's failure.
+        #[source]
+        source: aster_forge_utils::json::JsonCodecError,
+    },
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the task database operation failed")]
@@ -245,6 +255,11 @@ struct NamespaceReport {
 }
 
 impl TaskStore {
+    /// The store's clock, for the queue handle's readings of times shown to operators.
+    pub(crate) const fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
     /// Logs, after a claim or purge committed, the tasks of `namespace` it quarantined (one WARN
     /// per claim or purge), and adds them to the namespace's reported count, so the purge's count
     /// does not report them again.

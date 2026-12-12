@@ -1,14 +1,6 @@
 //! Enqueueing: a new task in the caller's transaction, once per dedupe key, and the ensure of
 //! one live task per target.
 
-#![cfg_attr(
-    not(all(test, feature = "migrations")),
-    expect(
-        dead_code,
-        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
-    )
-)]
-
 use aster_forge_db::is_row_decode_failure;
 use aster_forge_db::lock::{LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::{InTransaction, with_transaction};

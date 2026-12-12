@@ -68,7 +68,7 @@ runtime-component = ["runtime"]
 # The `aster_forge_scheduled_tasks` table: `ScheduledTaskDbStore` (a `ForgeStore`), and the
 # leased scheduled group over it and the runtime lease table (`LeasedScheduledRuntimeConfig`).
 # Runtime-only consumers enable this alone.
-store = ["runtime", "dep:aster_forge_db", "dep:sea-orm", "aster_forge_runtime/store"]
+store = ["runtime", "dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm", "aster_forge_runtime/store"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -82,6 +82,8 @@ test-support = ["store", "aster_forge_db/test-support"]
 database-container-tests = ["migrations", "test-support"]
 
 [dependencies]
+# `CursorPage` and `IdCursor`, the page a task listing returns.
+aster_forge_api = { workspace = true, optional = true }
 aster_forge_config = { workspace = true, optional = true }
 # Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }

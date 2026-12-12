@@ -23,6 +23,11 @@ pub struct TaskKindName(&'static str);
 impl TaskKindName {
     /// The kind named `name` (see the type for the rule; a constant that breaks it does not
     /// compile).
+    ///
+    /// # Panics
+    ///
+    /// When `name` breaks the rule: at compile time for a constant, which is how kinds are
+    /// declared ([`TaskKind::KIND`]).
     #[must_use]
     pub const fn new(name: &'static str) -> Self {
         assert!(
@@ -50,6 +55,11 @@ pub struct TaskLaneName(&'static str);
 
 impl TaskLaneName {
     /// The lane named `name` (a constant that breaks the rule does not compile).
+    ///
+    /// # Panics
+    ///
+    /// When `name` breaks the rule: at compile time for a constant, which is how lanes are
+    /// declared.
     #[must_use]
     pub const fn new(name: &'static str) -> Self {
         assert!(

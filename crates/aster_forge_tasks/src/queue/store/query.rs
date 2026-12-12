@@ -1,13 +1,5 @@
 //! Reads (one task, a page of tasks) and retention.
 
-#![cfg_attr(
-    not(all(test, feature = "migrations")),
-    expect(
-        dead_code,
-        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
-    )
-)]
-
 use std::num::NonZeroU64;
 use std::time::Duration;
 
