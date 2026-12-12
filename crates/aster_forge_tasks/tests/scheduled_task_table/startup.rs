@@ -19,8 +19,13 @@ pub(super) async fn the_tasks_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE, "aster_forge_tasks", "aster_forge_task_lanes"],
-        "the domain's set declares the scheduled table and the task queue's"
+        [
+            TABLE,
+            "aster_forge_scheduled_task_events",
+            "aster_forge_tasks",
+            "aster_forge_task_lanes"
+        ],
+        "the domain's set declares the scheduled tables and the task queue's"
     );
     aster_forge_tasks::TaskStore::connect(&ready, owner("runtime-a")).expect("the task store too");
     let store = Tasks::connect(&ready, clock);
@@ -63,7 +68,13 @@ pub(super) async fn without_the_tasks_set_the_table_is_missing(backend: Backend)
     .expect("no domain");
     let error = ScheduledTaskDbStore::connect(&ready, ()).expect_err("tasks not extended");
     assert_eq!(error.domain(), &DOMAIN);
-    assert_eq!(error.unverified(), [SchemaGap::Table(TABLE)]);
+    assert_eq!(
+        error.unverified(),
+        [
+            SchemaGap::Table(TABLE),
+            SchemaGap::Table("aster_forge_scheduled_task_events")
+        ]
+    );
     assert!(
         error.store().ends_with("ScheduledTaskDbStore"),
         "{}",
@@ -89,7 +100,13 @@ pub(super) async fn without_the_tasks_set_the_table_is_missing(backend: Backend)
     let SchemaPreflightError::Check(SchemaCheckError::SchemaOutdated(outdated)) = error else {
         panic!("expected a schema gap, got {error:?}");
     };
-    assert_eq!(outdated.gaps(), [SchemaGap::Table(TABLE)]);
+    assert_eq!(
+        outdated.gaps(),
+        [
+            SchemaGap::Table(TABLE),
+            SchemaGap::Table("aster_forge_scheduled_task_events")
+        ]
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -194,6 +211,7 @@ pub(super) async fn unknown_tasks_history_is_refused(backend: Backend) {
             "com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks",
             "com.astercosm.forge.tasks/m20261211_000001_tasks",
             "com.astercosm.forge.tasks/m20261211_000002_task_lanes",
+            "com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events",
         ]
     );
 

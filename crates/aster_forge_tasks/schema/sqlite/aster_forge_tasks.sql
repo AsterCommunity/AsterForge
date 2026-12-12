@@ -4,6 +4,7 @@
 -- entry com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000001_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000002_task_lanes
+-- entry com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events
 -- current schema
 index CREATE INDEX "idx_aster_forge_tasks_due" ON "aster_forge_tasks" ( "namespace" , "status" , "next_run_at" )
 index CREATE INDEX "idx_aster_forge_tasks_finished" ON "aster_forge_tasks" ( "namespace" , "finished_at" )

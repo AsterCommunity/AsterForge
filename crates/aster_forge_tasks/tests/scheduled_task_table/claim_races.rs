@@ -41,15 +41,18 @@ async fn mysql_a_claim_that_read_a_due_row_loses_to_a_later_claim() {
             .expect("claim")
             .expect("due");
         if completed {
-            assert!(
+            assert_eq!(
                 winner
                     .complete_scheduled_task(ScheduledTaskCompletion {
                         claim: won,
+                        outcome: ScheduledRunOutcome::Idle,
+                        started_at: at(10, 0),
                         finished_at: at(10, 0),
                         interval: Duration::from_secs(5),
                     })
                     .await
-                    .expect("complete")
+                    .expect("complete"),
+                FencedWrite::Applied
             );
         }
         paused.release();

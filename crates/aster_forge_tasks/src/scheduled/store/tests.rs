@@ -9,17 +9,18 @@ use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait};
 
 use aster_forge_db::schema::ForgeStore;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_runtime::FencedWrite;
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::{
     Entity, Model, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
     ScheduledTaskStoreError,
 };
-use crate::scheduled::schedule::ScheduledTaskStore;
-use crate::{
-    ScheduledTaskCatalogEntry, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskKey, ScheduledTaskName,
+use crate::scheduled::schedule::{
+    ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured, ScheduledTaskStore,
 };
+use crate::{ScheduledRunOutcome, ScheduledTaskKey, ScheduledTaskName};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::ManualClock;
 
@@ -99,6 +100,22 @@ fn entry() -> ScheduledTaskCatalogEntry<'static> {
     ScheduledTaskCatalogEntry {
         key: &KEY,
         display_name: "Audit cleanup",
+    }
+}
+
+/// An idle run of `claim` that finished at `finished_at` (and started then), due again
+/// `interval` after the store's reading.
+fn completion(
+    claim: ScheduledTaskClaim,
+    finished_at: DateTime<Utc>,
+    interval: std::time::Duration,
+) -> ScheduledTaskCompletion {
+    ScheduledTaskCompletion {
+        claim,
+        outcome: ScheduledRunOutcome::Idle,
+        started_at: finished_at,
+        finished_at,
+        interval,
     }
 }
 

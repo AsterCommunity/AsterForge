@@ -69,6 +69,12 @@ impl TaskLaneName {
         Self(name)
     }
 
+    /// The lane of the queue kinds Forge domains ship in their task sets (account purge after a
+    /// deletion, #706). A product that registers such a set declares this lane with its limits
+    /// like any of its own (`TaskLaneSettings`); a handler of a lane the consumers did not
+    /// declare is refused when they start (`TaskCoreError::LaneUndeclared`).
+    pub const MAINTENANCE: Self = Self::new("maintenance");
+
     /// The wire value.
     #[must_use]
     pub const fn as_str(self) -> &'static str {

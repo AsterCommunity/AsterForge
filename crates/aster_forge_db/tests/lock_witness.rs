@@ -14,7 +14,10 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::lock::{ensure_locked, insert_locked};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
-use sea_orm::{DatabaseBackend, DatabaseConnection, EntityTrait, NotSet, Set};
+use sea_orm::{
+    ColumnTrait as _, DatabaseBackend, DatabaseConnection, EntityTrait, NotSet, QueryFilter as _,
+    Set,
+};
 
 mod keyed {
     use sea_orm::entity::prelude::*;
@@ -105,7 +108,14 @@ async fn taken_keys_write_nothing_and_keep_the_transaction(db: &DatabaseConnecti
         let keyed = insert_locked(txn, keyed_row("a", "alias-a")).await?;
         assert_eq!(keyed.as_ref().map(|row| row.key().as_str()), Some("a"));
         let counted = insert_locked(txn, counted_row("one")).await?;
-        assert!(counted.as_ref().is_some_and(|row| *row.key() > 0));
+        // The generated key is the inserted row's id, read back on every backend (`RETURNING`
+        // on PostgreSQL and SQLite, the last insert id on MySQL), not just any positive number.
+        let stored = counted::Entity::find()
+            .filter(counted::Column::Name.eq("one"))
+            .one(txn)
+            .await?
+            .expect("the inserted row");
+        assert_eq!(counted.as_ref().map(|row| *row.key()), Some(stored.id));
         drop((keyed, counted));
         Ok::<_, DbError>(())
     })

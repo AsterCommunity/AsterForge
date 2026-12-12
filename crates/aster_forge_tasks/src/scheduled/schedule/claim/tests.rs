@@ -5,16 +5,17 @@ use std::time::Duration;
 
 use aster_forge_db::clock::Clock;
 use aster_forge_logging::FailureEdge;
+use aster_forge_runtime::FencedWrite;
 use aster_forge_utils::time::ManualClock;
 use tokio_util::sync::CancellationToken;
 
+use super::super::ScheduledTaskEnsured;
 use super::super::tests::{owner, test_key, test_start};
 use super::super::{ScheduledTaskClaimRenewal, ScheduledTaskCompletion};
 use super::{
     ScheduledPeriodicTask, ScheduledTaskCatalogEntry, ScheduledTaskClaim,
     ScheduledTaskClaimRequest, ScheduledTaskStore, claim_firing,
 };
-use crate::RecordedTaskHooks;
 
 /// A catalog of one task that records the calls it gets.
 #[derive(Clone)]
@@ -52,18 +53,18 @@ impl ScheduledTaskStore for Catalog {
     async fn ensure_scheduled_task(
         &self,
         _: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<ScheduledTaskEnsured, Self::Error> {
         let mut state = self.state();
         state.calls.push("ensure");
         if state.ensure_fails {
             return Err(std::io::Error::other("catalog unavailable"));
         }
-        let added = !state.present;
-        if added {
-            state.present = true;
-            state.due = true;
+        if state.present {
+            return Ok(ScheduledTaskEnsured::Present);
         }
-        Ok(added)
+        state.present = true;
+        state.due = true;
+        Ok(ScheduledTaskEnsured::Added)
     }
 
     async fn claim_scheduled_task(
@@ -84,22 +85,22 @@ impl ScheduledTaskStore for Catalog {
     async fn renew_scheduled_task_claim(
         &self,
         _: ScheduledTaskClaimRenewal<'_>,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<FencedWrite, Self::Error> {
+        Ok(FencedWrite::Applied)
     }
 
     async fn release_scheduled_task_claim(
         &self,
         _: &ScheduledTaskClaim,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<FencedWrite, Self::Error> {
+        Ok(FencedWrite::Applied)
     }
 
     async fn complete_scheduled_task(
         &self,
         _: ScheduledTaskCompletion,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<FencedWrite, Self::Error> {
+        Ok(FencedWrite::Applied)
     }
 }
 
@@ -112,18 +113,16 @@ async fn the_catalog_row_is_ensured_at_the_start_and_after_a_declined_claim() {
         clock: Clock::new(Arc::new(ManualClock::new(test_start()))),
     };
     let task = ScheduledPeriodicTask {
-        name: "cleanup",
         key: test_key(),
         display_name: "Cleanup",
         owner_id: owner("runtime-a"),
         claim_ttl: Duration::from_secs(30),
         // A claim calls no function of the task.
-        interval_fn: (),
+        interval: (),
         jitter_cap: None,
         shutdown_token: CancellationToken::new(),
-        state: (),
         store: catalog.clone(),
-        hooks: RecordedTaskHooks::new((), (), ()),
+        run: (),
     };
     let failures = FailureEdge::new();
     let mut catalogued = false;
