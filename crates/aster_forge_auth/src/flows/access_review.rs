@@ -169,6 +169,7 @@ impl<H: AccountHooks> Inner<H> {
                     // reasons a finish never gets.
                     Reason::AccessReviewInProgress
                     | Reason::ConflictingChanges
+                    | Reason::LinkNotValid
                     | Reason::ProductRefused
                     | Reason::UsernameTaken
                     | Reason::EmailTaken

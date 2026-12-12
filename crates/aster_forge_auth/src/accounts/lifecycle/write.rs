@@ -46,7 +46,8 @@ impl AccountStore {
             }
             Write::Reset(hash) => {
                 let (id, at) = (held.held().id(), held.read_at());
-                crate::accounts::rows::set_reset_password(&held.transaction(), id, hash, at).await?;
+                crate::accounts::rows::set_reset_password(&held.transaction(), id, hash, at)
+                    .await?;
                 let account = held.held_mut();
                 account.password = Password::Set;
                 account.standing = EmailStanding::Proven { at };

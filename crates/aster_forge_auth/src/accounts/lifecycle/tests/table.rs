@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
+use super::Inputs;
 use super::super::*;
 use crate::accounts::NewAccount;
-use crate::credentials::NewPasswordHash;
 
 const START: &str = "<!-- lifecycle-table:start -->";
 const END: &str = "<!-- lifecycle-table:end -->";
@@ -20,7 +20,7 @@ const UPDATE: &str = "ASTER_FORGE_UPDATE_LIFECYCLE_TABLE";
 pub(super) fn check(
     changes: &[AdminChange<'_>],
     creations: &[NewAccount<'_>],
-    password: &NewPasswordHash,
+    inputs: &Inputs,
 ) {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -34,7 +34,7 @@ pub(super) fn check(
     let (Some(start), Some(end)) = (page.find(START), page.find(END)) else {
         panic!("{} has no {START} … {END} section", path.display());
     };
-    let rendered = render(changes, creations, password);
+    let rendered = render(changes, creations, inputs);
     let current = &page[start + START.len()..end];
     if std::env::var(UPDATE).is_ok_and(|value| value == "1") {
         let updated = format!("{}{START}{rendered}{}", &page[..start], &page[end..]);
@@ -97,6 +97,7 @@ impl Answers {
             Need::CheckAddress { ask, .. } => give(ask, self.address, "CheckAddress"),
             Need::RemoveSecondFactors(ask) => give(ask, self.removal, "RemoveSecondFactors"),
             Need::RemoveUnactivated(ask) => give(ask, self.unactivated, "RemoveUnactivated"),
+            Need::Admits(ask) => give(ask, self.permission, "Admits"),
         }
     }
 }
@@ -108,7 +109,7 @@ type Row<'a> = (String, Event<'a>, Answers);
 fn events<'a>(
     changes: &'a [AdminChange<'a>],
     creations: &'a [NewAccount<'a>],
-    password: &'a NewPasswordHash,
+    inputs: &'a Inputs,
 ) -> Vec<Row<'a>> {
     let mut events: Vec<Row<'a>> = creations
         .iter()
@@ -139,9 +140,29 @@ fn events<'a>(
     }
     events.push((
         "Change own password".to_owned(),
-        Event::ChangeOwnPassword { password },
+        Event::ChangeOwnPassword {
+            password: &inputs.hash,
+        },
         Answers::default(),
     ));
+    for (address_matches, password_sign_in, answers, title) in [
+        (true, true, Answers::allowed(), "Confirm a reset, admitted"),
+        (true, true, Answers::refused(), "Confirm a reset, not admitted"),
+        (false, true, Answers::allowed(), "Confirm a reset, the link's address not the account's"),
+        (true, false, Answers::allowed(), "Confirm a reset, password sign-in off"),
+    ] {
+        events.push((
+            title.to_owned(),
+            Event::ConfirmReset {
+                link: &inputs.link,
+                password: &inputs.hash,
+                address_matches,
+                password_sign_in,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
     events.extend(administered(changes));
     events.extend(upkeep());
     events
@@ -345,10 +366,10 @@ fn describe(change: &AdminChange<'_>) -> String {
 fn render(
     changes: &[AdminChange<'_>],
     creations: &[NewAccount<'_>],
-    password: &NewPasswordHash,
+    inputs: &Inputs,
 ) -> String {
     let mut out = String::from("\n");
-    for (title, event, answers) in events(changes, creations, password) {
+    for (title, event, answers) in events(changes, creations, inputs) {
         let mut groups: BTreeMap<String, Vec<State>> = BTreeMap::new();
         for state in super::states() {
             groups
@@ -401,11 +422,24 @@ fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
                     parts.push("second factors removed (as asked)".to_owned());
                 }
             }
-            if effects.allowances == Allowances::Delete {
-                parts.push("allowances cleared".to_owned());
+            match effects.allowances {
+                Allowances::Keep => {}
+                Allowances::Delete => parts.push("allowances cleared".to_owned()),
+                Allowances::Clear(purpose) => parts.push(format!("allowance {purpose:?} cleared")),
+            }
+            if effects.spend_link.is_some() {
+                parts.push("link spent".to_owned());
             }
             if !effects.links.is_empty() {
-                parts.push(format!("links {:?}", effects.links));
+                let links: Vec<String> = effects
+                    .links
+                    .iter()
+                    .map(|links| match links {
+                        Links::Of(purpose) => format!("{purpose:?}"),
+                        Links::All => "All".to_owned(),
+                    })
+                    .collect();
+                parts.push(format!("links [{}]", links.join(", ")));
             }
             if !effects.hooks.is_empty() {
                 parts.push(format!("hooks {:?}", effects.hooks));
@@ -435,6 +469,7 @@ fn write_name(write: &Write<'_>) -> String {
         } => format!("Create(must_change_password: {must_change_password})"),
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
         Write::Password(_) => "Password".to_owned(),
+        Write::Reset(_) => "Reset".to_owned(),
         Write::Rename(_) => "Rename".to_owned(),
         Write::Email { standing, .. } => format!("Email({standing:?})"),
         other => format!("{other:?}"),

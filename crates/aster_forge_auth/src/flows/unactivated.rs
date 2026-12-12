@@ -424,7 +424,7 @@ impl<H: AccountHooks> Inner<H> {
         if removal {
             progress.reach(Stage::Forge);
         }
-        match self.execute_in(locked, None, None, transition, None).await {
+        match self.execute_in(locked, None, transition, None).await {
             Ok(Executed::Removed) => Ok(Outcome::Removed),
             Ok(Executed::Gone) => Err(Abort::Gone),
             Ok(Executed::Kept { .. }) => Ok(Outcome::Released),

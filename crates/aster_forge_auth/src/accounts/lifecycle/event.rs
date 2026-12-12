@@ -6,6 +6,7 @@ use aster_forge_validation::identity::username::Username;
 use super::audit::AdminAction;
 use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::NewPasswordHash;
+use crate::verification::FoundLink;
 
 /// A change of an account, or an attempt at one. The facts a decision needs that the account's
 /// row doesn't hold (the product's answer, whether a name is free) are fields, unknown until the
@@ -41,6 +42,8 @@ pub enum Event<'a> {
     /// (`AccountFlows::confirm_password_reset`), under the account's lock. The link's facts and
     /// the policy's are the flow's; the product's admission is asked ([`Need::Admits`]).
     ConfirmReset {
+        /// The reset link it came by, spent by the reset.
+        link: &'a FoundLink,
         /// The new password, which met the policy.
         password: &'a NewPasswordHash,
         /// Whether the link's address is the account's now.

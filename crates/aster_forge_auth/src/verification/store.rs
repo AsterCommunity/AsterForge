@@ -26,6 +26,8 @@ use crate::stage::Holder;
 
 mod code;
 pub(crate) mod entity;
+#[cfg(test)]
+pub(crate) mod fixtures;
 mod link;
 mod outcome;
 #[cfg(feature = "test-support")]

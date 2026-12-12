@@ -12,6 +12,7 @@ use super::state::{
 };
 use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::NewPasswordHash;
+use crate::verification::FoundLink;
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a
 /// refusal (and the audits it writes), or the fact it still needs, with the event's slot for the
@@ -37,12 +38,19 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (
             State::Live(live),
             Event::ConfirmReset {
+                link,
                 password,
                 address_matches,
                 password_sign_in,
                 admitted,
             },
-        ) => confirm_reset(live, password, *address_matches && *password_sign_in, admitted),
+        ) => confirm_reset(
+            live,
+            link,
+            password,
+            *address_matches && *password_sign_in,
+            admitted,
+        ),
         (State::Live(_), Event::Delete { name, allowed }) => match *allowed {
             None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
             Some(Permission::Refused) => refused_by_product(AdminAction::Delete),
@@ -310,6 +318,7 @@ fn change_own_password(live: Live, password: &NewPasswordHash) -> Decision<'stat
 /// the audit.
 fn confirm_reset<'e, 'a>(
     live: Live,
+    link: &'a FoundLink,
     password: &'a NewPasswordHash,
     takes: bool,
     admitted: &'e mut Option<Permission>,
@@ -348,7 +357,7 @@ fn confirm_reset<'e, 'a>(
             writes: vec![Write::Reset(password.hash())],
             sessions: Some(Sessions::Every),
             allowances: Allowances::Clear(Purpose::PasswordReset),
-            spend_link: Some(Purpose::PasswordReset),
+            spend_link: Some(link),
             links: vec![Links::All],
             hooks,
             audits,

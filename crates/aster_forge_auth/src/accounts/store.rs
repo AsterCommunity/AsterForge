@@ -14,7 +14,6 @@ use super::error::Result;
 use super::first_account;
 use super::held::{AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress};
 use super::holds::{self, Claim};
-use super::lifecycle::Password;
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,

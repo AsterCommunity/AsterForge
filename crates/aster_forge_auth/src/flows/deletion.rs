@@ -115,16 +115,13 @@ impl<H: AccountHooks> AccountFlows<H> {
                 let refused = transition.effects.audits_only();
                 (
                     refused,
-                    inner.execute_in(held, actor.account(), None, transition, Some(context)),
+                    inner.execute_in(held, actor.account(), transition, Some(context)),
                 )
             };
             match run.await? {
                 Executed::Deleted(deleted) => Ok(AccountDeletion::Deleted(deleted)),
                 Executed::Kept { .. } if refused => Ok(AccountDeletion::Refused),
-                Executed::Kept { .. }
-                | Executed::Removed
-                | Executed::Gone
-                | Executed::LinkGone => {
+                Executed::Kept { .. } | Executed::Removed | Executed::Gone | Executed::LinkGone => {
                     Err(FlowError::LifecycleMismatch)
                 }
             }

@@ -12,6 +12,7 @@ use super::event::Need;
 use super::state::{Password, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
+use crate::verification::FoundLink;
 
 /// A decision of [`super::next`] on an event it borrows for `'e` (a [`Need`] holds the slot
 /// of its answer), whose changes live for `'a`.
@@ -105,9 +106,9 @@ pub struct Effects<'a> {
     pub second_factors: FactorRemoval,
     /// The account's allowance slots (not its address's).
     pub allowances: Allowances,
-    /// The link the event came by, of this purpose, is spent: first at the link stage, so one
-    /// spent meanwhile rolls everything back.
-    pub spend_link: Option<Purpose>,
+    /// The link the event came by is spent: first at the link stage, so one spent meanwhile
+    /// rolls everything back.
+    pub spend_link: Option<&'a FoundLink>,
     /// Links and codes of the account end, in order, after the spent one.
     pub links: Vec<Links>,
     /// The product's hooks, in order.

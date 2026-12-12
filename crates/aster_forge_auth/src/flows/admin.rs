@@ -202,7 +202,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     Vec::new()
                 };
                 let reached = inner
-                    .through_links_in(mfa, &transition.effects, transition.state, None)
+                    .through_links_in(mfa, &transition.effects, transition.state)
                     .await?;
                 let Reached::Identity(identity) = reached else {
                     return Err(FlowError::LifecycleMismatch);
@@ -243,6 +243,7 @@ fn outcome_of<'a, E>(
         Reason::AwaitsActivation => AdminOutcome::AwaitsActivation,
         Reason::NothingToDo => AdminOutcome::NothingToDo,
         Reason::AlreadyReleased
+        | Reason::LinkNotValid
         | Reason::Skipped
         | Reason::Kept
         | Reason::NoAccount

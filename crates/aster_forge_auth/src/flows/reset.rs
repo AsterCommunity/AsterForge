@@ -5,12 +5,14 @@ use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 
 use super::deliver::eligible;
-use super::execute::Executed;
 use super::error::FlowError;
+use super::execute::Executed;
 use super::hooks::{AccountHooks, MailFlow};
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
-use crate::accounts::lifecycle::{self, Decision, Effects, Event, Hook, Live, Need, State, Transition};
+use crate::accounts::lifecycle::{
+    self, Decision, Effects, Event, Hook, Live, Need, State, Transition,
+};
 use crate::accounts::{Account, AccountLock};
 
 use crate::credentials::{NewPasswordError, NewPasswordHash, PasswordRejected};
@@ -291,6 +293,7 @@ impl<H: AccountHooks> Inner<H> {
         };
         let state = State::Live(Live::of(held.account(), held.locked_at()));
         let mut event = Event::ConfirmReset {
+            link: found,
             password: new,
             address_matches: found
                 .target()
@@ -321,9 +324,8 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Need(_) => return Err(FlowError::LifecycleMismatch.into()),
         };
         let credentials_removed = transition.effects.hooks.contains(&Hook::RemoveCredentials);
-        let link = (!refused).then_some(found);
         match self
-            .execute_in(held, None, link, transition, Some(context))
+            .execute_in(held, None, transition, Some(context))
             .await?
         {
             Executed::Kept { .. } if refused => Ok(Steps::Refused),
