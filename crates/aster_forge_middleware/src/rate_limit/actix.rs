@@ -12,9 +12,8 @@
 //! - [`RateLimiterConfig`], a cloneable configuration that shares one quota
 //!   state across Actix workers (and, on a shared cache, across instances);
 //! - [`RateLimit`], the Actix middleware installed via [`actix_web::dev::Transform`];
-//! - a trusted-proxy-aware IP key extractor ([`TrustedProxyIpKeyExtractor`]);
-//! - small helpers for building IP configs from non-zero
-//!   `(seconds_per_request, burst_size)` pairs;
+//! - an IP key extractor keyed by the request's client address ([`ClientAddressKeyExtractor`]);
+//! - [`build_ip_rate_limit_config_with_rejection_response`], the IP config builder;
 //! - a keyed string limiter for protocol endpoints that rate-limit by usernames,
 //!   emails, or other normalized business keys (see [`NormalizedStringRateLimiter`](crate::rate_limit::NormalizedStringRateLimiter)).
 
@@ -25,9 +24,9 @@ use std::sync::Arc;
 use actix_web::body::EitherBody;
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
 use actix_web::http::header::ContentType;
-use actix_web::{Error, HttpResponse, HttpResponseBuilder};
+use actix_web::{Error, HttpMessage, HttpResponse, HttpResponseBuilder};
 use aster_forge_cache::GcraLimiter;
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::net::ClientAddress;
 use futures::future::{LocalBoxFuture, Ready, err, ok};
 use governor::clock::{Clock, DefaultClock};
 
@@ -38,9 +37,8 @@ use crate::rate_limit::{RateLimitRefusal, TierLimiter};
 /// rendering the rejection response when a key exceeds its quota.
 ///
 /// Extraction errors abort the request with the returned error untouched, so
-/// implementations can map failures to any response they need. Extractors that
-/// can always derive a key (e.g. [`TrustedProxyIpKeyExtractor`], which falls
-/// back to the peer address or loopback) simply never return `Err`.
+/// implementations can map failures to any response they need: [`ClientAddressKeyExtractor`]
+/// returns a 500 when the client-address middleware is not installed.
 pub trait RateLimitKeyExtractor: Send + Sync + 'static {
     /// The bucket key. Distinct keys never share quota state; on a shared cache a key is its
     /// [`RateLimitKey::identity`], hashed before it reaches the cache.
@@ -217,30 +215,19 @@ where
 type RejectionResponseFactory =
     dyn Fn(RateLimitRejection, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static;
 
-/// Trusted-proxy-aware IP key extractor.
-///
-/// The extractor uses the direct peer address by default. When the peer address
-/// matches a trusted proxy, `X-Forwarded-For` is walked from right to left, skipping
-/// trusted hops and using the first untrusted address as the client key. Malformed
-/// hops encountered before that address, missing headers and entirely trusted
-/// chains fall back to the direct peer address.
-///
-/// Deployments without a peer address (e.g. Unix domain sockets) fall back to
-/// [`MISSING_PEER_KEY`](crate::client_ip::MISSING_PEER_KEY), as the Axum limiter does, so every
-/// client shares one rate-limit bucket and a single
-/// burst rejects all of them. Products serving over UDS should disable IP
-/// rate limiting or use [`NormalizedStringRateLimiter`](crate::rate_limit::NormalizedStringRateLimiter) business keys instead.
-#[derive(Clone)]
-pub struct TrustedProxyIpKeyExtractor {
-    trusted: TrustedProxies,
+/// IP key extractor: the request's [`ClientAddress`], which the client-address middleware
+/// ([`crate::client_ip::actix::ClientAddressMiddleware`]) resolved from the trusted proxies.
+/// Install that middleware outside the limiter; without it every request is refused with a 500
+/// (an Actix error), never keyed by an unresolved address.
+#[derive(Clone, Default)]
+pub struct ClientAddressKeyExtractor {
     rejection_response: Option<Arc<RejectionResponseFactory>>,
 }
 
-impl fmt::Debug for TrustedProxyIpKeyExtractor {
+impl fmt::Debug for ClientAddressKeyExtractor {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("TrustedProxyIpKeyExtractor")
-            .field("trusted", &self.trusted)
+            .debug_struct("ClientAddressKeyExtractor")
             .field(
                 "has_custom_rejection_response",
                 &self.rejection_response.is_some(),
@@ -249,19 +236,7 @@ impl fmt::Debug for TrustedProxyIpKeyExtractor {
     }
 }
 
-impl TrustedProxyIpKeyExtractor {
-    /// Builds an extractor from the trusted proxy list.
-    ///
-    /// The list is validated when it is parsed ([`TrustedProxies::parse`] or the configuration's
-    /// deserialization), so an invalid entry refuses startup before any extractor exists.
-    #[must_use]
-    pub fn new(trusted: TrustedProxies) -> Self {
-        Self {
-            trusted,
-            rejection_response: None,
-        }
-    }
-
+impl ClientAddressKeyExtractor {
     /// Uses a product-provided response factory when the request exceeds its quota.
     ///
     /// The factory receives the [`RateLimitRejection`] (wait and reason, as the Axum mapper does)
@@ -278,15 +253,20 @@ impl TrustedProxyIpKeyExtractor {
     }
 }
 
-impl RateLimitKeyExtractor for TrustedProxyIpKeyExtractor {
+impl RateLimitKeyExtractor for ClientAddressKeyExtractor {
     type Key = IpAddr;
 
     fn extract_key(&self, req: &ServiceRequest) -> Result<Self::Key, Error> {
-        // A missing-peer key is a bucket key, never proof that a proxy sent these headers.
-        Ok(
-            crate::client_ip::actix::client_ip(req.request(), &self.trusted)
-                .unwrap_or(crate::client_ip::MISSING_PEER_KEY),
-        )
+        req.extensions()
+            .get::<ClientAddress>()
+            .map(|client| client.ip())
+            .ok_or_else(|| {
+                aster_forge_logging::error!(
+                    "the IP rate limit has no client address: install ClientAddressMiddleware \
+                     outside it"
+                );
+                actix_web::error::ErrorInternalServerError("missing client address")
+            })
     }
 
     fn exceed_rate_limit_response(
@@ -304,35 +284,25 @@ impl RateLimitKeyExtractor for TrustedProxyIpKeyExtractor {
     }
 }
 
-/// Builds the rate-limit config of `tier` on the product's GCRA `limiter`, using the
-/// trusted-proxy-aware IP extractor.
+/// Builds the IP rate-limit config of `tier` on the product's GCRA `limiter`, keyed by the
+/// request's [`ClientAddress`], with the product's rejection response (its envelope and error
+/// code).
 ///
-/// The tier's limit and `trusted` are validated when the configuration loads, and `limiter`
-/// passed its startup checks when it was built, so the construction is infallible.
-#[must_use]
-pub fn build_ip_rate_limit_config(
-    limiter: &GcraLimiter,
-    tier: RateLimitTier,
-    trusted: TrustedProxies,
-) -> RateLimiterConfig<TrustedProxyIpKeyExtractor> {
-    RateLimiterConfig::new(limiter, tier, TrustedProxyIpKeyExtractor::new(trusted))
-}
-
-/// Builds the rate-limit config of `tier` with a product-provided rejection response.
+/// The tier's limit is validated when the configuration loads, and `limiter` passed its startup
+/// checks when it was built, so the construction is infallible.
 #[must_use]
 pub fn build_ip_rate_limit_config_with_rejection_response<F>(
     limiter: &GcraLimiter,
     tier: RateLimitTier,
-    trusted: TrustedProxies,
     rejection_response: F,
-) -> RateLimiterConfig<TrustedProxyIpKeyExtractor>
+) -> RateLimiterConfig<ClientAddressKeyExtractor>
 where
     F: Fn(RateLimitRejection, HttpResponseBuilder) -> HttpResponse + Send + Sync + 'static,
 {
     RateLimiterConfig::new(
         limiter,
         tier,
-        TrustedProxyIpKeyExtractor::new(trusted).with_rejection_response(rejection_response),
+        ClientAddressKeyExtractor::default().with_rejection_response(rejection_response),
     )
 }
 

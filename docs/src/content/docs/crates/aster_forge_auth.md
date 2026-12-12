@@ -182,9 +182,8 @@ let backoff = LoginBackoff::new(
     time_source.clone(),
 );
 
-// 请求里：来源必须与 IP 限流器同一套可信代理解析。
-let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
-    req.headers(), peer_ip, &trusted_proxies);
+// 请求里：来源是客户端地址中间件解析好的 ClientAddress（与 IP 限流同一个，#735）。
+let source = client.ip(); // client: web::ReqData<aster_forge_utils::net::ClientAddress>
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
 let identifier = aster_forge_validation::identity::login::LoginIdentifier::parse(input, &USERNAMES)?;
@@ -236,8 +235,8 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
 let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernamePolicy::ASCII_4_TO_16).await?;
 
-// 请求里：source 是经可信代理规则解析出的真实客户端 IP（aster_forge_middleware::client_ip）。
-let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
+// 请求里：source 是请求的 ClientAddress（aster_forge_middleware::client_ip）。
+let attempt = CredentialAttempt { identifier, password, source: client.ip() };
 match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_key())).await? {
     CredentialOutcome::Accepted(verified) => {
         // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；
@@ -1382,7 +1381,7 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Wi
 | --- | --- | --- | --- |
 | Drive JWT encode/decode | `SessionTokens`（签发）/ `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
 | Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
-| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
+| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、429 渲染（来源由 Forge 的客户端地址中间件解析，`ClientAddress`，#735）、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
 
 AsterDrive 的 `services/auth/local/tokens` 保存产品 policy/claims projection，`refresh` 实现事务 port，`db/repository` 保存 SQL 和实体；原始全局 JTI 锁、测试 hook 和重复 refresh 流程已经移除。Drive 旧 JWT 不兼容，升级后用户重新登录；Cookie、DTO 和 HTTP transport 不变，签发与刷新都读取同一份当前产品 TTL。

@@ -1,9 +1,9 @@
 //! Network address helpers.
 //!
 //! The module centralizes small network parsing rules shared by Aster services: loopback host
-//! detection, the validated trusted proxy list ([`TrustedProxies`]), and real-client-IP selection
-//! from `X-Forwarded-For`.
-//! Header-framework adapters stay in application crates; this module accepts plain strings and
+//! detection, the validated trusted proxy list ([`TrustedProxies`]), and the one resolved client
+//! address of a request ([`ClientAddress`]).
+//! The framework adapters live in `aster_forge_middleware::client_ip`; this module accepts plain strings and
 //! standard address types so it remains independent of Actix, Axum, or Hyper.
 
 use std::net::{IpAddr, SocketAddr};
@@ -58,6 +58,102 @@ impl TrustedProxies {
     pub fn contains(&self, ip: IpAddr) -> bool {
         self.0.iter().any(|net| net.contains(&ip))
     }
+
+    /// The client address of a request whose connection peer is `peer` and whose
+    /// `X-Forwarded-For` fields are `forwarded_for` (`None` for a field that is not visible
+    /// ASCII). `peer` must be the connection's peer, never a header. Forge's client-address
+    /// middleware calls this once per request; products read the result from the request
+    /// (`aster_forge_middleware::client_ip`), not from here.
+    ///
+    /// - A peer that is not a trusted proxy is the client; its headers are ignored.
+    /// - Behind a trusted peer the chain is walked from the right, skipping trusted hops; the
+    ///   first untrusted hop is the client. A non-text, blank or malformed field, or a chain of
+    ///   trusted hops only, leaves the peer.
+    #[must_use]
+    pub fn client_address<'a>(
+        &self,
+        peer: IpAddr,
+        forwarded_for: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> ClientAddress {
+        let (ip, source) = resolve(forwarded_for, peer, self);
+        aster_forge_logging::trace!(source = source.as_str(), "client address resolved");
+        ClientAddress(ip)
+    }
+}
+
+/// The client a request comes from, resolved once per request from the trusted proxies given
+/// at startup. It is the only address Forge's login backoff, rate limits and audits accept, so a
+/// forwarding header from an untrusted peer can never reach them. The only entry is the resolver,
+/// [`TrustedProxies::client_address`], whose `peer` must be the connection's peer.
+///
+/// `Debug` hides the address, so a `?` field in a log event does not record it; an audit row
+/// stores `ip().to_string()`.
+#[derive(Clone, Copy)]
+pub struct ClientAddress(IpAddr);
+
+impl ClientAddress {
+    /// The address.
+    #[must_use]
+    pub const fn ip(self) -> IpAddr {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for ClientAddress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ClientAddress(..)")
+    }
+}
+
+/// Which rule picked the client, for the TRACE event (never the address itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientIpSource {
+    /// The direct peer is not a trusted proxy.
+    Peer,
+    /// A trusted proxy's `X-Forwarded-For` chain named the client.
+    ForwardedFor,
+    /// A trusted proxy sent no usable chain (missing, malformed or entirely trusted).
+    PeerFallback,
+}
+
+impl ClientIpSource {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Peer => "peer",
+            Self::ForwardedFor => "forwarded_for",
+            Self::PeerFallback => "peer_fallback",
+        }
+    }
+}
+
+fn resolve<'a>(
+    forwarded_for: impl IntoIterator<Item = Option<&'a str>>,
+    peer: IpAddr,
+    trusted: &TrustedProxies,
+) -> (IpAddr, ClientIpSource) {
+    if !trusted.contains(peer) {
+        return (peer, ClientIpSource::Peer);
+    }
+    let mut chain = String::new();
+    for value in forwarded_for {
+        // Do not join malformed or empty fields into a seemingly valid proxy chain.
+        let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
+            return (peer, ClientIpSource::PeerFallback);
+        };
+        if !chain.is_empty() {
+            chain.push(',');
+        }
+        chain.push_str(value);
+    }
+    let ip = real_ip_from_forwarded_for(Some(&chain), peer, trusted);
+    // A hop equal to the trusted peer is itself trusted and skipped, so only a fallback returns
+    // the peer.
+    let source = if ip == peer {
+        ClientIpSource::PeerFallback
+    } else {
+        ClientIpSource::ForwardedFor
+    };
+    (ip, source)
 }
 
 /// A trusted proxy entry that is not an IP address or CIDR network. Positions count from 1; the
@@ -149,8 +245,7 @@ impl<'de> serde::Deserialize<'de> for TrustedProxies {
 /// is the client as attested by the trusted proxies; everything further to its
 /// left is client-supplied and must never win. Without this right-to-left walk
 /// a client behind one untrusted proxy could plant an arbitrary address.
-#[must_use]
-pub fn real_ip_from_forwarded_for(
+fn real_ip_from_forwarded_for(
     x_forwarded_for: Option<&str>,
     peer: IpAddr,
     trusted: &TrustedProxies,
