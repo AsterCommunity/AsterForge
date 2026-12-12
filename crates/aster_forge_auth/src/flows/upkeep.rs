@@ -43,7 +43,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         settings.task(NAME, "Account upkeep", move || {
             let (flows, sessions) = (flows.clone(), sessions.clone());
             async move {
-                let mut steps = UpkeepSteps::new();
+                let mut steps = UpkeepSteps::default();
                 steps.record(
                     "ended sessions and pending sign-ins",
                     "sessions",

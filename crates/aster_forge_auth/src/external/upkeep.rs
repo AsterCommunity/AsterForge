@@ -30,7 +30,7 @@ impl ExternalStores {
         settings.task(NAME, "External sign-in upkeep", move || {
             let stores = stores.clone();
             async move {
-                let mut steps = UpkeepSteps::new();
+                let mut steps = UpkeepSteps::default();
                 steps.record(
                     "expired external sign-in flows",
                     "external_flows",

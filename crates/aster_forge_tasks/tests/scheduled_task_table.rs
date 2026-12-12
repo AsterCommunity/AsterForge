@@ -195,6 +195,8 @@ async fn contract(backend: Backend) {
     status::the_run_status_follows_each_completion(backend).await;
     status::a_completion_whose_claim_moved_writes_nothing(backend).await;
     upkeep::the_tasks_upkeep_deletes_events_past_the_retention(backend).await;
+    upkeep::the_tasks_upkeep_purges_the_schedulers_events_whatever_the_queues_namespace(backend)
+        .await;
     adoption_on_a_fresh_install(backend).await;
     adoption_keeps_the_next_run(backend).await;
     adoption_refuses_unplaceable_rows(backend).await;

@@ -118,7 +118,7 @@ pub use scheduled::status::{
 pub use scheduled::store::ScheduledTaskSnapshot;
 #[cfg(feature = "store")]
 pub use scheduled::store::{
-    DOMAIN, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskField,
+    DOMAIN, ScheduledEvents, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskField,
     ScheduledTaskFieldProblem, ScheduledTaskStatus, ScheduledTaskStoreError,
 };
 #[cfg(feature = "runtime")]

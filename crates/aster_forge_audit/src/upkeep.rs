@@ -35,7 +35,7 @@ impl AuditLogStore {
         settings.task(NAME, "Audit log upkeep", move || {
             let (store, retention) = (store.clone(), std::sync::Arc::clone(&retention));
             async move {
-                let mut steps = UpkeepSteps::new();
+                let mut steps = UpkeepSteps::default();
                 if let Retention::For(retention) = retention.read() {
                     steps.record(
                         "audit log rows",

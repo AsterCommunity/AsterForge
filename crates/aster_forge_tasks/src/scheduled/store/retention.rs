@@ -3,32 +3,52 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use aster_forge_db::DbError;
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::lock::KeyOrdered;
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::retention::{cutoff, delete_in_batches};
 use aster_forge_utils::reverse_dns::ReverseDns;
-use chrono::{DateTime, Utc};
-use sea_orm::{
-    ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
-};
+use sea_orm::{ColumnTrait as _, Condition};
 
 use super::entity::event::{Column, Entity};
 use super::{Result, ScheduledTaskDbStore, ScheduledTaskStoreError};
 
-/// How many events one transaction deletes at most.
-const EVENT_DELETE_BATCH: u32 = 256;
+/// The scheduled task events of one leased group: its namespace and its catalog store, from
+/// [`ScheduledRuntimeTaskGroup::events`](crate::ScheduledRuntimeTaskGroup::events). The tasks
+/// domain's upkeep (`TaskQueue::upkeep`) purges them, so the events it deletes are always the
+/// namespace the scheduler writes them under, whatever the queue's own namespace.
+#[derive(Clone, Debug)]
+pub struct ScheduledEvents {
+    pub(crate) namespace: ReverseDns,
+    pub(crate) store: ScheduledTaskDbStore,
+}
+
+impl ScheduledEvents {
+    /// Deletes up to `limit` of these events that finished more than `retention` ago
+    /// ([`ScheduledTaskDbStore::purge_events`]).
+    pub(crate) async fn purge(&self, retention: Duration, limit: NonZeroU32) -> Result<u64> {
+        self.store
+            .purge_events(&self.namespace, retention, limit)
+            .await
+    }
+}
 
 impl ScheduledTaskDbStore {
+    /// The events of `namespace`, as a group of that namespace hands them to the upkeep, for
+    /// tests that run the upkeep without a leased group.
+    #[cfg(feature = "test-support")]
+    #[must_use]
+    pub fn events_for(&self, namespace: ReverseDns) -> ScheduledEvents {
+        ScheduledEvents {
+            namespace,
+            store: self.clone(),
+        }
+    }
+
     /// Deletes up to `limit` events of `namespace`'s scheduled tasks that finished more than
     /// `retention` ago by the store's clock, oldest first, and returns how many it deleted.
     ///
-    /// The events go in batches of at most 256, one transaction each, through [`KeyOrdered`]
-    /// (#543): a batch reads the ids of its oldest expired events, then deletes them one id at a
-    /// time in key order, skipping one another transaction holds. The call ends when a batch reads
-    /// fewer events than it asked for (none left), deletes nothing, or the budget is spent. Events
-    /// are append-only, so no event changes between the read and its delete. A retention reaching
-    /// back before the Unix epoch deletes nothing.
+    /// The events go through [`delete_in_batches`]: at most 256 per transaction, skipping one
+    /// another transaction holds. A retention reaching back before the Unix epoch ([`cutoff`])
+    /// sends no query.
     ///
     /// # Errors
     ///
@@ -47,51 +67,19 @@ impl ScheduledTaskDbStore {
         let Some(cutoff) = cutoff(now, retention) else {
             return Ok(0);
         };
-        let mut deleted = 0_u64;
-        let mut left = limit.get();
-        while left > 0 {
-            let batch = left.min(EVENT_DELETE_BATCH);
-            let (read, removed) = with_transaction(&self.db, async |txn| -> Result<(u32, u64)> {
-                let ids: Vec<i64> = Entity::find()
-                    .select_only()
-                    .column(Column::Id)
-                    .filter(Column::Namespace.eq(namespace.as_str()))
-                    .filter(Column::FinishedAt.lt(cutoff))
-                    .order_by_asc(Column::FinishedAt)
-                    .order_by_asc(Column::Id)
-                    .limit(u64::from(batch))
-                    .into_tuple()
-                    .all(txn)
-                    .await
-                    .map_err(DbError::from)?;
-                if ids.is_empty() {
-                    return Ok((0, 0));
-                }
-                let read = u32::try_from(ids.len()).unwrap_or(batch);
-                let removed = KeyOrdered::rows(Entity::find().filter(Column::Id.is_in(ids)))
-                    .skip_locked()
-                    .delete(txn)
-                    .await
-                    .map_err(DbError::from)?;
-                Ok((read, removed))
-            })
-            .await?;
-            deleted = deleted.saturating_add(removed);
-            // A short read: no expired event is left. A batch that deleted nothing is held by
-            // another purge: reading it again would only spend the budget.
-            if read < batch || removed == 0 {
-                break;
-            }
-            left = left.saturating_sub(read);
-        }
-        Ok(deleted)
+        let expired = || {
+            Condition::all()
+                .add(Column::Namespace.eq(namespace.as_str()))
+                .add(Column::FinishedAt.lt(cutoff))
+        };
+        delete_in_batches::<Entity>(
+            &self.db,
+            Column::Id,
+            &[Column::FinishedAt, Column::Id],
+            expired,
+            limit,
+        )
+        .await
+        .map_err(ScheduledTaskStoreError::from)
     }
-}
-
-/// `now - retention`, or `None` when that is before the Unix epoch, where no event is dated.
-fn cutoff(now: DateTime<Utc>, retention: Duration) -> Option<DateTime<Utc>> {
-    chrono::Duration::from_std(retention)
-        .ok()
-        .and_then(|retention| now.checked_sub_signed(retention))
-        .filter(|cutoff| *cutoff > DateTime::UNIX_EPOCH)
 }

@@ -160,6 +160,44 @@ fn the_interval_is_read_every_run_and_unreadable_is_the_default() {
     );
 }
 
+/// Two domains' tasks built from one settings (a clone each, as products pass them) read one bad
+/// interval: one WARN, not one per task, and one INFO once it reads again.
+#[test]
+fn a_bad_interval_warns_once_for_every_task() {
+    let config = config();
+    let settings = UpkeepSettings::new(Arc::clone(&config), &INTERVAL);
+    let idle = || futures::FutureExt::boxed(async { ScheduledRunOutcome::Idle });
+    let audit = settings.clone().task(
+        ScheduledTaskName::new("com.astercosm.forge.test.audit"),
+        "Audit upkeep",
+        idle,
+    );
+    let mail = settings.clone().task(
+        ScheduledTaskName::new("com.astercosm.forge.test.mail"),
+        "Mail upkeep",
+        idle,
+    );
+    let logs = CapturedLogs::new();
+    logs.capture(|| {
+        config.apply(entry("upkeep_interval_secs", "-5"));
+        for _ in 0..2 {
+            assert_eq!((audit.interval)(), Duration::from_hours(1));
+            assert_eq!((mail.interval)(), Duration::from_hours(1));
+        }
+        config.apply(entry("upkeep_interval_secs", "120"));
+        assert_eq!((audit.interval)(), Duration::from_mins(2));
+        assert_eq!((mail.interval)(), Duration::from_mins(2));
+    });
+    let count = |level| {
+        logs.events()
+            .iter()
+            .filter(|event| event.level == level)
+            .count()
+    };
+    assert_eq!(count(Level::Warn), 1, "{}", logs.text());
+    assert_eq!(count(Level::Info), 1, "{}", logs.text());
+}
+
 /// The probe error of a failing step.
 #[derive(Debug, thiserror::Error)]
 #[error("the {0} store did not answer")]
@@ -170,14 +208,14 @@ struct StepFailed(&'static str);
 #[test]
 fn a_run_of_steps_reports_its_first_failure_or_what_it_deleted() {
     let idle = {
-        let mut steps = UpkeepSteps::new();
+        let mut steps = UpkeepSteps::default();
         steps.record("sessions", "sessions", Ok::<_, StepFailed>(0));
         steps.outcome()
     };
     assert_eq!(idle, ScheduledRunOutcome::Idle);
 
     let worked = {
-        let mut steps = UpkeepSteps::new();
+        let mut steps = UpkeepSteps::default();
         steps.record("expired sessions", "sessions", Ok::<_, StepFailed>(12));
         steps.record("links", "links", Ok::<_, StepFailed>(0));
         steps.record("cooldowns", "cooldowns", Ok::<_, StepFailed>(3));
@@ -192,7 +230,7 @@ fn a_run_of_steps_reports_its_first_failure_or_what_it_deleted() {
 
     let logs = CapturedLogs::new();
     let failed = logs.capture(|| {
-        let mut steps = UpkeepSteps::new();
+        let mut steps = UpkeepSteps::default();
         steps.record("sessions", "sessions", Ok::<_, StepFailed>(5));
         steps.record("links", "links", Err(StepFailed("link")));
         steps.record("cooldowns", "cooldowns", Err(StepFailed("cooldown")));
@@ -202,7 +240,7 @@ fn a_run_of_steps_reports_its_first_failure_or_what_it_deleted() {
         failed,
         ScheduledRunOutcome::Failed {
             code: "links",
-            text: "deleting links failed: the link store did not answer".to_owned()
+            text: "the links step failed: the link store did not answer".to_owned()
         }
     );
     assert_eq!(

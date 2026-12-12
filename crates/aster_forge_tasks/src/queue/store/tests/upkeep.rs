@@ -11,8 +11,8 @@ use super::executor::lane;
 use super::quarantine::{corrupt_unreadable, repair};
 use super::*;
 use crate::{
-    RetentionDays, ScheduledRunOutcome, ScheduledTaskDbStore, TaskQueue, UpkeepInterval,
-    UpkeepSettings,
+    RetentionDays, ScheduledEvents, ScheduledRunOutcome, ScheduledTaskDbStore, TaskQueue,
+    UpkeepInterval, UpkeepSettings,
 };
 
 aster_forge_config::define_config_registry! {
@@ -27,6 +27,7 @@ aster_forge_config::define_config_group! {
 
 pub(super) async fn contract(backend: Backend) {
     the_upkeep_reconciles_on_every_pass_and_purges_only_a_finite_retention(backend).await;
+    a_failed_reconcile_fails_the_run(backend).await;
 }
 
 fn retention(days: &str) -> SystemConfigEntry {
@@ -47,8 +48,9 @@ fn retention(days: &str) -> SystemConfigEntry {
     }
 }
 
-/// The scheduled task store over the same database (the migrations are already applied).
-async fn schedules(db: &DatabaseConnection) -> ScheduledTaskDbStore {
+/// The scheduled task events of [`NAMESPACE`] over the same database (the migrations are
+/// already applied), as a group of that namespace hands them to the upkeep.
+async fn events(db: &DatabaseConnection) -> ScheduledEvents {
     let ready = run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new().extend(crate::migrations()),
@@ -57,7 +59,10 @@ async fn schedules(db: &DatabaseConnection) -> ScheduledTaskDbStore {
     )
     .await
     .expect("the tasks migrations are current");
-    ScheduledTaskDbStore::connect(&ready, ()).expect("the scheduled store connects")
+    ScheduledEvents {
+        namespace: NAMESPACE,
+        store: ScheduledTaskDbStore::connect(&ready, ()).expect("the scheduled store connects"),
+    }
 }
 
 /// A pending task of `kind` (one per call, so no other task is claimed first) quarantined by a
@@ -92,7 +97,7 @@ async fn the_upkeep_reconciles_on_every_pass_and_purges_only_a_finite_retention(
         SyncRuntimeConfig::load_at_startup(Vec::new()).into_config();
     config.apply(retention("0"));
     let upkeep = TaskQueue::new(tasks.store.clone(), NAMESPACE).upkeep(
-        schedules(&tasks.db).await,
+        events(&tasks.db).await,
         &UpkeepSettings::new(Arc::clone(&config), &INTERVAL),
         &RETENTION,
     );
@@ -137,4 +142,31 @@ async fn the_upkeep_reconciles_on_every_pass_and_purges_only_a_finite_retention(
         "a finite retention purges"
     );
     tasks.close().await;
+}
+
+/// The reconcile is a step of its own: when it fails (the pool is closed, and kept forever it is
+/// the pass's only step), the run fails with its code.
+async fn a_failed_reconcile_fails_the_run(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let config: Arc<SyncRuntimeConfig<Product>> =
+        SyncRuntimeConfig::load_at_startup(Vec::new()).into_config();
+    config.apply(retention("0"));
+    let upkeep = TaskQueue::new(tasks.store.clone(), NAMESPACE).upkeep(
+        events(&tasks.db).await,
+        &UpkeepSettings::new(Arc::clone(&config), &INTERVAL),
+        &RETENTION,
+    );
+    tasks.db.close_by_ref().await.expect("close the pool");
+    let outcome = (upkeep.run)().await;
+    assert!(
+        matches!(
+            outcome,
+            ScheduledRunOutcome::Failed {
+                code: "quarantine",
+                ..
+            }
+        ),
+        "{outcome:?}"
+    );
+    tasks.database.cleanup().await;
 }

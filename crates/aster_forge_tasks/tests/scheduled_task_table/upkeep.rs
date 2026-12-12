@@ -12,9 +12,13 @@ use std::sync::Arc;
 use aster_forge_config::system::{
     ConfigSource, ConfigValueType, ConfigVisibility, SyncRuntimeConfig, SystemConfigEntry,
 };
+use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_runtime::{RuntimeLeaseConfig, RuntimeLeaseDbStore};
 use aster_forge_tasks::{
-    RetentionDays, ScheduledRunOutcome, TaskQueue, TaskStore, UpkeepInterval, UpkeepSettings,
+    LeasedScheduledRuntimeConfig, RetentionDays, ScheduledRunOutcome, ScheduledRuntimeTaskGroup,
+    TaskQueue, TaskStore, UpkeepInterval, UpkeepSettings,
 };
+use tokio_util::sync::CancellationToken;
 
 use super::*;
 
@@ -46,18 +50,9 @@ fn retention(days: &str) -> SystemConfigEntry {
     }
 }
 
-/// Three runs leave three events (worked, failed, recovered), a minute apart. With a retention
-/// of one day, a run a day and 90 seconds after the first deletes the two older ones; a retention
-/// of 0, or one that does not read, deletes nothing.
-pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let (clock, process) = Tasks::clock();
-    let ready = migrate_tasks(&db, process).await.expect("migrate");
-    let store = Tasks::connect(&ready, clock);
-    let queue = TaskQueue::new(
-        TaskStore::connect(&ready, owner("runtime-a")).expect("task store"),
-        NAMESPACE,
-    );
+/// Three runs of [`KEY`] leave three events (worked, failed, recovered), a minute apart from
+/// `at(0)`.
+async fn three_events(store: &Tasks) {
     store
         .at(at(0, 0))
         .ensure_scheduled_task(entry())
@@ -100,6 +95,21 @@ pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: 
             FencedWrite::Applied
         );
     }
+}
+
+/// Three runs leave three events (worked, failed, recovered), a minute apart. With a retention
+/// of one day, a run a day and 90 seconds after the first deletes the two older ones; a retention
+/// of 0, or one that does not read, deletes nothing.
+pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let (clock, process) = Tasks::clock();
+    let ready = migrate_tasks(&db, process).await.expect("migrate");
+    let store = Tasks::connect(&ready, clock);
+    let queue = TaskQueue::new(
+        TaskStore::connect(&ready, owner("runtime-a")).expect("task store"),
+        NAMESPACE,
+    );
+    three_events(&store).await;
     let events = |store: Tasks| async move {
         store
             .events(&NAMESPACE, 10, None)
@@ -112,7 +122,7 @@ pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: 
     let config: Arc<SyncRuntimeConfig<Product>> =
         SyncRuntimeConfig::load_at_startup(Vec::new()).into_config();
     let upkeep = queue.upkeep(
-        store.store.clone(),
+        store.store.events_for(NAMESPACE),
         &UpkeepSettings::new(Arc::clone(&config), &INTERVAL),
         &RETENTION,
     );
@@ -135,6 +145,75 @@ pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: 
         assert_eq!(events(store.clone()).await, 1, "{kept}");
     }
 
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The queue's namespace and the scheduler's differ: the upkeep, registered through the leased
+/// group (`group.events()`), purges the events of the scheduler's namespace, where they are
+/// written, so a run a day and 90 seconds after the first deletes the two older ones.
+pub(super) async fn the_tasks_upkeep_purges_the_schedulers_events_whatever_the_queues_namespace(
+    backend: Backend,
+) {
+    let (database, db) = backend.open().await;
+    let (clock, process) = Tasks::clock();
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new()
+            .extend(aster_forge_tasks::migrations())
+            .extend(aster_forge_runtime::migrations()),
+        &lock(),
+        process,
+    )
+    .await
+    .expect("migrate");
+    let store = Tasks::connect(&ready, clock);
+    three_events(&store).await;
+    let leader = owner("runtime-a");
+    let queue = TaskQueue::new(
+        TaskStore::connect(&ready, leader.clone()).expect("task store"),
+        ReverseDns::new("com.astercosm.forge.test.queue"),
+    );
+    let settings = UpkeepSettings::new(
+        SyncRuntimeConfig::<Product>::load_at_startup(Vec::new()).into_config(),
+        &INTERVAL,
+    );
+    store.at(at(86_400 + 90, 0));
+    let scheduler = LeasedScheduledRuntimeConfig::new(
+        NAMESPACE,
+        RuntimeLeaseConfig::new(
+            ReverseDns::new("com.astercosm.forge.test.background"),
+            leader,
+        )
+        .ttl(Duration::from_secs(2))
+        .renew_interval(Duration::from_millis(500))
+        .standby_retry_interval(Duration::from_millis(20))
+        .safety_margin(Duration::from_millis(100)),
+        RuntimeLeaseDbStore::connect(&ready, ()).expect("lease store"),
+        store.store.clone(),
+    );
+    let shutdown = CancellationToken::new();
+    let run = tokio::spawn(scheduler.run(
+        shutdown.clone(),
+        move |group: &mut ScheduledRuntimeTaskGroup<'_>| {
+            group.register(queue.upkeep(group.events(), &settings, &RETENTION));
+        },
+    ));
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let statuses = store.statuses(&NAMESPACE).await.expect("statuses");
+            if statuses.iter().any(|status| {
+                status.last_summary.as_deref() == Some("deleted 2 scheduled task events")
+            }) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the upkeep purged the scheduler's events");
+    shutdown.cancel();
+    run.await.expect("the group stops");
     db.close().await.expect("close");
     database.cleanup().await;
 }

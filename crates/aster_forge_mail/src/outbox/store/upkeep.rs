@@ -38,7 +38,7 @@ impl MailOutboxStore {
         settings.task(NAME, "Mail outbox upkeep", move || {
             let (store, retention) = (store.clone(), std::sync::Arc::clone(&retention));
             async move {
-                let mut steps = UpkeepSteps::new();
+                let mut steps = UpkeepSteps::default();
                 if let Retention::For(retention) = retention.read() {
                     steps.record(
                         "finished mail outbox rows",

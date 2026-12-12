@@ -143,9 +143,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **Forge domains ship their upkeep as scheduled tasks (`aster_forge_tasks`, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — each domain builds one `ScheduledTask` the
   product registers in its leased group, so no product schedules Forge's cleanups itself:
-  `TaskQueue::upkeep` (finished tasks and the scheduled task events past the retention, the
-  events table had no retention before; and the quarantine recheck on every pass, also when kept
-  forever), `AuditLogStore::upkeep` (new feature `tasks`),
+  `TaskQueue::upkeep(group.events(), ..)` (finished tasks and the scheduled task events past the
+  retention, the events table had no retention before; and the quarantine recheck on every pass,
+  also when kept forever; the events are the group's own, `ScheduledRuntimeTaskGroup::events`
+  returning `ScheduledEvents`, so they are purged under the scheduler's namespace whatever the
+  queue's), `AuditLogStore::upkeep` (new feature `tasks`),
   `MailOutboxStore::upkeep` (feature `runtime-component`), `AccountFlows::upkeep(&sessions, ..)`
   (ended sessions and pending sign-ins, expired verification links and codes, free allowance
   slots, expired unactivated registrations; Yggdrasil's adoption scheduled no verification
@@ -154,9 +156,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   run through `UpkeepSettings`: `UpkeepInterval` (1 minute to 1 day) and `RetentionDays` (0 to
   36,500 days; 0 keeps forever). A stored retention that does not read (a negative value written
   outside the product's check, which the type's parse refuses) keeps every row, with one WARN,
-  never the default. Every step of a run runs; the run is `Failed` with the first failing step's
-  code, `Worked` with what each step deleted, or `Idle` (`UpkeepSteps`). Each step deletes at
-  most `UPKEEP_BATCH` (10,000) rows per run. `TaskLaneName::MAINTENANCE` stays for the account
+  never the default; a bad interval WARNs once for every domain that reads it. Every step of a
+  run runs; the run is `Failed` with the first failing step's code, `Worked` with what each step
+  deleted, or `Idle` (`UpkeepSteps`). Each step deletes at most `UPKEEP_BATCH` (10,000) rows per
+  run, at most 256 per transaction: `aster_forge_db::retention` has the one cutoff (`cutoff`,
+  `None` on overflow or at or before the Unix epoch) and the one batched delete
+  (`delete_in_batches`) the events, audit and mail outbox retentions use; the task purge shares
+  the cutoff and the batch size. `TaskLaneName::MAINTENANCE` stays for the account
   purge kind of #706's second part.
 
 - **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
@@ -2246,7 +2252,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   quarantine recheck and count moved to the queue's upkeep, which runs it on every pass whatever
   the retention. With a retention reaching back before the Unix epoch (`Duration::MAX` included)
   it sends no query and returns 0; it used to bind a time out of PostgreSQL's and MySQL's range
-  and fail.
+  and fail. It deletes in transactions of at most 256 tasks (it ran its whole `limit` in one
+  transaction, holding `SQLite`'s writer lock throughout); a failure keeps the batches committed
+  before it.
 
 - **Provider URLs may be plain `http` (breaking, `aster_forge_external_auth`, `aster_forge_utils`,
   #729)** — whether a deployment runs over `http` is the operator's choice (a self-hosted provider

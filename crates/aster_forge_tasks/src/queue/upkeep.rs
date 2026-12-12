@@ -8,7 +8,7 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 
 use crate::{
-    Retention, RetentionDays, ScheduledRunOutcome, ScheduledTask, ScheduledTaskDbStore,
+    Retention, RetentionDays, ScheduledEvents, ScheduledRunOutcome, ScheduledTask,
     ScheduledTaskName, TaskFilter, TaskQueue, UPKEEP_BATCH, UpkeepSettings, UpkeepSteps,
 };
 
@@ -19,9 +19,11 @@ impl TaskQueue {
     /// The queue's upkeep, one scheduled task for the product's leased group. Every run, with
     /// the retention stored under `retention` (read on every run):
     ///
-    /// - deletes up to [`UPKEEP_BATCH`] finished tasks of this queue's namespace and as many
-    ///   events of its scheduled tasks (`schedules`, the product's [`ScheduledTaskDbStore`])
-    ///   older than the retention, unless it keeps them forever;
+    /// - deletes up to [`UPKEEP_BATCH`] finished tasks of this queue's namespace, and as many
+    ///   scheduled task events of the group the task is registered in (`events`, from
+    ///   [`ScheduledRuntimeTaskGroup::events`](crate::ScheduledRuntimeTaskGroup::events): the
+    ///   scheduler's namespace, which may differ from the queue's), older than the retention,
+    ///   unless it keeps them forever;
     /// - then, whatever the retention, rechecks the namespace's quarantined tasks, readmitting
     ///   each that decodes again, and reports their count (the store's reconcile).
     ///
@@ -30,7 +32,7 @@ impl TaskQueue {
     #[must_use]
     pub fn upkeep<R: Send + Sync + 'static>(
         &self,
-        schedules: ScheduledTaskDbStore,
+        events: ScheduledEvents,
         settings: &UpkeepSettings<R>,
         retention: &'static ConfigKey<RetentionDays, R>,
     ) -> ScheduledTask<
@@ -40,13 +42,13 @@ impl TaskQueue {
         let queue = self.clone();
         let retention = std::sync::Arc::new(settings.retention(retention));
         settings.task(NAME, "Task upkeep", move || {
-            let (queue, schedules, retention) = (
+            let (queue, events, retention) = (
                 queue.clone(),
-                schedules.clone(),
+                events.clone(),
                 std::sync::Arc::clone(&retention),
             );
             async move {
-                let mut steps = UpkeepSteps::new();
+                let mut steps = UpkeepSteps::default();
                 if let Retention::For(retention) = retention.read() {
                     steps.record(
                         "finished tasks",
@@ -62,14 +64,14 @@ impl TaskQueue {
                     steps.record(
                         "scheduled task events",
                         "scheduled_events",
-                        schedules
-                            .purge_events(&queue.namespace, retention, UPKEEP_BATCH)
-                            .await,
+                        events.purge(retention, UPKEEP_BATCH).await,
                     );
                 }
-                if let Err(error) = queue.store.reconcile(&queue.namespace).await {
-                    steps.failed("rechecking the quarantined tasks", "quarantine", &error);
-                }
+                steps.record(
+                    "quarantined tasks",
+                    "quarantine",
+                    queue.store.reconcile(&queue.namespace).await.map(|()| 0),
+                );
                 steps.outcome()
             }
             .boxed()

@@ -310,12 +310,14 @@ impl TaskQueue {
     /// finished ones; all of them when it names none) that finished more than `retention` ago,
     /// oldest first, and returns how many it deleted: an operator's cleanup, with a narrower
     /// filter (the periodic purge is the queue's upkeep, [`Self::upkeep`], which also rechecks the
-    /// quarantined tasks). A retention reaching back before the Unix epoch (`Duration::MAX`, say)
-    /// sends no query and deletes nothing.
+    /// quarantined tasks). The tasks go in batches of at most 256, one transaction each. A
+    /// retention reaching back before the Unix epoch (`Duration::MAX`, say) sends no query and
+    /// deletes nothing.
     ///
     /// # Errors
     ///
-    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`]; nothing is deleted then.
+    /// [`TaskStoreError::Clock`] (nothing deleted) and [`TaskStoreError::Database`]; batches
+    /// committed before it stay deleted.
     pub async fn purge_finished(
         &self,
         filter: &TaskFilter<'_>,

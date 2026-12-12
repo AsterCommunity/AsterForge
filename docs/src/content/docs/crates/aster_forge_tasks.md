@@ -389,7 +389,7 @@ const AUDIT_LOG_RETENTION_DAYS: ConfigKey<RetentionDays, Product> = /* ... */;
 let upkeep = UpkeepSettings::new(runtime_config.clone(), &UPKEEP_INTERVAL);
 config
     .run(shutdown_token, move |group| {
-        group.register(task_queue.upkeep(schedule_store.clone(), &upkeep, &TASK_RETENTION_DAYS));
+        group.register(task_queue.upkeep(group.events(), &upkeep, &TASK_RETENTION_DAYS));
         group.register(audit_store.upkeep(&upkeep, &AUDIT_LOG_RETENTION_DAYS));
         group.register(outbox_store.upkeep(&upkeep, &MAIL_OUTBOX_RETENTION_DAYS));
         group.register(account_flows.upkeep(&sessions, &upkeep));
@@ -399,10 +399,10 @@ config
 ```
 
 - **设置是值类型，key 由产品声明**：`UpkeepInterval`（1 分钟到 1 天，秒）和 `RetentionDays`（0 到 36,500 天，0 表示永久保留）。产品在自己的 config group 里声明 key（沿用原来的 key 名和默认值），把 key 交给领域；每次运行都重新读，运维改了值下一次运行就生效。
-- **读不出来时不删**：`RetentionDays` 解析时拒绝负数，所以产品的写入校验会拒绝它。表外写进去的负数、文本或越界值读作永久保留，每个失败段只 WARN 一次，读回正常时 INFO 一次；从不退回默认值（默认值可能删掉运维想留的行）。interval 读不出来时用 key 的默认值（interval 不删东西）。
-- **一次运行多个步骤**（`UpkeepSteps`）：每一步都会跑，不管前面的步骤是否失败；有失败时结果是 `Failed`，带第一个失败步骤的 code；有删除时是 `Worked`，summary 列出每步删了多少；否则是 `Idle`。每步最多删 `UPKEEP_BATCH`（10,000）行，积压留给之后的运行。
+- **读不出来时不删**：`RetentionDays` 解析时拒绝负数，所以产品的写入校验会拒绝它。表外写进去的负数、文本或越界值读作永久保留，每个失败段只 WARN 一次，读回正常时 INFO 一次；从不退回默认值（默认值可能删掉运维想留的行）。interval 读不出来时用 key 的默认值（interval 不删东西）。interval 是唯一被多个领域共读的 key，它的失败段放在 `UpkeepSettings` 里、所有 clone 共享，坏值全局只 WARN 一次；各领域的保留期 key 只被自己的任务读，本来就是每个 key 一次。
+- **一次运行多个步骤**（`UpkeepSteps`，从 `UpkeepSteps::default()` 开始）：每一步都会跑，不管前面的步骤是否失败；有失败时结果是 `Failed`，带第一个失败步骤的 code，文本是 "the {what} step failed: …"；有删除时是 `Worked`，summary 列出每步删了多少；否则是 `Idle`。每步最多删 `UPKEEP_BATCH`（10,000）行，每个事务最多 256 行（`aster_forge_db::retention`），积压留给之后的运行。
 - **各领域**：
-  - tasks：`TaskQueue::upkeep(schedules, &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引、`KeyOrdered` 加 `skip_locked` 分批删）。每次运行无论保留期都执行 store 的 reconcile（在删除之后）（复查最多 256 个 quarantine 任务，能解码的清掉标记重新可领取，并上报 quarantine 计数；失败时这次运行以 code `quarantine` 失败），保留期有限时才删任务和事件。保留期为永久（设为 0，或存的值读不出来）时，一次运行只有这一个复查查询。`purge_finished` 只删除、不再复查；截止时间早于 Unix epoch 时（包括 `Duration::MAX` 这种减法溢出的情况）不发查询，返回 0。任务的临时目录仍由产品清理。
+  - tasks：`TaskQueue::upkeep(group.events(), &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务（每个事务最多 256 个）和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引，`aster_forge_db::retention::delete_in_batches` 分批删）。事件的 namespace 来自注册它的 leased group（`ScheduledRuntimeTaskGroup::events()` 返回 `ScheduledEvents`，字段 crate 私有），也就是调度器写事件用的 namespace，和 queue 的 namespace 无关；测试可以用 `ScheduledTaskDbStore::events_for(namespace)`（只在 `test-support` 下导出）。每次运行无论保留期都执行 store 的 reconcile（在删除之后）（复查最多 256 个 quarantine 任务，能解码的清掉标记重新可领取，并上报 quarantine 计数；失败时这次运行以 code `quarantine` 失败），保留期有限时才删任务和事件。保留期为永久（设为 0，或存的值读不出来）时，一次运行只有这一个复查查询。`purge_finished` 只删除、不再复查；截止时间早于 Unix epoch 时（包括 `Duration::MAX` 这种减法溢出的情况）不发查询，返回 0。任务的临时目录仍由产品清理。
   - audit：`AuditLogStore::upkeep`（feature `tasks`），`com.astercosm.forge.audit.upkeep`。
   - mail：`MailOutboxStore::upkeep`（feature `runtime-component`），`com.astercosm.forge.mail.upkeep`。投递器仍是独立组件（#605）。
   - auth：`AccountFlows::upkeep(&sessions, &settings)`（feature `accounts`），`com.astercosm.forge.auth.upkeep`：结束的 session 和 pending sign-in、过期的验证链接和验证码、重新空闲的发送额度名额、过了窗口仍未激活的注册。`ExternalStores::upkeep(&settings)`（feature `external`），`com.astercosm.forge.auth.external.upkeep`：过期的登录和待关联流程。这些行各自带过期时间，没有保留期设置。

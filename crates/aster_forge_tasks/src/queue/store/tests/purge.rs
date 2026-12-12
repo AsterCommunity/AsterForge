@@ -17,6 +17,7 @@ pub(super) async fn contract(backend: Backend) {
     a_finished_task_without_a_finish_time_is_inert(backend).await;
     retention_removes_only_old_finished_tasks(backend).await;
     a_retention_reaching_before_the_epoch_purges_nothing(backend).await;
+    a_purge_commits_batch_by_batch(backend).await;
     undecodable_tasks_take_no_place_in_the_purge(backend).await;
     many_undecodable_tasks_never_stop_the_purge(backend).await;
 }
@@ -52,6 +53,48 @@ async fn a_retention_reaching_before_the_epoch_purges_nothing(backend: Backend) 
             .is_some()
     );
     tasks.close().await;
+}
+
+/// More finished tasks than one batch (300 over 256): the purge commits each batch on its own.
+/// The pool closes once the first batch committed: the purge fails, and the first batch stays
+/// deleted.
+async fn a_purge_commits_batch_by_batch(backend: Backend) {
+    use aster_forge_db::testing::interleave::Scenario;
+    use sea_orm::PaginatorTrait as _;
+
+    let tasks = Tasks::open(backend).await;
+    let first = tasks.enqueue(at(0), task("render")).await;
+    tasks
+        .at(at(10))
+        .cancel(&NAMESPACE, first.row.id)
+        .await
+        .expect("cancel");
+    let finished = tasks.row(first.row.id).await;
+    tasks.insert_copies(&finished, 299).await;
+    let scenario = Scenario::new();
+    let committed = scenario.arm("tasks_purge.batch_committed").expect("arm");
+    let store = tasks.at(at(1_000)).clone();
+    let purge = scenario.spawn("purge", async move {
+        store
+            .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 1_000)
+            .await
+    });
+    let paused = committed
+        .reached()
+        .await
+        .expect("the first batch committed");
+    tasks.db.close_by_ref().await.expect("close the pool");
+    paused.release();
+    let failed = purge.join().await.expect("purge task");
+    assert!(failed.is_err(), "the second batch fails: {failed:?}");
+    let reopened = tasks.database.connect().await;
+    assert_eq!(
+        Entity::find().count(&reopened).await.expect("count"),
+        300 - 256,
+        "the first batch stayed deleted"
+    );
+    reopened.close().await.expect("close");
+    tasks.database.cleanup().await;
 }
 
 /// Undecodable finished tasks older than the healthy ones take no place in `limit`: the purge

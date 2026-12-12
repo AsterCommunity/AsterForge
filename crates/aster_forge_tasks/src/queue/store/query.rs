@@ -4,9 +4,10 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use aster_forge_db::clock::WaitBound;
+use aster_forge_db::retention;
 use aster_forge_db::transaction::{with_read_snapshot, with_transaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _, QueryFilter as _,
     QueryOrder as _, QuerySelect as _,
@@ -148,21 +149,25 @@ impl TaskStore {
     /// `SKIP LOCKED`. Returns how many were deleted. Product rows referencing a task
     /// (`ON DELETE CASCADE`) go with it.
     ///
-    /// Candidates are walked in `(finished_at, id)` order ([`Candidates`]): a task another
-    /// transaction holds is passed over (at most 256 per run) and the purge reads further, so it
-    /// takes no place in `limit`; one that does not decode is quarantined (one WARN per purge).
+    /// The tasks go in batches of at most `aster_forge_db::retention::DELETE_BATCH` (256), one
+    /// transaction each, so no transaction holds the writer lock (`SQLite`) or its row locks for
+    /// long, and a failure keeps the batches committed before it; the call ends at a short batch
+    /// or when `limit` is spent. Each batch walks the candidates afresh in `(finished_at, id)`
+    /// order ([`Candidates`]): a task another transaction holds is passed over (at most 256 per
+    /// batch) and the walk reads further, so it takes no place in the batch; one that does not
+    /// decode is quarantined (one WARN per batch).
     ///
     /// A retention reaching back before the Unix epoch (`Duration::MAX`, say) sends no query and
     /// deletes nothing. The quarantine recheck is [`Self::reconcile`], a step of its own.
     ///
-    /// The clock is read before the transaction, which may wait for another writer at its
-    /// `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with `SKIP LOCKED`. A
-    /// reading older by that wait only makes the purge delete less.
+    /// The clock is read once, before the first batch, whose transaction may wait for another
+    /// writer at its `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with
+    /// `SKIP LOCKED`. A reading older by that wait only makes the purge delete less.
     ///
     /// # Errors
     ///
-    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`] before or in the purge's
-    /// transaction; nothing is deleted then.
+    /// [`TaskStoreError::Clock`] (nothing deleted) and [`TaskStoreError::Database`]; batches
+    /// committed before it stay deleted.
     pub(crate) async fn purge_finished(
         &self,
         namespace: &ReverseDns,
@@ -176,15 +181,7 @@ impl TaskStore {
                 "another task write transaction, at BEGIN on SQLite",
             ))
             .map_err(TaskStoreError::Clock)?;
-        // No task finished before the Unix epoch: a retention reaching back further (one that
-        // overflows the subtraction included) has nothing older than its cutoff, so no query is
-        // sent. Querying with such a cutoff would also bind a time `PostgreSQL` and `MySQL`
-        // cannot store.
-        let Some(finished_before) = TimeDelta::from_std(retention)
-            .ok()
-            .and_then(|retention| now.checked_sub_signed(retention))
-            .filter(|cutoff| *cutoff > DateTime::UNIX_EPOCH)
-        else {
+        let Some(finished_before) = retention::cutoff(now, retention) else {
             return Ok(0);
         };
         let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
@@ -195,33 +192,46 @@ impl TaskStore {
                 .filter(|status| filter.statuses.contains(status))
                 .collect()
         };
-        let (purged, quarantined) = with_transaction(&self.db, async |txn| {
-            let mut candidates = Candidates::new(
-                filter
-                    .condition(namespace, Some(&statuses))
-                    .add(Column::FinishedAt.lt(finished_before)),
-                Column::FinishedAt,
-                now,
-            );
-            let mut purged: u64 = 0;
-            while purged < limit {
-                let wanted = usize::try_from(limit.saturating_sub(purged)).unwrap_or(usize::MAX);
-                let Some(task) = candidates.next(txn, wanted).await? else {
-                    break;
-                };
-                let purge = TaskEvent::Purge { finished_before };
-                if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
-                    == Applied::Purged
-                {
-                    purged = purged.saturating_add(1);
-                } else {
-                    candidates.pass_over();
+        let mut purged: u64 = 0;
+        while purged < limit {
+            let batch = limit
+                .saturating_sub(purged)
+                .min(u64::from(retention::DELETE_BATCH));
+            let (deleted, quarantined) = with_transaction(&self.db, async |txn| {
+                let mut candidates = Candidates::new(
+                    filter
+                        .condition(namespace, Some(&statuses))
+                        .add(Column::FinishedAt.lt(finished_before)),
+                    Column::FinishedAt,
+                    now,
+                );
+                let mut deleted: u64 = 0;
+                while deleted < batch {
+                    let wanted =
+                        usize::try_from(batch.saturating_sub(deleted)).unwrap_or(usize::MAX);
+                    let Some(task) = candidates.next(txn, wanted).await? else {
+                        break;
+                    };
+                    let purge = TaskEvent::Purge { finished_before };
+                    if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
+                        == Applied::Purged
+                    {
+                        deleted = deleted.saturating_add(1);
+                    } else {
+                        candidates.pass_over();
+                    }
                 }
+                Ok::<_, TaskStoreError>((deleted, candidates.into_quarantined()))
+            })
+            .await?;
+            self.announce_quarantined(namespace, &quarantined);
+            purged = purged.saturating_add(deleted);
+            aster_forge_db::pause_point!("tasks_purge.batch_committed");
+            // A short batch: no candidate is left (or the walk passed over or set aside its cap).
+            if deleted < batch {
+                break;
             }
-            Ok::<_, TaskStoreError>((purged, candidates.into_quarantined()))
-        })
-        .await?;
-        self.announce_quarantined(namespace, &quarantined);
+        }
         Ok(purged)
     }
 

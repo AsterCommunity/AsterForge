@@ -93,10 +93,13 @@ impl From<RetentionDays> for Retention {
 }
 
 /// The product's live configuration and the interval key its domains' upkeep tasks read on every
-/// run. Cheap to clone.
+/// run. Cheap to clone; build it once and pass it to every domain, so the tasks share one WARN
+/// for a bad interval.
 pub struct UpkeepSettings<R: 'static> {
     config: Arc<SyncRuntimeConfig<R>>,
     interval: &'static ConfigKey<UpkeepInterval, R>,
+    /// The interval key's failure edge, shared by every task (the one key several tasks read).
+    interval_unreadable: Arc<FailureEdge>,
 }
 
 impl<R: 'static> Clone for UpkeepSettings<R> {
@@ -104,6 +107,7 @@ impl<R: 'static> Clone for UpkeepSettings<R> {
         Self {
             config: Arc::clone(&self.config),
             interval: self.interval,
+            interval_unreadable: Arc::clone(&self.interval_unreadable),
         }
     }
 }
@@ -112,16 +116,20 @@ impl<R: Send + Sync + 'static> UpkeepSettings<R> {
     /// The settings read from `config`, the product's configuration cache, with `interval` as
     /// every upkeep task's interval.
     #[must_use]
-    pub const fn new(
+    pub fn new(
         config: Arc<SyncRuntimeConfig<R>>,
         interval: &'static ConfigKey<UpkeepInterval, R>,
     ) -> Self {
-        Self { config, interval }
+        Self {
+            config,
+            interval,
+            interval_unreadable: Arc::new(FailureEdge::new()),
+        }
     }
 
     /// A domain's upkeep task: `name` and `display_name` in the catalog, the interval key read
     /// after every run (a stored value that does not read is the key's default, with one WARN per
-    /// failure run), and `run`, the run's body. For the domain crates' `upkeep` methods.
+    /// failure run across every task these settings built), and `run`, the run's body. For the domain crates' `upkeep` methods.
     ///
     /// The body is a boxed future, a language limit rather than a lint workaround: a closure
     /// returned from a domain's `upkeep` method cannot name its `async` block's type (`impl Trait`
@@ -141,7 +149,7 @@ impl<R: Send + Sync + 'static> UpkeepSettings<R> {
         Run: Fn() -> BoxFuture<'static, ScheduledRunOutcome> + Send + Sync + 'static,
     {
         let settings = self.clone();
-        let unreadable = FailureEdge::new();
+        let unreadable = Arc::clone(&self.interval_unreadable);
         ScheduledTask {
             name,
             display_name,
@@ -223,7 +231,7 @@ impl<R: Send + Sync + 'static> RetentionSetting<R> {
     }
 }
 
-/// The outcome of one upkeep run of several steps. Every step runs, whatever the earlier ones
+/// The outcome of one upkeep run of several steps (start one with `UpkeepSteps::default()`). Every step runs, whatever the earlier ones
 /// did: the run is [`ScheduledRunOutcome::Failed`] with the first failing step's code when one
 /// failed, [`ScheduledRunOutcome::Worked`] with what each step deleted when any deleted a row,
 /// and [`ScheduledRunOutcome::Idle`] otherwise.
@@ -234,14 +242,10 @@ pub struct UpkeepSteps {
 }
 
 impl UpkeepSteps {
-    /// A run with no step yet.
-    #[must_use]
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Records a step: `what` it deletes ("expired sessions"), the stable `code` of its failure
-    /// and its `result`, how many rows it deleted. A failure is logged at WARN.
+    /// Records a step: `what` it works on ("expired sessions"), the stable `code` of its failure
+    /// and its `result`, how many rows it deleted (0 for a step that deletes nothing, such as the
+    /// quarantine recheck). A failure is logged at WARN, and its text is "the {what} step failed:
+    /// {error}".
     pub fn record<E: std::error::Error + 'static>(
         &mut self,
         what: &'static str,
@@ -258,28 +262,9 @@ impl UpkeepSteps {
                     "an upkeep step failed; the run goes on"
                 );
                 if self.failure.is_none() {
-                    self.failure = Some((code, format!("deleting {what} failed: {error}")));
+                    self.failure = Some((code, format!("the {what} step failed: {error}")));
                 }
             }
-        }
-    }
-
-    /// Records the failure of a step that deletes nothing (`doing`: "rechecking the quarantined
-    /// tasks"), logged at WARN like a deleting step's.
-    #[cfg(feature = "store")]
-    pub(crate) fn failed(
-        &mut self,
-        doing: &'static str,
-        code: &'static str,
-        error: &(dyn std::error::Error + 'static),
-    ) {
-        aster_forge_logging::warn!(
-            step = doing,
-            error = error,
-            "an upkeep step failed; the run goes on"
-        );
-        if self.failure.is_none() {
-            self.failure = Some((code, format!("{doing} failed: {error}")));
         }
     }
 
