@@ -15,6 +15,13 @@
 //! `PostgreSQL` refuses NUL in any text column: a store writes free text through
 //! `aster_forge_utils::text::FreeText`, and refuses a payload over its documented limit before the
 //! write.
+//!
+//! Clippy refuses `ColumnDef`'s raw type builders (`text`, `string`, `string_len`, `char`,
+//! `char_len`, `json`, `json_binary`; Forge-local `clippy.toml`, and aster-automation's contract
+//! for products, #713): a column's type comes from one of these helpers. A column that must keep a
+//! raw type (a frozen legacy builder, a decided exception) carries an `#[expect]` with its reason.
+//! The helpers build through `ColumnDef::new_with_type`, which the rule does not cover, nor
+//! `custom`: review flags a raw type built that way outside this module.
 
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;

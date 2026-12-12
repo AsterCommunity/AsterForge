@@ -68,6 +68,20 @@ disallowed-methods = [
   { path = "sea_orm::Update::many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::sea_query::Query::delete", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::sea_query::Query::update", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
+  # Forge-local until aster-automation's contract (#713) is synced into the managed block above:
+  # a column's type comes from a `aster_forge_db_migration::ddl` helper, which states its size and
+  # content limits per backend (`short_text`, `large_text`, `binary_key`, `timestamp`). A column
+  # that must keep a raw type (a frozen legacy builder, a decided exception) carries an
+  # `#[expect]` with its reason. The helpers build through `ColumnDef::new_with_type`, which is
+  # not refused; review covers it. `allow-invalid` and the canary as for #543 above
+  # (`aster_forge_db_migration`'s `raw_column_canary`).
+  { path = "sea_orm::sea_query::ColumnDef::text", reason = "use aster_forge_db_migration::ddl::large_text (#713)", allow-invalid = true },
+  { path = "sea_orm::sea_query::ColumnDef::string", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm::sea_query::ColumnDef::string_len", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm::sea_query::ColumnDef::char", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm::sea_query::ColumnDef::char_len", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm::sea_query::ColumnDef::json", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
+  { path = "sea_orm::sea_query::ColumnDef::json_binary", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
 ]
 
 # Forge-local (not managed by aster-automation): library error types are thiserror enums and

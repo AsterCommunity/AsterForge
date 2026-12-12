@@ -1,6 +1,6 @@
 //! Frozen: creates `aster_forge_scheduled_tasks` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -33,17 +33,9 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         // key's limits: a reverse-DNS namespace (128), a name (62), and both with the `:` (191).
         .col(binary_key(backend, names::NAMESPACE, 128).not_null())
         .col(binary_key(backend, names::NAME, 62).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::DISPLAY_NAME))
-                .string_len(191)
-                .not_null(),
-        )
+        .col(short_text(names::DISPLAY_NAME, 191).not_null())
         .col(timestamp(backend, names::NEXT_RUN_AT).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::CLAIM_OWNER_ID))
-                .string_len(191)
-                .null(),
-        )
+        .col(short_text(names::CLAIM_OWNER_ID, 191).null())
         .col(timestamp(backend, names::CLAIM_EXPIRES_AT).null())
         .col(timestamp(backend, names::LAST_CLAIMED_AT).null())
         .col(timestamp(backend, names::LAST_FINISHED_AT).null())

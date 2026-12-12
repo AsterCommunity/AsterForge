@@ -1,6 +1,6 @@
 //! Frozen: creates `aster_forge_system_config` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -17,12 +17,8 @@ pub(super) const ENTRY: CreateForgeTable = CreateForgeTable::new(
 );
 
 fn create(backend: DatabaseBackend) -> TableCreateStatement {
-    let string = |column: &'static str, length: u32| {
-        ColumnDef::new(Alias::new(column))
-            .string_len(length)
-            .not_null()
-            .to_owned()
-    };
+    let string =
+        |column: &'static str, length: u32| short_text(column, length).not_null().to_owned();
     Table::create()
         .table(Alias::new(names::TABLE))
         .if_not_exists()
@@ -34,7 +30,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .primary_key(),
         )
         .col(binary_key(backend, names::KEY, 128).not_null())
-        .col(ColumnDef::new(Alias::new(names::VALUE)).text().not_null())
+        .col(value_column())
         .col(string(names::VALUE_TYPE, 32).default("string").to_owned())
         .col(
             ColumnDef::new(Alias::new(names::REQUIRES_RESTART))
@@ -59,5 +55,17 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .big_integer()
                 .null(),
         )
+        .to_owned()
+}
+
+/// The `value` column: `text`, which the store's 65,535-byte cap fits on every backend.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the value stays `text`: the store refuses one over SYSTEM_CONFIG_VALUE_MAX_BYTES (65,535) before it is written, which `text` holds on MySQL (#713)"
+)]
+fn value_column() -> ColumnDef {
+    ColumnDef::new(Alias::new(names::VALUE))
+        .text()
+        .not_null()
         .to_owned()
 }
