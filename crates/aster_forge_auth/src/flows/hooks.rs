@@ -10,9 +10,9 @@ use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
-use super::ResetCredentials;
 use super::link_page::{LinkPage, link_url};
 use crate::AccountId;
+use crate::accounts::lifecycle::ResetCredentials;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
 use crate::verification::LinkSecret;
 use aster_forge_db::transaction::TransactionRef;

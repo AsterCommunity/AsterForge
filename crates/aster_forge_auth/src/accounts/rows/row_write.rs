@@ -34,6 +34,10 @@ pub(in crate::accounts) enum RowWrite<'a> {
     FinishAccessReview,
     /// The account changed its own password: its hash, no change due.
     OwnPassword(&'a PasswordHash),
+    /// A password reset by a mailed link: its hash, no change due, no address pending, the
+    /// address proven now (the row write's `now`, which ends a registration window), and the
+    /// access review due.
+    Reset(&'a PasswordHash),
     /// The address an email change awaits confirmation for, or none.
     PendingEmail(Option<&'a str>),
     /// Another address, nothing pending: proven by its mailbox (`proven_at`), or assumed (an
@@ -118,6 +122,20 @@ pub(in crate::accounts) async fn write(
                 RowWrite::OwnPassword(hash) => update
                     .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
                     .col_expr(Column::MustChangePassword, Expr::value(false)),
+                RowWrite::Reset(hash) => update
+                    .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
+                    .col_expr(Column::MustChangePassword, Expr::value(false))
+                    .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None))
+                    .col_expr(
+                        Column::EmailStanding,
+                        Expr::value(StandingKind::Proven.as_str()),
+                    )
+                    .col_expr(Column::EmailProvenAt, Expr::value(now))
+                    .col_expr(
+                        Column::RegistrationExpiresAt,
+                        Expr::value(Option::<DateTime<Utc>>::None),
+                    )
+                    .col_expr(Column::AccessReviewDue, Expr::value(true)),
             }
         })
         .await?;
@@ -143,6 +161,13 @@ impl RowWrite<'_> {
             }
             Self::FinishAccessReview => account.access_review_due = false,
             Self::OwnPassword(_) => account.password = Password::Set,
+            Self::Reset(_) => {
+                account.password = Password::Set;
+                account.pending_email = false;
+                account.standing = EmailStanding::Proven { at: now };
+                account.registration_expires_at = None;
+                account.access_review_due = true;
+            }
             Self::PendingEmail(address) => account.pending_email = address.is_some(),
             Self::Email {
                 address,

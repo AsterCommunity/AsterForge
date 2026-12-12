@@ -6,6 +6,7 @@ use aster_forge_validation::identity::username::Username;
 use super::audit::AdminAction;
 use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::NewPasswordHash;
+use crate::verification::FoundLink;
 
 /// A change of an account, or an attempt at one. The facts a decision needs that the account's
 /// row doesn't hold (the product's answer, whether a name is free) are fields, unknown until the
@@ -31,6 +32,52 @@ pub enum Event<'a> {
     AcceptInvitation,
     /// A batch of administrative changes (`AccountFlows::administer_in`).
     Administer(AdminBatch<'a>),
+    /// The owner changes their own password (`AccountFlows::change_password`), in the session the
+    /// change came in, which the session lock judged live and recent.
+    ChangeOwnPassword {
+        /// The new password, which met the policy.
+        password: &'a NewPasswordHash,
+    },
+    /// The owner sets a new password by a mailed reset link
+    /// (`AccountFlows::confirm_password_reset`), under the account's lock. The link's facts and
+    /// the policy's are the flow's; the product's admission is asked ([`Need::Admits`]).
+    ConfirmReset {
+        /// The reset link it came by, spent by the reset.
+        link: MailedLink<'a>,
+        /// The new password, which met the policy, once hashed ([`Need::NewPasswordHash`]: a
+        /// link the account no longer takes is refused before any hash).
+        password: Option<&'a NewPasswordHash>,
+        /// Whether the link's address is the account's now.
+        address_matches: bool,
+        /// Whether the policy lets accounts sign in with a password now (read under the lock: a
+        /// link mailed before it was switched off stops working).
+        password_sign_in: bool,
+        /// The product's admission, once asked.
+        admitted: Option<Permission>,
+    },
+    /// The owner activates the account by a mailed activation link and its password
+    /// (`AccountFlows::confirm_activation`), under the account's lock. The link's facts are the
+    /// flow's; the product's admission is asked ([`Need::Admits`]).
+    ConfirmActivation {
+        /// The activation link it came by, spent by the activation.
+        link: MailedLink<'a>,
+        /// Whether the link's address is the account's now.
+        address_matches: bool,
+        /// Whether the account's session version is the one the password passed at.
+        version_matches: bool,
+        /// The product's admission, once asked.
+        admitted: Option<Permission>,
+    },
+    /// A queued mail of `delivery` goes out to the account (the account flows' delivery), under
+    /// the account's lock: whether the account's state takes it, and the product's admission
+    /// ([`Need::Admits`]). The allowance, the link and the mail are the delivery's own, not the
+    /// account's state: a transition writes nothing.
+    Deliver {
+        /// What is mailed.
+        delivery: Delivery,
+        /// The product's admission, once asked.
+        admitted: Option<Permission>,
+    },
     /// An administrator deletes the account (`AccountFlows::delete_account_in`).
     Delete {
         /// What happens to its name.
@@ -81,6 +128,23 @@ pub enum SessionOrigin {
     SignIn,
     /// The first factor of a password reset.
     PasswordReset,
+}
+
+/// The mailed link an event came by (a reset's, an activation's), as the account flows found it
+/// before the lock. Opaque: only the flows find one, and the executor spends it
+/// ([`super::Effects::spend_link`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailedLink<'a>(pub(crate) &'a FoundLink);
+
+/// What a delivery mails ([`Event::Deliver`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// A password reset link.
+    PasswordReset,
+    /// An activation link.
+    Activation,
+    /// The notice that a registration named the account's address.
+    AddressTaken,
 }
 
 /// A product's answer to whether an administrative request may be made
@@ -181,6 +245,12 @@ pub enum Need<'e, 'a> {
     MayReleaseName(Ask<'e, Permission>),
     /// The product's `remove_unactivated_in`.
     RemoveUnactivated(Ask<'e, ExpiredRegistration>),
+    /// The product's profile of the account (`lock_profile_in`: none refuses) and its admission
+    /// of the event's mail flow (`admits_in`).
+    Admits(Ask<'e, Permission>),
+    /// The new password, checked against the policy and hashed: asked once nothing else refuses
+    /// the reset, so a dead link costs no hash ([`Event::ConfirmReset`]).
+    NewPasswordHash(Ask<'e, &'a NewPasswordHash>),
 }
 
 /// A batch of administrative changes and what the flow learned about each.

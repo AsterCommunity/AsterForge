@@ -276,7 +276,7 @@ impl AccountHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _account: &Account,
-        _credentials: crate::flows::ResetCredentials,
+        _credentials: crate::accounts::lifecycle::ResetCredentials,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
         Ok(())
