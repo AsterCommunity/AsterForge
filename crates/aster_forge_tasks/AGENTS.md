@@ -5,14 +5,15 @@ This file supplements [`../../AGENTS.md`](../../AGENTS.md) and applies only to `
 ## Before Making Changes
 
 1. Read `Cargo.toml`, `src/lib.rs`, the target module, and the crate documentation.
-2. For persistence changes, also read `src/scheduled/store.rs`, `src/scheduled/migrations/` and the `ForgeStore` rules in `../aster_forge_db/AGENTS.md`; for lifecycle changes, read `aster_forge_runtime`.
+2. For persistence changes, also read `src/scheduled/store.rs`, `src/queue/store.rs`, `src/migrations/` and the `ForgeStore` rules in `../aster_forge_db/AGENTS.md`; for lifecycle changes, read `aster_forge_runtime`.
 3. Map `claim -> heartbeat/renew -> execute -> persist outcome -> release/retry`, marking every token fence, cancellation point, and crash point.
 
 ## Ownership Boundaries
 
 - This crate owns typed task specs and registries, payload/result codecs, deduplication, steps, claim/heartbeat/lease mechanics, lane concurrency, dispatch and drain, periodic and scheduled runtimes, and component factories.
 - Products own task kinds, business payload and result schemas, concrete processors, SeaORM entities and repositories, runtime configuration, metrics labels, audit, and administration APIs.
-- This crate owns the `aster_forge_scheduled_tasks` table (RFC 0001): the crate-private entity and `ScheduledTaskDbStore` behind `store` (the `ScheduledTaskStore` trait is crate-private, for in-crate test doubles; products use the store's own methods, #640), the frozen migration entries, their names (`src/scheduled/migrations/names.rs`) and the legacy import behind `migrations`. A schema change is an entity change plus a new entry in `src/scheduled/migrations/`, in the same change; released entries never change. Container tests run with `database-container-tests` and create tables only through `migrations()`. Neither feature selects a database TLS backend.
+- This crate owns the task queue's tables `aster_forge_tasks` and `aster_forge_task_lanes` (#695): the crate-private entities, `TaskStore` behind `store` (one executor applies every lifecycle event through `TaskState::next` under the task's row lock and writes the run's columns in the same statement; only the lane's claim builds a `Claim`, after locking the lane row; claims and purges read candidates in keyset pages, never by id lists, and decode each row under its lock: correctness against rows written outside the store comes from the quarantine (`quarantined_at`, set by a claim or purge that cannot decode a row, cleared by a purge's recheck), not from any SQL condition; listings report undecodable rows), the entries in `src/migrations/queue/` and `legacy::import_tasks` behind `migrations`. Nothing but the executor writes a task's status, token or lease.
+- This crate owns the `aster_forge_scheduled_tasks` table (RFC 0001): the crate-private entity and `ScheduledTaskDbStore` behind `store` (the `ScheduledTaskStore` trait is crate-private, for in-crate test doubles; products use the store's own methods, #640), the frozen migration entries, their names (`src/migrations/names.rs`) and the legacy import behind `migrations`. A schema change is an entity change plus a new entry in `src/migrations/`, in the same change; released entries never change. Container tests run with `database-container-tests` and create tables only through `migrations()`. Neither feature selects a database TLS backend.
 
 ## Change Constraints
 
