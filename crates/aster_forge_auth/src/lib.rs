@@ -1,23 +1,25 @@
 //! Product-neutral local session authentication mechanics, one public module per domain. No
-//! feature is on by default: a consumer names what it uses.
+//! feature is on by default: a consumer names what it uses, by the combinations products choose
+//! (#692): `password` (hashing only), `accounts` (the account kernel), with `mfa`, `external` and
+//! `invitations`, and `migrations` for the component that migrates.
 //!
 //! - At the root, what every domain uses: the identifiers ([`AccountId`], [`AccountPublicId`],
 //!   [`SessionVersion`], ...), [`AuthError`], and with `accounts` the lock-order witness of auth
 //!   writes (`AuthTxn`, `AuthConnection`, `stage`) and the table names.
-//! - `credentials` (features `password` and `credentials`): password-hash execution
+//! - `credentials` (features `password` and `accounts`): password-hash execution
 //!   (`PasswordHashRuntime`, all a consumer that only hashes needs), the login failure backoff and
 //!   the one local-password entry point (`CredentialVerifier`).
-//! - `tokens` (feature `tokens`): JWT token contracts and their validation with Forge HMAC; a
-//!   stateless verifier (a gateway, a WebSocket server) needs nothing else. The runtime
-//!   `JwtDomain` selects HS256, HS384, or HS512.
+//! - `tokens` (feature `accounts`): JWT token contracts and their validation with Forge HMAC.
+//!   The runtime `JwtDomain` selects HS256, HS384, or HS512.
 //! - `accounts` (feature `accounts`): the account table and its store, the first lock of every
 //!   auth write; with `migrations`, its migration set and `accounts::import`, the one-time move of
 //!   a product's users into the account table.
 //! - `sessions` and `sign_in` (feature `accounts`): sessions in a Forge-owned table, which only
 //!   the session store signs, refreshes, revokes and lists, and the sign-in between its first and
 //!   second factor.
-//! - `mfa`, `verification` and `flows` (features of the same names): second factors, one-time
-//!   verification tokens and their cooldowns, and the account flows that mail a link.
+//! - `verification` and `flows` (feature `accounts`): one-time verification tokens and their
+//!   cooldowns, and the account flows that mail a link (invitations with `invitations`).
+//! - `mfa` (feature `mfa`): second factors.
 //! - `external` (feature `external`): external sign-in over `aster_forge_external_auth`'s
 //!   provider drivers, and the tables it keeps.
 //!
@@ -53,12 +55,12 @@ pub use shared::{
 pub use shared::{
     AccountId, AccountPublicId, AccountPublicIdError, AuthError, Result, SessionVersion,
 };
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub use shared::{RefreshJti, SessionId};
 
 #[cfg(feature = "password")]
 pub mod credentials;
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 pub mod tokens;
 
 #[cfg(feature = "accounts")]
@@ -71,10 +73,10 @@ pub mod sign_in;
 #[cfg(feature = "mfa")]
 pub mod mfa;
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 pub mod verification;
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 pub mod flows;
 
 #[cfg(feature = "external")]

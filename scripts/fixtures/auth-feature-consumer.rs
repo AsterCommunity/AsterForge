@@ -2,7 +2,7 @@
 //! Exercises each capability without relying on features unified by the Forge workspace.
 
 fn main() {
-    #[cfg(feature = "tokens")]
+    #[cfg(feature = "accounts")]
     jwt::run();
     #[cfg(feature = "password")]
     {
@@ -10,19 +10,19 @@ fn main() {
             "2".parse().unwrap();
         let _runtime = aster_forge_auth::credentials::PasswordHashRuntime::new(concurrency);
     }
-    #[cfg(feature = "credentials")]
+    #[cfg(feature = "accounts")]
     assert!(!aster_forge_auth::credentials::LoginBackoff::disabled().is_enabled());
-    #[cfg(feature = "credentials")]
+    #[cfg(feature = "accounts")]
     assert_eq!(
         aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES,
         aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES
     );
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 mod jwt {
-    // Tokens are issued by the account kernel's sessions (feature `accounts`), so `tokens` alone
-    // verifies: construction works and a token it didn't sign is refused.
+    // Tokens are issued by the account kernel's sessions; the verifier alone: construction works
+    // and a token it didn't sign is refused.
     use aster_forge_auth::tokens::{
         AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtLeeway, JwtVerifier,
     };
