@@ -1,7 +1,7 @@
 use super::SessionVersion;
 use crate::AuthError;
 
-/// Runs in every feature set: the type needs no `tokens`.
+/// Runs in every feature set: the type needs no `accounts`.
 #[test]
 fn versions_advance_and_never_wrap() {
     assert_eq!(

@@ -15,15 +15,19 @@ use aster_forge_auth::credentials::{
     DEFAULT_LOGIN_BACKOFF_MAX_DELAY, DEFAULT_LOGIN_BACKOFF_THRESHOLD, DEFAULT_LOGIN_BACKOFF_WINDOW,
     LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency, PasswordHashRuntime,
 };
+#[cfg(feature = "mfa")]
+use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
+    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::verification::{
-    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
-    CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
+    Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, Lifetime, TokenKeys,
+    TokenTtl,
 };
+#[cfg(feature = "mfa")]
+use aster_forge_auth::verification::{CodeAttempts, CodeDigits, CodePolicy};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,
@@ -153,6 +157,7 @@ impl AccountHooks for Product {
         std::future::ready(Ok(false))
     }
 
+    #[cfg(feature = "external")]
     fn account_created_in(
         &self,
         _txn: TransactionRef<'_>,
@@ -268,6 +273,7 @@ fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
         mail()?,
         mail()?,
         mail()?,
+        #[cfg(feature = "mfa")]
         EmailCodePolicy::new(
             CodePolicy::new(
                 CodeDigits::new::<6>(),

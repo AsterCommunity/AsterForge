@@ -100,7 +100,6 @@ impl FirstFactor {
     /// A password reset just set the account's password, by a mailed link (the account flows'
     /// reset confirmation): one factor, as a password sign-in would be, at the version the reset
     /// moved to. The session it opens is the reset's ([`SessionOrigin::PasswordReset`]).
-    #[cfg(feature = "flows")]
     pub(crate) const fn after_reset(account: &Account) -> Self {
         Self::of(account, Factors::FirstOnly, SessionOrigin::PasswordReset)
     }
@@ -108,7 +107,6 @@ impl FirstFactor {
     /// A registration just created the account with the password the registrant chose (the
     /// account flows' `register_in`, an account that may sign in at once): one factor, as a
     /// password sign-in would be, without hashing the password a second time.
-    #[cfg(feature = "flows")]
     pub(crate) const fn after_registration(account: &Account) -> Self {
         Self::of(account, Factors::FirstOnly, SessionOrigin::SignIn)
     }

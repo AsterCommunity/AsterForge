@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_external_auth_identities` and its indexes. A later change is a
 //! new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeForeignKey, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -74,16 +74,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         // within `MySQL`'s 3072-byte index limit.
         .col(binary_key(backend, names::IDENTITY_NAMESPACE, 512).not_null())
         .col(binary_key(backend, names::SUBJECT, 255).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::EMAIL_SNAPSHOT))
-                .string_len(255)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::DISPLAY_NAME_SNAPSHOT))
-                .string_len(255)
-                .null(),
-        )
+        .col(short_text(names::EMAIL_SNAPSHOT, 255).null())
+        .col(short_text(names::DISPLAY_NAME_SNAPSHOT, 255).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())
         .col(timestamp(backend, names::LAST_LOGIN_AT).null())

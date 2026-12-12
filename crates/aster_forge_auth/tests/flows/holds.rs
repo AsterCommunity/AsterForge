@@ -22,7 +22,7 @@ enum Registered {
 async fn stores_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hooks> {
     let ready = ready_on(db, &world.clock).await;
     let (flows, _worker) = AccountFlows::new(
-        flow_stores(&ready, db),
+        flow_stores(&ready, db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
