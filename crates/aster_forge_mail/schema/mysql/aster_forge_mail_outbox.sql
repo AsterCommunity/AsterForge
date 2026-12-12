@@ -24,7 +24,7 @@ item `sent_at` datetime(6) DEFAULT NULL
 item `state_version` bigint NOT NULL DEFAULT '0'
 item `status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `supersede_key` binary(32) DEFAULT NULL
-item `template_code` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
+item `template_code` varchar(64) NOT NULL
 item `to_address` varchar(255) NOT NULL
 item `to_name` varchar(255) DEFAULT NULL
 item `updated_at` datetime(6) NOT NULL

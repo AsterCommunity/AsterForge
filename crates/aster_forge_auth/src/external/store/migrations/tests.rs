@@ -129,8 +129,7 @@ fn entity_tables() -> [EntityTable; 3] {
                 &[pending_flows::EXPIRES_AT],
             )
             .binary_key(pending_flows::FLOW_HASH)
-            .binary_key(pending_flows::BROWSER_BINDING_HASH)
-            .binary_key(pending_flows::IDENTITY_NAMESPACE),
+            .binary_key(pending_flows::BROWSER_BINDING_HASH),
     ]
 }
 

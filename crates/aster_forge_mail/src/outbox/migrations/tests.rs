@@ -164,7 +164,6 @@ fn mail_outbox_table() -> EntityTable {
         .binary_key(IDEMPOTENCY_KEY)
         .binary_key(names::CLAIMED_BY)
         .binary_key(STATUS)
-        .binary_key(names::TEMPLATE_CODE)
         .index(DUE_INDEX, &[STATUS, NEXT_ATTEMPT_AT, CREATED_AT])
         .index(PROCESSING_INDEX, &[STATUS, CLAIM_STALE_AT, CREATED_AT])
         .index(SENT_AT_INDEX, &[SENT_AT])

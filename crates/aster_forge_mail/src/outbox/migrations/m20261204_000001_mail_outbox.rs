@@ -49,7 +49,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .binary_len(32)
                 .not_null(),
         )
-        .col(binary_key(backend, names::TEMPLATE_CODE, 64).not_null())
+        .col(short_text(names::TEMPLATE_CODE, 64).not_null())
         .col(short_text(names::TO_ADDRESS, 255).not_null())
         .col(short_text(names::TO_NAME, 255).null())
         // A rendered template's variables, up to `MAIL_OUTBOX_PAYLOAD_MAX_BYTES` (the store refuses
