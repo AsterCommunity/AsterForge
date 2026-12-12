@@ -7,9 +7,10 @@
 //!
 //! Every decision is the invitation lifecycle's ([`invitation::next`]) or, for the account the
 //! acceptance creates, the account lifecycle's ([`Event::AcceptInvitation`]). The product keeps
-//! who may invite or revoke (its route's guard, until `AdminRequest::Invite` reaches the
-//! administration hook), what the new account gets (its profile row, written in the acceptance's
-//! transaction) and its address rules (checked before an issue and before an acceptance).
+//! who may invite (its [`AccountHooks::may_administer_in`], [`AdminRequest::Invite`]) and who may
+//! revoke (its route's guard: a revocation only takes access away), what the new account gets (its
+//! profile row, written in the acceptance's transaction) and its address rules (checked before an
+//! issue and before an acceptance).
 
 use std::future::Future;
 
