@@ -172,9 +172,8 @@ impl<'t, S> NewlyCreated<'t, S> {
 }
 
 /// Who made an administrative request, once judged (`AccountStore::lock_for_admin`, the account
-/// flows' creation): the product's `AccountHooks::may_administer_in` gets it, and
-/// [`AdminHeld::actor`] names it. The judged id only, never the proof (`sessions::Actor` is the
-/// request's, with its session).
+/// flows' creation): the product's `AccountHooks::may_administer_in` gets it. The judged id only,
+/// never the proof (`sessions::Actor` is the request's, with its session).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminActor {
     /// A signed-in administrator, whose session was judged under the lock and whose account is
