@@ -2230,10 +2230,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `sign_out` revokes the session the access cookie names or, the access token expired, the one the
   refresh cookie names (#732), and clears the cookies; `check_source` covers unsafe requests no
   session authenticates (a sign-in form). `CookieTransport` becomes `CookieTransport::new(
-  CookieScheme::{Https, PlainHttp}, prefix)`: every Forge cookie (the external sign-in's and the
-  pending sign-in's too) is named with the product's prefix, since cookies do not isolate by port;
+  &public_origins, prefix)`: HTTPS (`__Host-`, `Secure`) only when every configured public origin
+  is `https`, plain HTTP when any is `http` or none is configured yet; decided from the public URL
+  browsers use, never the listener's `aster_forge_utils::net::Scheme` (behind a TLS-terminating
+  proxy the listener is HTTP and the cookies must still be `Secure`). Every Forge cookie (the
+  external sign-in's and the pending sign-in's too) is named with the product's prefix, since
+  cookies do not isolate by port;
   `response_headers` adds `Cache-Control: no-store` (`NO_STORE`) to every response carrying them.
-  Over `PlainHttp` the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are
+  Over plain HTTP the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are
   the same. `aster_forge_middleware::csrf` and its Actix and Axum adapters are removed: the source
   check (`OwnOrigin`, `RequestSourceMode`) moved into `aster_forge_auth::browser`, and products
   call `BrowserSessions` instead of `ensure_double_submit_token`, `ensure_request_source_allowed`

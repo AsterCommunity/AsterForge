@@ -152,7 +152,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 ### 浏览器会话传输（`browser`，#734）
 
-产品启动时建一个 `BrowserSessions::new(sessions, BrowserSessionPolicy { transport, own_origin, trusted_origins })`。`transport` 是 `CookieTransport::new(CookieScheme::{Https, PlainHttp}, prefix)`：`prefix` 是产品自己的 cookie 名前缀（`ygg`、`drive`），启动时校验（非空的 RFC 6265 token），因为 cookie 不按端口隔离，同一主机上的两个产品只能靠名字分开；外部登录和待定登录的 cookie 也带这个前缀。每个请求把原样的头交给 Forge（`BrowserRequest { method, cookie_headers, host, origin, referer, sec_fetch_site, csrf_token, authorization }`，`host` 是 `Host` 头或 URI authority，从不读 `Forwarded`/`X-Forwarded-*`）：
+产品启动时建一个 `BrowserSessions::new(sessions, BrowserSessionPolicy { transport, own_origin, trusted_origins })`。`transport` 是 `CookieTransport::new(&public_origins, prefix)`：配置的公开地址全是 `https` 时 cookie 带 `__Host-` 和 `Secure`，有任何一个是 `http`、或还没配置（刚装好）时按纯 HTTP（`Secure` cookie 不会发给 `http` 的地址）；它看的是浏览器用的公开地址，不是进程监听的 `aster_forge_utils::net::Scheme`：TLS 在代理终止时，监听是 HTTP、浏览器用 HTTPS，cookie 必须按 HTTPS，所以两者各自存在；公开地址改了就重建。`prefix` 是产品自己的 cookie 名前缀（`ygg`、`drive`），启动时校验（非空的 RFC 6265 token），因为 cookie 不按端口隔离，同一主机上的两个产品只能靠名字分开；外部登录和待定登录的 cookie 也带这个前缀。每个请求把原样的头交给 Forge（`BrowserRequest { method, cookie_headers, host, origin, referer, sec_fetch_site, csrf_token, authorization }`，`host` 是 `Host` 头或 URI authority，从不读 `Forwarded`/`X-Forwarded-*`）：
 
 - **认证**：`authenticate(&request) -> BrowserAuth::{Cookie(LiveRequest), Bearer(LiveRequest), Anonymous, Refused(BrowserRefusal)}`。access cookie 优先于 `Authorization: Bearer`（cookie 死了也不退回 Bearer）；带 cookie 的不安全方法（GET/HEAD/OPTIONS/TRACE 以外）先做来源校验（`RequestSourceMode::OptionalWhenPresent`：有 `Origin`/`Referer`/`Sec-Fetch-Site` 就必须可信），再做 double-submit（CSRF cookie 等于 `X-CSRF-Token` 头，常量时间比较）。`BrowserRefusal::{CsrfMissing, CsrfInvalid, UntrustedSource, MalformedSource}` 答 403；DEBUG 日志只记具体检查名，不记头的值或 token。Bearer 不查 CSRF（页面不能让浏览器带它）。
 - **没有会话的写请求**（登录表单、外部登录的步骤）：`check_source(&request, RequestSourceMode::Required)`。
@@ -161,7 +161,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 - **登出**（#732）：`sign_out(&request) -> Answered<SignOut::{Revoked, NothingLive, Rejected(BrowserRefusal)}>`：带会话 cookie 时先校验；按 access token 找会话，access 过期了就按 refresh token（各自验签、在各自的有效期内），锁账号后吊销那一行，之后它的 refresh token 被拒；无论找没找到都清三个 cookie。写库失败返回错误，cookie 保留，客户端重试。
 - **吊销当前会话、删除账号**：`cleared()` 给出清三个 cookie 的 intent。
 - **写响应**：`transport.response_headers(&answered.cookies)` 给出每个 `Set-Cookie` 再加 `Cache-Control: no-store`（RFC 9111 允许共享缓存存带 `Set-Cookie` 的响应）；把凭据放在响应体里的回答（launcher 的 bearer JSON）由产品自己设 `NO_STORE`。
-- **纯 HTTP**（`CookieScheme::PlainHttp`，由部署方选择，比如局域网安装）：cookie 名不带 `__Host-`、不带 `Secure`，`HttpOnly`、`SameSite` 和全部 CSRF 校验不变；失去的是 `__Host-` 防兄弟子域种 cookie 的保证。
+- **纯 HTTP**（公开地址里有 `http`，由部署方选择，比如局域网安装）：cookie 名不带 `__Host-`、不带 `Secure`，`HttpOnly`、`SameSite` 和全部 CSRF 校验不变；失去的是 `__Host-` 防兄弟子域种 cookie 的保证。
 - **升级**：cookie 名（带前缀和 `__Host-`）和 refresh 的 `Path`（`/api/v1/auth` 变成 `/`，`__Host-` 要求 `Path=/`）都变了，旧 cookie 被忽略，升级后每个用户重新登录一次。
 
 ## 授权与错误边界

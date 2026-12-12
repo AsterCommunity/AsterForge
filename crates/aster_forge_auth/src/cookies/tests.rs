@@ -6,14 +6,26 @@ const KIND: CookieKind = CookieKind::new("test-kind", Reach::Server);
 /// The lifetime the tests set their cookies for.
 const FIVE_MINUTES: Duration = Duration::from_mins(5);
 
+/// The public origins setting of `list`.
+fn origins(list: &[&str]) -> PublicSiteOrigins {
+    let json = format!(
+        "[{}]",
+        list.iter()
+            .map(|origin| format!("\"{origin}\""))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    json.parse().expect("origins")
+}
+
 /// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
 pub(crate) fn https() -> CookieTransport {
-    CookieTransport::new(CookieScheme::Https, "aster-forge").expect("a token")
+    CookieTransport::new(&origins(&["https://forge.example.com"]), "aster-forge").expect("a token")
 }
 
 /// As [`https`], over plain HTTP.
 pub(crate) fn plain_http() -> CookieTransport {
-    CookieTransport::new(CookieScheme::PlainHttp, "aster-forge").expect("a token")
+    CookieTransport::new(&origins(&["http://forge.example.com"]), "aster-forge").expect("a token")
 }
 
 #[test]
@@ -114,7 +126,7 @@ fn only_a_suffix_forge_could_write_is_read() {
 
 #[test]
 fn a_product_prefix_names_its_cookies_and_reads_only_them() {
-    let ygg = CookieTransport::new(CookieScheme::Https, "ygg").expect("a token");
+    let ygg = CookieTransport::new(&origins(&["https://ygg.example.com"]), "ygg").expect("a token");
     assert_eq!(
         ygg.render(&KIND.set(None, "v", FIVE_MINUTES)).as_str(),
         "__Host-ygg-test-kind=v; Max-Age=300; Path=/; HttpOnly; SameSite=Lax; Secure"
@@ -124,7 +136,7 @@ fn a_product_prefix_names_its_cookies_and_reads_only_them() {
     assert_eq!(CookieHeaders::new(&headers, ygg).one(KIND), Some("ygg"));
     for prefix in ["", "a b", "a;b", "a=b", "ä"] {
         assert_eq!(
-            CookieTransport::new(CookieScheme::Https, prefix),
+            CookieTransport::new(&origins(&["https://ygg.example.com"]), prefix),
             Err(CookiePrefixError),
             "{prefix:?}"
         );
@@ -156,5 +168,27 @@ fn a_response_with_cookies_is_not_stored() {
     assert_eq!(
         headers.last().map(|(_, value)| value.as_str()),
         Some(NO_STORE)
+    );
+}
+
+#[test]
+fn the_transport_is_https_only_when_every_public_origin_is() {
+    let secure = |list: &[&str]| {
+        CookieTransport::new(&origins(list), "p")
+            .expect("a token")
+            .render(&KIND.set(None, "v", FIVE_MINUTES))
+            .as_str()
+            .ends_with("; Secure")
+    };
+    assert!(secure(&["https://a.example"]));
+    assert!(secure(&["https://a.example", "https://b.example"]));
+    assert!(
+        !secure(&["https://a.example", "http://192.168.1.10:8080"]),
+        "a Secure cookie is never sent to the plain-HTTP origin"
+    );
+    assert!(!secure(&["http://lan.box"]));
+    assert!(
+        !secure(&[]),
+        "nothing configured yet: sign-in works either way"
     );
 }

@@ -8,8 +8,8 @@
 //!
 //! Every cookie here is `SameSite=Lax` and `Path=/`, and `HttpOnly` except the session's CSRF
 //! token, which the page's script reads to send it back as a header. Over
-//! [`CookieScheme::Https`] it is `Secure` and named with the `__Host-` prefix, so no subdomain or
-//! other path can set it. Over [`CookieScheme::PlainHttp`], the operator's choice (a LAN install),
+//! HTTPS it is `Secure` and named with the `__Host-` prefix, so no subdomain or other path can set
+//! it. Over plain HTTP, the operator's choice (a LAN install),
 //! it is neither: browsers drop `Secure` cookies over plain HTTP, and `__Host-` requires `Secure`,
 //! so a sibling subdomain can plant one. Every name starts with the product's own prefix
 //! ([`CookieTransport::new`]): cookies do not isolate by port, so two products on one host keep
@@ -17,24 +17,33 @@
 
 use std::time::Duration;
 
-/// How browsers reach the product, chosen once at startup from its public URL.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CookieScheme {
-    /// Over HTTPS: cookies are `Secure` and carry the `__Host-` prefix.
-    Https,
-    /// Plain HTTP, the operator's choice (a LAN install, say): cookies are neither `Secure` nor
-    /// `__Host-`, so the prefix's guarantees are lost: a sibling subdomain or another path could
-    /// set them, and they travel in clear.
-    PlainHttp,
-}
+use aster_forge_utils::url::PublicSiteOrigins;
 
-/// The product's cookie transport, chosen once at startup: how browsers reach it, and the
-/// prefix its cookie names start with. The one answer for every cookie Forge's flows set
-/// ([`Self::render`]) and read ([`CookieHeaders::new`]).
+/// The product's cookie transport: whether the URLs browsers use are HTTPS, and the prefix its
+/// cookie names start with. The one answer for every cookie Forge's flows set ([`Self::render`])
+/// and read ([`CookieHeaders::new`]).
+///
+/// It is decided from the product's configured public origins, never from the listener: behind a
+/// TLS-terminating proxy (the common deployment) the process listens on plain HTTP
+/// (`aster_forge_utils::net::Scheme::Http`, the listener's own TLS state, which the
+/// client-address middleware needs) while browsers reach it over HTTPS, and its cookies must be
+/// `Secure` and `__Host-`. The two answer different questions, so both exist; deriving this one
+/// from the listener would drop both attributes on every proxied HTTPS install.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CookieTransport {
-    scheme: CookieScheme,
+    scheme: Scheme,
     prefix: &'static str,
+}
+
+/// Whether browsers reach the product over HTTPS on every configured origin.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scheme {
+    /// Cookies are `Secure` and carry the `__Host-` prefix.
+    Https,
+    /// Plain HTTP on some origin, the operator's choice: cookies are neither `Secure` nor
+    /// `__Host-` (browsers drop `Secure` cookies over plain HTTP, and `__Host-` requires it), so
+    /// the prefix's guarantees are lost and they travel in clear.
+    PlainHttp,
 }
 
 /// [`CookieTransport::new`] refused the prefix: the product does not start.
@@ -43,17 +52,33 @@ pub struct CookieTransport {
 pub struct CookiePrefixError;
 
 impl CookieTransport {
-    /// The transport of a product reached over `scheme`, its cookies named
+    /// The transport of a product whose browsers use `public_origins`, its cookies named
     /// `[__Host-]<prefix>-<kind>[-<suffix>]` (`prefix` is the product's: `ygg`, `drive`).
+    ///
+    /// HTTPS only when every configured origin is `https`: a cookie must work on each of them,
+    /// and a `Secure` one is never sent over a plain `http` origin. No origin configured yet (a
+    /// fresh install, before the admin sets the public URL) is plain HTTP too, so sign-in works
+    /// whichever way the browser came; configuring an `https` origin restores both attributes.
+    /// Built from the current setting: build it again when the public origins change.
     ///
     /// # Errors
     ///
     /// [`CookiePrefixError`] when `prefix` is empty or not an RFC 6265 token (a control
     /// character, a space, or one of `()<>@,;:\"/[]?={}`).
-    pub fn new(scheme: CookieScheme, prefix: &'static str) -> Result<Self, CookiePrefixError> {
+    pub fn new(
+        public_origins: &PublicSiteOrigins,
+        prefix: &'static str,
+    ) -> Result<Self, CookiePrefixError> {
         if prefix.is_empty() || !prefix.bytes().all(is_token_byte) {
             return Err(CookiePrefixError);
         }
+        let origins = public_origins.as_slice();
+        let scheme =
+            if !origins.is_empty() && origins.iter().all(|origin| origin.starts_with("https://")) {
+                Scheme::Https
+            } else {
+                Scheme::PlainHttp
+            };
         Ok(Self { scheme, prefix })
     }
 
@@ -70,8 +95,8 @@ impl CookieTransport {
             Reach::Script => "",
         };
         let secure = match self.scheme {
-            CookieScheme::Https => "; Secure",
-            CookieScheme::PlainHttp => "",
+            Scheme::Https => "; Secure",
+            Scheme::PlainHttp => "",
         };
         SetCookie(format!(
             "{name}={value}; Max-Age={max_age}; Path=/{http_only}; SameSite=Lax{secure}"
@@ -93,8 +118,8 @@ impl CookieTransport {
     /// The name of a cookie of `kind`, with `suffix` for a kind of one cookie per flow.
     fn name(self, kind: CookieKind, suffix: Option<&str>) -> String {
         let host = match self.scheme {
-            CookieScheme::Https => "__Host-",
-            CookieScheme::PlainHttp => "",
+            Scheme::Https => "__Host-",
+            Scheme::PlainHttp => "",
         };
         match suffix {
             Some(suffix) => format!("{host}{}-{}-{suffix}", self.prefix, kind.base),
