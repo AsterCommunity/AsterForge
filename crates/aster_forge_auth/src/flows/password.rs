@@ -184,8 +184,7 @@ impl<H: AccountHooks> Inner<H> {
             .verify(&account, request.current, request.source)
             .await?
         {
-            PasswordCheck::Verified(verified)
-                if verified.account().account().id() == account.id() => {}
+            PasswordCheck::Verified(verified) if verified.id() == account.id() => {}
             PasswordCheck::Verified(_) | PasswordCheck::Unparsable => {
                 return Ok(PasswordChange::SignInAgain);
             }

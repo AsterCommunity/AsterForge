@@ -282,7 +282,11 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     LoginStore::replace_hash(&store, &login_before, &hash("pw").await)
         .await
         .expect("replace");
-    assert_eq!(stored_hash(&db, alice.id()).await, before, "nothing replaced");
+    assert_eq!(
+        stored_hash(&db, alice.id()).await,
+        before,
+        "nothing replaced"
+    );
     assert!(
         store.any_ever_in(&db).await.expect("any"),
         "first-run setup is not offered again"

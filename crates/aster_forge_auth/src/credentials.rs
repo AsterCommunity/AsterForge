@@ -33,13 +33,13 @@ pub use verifier::NewPasswordError;
 #[cfg(feature = "accounts")]
 pub use verifier::NewPasswordHash;
 #[cfg(feature = "accounts")]
+pub use verifier::{Admission, Admitted, LoginStore};
+#[cfg(feature = "accounts")]
 pub use verifier::{
     CredentialAccount, CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejection,
     CredentialRejectionReason, CredentialVerifier, DEFAULT_MAX_IDENTIFIER_BYTES,
     DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };
-#[cfg(feature = "accounts")]
-pub use verifier::{Admission, Admitted, LoginStore};
 
 #[cfg(feature = "accounts")]
 pub use crate::shared::setting::{

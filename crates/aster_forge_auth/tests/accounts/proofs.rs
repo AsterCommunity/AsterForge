@@ -163,10 +163,8 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
             panic!("{login} with the right password");
         };
         assert_eq!(credential.account().account(), &alice);
-        let Admission::Admitted(admitted) = verifier
-            .admit(credential, &store)
-            .await
-            .expect("admit")
+        let Admission::Admitted(admitted) =
+            verifier.admit(credential, &store).await.expect("admit")
         else {
             panic!("{login}: alice may sign in");
         };

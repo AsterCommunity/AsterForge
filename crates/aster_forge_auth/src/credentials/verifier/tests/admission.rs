@@ -20,12 +20,16 @@ impl LoginStore<Account> for Store {
         Ok(account.disabled.then_some("disabled"))
     }
 
-    async fn replace_hash(&self, account: &Account, new: &PasswordHash) -> Result<(), Infallible> {
+    fn replace_hash(
+        &self,
+        account: &Account,
+        new: &PasswordHash,
+    ) -> impl std::future::Future<Output = Result<(), Infallible>> + Send {
         self.replaced
             .lock()
             .unwrap()
             .push((account.id, new.as_str().to_owned()));
-        Ok(())
+        std::future::ready(Ok(()))
     }
 }
 
@@ -40,13 +44,23 @@ async fn verifier(memory_kib: u32) -> CredentialVerifier<UsernamePolicy> {
     .unwrap()
 }
 
-/// Account `id` named `name`, with "right horse" stored at m=8.
-fn account(id: u32, name: &str, disabled: bool) -> Account {
+/// Alice, enabled, with "right horse" stored at m=8.
+fn alice() -> Account {
     Account {
-        id,
-        login: name.into(),
-        disabled,
+        id: 1,
+        login: "alice".into(),
+        disabled: false,
         hash: Some(hash_password("right horse", &policy(8)).unwrap()),
+    }
+}
+
+/// Dora, disabled, with the same password.
+fn dora() -> Account {
+    Account {
+        id: 2,
+        login: "dora".into(),
+        disabled: true,
+        ..alice()
     }
 }
 
@@ -100,7 +114,7 @@ async fn admit(
 async fn an_admitted_login_replaces_an_outdated_hash() {
     let verifier = verifier(16).await;
     let store = Arc::new(Store::default());
-    let accepted = accepted(&verifier, account(1, "alice", false)).await;
+    let accepted = accepted(&verifier, alice()).await;
     assert!(format!("{accepted:?}").contains("needs_rehash: true"));
     let (admission, hashes) = admit(&verifier, accepted, &store).await;
     let Admission::Admitted(admitted) = admission else {
@@ -116,7 +130,10 @@ async fn an_admitted_login_replaces_an_outdated_hash() {
         .verify_password("right horse", new)
         .await
         .unwrap();
-    assert!(check.is_valid() && !check.needs_rehash(), "the verified password, now current");
+    assert!(
+        check.is_valid() && !check.needs_rehash(),
+        "the verified password, now current"
+    );
 }
 
 /// A refused login hashes nothing and writes nothing, its hash outdated or not: a refused
@@ -126,7 +143,7 @@ async fn a_refused_admission_never_hashes_or_writes() {
     for memory_kib in [8, 16] {
         let verifier = verifier(memory_kib).await;
         let store = Arc::new(Store::default());
-        let accepted = accepted(&verifier, account(2, "dora", true)).await;
+        let accepted = accepted(&verifier, dora()).await;
         let (admission, hashes) = admit(&verifier, accepted, &store).await;
         assert!(
             matches!(admission, Admission::Refused("disabled")),
@@ -142,7 +159,7 @@ async fn a_refused_admission_never_hashes_or_writes() {
 async fn a_current_hash_is_kept() {
     let verifier = verifier(8).await;
     let store = Arc::new(Store::default());
-    let accepted = accepted(&verifier, account(1, "alice", false)).await;
+    let accepted = accepted(&verifier, alice()).await;
     let (admission, hashes) = admit(&verifier, accepted, &store).await;
     assert!(matches!(admission, Admission::Admitted(_)), "{admission:?}");
     assert_eq!(hashes, 0);
