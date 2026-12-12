@@ -2324,7 +2324,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   - scheduled tasks `claim_owner_id`;
   - external sign-in pending flows `identity_namespace`.
 
-  The tables are unreleased, so their original migration entries change in place, and the schema snapshots are regenerated on all three backends. Each schema test checks, through the new `aster_forge_db_migration::testing::assert_columns_compare_bytes`, that on MySQL a value differing only in case or trailing spaces no longer compares equal.
+  The tables are unreleased, so their original migration entries change in place, and the schema snapshots are regenerated on all three backends. Each crate's schema test declares the columns with `EntityTable::binary_key`, so on MySQL it requires their byte-exact collation (`ddl::binary_key`'s comparison is tested once in `aster_forge_db_migration`).
 
 - **Clippy refuses sea-query's raw column type builders in Forge (#713)** — `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}` and sea-orm-migration's `schema` shorthands that call them (`string`, `text`, `char`, `json`, `json_binary` with their `_len`/`_null`/`_uniq` forms) are Forge-local `disallowed-methods` entries, with a canary test in `aster_forge_db_migration` (`raw_column_canary`) that fails clippy if an entry stops resolving. A column's type comes from an `aster_forge_db_migration::ddl` helper.
   - The unreleased Forge entries that used `string_len` (audit, mail, config, tasks' scheduled tasks, auth's verification tokens and external sign-in tables) now use `ddl::short_text`. Their DDL is unchanged: the schema snapshots are identical on all three backends.

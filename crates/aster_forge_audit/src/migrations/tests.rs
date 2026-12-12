@@ -4,8 +4,7 @@
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
 use aster_forge_db_migration::testing::{
-    EntityTable, assert_columns_compare_bytes, assert_forge_identifiers,
-    assert_schema_equals_entities,
+    EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_test::database::TestDatabase;
@@ -178,12 +177,6 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         &expected_db,
         ForgeMigrations::new(),
         [audit_table()],
-    )
-    .await;
-    assert_columns_compare_bytes(
-        &migrated_db,
-        names::TABLE,
-        &[names::ACTION, names::ENTITY_TYPE],
     )
     .await;
     migrated_db.close().await.expect("close");
