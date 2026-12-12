@@ -5,7 +5,7 @@ use crate::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::accounts::{Account, AccountStore, AdminActor, EmailStanding};
+use crate::accounts::{Account, AccountStore, AdminActor, DeletedAccount, EmailStanding};
 use crate::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
@@ -13,7 +13,7 @@ use crate::credentials::{
 use crate::flows::EmailCodePolicy;
 use crate::flows::{
     AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
+    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::Flow;
@@ -141,6 +141,7 @@ impl AccountHooks for Product {
     type Error = Failed;
     type Profile = ();
     type Context = &'static str;
+    type PurgeEffects = ();
 
     async fn lock_profile_in(
         &self,
@@ -239,6 +240,17 @@ impl AccountHooks for Product {
     ) -> Result<(), Failed> {
         held_across_an_await().await;
         Ok(())
+    }
+
+    fn purge_effects(&self) {}
+
+    fn purge_deleted_in(
+        &self,
+        _txn: TransactionRef<'_>,
+        _account: &DeletedAccount,
+        (): &mut (),
+    ) -> impl Future<Output = Result<PurgeStep, Failed>> + Send {
+        std::future::ready(Ok(PurgeStep::Done))
     }
 
     async fn admits_new_address_in(
@@ -397,6 +409,7 @@ async fn migrate_at(db: &DatabaseConnection, clock: Arc<dyn TimeSource>) -> Forg
             .extend(crate::verification::migrations())
             .extend(aster_forge_mail::migrations())
             .extend(aster_forge_audit::migrations())
+            .extend(aster_forge_tasks::migrations())
             .extend(crate::external::store::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
@@ -562,6 +575,14 @@ async fn flows_on(
         product.clone(),
         flow_policy(usernames, r#"["https://accounts.example.test"]"#),
         TaskWakeup::default(),
+        aster_forge_tasks::TaskQueue::new(
+            aster_forge_tasks::TaskStore::connect(
+                ready,
+                aster_forge_utils::id::RuntimeId::generate(),
+            )
+            .expect("task store"),
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test"),
+        ),
     );
     ExternalFlows::new(
         ExternalStores::connect(ready).expect("external stores"),

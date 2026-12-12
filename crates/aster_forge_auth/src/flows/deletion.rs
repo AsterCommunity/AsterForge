@@ -48,13 +48,14 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// under the locks (a refusal is only audited). Then in the lock order: the account's sessions
     /// and pending sign-ins, its second factors, its allowance slots, its links and codes, the
     /// product's credentials ([`AccountHooks::remove_credentials_in`]) and the product's own step 1
-    /// ([`AccountHooks::account_deleted_in`]: public access closed, the purge task recorded), then
-    /// the row marked deleted (what signs in or reaches it cleared, the status disabled), keeping
-    /// or releasing the name, and the audit ([`AccountEvent::Administered`] with
-    /// [`AdminAction::Delete`], naming the account as it was before). No mail. Any error rolls all
-    /// of it back, so the purge task commits with the deletion or neither does. The row
-    /// stays for the keys that point at it; the product's purge task then removes the content in
-    /// batches, each under `AccountStore::lock_deleted`, and deletes its profile row last.
+    /// ([`AccountHooks::account_deleted_in`]: public access closed), the account purge queued in
+    /// the product's task queue ([`AccountPurge`](super::AccountPurge)), then the row marked
+    /// deleted (what signs in or reaches it cleared, the status disabled), keeping or releasing
+    /// the name, and the audit ([`AccountEvent::Administered`] with [`AdminAction::Delete`],
+    /// naming the account as it was before). No mail. Any error rolls all of it back, so the purge
+    /// commits with the deletion or neither does; wake the queue after the commit. The row stays
+    /// for the keys that point at it; the purge then removes the content in batches, each under
+    /// `AccountStore::lock_deleted`, through [`AccountHooks::purge_deleted_in`].
     ///
     /// # Errors
     ///

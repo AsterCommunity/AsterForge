@@ -569,6 +569,7 @@ async fn confirm_while_held(
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        world.tasks.clone(),
     );
     let switch = confirming.clone();
     let session = Session::of(&confirm_db).await.unwrap().expect("not SQLite");
@@ -672,6 +673,7 @@ pub(super) async fn two_confirmations_of_one_link_reset_once(backend: Backend) {
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
             world.mail_wakeup.clone(),
+            world.tasks.clone(),
         );
         sessions.push(Session::of(&confirm_db).await.unwrap().expect("not SQLite"));
         tasks.push((confirming, confirm_db));

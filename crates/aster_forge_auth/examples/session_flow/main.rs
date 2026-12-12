@@ -164,7 +164,8 @@ fn flow_migrations() -> ForgeMigrations {
         .extend(aster_forge_auth::accounts::migrations())
         .extend(aster_forge_auth::verification::migrations())
         .extend(aster_forge_mail::migrations())
-        .extend(aster_forge_audit::migrations());
+        .extend(aster_forge_audit::migrations())
+        .extend(aster_forge_tasks::migrations());
     #[cfg(feature = "external")]
     let migrations = migrations.extend(aster_forge_auth::external::store::migrations());
     migrations

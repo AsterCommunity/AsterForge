@@ -144,10 +144,17 @@ struct Record {
     credentials_removed: Mutex<Vec<AccountId>>,
     /// Accounts the product ran its step 1 of a deletion for, as `account_deleted_in` was asked.
     deleted: Mutex<Vec<AccountId>>,
-    /// `account_deleted_in` records the purge task in `product_purge_tasks`.
-    purge_table: std::sync::atomic::AtomicBool,
-    /// `account_deleted_in` fails after recording the purge task.
+    /// `account_deleted_in` fails.
     fail_deletion: std::sync::atomic::AtomicBool,
+    /// Rows of `product_content` one purge batch deletes; 0 when the test made no such table.
+    purge_batch: AtomicU32,
+    /// Purge batches that fail after deleting their rows, retryably, before the next succeeds.
+    failing_purges: AtomicU32,
+    /// Each purge batch's deleted ids, with whether its transaction committed, as its effects
+    /// saw them.
+    purged: Mutex<Vec<(Vec<i64>, bool)>>,
+    /// The deleted accounts `purge_deleted_in` was asked for.
+    purge_calls: Mutex<Vec<AccountId>>,
     /// The account each administrative audit named while live, with its status, for the
     /// deletion's audit.
     audited_live: Mutex<Vec<(AdminAction, AccountStatus)>>,
@@ -368,7 +375,8 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
         .extend(aster_forge_auth::accounts::migrations())
         .extend(aster_forge_auth::verification::migrations())
         .extend(aster_forge_mail::migrations())
-        .extend(aster_forge_audit::migrations());
+        .extend(aster_forge_audit::migrations())
+        .extend(aster_forge_tasks::migrations());
     // Second factors with feature `mfa`; without it the product has none (`NoSecondFactors`,
     // which refuses a database with the MFA tables).
     #[cfg(feature = "mfa")]
@@ -417,6 +425,8 @@ struct World {
     hooks: Hooks,
     /// The outbox consumer's wakeup the flows notify.
     mail_wakeup: TaskWakeup,
+    /// The product's task queue, where a deletion queues the account purge.
+    tasks: aster_forge_tasks::TaskQueue,
     /// The second-factor step: the MFA store with feature `mfa`, none without (the products'
     /// two shapes; `NoSecondFactors` refuses a database with the MFA tables).
     second_factors: SecondFactors,
@@ -435,6 +445,11 @@ async fn world(db: DatabaseConnection) -> World {
             .await
             .expect("no second factors"),
     );
+    let tasks = aster_forge_tasks::TaskQueue::new(
+        aster_forge_tasks::TaskStore::connect(&ready, aster_forge_utils::id::RuntimeId::generate())
+            .expect("task store"),
+        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test"),
+    );
     World {
         second_factors,
         credentials: verifier(&clock).await,
@@ -446,6 +461,7 @@ async fn world(db: DatabaseConnection) -> World {
         ready,
         hooks: Hooks::default(),
         mail_wakeup: TaskWakeup::default(),
+        tasks,
     }
 }
 
@@ -520,6 +536,7 @@ impl World {
             self.hooks.clone(),
             policy,
             self.mail_wakeup.clone(),
+            self.tasks.clone(),
         )
     }
 
@@ -932,6 +949,8 @@ mod email_change_more;
 mod email_codes;
 #[path = "flows/events.rs"]
 mod events;
+#[path = "flows/purge.rs"]
+mod purge;
 use events::every_event;
 #[path = "flows/holds.rs"]
 mod holds;

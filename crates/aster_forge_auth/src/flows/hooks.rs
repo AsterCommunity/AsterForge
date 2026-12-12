@@ -11,9 +11,9 @@ use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
 use super::link_page::{LinkPage, link_url};
+use super::purge::PurgeStep;
 use crate::AccountId;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
-use super::purge::PurgeStep;
 use crate::verification::LinkSecret;
 use aster_forge_db::transaction::{TransactionEffects, TransactionRef};
 

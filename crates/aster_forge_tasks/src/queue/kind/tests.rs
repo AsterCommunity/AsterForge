@@ -20,6 +20,7 @@ fn names_keep_their_wire_value() {
 
 #[test]
 fn kind_names_may_be_reverse_dns() {
+    const KIND: TaskKindName = TaskKindName::new("com.astercosm.forge.auth.account_purge");
     for name in [
         "a",
         "texture_preview_generate",
@@ -35,6 +36,5 @@ fn kind_names_may_be_reverse_dns() {
     ] {
         assert!(!is_kind_name(name), "{name}");
     }
-    const KIND: TaskKindName = TaskKindName::new("com.astercosm.forge.auth.account_purge");
     assert_eq!(KIND.as_str(), "com.astercosm.forge.auth.account_purge");
 }

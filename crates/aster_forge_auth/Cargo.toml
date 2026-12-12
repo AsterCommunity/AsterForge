@@ -163,7 +163,7 @@ accounts = [
     "dep:aster_forge_mail",
     "aster_forge_mail/store",
     "dep:aster_forge_tasks",
-    "aster_forge_tasks/runtime",
+    "aster_forge_tasks/store",
     "dep:aster_forge_validation",
     "dep:base64",
     "dep:chrono",
@@ -226,7 +226,8 @@ aster_forge_db_migration = { workspace = true, optional = true }
 aster_forge_logging.workspace = true
 # The account flows queue their link mail in the Forge outbox (no SMTP: no TLS backend here).
 aster_forge_mail = { workspace = true, optional = true }
-# The outbox consumer's wakeup, notified after a delivery commits its mail.
+# The outbox consumer's wakeup, notified after a delivery commits its mail, and the task queue a
+# deletion queues the account purge in.
 aster_forge_tasks = { workspace = true, optional = true }
 # Bounded settings are `aster_forge_utils::setting::Bounded` values, deserialized from product
 # configuration.
@@ -262,7 +263,7 @@ aster_forge_external_auth = { workspace = true, features = ["oauth2"] }
 aster_forge_audit = { workspace = true, features = ["migrations"] }
 aster_forge_mail = { workspace = true, features = ["migrations"] }
 # `TaskWakeup::observe`, to see that a delivery woke the outbox consumer.
-aster_forge_tasks = { workspace = true, features = ["test-support"] }
+aster_forge_tasks = { workspace = true, features = ["migrations", "test-support"] }
 # `CapturedLogs`, for the decision events.
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 aster_forge_utils = { workspace = true, features = ["test-support"] }

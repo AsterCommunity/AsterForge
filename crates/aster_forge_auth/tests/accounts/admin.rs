@@ -130,11 +130,22 @@ pub(super) async fn an_administrator_is_judged_and_the_target_held(backend: Back
     close(database, db).await;
 }
 
-/// The lock of a purge: a deleted account is held with what is left of it; a live or unknown id
-/// is `NotDeleted`; a deleted row that still holds a live account's values is `CorruptRow`.
+/// The lock of a purge: a deleted account is held with what is left of it; a live account is
+/// `Live` and an unknown id `Gone`; a deleted row that still holds a live account's values is
+/// `CorruptRow`.
 pub(super) async fn a_purge_locks_deleted_accounts_only(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
+    let answer = async |id: AccountId| {
+        with_transaction(&AuthConnection::new(&db), async |auth| {
+            store.lock_deleted(auth, id).await.map(|lock| match lock {
+                DeletedLock::Held(_) => "held",
+                DeletedLock::Live => "live",
+                DeletedLock::Gone => "gone",
+            })
+        })
+        .await
+    };
     let purge = async |id: AccountId| {
         with_transaction(&AuthConnection::new(&db), async |auth| {
             store.lock_deleted(auth, id).await.map(|lock| match lock {
@@ -147,12 +158,12 @@ pub(super) async fn a_purge_locks_deleted_accounts_only(backend: Backend) {
         })
         .await
     };
-    assert_eq!(purge(alice.id()).await.expect("live"), None, "live");
+    assert_eq!(answer(alice.id()).await.expect("live"), "live");
     assert_eq!(
-        purge(AccountId::new(alice.id().get() + 100))
+        answer(AccountId::new(alice.id().get() + 100))
             .await
             .expect("unknown"),
-        None
+        "gone"
     );
 
     mark_deleted(&db, alice.id()).await;

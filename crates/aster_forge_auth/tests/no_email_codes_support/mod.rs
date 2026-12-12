@@ -8,13 +8,14 @@ use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::Arc;
 
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{Account, AdminActor};
+use aster_forge_auth::accounts::{Account, AdminActor, DeletedAccount};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
-    FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
+    FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep,
+    SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
@@ -57,6 +58,7 @@ impl AccountHooks for NoEmailCodes {
     type Error = Never;
     type Profile = ();
     type Context = ();
+    type PurgeEffects = ();
 
     fn lock_profile_in(
         &self,
@@ -110,6 +112,17 @@ impl AccountHooks for NoEmailCodes {
         _account: &Account,
     ) -> impl Future<Output = Result<(), Never>> + Send {
         std::future::ready(Ok(()))
+    }
+
+    fn purge_effects(&self) {}
+
+    fn purge_deleted_in(
+        &self,
+        _txn: TransactionRef<'_>,
+        _account: &DeletedAccount,
+        (): &mut (),
+    ) -> impl Future<Output = Result<PurgeStep, Never>> + Send {
+        std::future::ready(Ok(PurgeStep::Done))
     }
 
     fn admits_new_address_in(
@@ -170,7 +183,8 @@ pub fn with_flow_tables(migrations: ForgeMigrations) -> ForgeMigrations {
     let migrations = migrations
         .extend(aster_forge_auth::verification::migrations())
         .extend(aster_forge_mail::migrations())
-        .extend(aster_forge_audit::migrations());
+        .extend(aster_forge_audit::migrations())
+        .extend(aster_forge_tasks::migrations());
     // The flows' executors delete the account's external identities with feature `external`.
     #[cfg(feature = "external")]
     let migrations = migrations.extend(aster_forge_auth::external::store::migrations());
@@ -246,6 +260,14 @@ pub async fn flows(
         NoEmailCodes,
         policy(),
         TaskWakeup::default(),
+        aster_forge_tasks::TaskQueue::new(
+            aster_forge_tasks::TaskStore::connect(
+                ready,
+                aster_forge_utils::id::RuntimeId::generate(),
+            )
+            .expect("task store"),
+            aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test"),
+        ),
     );
     flows
 }

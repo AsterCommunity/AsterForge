@@ -282,7 +282,6 @@ pub use hooks::{ExternalStepMail, MethodNotice};
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use link_page::LinkPage;
 pub use password::{PasswordChange, PasswordChangeRequest};
-pub use purge::{AccountPurge, AccountPurgeError, AccountPurgePayload, AccountPurged, PurgeStep};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
     EMAIL_CHANGE, FlowPolicy, MailPolicies, MailPolicy, PASSWORD_RESET, PasswordSignIn,
@@ -291,6 +290,7 @@ pub use policy::{
 pub use policy::{EMAIL_CODE, EmailCodePolicy};
 #[cfg(feature = "external")]
 pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
+pub use purge::{AccountPurge, AccountPurgeError, AccountPurgePayload, AccountPurged, PurgeStep};
 pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::{
     AfterRegistration, NewRegistration, NewStanding, Registration, RegistrationMail,

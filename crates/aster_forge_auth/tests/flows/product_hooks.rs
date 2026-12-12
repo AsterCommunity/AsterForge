@@ -2,7 +2,9 @@
 //! saw in [`Record`].
 
 use super::*;
-use aster_forge_auth::flows::LinkPage;
+use aster_forge_auth::accounts::DeletedAccount;
+use aster_forge_auth::flows::{LinkPage, PurgeStep};
+use aster_forge_db::transaction::{TransactionEffects, TransactionOutcome};
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::LazyLock;
 
@@ -78,6 +80,7 @@ impl AccountHooks for Hooks {
     type Error = HookFailed;
     type Profile = ();
     type Context = &'static str;
+    type PurgeEffects = Purged;
 
     async fn lock_profile_in(
         &self,
@@ -390,18 +393,79 @@ impl AccountHooks for Hooks {
         account: &Account,
     ) -> Result<(), HookFailed> {
         self.0.deleted.lock().expect("deleted").push(account.id());
-        if self.0.purge_table.load(Ordering::SeqCst) {
-            txn.execute_sql(&format!(
-                "INSERT INTO product_purge_tasks (account_id) VALUES ({})",
-                account.id().get()
-            ))
+        // A write of the product's in the deletion's transaction, rolled back with it.
+        txn.execute_sql("SELECT 1")
             .await
             .map_err(|_| HookFailed { retryable: false })?;
-        }
         if self.0.fail_deletion.load(Ordering::SeqCst) {
             return Err(HookFailed { retryable: false });
         }
         Ok(())
+    }
+
+    fn purge_effects(&self) -> Purged {
+        Purged {
+            hooks: self.clone(),
+            ids: Vec::new(),
+        }
+    }
+
+    /// Deletes up to `purge_batch` of the account's `product_content` rows, lowest id first, and
+    /// answers `More` while any is left; a failing batch deletes its rows, then fails.
+    async fn purge_deleted_in(
+        &self,
+        txn: TransactionRef<'_>,
+        account: &DeletedAccount,
+        effects: &mut Purged,
+    ) -> Result<PurgeStep, HookFailed> {
+        self.0.purge_calls.lock().expect("calls").push(account.id());
+        let batch = self.0.purge_batch.load(Ordering::SeqCst);
+        if batch == 0 {
+            return Ok(PurgeStep::Done);
+        }
+        let failed = |_| HookFailed { retryable: false };
+        let ids: Vec<i64> = txn
+            .query_all_raw(Statement::from_string(
+                txn.get_database_backend(),
+                format!(
+                    "SELECT id FROM product_content WHERE account_id = {} ORDER BY id LIMIT {batch}",
+                    account.id().get()
+                ),
+            ))
+            .await
+            .map_err(failed)?
+            .into_iter()
+            .map(|row| row.try_get_by_index::<i64>(0).expect("id"))
+            .collect();
+        for id in &ids {
+            txn.execute_sql(&format!("DELETE FROM product_content WHERE id = {id}"))
+                .await
+                .map_err(failed)?;
+        }
+        effects.ids.clone_from(&ids);
+        let failing = self.0.failing_purges.load(Ordering::SeqCst);
+        if failing > 0 {
+            self.0.failing_purges.store(failing - 1, Ordering::SeqCst);
+            return Err(HookFailed { retryable: true });
+        }
+        let left = txn
+            .query_one_raw(Statement::from_string(
+                txn.get_database_backend(),
+                format!(
+                    "SELECT COUNT(*) FROM product_content WHERE account_id = {}",
+                    account.id().get()
+                ),
+            ))
+            .await
+            .map_err(failed)?
+            .expect("a row")
+            .try_get_by_index::<i64>(0)
+            .expect("count");
+        Ok(if left > 0 {
+            PurgeStep::More
+        } else {
+            PurgeStep::Done
+        })
     }
 
     /// Removes nothing of its own (the test product has no rows); a kept account first writes to
@@ -436,5 +500,23 @@ impl AccountHooks for Hooks {
 
     fn is_retryable(&self, error: &HookFailed) -> bool {
         error.retryable
+    }
+}
+
+/// What one purge batch of the test product leaves for after its commit: the ids it deleted,
+/// recorded with whether the batch committed.
+pub(super) struct Purged {
+    hooks: Hooks,
+    ids: Vec<i64>,
+}
+
+impl TransactionEffects for Purged {
+    async fn finish(self, outcome: TransactionOutcome) {
+        self.hooks
+            .0
+            .purged
+            .lock()
+            .expect("purged")
+            .push((self.ids, outcome.is_committed()));
     }
 }

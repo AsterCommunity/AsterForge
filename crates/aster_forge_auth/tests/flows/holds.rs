@@ -27,6 +27,7 @@ async fn stores_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hooks
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        world.tasks.clone(),
     );
     flows
 }

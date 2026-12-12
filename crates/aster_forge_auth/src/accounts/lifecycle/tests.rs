@@ -388,11 +388,23 @@ async fn invariants_hold_for_every_state_and_event() {
             }
             Decision::Next(transition) => {
                 transition_invariants(state, event, transition, &context);
+                purge_invariants(&transition.effects, &context);
             }
             Decision::Need(_) => panic!("answered: {}", context()),
         }
     });
     assert!(count > 500_000, "the space is explored: {count}");
+}
+
+/// The purge is queued exactly by a deletion: every live account a deletion marks deleted has
+/// its content purged, and nothing else queues one.
+fn purge_invariants(effects: &Effects<'_>, context: &dyn Fn() -> String) {
+    assert_eq!(
+        effects.purge == Purge::Queue,
+        matches!(effects.end, End::MarkDeleted { .. }),
+        "{}",
+        context()
+    );
 }
 
 fn transition_invariants(
@@ -422,14 +434,6 @@ fn transition_invariants(
             context()
         );
     }
-    // The purge is queued exactly by a deletion: every live account a deletion marks deleted
-    // has its content purged, and nothing else queues one.
-    assert_eq!(
-        effects.purge == Purge::Queue,
-        matches!(effects.end, End::MarkDeleted { .. }),
-        "{}",
-        context()
-    );
     // Only an event the owner makes in a session carries that session over: the end of the
     // access review in the session the reset opened; and it always does, so its other sessions,
     // restricted to it, end. No other session finishes the review.

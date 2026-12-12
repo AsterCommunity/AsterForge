@@ -25,6 +25,7 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        world.tasks.clone(),
     );
     let session = Session::of(&worker_db).await.unwrap().expect("not SQLite");
     let holding = aster_forge_db::transaction::begin_write(&holder)
