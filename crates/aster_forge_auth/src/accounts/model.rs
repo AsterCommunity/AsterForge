@@ -97,7 +97,7 @@ impl From<RowStanding> for EmailStanding {
 }
 
 /// A new account an administrator or the server's command line creates, assumed
-/// (`AccountFlows::create_account_in`, feature `flows`). A registration goes through
+/// (`AccountFlows::create_account_in`, feature `accounts`). A registration goes through
 /// `AccountFlows::register_in`, which also chooses whether it awaits activation. The store
 /// generates its id and public id. `Debug` hides the address and the hash.
 #[derive(Clone, Copy, Debug)]

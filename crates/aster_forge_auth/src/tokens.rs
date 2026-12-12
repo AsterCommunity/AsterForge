@@ -1,4 +1,4 @@
-//! JWT token contracts and their validation (feature `tokens`): the claims, keys and domains, and
+//! JWT token contracts and their validation (feature `accounts`): the claims, keys and domains, and
 //! the verifier any stateless service uses. Signing is the session store's alone (feature
 //! `accounts`, `sessions::SessionTokens`): there is no public signer.
 

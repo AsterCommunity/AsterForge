@@ -16,7 +16,7 @@
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] tells
 //!   whether any account ever existed, from a record of the first one rather than the rows. One
-//!   exception (feature `flows`): an account a registration created that never activated within
+//!   exception (feature `accounts`): an account a registration created that never activated within
 //!   its registration window ([`Account::registration_expires_at`]) is removed for good
 //!   (`AccountFlows::delete_unactivated`), and its username and address are free again; it never
 //!   signed in, so its public id was never handed out. Imported accounts are never removed so.

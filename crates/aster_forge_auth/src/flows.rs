@@ -1,4 +1,4 @@
-//! The account flows that mail (feature `flows`): a password reset, registration's
+//! The account flows that mail (feature `accounts`): a password reset, registration's
 //! activation mail (or the notice to the owner of a taken address) and the activation mail asked
 //! for again, answered at once and delivered by a worker; the activation itself, and the reset's
 //! confirmation.

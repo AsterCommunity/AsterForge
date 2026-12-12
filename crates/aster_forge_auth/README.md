@@ -8,10 +8,10 @@ session tables, cookies, permissions, audit events, and error presentation. Pers
 accessed through `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product
 schema.
 
-The `tokens` feature uses Forge HMAC for compact JWT signing and verification.
+The account kernel (feature `accounts`) uses Forge HMAC for compact JWT signing and verification.
 `JwtDomain` selects HS256, HS384, or HS512 at runtime. No feature is on by default: consumers
-name what they use, and consumers that only need password hashing or credential verification
-enable `password` or `credentials` alone. The crate-wide items (ids, `AuthError`, the lock-order witness, the table names) are at the
+name what they use (`password`, `accounts`, `mfa`, `external`, `invitations`, `migrations`), and
+consumers that only need password hashing enable `password` alone. The crate-wide items (ids, `AuthError`, the lock-order witness, the table names) are at the
 root; everything else is public from its domain module (`credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification`, `flows`).
 
 ```

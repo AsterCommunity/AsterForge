@@ -80,7 +80,7 @@ pub enum AccountLock<'t> {
     NotFound,
 }
 
-/// What a creation did: `AccountFlows::create_account_in` (feature `flows`), the one way an
+/// What a creation did: `AccountFlows::create_account_in` (feature `accounts`), the one way an
 /// administrator or the server's command line creates an account.
 #[derive(Debug)]
 #[must_use]
@@ -106,7 +106,7 @@ pub enum Created<'t> {
 
 /// A creation whose address a live account has, in the creating transaction, which claimed its
 /// username: only a creation ([`Created::EmailTaken`]) gives one. A
-/// registration's taken address is `AccountFlows::register_in`'s (feature `flows`), which holds
+/// registration's taken address is `AccountFlows::register_in`'s (feature `accounts`), which holds
 /// the name instead.
 #[must_use = "the name is claimed until the transaction ends; answer \"already in use\""]
 pub struct TakenAddress<'t> {

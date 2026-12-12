@@ -229,7 +229,7 @@ impl CountBounds for InputBytesBounds {}
 #[cfg(feature = "accounts")]
 pub type InputBytes = Bounded<InputBytesBounds>;
 
-/// How long a registration waits for its activation (feature `flows`): a username a
+/// How long a registration waits for its activation (feature `accounts`): a username a
 /// registration with a taken address tried is held as long, and an account still awaiting
 /// activation is kept as long. One value for both, so a taken address and a free one look the
 /// same throughout. 10 minutes to 30 days. Part of the flows' policy, so a configuration reload

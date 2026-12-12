@@ -1,4 +1,4 @@
-//! Local passwords: password-hash execution (feature `password`), and with feature `credentials`
+//! Local passwords: password-hash execution (feature `password`), and with feature `accounts`
 //! the login failure backoff, the identifiers it keys on, and the one local-password entry point
 //! (`CredentialVerifier`): identifier parsing, the backoff check, the lookup, one hash (a dummy for
 //! unknown accounts), then the account; and the rule new passwords meet (`PasswordPolicy`).

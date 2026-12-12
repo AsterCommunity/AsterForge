@@ -19,7 +19,7 @@ use sea_orm::DatabaseConnection;
 pub mod stage {
     /// A transaction that has not locked anything yet. Anonymous flows (a password reset
     /// requested for an address, say) advance from here without an account. Two creations stay
-    /// here with an account locked (feature `flows`): an administrator's
+    /// here with an account locked (feature `accounts`): an administrator's
     /// (`AccountFlows::create_account_in`), which locks the acting administrator's account first,
     /// and the external sign-in's, which tries its next name after a taken one. See "Waits
     /// outside the order" on [`AuthTxn`](super::AuthTxn).

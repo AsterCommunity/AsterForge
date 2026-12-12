@@ -340,7 +340,7 @@ impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
 /// A new password's hash that the verifier made after checking the password against the
 /// verifier's [`PasswordPolicy`] (Forge's floor of 8 to 128 printable ASCII characters, then the
 /// product's rule)
-/// (`CredentialVerifier::hash_new_password`, feature `flows`): the only kind of hash an
+/// (`CredentialVerifier::hash_new_password`, feature `accounts`): the only kind of hash an
 /// account's password is set to (a registration, an administrator's new account or temporary
 /// password, a reset, a change, an accepted invitation), so no path sets a password the policy
 /// refuses. `Debug` hides it. Outside the crate only the verifier makes

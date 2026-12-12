@@ -1,4 +1,4 @@
-//! One-time verification tokens and the mail allowances between sends (feature `verification`), in
+//! One-time verification tokens and the mail allowances between sends (feature `accounts`), in
 //! Forge-owned tables: the links and codes of the account flows (activation, password reset), and
 //! the product's own (email change and email codes until K6, its invitations).
 //!
@@ -34,7 +34,7 @@
 //! over its allowance may answer exactly as a sent one).
 //!
 //! A password reset and an account's activation are not built on these stores by the product:
-//! they are `AccountFlows`' (feature `flows`), which also own the account's writes. The example
+//! they are `AccountFlows`' (feature `accounts`), which also own the account's writes. The example
 //! is a link of the product's own, confirming a product row (an invitation to a team, say).
 //!
 //! ```no_run

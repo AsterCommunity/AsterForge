@@ -3,7 +3,7 @@
 //! external identity tables reference it with `ON DELETE RESTRICT` keys. [`AccountPublicId`] is the
 //! account's public identity, a UUID v4 in the product's own column, and the only JWT subject: the
 //! internal id never reaches a client. [`SessionVersion`] is the account-wide session generation;
-//! [`SessionId`] and [`RefreshJti`] (feature `tokens`) name a session and its single-use refresh.
+//! [`SessionId`] and [`RefreshJti`] (feature `accounts`) name a session and its single-use refresh.
 
 #[cfg(feature = "accounts")]
 use super::error::{AuthError, Result};
