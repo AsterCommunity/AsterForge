@@ -152,13 +152,8 @@ impl TaskStore {
     /// transaction holds is passed over (at most 256 per run) and the purge reads further, so it
     /// takes no place in `limit`; one that does not decode is quarantined (one WARN per purge).
     ///
-    /// It is also the store's periodic reconcile, after the purge commits: it rechecks up to 256
-    /// of the namespace's quarantined tasks and clears the mark of each that decodes now (a row
-    /// repaired in place is claimed again after the next purge), then counts the namespace's
-    /// quarantined tasks: WARN for tasks this process has not reported yet, INFO when none is
-    /// left. A failed recheck or count is logged at WARN and changes nothing: the purge
-    /// committed, and its count is returned. Every namespace's purge runs periodically, whatever
-    /// its retention: it is what readmits repaired rows.
+    /// A retention reaching back before the Unix epoch (`Duration::MAX`, say) sends no query and
+    /// deletes nothing. The quarantine recheck is [`Self::reconcile`], a step of its own.
     ///
     /// The clock is read before the transaction, which may wait for another writer at its
     /// `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with `SKIP LOCKED`. A
@@ -182,13 +177,16 @@ impl TaskStore {
             ))
             .map_err(TaskStoreError::Clock)?;
         // No task finished before the Unix epoch: a retention reaching back further (one that
-        // overflows the subtraction included) has nothing older than its cutoff, so no purge
-        // query is sent. Querying with such a cutoff would also bind a time `PostgreSQL` and
-        // `MySQL` cannot store.
-        let finished_before = TimeDelta::from_std(retention)
+        // overflows the subtraction included) has nothing older than its cutoff, so no query is
+        // sent. Querying with such a cutoff would also bind a time `PostgreSQL` and `MySQL`
+        // cannot store.
+        let Some(finished_before) = TimeDelta::from_std(retention)
             .ok()
             .and_then(|retention| now.checked_sub_signed(retention))
-            .filter(|cutoff| *cutoff > DateTime::UNIX_EPOCH);
+            .filter(|cutoff| *cutoff > DateTime::UNIX_EPOCH)
+        else {
+            return Ok(0);
+        };
         let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
             FINISHED.to_vec()
         } else {
@@ -197,47 +195,33 @@ impl TaskStore {
                 .filter(|status| filter.statuses.contains(status))
                 .collect()
         };
-        let purged = if let Some(finished_before) = finished_before {
-            let (purged, quarantined) = with_transaction(&self.db, async |txn| {
-                let mut candidates = Candidates::new(
-                    filter
-                        .condition(namespace, Some(&statuses))
-                        .add(Column::FinishedAt.lt(finished_before)),
-                    Column::FinishedAt,
-                    now,
-                );
-                let mut purged: u64 = 0;
-                while purged < limit {
-                    let wanted =
-                        usize::try_from(limit.saturating_sub(purged)).unwrap_or(usize::MAX);
-                    let Some(task) = candidates.next(txn, wanted).await? else {
-                        break;
-                    };
-                    let purge = TaskEvent::Purge { finished_before };
-                    if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
-                        == Applied::Purged
-                    {
-                        purged = purged.saturating_add(1);
-                    } else {
-                        candidates.pass_over();
-                    }
-                }
-                Ok::<_, TaskStoreError>((purged, candidates.into_quarantined()))
-            })
-            .await?;
-            aster_forge_db::pause_point!("tasks_purge.committed");
-            self.announce_quarantined(namespace, &quarantined);
-            purged
-        } else {
-            0
-        };
-        if let Err(error) = self.reconcile(namespace).await {
-            aster_forge_logging::warn!(
-                namespace = %namespace,
-                error = &error as &dyn std::error::Error,
-                "rechecking and counting the quarantined tasks failed after a purge"
+        let (purged, quarantined) = with_transaction(&self.db, async |txn| {
+            let mut candidates = Candidates::new(
+                filter
+                    .condition(namespace, Some(&statuses))
+                    .add(Column::FinishedAt.lt(finished_before)),
+                Column::FinishedAt,
+                now,
             );
-        }
+            let mut purged: u64 = 0;
+            while purged < limit {
+                let wanted = usize::try_from(limit.saturating_sub(purged)).unwrap_or(usize::MAX);
+                let Some(task) = candidates.next(txn, wanted).await? else {
+                    break;
+                };
+                let purge = TaskEvent::Purge { finished_before };
+                if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
+                    == Applied::Purged
+                {
+                    purged = purged.saturating_add(1);
+                } else {
+                    candidates.pass_over();
+                }
+            }
+            Ok::<_, TaskStoreError>((purged, candidates.into_quarantined()))
+        })
+        .await?;
+        self.announce_quarantined(namespace, &quarantined);
         Ok(purged)
     }
 
@@ -274,8 +258,16 @@ impl TaskStore {
         Ok((pending, age))
     }
 
-    /// Rechecks a batch of `namespace`'s quarantined tasks, then counts and reports them.
-    async fn reconcile(&self, namespace: &ReverseDns) -> Result<()> {
+    /// The store's periodic reconcile, which the tasks domain's upkeep runs on every pass,
+    /// whatever the retention (it is what readmits repaired rows): rechecks up to 256 of
+    /// `namespace`'s quarantined tasks and clears the mark of each that decodes now (a row
+    /// repaired in place is claimed again after it), then counts the namespace's quarantined
+    /// tasks: WARN for tasks this process has not reported yet, INFO when none is left.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`]; a recheck that committed stays.
+    pub(crate) async fn reconcile(&self, namespace: &ReverseDns) -> Result<()> {
         let after = self.with_report(namespace, |report| report.recheck_after);
         let (cleared, next) =
             with_transaction(&self.db, async |txn| recheck(txn, namespace, after).await).await?;

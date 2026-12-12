@@ -16,16 +16,17 @@ use crate::{
 const NAME: ScheduledTaskName = ScheduledTaskName::new("com.astercosm.forge.tasks.upkeep");
 
 impl TaskQueue {
-    /// The queue's upkeep, one scheduled task for the product's leased group: every run deletes
-    /// up to [`UPKEEP_BATCH`] finished tasks of this queue's namespace and as many events of its
-    /// scheduled tasks (`schedules`, the product's [`ScheduledTaskDbStore`]) older than the
-    /// retention stored under `retention`, read on every run.
+    /// The queue's upkeep, one scheduled task for the product's leased group. Every run, with
+    /// the retention stored under `retention` (read on every run):
     ///
-    /// Kept forever (a retention of 0, or one that does not read), a run sends no query at all.
-    /// The quarantine recheck rides on the purge ([`Self::purge_finished`]), so it does not run
-    /// either: a task set aside as unreadable stays set aside after its repair, and the
-    /// quarantined count is not reported, until a run with a finite retention. Task scratch
-    /// directories stay the product's to clean.
+    /// - deletes up to [`UPKEEP_BATCH`] finished tasks of this queue's namespace and as many
+    ///   events of its scheduled tasks (`schedules`, the product's [`ScheduledTaskDbStore`])
+    ///   older than the retention, unless it keeps them forever;
+    /// - then, whatever the retention, rechecks the namespace's quarantined tasks, readmitting
+    ///   each that decodes again, and reports their count (the store's reconcile, one query).
+    ///
+    /// Kept forever (a retention of 0, or one that does not read), a run is the recheck alone.
+    /// Task scratch directories stay the product's to clean.
     #[must_use]
     pub fn upkeep<R: Send + Sync + 'static>(
         &self,
@@ -65,6 +66,9 @@ impl TaskQueue {
                             .purge_events(&queue.namespace, retention, UPKEEP_BATCH)
                             .await,
                     );
+                }
+                if let Err(error) = queue.store.reconcile(&queue.namespace).await {
+                    steps.failed("rechecking the quarantined tasks", "quarantine", &error);
                 }
                 steps.outcome()
             }

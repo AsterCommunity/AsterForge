@@ -308,11 +308,10 @@ impl TaskQueue {
 
     /// Deletes up to `limit` finished tasks matching `filter` (its statuses narrowed to the
     /// finished ones; all of them when it names none) that finished more than `retention` ago,
-    /// oldest first, and rechecks the namespace's quarantined tasks: the product runs it
-    /// periodically with the default filter, whatever its retention, since the recheck is what
-    /// readmits a repaired task; an operator's cleanup runs it with a narrower one. A retention
-    /// reaching back before the Unix epoch (`Duration::MAX`, say) sends no purge query, deletes
-    /// nothing and still rechecks. Returns how many it deleted.
+    /// oldest first, and returns how many it deleted: an operator's cleanup, with a narrower
+    /// filter (the periodic purge is the queue's upkeep, [`Self::upkeep`], which also rechecks the
+    /// quarantined tasks). A retention reaching back before the Unix epoch (`Duration::MAX`, say)
+    /// sends no query and deletes nothing.
     ///
     /// # Errors
     ///

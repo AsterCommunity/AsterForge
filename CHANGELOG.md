@@ -143,8 +143,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **Forge domains ship their upkeep as scheduled tasks (`aster_forge_tasks`, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — each domain builds one `ScheduledTask` the
   product registers in its leased group, so no product schedules Forge's cleanups itself:
-  `TaskQueue::upkeep` (finished tasks and the scheduled task events past the retention; the
-  events table had no retention before), `AuditLogStore::upkeep` (new feature `tasks`),
+  `TaskQueue::upkeep` (finished tasks and the scheduled task events past the retention, the
+  events table had no retention before; and the quarantine recheck on every pass, also when kept
+  forever), `AuditLogStore::upkeep` (new feature `tasks`),
   `MailOutboxStore::upkeep` (feature `runtime-component`), `AccountFlows::upkeep(&sessions, ..)`
   (ended sessions and pending sign-ins, expired verification links and codes, free allowance
   slots, expired unactivated registrations; Yggdrasil's adoption scheduled no verification
@@ -186,18 +187,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   all: an `int` past `i32::MAX` or a date-only text on `SQLite`, a zero date on `MySQL`,
   `infinity` or a year past `chrono`'s range on `PostgreSQL`) is **quarantined**: its own
   nullable `quarantined_at` column is set by id (nothing else needs to decode), claims and purges
-  skip it from then on, and each purge rechecks up to 256 quarantined rows and clears the mark of
-  each that decodes again, so a row repaired in place is claimed after the next purge. Correctness
+  skip it from then on, and the store's reconcile (a step of the tasks domain's upkeep, #706, run
+  on every pass whatever the retention) rechecks up to 256 quarantined rows and clears the mark of
+  each that decodes again, so a row repaired in place is claimed after the next reconcile. Correctness
   rests on the quarantine alone; no SQL condition tries to predict decoding. The cluster quota
   counts neither quarantined rows nor leases past the longest lease from now. `apply`, `apply_in`
   and `fence_in` return `CorruptRow` for such a row and write nothing. `find` returns
   `CorruptRow`, and `list` (one statement per page, at most `TASK_LIST_LIMIT_CEILING`, 1000, an
   overflow ceiling below which products keep their own limit) reports such rows beside the page.
-  A claim or purge that quarantines rows logs one WARN; each purge counts its namespace's
+  A claim or purge that quarantines rows logs one WARN; each reconcile counts its namespace's
   quarantined rows, WARN for rows this process has not reported, INFO when none is left; a failed
-  recheck or count after the purge committed is a WARN, and the purge still returns its count.
-  Every namespace's purge has to run periodically, whatever its retention, to readmit repaired
-  rows. Bad rows no claim or purge meets (a finished row without `finished_at`, a due time in the
+  reconcile fails that upkeep run with code `quarantine`. Bad rows no claim or purge meets (a finished row without `finished_at`, a due time in the
   far future, an unknown status) are not quarantined or counted; they show only in `list`. A missing lane row is created
   in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
   claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
@@ -2242,9 +2242,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `DEFAULT_MAIL_OUTBOX_RETENTION` is removed: the retention's default is the product's key
   default. `Sessions::delete_expired`, `AccountFlows::delete_unactivated` and
   `ExternalStores::delete_expired_flows` stay public until the open auth changes that touch their
-  files land, then follow. `TaskQueue::purge_finished` with a retention reaching back before the
-  Unix epoch (`Duration::MAX` included) sends no purge query and returns 0; it used to bind a
-  time out of PostgreSQL's and MySQL's range and fail.
+  files land, then follow. `TaskQueue::purge_finished` only purges (an operator's cleanup): the
+  quarantine recheck and count moved to the queue's upkeep, which runs it on every pass whatever
+  the retention. With a retention reaching back before the Unix epoch (`Duration::MAX` included)
+  it sends no query and returns 0; it used to bind a time out of PostgreSQL's and MySQL's range
+  and fail.
 
 - **`aster_forge_auth`'s features are the combinations a product chooses (breaking, #692,
   #696)** — `tokens`, `credentials`, `verification` and `flows` merge into `accounts` (the account

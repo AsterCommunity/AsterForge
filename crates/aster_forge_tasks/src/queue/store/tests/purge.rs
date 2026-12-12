@@ -55,8 +55,9 @@ async fn a_retention_reaching_before_the_epoch_purges_nothing(backend: Backend) 
 }
 
 /// Undecodable finished tasks older than the healthy ones take no place in `limit`: the purge
-/// quarantines them and deletes healthy tasks up to the limit. Its count reports them; a row
-/// repaired in place is cleared by the next purge's recheck and purged by the one after.
+/// quarantines them and deletes healthy tasks up to the limit. The reconcile counts them; a row
+/// repaired in place stays out of the purge until the reconcile's recheck clears it, and the
+/// purge after that deletes it.
 async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
     use aster_forge_db::ExecuteSql as _;
 
@@ -106,6 +107,14 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
                 .is_none()
         );
     }
+    let reconcile = || async {
+        tasks
+            .at(at(1_000))
+            .reconcile(&NAMESPACE)
+            .await
+            .expect("reconcile");
+    };
+    reconcile().await;
     let quarantined = || tasks.quarantined_count(&NAMESPACE);
     assert_eq!(quarantined(), 3, "the reconcile counts them");
     tasks
@@ -126,13 +135,14 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
     assert_eq!(
         purge().await,
         0,
-        "still quarantined during this purge; its recheck clears it"
+        "still quarantined: a purge never rechecks"
     );
-    assert_eq!(quarantined(), 2);
+    reconcile().await;
+    assert_eq!(quarantined(), 2, "the recheck cleared the repaired task");
     assert_eq!(
         purge().await,
         1,
-        "the repaired task is purged by the next one"
+        "the repaired task is purged after the recheck"
     );
     tasks
         .db
@@ -142,7 +152,7 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
         ))
         .await
         .expect("delete");
-    purge().await;
+    reconcile().await;
     assert_eq!(quarantined(), 0, "none is left");
     tasks.close().await;
 }
@@ -345,6 +355,7 @@ async fn a_finished_task_without_a_finish_time_is_inert(backend: Backend) {
         .await
         .expect("purge");
     assert_eq!(purged, 1, "the healthy task");
+    tasks.store.reconcile(&NAMESPACE).await.expect("reconcile");
     assert_eq!(
         tasks.quarantined_count(&NAMESPACE),
         0,
@@ -367,8 +378,8 @@ async fn a_finished_task_without_a_finish_time_is_inert(backend: Backend) {
 }
 
 /// Each namespace's count is its own: a namespace with an undecodable finished task and one
-/// without, purged in turn twice, log one WARN (the first purge quarantining it) and no INFO,
-/// instead of flipping one shared count on every purge.
+/// without, purged and reconciled in turn twice, log one WARN (the first purge quarantining it)
+/// and no INFO, instead of flipping one shared count on every reconcile.
 pub(super) async fn each_namespace_keeps_its_own_count(backend: Backend) {
     use aster_forge_db::ExecuteSql as _;
     use aster_forge_logging::test_support::CapturedLogs;
@@ -390,14 +401,15 @@ pub(super) async fn each_namespace_keeps_its_own_count(backend: Backend) {
         .expect("corrupt");
     let logs = CapturedLogs::new();
     for namespace in [NAMESPACE, OTHER_NAMESPACE, NAMESPACE, OTHER_NAMESPACE] {
-        logs.capture_future(tasks.at(at(1_000)).purge_finished(
-            &namespace,
-            EVERY_TASK,
-            Duration::from_secs(1),
-            10,
-        ))
-        .await
-        .expect("purge");
+        let store = tasks.at(at(1_000));
+        logs.capture_future(async {
+            store
+                .purge_finished(&namespace, EVERY_TASK, Duration::from_secs(1), 10)
+                .await
+                .expect("purge");
+            store.reconcile(&namespace).await.expect("reconcile");
+        })
+        .await;
     }
     let reports: Vec<(String, String)> = logs
         .events()

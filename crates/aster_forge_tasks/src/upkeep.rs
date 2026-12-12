@@ -264,6 +264,24 @@ impl UpkeepSteps {
         }
     }
 
+    /// Records the failure of a step that deletes nothing (`doing`: "rechecking the quarantined
+    /// tasks"), logged at WARN like a deleting step's.
+    pub(crate) fn failed(
+        &mut self,
+        doing: &'static str,
+        code: &'static str,
+        error: &(dyn std::error::Error + 'static),
+    ) {
+        aster_forge_logging::warn!(
+            step = doing,
+            error = error,
+            "an upkeep step failed; the run goes on"
+        );
+        if self.failure.is_none() {
+            self.failure = Some((code, format!("{doing} failed: {error}")));
+        }
+    }
+
     /// The run's outcome.
     #[must_use]
     pub fn outcome(self) -> ScheduledRunOutcome {

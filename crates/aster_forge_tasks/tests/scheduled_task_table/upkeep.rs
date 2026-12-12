@@ -1,6 +1,6 @@
 //! The tasks domain's upkeep (#706) on every backend: it deletes the scheduled task events past
 //! the retention the product stores, and for 0 or a value that does not read (kept forever) it
-//! sends no query at all.
+//! deletes none.
 
 #![expect(
     clippy::arithmetic_side_effects,
@@ -48,7 +48,7 @@ fn retention(days: &str) -> SystemConfigEntry {
 
 /// Three runs leave three events (worked, failed, recovered), a minute apart. With a retention
 /// of one day, a run a day and 90 seconds after the first deletes the two older ones; a retention
-/// of 0, or one that does not read, sends no query (the pool is closed by then).
+/// of 0, or one that does not read, deletes nothing.
 pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: Backend) {
     let (database, db) = backend.open().await;
     let (clock, process) = Tasks::clock();
@@ -126,12 +126,15 @@ pub(super) async fn the_tasks_upkeep_deletes_events_past_the_retention(backend: 
     );
     assert_eq!(events(store.clone()).await, 1);
 
-    // Kept forever, a run sends no query: with the pool closed, any query would fail the run.
-    db.close().await.expect("close");
+    // Kept forever, a pass is the quarantine reconcile alone (the store tests cover it): no
+    // event goes.
     for kept in ["0", "-3"] {
         config.apply(retention(kept));
         store.at(at(10 * 86_400, 0));
         assert_eq!((upkeep.run)().await, ScheduledRunOutcome::Idle, "{kept}");
+        assert_eq!(events(store.clone()).await, 1, "{kept}");
     }
+
+    db.close().await.expect("close");
     database.cleanup().await;
 }

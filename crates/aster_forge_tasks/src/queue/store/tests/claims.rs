@@ -305,10 +305,11 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
         .await
         .expect("purge");
     assert_eq!(purged, 0);
+    tasks.store.reconcile(&NAMESPACE).await.expect("reconcile");
     assert_eq!(
         tasks.quarantined_count(&NAMESPACE),
         u64::try_from(UNDECODABLE).expect("count"),
-        "the purge's count reports exactly the quarantined tasks"
+        "the reconcile's count reports exactly the quarantined tasks"
     );
     let page = tasks
         .store
