@@ -1,12 +1,14 @@
 //! Removals: revocation and an account's deletion (the bounded cleanup of expired tokens is
 //! in `expiry`).
 
-use aster_forge_db::lock::LockedOne;
+use aster_forge_db::lock::{KeyOrdered, LockedOne};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::super::error::{Result, VerificationStoreError};
 use super::super::subject::{VerificationPurpose, VerificationSubject};
-use super::{VerificationTokenStore, check_holder, database, key, live, lock_existing, token};
+use super::{
+    VerificationTokenStore, check_holder, database, delete_locked, live, lock_existing, token,
+};
 use crate::AuthTxn;
 use crate::stage::{Holder, Token};
 
@@ -34,12 +36,7 @@ impl VerificationTokenStore {
             .now(&row)
             .map_err(VerificationStoreError::Clock)?;
         let row = row.into_row();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        token::Entity::delete_many()
-            .filter(key(subject, purpose))
+        delete_locked(subject, purpose)
             .exec(db)
             .await
             .map_err(database)?;
@@ -55,15 +52,15 @@ impl VerificationTokenStore {
     ///
     /// [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database); return it from the callback.
     pub(crate) async fn delete_account_in(&self, txn: &AuthTxn<'_, Token>) -> Result<u64> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let removed = token::Entity::delete_many()
-            .filter(token::Column::Subject.eq(VerificationSubject::encoded_account(txn.account())))
-            .exec(&txn.transaction())
-            .await
-            .map_err(database)?;
-        Ok(removed.rows_affected)
+        // The subject is the key's first column: the account's tokens, deleted one full key at a
+        // time in key order (#543).
+        KeyOrdered::rows(
+            token::Entity::find().filter(
+                token::Column::Subject.eq(VerificationSubject::encoded_account(txn.account())),
+            ),
+        )
+        .delete(&txn.transaction())
+        .await
+        .map_err(database)
     }
 }
