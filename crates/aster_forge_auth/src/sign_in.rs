@@ -91,14 +91,9 @@ pub use mfa::SignInDecision;
 /// feature `mfa`, or [`NoSecondFactors::sign_in`]), at the `Mfa` stage, with the purpose's input
 /// ([`SignInPurpose`]). Dropping it completes nothing.
 ///
-/// Between the two steps a product locks its own flow row at the `Flow` stage, where
-/// [`Self::auth`] gives the transaction; before it, there is none.
-///
-/// ```compile_fail,E0599
-/// # fn pending(pending: aster_forge_auth::sign_in::PendingSignIn<'_>) {
-/// let _ = pending.auth(); // no transaction before the `Flow` stage
-/// # }
-/// ```
+/// Between the two steps the product's own SQL (its flow or credential rows) runs under the
+/// account's lock, through [`Self::auth`]; the second-factor step takes the sign-in as the
+/// product holds it and moves the lock order on itself (#704).
 ///
 /// ```compile_fail,E0277
 /// # fn copied<T: Clone>(_: &T) {}

@@ -135,53 +135,36 @@ pub struct IdentityPage {
 /// them ([`Self::unlink_in`], [`Self::delete_account_in`], [`Self::delete_for_provider_in`]).
 /// Linking and signing in happen only through this crate's sign-in kernel.
 ///
-/// There are no foreign keys to the product's accounts or providers: when the product deletes an
-/// account it calls [`Self::delete_account_in`], and when it deletes a provider
-/// [`Self::delete_for_provider_in`], in the transaction that deletes the product row, as its
-/// foreign-key cascades did. Login and pending flows of a deleted provider stay until they expire;
-/// the kernel refuses every step of a flow whose provider the product no longer resolves.
+/// There are no foreign keys to the product's accounts or providers: when an account's
+/// credentials go (`AccountHooks::remove_credentials_in`), the product calls
+/// [`Self::delete_account_in`]; when it deletes a provider, [`Self::delete_for_provider_in`] after
+/// its own provider row, in that transaction, as its foreign-key cascades did. Login and pending
+/// flows of a deleted provider stay until they expire; the kernel refuses every step of a flow
+/// whose provider the product no longer resolves.
 ///
 /// It is a `ForgeStore` of the external auth domain: built only from a `ForgeReady` whose verified
 /// set contains its table (`aster_forge_auth::external::store::migrations()` extended). Every
-/// `*_in` call must get an [`AuthTxn`] from a transaction on that same database: the writes go to
-/// the transaction's database while the reads use the verified one.
+/// `*_in` call must get its transaction from that same database: the writes go to the
+/// transaction's database while the reads use the verified one.
 ///
 /// Its writes take the `Identity` stage of the lock order, the last one, so nothing locks after
-/// them; earlier stages don't compile (each `compile_fail` has a twin that compiles, so only the
-/// stage or the holder fails):
+/// them. The product hands over the witness as it holds it and the store moves to that stage
+/// itself (#704). An unlink needs the account the product locked (each `compile_fail` has a twin
+/// that compiles, so only the witness fails):
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::{AuthTxn, stage::Flow};
+/// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open}};
 /// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
-/// # async fn wrong_stage(store: &ExternalIdentityStore, flow: AuthTxn<'_, Flow>) {
-/// let _ = store.unlink_in(&flow, IdentityId::new(1)).await;
+/// # async fn anonymous(store: &ExternalIdentityStore, auth: AuthTxn<'_, Open, NoAccount>) {
+/// let _ = store.unlink_in(auth, IdentityId::new(1)).await;
 /// # }
 /// ```
 ///
 /// ```
-/// # use aster_forge_auth::{AuthTxn, stage::Identity};
+/// # use aster_forge_auth::accounts::Held;
 /// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
-/// # async fn right_stage(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity>) {
-/// let _ = store.unlink_in(&identity, IdentityId::new(1)).await;
-/// # }
-/// ```
-///
-/// An unlink or an account deletion needs the account held, so it is the account the
-/// product locked:
-///
-/// ```compile_fail,E0308
-/// # use aster_forge_auth::{AuthTxn, stage::{Identity, NoAccount}};
-/// # use aster_forge_auth::external::store::ExternalIdentityStore;
-/// # async fn anonymous(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity, NoAccount>) {
-/// let _ = store.delete_account_in(&identity).await;
-/// # }
-/// ```
-///
-/// ```
-/// # use aster_forge_auth::{AuthTxn, stage::Identity};
-/// # use aster_forge_auth::external::store::ExternalIdentityStore;
-/// # async fn held(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity>) {
-/// let _ = store.delete_account_in(&identity).await;
+/// # async fn held(store: &ExternalIdentityStore, held: Held<'_>) {
+/// let _ = store.unlink_in(held, IdentityId::new(1)).await;
 /// # }
 /// ```
 #[derive(Clone)]
