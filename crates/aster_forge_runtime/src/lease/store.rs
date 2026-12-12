@@ -16,7 +16,7 @@ use sea_orm::{
 
 use super::supervisor::RuntimeLeaseStore;
 use crate::{
-    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner,
+    FencedWrite, RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseFence, RuntimeLeaseOwner,
     runtime_lease_expires_at,
 };
 
@@ -277,8 +277,9 @@ impl RuntimeLeaseDbStore {
     }
 
     /// Renews an owned lease to expire at [`runtime_lease_expires_at`]`(now, ttl)` for the
-    /// store's reading `now`, and returns whether ownership was still held. Matches lease id,
-    /// owner id and generation, and never changes the generation.
+    /// store's reading `now`: [`FencedWrite::Applied`] while ownership was still held,
+    /// [`FencedWrite::Fenced`] once it is lost. Matches lease id, owner id and generation, and
+    /// never changes the generation.
     ///
     /// # Errors
     ///
@@ -287,14 +288,14 @@ impl RuntimeLeaseDbStore {
         &self,
         fence: &RuntimeLeaseFence,
         ttl: std::time::Duration,
-    ) -> std::result::Result<bool, RuntimeLeaseStoreError> {
+    ) -> std::result::Result<FencedWrite, RuntimeLeaseStoreError> {
         let now = self.write_reading()?;
         Ok(renew_lease(&self.db, fence, now, runtime_lease_expires_at(now, ttl)).await?)
     }
 
     /// Releases an owned lease during cooperative shutdown: the lease is acquirable at once and
     /// keeps its generation. Once a release for a fence has succeeded, every later
-    /// [`Self::renew`] with that fence returns `Ok(false)`, including a renewal sent before the
+    /// [`Self::renew`] with that fence returns `Ok(FencedWrite::Fenced)`, including a renewal sent before the
     /// release that reaches the store after it.
     ///
     /// # Errors
@@ -323,7 +324,7 @@ impl RuntimeLeaseStore for RuntimeLeaseDbStore {
         &self,
         fence: &RuntimeLeaseFence,
         ttl: std::time::Duration,
-    ) -> std::result::Result<bool, Self::Error> {
+    ) -> std::result::Result<FencedWrite, Self::Error> {
         Self::renew(self, fence, ttl).await
     }
 
@@ -485,7 +486,7 @@ async fn renew_lease(
     fence: &RuntimeLeaseFence,
     now: DateTime<Utc>,
     expires_at: DateTime<Utc>,
-) -> aster_forge_db::Result<bool> {
+) -> aster_forge_db::Result<FencedWrite> {
     // A renewal that reaches the database after the owner released the lease must not revive
     // it. A naturally expired lease that nobody has taken over can still be renewed.
     let held = fence_condition(fence).add(Column::ExpiresAt.gt(released_expires_at()));
@@ -497,7 +498,11 @@ async fn renew_lease(
     })
     .await?;
 
-    Ok(updated == 1)
+    Ok(if updated == 1 {
+        FencedWrite::Applied
+    } else {
+        FencedWrite::Fenced
+    })
 }
 
 /// Marks the owned lease released instead of deleting it, so the generation

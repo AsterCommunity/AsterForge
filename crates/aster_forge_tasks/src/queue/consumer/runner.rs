@@ -405,7 +405,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                 "task consumer claim skipped"
             );
             if self.consumer.concurrency() == 0 {
-                self.status.observe_available(true);
+                self.status.observe_claim_answered();
             }
             self.record_iteration(
                 BackgroundTaskDispatchTrigger::Timer,

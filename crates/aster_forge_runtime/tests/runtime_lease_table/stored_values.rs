@@ -92,11 +92,12 @@ async fn assert_later_steps(
     let stored_step = |micros: i64| stored + chrono::Duration::microseconds(micros);
 
     // A renewal moves expiry, last renewal and update, never creation or generation.
-    assert!(
+    assert_eq!(
         store
             .renew(&fence("node-a", 1), step(1), step(1) + ttl)
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     assert_eq!(
         stored_lease(reader).await,

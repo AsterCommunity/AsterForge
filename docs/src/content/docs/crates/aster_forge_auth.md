@@ -1303,7 +1303,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | 数据 | 拿到之后 |
 |---|---|
 | 密码 | argon2，只能离线爆破 |
-| 验证链接 | keyed hash，没有 key 就无法从表里枚举出可用的链接 |
+| 验证链接 | token 表里只存 keyed hash，没有 key 就无法从表里枚举出可用的链接。但寄出链接的那封邮件在 mail outbox 的 `payload_json` 里带着完整链接（明文），直到这封邮件发出为止：发出、最终失败或被取代时 payload 清空。正常只有几秒，SMTP 故障期间（邮件在重试）会更久（#749） |
 | TOTP secret | 用 master key 密封，没有 key 打不开 |
 | 恢复码 | 加固定前缀后做无 key 的 SHA-256，原码有 80 bit 熵，无法反推（`mfa/recovery.rs:15-39, 92-104`） |
 | bearer token、待完成登录的 token | 只存 sha256（`sessions/bearer.rs:49`、`sessions/pending.rs:88`） |
