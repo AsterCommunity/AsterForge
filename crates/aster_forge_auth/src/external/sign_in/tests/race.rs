@@ -225,10 +225,11 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
     database.cleanup().await;
 }
 
-/// A provider deleted while a first sign-in through it holds its row shared: the deletion
-/// (`delete_provider_in`, on its own connection) waits for the sign-in, then deletes the row and
-/// the identity the sign-in linked, so none survives to sign in through a provider created again
-/// with the same id. With the identities deleted first, the one linked meanwhile would stay.
+/// A provider deleted while a first sign-in through it holds its row shared in the transaction
+/// that creates the account and links the identity (its second lock of the row, after the
+/// judgement's): the deletion (`delete_provider_in`, on its own connection) waits for it, then
+/// deletes the row and the identity it linked, so none survives to sign in through a provider
+/// created again with the same id. With the identities deleted first, that one would stay.
 pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = Arc::new(world_on(db).await);
@@ -251,10 +252,17 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
     );
-    *world.product.0.provider_pause.lock().expect("pause") =
-        Some((reached.clone(), release.clone()));
     let claims = profile("gone", Some("gone@mail.example"), true);
     let first_callback = callback(&world, super::PROVIDER).await;
+    // The creation's lock: the judgement locks the row first, then the creation again.
+    let creation = world
+        .product
+        .0
+        .provider_locks
+        .load(std::sync::atomic::Ordering::SeqCst)
+        + 2;
+    *world.product.0.provider_pause.lock().expect("pause") =
+        Some((creation, (reached.clone(), release.clone())));
     let sign_in = tokio::spawn({
         let world = world.clone();
         async move {

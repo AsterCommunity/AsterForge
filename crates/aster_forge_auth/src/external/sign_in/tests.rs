@@ -57,6 +57,9 @@ mod race;
 /// The provider the scenarios sign in through.
 const PROVIDER: ProviderId = ProviderId::new(1);
 
+/// A hook's pause: it tells the first and waits for the second.
+type Pause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+
 /// What the test product's hooks say and saw.
 #[derive(Default)]
 struct State {
@@ -66,13 +69,13 @@ struct State {
     /// The mails the flows composed: their kind, recipient, link and pending id.
     mails: Mutex<Vec<Sent>>,
     /// While set, the first `account_created_in` tells `reached` and waits for `release`.
-    pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    pause: Mutex<Option<Pause>>,
     /// The provider rows are the `product_providers` table (`PostgreSQL`, `MySQL`): locked shared
     /// by `lock_provider_in` and deleted by `delete_provider_row_in`.
     provider_table: std::sync::atomic::AtomicBool,
-    /// While set, the first `lock_provider_in` tells `reached` once it holds the row and waits for
-    /// `release`.
-    provider_pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// While set, the `lock_provider_in` call with this number (`provider_locks` after it counts
+    /// itself) tells `reached` once it holds the row and waits for `release`.
+    provider_pause: Mutex<Option<(usize, Pause)>>,
 }
 
 /// A mail as the test product composed it.
@@ -288,7 +291,7 @@ impl ExternalHooks for Product {
         provider: ProviderId,
     ) -> Result<Option<ProviderPolicy>, Failed> {
         held_across_an_await().await;
-        self.0.provider_locks.fetch_add(1, Ordering::SeqCst);
+        let call = self.0.provider_locks.fetch_add(1, Ordering::SeqCst) + 1;
         if self.0.provider_table.load(Ordering::SeqCst) {
             let sql = format!(
                 "SELECT id FROM product_providers WHERE id = {} FOR SHARE",
@@ -301,8 +304,15 @@ impl ExternalHooks for Product {
             if row.is_none() {
                 return Ok(None);
             }
-            let pause = self.0.provider_pause.lock().expect("pause").take();
-            if let Some((reached, release)) = pause {
+            let pause = {
+                let mut slot = self.0.provider_pause.lock().expect("pause");
+                if slot.as_ref().is_some_and(|(at, _)| *at == call) {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, (reached, release))) = pause {
                 reached.notify_one();
                 release.notified().await;
             }
