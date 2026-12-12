@@ -8,7 +8,10 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_mail::DEFAULT_MAIL_OUTBOX_RETENTION;
+use aster_forge_mail::MailOutboxRetention as _;
+
+/// The retention these tests pass: 90 days, a product's usual setting.
+const DEFAULT_MAIL_OUTBOX_RETENTION: std::time::Duration = std::time::Duration::from_hours(90 * 24);
 
 use super::failures::RefusingSender;
 use super::*;
@@ -65,7 +68,7 @@ async fn sent_rows(
 /// Only finished rows (sent, failed, superseded) that finished strictly before the store's
 /// reading minus the retention are deleted: a pending, processing or retry row stays however
 /// old, and a finished row exactly at the cutoff stays. A mail sent through the dispatcher is
-/// deleted once [`DEFAULT_MAIL_OUTBOX_RETENTION`] has passed since it was sent. A retention
+/// deleted once `DEFAULT_MAIL_OUTBOX_RETENTION` has passed since it was sent. A retention
 /// reaching back before the Unix epoch deletes nothing, and a reading no backend stores is
 /// `Clock`.
 pub(super) async fn retention_deletes_only_finished_rows_past_the_cutoff(backend: Backend) {
@@ -243,6 +246,52 @@ pub(super) async fn retention_skips_a_held_row(backend: Backend) {
     .expect("the holder commits");
     assert_eq!(deleted, 299, "every expired row but the held one");
     assert_eq!(remaining_ids(&db).await, [held], "the held row stays");
+    holder.close().await.expect("close the holder");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The oldest rows are held, a whole batch of them (256) ahead of 44 free ones: the first batch
+/// selects only held rows and deletes nothing, so the call ends at once, deleting nothing,
+/// instead of selecting the same held head again and again. The free rows wait for a later run,
+/// once the head is no longer held. `PostgreSQL` and `MySQL` only, as above.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn retention_stops_at_a_batch_of_held_rows(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let start = instant();
+    let (store, clock) = dispatcher(&db, start).await;
+    let expired = sent_rows(&store, &clock, &db, start, 300).await;
+    let last_held = *expired.get(255).expect("a whole batch");
+    let holder = second_connection(&database).await;
+    let later = at_time(&store, &clock, start + Duration::days(2));
+    let retention = std::time::Duration::from_hours(24);
+    let deleted = transaction::with_transaction(&holder, async |txn| {
+        txn.query_all_raw(Statement::from_string(
+            txn.get_database_backend(),
+            format!("SELECT id FROM {TABLE} WHERE id <= {last_held} ORDER BY id FOR UPDATE"),
+        ))
+        .await?;
+        let deleted = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            later.delete_expired(retention, NonZeroU32::MAX),
+        )
+        .await
+        .expect("the cleanup stops instead of spinning on the held head")
+        .expect("delete");
+        Ok::<_, aster_forge_db::DbError>(deleted)
+    })
+    .await
+    .expect("the holder commits");
+    assert_eq!(deleted, 0, "the first batch is all held: the call ends");
+    assert_eq!(remaining_ids(&db).await, expired, "every row stays");
+    assert_eq!(
+        later
+            .delete_expired(retention, NonZeroU32::MAX)
+            .await
+            .expect("delete"),
+        300,
+        "released, the next run deletes them all"
+    );
     holder.close().await.expect("close the holder");
     db.close().await.expect("close");
     database.cleanup().await;

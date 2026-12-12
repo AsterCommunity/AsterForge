@@ -4,7 +4,8 @@
 //! that persists it (`store`, feature `store`); the product's side (feature `store`): kinds
 //! (`kind`), the queue handle (`handle`, `new_task`, `view`), handlers and their context
 //! (`handler`, `context`) and the lane consumers that run them (`lane`, `metrics`); steps
-//! (`steps`), the lease (`lease`), retry classes (`retry`), ensure (`ensure`), and the
+//! (`steps`), the lease (`lease`), retry classes (`retry`), ensure (`ensure`), the queue's own
+//! upkeep (`upkeep`), and the
 //! independently running consumer runner (`consumer`, feature `runtime`).
 
 #[cfg(feature = "runtime")]
@@ -29,5 +30,7 @@ pub(super) mod retry;
 pub(super) mod steps;
 #[cfg(feature = "store")]
 pub(crate) mod store;
+#[cfg(feature = "store")]
+mod upkeep;
 #[cfg(feature = "store")]
 pub(super) mod view;

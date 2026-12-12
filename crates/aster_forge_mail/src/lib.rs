@@ -77,10 +77,12 @@ pub use outbox::MailOutboxDelivery;
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
-    DEFAULT_MAIL_OUTBOX_RETENTION, DOMAIN, MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreate,
-    MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxStore,
-    MailOutboxStoreError, MailSupersede,
+    DOMAIN, MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreate, MailOutboxCreateOutcome,
+    MailOutboxEntry, MailOutboxField, MailOutboxStore, MailOutboxStoreError, MailSupersede,
 };
+// The retention cleanup the upkeep runs; tests pass their own budget.
+#[cfg(feature = "test-support")]
+pub use outbox::store::retention::MailOutboxRetention;
 // The dispatcher: it runs only as its component, so it exists with `runtime-component` (#605).
 #[cfg(feature = "runtime-component")]
 pub use outbox::store::{
