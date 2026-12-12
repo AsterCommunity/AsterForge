@@ -119,6 +119,8 @@ impl AccountStore {
                     // Reasons a sign-in never gets: the lock's and the lifecycle's rules apart.
                     Some(
                         Reason::ConflictingChanges
+                        | Reason::LinkNotValid
+                        | Reason::NotEligible
                         | Reason::ProductRefused
                         | Reason::NothingToDo
                         | Reason::UsernameTaken
@@ -215,6 +217,8 @@ impl AccountStore {
                 // reasons a sign-in never gets.
                 Reason::AccessReviewInProgress
                 | Reason::ConflictingChanges
+                | Reason::LinkNotValid
+                | Reason::NotEligible
                 | Reason::ProductRefused
                 | Reason::NothingToDo
                 | Reason::UsernameTaken

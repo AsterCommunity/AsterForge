@@ -6,6 +6,8 @@ use std::time::Duration;
 
 #[cfg(feature = "mfa")]
 use aster_forge_db::DbError;
+#[cfg(feature = "mfa")]
+use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 #[cfg(feature = "mfa")]
@@ -149,13 +151,9 @@ pub(crate) async fn start(
         .skip(PENDING_SIGN_INS_KEPT)
         .collect();
     if !older.is_empty() {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        entity::Entity::delete_many()
-            .filter(entity::Column::Id.is_in(older))
-            .exec(txn)
+        // One key at a time in key order, under the account's lock (#543).
+        KeyOrdered::rows(entity::Entity::find().filter(entity::Column::Id.is_in(older)))
+            .delete(txn)
             .await?;
     }
     Ok(pending)

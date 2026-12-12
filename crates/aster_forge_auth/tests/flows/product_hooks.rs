@@ -382,16 +382,17 @@ impl AccountHooks for Hooks {
         std::future::ready(Ok(()))
     }
 
-    async fn account_deleted_in(
+    fn account_deleted_in(
         &self,
         _txn: TransactionRef<'_>,
         account: &Account,
-    ) -> Result<(), HookFailed> {
+    ) -> impl Future<Output = Result<(), HookFailed>> + Send {
         self.0.deleted.lock().expect("deleted").push(account.id());
-        if self.0.fail_deletion.load(Ordering::SeqCst) {
-            return Err(HookFailed { retryable: false });
-        }
-        Ok(())
+        std::future::ready(if self.0.fail_deletion.load(Ordering::SeqCst) {
+            Err(HookFailed { retryable: false })
+        } else {
+            Ok(())
+        })
     }
 
     fn purge_effects(&self) -> Purged {

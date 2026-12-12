@@ -169,6 +169,8 @@ impl<H: AccountHooks> Inner<H> {
                     // reasons a finish never gets.
                     Reason::AccessReviewInProgress
                     | Reason::ConflictingChanges
+                    | Reason::LinkNotValid
+                    | Reason::NotEligible
                     | Reason::ProductRefused
                     | Reason::UsernameTaken
                     | Reason::EmailTaken
@@ -191,7 +193,7 @@ impl<H: AccountHooks> Inner<H> {
                 AccessReviewFinish::Finished(issued),
                 if mailed { Mailed::Yes } else { Mailed::No },
             )),
-            Executed::Deleted(_) | Executed::Removed | Executed::Gone => {
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone | Executed::LinkGone => {
                 Err(FlowError::LifecycleMismatch)
             }
         }

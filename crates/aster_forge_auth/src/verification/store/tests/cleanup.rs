@@ -208,3 +208,66 @@ pub(super) async fn database_errors_hide_driver_text(backend: Backend) {
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// An account's deletion (`delete_account_in`), its transaction still open, holds no other
+/// account's tokens: on `PostgreSQL` and `MySQL`, with short lock waits, the other account's
+/// first link doesn't wait for it, whether its subject sorts after the deleted account's
+/// (`account:8` after `account:7`) or before. The tokens go one full key at a time in key order
+/// (#543), so on `MySQL` no scan of the key's first column locks the gap beside them.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn an_account_deletion_holds_no_other_accounts_tokens(backend: Backend) {
+    deletion_beside(backend, ALICE, BOB).await;
+    deletion_beside(backend, BOB, ALICE).await;
+}
+
+/// `holding` deletes its tokens and keeps its transaction open while `other` is mailed its first
+/// link: `other`'s issue must not wait.
+#[cfg(feature = "database-container-tests")]
+async fn deletion_beside(backend: Backend, holding: AccountId, other: AccountId) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, ManualClock::at(T0)).await;
+    issue_link(&db, &store, holding, &RESET, None).await;
+    issue_link(&db, &store, holding, &EMAIL_CHANGE, None).await;
+    let mut connections = independent_connections(&database, 2).await;
+    let contender = connections.pop().expect("contender");
+    let holder = connections.pop().expect("holder");
+    aster_forge_db::testing::lock_wait::short_lock_waits(&contender)
+        .await
+        .expect("short lock waits");
+    let (deleted, deleted_rx) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let holdings = async {
+        as_account!(&holder, holding, |_subject, token| async {
+            let removed = store.delete_account_in(token).await?;
+            deleted.send(()).expect("the contender waits for it");
+            released.await.expect("released");
+            Ok::<_, VerificationStoreError>(removed)
+        })
+    };
+    let others = async {
+        deleted_rx
+            .await
+            .expect("the holding account deleted its tokens");
+        // Decide with the holding transaction open, assert after it ended.
+        let others = as_account!(&contender, other, |subject, token| mail_link(
+            &store,
+            token,
+            &RESET,
+            &subject,
+            None,
+            ttl(600)
+        ));
+        release.send(()).expect("the holding transaction waits");
+        others
+    };
+    let (holdings, others) = tokio::join!(holdings, others);
+    assert_eq!(holdings.expect("the deletion commits"), 2);
+    let others = others.unwrap_or_else(|error| {
+        panic!("account {other}'s link waited for account {holding}'s open deletion: {error:?}")
+    });
+    assert!(!others.is_repeat(), "a new link");
+    contender.close().await.expect("close");
+    holder.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

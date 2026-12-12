@@ -2,7 +2,6 @@
 //! supersedes) and checking an input against it.
 
 use sea_orm::sea_query::Expr;
-use sea_orm::{EntityTrait as _, QueryFilter as _};
 
 use aster_forge_db::lock::LockedOne;
 
@@ -12,7 +11,7 @@ use super::super::secret::{IssueId, MALFORMED_CODE, code_input, fresh_code, gene
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
     CODE, CodeVerdict, Issue, IssuedCode, VerificationTokenStore, check_holder, database,
-    ensure_locked, key, live, lock_existing, log_consumed, record, token, write_issue,
+    ensure_locked, live, lock_existing, log_consumed, record, token, update_locked, write_issue,
 };
 use crate::AuthTxn;
 use crate::stage::{AccountHeld, Token};
@@ -152,22 +151,14 @@ impl VerificationTokenStore {
         }
         let matched = code.is_some()
             && aster_forge_crypto::constant_time_eq(hash.as_bytes(), row.token_hash.as_bytes());
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let mut update = token::Entity::update_many().col_expr(
+        let mut update = update_locked(subject, purpose).col_expr(
             token::Column::AttemptsLeft,
             Expr::value(row.attempts_left.saturating_sub(1)),
         );
         if matched {
             update = update.col_expr(token::Column::ConsumedAt, Expr::value(Some(now)));
         }
-        update
-            .filter(key(subject, purpose))
-            .exec(db)
-            .await
-            .map_err(database)?;
+        update.exec(db).await.map_err(database)?;
         let verdict = if matched {
             CodeVerdict::Accepted(record(purpose.clone(), row))
         } else {

@@ -75,7 +75,7 @@ impl std::fmt::Debug for IssuedCode {
 /// [`subject`](Self::subject) tells the product which account (or flow) to lock before
 /// [`VerificationTokenStore::consume_link_in`](super::VerificationTokenStore::consume_link_in). It fences the issue it found: after a re-issue it
 /// consumes nothing.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FoundLink {
     pub(super) purpose: VerificationPurpose,
     pub(super) subject: VerificationSubject,
