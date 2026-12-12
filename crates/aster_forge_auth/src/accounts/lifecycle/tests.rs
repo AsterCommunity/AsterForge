@@ -212,6 +212,16 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
             });
         }
     }
+    for address_matches in [false, true] {
+        for version_matches in [false, true] {
+            events.push(Event::ConfirmActivation {
+                link: &inputs.link,
+                address_matches,
+                version_matches,
+                admitted: None,
+            });
+        }
+    }
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
         events.push(Event::Delete {
             name,
@@ -365,9 +375,18 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         | Event::FinishAccessReview { .. }
         | Event::SignIn { .. }
         | Event::ChangeOwnPassword { .. }
-        | Event::ConfirmReset { .. } => Vec::new(),
+        | Event::ConfirmReset { .. }
+        | Event::ConfirmActivation { .. } => Vec::new(),
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => Vec::new(),
+    }
+}
+
+/// The link `event` came by: a reset's or an activation's.
+fn link_event<'a>(event: &Event<'a>) -> Option<&'a FoundLink> {
+    match event {
+        Event::ConfirmReset { link, .. } | Event::ConfirmActivation { link, .. } => Some(link),
+        _ => None,
     }
 }
 
@@ -394,10 +413,15 @@ async fn invariants_hold_for_every_state_and_event() {
     let count = every(&changes, &creations, &inputs, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
         match decision {
-            Decision::Refused(refusal) if matches!(event, Event::ConfirmReset { .. }) => {
-                // A refused reset audits its refusal, once, when there is an account.
+            Decision::Refused(refusal) if link_event(event).is_some() => {
+                // A refused reset or activation audits its refusal, once, when there is an
+                // account.
+                let refused = match event {
+                    Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
+                    _ => AccountEvent::ActivationRefused,
+                };
                 let audits = if matches!(state, State::Live(_)) {
-                    vec![Audit::of(AccountEvent::ResetRefused)]
+                    vec![Audit::of(refused)]
                 } else {
                     Vec::new()
                 };

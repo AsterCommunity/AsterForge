@@ -77,8 +77,8 @@ pub(super) fn transition_invariants(
     let (State::Live(before), State::Live(after)) = (state, transition.state) else {
         return;
     };
-    if let Event::ConfirmReset { .. } = event {
-        return reset_invariants(before, after, effects, context);
+    if link_event(event).is_some() {
+        return link_invariants(event, before, after, effects, context);
     }
     let changes = batch_of(event);
     let wrote = |pick: fn(&Write<'_>) -> bool| effects.writes.iter().any(pick);
@@ -124,14 +124,67 @@ pub(super) fn transition_invariants(
     writes_invariants(before, after, effects, context);
 }
 
-/// Only a reset spends a link: the one it came by.
+/// Only a reset or an activation spends a link: the one it came by.
 fn spent_link_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
-    match event {
-        Event::ConfirmReset { link, .. } => {
-            assert_eq!(effects.spend_link, Some(*link), "{}", context());
-        }
-        _ => assert_eq!(effects.spend_link, None, "{}", context()),
+    assert_eq!(effects.spend_link, link_event(event), "{}", context());
+}
+
+/// An event that comes by a mailed link: a reset or an activation.
+fn link_invariants(
+    event: &Event<'_>,
+    before: Live,
+    after: Live,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    if let Event::ConfirmReset { .. } = event {
+        reset_invariants(before, after, effects, context);
+    } else {
+        activation_invariants(before, after, effects, context);
     }
+}
+
+/// An activation by a mailed link: only of an active account awaiting it with no window or one
+/// still running (never after the window ended, 47 #676 Q4), which then may sign in with its
+/// address proven and nothing else changed; the activation allowance is cleared, and only the
+/// activation is audited.
+fn activation_invariants(
+    before: Live,
+    after: Live,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    assert_eq!(before.status, AccountStatus::Active, "{}", context());
+    assert!(
+        matches!(
+            before.standing,
+            Standing::AwaitingActivation(Window::Open | Window::None)
+        ),
+        "{}",
+        context()
+    );
+    assert_eq!(
+        after,
+        Live {
+            standing: Standing::Proven,
+            ..before
+        },
+        "{}",
+        context()
+    );
+    assert!(after.may_sign_in(), "{}", context());
+    assert_eq!(
+        *effects,
+        Effects {
+            writes: vec![Write::Prove],
+            allowances: Allowances::Clear(Purpose::Activation),
+            spend_link: effects.spend_link,
+            audits: vec![Audit::of(AccountEvent::Activated)],
+            ..Effects::default()
+        },
+        "{}",
+        context()
+    );
 }
 
 /// A reset by a mailed link (design §3.3): only of an active account inside any registration

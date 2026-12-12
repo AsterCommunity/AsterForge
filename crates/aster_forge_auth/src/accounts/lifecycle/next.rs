@@ -51,29 +51,16 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             *address_matches && *password_sign_in,
             admitted,
         ),
-        (State::Live(_), Event::Delete { name, allowed }) => match *allowed {
-            None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
-            Some(Permission::Refused) => refused_by_product(AdminAction::Delete),
-            Some(Permission::Allowed) => Decision::Next(Transition {
-                state: State::Deleted(match *name {
-                    NameAfterDeletion::Reserve => DeletedName::Reserved,
-                    NameAfterDeletion::Release => DeletedName::Released,
-                }),
-                effects: Effects {
-                    sessions: Some(Sessions::Delete),
-                    second_factors: FactorRemoval::Remove,
-                    allowances: Allowances::Delete,
-                    links: vec![Links::All],
-                    hooks: vec![Hook::RemoveCredentials, Hook::AccountDeleted],
-                    // The audit names the account as it was: who was deleted.
-                    audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Delete))],
-                    end: End::MarkDeleted {
-                        release_name: matches!(*name, NameAfterDeletion::Release),
-                    },
-                    ..Effects::default()
-                },
-            }),
-        },
+        (
+            State::Live(live),
+            Event::ConfirmActivation {
+                link,
+                address_matches,
+                version_matches,
+                admitted,
+            },
+        ) => confirm_activation(live, link, *address_matches && *version_matches, admitted),
+        (State::Live(_), Event::Delete { name, allowed }) => delete(*name, allowed),
         (State::Deleted(name), Event::ReleaseName { allowed }) => match (*allowed, name) {
             (None, _) => Decision::Need(Need::MayReleaseName(Ask::new(allowed))),
             (Some(Permission::Refused), _) => refused_by_product(AdminAction::ReleaseName),
@@ -117,11 +104,40 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             Event::Administer(_)
             | Event::ChangeOwnPassword { .. }
             | Event::ConfirmReset { .. }
+            | Event::ConfirmActivation { .. }
             | Event::Delete { .. }
             | Event::FinishAccessReview { .. }
             | Event::SignIn { .. },
         )
         | (State::Absent | State::Live(_), Event::ReleaseName { .. }) => refused(Reason::NoAccount),
+    }
+}
+
+/// A deletion, once the product allows it: the account marked deleted, its name reserved or
+/// released, every session, second factor, allowance and link gone, the product told.
+fn delete<'a>(name: NameAfterDeletion, allowed: &mut Option<Permission>) -> Decision<'_, 'a> {
+    match *allowed {
+        None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
+        Some(Permission::Refused) => refused_by_product(AdminAction::Delete),
+        Some(Permission::Allowed) => Decision::Next(Transition {
+            state: State::Deleted(match name {
+                NameAfterDeletion::Reserve => DeletedName::Reserved,
+                NameAfterDeletion::Release => DeletedName::Released,
+            }),
+            effects: Effects {
+                sessions: Some(Sessions::Delete),
+                second_factors: FactorRemoval::Remove,
+                allowances: Allowances::Delete,
+                links: vec![Links::All],
+                hooks: vec![Hook::RemoveCredentials, Hook::AccountDeleted],
+                // The audit names the account as it was: who was deleted.
+                audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Delete))],
+                end: End::MarkDeleted {
+                    release_name: matches!(name, NameAfterDeletion::Release),
+                },
+                ..Effects::default()
+            },
+        }),
     }
 }
 
@@ -371,5 +387,53 @@ fn refused_reset<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
     Decision::Refused(Refusal {
         reason,
         audits: vec![Audit::of(AccountEvent::ResetRefused)],
+    })
+}
+
+/// An activation by a mailed link and the password, under the account's lock. Refused, with the
+/// refusal audited, unless the account is active and awaits activation with no window or one
+/// still running (an ended window refuses it, 47 #676 Q4: the upkeep removes such an account),
+/// the link still `takes` it (its address the account's, the session version the one the
+/// password passed at), and the product admits it. Then the address is proven (which ends the
+/// wait and its window), the activation allowance cleared, the link spent, and the activation
+/// audited.
+fn confirm_activation<'e, 'a>(
+    live: Live,
+    link: &'a FoundLink,
+    takes: bool,
+    admitted: &'e mut Option<Permission>,
+) -> Decision<'e, 'a> {
+    let awaits = matches!(
+        live.standing,
+        Standing::AwaitingActivation(Window::Open | Window::None)
+    );
+    if live.status != AccountStatus::Active || !awaits || !takes {
+        return refused_activation(Reason::LinkNotValid);
+    }
+    match *admitted {
+        None => return Decision::Need(Need::Admits(Ask::new(admitted))),
+        Some(Permission::Refused) => return refused_activation(Reason::ProductRefused),
+        Some(Permission::Allowed) => {}
+    }
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            standing: Standing::Proven,
+            ..live
+        }),
+        effects: Effects {
+            writes: vec![Write::Prove],
+            allowances: Allowances::Clear(Purpose::Activation),
+            spend_link: Some(link),
+            audits: vec![Audit::of(AccountEvent::Activated)],
+            ..Effects::default()
+        },
+    })
+}
+
+/// A refused activation: audited, nothing else written.
+fn refused_activation<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
+    Decision::Refused(Refusal {
+        reason,
+        audits: vec![Audit::of(AccountEvent::ActivationRefused)],
     })
 }

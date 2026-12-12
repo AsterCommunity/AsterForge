@@ -529,6 +529,7 @@ impl<H: AccountHooks> Inner<H> {
 fn verification(named: Purpose) -> &'static VerificationPurpose {
     purpose(match named {
         Purpose::PasswordReset => MailFlow::PasswordReset,
+        Purpose::Activation => MailFlow::Activation,
         Purpose::EmailChange => MailFlow::EmailChange,
     })
 }

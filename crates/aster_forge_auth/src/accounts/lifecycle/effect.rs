@@ -52,7 +52,9 @@ pub enum Reason {
     ConflictingChanges,
     /// The link the event came by doesn't take the account now: its address isn't the
     /// account's, password sign-in is off, or the account is disabled or past its registration
-    /// window ([`super::Event::ConfirmReset`]).
+    /// window ([`super::Event::ConfirmReset`]); or, for an activation, the account no longer
+    /// awaits it, its window ended (47, #676 Q4), or its session version moved since the
+    /// password passed ([`super::Event::ConfirmActivation`]).
     LinkNotValid,
     /// The product declined.
     ProductRefused,
@@ -151,6 +153,8 @@ pub enum Allowances {
 pub enum Purpose {
     /// The password reset's.
     PasswordReset,
+    /// The activation's.
+    Activation,
     /// The email change's.
     EmailChange,
 }
@@ -194,7 +198,8 @@ pub enum Write<'a> {
     },
     /// The access review is done.
     FinishAccessReview,
-    /// The address proven now: its mailbox confirmed it (an invitation's link).
+    /// The address proven now: its mailbox confirmed it (an invitation's or an activation's
+    /// link), which ends a wait for activation and its window.
     Prove,
 }
 

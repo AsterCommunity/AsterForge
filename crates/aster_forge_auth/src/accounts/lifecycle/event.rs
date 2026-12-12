@@ -54,6 +54,19 @@ pub enum Event<'a> {
         /// The product's admission, once asked.
         admitted: Option<Permission>,
     },
+    /// The owner activates the account by a mailed activation link and its password
+    /// (`AccountFlows::confirm_activation`), under the account's lock. The link's facts are the
+    /// flow's; the product's admission is asked ([`Need::Admits`]).
+    ConfirmActivation {
+        /// The activation link it came by, spent by the activation.
+        link: &'a FoundLink,
+        /// Whether the link's address is the account's now.
+        address_matches: bool,
+        /// Whether the account's session version is the one the password passed at.
+        version_matches: bool,
+        /// The product's admission, once asked.
+        admitted: Option<Permission>,
+    },
     /// An administrator deletes the account (`AccountFlows::delete_account_in`).
     Delete {
         /// What happens to its name.

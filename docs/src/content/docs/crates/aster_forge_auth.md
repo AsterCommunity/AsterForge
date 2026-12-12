@@ -990,6 +990,46 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: NoAccount |
 | any live | refused: LinkNotValid; audit reset_refused |
 
+#### Confirm an activation, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: LinkNotValid; audit activation_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | → Proven; write Prove; allowance Activation cleared; link spent; audit activated |
+| live: Disabled | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: LinkNotValid; audit activation_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | refused: ProductRefused; audit activation_refused |
+| live: Disabled | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, the link's address not the account's
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, the session version moved
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit activation_refused |
+
 #### Administer: PasswordChange(Required)
 
 | State | Outcome |

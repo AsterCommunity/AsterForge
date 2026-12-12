@@ -150,6 +150,16 @@ fn events<'a>(
         },
         Answers::default(),
     ));
+    events.extend(link_rows(inputs));
+    events.extend(administered(changes));
+    events.extend(upkeep());
+    events
+}
+
+/// The events that come by a mailed link (a reset, an activation), each way the link and the
+/// product answer.
+fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
+    let mut rows = Vec::new();
     for (address_matches, password_sign_in, answers, title) in [
         (true, true, Answers::allowed(), "Confirm a reset, admitted"),
         (
@@ -171,7 +181,7 @@ fn events<'a>(
             "Confirm a reset, password sign-in off",
         ),
     ] {
-        events.push((
+        rows.push((
             title.to_owned(),
             Event::ConfirmReset {
                 link: &inputs.link,
@@ -183,9 +193,44 @@ fn events<'a>(
             answers,
         ));
     }
-    events.extend(administered(changes));
-    events.extend(upkeep());
-    events
+    for (address_matches, version_matches, answers, title) in [
+        (
+            true,
+            true,
+            Answers::allowed(),
+            "Confirm an activation, admitted",
+        ),
+        (
+            true,
+            true,
+            Answers::refused(),
+            "Confirm an activation, not admitted",
+        ),
+        (
+            false,
+            true,
+            Answers::allowed(),
+            "Confirm an activation, the link's address not the account's",
+        ),
+        (
+            true,
+            false,
+            Answers::allowed(),
+            "Confirm an activation, the session version moved",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::ConfirmActivation {
+                link: &inputs.link,
+                address_matches,
+                version_matches,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
+    rows
 }
 
 /// Each administrative change alone, the product allowing it, each fact every way.

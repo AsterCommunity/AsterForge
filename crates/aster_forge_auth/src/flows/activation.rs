@@ -1,6 +1,8 @@
 //! The activation of an account awaiting it: [`AccountFlows::confirm_activation`].
 
-use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{
+    self, AccountEvent, Decision, Effects, Event, Live, Need, State, Transition,
+};
 use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
@@ -10,6 +12,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
+use super::execute::Executed;
 use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
@@ -25,14 +28,14 @@ pub(super) enum PasswordCheck {
     /// The account's bucket backs off.
     Backoff(Duration),
 }
-use crate::accounts::{Account, AccountLock, AccountStatus, EmailStanding, Held, LoginAccount};
+use crate::accounts::{Account, AccountLock, Held, LoginAccount};
 use crate::credentials::{
     CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejectionReason,
     VerifiedCredential,
 };
 use crate::sign_in::FirstFactor;
-use crate::stage::{Cooldown, NoAccount, Open, Token};
-use crate::verification::{CooldownSubject, FoundLink, LinkSecret, VerificationSubject};
+use crate::stage::{NoAccount, Open, Token};
+use crate::verification::{FoundLink, LinkSecret};
 use crate::{AuthConnection, AuthTxn, SessionVersion};
 
 /// The answer to [`AccountFlows::confirm_activation`].
@@ -108,8 +111,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// is not enough). A malformed, unknown or dead link is refused at once, with no hash; then
     /// the password is checked with the product's verifier and its backoff (one hash), and, in
     /// one transaction under the account's lock, the account is checked again (awaiting
-    /// activation, active, its session version unchanged since the password passed, its address
-    /// still the link's), the product's profile and admission are asked, the address is proven,
+    /// activation with its registration window not ended, active, its session version unchanged
+    /// since the password passed, its address still the link's), the product's profile and admission are asked, the address is proven,
     /// the activation allowance cleared, the link consumed and the activation recorded. A
     /// refused link is recorded ([`AccountEvent::ActivationRefused`]) with nothing else written,
     /// and a wrong password on a live link too ([`AccountEvent::ActivationFailed`], in a short
@@ -257,8 +260,9 @@ impl<H: AccountHooks> Inner<H> {
         })
     }
 
-    /// The activation transaction: the account under its lock, then its checks, the product's
-    /// profile and admission, the proof, the allowance cleared, the link consumed, the audit.
+    /// The activation transaction: the account under its lock, then [`Event::ConfirmActivation`]
+    /// decided (the product's profile and admission asked when it needs them) and executed. A
+    /// refusal writes only its audit.
     async fn activate(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -269,57 +273,52 @@ impl<H: AccountHooks> Inner<H> {
         let Some(id) = found.subject().account() else {
             return Ok(Activated::Refused);
         };
-        let AccountLock::Held(mut held) = self.accounts.lock(auth, id).await? else {
+        let AccountLock::Held(held) = self.accounts.lock(auth, id).await? else {
             return Ok(Activated::Refused);
         };
-        let account = held.account().clone();
-        if !awaits_activation(&account, version, found) {
-            return self.refuse(held, &account, context).await;
-        }
-        let Some(profile) = self
-            .hooks
-            .lock_profile_in(held.auth().transaction(), &account)
-            .await
-            .map_err(FlowError::Hook)?
-        else {
-            return self.refuse(held, &account, context).await;
+        let account = held.account();
+        let state = State::Live(Live::of(account, held.locked_at()));
+        let mut event = Event::ConfirmActivation {
+            link: found,
+            address_matches: found
+                .target()
+                .is_some_and(|target| target.value() == account.email()),
+            version_matches: account.session_version() == version,
+            admitted: None,
         };
-        if !self
-            .hooks
-            .admits_in(
-                held.auth().transaction(),
-                &account,
-                &profile,
-                MailFlow::Activation,
-            )
-            .await
-            .map_err(FlowError::Hook)?
-        {
-            return self.refuse(held, &account, context).await;
-        }
-        self.accounts.prove_address_in(&mut held).await?;
-        let subject = VerificationSubject::account_of(held.auth())?;
-        let cooling = held.advance::<Cooldown>();
-        self.cooldowns
-            .clear_in(
-                cooling.auth(),
-                purpose(MailFlow::Activation),
-                &[CooldownSubject::Subject(&subject)],
-            )
-            .await?;
-        let token = cooling.advance::<Token>();
-        // Consumed last: a link used meanwhile rolls back the proof and the clearing.
-        if self
-            .tokens
-            .consume_link_in(token.auth(), found.clone())
+        let decision = loop {
+            match lifecycle::next(state, &mut event) {
+                Decision::Need(Need::Admits(ask)) => {
+                    ask.answer(self.admission_in(&held, MailFlow::Activation).await?);
+                }
+                decision => break decision,
+            }
+        };
+        let (transition, refused) = match decision {
+            Decision::Next(transition) => (transition, false),
+            Decision::Refused(refusal) => (
+                Transition {
+                    state,
+                    effects: Effects {
+                        audits: refusal.audits,
+                        ..Effects::default()
+                    },
+                },
+                true,
+            ),
+            Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+        };
+        match self
+            .execute_in(held, None, transition, Some(context))
             .await?
-            .is_none()
         {
-            return Ok(Activated::LinkGone);
+            Executed::Kept { .. } if refused => Ok(Activated::Refused),
+            Executed::Kept { .. } => Ok(Activated::Yes),
+            Executed::LinkGone => Ok(Activated::LinkGone),
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone => {
+                Err(FlowError::LifecycleMismatch)
+            }
         }
-        self.record_event_in(token.auth(), &account, AccountEvent::Activated, context)
-            .await?;
-        Ok(Activated::Yes)
     }
 
     /// Records a wrong password on a live activation link, in a transaction of its own under the
@@ -354,24 +353,6 @@ impl<H: AccountHooks> Inner<H> {
         .await
     }
 
-    /// Records a refused activation, with nothing else written.
-    async fn refuse(
-        &self,
-        held: Held<'_>,
-        account: &Account,
-        context: &H::Context,
-    ) -> Result<Activated, FlowError<H::Error>> {
-        let token: Held<'_, Token> = held.advance();
-        self.record_event_in(
-            token.auth(),
-            account,
-            AccountEvent::ActivationRefused,
-            context,
-        )
-        .await?;
-        Ok(Activated::Refused)
-    }
-
     /// Writes the audit row of `event` for `account`, composed by the product
     /// ([`AccountHooks::flow_audit`]), in `txn` under the event's own key.
     pub(super) async fn record_event_in<S>(
@@ -395,16 +376,4 @@ impl<H: AccountHooks> Inner<H> {
         )
         .await
     }
-}
-
-/// Whether the account, as locked, still takes the activation the link was found for: awaiting
-/// activation, active, its session version the one the password passed at, and its address the
-/// link's.
-fn awaits_activation(account: &Account, version: SessionVersion, found: &FoundLink) -> bool {
-    account.status() == AccountStatus::Active
-        && matches!(account.standing(), EmailStanding::AwaitingActivation)
-        && account.session_version() == version
-        && found
-            .target()
-            .is_some_and(|target| target.value() == account.email())
 }
