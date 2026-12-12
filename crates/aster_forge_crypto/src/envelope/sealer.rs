@@ -66,7 +66,17 @@ impl std::fmt::Debug for SecretSealer {
 /// A secret opened by [`SecretSealer::open`].
 pub struct OpenedSecret {
     plaintext: Zeroizing<Vec<u8>>,
-    needs_reseal: bool,
+    sealed_with: SealedWith,
+}
+
+/// Which of a [`SecretSealer`]'s keys opened a secret ([`OpenedSecret::sealed_with`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SealedWith {
+    /// The current key: nothing to do.
+    Current,
+    /// Only the key that was current before a rotation: seal the secret again with the current
+    /// key and store it, to finish the rotation.
+    Previous,
 }
 
 impl OpenedSecret {
@@ -82,11 +92,11 @@ impl OpenedSecret {
         self.plaintext
     }
 
-    /// Whether only the previous key opened it: seal it again with the
-    /// current key to finish a rotation.
+    /// Which key opened it: after [`SealedWith::Previous`], seal it again with the current key
+    /// to finish a rotation.
     #[must_use]
-    pub const fn needs_reseal(&self) -> bool {
-        self.needs_reseal
+    pub const fn sealed_with(&self) -> SealedWith {
+        self.sealed_with
     }
 }
 
@@ -94,7 +104,7 @@ impl std::fmt::Debug for OpenedSecret {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("OpenedSecret")
-            .field("needs_reseal", &self.needs_reseal)
+            .field("sealed_with", &self.sealed_with)
             .finish_non_exhaustive()
     }
 }
@@ -111,7 +121,7 @@ impl SecretSealer {
     }
 
     /// Adds the key that was current before a rotation; [`open`](Self::open)
-    /// falls back to it and reports [`OpenedSecret::needs_reseal`].
+    /// falls back to it and reports [`SealedWith::Previous`].
     #[must_use]
     pub fn with_previous(mut self, previous: MasterKey) -> Self {
         self.previous = Some(previous);
@@ -157,7 +167,7 @@ impl SecretSealer {
         ) {
             Ok(plaintext) => Ok(OpenedSecret {
                 plaintext: Zeroizing::new(plaintext),
-                needs_reseal: false,
+                sealed_with: SealedWith::Current,
             }),
             Err(CryptoError::SecretEnvelopeAuthentication) if self.previous.is_some() => {
                 let previous = self
@@ -167,7 +177,7 @@ impl SecretSealer {
                 decrypt_secret(previous.expose_secret().as_bytes(), context, aad, envelope).map(
                     |plaintext| OpenedSecret {
                         plaintext: Zeroizing::new(plaintext),
-                        needs_reseal: true,
+                        sealed_with: SealedWith::Previous,
                     },
                 )
             }
@@ -210,7 +220,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(opened.plaintext(), b"JBSWY3DPEHPK3PXP");
-        assert!(!opened.needs_reseal());
+        assert_eq!(opened.sealed_with(), SealedWith::Current);
 
         let sealed = mfa.seal(b"aad", b"secret").unwrap();
         let storage = SecretSealer::new(STORAGE, key(KEY));
@@ -239,11 +249,11 @@ mod tests {
         let rotating = SecretSealer::new(MFA, new.clone()).with_previous(old.clone());
         let opened = rotating.open(b"aad", &old_envelope).unwrap();
         assert_eq!(opened.plaintext(), b"secret");
-        assert!(opened.needs_reseal());
+        assert_eq!(opened.sealed_with(), SealedWith::Previous);
 
         let resealed = rotating.seal(b"aad", opened.plaintext()).unwrap();
         let reopened = rotating.open(b"aad", &resealed).unwrap();
-        assert!(!reopened.needs_reseal());
+        assert_eq!(reopened.sealed_with(), SealedWith::Current);
         // Without the previous key the old envelope is unreadable, and the
         // previous key never opens another context or AAD.
         assert!(

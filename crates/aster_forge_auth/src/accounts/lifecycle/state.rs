@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
+use super::effect::ResetCredentials;
 use super::event::PasswordChangeDue;
 use crate::accounts::{Account, AccountStatus, EmailStanding};
 use crate::tokens::Restriction;
@@ -182,6 +183,18 @@ impl Live {
                 EmailChange::None
             },
             access_review: AccessReview::of(account),
+        }
+    }
+
+    /// What a password reset of the account does with what gives access without a sign-in: kept
+    /// when its address is proven, else removed. The reset ([`super::Event::ConfirmReset`])
+    /// decides by it, and the reset page shows it before the form.
+    #[must_use]
+    pub fn reset_credentials(&self) -> ResetCredentials {
+        if self.standing == Standing::Proven {
+            ResetCredentials::Kept
+        } else {
+            ResetCredentials::Removed
         }
     }
 

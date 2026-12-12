@@ -12,7 +12,6 @@ use std::sync::Arc;
 type PolicyResolver = dyn Fn(&Request) -> Result<Arc<RuntimeCorsPolicy>, Response> + Send + Sync;
 type ExemptPredicate = dyn Fn(&str) -> bool + Send + Sync;
 type ErrorMapper = dyn Fn(CorsMiddlewareError) -> Response + Send + Sync;
-type OriginResolver = dyn Fn(&Request) -> Result<Option<String>, Response> + Send + Sync;
 type RejectionResponse = dyn Fn(CorsRejection) -> Response + Send + Sync;
 
 /// State for `from_fn_with_state(config, runtime_cors)`. No CORS policy is enabled implicitly.
@@ -22,7 +21,6 @@ pub struct RuntimeCorsConfig {
     policy: Arc<PolicyResolver>,
     exempt_path: Arc<ExemptPredicate>,
     map_error: Arc<ErrorMapper>,
-    request_origin: Arc<OriginResolver>,
     rejection_response: Arc<RejectionResponse>,
 }
 
@@ -44,7 +42,6 @@ impl RuntimeCorsConfig {
             policy: Arc::new(policy),
             exempt_path: Arc::new(exempt_path),
             map_error: Arc::new(map_error),
-            request_origin: Arc::new(|_| Ok(None)),
             rejection_response: Arc::new(|_| StatusCode::FORBIDDEN.into_response()),
         }
     }
@@ -60,17 +57,6 @@ impl RuntimeCorsConfig {
         F: Fn(CorsRejection) -> Response + Send + Sync + 'static,
     {
         self.rejection_response = Arc::new(factory);
-        self
-    }
-
-    /// Provides a normalized, product-trusted request origin for same-origin bypass.
-    /// The default `None` disables bypass; raw Host/Forwarded headers are never trusted implicitly.
-    #[must_use]
-    pub fn request_origin<R>(mut self, resolver: R) -> Self
-    where
-        R: Fn(&Request) -> Result<Option<String>, Response> + Send + Sync + 'static,
-    {
-        self.request_origin = Arc::new(resolver);
         self
     }
 
@@ -120,14 +106,9 @@ pub async fn runtime_cors(
     if !policy.enforces_requests() {
         return next.run(request).await;
     }
-    let origin = match (config.request_origin)(&request) {
-        Ok(origin) => origin,
-        Err(response) => return response,
-    };
     let decision = crate::cors::evaluate(
         request.method().as_str(),
         request.headers(),
-        origin.as_deref(),
         &policy,
         &config.settings,
     );

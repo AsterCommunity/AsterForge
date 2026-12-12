@@ -105,13 +105,12 @@ aster_forge_utils = { workspace = true }
 # Rate-limit tiers run on the product's `GcraLimiter`: in process on a memory cache, on the
 # cache's shared GCRA on Redis. No cache backend is enabled; the product chooses it.
 aster_forge_cache = { workspace = true }
-# SHA-256 of rate-limit keys before they reach a shared cache; `constant_time_eq` for the CSRF
-# token and the metrics username.
+# SHA-256 of rate-limit keys before they reach a shared cache; `constant_time_eq` for the metrics
+# username.
 aster_forge_crypto = { workspace = true, features = ["sha256"] }
 base64.workspace = true
 futures.workspace = true
 governor.workspace = true
-rand.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 http.workspace = true

@@ -174,3 +174,30 @@ fn the_refusals_are_unsupported_servers_and_name_the_versions() {
         "the MySQL server's version could not be read, and Forge requires MySQL 8.0.19 or later"
     );
 }
+
+#[test]
+fn a_statement_binary_log_is_refused() {
+    use super::{BinaryLog, binlog_refusal};
+    assert_eq!(BinaryLog::of(1, Some("STATEMENT")), BinaryLog::Statements);
+    assert_eq!(BinaryLog::of(1, Some("statement")), BinaryLog::Statements);
+    for (log_bin, format) in [
+        (1, Some("ROW")),
+        (1, Some("MIXED")),
+        (0, Some("STATEMENT")),
+        (0, None),
+        (1, None),
+    ] {
+        assert_eq!(
+            BinaryLog::of(log_bin, format),
+            BinaryLog::Rows,
+            "{log_bin} {format:?}"
+        );
+    }
+    let refusal = binlog_refusal(BinaryLog::Statements).expect("refused");
+    assert_eq!(refusal, ServerProblem::StatementBinlog);
+    assert!(
+        refusal.to_string().contains("binlog_format=ROW"),
+        "{refusal}"
+    );
+    assert_eq!(binlog_refusal(BinaryLog::Rows), None);
+}

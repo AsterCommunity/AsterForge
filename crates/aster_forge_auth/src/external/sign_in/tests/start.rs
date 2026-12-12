@@ -3,7 +3,7 @@
 //! the authorization URL without the network).
 
 use super::*;
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::CookieHeaders;
 use aster_forge_external_auth::provider::oauth2::OAuth2ProviderDriver;
 use aster_forge_external_auth::provider::{ExternalAuthProtocol, ExternalAuthProviderConfig};
 
@@ -65,7 +65,10 @@ pub(super) async fn the_started_cookie_is_forges_and_each_start_names_its_own(ba
         let [cookie] = answered.cookies.as_slice() else {
             panic!("one cookie: {:?}", answered.cookies);
         };
-        let rendered = CookieTransport::Https.render(cookie).as_str().to_owned();
+        let rendered = crate::cookies::tests::https()
+            .render(cookie)
+            .as_str()
+            .to_owned();
         let (pair, attributes) = rendered.split_once("; ").expect("attributes");
         assert_eq!(
             attributes,
@@ -87,7 +90,10 @@ pub(super) async fn the_started_cookie_is_forges_and_each_start_names_its_own(ba
         let state = state_of(&answered.answer.authorization_url);
         let taken = world
             .flows
-            .begin_callback(&state, CookieHeaders::new(&[pair], CookieTransport::Https))
+            .begin_callback(
+                &state,
+                CookieHeaders::new(&[pair], crate::cookies::tests::https()),
+            )
             .await
             .expect("callback");
         assert!(taken.answer.is_some());

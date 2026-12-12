@@ -121,7 +121,7 @@ async fn continues(world: &World, sessions: &Sessions, token: &PendingToken) -> 
     let Some(found) = sessions
         .find_pending(CookieHeaders::new(
             &[pending_header(token).as_str()],
-            CookieTransport::Https,
+            https(),
         ))
         .await
         .expect("lookup")

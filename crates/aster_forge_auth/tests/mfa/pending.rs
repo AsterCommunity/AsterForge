@@ -89,7 +89,7 @@ async fn continued_by(
         .sessions
         .find_pending(CookieHeaders::new(
             &[format!("__Host-aster-forge-pending-sign-in-{id}={token}").as_str()],
-            CookieTransport::Https,
+            https(),
         ))
         .await
         .expect("lookup")
@@ -143,7 +143,7 @@ async fn continued_from(
 /// Asserts `clear` removes the cookie of the pending sign-in `id`, as rendered.
 pub(super) fn assert_clears(clear: &aster_forge_auth::cookies::CookieIntent, id: &str) {
     assert_eq!(
-        CookieTransport::Https.render(clear).as_str(),
+        https().render(clear).as_str(),
         format!(
             "__Host-aster-forge-pending-sign-in-{id}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; \
              Secure"
@@ -167,7 +167,7 @@ async fn gone(store: &Stores, token: &PendingToken) -> bool {
         .sessions
         .find_pending(CookieHeaders::new(
             &[pending_header(token).as_str()],
-            CookieTransport::Https,
+            https(),
         ))
         .await
         .expect("lookup")
@@ -205,7 +205,7 @@ pub(super) async fn a_pending_sign_in_completes_once(backend: Backend) {
     // Forge's cookie: named after the sign-in, its token the value, living the pending lifetime,
     // with every attribute; nothing for the product to choose.
     assert_eq!(
-        CookieTransport::Https.render(&token.cookie()).as_str(),
+        https().render(&token.cookie()).as_str(),
         format!(
             "__Host-aster-forge-pending-sign-in-{}={}; Max-Age=300; Path=/; HttpOnly; SameSite=Lax; \
              Secure",
@@ -264,7 +264,7 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
             .sessions
             .find_pending(CookieHeaders::new(
                 &[pending_header(&token).as_str()],
-                CookieTransport::Https,
+                https(),
             ))
             .await
             .expect("lookup")
@@ -529,7 +529,7 @@ pub(super) async fn a_row_gone_after_the_lookup_signs_nobody_in(backend: Backend
             .sessions
             .find_pending(CookieHeaders::new(
                 &[pending_header(&token).as_str()],
-                CookieTransport::Https,
+                https(),
             ))
             .await
             .expect("lookup")
@@ -597,10 +597,7 @@ pub(super) async fn the_newest_pending_cookie_is_checked_first(backend: Backend)
     ] {
         let found = store
             .sessions
-            .find_pending(CookieHeaders::new(
-                &[header.as_str()],
-                CookieTransport::Https,
-            ))
+            .find_pending(CookieHeaders::new(&[header.as_str()], https()))
             .await
             .expect("lookup")
             .expect("a live sign-in");

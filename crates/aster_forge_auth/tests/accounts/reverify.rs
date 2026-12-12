@@ -168,7 +168,7 @@ pub(super) async fn only_the_confirmed_session_moves(backend: Backend) {
     })
     .await
     .expect("revoke");
-    assert!(revoked, "signed out one device");
+    assert_eq!(revoked, Revocation::Revoked, "signed out one device");
     assert_eq!(
         reverified(&db, &store, &second, &passkey_of(&alice)).await,
         None,

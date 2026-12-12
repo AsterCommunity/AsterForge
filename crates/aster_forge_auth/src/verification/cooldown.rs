@@ -4,7 +4,7 @@
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, Locked, LockingSelect as _};
+use aster_forge_db::lock::{self, KeyOrdered, Locked, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -197,8 +197,8 @@ fn slot_row(purpose: &VerificationPurpose, key: SlotKey<'_>) -> Condition {
 /// Ensure-and-lock for one slot: inserts a free placeholder (free since the epoch) when there is
 /// none, or else changes nothing, either way holding the row's exclusive lock (`PostgreSQL`,
 /// `MySQL`; on `SQLite` the transaction holds the writer lock from `BEGIN IMMEDIATE`, #255), and
-/// returns the row as read under it: a locking read, so `MySQL`'s snapshot cannot hide a take
-/// committed while this waited. No shared lock is ever upgraded.
+/// returns the row as read under it, with any take committed while this waited. No shared lock is
+/// ever upgraded.
 async fn ensure_locked<'t>(
     db: &'t impl InTransaction,
     purpose: &VerificationPurpose,
@@ -241,10 +241,8 @@ enum WhenHeld {
 
 /// Locks the rows of `keys` in key order, one primary-key lookup each, and returns those found,
 /// read under their locks. A lookup by the whole primary key takes a record lock, whatever the
-/// optimizer makes of the table's size, so no range and no other subject's row is locked; where
-/// the row is gone since the caller read it, `MySQL` takes a gap lock at that key instead, held to
-/// the end of the transaction, at the place in key order a take's insert would reach (so a take
-/// only waits)
+/// optimizer makes of the table's size, so no range and no other subject's row is locked, and a
+/// row gone since the caller read it is simply not found
 /// (`FOR UPDATE`, with `SKIP LOCKED` for [`WhenHeld::Skip`], on `PostgreSQL` and `MySQL`; `SQLite`
 /// holds the writer lock). Key order is a take's order, so this never waits in a cycle with one.
 async fn lock_rows(
@@ -271,13 +269,14 @@ async fn lock_rows(
 
 /// Deletes the rows of `keys`, one statement each by its whole primary key (a point lookup:
 /// `MySQL` would scan a small table for a list of keys, locking every row it passes), and
-/// returns how many it deleted. The caller holds their locks.
+/// returns how many it deleted. #543's one-row exemption: every caller (`clear_in`, the upkeep)
+/// runs it on rows [`lock_rows`] locked in key order, so each statement locks no other row.
 async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
     let mut removed = 0;
     for key in keys {
         #[expect(
             clippy::disallowed_methods,
-            reason = "pending #543 PR2: one allowance slot by its full primary key, under the lock the caller holds"
+            reason = "#543 one-row exemption: one allowance slot by its full primary key, under the row lock `lock_rows` took in key order"
         )]
         let deleted = cooldown::Entity::delete_many()
             .filter(row_of(key))
@@ -345,16 +344,14 @@ impl CooldownStore {
         let digest = self
             .key
             .digest(&VerificationSubject::encoded_account(txn.account()));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let removed = cooldown::Entity::delete_many()
-            .filter(cooldown::Column::SubjectDigest.eq(digest))
-            .exec(&txn.transaction())
-            .await
-            .map_err(database)?;
-        Ok(removed.rows_affected)
+        // The digest is the key's first column: the slots of the account, deleted one full key at a
+        // time in key order, as `try_take_in` and `clear_in` lock them (#543).
+        KeyOrdered::rows(
+            cooldown::Entity::find().filter(cooldown::Column::SubjectDigest.eq(digest)),
+        )
+        .delete(&txn.transaction())
+        .await
+        .map_err(database)
     }
 }
 

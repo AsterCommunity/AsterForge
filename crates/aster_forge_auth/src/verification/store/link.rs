@@ -13,9 +13,9 @@ use super::super::policy::Lifetime;
 use super::super::secret::{IssueId, LinkSecret};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
-    FoundLink, Issue, IssuedLink, LINK, LinkPlan, VerificationRecord, VerificationTokenStore,
-    check_holder, database, ensure_locked, expiry, key, live, lock_existing, log_consumed, record,
-    token, write_issue,
+    FoundLink, Issue, IssuedLink, LINK, LinkPlan, Mailing, VerificationRecord,
+    VerificationTokenStore, check_holder, database, ensure_locked, expiry, key, live,
+    lock_existing, log_consumed, record, token, update_locked, write_issue,
 };
 use crate::AuthTxn;
 use crate::stage::{Holder, Token};
@@ -24,7 +24,7 @@ impl VerificationTokenStore {
     /// Whether [`Self::mail_link_in`] would mail the live link of `purpose`, `subject` and
     /// `target` again rather than issue a new one, judged on the row as read now, for the
     /// product's mail allowance, which counts a link mailed again apart from a new one
-    /// ([`LinkPlan::is_repeat`]). The rule is [`Self::mail_link_in`]'s, which judges again on
+    /// ([`LinkPlan::mailing`]). The rule is [`Self::mail_link_in`]'s, which judges again on
     /// the locked row and decides.
     ///
     /// Call it before the allowance. Its lock stage is free (it locks nothing), only the order
@@ -56,12 +56,17 @@ impl VerificationTokenStore {
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(VerificationStoreError::Clock)?;
-        let repeat = row.is_some_and(|row| self.mails_again(&row, purpose, subject, target, now));
+        let mailing =
+            if row.is_some_and(|row| self.mails_again(&row, purpose, subject, target, now)) {
+                Mailing::Again
+            } else {
+                Mailing::New
+            };
         Ok(LinkPlan {
             purpose: purpose.clone(),
             subject: subject.clone(),
             target: target.cloned(),
-            repeat,
+            mailing,
         })
     }
 
@@ -80,7 +85,7 @@ impl VerificationTokenStore {
     /// shorter lifetime or an earlier cap (a flow ending sooner, the limit after a password
     /// change) binds the link already out, and a longer one never extends it. Otherwise a new
     /// link supersedes any token there; it expires at `min(now + lifetime, lifetime's
-    /// not_after)` (microseconds, [`Lifetime::not_after`] truncated to them). [`IssuedLink::is_repeat`] tells
+    /// not_after)` (microseconds, [`Lifetime::not_after`] truncated to them). [`IssuedLink::mailing`] tells
     /// which it was. So a request never ends a link another request just mailed, whoever planned
     /// what.
     ///
@@ -116,7 +121,7 @@ impl VerificationTokenStore {
             purpose,
             subject,
             target,
-            repeat: _,
+            mailing: _,
         } = plan;
         let (purpose, subject, target) = (&purpose, &subject, target.as_ref());
         check_holder(txn, subject)?;
@@ -137,7 +142,7 @@ impl VerificationTokenStore {
             return Ok(IssuedLink {
                 secret: LinkSecret::derive(&self.link_key, purpose, subject, &issue_id),
                 expires_at,
-                repeat: true,
+                mailing: Mailing::Again,
             });
         }
         let issue_id = IssueId::generate();
@@ -154,7 +159,7 @@ impl VerificationTokenStore {
         Ok(IssuedLink {
             secret,
             expires_at,
-            repeat: false,
+            mailing: Mailing::New,
         })
     }
 
@@ -246,14 +251,9 @@ impl VerificationTokenStore {
             log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        token::Entity::update_many()
+        update_locked(&found.subject, &found.purpose)
             .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
             .col_expr(token::Column::AttemptsLeft, Expr::value(0_i16))
-            .filter(key(&found.subject, &found.purpose))
             .exec(db)
             .await
             .map_err(database)?;
@@ -277,13 +277,8 @@ async fn shorten_expiry(
     if latest >= row.expires_at {
         return Ok(row.expires_at);
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-    )]
-    token::Entity::update_many()
+    update_locked(subject, purpose)
         .col_expr(token::Column::ExpiresAt, Expr::value(latest))
-        .filter(key(subject, purpose))
         .exec(db)
         .await
         .map_err(database)?;

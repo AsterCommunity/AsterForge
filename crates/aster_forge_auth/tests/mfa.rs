@@ -13,9 +13,10 @@
 //! - **Budget**: an exhausted budget answers without touching the store, refills, keeps scopes
 //!   apart, and a full bucket map is "not admitted".
 
-use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
+use aster_forge_auth::cookies::CookieHeaders;
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
+mod cookie_support;
 mod database_support;
 mod no_email_codes_support;
 
@@ -58,6 +59,7 @@ use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Utc};
+use cookie_support::{https, pending_header};
 use database_support::{Backend, NoProduct, independent_connections, lock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
@@ -768,6 +770,7 @@ async fn postgres_mfa() {
     confirmation_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::Postgres).await;
     a_replacement_holds_no_other_accounts_codes(Backend::Postgres).await;
+    an_account_deletion_holds_no_other_accounts_codes(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -777,6 +780,7 @@ async fn mysql_mfa() {
     confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::MySql).await;
     a_replacement_holds_no_other_accounts_codes(Backend::MySql).await;
+    an_account_deletion_holds_no_other_accounts_codes(Backend::MySql).await;
 }
 
 #[path = "mfa/adoption.rs"]
@@ -822,7 +826,9 @@ use pending::{
     the_cleanup_deletes_expired_pending_sign_ins, the_newest_pending_cookie_is_checked_first,
 };
 #[cfg(feature = "database-container-tests")]
-use recovery::a_replacement_holds_no_other_accounts_codes;
+use recovery::{
+    a_replacement_holds_no_other_accounts_codes, an_account_deletion_holds_no_other_accounts_codes,
+};
 use recovery::{
     a_rolled_back_check_spends_nothing, auth_transactions_commit_or_roll_back,
     concurrent_recovery_code_use_has_one_winner, deleting_an_account_removes_its_factors_only,
@@ -853,20 +859,9 @@ use totp_import::{
 
 /// The pending sign-in token `cookie` carries, as the browser keeps it.
 fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
+    let set = https().render(&pending.cookie());
     let pair = set.as_str().split(';').next().unwrap_or_default();
     pair.split_once('=')
         .map(|(_, token)| token.to_owned())
         .unwrap_or_default()
-}
-
-/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
-/// and valued as Forge set it.
-fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
-    set.as_str()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
 }

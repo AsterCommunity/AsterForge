@@ -354,9 +354,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   writing one row by its full primary key (optionally with a fence) run on its own, on the pool
   and never in a caller's transaction, so it locks that row only (`aster_forge_mail`'s claim and
   marks, `aster_forge_runtime`'s lease writes); one row by its full primary key under a lock the
-  caller already holds in the documented order; a migration-time write. The sites still to
-  convert carry `reason = "pending #543 PR2: …"` (`aster_forge_auth`),
-  each removal deleting its `expect`. Raw SQL stays a review item.
+  caller already holds in the documented order; a migration-time write. Every site is converted
+  (the external sign-in's store last, #543 PR3). Raw SQL stays a review item.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
   (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
   envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
@@ -2248,6 +2247,122 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   Consuming a login or pending flow, extending a pending flow, unlinking an identity and recording
   a sign-in are one-row writes under the lock their step already holds.
 
+- **Forge's write transactions run at `READ COMMITTED` on `MySQL` and `PostgreSQL`, set explicitly
+  (breaking, `aster_forge_db`, #799)** — `begin_write`, and so every boundary
+  (`with_transaction`, `with_transaction_effects` and both retrying runners), begins a top-level
+  `MySQL` or `PostgreSQL` transaction at `READ COMMITTED`, whatever the server's, the role's or
+  the database's default (`MySQL`'s is `REPEATABLE READ`; a `PostgreSQL` role or database with
+  `default_transaction_isolation = 'repeatable read'` no longer changes it). Every statement, a
+  plain `SELECT` included, reads the latest committed rows instead of a snapshot fixed at the
+  transaction's first plain read. Before, a `MySQL` transaction that read anything before it
+  waited for a lock could miss rows the lock's holder committed: a `lock::KeyOrdered` key read
+  then left them unwritten (an identity linked during a provider deletion, a token written during
+  an expired registration's removal). Product SQL inside Forge's transactions runs at this level
+  too, and each write transaction sends one statement more (one round trip). `MySQL` no longer
+  takes gap locks for those transactions' searches, and releases the locks of rows that fail a
+  condition. Only `name_key`'s `fill` relied on gap locks, to hold inserts off on `MySQL`; the
+  stopped product, which `fill` already required, now does that alone, and `KeyOrdered`'s
+  `MySQL`-only caveats are gone. A savepoint keeps its outer transaction's level; `SQLite` gets no
+  setting; there is no switch back. **Deployment:** with binary logging on (`log_bin`), `MySQL`
+  refuses writes at `READ COMMITTED` under `binlog_format=STATEMENT`; opening the database now
+  refuses such a server with the new `ServerProblem::StatementBinlog`. `ROW` (`MySQL`'s default
+  since 5.7.7) and `MIXED` work. `with_read_snapshot` is unchanged.
+
+- **The last bool returns and fields of #687's table become enums (breaking, `aster_forge_crypto`,
+  `aster_forge_auth`, #687)**:
+  - `OpenedSecret::sealed_with()` returns `aster_forge_crypto::SealedWith::{Current, Previous}`,
+    replacing `needs_reseal()`: `Previous` (only the key from before a rotation opened it) is when
+    to seal the secret again with the current key. MFA's TOTP verification reseals on it.
+  - The verification store's `revoke_in` (crate-private) returns nothing: no caller read whether
+    the removed token was live.
+  - Link mails carry `Mailing::{New, Again}` internally (the store's issued link and plan, the
+    delivery's outcome, `LinkMail` and `FlowAudit`) instead of `repeat: bool`; a `FlowAudit` of an
+    event that mailed no link has none. The public predicates `LinkMail::is_repeat` and
+    `FlowAudit::is_repeat` stay.
+  - Product adoption: a caller of `OpenedSecret::needs_reseal()` matches `sealed_with()`; nothing
+    else changes for products.
+
+- **Revoking one session answers `Revocation` (breaking, `aster_forge_auth`, #687)** —
+  `Sessions::revoke_in`, `sign_out_in` and `revoke_bearer_in` return
+  `sessions::Revocation::{Revoked, NotLive}` (were `bool`). `NotLive` is what `false` meant:
+  nothing written, because no live session matched (unknown, another account's, already revoked,
+  or a launcher token a rotation replaced). Product adoption: match `Revocation` where the answer
+  was read as a `bool` (sign out, sign out one device, a launcher's invalidate).
+
+- **The own password change, the reset, the activation and the delivery decide in the account
+  lifecycle (breaking, `aster_forge_auth`, #676 part 2)** — `accounts::lifecycle::next` decides
+  four more events, and the executor writes what it decides; the flows lose their own checks.
+  The flows' public API and behaviour stay, except that an activation after the account's
+  registration window ended is now refused (47, #676 Q4; the upkeep removes such an account).
+  - New events: `Event::ChangeOwnPassword`, `Event::ConfirmReset` (the `MailedLink` it came by,
+    the new password's hash once there is one, the link's address and password sign-in as facts),
+    `Event::ConfirmActivation` (its link, the address and the session version as facts) and
+    `Event::Deliver` with `Delivery { PasswordReset, Activation, AddressTaken }` (whether the
+    account's state takes a queued mail; the allowance, the link and the mail stay the delivery's).
+  - New needs: `Need::Admits` (the product's profile and admission of the mail flow) and
+    `Need::NewPasswordHash` (asked once nothing else refuses the reset, so a dead link still costs
+    no hash). `lifecycle::preview(state, &event)` is the check before the lock: the locked rule,
+    a `Need` counting as passing.
+  - New effects: `Write::Password`, `Write::Reset`, `Allowances::Clear(Purpose)`,
+    `Effects::spend_link` (the link the event came by, spent first at the link stage; one spent
+    meanwhile rolls the transaction back) and `Hook::AccountRecovered(ResetCredentials)`. `Links`
+    names a `Purpose` (`Links::Of(Purpose) | Links::All`, was `PasswordReset | EmailChange | All`).
+    New reasons: `Reason::LinkNotValid`, `Reason::NotEligible`.
+  - `ResetCredentials` moves from `flows` to `accounts::lifecycle` (the lifecycle decides it);
+    `AccountHooks::account_recovered_in` takes it from there. The link a reset or an activation
+    came by is an opaque `lifecycle::MailedLink` (the verification store's `FoundLink` is
+    crate-private, #792).
+  - `Live::reset_credentials()` is the one rule for what a reset does with the account's
+    credentials: the reset decides by it, and `preview_password_reset` shows it.
+  - The delivery's debug log: the outcome `no_profile` is now `not_admitted` (the product's
+    profile and admission are one step), and the stage `admission` is now `profile`.
+  - Adoption: products that implement `account_recovered_in` import `ResetCredentials` from
+    `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
+    `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
+
+- **Forge owns the browser session's transport (breaking, `aster_forge_auth`,
+  `aster_forge_middleware`, #734, #732)** — `aster_forge_auth::browser::BrowserSessions` sets and
+  reads a browser session's `<prefix>-access`, `<prefix>-refresh` (`HttpOnly`) and `<prefix>-csrf`
+  (readable by the page) cookies, each living its token's remaining lifetime, a fresh CSRF token
+  with every pair. `authenticate(&BrowserRequest)` answers `BrowserAuth::{Cookie, Bearer,
+  Anonymous, Refused(BrowserRefusal)}`: the access cookie wins over `Authorization: Bearer`, and
+  with the cookie an unsafe method passes only from a trusted source with the double-submit token
+  (`BrowserRefusal::{CsrfMissing, CsrfInvalid, UntrustedSource, MalformedSource}`, answer `403`).
+  `refresh` reads the refresh cookie only (a refresh token in a request body is no longer an
+  entry), always after the source and token checks, and clears the cookies on a refusal.
+  `sign_out` revokes the session the access cookie names or, the access token expired, the one the
+  refresh cookie names (#732), and clears the cookies; `check_source` covers unsafe requests no
+  session authenticates (a sign-in form). `CookieTransport` is built for each request,
+  `CookieTransport::for_request(&request_origin, &public_origins, CookiePrefix::new(prefix)?)`,
+  and the request reads and sets every Forge cookie with it, decided by host: a request at a
+  configured public origin's host takes that origin's scheme (`PublicSiteOrigins::scheme_for`), so
+  an `https` origin keeps `__Host-` and `Secure` even behind a TLS-terminating proxy outside the
+  trusted list; any other request (a fresh install's too) takes its own scheme (its
+  `RequestOrigin`, a trusted proxy's `X-Forwarded-Proto`); one install served over an HTTPS and a
+  LAN HTTP origin gives each request its own. It is not the listener's
+  `aster_forge_utils::net::Scheme`. Every Forge cookie (the external sign-in's and the pending
+  sign-in's too) is named with the product's prefix, since cookies do not isolate by port; the
+  source check trusts the configured public origins, or on a fresh install the request's own origin
+  (the new `RequestOrigin::is`, `RequestOrigin::scheme`, `PublicSiteOrigins::contains` and
+  `PublicSiteOrigins::scheme_for` in
+  `aster_forge_utils`), and `BrowserSessions::new(sessions, public_origins, prefix)` replaces the
+  policy struct: `BrowserRequest` carries the request's `RequestOrigin`, and the product renders
+  the answers with `BrowserSessions::transport(&request)` (the CSRF cookie's name for the page:
+  `BrowserSessions::csrf_cookie_name(&request)`). A `RequestOrigin` keeps the
+  connection's (or trusted proxy's) scheme when the `Host` is missing or unparsable;
+  `response_headers` adds `Cache-Control: no-store` (`NO_STORE`) to every response carrying them.
+  Over plain HTTP the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are
+  the same. The CORS middleware's same-origin pass is the new
+  `RuntimeCorsPolicy::public_origins` (the product's public origins setting; with none configured
+  the policy decides every request), never the request's `Host`: a DNS-rebinding page sends a
+  matching `Origin` and `Host`. `RuntimeCorsConfig::request_origin` is removed; every
+  `RuntimeCorsPolicy` literal gains the field.
+  `aster_forge_middleware::csrf` and its Actix and Axum adapters are removed: the source
+  check (`RequestSourceMode`) moved into `aster_forge_auth::browser` (`OwnOrigin` is gone), and products
+  call `BrowserSessions` instead of `ensure_double_submit_token`, `ensure_request_source_allowed`
+  or `CsrfConfig`. **Users sign in once after the upgrade**: the old cookie names and the refresh
+  cookie's old path (`Path=/` now, which `__Host-` requires) are simply ignored.
+
 - **Forge's retention and expiry cleanups are its upkeep's (breaking, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — `AuditLogStore::delete_expired`,
   `MailOutboxStore::delete_expired`, `VerificationTokenStore::delete_expired` and
@@ -2279,6 +2394,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `issue_code_in`/`consume_code_in`, `find_pending` and `PendingVerification` are removed, and
   `accounts` or `external` alone build links only. Product adoption: none; neither AsterDrive
   nor AsterYggdrasil calls the store.
+- **Bool returns and fields with domain meaning become enums (breaking, `aster_forge_auth`, #687)**:
+  - `AccountStore::rehash` returns `accounts::Rehash::{Stored, Stale}` (was `bool`). `Stale` is
+    what `false` meant: nothing written, because the hash is no longer the one the login was read
+    with (the password changed or was removed, the account was deleted), or the login had none.
+  - `LinkDescription.email` is `external::sign_in::ReportedAddress::{None, NoOtherAccount(String),
+    AnotherAccount(String)}`, replacing `email: Option<String>` with `address_has_another_account:
+    bool`, whose "no address but another account" could not happen. An address that doesn't parse
+    is `NoOtherAccount`: no account can have it.
+  - `tools/forge-release` (outside the workspace) refuses `bool` parameters too:
+    `max-fn-params-bools = 0` in its `clippy.toml` and `fn_params_excessive_bools = "warn"` in its
+    `Cargo.toml`.
+  - Product adoption: a `rehash` caller matches `Rehash` (or ignores it); the link page matches
+    `ReportedAddress` where it read the two fields.
 - **auth's public surface: test-only items out of production files, pages as `CursorPage`, enums for
   bool parameters (breaking, `aster_forge_auth`, #612, #728, #687)**:
   - Pages: `ExternalIdentityStore::list_for_account` returns

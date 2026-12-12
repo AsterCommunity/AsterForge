@@ -34,13 +34,14 @@ use aster_forge_auth::accounts::lifecycle::{
     AccountEvent, AdminAction, AdminChange, ExpiredRegistration, PasswordChangeDue, Permission,
 };
 #[cfg(feature = "mfa")]
-use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
+use aster_forge_auth::cookies::CookieHeaders;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
 use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
+use aster_forge_auth::accounts::lifecycle::ResetCredentials;
 use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, AdminActor};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
@@ -50,8 +51,7 @@ use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
     FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, ResetCredentials,
-    SecondFactors,
+    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
@@ -839,6 +839,12 @@ async fn postgres_flows() {
     .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
+    Box::pin(
+        read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile(
+            Backend::Postgres,
+        ),
+    )
+    .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
         Backend::Postgres,
     ))
@@ -895,6 +901,12 @@ async fn mysql_flows() {
     ))
     .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
+    Box::pin(
+        read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile(
+            Backend::MySql,
+        ),
+    )
+    .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
     Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
         Backend::MySql,
@@ -918,6 +930,8 @@ mod admin;
 mod admin_batch;
 #[path = "flows/contract.rs"]
 mod contract;
+#[cfg(feature = "mfa")]
+mod cookie_support;
 #[path = "flows/creation.rs"]
 mod creation;
 #[path = "flows/deletion.rs"]
@@ -931,6 +945,8 @@ mod email_change_more;
 #[cfg(feature = "mfa")]
 #[path = "flows/email_codes.rs"]
 mod email_codes;
+#[cfg(feature = "mfa")]
+use cookie_support::{https, pending_header};
 #[path = "flows/events.rs"]
 mod events;
 use events::every_event;
@@ -954,6 +970,9 @@ use product_hooks::REQUEST;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
+#[cfg(feature = "database-container-tests")]
+#[path = "flows/read_committed.rs"]
+mod read_committed;
 #[path = "flows/registration.rs"]
 mod registration;
 #[path = "flows/reset.rs"]
@@ -968,15 +987,3 @@ mod unactivated;
 mod upkeep;
 #[path = "flows/worker.rs"]
 mod worker;
-
-/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
-/// and valued as Forge set it.
-#[cfg(feature = "mfa")]
-fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
-    set.as_str()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}

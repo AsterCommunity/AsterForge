@@ -91,4 +91,4 @@ pub(crate) use model::NewRow;
 pub(crate) use model::RowStanding;
 pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
 pub(crate) use store::CreatedRow;
-pub use store::{ACCOUNTS_DOMAIN, AccountStore};
+pub use store::{ACCOUNTS_DOMAIN, AccountStore, Rehash};

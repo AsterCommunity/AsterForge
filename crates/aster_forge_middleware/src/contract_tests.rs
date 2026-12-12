@@ -146,6 +146,7 @@ async fn cors_wire_status_and_headers_match_on_actual_preflight_and_denial() {
         allowed_origins: CorsAllowedOrigins::List(vec!["https://panel.example.com".into()]),
         allow_credentials: true,
         max_age_secs: 600,
+        public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
     });
     let left_policy = policy.clone();
     let left_config = crate::cors::actix::RuntimeCorsConfig::new(

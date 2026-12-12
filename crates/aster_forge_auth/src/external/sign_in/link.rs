@@ -24,11 +24,21 @@ pub struct LinkDescription {
     pub provider: ProviderId,
     /// The external account: its login, else its id.
     pub external_account: String,
-    /// Its address, only when the provider reported it verified.
-    pub email: Option<String>,
-    /// Whether that address belongs to another account here (the page says so and lets the user
-    /// go on).
-    pub address_has_another_account: bool,
+    /// Its address, only when the provider reported it verified, and whether another account
+    /// here has it.
+    pub email: ReportedAddress,
+}
+
+/// The identity's address on the link page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReportedAddress {
+    /// The provider reported no verified address.
+    None,
+    /// A verified address no other account here has: the linking account's own, nobody's, or one
+    /// that isn't a valid address (no account can have it).
+    NoOtherAccount(String),
+    /// A verified address another account here has: the page says so and lets the user go on.
+    AnotherAccount(String),
 }
 
 /// Why the link page links nothing.
@@ -151,16 +161,22 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let Some((flow, own)) = found else {
             return Ok(None);
         };
-        let address_has_another_account = match flow
-            .provider_email
-            .as_deref()
-            .and_then(|email| NormalizedEmail::parse(email).ok())
-        {
-            Some(email) if email.as_str() != own => accounts
-                .find_by_email_in(self.accounts.db(), &email)
-                .await?
-                .is_some(),
-            _ => false,
+        let email = match flow.provider_email {
+            None => ReportedAddress::None,
+            Some(reported) => {
+                let another = match NormalizedEmail::parse(&reported) {
+                    Ok(email) if email.as_str() != own => accounts
+                        .find_by_email_in(self.accounts.db(), &email)
+                        .await?
+                        .is_some(),
+                    _ => false,
+                };
+                if another {
+                    ReportedAddress::AnotherAccount(reported)
+                } else {
+                    ReportedAddress::NoOtherAccount(reported)
+                }
+            }
         };
         Ok(Some(LinkDescription {
             provider: flow.provider,
@@ -168,8 +184,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .preferred_username
                 .clone()
                 .unwrap_or_else(|| flow.subject.as_str().to_owned()),
-            email: flow.provider_email,
-            address_has_another_account,
+            email,
         }))
     }
 

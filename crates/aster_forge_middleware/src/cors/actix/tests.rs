@@ -22,6 +22,7 @@ fn test_config() -> RuntimeCorsConfig {
                 ]),
                 allow_credentials: true,
                 max_age_secs: 600,
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |path| path == "/",
@@ -123,6 +124,7 @@ async fn cors_middleware_matches_configured_allowed_headers_case_insensitively()
                 ]),
                 allow_credentials: true,
                 max_age_secs: 600,
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |path| path == "/",
@@ -180,6 +182,7 @@ async fn cors_middleware_does_not_parse_origins_when_policy_is_inactive() {
                 allowed_origins: CorsAllowedOrigins::None,
                 allow_credentials: false,
                 max_age_secs: 60,
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |_| false,
@@ -221,6 +224,7 @@ async fn cors_middleware_accepts_configured_additional_origin_scheme() {
                 allowed_origins: CorsAllowedOrigins::List(vec![EXTENSION_ORIGIN.to_string()]),
                 allow_credentials: true,
                 max_age_secs: 60,
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |_| false,
@@ -266,6 +270,7 @@ async fn cors_middleware_uses_runtime_policy_resolver() {
                     ),
                     allow_credentials: false,
                     max_age_secs: 60,
+                    public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
                 }))
             }
         },
@@ -307,6 +312,7 @@ async fn cors_middleware_classifies_invalid_request_headers() {
                 allowed_origins: CorsAllowedOrigins::Any,
                 allow_credentials: false,
                 max_age_secs: 60,
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |_| false,
@@ -354,6 +360,7 @@ async fn cors_middleware_classifies_invalid_response_headers() {
                 allowed_origins: CorsAllowedOrigins::Any,
                 allow_credentials: false,
                 max_age_secs: 60,
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |_| false,

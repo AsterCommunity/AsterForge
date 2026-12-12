@@ -1,7 +1,7 @@
 //! [`MfaSecretKeys`]: the master keys TOTP secrets are sealed with, each secret bound to its
 //! account and slot.
 
-use aster_forge_crypto::{MasterKey, SecretContext, SecretSealer};
+use aster_forge_crypto::{MasterKey, SealedWith, SecretContext, SecretSealer};
 
 use crate::AccountId;
 use crate::mfa::totp::TotpSecret;
@@ -72,13 +72,14 @@ impl MfaStore {
             .map_err(MfaStoreError::Sealing)
     }
 
-    /// Opens a stored secret; the flag says it was sealed with the previous key.
+    /// Opens a stored secret, and says which key opened it: after the previous one, the caller
+    /// seals it again with the current key.
     pub(super) fn open(
         &self,
         account: AccountId,
         slot: Slot,
         envelope: &str,
-    ) -> Result<(TotpSecret, bool)> {
+    ) -> Result<(TotpSecret, SealedWith)> {
         let opened = self
             .keys
             .sealer
@@ -86,6 +87,6 @@ impl MfaStore {
             .map_err(|error| MfaStoreError::SecretUnreadable(Some(error)))?;
         let secret = TotpSecret::from_bytes(opened.plaintext())
             .ok_or(MfaStoreError::SecretUnreadable(None))?;
-        Ok((secret, opened.needs_reseal()))
+        Ok((secret, opened.sealed_with()))
     }
 }

@@ -5,7 +5,7 @@
 use super::link::session_of;
 use super::mail_step::{assert_clears_the_browser, browser, mails};
 use super::*;
-use crate::cookies::{CookieHeaders, CookieIntent, CookieTransport};
+use crate::cookies::{CookieHeaders, CookieIntent};
 use crate::external::sign_in::start::LOGIN_FLOW_SECS;
 use crate::external::sign_in::{
     LinkCompletion, MailStepConfirmation, MailStepRequest, NotLinked, PendingLink,
@@ -16,7 +16,7 @@ use crate::testing::SecondsClock;
 fn other_browser() -> CookieHeaders<'static> {
     CookieHeaders::new(
         &["__Host-aster-forge-external-sign-in-0=other"],
-        CookieTransport::Https,
+        crate::cookies::tests::https(),
     )
 }
 

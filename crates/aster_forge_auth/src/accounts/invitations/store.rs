@@ -257,10 +257,8 @@ impl AccountStore {
     /// The ids of the invitations of `email` still stored as pending and not yet expired, in id
     /// order, by a plain read: the issue locks each by its primary key afterwards
     /// ([`Self::lock_invitation_in`]) and judges it under that lock. A plain read, not a locking
-    /// one: a locking read that matches nothing locks the index gap on `MySQL`, where the issue's
-    /// insert then meets another issue's. The issue makes the read after the address's allowance
-    /// (a locking read), so on `MySQL` its snapshot begins after an issue to the same address that
-    /// held the allowance committed.
+    /// one: the address's allowance (a locking read, made before this read) already makes issues to
+    /// the same address wait for each other, so a locking read here would only add lock traffic.
     pub(crate) async fn pending_invitation_ids(
         &self,
         conn: &impl ConnectionTrait,

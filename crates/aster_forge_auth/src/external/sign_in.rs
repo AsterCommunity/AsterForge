@@ -38,7 +38,7 @@ mod start;
 mod tests;
 
 pub use callback::{ExternalRejection, ExternalSignIn, PendingLink, SignedInHow};
-pub use link::{LinkCompletion, LinkDescription, NotLinked};
+pub use link::{LinkCompletion, LinkDescription, NotLinked, ReportedAddress};
 pub use mail_step::{EXTERNAL_MAIL_STEP, MailStepConfirmation, MailStepRejection, MailStepRequest};
 pub use policy::{AccountCreation, ProviderPolicy};
 pub use start::{LoginCallback, LoginStart};

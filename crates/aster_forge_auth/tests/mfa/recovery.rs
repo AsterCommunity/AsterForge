@@ -130,14 +130,33 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
 /// first entry (an id below), where the other account's codes go.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_replacement_holds_no_other_accounts_codes(backend: Backend) {
-    replacement_beside(backend, ALICE, BOB).await;
-    replacement_beside(backend, BOB, ALICE).await;
+    beside(backend, Holding::Replacement, ALICE, BOB).await;
+    beside(backend, Holding::Replacement, BOB, ALICE).await;
 }
 
-/// `holding` replaces its codes and keeps its transaction open while `other` replaces its first
+/// An account's deletion (`delete_account_in`), its transaction still open, holds nothing of
+/// another account's, as a replacement doesn't: its codes too go by primary key in key order
+/// (#543).
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn an_account_deletion_holds_no_other_accounts_codes(backend: Backend) {
+    beside(backend, Holding::Deletion, ALICE, BOB).await;
+    beside(backend, Holding::Deletion, BOB, ALICE).await;
+}
+
+/// What the holding transaction does to its account's codes before it waits.
+#[cfg(feature = "database-container-tests")]
+#[derive(Clone, Copy, Debug)]
+enum Holding {
+    /// Replaces them (`replace_recovery_codes_in`).
+    Replacement,
+    /// Deletes the account's factors (`delete_account_in`).
+    Deletion,
+}
+
+/// `holding` acts on its codes and keeps its transaction open while `other` replaces its first
 /// ones: `other`'s replacement must not wait.
 #[cfg(feature = "database-container-tests")]
-async fn replacement_beside(backend: Backend, holding: AccountId, other: AccountId) {
+async fn beside(backend: Backend, action: Holding, holding: AccountId, other: AccountId) {
     let (database, db) = backend.open().await;
     let store = ready_store(&db, TestClock::at(T0)).await;
     let first = enrol!(store, &db, holding, |held| store
@@ -154,12 +173,22 @@ async fn replacement_beside(backend: Backend, holding: AccountId, other: Account
     let (release, released) = tokio::sync::oneshot::channel::<()>();
     let holdings = async {
         enrol!(store, &holder, holding, |held| async {
-            let codes = store
-                .replace_recovery_codes_in(held, RecoveryCodeCount::new::<4>())
-                .await?;
+            let left = match action {
+                Holding::Replacement => store
+                    .replace_recovery_codes_in(held, RecoveryCodeCount::new::<4>())
+                    .await?
+                    .codes()
+                    .len(),
+                Holding::Deletion => {
+                    let held = held.advance::<Mfa>();
+                    let removed = store.delete_account_in(held.auth()).await?;
+                    assert_eq!(removed.recovery_codes, 4, "{action:?}");
+                    0
+                }
+            };
             replaced.send(()).expect("the contender waits for it");
             released.await.expect("released");
-            Ok::<_, MfaStoreError>(codes)
+            Ok::<_, MfaStoreError>(left)
         })
     };
     let others = async {
@@ -176,10 +205,16 @@ async fn replacement_beside(backend: Backend, holding: AccountId, other: Account
     let (holdings, others) = tokio::join!(holdings, others);
     let holdings = holdings.expect("the holding replacement commits");
     let others = others.unwrap_or_else(|error| {
-        panic!("account {other}'s replacement waited for account {holding}'s open one: {error:?}")
+        panic!(
+            "account {other}'s replacement waited for account {holding}'s open {action:?}: {error:?}"
+        )
     });
-    assert_eq!((holdings.codes().len(), others.codes().len()), (4, 4));
-    assert_eq!(recovery_rows(&db, holding).await.len(), 4, "the new set");
+    let left = match action {
+        Holding::Replacement => 4,
+        Holding::Deletion => 0,
+    };
+    assert_eq!((holdings, others.codes().len()), (left, 4), "{action:?}");
+    assert_eq!(recovery_rows(&db, holding).await.len(), left, "{action:?}");
     assert_eq!(recovery_rows(&db, other).await.len(), 4, "the other's set");
     contender.close().await.expect("close");
     holder.close().await.expect("close");

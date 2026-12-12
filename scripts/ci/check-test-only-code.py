@@ -109,8 +109,7 @@ ALLOWED: dict[tuple[str, str], str] = {
 
 # (file, site) -> why it is still there and the issue that removes it. Frozen: only shrinks
 # (test_check_test_only_code.py holds the set this table started with).
-PENDING: dict[tuple[str, str], str] = {
-}
+PENDING: dict[tuple[str, str], str] = {}
 
 
 # ---------------------------------------------------------------------------

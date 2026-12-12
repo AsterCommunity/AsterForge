@@ -242,11 +242,9 @@ impl<H: AccountHooks> AccountFlows<H> {
             };
             let issued_by = actor.account();
             // The allowance next: its slots are locked rows, and they make two issues to one
-            // address wait for each other. The hook may have read before them and so begun the
-            // `MySQL` snapshot of the plain reads below early; the allowance still keeps them
-            // from missing another issue to the address: it lets one a minute, judged by a clock
-            // read after the slot's lock, so an issue that waited for another's slot finds it
-            // taken, unless that transaction held it for over a minute.
+            // address wait for each other. It lets one a minute, judged by a clock read after the
+            // slot's lock, so an issue that waited for another's slot finds it taken, unless that
+            // transaction held it for over a minute.
             let cooldown: AuthTxn<'t, Cooldown, NoAccount> = auth.advance();
             if let AllowanceDecision::UsedUp { retry_after } = inner
                 .cooldowns
@@ -361,7 +359,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             event: audit.event,
             account: AuditedAccount::NotInvited(email),
             actor: actor.account(),
-            repeat: false,
+            mailing: None,
             key: &key,
         };
         self.inner.audit_in(auth, &audit, context).await
@@ -567,7 +565,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                 Executed::Kept { mailed: true, .. }
                 | Executed::Deleted(_)
                 | Executed::Removed
-                | Executed::Gone => Err(FlowError::LifecycleMismatch),
+                | Executed::Gone
+                | Executed::LinkGone => Err(FlowError::LifecycleMismatch),
             }
         }
     }

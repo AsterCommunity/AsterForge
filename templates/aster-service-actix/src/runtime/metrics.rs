@@ -2,7 +2,8 @@
 use aster_forge_metrics::{
     InfrastructureMetricsRecorder, MetricsProvider, ObservabilityConfig, SharedMetricsRecorder,
 };
-use aster_forge_middleware::metrics_auth::actix::{MetricsBasicAuth, MetricsRealm};
+use aster_forge_middleware::basic_auth::actix::BasicRealm;
+use aster_forge_middleware::metrics_auth::actix::MetricsBasicAuth;
 use std::sync::Arc;
 
 /// Builds the shared recorder; the Prometheus reader exists only when the `metrics` feature is
@@ -34,7 +35,7 @@ pub fn create_metrics_recorder(
 }
 
 /// The realm the scrape route's Basic challenge names, checked at compile time.
-const METRICS_REALM: MetricsRealm = MetricsRealm::new(concat!(env!("CARGO_PKG_NAME"), " metrics"));
+const METRICS_REALM: BasicRealm = BasicRealm::new(concat!(env!("CARGO_PKG_NAME"), " metrics"));
 
 /// Builds the process-wide scrape checker from the validated observability section.
 ///

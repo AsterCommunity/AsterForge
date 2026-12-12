@@ -102,7 +102,7 @@ async fn send(
     let found = sessions
         .find_pending(CookieHeaders::new(
             &[pending_header(token).as_str()],
-            CookieTransport::Https,
+            https(),
         ))
         .await
         .expect("lookup")?;
@@ -134,7 +134,7 @@ async fn verify(
     let Some(found) = sessions
         .find_pending(CookieHeaders::new(
             &[pending_header(token).as_str()],
-            CookieTransport::Https,
+            https(),
         ))
         .await
         .expect("lookup")

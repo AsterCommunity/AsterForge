@@ -131,14 +131,18 @@ pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
         .expect("find")
         .expect("alice");
     let stronger = hash("pw").await;
-    assert!(store.rehash(&stale, &stronger).await.expect("rehash"));
+    assert_eq!(
+        store.rehash(&stale, &stronger).await.expect("rehash"),
+        Rehash::Stored
+    );
     assert_eq!(
         stored_hash(&db, alice.id()).await.as_deref(),
         Some(stronger.as_str())
     );
     let again = hash("pw").await;
-    assert!(
-        !store.rehash(&stale, &again).await.expect("rehash"),
+    assert_eq!(
+        store.rehash(&stale, &again).await.expect("rehash"),
+        Rehash::Stale,
         "the login read the replaced hash"
     );
     assert_eq!(
@@ -164,14 +168,20 @@ pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
         ),
     )
     .await;
-    assert!(!store.rehash(&current, &again).await.expect("rehash"));
+    assert_eq!(
+        store.rehash(&current, &again).await.expect("rehash"),
+        Rehash::Stale
+    );
     let without = store
         .find_login_in(&db, &login("alice"))
         .await
         .expect("find")
         .expect("alice");
     assert!(!without.account().has_password());
-    assert!(!store.rehash(&without, &again).await.expect("rehash"));
+    assert_eq!(
+        store.rehash(&without, &again).await.expect("rehash"),
+        Rehash::Stale
+    );
     assert_eq!(stored_hash(&db, alice.id()).await, None);
 
     let bob = create_with(&db, &store, "bobby", "bob@example.com")
@@ -191,8 +201,9 @@ pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
         ),
     )
     .await;
-    assert!(
-        !store.rehash(&bobs, &again).await.expect("rehash"),
+    assert_eq!(
+        store.rehash(&bobs, &again).await.expect("rehash"),
+        Rehash::Stale,
         "a deleted account keeps no hash of its own making"
     );
     assert_eq!(stored_hash(&db, bob.id()).await, before);
@@ -241,11 +252,12 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     for recency in [Recency::Any, Recency::Recent] {
         assert_eq!(in_session(&db, &store, &session, recency).await, None);
     }
-    assert!(
-        !store
+    assert_eq!(
+        store
             .rehash(&login_before, &hash("pw").await)
             .await
-            .expect("rehash")
+            .expect("rehash"),
+        Rehash::Stale
     );
     assert!(
         store.any_ever_in(&db).await.expect("any"),
@@ -308,8 +320,9 @@ pub(super) async fn the_rehash_waits_for_a_password_change(backend: Backend) {
     aster_forge_db::transaction::commit(holding)
         .await
         .expect("commit the change");
-    assert!(
-        !rehashing.await.expect("task").expect("rehash"),
+    assert_eq!(
+        rehashing.await.expect("task").expect("rehash"),
+        Rehash::Stale,
         "the hash it read was replaced"
     );
     assert_eq!(

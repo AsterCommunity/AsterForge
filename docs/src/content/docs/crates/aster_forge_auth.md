@@ -8,7 +8,7 @@ title: "aster_forge_auth"
 
 账号内核（`accounts`）另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避，以及所有本地密码路径共用的验证入口（见下文）。
 
-账号、租户、权限、MFA/step-up、数据库实体/migration、事务、会话与 token 缓存、审计和最终 HTTP 错误由产品拥有。Forge 自己的 cookie（外部登录的浏览器绑定、待定登录，#729）由 Forge 决定名字、值、寿命和属性，产品只按 `CookieTransport` 渲染成 `Set-Cookie` 头、把请求原样的 `Cookie` 头交给 Forge；会话的 cookie 和 CSRF 目前仍是产品的（#734 起由 Forge 拥有）。它不是 OAuth/OIDC Authorization Server，也不属于上游认证客户端 `external_auth` 或加密原语 `crypto`。
+账号、租户、权限、MFA/step-up、数据库实体/migration、事务、会话与 token 缓存、审计和最终 HTTP 错误由产品拥有。Forge 的 cookie（外部登录的浏览器绑定、待定登录，#729；浏览器会话的 access、refresh 和 CSRF，#734）由 Forge 决定名字、值、寿命和属性，CSRF 和来源校验也由 Forge 执行（`browser::BrowserSessions`）；产品只按 `CookieTransport` 写出响应头（含 `Cache-Control: no-store`）、把请求原样的头交给 Forge，再把类型化的拒绝映射成自己的 HTTP 错误。它不是 OAuth/OIDC Authorization Server，也不属于上游认证客户端 `external_auth` 或加密原语 `crypto`。
 
 ## 适用场景
 
@@ -136,19 +136,34 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 - **启动**：会话 store 用 `Sessions::connect(&ready, tokens).await` 建立（检查表和附加信息外键，见下）。`SessionTokens::new(verifier)` 用 verifier 的 key 和 domain 签发（随机 id），签发和验证不可能不一致；key 对 domain 的算法太短（比如 HS512 配 32 字节）是 `SessionTokensError`，产品拒绝启动。
 - **加锁**：`lock_session`、`lock_for_admin` 的操作者和 `reverify` 在账号锁之后再锁住并读一次会话行（`FOR UPDATE`），recency 用行里的登录时间判断。`SessionLock::Held(held)` 给出的 `HeldSession` 是账号锁和它的活会话合成的一个值，产品插入任何能给人访问权限的东西（passkey、应用密码、分享）时，仓储函数接受它作为见证，只有内核能造。
 - **refresh**：`sessions.refresh(&refresh_token, lifetimes)` 在会话行上轮换：先锁账号，再锁行。现行 id 换成新的一对；刚被换掉的 id 在 `REFRESH_REUSE_GRACE`（常量，10 秒）内再来，返回同一对（同样的 claims，从行里重新签）；本实例时钟落后于轮换时（实例间偏差、时钟回拨），差值为负，按零算，也在窗口内（窗口因此放宽了这段偏差）；窗口之后再来，只吊销这个会话（这一族 token），账号的其他会话不受影响（47，2026-12-09，参照 RFC 9700）。Drive 原来的“重用即全部吊销”和 Ygg 的“直接拒绝”都不再存在。
-- **吊销**：`revoke_in(&held, &sid)`（登出一台设备）、`revoke_others_in(&held_session)`（登出其他设备）、`sign_out_in(&held_session)`（登出这台）；后两个只接受 `HeldSession`，锁和会话不可能属于不同账号。`bump_session_version`（登出所有设备、管理员结束会话、密码重置）同时吊销账号所有仍有效的会话行。
+- **吊销**：`revoke_in(&held, &sid)`（登出一台设备）、`revoke_others_in(&held_session)`（登出其他设备）、`sign_out_in(&held_session)`（登出这台）；后两个只接受 `HeldSession`，锁和会话不可能属于不同账号。`revoke_in` 和 `sign_out_in` 返回 `Revocation::{Revoked, NotLive}`：`NotLive` 表示没有写任何东西（会话不存在、属于别的账号或已吊销）。`bump_session_version`（登出所有设备、管理员结束会话、密码重置）同时吊销账号所有仍有效的会话行。
 - **设备列表**：`sessions.list_in(conn, account)` 列出仍有效的会话（两种都列，`SessionInfo::credential` 区分浏览器和 bearer），产品按 `sid` 拼上自己的附加信息。
 - **计数**：`sessions.count_live_in(conn, SessionCredential::Browser)`、`count_live_in(conn, SessionCredential::Bearer)` 数出某一种仍有效的会话，给管理后台的概览用（Ygg 的“N 个活跃会话”“N 个启动器 token”）。“有效”和 `live`、`bearer` 用的是同一条规则：未吊销、未过期、版本是账号当前的版本、账号未删除且能登录（启用，邮箱状态是 `StandingKind::may_sign_in` 放行的那几种，SQL 里的白名单从这条规则生成）。受限会话（必须改密码、访问复查到期）也算：`live` 同样接受它们。一条语句（会话表对账号表的半连接），在 `conn` 上不加锁地读：传产品的 reader（`DbHandles::reader`），或者和概览的其他计数共用一个只读快照（`with_read_snapshot`），让几个数一致。结果只是给人看的快照：读完的下一刻就可能有人登录、登出或过期，不要拿它做任何判断。产品按 `sid` 的附加信息行不能代替它：那些行要等清理删掉会话才消失，也不知道账号的版本。
 - **bearer 会话（启动器，Yggdrasil 协议）**：同一张表、同一套生命周期，只是凭据不同（`SessionCredential::Bearer`）。协议本身留在 Ygg，Forge 只管会话。
   - `issue_bearer_in(signed_in, lifetime, keep)` 对必须改密码或访问复查到期的账号返回 `BearerIssue::Restricted`，什么都不写（启动器没法让用户改密码或做复查，用户先在网站上完成）；否则写一行会话，只存新 token 的 SHA-256（token 是 32 个小写十六进制字符，和启动器现在见到的一样），并在同一把锁下吊销这个账号超出 `keep`（`BearerSessions`，1 到 100）的最旧的 bearer 会话，按最近一次轮换或签发排序。
   - `sessions.bearer(&token)` 按 hash 查行再读账号，每个请求都查，不缓存；已吊销、过期、版本变了或账号不能登录时是 `None`。它不产生会话证明：启动器从不作为已登录用户行事，`live` 也不接受 bearer token。
   - `rotate_bearer_in(&held, &token, lifetime)` 是启动器的 refresh：先不加锁按 hash 读行，确认属于锁住的账号之后才按主键锁行（`FOR UPDATE`）再检查一次，所以别的账号的行从不被锁；然后换新 token、保留 `sid`、续期，旧 token 立即失效。同一个 token 的第二次轮换（并发 refresh、重放）什么也拿不到。
-  - `revoke_bearers_in(&held)` 是启动器的登出：只吊销这个账号的 bearer 会话，浏览器会话不受影响，也不推进版本。`revoke_bearer_in(&held, &token)` 是 invalidate，按 token 的 hash 限定：并发 refresh 已经换掉的旧 token 什么也不吊销，换出来的会话留着。反过来，`revoke_others_in` 只吊销其他浏览器会话。版本推进两种都吊销。
+  - `revoke_bearers_in(&held)` 是启动器的登出：只吊销这个账号的 bearer 会话，浏览器会话不受影响，也不推进版本。`revoke_bearer_in(&held, &token)` 是 invalidate，按 token 的 hash 限定，同样返回 `Revocation`：并发 refresh 已经换掉的旧 token 什么也不吊销（`NotLive`），换出来的会话留着。反过来，`revoke_others_in` 只吊销其他浏览器会话。版本推进两种都吊销。
   - 数据库用一个 CHECK 约束（`ck_aster_forge_auth_sessions_kind`）把两种行的列分开：浏览器行有当前 token 对、没有 hash；bearer 行有 hash、没有 token 对和旧 refresh id、没有 restriction。读取时也再检查，不对就是 `CorruptRow`。
   - Ygg 的协议附加信息（client token、选中的角色、临时失效）放在它自己按 `sid` 的附加信息表里，外键 `ON DELETE CASCADE`。
-- **清理**：`AccountFlows::upkeep(&sessions, &settings)`（#706）每次运行调用 `sessions.delete_expired(limit)`， 分批删除已结束（已吊销或已过期）的行。每批先不加锁读出候选，再在事务里用 `SKIP LOCKED` 逐个按主键锁住候选所属、没人持有的账号（按整个主键查一行只加记录锁，不管优化器怎么看表的大小），再读一次哪些候选还在（另一个清理可能已经删了，MySQL 上删不存在的键会加间隙锁），只按主键删这些，删除时再判断一次已结束。它和其他路径一样先锁账号再锁会话行，从不等待，也不锁活着的行或范围：别的账号的登录和 refresh 不会等它，被持有的账号留到下一次清理。删除时的再判断让清理实例时钟走快时，也不会删掉另一个实例刚刷新的会话。
+- **清理**：`AccountFlows::upkeep(&sessions, &settings)`（#706）每次运行调用 `sessions.delete_expired(limit)`， 分批删除已结束（已吊销或已过期）的行。每批先不加锁读出候选，再在事务里用 `SKIP LOCKED` 逐个按主键锁住候选所属、没人持有的账号（按整个主键查一行只加记录锁，不管优化器怎么看表的大小），再读一次哪些候选还在（另一个清理可能已经删了），只按主键删这些，删除时再判断一次已结束。它和其他路径一样先锁账号再锁会话行，从不等待，也不锁活着的行或范围：别的账号的登录和 refresh 不会等它，被持有的账号留到下一次清理。删除时的再判断让清理实例时钟走快时，也不会删掉另一个实例刚刷新的会话。
 - **产品的附加信息表**：按 `sid` 的外键必须 `ON DELETE CASCADE`，附加信息随会话一起删除；`RESTRICT` 会让每次清理都失败。`Sessions::connect(&ready, tokens)` 启动时读数据库目录，任何指向会话表的外键不是 `CASCADE` 就拒绝启动（`SessionsConnectError::ExtrasNotCascading`，写出表、约束和删除动作），产品不需要登记表名，也不会忘。
 - **升级**：账号导入把每个账号的 `session_version` 加一，所以升级前签发的每个 token（包括只检查版本的，比如 WOPI token）都在升级时失效；版本已经是最大值的行在判定时被拒，修复方式是 `ResetSessionVersion`。
+
+### 浏览器会话传输（`browser`，#734）
+
+产品启动时校验一次 cookie 名前缀 `CookiePrefix::new("ygg")`（非空的 RFC 6265 token；cookie 不按端口隔离，同一主机上的两个产品只能靠名字分开），建一个 `BrowserSessions::new(sessions, public_origins, prefix)`（公开地址改了就重建）。每个请求的 transport 是 `CookieTransport::for_request(&request_origin, &public_origins, prefix)`（会话的回答用 `BrowserSessions::transport(&request)`，同一个值），这个请求读的和设的所有 cookie（会话、外部登录、待定登录）都用它。按主机决定：请求的主机（含端口）是某个配置的公开地址的主机时，用那个公开地址的 scheme（`PublicSiteOrigins::scheme_for`），所以 TLS 在不在可信代理列表里的代理处终止、请求读成 `http` 时，配置为 `https` 的主机仍然带 `__Host-` 和 `Secure`；真正用纯 HTTP 访问这个主机时浏览器会丢掉这些 cookie，登录失败，配置错误就暴露出来，而不是 cookie 悄悄失去 `Secure`。没命中的请求（包括什么都没配的新装）用自己的 scheme：`https` 来的就带 `__Host-` 和 `Secure`，`http` 来的就按纯 HTTP；`RequestOrigin` 是 client-address 中间件按可信代理解析的（连接的 scheme，或可信代理的 `X-Forwarded-Proto`），所以 TLS 在代理终止时浏览器用 HTTPS、cookie 也按 HTTPS；它不是进程监听的 `aster_forge_utils::net::Scheme`，两者回答不同的问题。同一个安装可以同时有 `https://drive.example.com` 和 `http://192.168.1.10`，每个请求拿自己 origin 的属性（cookie 按主机隔离，同一主机的 `__Host-` 名和无前缀名是两个 cookie）；刚装好、什么都没配也一样按请求自己的 scheme，从不拒绝；请求没有 `Host` 或 `Host` 解析不了时仍是连接（或可信代理）的 scheme，可信代理转发了 `http`/`https` 以外的 scheme 时按纯 HTTP。每个请求把原样的头和请求的 origin 交给 Forge（`BrowserRequest { method, cookie_headers, request_origin, origin, referer, sec_fetch_site, csrf_token, authorization }`，transport 由 `BrowserSessions` 自己按它算；从不读 `Forwarded`/`X-Forwarded-*`，那是 client-address 中间件按可信代理做的）：
+- **来源**：配置了公开地址时只信任它们（`PublicSiteOrigins::contains`，默认端口等于不写）；还没配置时只信任请求自己的 origin（`RequestOrigin::is`，scheme、host、端口都要相同）。`Host` 是客户端选的，这个比较只在没配置时用：浏览器只带那个主机的 cookie，`Origin` 和 `Host` 一致（包括 DNS rebinding 的页面）证明不了别的主机的会话。CORS 不这样比较，它的同源放行只看配置的公开地址（`aster_forge_middleware`）。所以还没配置公开地址的安装，对没有会话的写请求（登录表单、外部登录的步骤，`check_source`）没有 DNS rebinding 防护：rebinding 的页面能通过来源校验（比如把浏览器登进攻击者的账号）；配置公开地址之后才有。
+
+- **认证**：`authenticate(&request) -> BrowserAuth::{Cookie(LiveRequest), Bearer(LiveRequest), Anonymous, Refused(BrowserRefusal)}`。access cookie 优先于 `Authorization: Bearer`（cookie 死了也不退回 Bearer）；带 cookie 的不安全方法（GET/HEAD/OPTIONS/TRACE 以外）先做来源校验（`RequestSourceMode::OptionalWhenPresent`：有 `Origin`/`Referer`/`Sec-Fetch-Site` 就必须可信），再做 double-submit（CSRF cookie 等于 `X-CSRF-Token` 头，常量时间比较）。`BrowserRefusal::{CsrfMissing, CsrfInvalid, UntrustedSource, MalformedSource}` 答 403；DEBUG 日志只记具体检查名，不记头的值或 token。Bearer 不查 CSRF（页面不能让浏览器带它）。
+- **没有会话的写请求**（登录表单、外部登录的步骤）：`check_source(&request, RequestSourceMode::Required)`。
+- **签发**：`issue(IssuedSession) -> Answered<SessionId>`：`<prefix>-access`、`<prefix>-refresh`（`HttpOnly`）和 `<prefix>-csrf`（页面脚本可读，`BrowserSessions::csrf_cookie_name(&request)` 给出这个请求下的完整名字），`Path=/`、`SameSite=Lax`，HTTPS 下加 `__Host-` 和 `Secure`；寿命是各自 token 剩下的时间（access 到 access 过期，refresh 和 csrf 到 refresh 过期）；每次签发和刷新换新的 CSRF token。登录、改密码、刷新都经它。
+- **刷新**：`refresh(&request, lifetimes) -> Answered<BrowserRefresh::{Rotated(SessionId), Refused(RefreshRefusal), Rejected(BrowserRefusal)}>`：只读 refresh cookie（不收请求体里的 token），总是先做来源和 double-submit 校验；伪造的请求不动任何 cookie，拒绝时清掉三个 cookie。
+- **登出**（#732）：`sign_out(&request) -> Answered<SignOut::{Revoked, NothingLive, Rejected(BrowserRefusal)}>`：带会话 cookie 时先校验；按 access token 找会话，access 过期了就按 refresh token（各自验签、在各自的有效期内），锁账号、再锁会话行，会话还存活就吊销，之后它的 refresh token 被拒；无论找没找到都清三个 cookie。写库失败返回错误，cookie 保留，客户端重试。
+- **吊销当前会话、删除账号**：`cleared()` 给出清三个 cookie 的 intent。
+- **写响应**：用这个请求的 transport，`browser.transport(&request).response_headers(&answered.cookies)` 给出每个 `Set-Cookie` 再加 `Cache-Control: no-store`（RFC 9111 允许共享缓存存带 `Set-Cookie` 的响应）；把凭据放在响应体里的回答（launcher 的 bearer JSON）由产品自己设 `NO_STORE`。
+- **纯 HTTP**（请求经 `http` 来，由部署方选择，比如局域网安装）：cookie 名不带 `__Host-`、不带 `Secure`，`HttpOnly`、`SameSite` 和全部 CSRF 校验不变；失去的是 `__Host-` 防兄弟子域种 cookie 的保证。
+- **升级**：cookie 名（带前缀和 `__Host-`）和 refresh 的 `Path`（`/api/v1/auth` 变成 `/`，`__Host-` 要求 `Path=/`）都变了，旧 cookie 被忽略，升级后每个用户重新登录一次。
 
 ## 授权与错误边界
 
@@ -396,19 +411,19 @@ let added = with_transaction(&AuthConnection::new(&db), async |auth| {
 .await?;
 ```
 
-- **先查找，事务里先加锁**：按用户名、地址或 token 的 `sub` 查账号（`find_in`、`find_public_in`、`find_login_in`）放在事务之外；事务里 store 的锁是第一条语句，判断用锁下读到的行（`Held::account`）。MySQL 上更早的普通读会固定事务快照，之后的普通读看不到等锁期间提交的修改。`lock`、`lock_first_factor`、`lock_session` 和建号只接受 `AuthTxn<'_, Open, NoAccount>`，返回的 `Held` 带着锁序见证和那一行，只有 store 能造出来，离不开事务回调。时钟在锁之后读一次（`Held::locked_at`）。
+- **先查找，事务里先加锁**：按用户名、地址或 token 的 `sub` 查账号（`find_in`、`find_public_in`、`find_login_in`）放在事务之外；事务里 store 的锁是第一条语句，判断用锁下读到的行（`Held::account`）。`lock`、`lock_first_factor`、`lock_session` 和建号只接受 `AuthTxn<'_, Open, NoAccount>`，返回的 `Held` 带着锁序见证和那一行，只有 store 能造出来，离不开事务回调。时钟在锁之后读一次（`Held::locked_at`）。
 - **锁**：`lock(auth, id)` 是 `Held` 或 `NotFound`，给没有会话授权的工作用（产品自己的 token 刷新在锁下再检查一次旧 token、系统任务）。`lock_first_factor(auth, &FirstFactor)` 在账号可以登录（`active`，且不在等待激活或认领）并且会话版本仍是因子通过时的版本时是 `Pending`，否则 `Refused`；账号的访问复查到期、而因子不是重置给出的（密码、passkey、外部 provider）时是 `AccessReviewInProgress`，什么都不写（见"结束访问复查"）。生命周期给出登录不会遇到的拒绝理由时是 `AccountStoreError::LifecycleMismatch`（Forge 的 bug）。`lock_session(auth, &proof, Recency)` 在锁下判断会话：版本变了、账号不能再登录、或者要求 `Recent` 而登录时间与锁后读到的时钟相差超过 `RECENT_SIGN_IN`（10 分钟，两个方向都算，容许实例间的时钟偏差；窗口在本机时钟上总是到 `signed_in_at + 10 分钟` 为止，所以别的实例时钟走快时，最长约 20 分钟真实时间内仍算 recent）时是 `SignInAgain`。`proof` 是三种证明之一（密封 trait `SessionKind`）。
 - **第二因子由内核把关**：`lock_first_factor` 给出的 `PendingSignIn` 不让任何人登录（`must_use`，不能 `Clone`；产品经 `pending.auth().transaction()` 在账号锁之后锁自己的行）。只有同一把账号锁下的第二因子步骤才把它变成 `SignedIn`：`MfaStore::second_factor_in(pending, SecondFactorInput, &budget, &EmailCodes)`（`SignInDecision`：`Completed`、`SecondFactorNeeded`、`Rejected`、`Limited`），没有第二因子的产品用 `NoSecondFactors::sign_in`（`NoSecondFactors::connect` 查数据库目录，Forge 的第二因子表存在就拒绝，不管组件验证了哪些表；它只在启动时判断一次，所以启用第二因子要重启所有组件）。有 TOTP 的账号在密码或只验证在场的 passkey 之后还要验证码或恢复码；带用户验证的 passkey（`PasskeyVerification::UserVerified`）算两个因子，这是产品的说法：Forge 不验证 WebAuthn 断言（#529）。签发会话只接受 `SignedIn`（`Sessions::issue_in`），产品没有别的签发入口。这个保证覆盖 TOTP、恢复码和邮件验证码（见"邮件验证码"，K6b）。丢掉 `PendingSignIn` 什么也不完成。
-- **两次请求之间的登录（pending sign-in）**：有 TOTP 的账号只给了第一因子时，`MfaStore::second_factor_in` 在同一事务里写一行 `aster_forge_auth_pending_sign_ins`，回答 `SignInDecision::SecondFactorNeeded(PendingToken)`。`PendingToken` 有 `id()`（产品的附加信息表按它存回跳路径、地址、user agent、浏览器绑定，外键 `ON DELETE CASCADE`，启动检查覆盖这张表）和 `cookie()`（一个 `CookieIntent`：名字 `__Host-aster-forge-pending-sign-in-<id>`、值是 token（32 个小写十六进制字符）、`Max-Age` 是 `PENDING_SIGN_IN_LIFETIME`，都由 Forge 定；产品用 `CookieTransport::render` 写成 `Set-Cookie` 头，token 不经过产品代码，也不放 URL 或请求体；Forge 只存 SHA-256，#729）。第二次请求先在事务之外用 `sessions.find_pending(CookieHeaders::new(&cookie_headers, transport))` 从请求原样的 `Cookie` 头里读这种 cookie（最新的 8 个，从新到旧），按 hash 查行（不加锁，得到 `PendingLookup`）。结束这次登录的回答自己带着清掉这个 cookie 的 intent，产品不用另外取：`ContinuedLock::SignInAgain(intent)`、`SignInDecision::SignInAgain(intent)`，以及完成时的 `Completed(Answered<SignedIn>)`（`cookies` 里是清除），再在事务里调用 `accounts.continue_sign_in(auth, &found)`：第一条语句就是锁账号（版本必须还是第一因子通过时的版本、账号还能登录），再在 `Flow` 阶段按主键锁行并再检查一次（token 的 hash、账号、版本、未过期）。"在外面查、在里面先锁"和 refresh、bearer 一样：MySQL 上事务的第一次普通读会固定快照，如果先读再等账号锁，产品之后的普通读（角色、封禁）就看不到等待期间提交的修改。以下情况是 `ContinuedLock::SignInAgain`：行已经没了（另一个请求完成了它，token 只能用一次；作为超出 `PENDING_SIGN_INS_KEPT` 的最旧一行被删；被清理）、过期（`PENDING_SIGN_IN_LIFETIME`，5 分钟）、中间改过密码或"退出所有设备"、账号不能登录。后三种情况这一行再也不能完成，会在同一事务里连同产品的附加信息一起删掉（提交事务，之后这个 token 什么也查不到）。产品按 `pending_id()` 读自己的附加信息，再把验证码交给 `second_factor_in`：只有账号仍有效的 TOTP 的验证码（或恢复码）能完成，完成时删掉这一行；验证码错误或额度用尽时这一行留着，可以再试，尝试次数只由账号的 `SecondFactorBudget` 限制；账号在两次请求之间没了 TOTP 时回答 `SignInDecision::SignInAgain`，不扣额度，同时删掉这一行（重新登录就不再需要验证码）。pending 的 id 不是秘密，只用来关联产品的附加信息和日志，永远不能代替 token；只有 token 能继续登录。每个账号最多留 `PENDING_SIGN_INS_KEPT`（5）行，再开一个就删掉最旧的。`FirstFactor::from_mfa_flow` 已删除。过期的行由 `sessions.delete_expired` 一起清理。
+- **两次请求之间的登录（pending sign-in）**：有 TOTP 的账号只给了第一因子时，`MfaStore::second_factor_in` 在同一事务里写一行 `aster_forge_auth_pending_sign_ins`，回答 `SignInDecision::SecondFactorNeeded(PendingToken)`。`PendingToken` 有 `id()`（产品的附加信息表按它存回跳路径、地址、user agent、浏览器绑定，外键 `ON DELETE CASCADE`，启动检查覆盖这张表）和 `cookie()`（一个 `CookieIntent`：名字 `[__Host-]<前缀>-pending-sign-in-<id>`（`<前缀>` 是产品的 `CookiePrefix`，这个请求是 HTTPS 时带 `__Host-`）、值是 token（32 个小写十六进制字符）、`Max-Age` 是 `PENDING_SIGN_IN_LIFETIME`，都由 Forge 定；产品用 `CookieTransport::render` 写成 `Set-Cookie` 头，token 不经过产品代码，也不放 URL 或请求体；Forge 只存 SHA-256，#729）。第二次请求先在事务之外用 `sessions.find_pending(CookieHeaders::new(&cookie_headers, transport))` 从请求原样的 `Cookie` 头里读这种 cookie（最新的 8 个，从新到旧），按 hash 查行（不加锁，得到 `PendingLookup`）。结束这次登录的回答自己带着清掉这个 cookie 的 intent，产品不用另外取：`ContinuedLock::SignInAgain(intent)`、`SignInDecision::SignInAgain(intent)`，以及完成时的 `Completed(Answered<SignedIn>)`（`cookies` 里是清除），再在事务里调用 `accounts.continue_sign_in(auth, &found)`：第一条语句就是锁账号（版本必须还是第一因子通过时的版本、账号还能登录），再在 `Flow` 阶段按主键锁行并再检查一次（token 的 hash、账号、版本、未过期）。"在外面查、在里面先锁"和 refresh、bearer 一样。以下情况是 `ContinuedLock::SignInAgain`：行已经没了（另一个请求完成了它，token 只能用一次；作为超出 `PENDING_SIGN_INS_KEPT` 的最旧一行被删；被清理）、过期（`PENDING_SIGN_IN_LIFETIME`，5 分钟）、中间改过密码或"退出所有设备"、账号不能登录。后三种情况这一行再也不能完成，会在同一事务里连同产品的附加信息一起删掉（提交事务，之后这个 token 什么也查不到）。产品按 `pending_id()` 读自己的附加信息，再把验证码交给 `second_factor_in`：只有账号仍有效的 TOTP 的验证码（或恢复码）能完成，完成时删掉这一行；验证码错误或额度用尽时这一行留着，可以再试，尝试次数只由账号的 `SecondFactorBudget` 限制；账号在两次请求之间没了 TOTP 时回答 `SignInDecision::SignInAgain`，不扣额度，同时删掉这一行（重新登录就不再需要验证码）。pending 的 id 不是秘密，只用来关联产品的附加信息和日志，永远不能代替 token；只有 token 能继续登录。每个账号最多留 `PENDING_SIGN_INS_KEPT`（5）行，再开一个就删掉最旧的。`FirstFactor::from_mfa_flow` 已删除。过期的行由 `sessions.delete_expired` 一起清理。
 - **在原地确认身份**：要求 `Recent` 的操作得到 `SignInAgain` 时，产品在原页面显示“确认是你”，不登出、不换 token。`reverify(auth, &SessionProof)` 在账号锁下检查会话仍有效（版本是当前版本、账号还能登录），是 `ReverifyLock::Pending`，否则 `SignInAgain`，什么都不写。接着用户给出的 `ReverifyInput` 由第二因子步骤（`MfaStore::second_factor_in` 或 `NoSecondFactors::sign_in`）在同一把锁下判断：有效的会话已经算一个因子，所以有 TOTP 的账号只用验证码（先扣一次尝试额度）或带用户验证的 passkey 确认，只给密码是 `SecondFactorNeeded`（让用户输入验证码），恢复码不接受（它是给丢了设备用的：退出后用恢复码登录）；没有第二因子的账号用密码（经 `CredentialVerifier`，带退避）或 passkey 确认，验证码不接受。只有这一步给出 `Reverified`（不能 `Clone`，`must_use`）。这一步已经把新的登录时间（锁后读到的时钟）写进这个会话的行；`Reverified` 给出锁（`held()`、`into_held()`）、会话（`session()`）和这个时间（`signed_in_at()`），产品不再写会话行。会话版本不动，所有会话都还有效。
 - **证明**：`FirstFactor` 只用于开始登录（`password(&VerifiedCredential)`、`passkey(&Account, PasskeyVerification)`，后者传验证断言之前读到的账号，期间结束的会话会被发现；删除 passkey 不结束会话，所以要在账号锁下再查一次 passkey 行）。已登录用户做的事要 `SessionProof`：只能从 `Sessions::live` 的结果造出来（访问 token、会话行仍有效、版本是当前版本），而且会话没有 restriction。`PasswordChangeProof` 另外接受 `Restriction::MustChangePassword`，`AccessReviewProof` 另外接受 `Restriction::ReviewAccess`（密码重置后复查页面用的会话；复查页面的删除在它的锁下做，结束复查只经 `AccountFlows::finish_access_review`，这个会话接续到新版本：不受限，还要改密码时是 `MustChangePassword`）。三者的登录时间都取 Forge 会话行里的登录时间（签发会话时写入，用户在原会话里再次确认身份时更新，会话版本和 token 都不变），不用每次刷新都会更新的 `iat`；会话已结束或账号已不能登录时 `live` 是 `None`，三者都造不出来。受限会话只能造出它的 restriction 允许的那种证明，所以改密码会话只能用 `PasswordChangeProof` 加锁。给登录的人加访问途径（passkey、应用密码、WebDAV 账号）用 `Recent`，分享等用 `Any`，都在账号锁下插入。证明按请求从 `Sessions::live` 现造，不要留着用（后台任务、WebSocket 状态、重试）；留着的证明在 `lock_session` 下也会再锁住并读一次自己的会话行，单独登出的会话是 `SignInAgain`。
 - **创建**：账号只经账号流程创建（#709）：管理员或服务器命令行用 `AccountFlows::create_account_in`（见“管理员操作”），注册用 `register_in`，外部登录由 provider 建号；邀请（#683）也走同一个内部写入。它们共用 store 里唯一的写入（crate 私有的 `create_row`），产品没有绕过流程（密码登录开关、审计）的公开建号入口；`accounts::test_support::create_account`（feature `test-support`，release 构建拒绝）只给没有账号流程的测试用。写入先在用户名保留表 `aster_forge_auth_username_holds` 里认领用户名（一次 upsert，锁住这一行，同名的并发创建要等它；仍在保留期的用户名直接回答 `UsernameTaken`），然后不先读，直接插入账号（`insert_locked`），返回锁住的新账号（`Created::Held(NewlyCreated)`，只有创建能给出的见证），或者 `UsernameTaken`（任何账号，包括已删除的，或者保留中的用户名）、`EmailTaken(TakenAddress)`（存活账号）；两者都被占时报告用户名。被拒时除了认领留下的占位行什么都没写。插入被拒、名字和地址却都没被占时，被占的是 store 生成的键（PostgreSQL 上落后于显式写入 id 的序列，或公开 id），换新的键再试一次，仍被拒是可重试的 `GeneratedKeyTaken`，不会报成名字或地址被占。一个事务只建一次号：被拒会消耗见证，事务还持有认领和占着名字或地址的那个账号的行，之后只能执行产品自己的 SQL 或保留用户名，要尽快结束；换个候选名要开新事务。
 - **注册窗口**：`flows::RegistrationWindow`（10 分钟到 30 天）是注册等待激活的时长，属于账号流程的策略（`FlowPolicy::with_registration_window`，默认 `DEFAULT_REGISTRATION_WINDOW` 一天），`AccountStore` 没有自己的配置（`AccountStore::connect(&ready, ())`）。每次注册读当时策略里的窗口，所以 `AccountFlows::set_policy` 改了它，下一次注册就用新值；已经注册的账号和保留留着注册时写下的截止时间（#681）。用户名保留和清理从未激活的账号都用同一个截止时间，地址空闲和被占用在整个窗口里看起来一样。
 - **登录只看能登录的账号**（47，2026-12-09）：`find_login_in` 是登录的查找，只返回能登录的账号；待激活或停用的账号在这里和不存在的名字一样：验证器跑假哈希（从不验它自己的哈希）、把失败计入退避、给同样的通用回答，所以正确的密码也不会给这种账号清零退避，登录分不出它和不存在的账号。产品在登录页常驻一句"还没激活？重新发送激活邮件"，任何情况都显示。
 - **保留用户名**：待激活、地址已被占用的注册由 `AccountFlows::register_in`（注册唯一的入口；密码登录关闭时拒绝）把它认领的用户名保留到注册窗口结束（一次 update，并给出寄给地址主人的通知），再注册这个用户名和地址空闲时一样回答"用户名已被占用"。地址空闲、待激活的新账号也在同一个事务里把名字保留到同一个截止时间（同一个值、同样的算法），所以两种注册释放名字的方式只有一种：`AccountFlows::delete_unactivated` 删除过期的保留，账号从未激活时在同一个事务里一起删除账号（过期本身不释放名字）。保留不指向任何账号，也不存地址。用户名是否可用只由建号判断（只有它看得到保留）：产品不要另做"这个用户名可用吗"的查询接口，改名也同样先认领（待激活账号改名时一并移动保留）。没有窗口的账号的建号留下不保留任何名字的占位行，同一个维护任务另行删除。新账号是 `active`、会话版本 1。`create_account_in(auth, &Actor, NewAccount, ctx)` 只建 `Assumed` 的账号（管理员、命令行）；注册经 `register_in` 选 `flows::NewStanding`，只有 `AwaitingActivation` 和 `Assumed`：地址由它的主人证明，不由创建账号的代码证明。
-- **写入**：`bump_session_version(&mut Held 或 AdminHeld)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写，返回是否写入；会话保留。
+- **写入**：`bump_session_version(&mut Held 或 AdminHeld)`（"退出所有设备"）在任意后续阶段推进版本，同时更新 `Held::account`；版本用尽时 `SessionVersionExhausted`，不回绕。`rehash(&LoginAccount, &PasswordHash)` 在事务外用一条语句换成更强的 hash，只在存储的 hash 仍是登录时读到的那个时才写：写入返回 `Rehash::Stored`，否则返回 `Rehash::Stale`（密码已改、已移除、账号已删除，或登录本来就没有密码），什么也不写；会话保留。
 - **删除只做标记**：账号行不删除（唯一的例外是注册后窗口内没有激活的账号，由 `delete_unactivated` 彻底删除，见下面的"从未激活的账号被删除"），`deleted_at` 标记已删除，id、公开 id 和用户名不再复用，地址立即释放。每个查找、锁和写入都只看存活账号。`any_ever_in` 回答"这里是否创建或导入过账号"，首次安装向导问它，不问存活账号数：它读 `aster_forge_auth_first_account` 的唯一一行（第一个账号的建号或导入在同一个事务里写入，永不删除），不读账号行，所以删除从未激活的最后一个账号也不会重新开放首次安装。删除本身是管理员操作 `delete_account_in`（见"删除账号"）。
-- **管理员加锁**：`lock_for_admin(auth, &Actor, target, Recency)` 按 id 升序锁住操作者和目标（同一个账号只锁一次），作为事务的第一批语句（产品自己更早的锁除外）。`Actor::Session(&SessionProof)` 的会话在它自己的锁下判断，先于目标：会话结束、已不能登录，或者要求 `Recent` 而登录时间不在两把锁之后读到的时钟的 10 分钟内时是 `SignInAgain`，此时不透露目标是否存在；`Actor::Offline` 是服务器上的命令行，没有登录时间，不看 recency。目标不是存活账号时是 `NotFound`，被禁用的账号照样锁住。返回的 `AdminHeld<'t, S>` 和 `Held` 一样按值 `advance` 到后面的阶段，给出目标（`target()`，见证记下的就是它）、操作者的 id（`actor()`，仍被锁着，产品按它在同一事务里读角色）和 `auth()`。能不能做这个修改由产品在锁住的行上决定；所有管理写入都经过它，`bump_session_version` 接受 `Held` 和 `AdminHeld`（密封 trait `HoldsAccount`）。持有两个账号时，产品也按 id 升序锁它们的 profile 行，不锁别的账号的 profile 行。MySQL 上锁一个不存在的 id 会持有间隙锁、挡住新账号，拿到 `NotFound` 后要尽快结束事务。
+- **管理员加锁**：`lock_for_admin(auth, &Actor, target, Recency)` 按 id 升序锁住操作者和目标（同一个账号只锁一次），作为事务的第一批语句（产品自己更早的锁除外）。`Actor::Session(&SessionProof)` 的会话在它自己的锁下判断，先于目标：会话结束、已不能登录，或者要求 `Recent` 而登录时间不在两把锁之后读到的时钟的 10 分钟内时是 `SignInAgain`，此时不透露目标是否存在；`Actor::Offline` 是服务器上的命令行，没有登录时间，不看 recency。目标不是存活账号时是 `NotFound`，被禁用的账号照样锁住。返回的 `AdminHeld<'t, S>` 和 `Held` 一样按值 `advance` 到后面的阶段，给出目标（`target()`，见证记下的就是它）、操作者的 id（`actor()`，仍被锁着，产品按它在同一事务里读角色）和 `auth()`。能不能做这个修改由产品在锁住的行上决定；所有管理写入都经过它，`bump_session_version` 接受 `Held` 和 `AdminHeld`（密封 trait `HoldsAccount`）。持有两个账号时，产品也按 id 升序锁它们的 profile 行，不锁别的账号的 profile 行。
 - **清理已删除账号**：`lock_deleted(auth, id)` 只锁已删除的账号，存活或不存在的 id 是 `NotDeleted`，所以清理永远不会作用在存活账号上。产品的清理任务（删除第二步）每批一个事务、每批先 `lock_deleted`，最后删自己的 profile 行；Forge 的账号行永远留着。释放保留的用户名是管理员操作，见"删除账号"。`DeletedHeld` 给出 `DeletedAccount`（id、公开 id、保留的用户名、创建和删除时间，没有地址、hash 或会话）和见证，只有 store 造得出来（compile-fail 文档测试）。已删除的行里还留着存活账号的值（地址、地址状态、hash、`active`）时是 `CorruptRow`。
 - **列表**：一边排序分页，另一边贡献一个账号 id 集合。按 Forge 的列排序（`AccountSortKey::{Id, Username, Email, Status, CreatedAt}`，id 作同方向的 tiebreak）时用 `page_in(conn, AccountPageQuery { filter, scope, order, limit, cursor })`：keyset 分页（只有游标，没有 offset），游标带着排序，换了排序是 `CursorOrderMismatch`，`limit` 取 1 到 `PAGE_LIMIT_MAX`（100），返回 `AccountPage { items, unreadable, next_cursor }`，不计数。`AccountScope::ids(select, column)` 取产品自己 entity 的查询和其中的账号 id 列（例如 `Role::find().filter(role::Column::Role.eq("admin"))` 和 `role::Column::AccountId`），只会变成 `id IN (…)`，加在存活条件和筛选旁边，不能放宽到已删除账号，也不能改排序；子查询里不要带 `LIMIT`（MySQL 拒绝）。按产品自己的列排序（例如存储用量）时，产品查自己的表，条件里加 `filter.restrict(column)`（`column IN (SELECT id FROM 账号表 WHERE 存活 AND 筛选)`），再用 `find_many_in(conn, &ids)` 补上账号字段（返回 `AccountsRead { items, unreadable }`，按 id 排序，未知和已删除的 id 省略，超过绑定参数上限时分批）。计数、分页和产品自己的读取放在同一个 `with_read_snapshot` 里，结果才一致。用户名和地址的排序在 PostgreSQL 上跟随数据库的排序规则，在 SQLite 和 MySQL 上按字节。
 - **列表的形状**（#708、#728）：auth 和 audit 的 store 列表都返回 `aster_forge_api::CursorPage<T, C> { items, total, limit, next_cursor }`，`total` 不随游标变化；`limit: u64` 取 1 到这个列表的上限，`cursor: Option<&游标>` 是上一页的 `next_cursor`。这些列表（`AuditLogStore::find_with_filters_cursor`、`ExternalIdentityStore::list_for_account`、`AccountStore::page_deleted`、邀请列表）都在 store 自己的连接上开一个只读快照读 `total` 和 `items`，两者一定一致。读不出来的行留在原位（`DeletedEntry::Unreadable`），不另放一个列表。唯一的例外是 `page_in`：它在产品的快照里、带产品的 scope 读，列表不一定显示总数，所以不计数，总数由 `count_in` 用同样的筛选和 scope 在同一个快照里另读（#504 定）。
@@ -566,7 +581,7 @@ let answer = with_transaction(&AuthConnection::new(&db), async |auth| {
 - **尝试次数**：`CodePolicy::new(CodeDigits, CodeAttempts, Lifetime)`（6 到 10 位，1 到 20 次）。错码和格式不对的输入（不是 6 到 10 位 ASCII 数字，按固定的假值做 HMAC，耗时相同）都扣一次活码的尝试次数。扣次数是这个事务里的写入，**回调返回 `Ok` 并提交后才算数**；回滚会把它还回去。
 - **过期与时钟**：store 的时钟（`Clock`，#286，与 MFA 相同），在行锁之后读取（`find_link` 是不加锁的普通读，`WaitBound::NoLock`；`delete_expired` 写明它可能等持锁的 token 事务），读数是`Clock` 读数的存储形式，一次读数用于这次操作的所有时间；所有时间都精确到微秒。`Lifetime::new(TokenTtl)`（1 秒到 30 天），可以用 `.not_after(cap)` 封顶（验证码的 `CodePolicy` 用封顶的 `Lifetime` 构造）：过期时间 = `min(now + ttl, cap)`（经共享的 `storable` 截断到微秒），结果不晚于 `now` 时返回 `InvalidEntry { NotAfter, NotInTheFuture }`，cap 落在闰秒内时返回 `InvalidEntry { NotAfter, Timestamp(LeapSecond) }`；先封顶再检查 `LATEST_STORABLE` 上限，超出才返回 `Clock`。`expires_at` 前一微秒仍有效，`expires_at` 起失效；时钟往回走只会让 token 多活一段，直到时钟再走到 `expires_at`。
 - **加锁**：签发先做 ensure-and-lock（`INSERT … ON CONFLICT DO UPDATE` 插入一个已失效的占位行或什么都不改，拿到行的排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），再读时钟、再 `UPDATE`；从不把共享锁升级成排他锁，并发签发排队而不是死锁。消费和撤销用 `SELECT … FOR UPDATE`（SQLite 上同样由 `BEGIN IMMEDIATE` 的写锁保证）。锁序阶段是 `Token`（account → flow → mfa → cooldown → **token** → provider → identity）。
-- **其余操作**：`revoke_in`（删一个用途的 token，返回是否撤销了有效 token）、`delete_account_in`（删账号时删掉它所有用途的 token，替代以前的外键级联；冷却也要删，见「发送冷却」）、`delete_expired(limit)`（每批最多 256 行，总数不超过 `limit`，最旧的先删；删除按 select 时读到的 `issue_id` 匹配，select 与 delete 之间被重新签发的行不会被删，即使重新签发的实例时钟落后超过有效期、新过期时间按删除方时钟也已过去）。表的行数上限是不同的（用途, 主体）对数，过期行直到 `delete_expired` 才删。
+- **其余操作**：`revoke_in`（删一个用途的 token，不论是否还有效）、`delete_account_in`（删账号时删掉它所有用途的 token，替代以前的外键级联；冷却也要删，见「发送冷却」）、`delete_expired(limit)`（每批最多 256 行，总数不超过 `limit`，最旧的先删；删除按 select 时读到的 `issue_id` 匹配，select 与 delete 之间被重新签发的行不会被删，即使重新签发的实例时钟落后超过有效期、新过期时间按删除方时钟也已过去）。表的行数上限是不同的（用途, 主体）对数，过期行直到 `delete_expired` 才删。
 - **同一个数据库**：所有 `*_in` 调用拿到的 `AuthTxn` 必须来自 store 验证过的那个数据库上的事务（连接或连接池不限）。写入落在事务所在的数据库，`find_link` 和 `delete_expired` 读的是验证过的那个；事务开在另一个（哪怕迁移相同的）数据库上时，写入会落到它们永远看不到的地方，而且不会报错。
 - **取消与超时**：出错时把错误从回调返回，事务回滚。取消整个事务调用时，看它进行到哪一步：回调还在运行，事务回滚；正在提交，结果未知；`with_transaction_effects` 已提交、正在执行副作用，数据库写入已经生效，剩下的副作用中断。所以不能把取消一律当成没有提交。只取消回调里某个方法的 future（比如外面套了 `timeout`）不会结束事务：锁之后被取消的签发可能留下已失效的占位行，验证码检查可能已经扣了次数。超时必须作为错误从回调返回，不能吞掉后返回 `Ok`。
 - **错误**：`VerificationStoreError::{InvalidEntry { field, problem }, AccountNotHeld, Clock, Database}`，`Display` 固定，不带 secret、码、目标或驱动文本，`Database` 的 `source()` 是 `DbError`。
@@ -617,7 +632,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 - **主体**：`CooldownSubject::Subject(&VerificationSubject)` 复用 token 的主体（账号只能从持有该账号的见证构造，事务没持有那个账号时返回 `AccountNotHeld`、什么都不写；`flow:`；产品 flow），`CooldownSubject::Address(&NormalizedEmail)` 是任何规范化地址（注册与否都行），编码为 `address:<地址>`；`CooldownSubject::Pair(&VerificationSubject, &NormalizedEmail)` 是一个请求方对一个地址（"同一地址每天 3 次"），编码为 `<主体>|address:<地址>`，主体是账号时同样要求事务持有它。只有地址以 `address:` 开头（token 主体以 `account:`、`flow:` 或不含 `:` 的反向 DNS 名开头），其余只有 pair 含 `|`，几种编码不会撞。
 - **不存主体**：表里只有编码后主体的 HMAC-SHA-256，key 是 `CooldownKey::derive(&MasterKey)`（HKDF 标签 `aster-forge/verification-cooldown/v1`）。没注册的地址不会以明文或可被字典反查的无 key 哈希出现在表里。换主密钥只会让已占用的名额提前释放。`CooldownKey` 的 `Debug` 隐藏 key。
 - **判定**：`try_take_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects], &allowance)`。每个主体的每个窗口都有空闲名额（`available_at` 不晚于现在）时，各自最早空闲的那个名额被占到 `now + 该窗口的 period`，返回 `Taken`；任何一个窗口没有空闲名额时什么都不改，返回 `UsedUp { retry_after }`（用完的窗口里最长的等待，向上取整为整秒，各自钳制在 1 秒到该窗口的周期）。每小时 `count` 次的窗口，在 `t0` 起用完之后，第 `count + 1` 次在 `t0 + period - 1` 拒绝、在 `t0 + period` 放行。拒绝从不挪动任何名额（不延长、不部分占用）。同一主体列两次只算一次；空列表返回 `InvalidEntry { Subjects, Empty }`。
-- **清空**：`clear_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects])` 删掉这个用途下这些主体的所有名额，下一次立即放行（"用过链接或换了账号地址，就清空这个用途的额度"），返回删掉的行数。它先读出这些名额行，再像占用一样按主键顺序逐个锁住（按完整主键查找，锁这一行；读之后这一行已被删掉时，MySQL 在这个键上加间隙锁直到事务结束，位置和占用插入的位置一致，占用只会等待；等持有它的占用结束），只按主键删掉锁住的行，所以不会和占用循环等待；之后的占用等它，然后看到空闲名额。它排在哪些占用之后取决于主体：账号（单独或在 pair 里）要求事务持有该账号，该账号的所有占用都持有它，所以都排好序（账号锁要是事务的第一条语句，MySQL 的读快照才是最新的）；flow 由产品为它拿的锁排序（`Flow` 阶段，在 `Cooldown` 之前）；单独的地址只靠行锁，一个并发占用新加的、读的时候还没看到的名额行会留下。
+- **清空**：`clear_in(&AuthTxn<'_, Cooldown, H>, &purpose, &[subjects])` 删掉这个用途下这些主体的所有名额，下一次立即放行（"用过链接或换了账号地址，就清空这个用途的额度"），返回删掉的行数。它先读出这些名额行，再像占用一样按主键顺序逐个锁住（按完整主键查找，锁这一行，等持有它的占用结束），只按主键删掉锁住的行，所以不会和占用循环等待；之后的占用等它，然后看到空闲名额。它排在哪些占用之后取决于主体：账号（单独或在 pair 里）要求事务持有该账号，该账号的所有占用都持有它，所以都排好序；flow 由产品为它拿的锁排序（`Flow` 阶段，在 `Cooldown` 之前）；单独的地址只靠行锁，一个并发占用新加的、读的时候还没看到的名额行会留下。
 - **事务**：占用名额是调用方事务里的写入：回调返回 `Err` 回滚时什么都没占（发送失败不留记录），实例之间精确一致（没有缓存、没有降级）。没有用 GCRA：它无法随签发事务回滚，`Fallback::Local` 也会破坏多实例精确性。
 - **加锁与时钟**：按 (digest, 周期, 名额编号) 排序，逐行 ensure-and-lock 这次调用的全部名额（主体数 × 各窗口 `count` 之和；`INSERT … ON CONFLICT DO UPDATE` 插入一个 `available_at` 为 epoch 的空闲占位行或什么都不改，拿到排他锁；SQLite 的写事务以 `BEGIN IMMEDIATE` 开始，一开始就持有写锁），每行在自己的锁下读出（`SELECT … FOR UPDATE`），最后一行锁住之后才读时钟（store 的 `Clock`，#286，凭最后一行的 ensure 见证读，存储形式，微秒）。所以并发的两次调用即使主体集合重叠、列出顺序相反，也会排队而不是死锁，等过锁的那次按等待之后的时间判定。**这个顺序只覆盖一次调用**：行锁一直持有到事务结束，同一事务里的第二次调用在第一次之后加锁。一个决定的所有主体放进一次调用；流程需要分开的决定时，每个事务都按同一顺序调用。邮箱变更分三次：账号的额度，然后账号和新地址的 pair（这两次用完都从回调返回错误拒绝，同时回滚第一次的占用），最后是新地址的额度（用完只是不发邮件）。两个事务跨调用以相反顺序锁住重叠的行会死锁：PostgreSQL 和 MySQL 会中止其中一个，它的调用返回 `CooldownStoreError::Database`，`DbError` 是可重试的死锁，重试整个事务调用即可；SQLite 串行化写事务，不会在这里死锁。锁序阶段是 `Cooldown`（account → flow → mfa → **cooldown** → token → provider → identity）；匿名请求在 `NoAccount` 下用，方法对 holder 泛型。
 - **删账号**（#476）：`CooldownStore::delete_account_in(&AuthTxn<'_, Cooldown>)` 在删账号的事务里删掉它所有用途的名额，否则以后复用同一 id 的账号会继承它们。按地址的名额属于地址，不删；这个账号的 pair 的 digest 不单独指向账号，也不删：它们随周期（最多一天）结束，由 `delete_expired` 清掉，而账号 id 不会复用。每个持有账号行的 store（`MfaStore`、`CooldownStore`、crate 私有的 token store、external_auth 的 `ExternalIdentityStore`）都有同名方法，账号流程的删除按锁序各调一次。
@@ -664,7 +679,7 @@ AsterYggdrasil（`accounts` + `external`）实现 12 个方法和 `ExternalHooks
 
 管理员邀请一个地址，Forge 把链接寄到这个地址，接受邀请时建账号，地址算已证明：链接只经邮件离开 Forge（47 定的方案 A，2026-12-11：没有 `invitation_url`，产品的列表和管理接口里也拿不到链接）。邀请存在账号领域的 `aster_forge_auth_invitations` 表里（条目 `m20261212_000001_invitations`），链接是账号流程的验证 token（crate 私有的目的 `com.astercosm.forge.auth.invitation`，主体 `com.astercosm.forge.auth.invitation#<id>`）。谁能邀请由产品的 `may_administer_in` 决定（`AdminRequest::Invite`，和 `create_account_in` 的 `AdminRequest::Create` 一样）；撤销只收回访问，不问 hook，是产品路由的规则，新账号的 profile 行由产品在接受的事务里写，地址规则由产品在签发和接受之前检查。
 
-- **签发**：`issue_invitation_in(auth, &by, &email, &RequestOrigin, ctx) -> InvitationIssue::{Issued(Invitation), EmailTaken, AllowanceUsedUp { retry_after }, SignInAgain, Refused}`，在产品的事务里。依次：锁住 `by` 并按锁下的会话判断；在这个锁下问产品的 `may_administer_in`（`AdminRequest::Invite`），拒绝时回答 `Refused`，只写一条 `AdministrationRefused(Invite)` 审计（`AuditedAccount::NotInvited` 带上地址），不占额度；地址的额度（每分钟 1 封、每天 5 封，用完 `AllowanceUsedUp`，什么都不写；额度行也让同一地址的两次签发互相等待。hook 可能先做普通读，让 MySQL 的快照提前开始；每分钟一封的窗口按锁后读的时钟判断，等过另一个签发的那一个会被拒绝（`AllowanceUsedUp`）。超过一分钟时同一地址可能同时有两条待定邀请，接受时在锁下判断（`EmailTaken`））；读谁有这个地址（任何存活账号，包括停用和待激活的，都是 `EmailTaken`，只留下额度名额：对已有账号的地址签发也算一次）；读出这个地址仍是待定的邀请，逐个按主键锁住，按邀请生命周期撤销（连同链接）；插入新邀请，寿命取策略当时的 `FlowPolicy::with_invitation_lifetime`（默认 7 天），铸链接、寄 `FlowMail::Invitation`。提交后产品唤醒发信。密码登录关闭时 `FlowError::Disabled`（受邀者要设密码），什么都不读。
+- **签发**：`issue_invitation_in(auth, &by, &email, &RequestOrigin, ctx) -> InvitationIssue::{Issued(Invitation), EmailTaken, AllowanceUsedUp { retry_after }, SignInAgain, Refused}`，在产品的事务里。依次：锁住 `by` 并按锁下的会话判断；在这个锁下问产品的 `may_administer_in`（`AdminRequest::Invite`），拒绝时回答 `Refused`，只写一条 `AdministrationRefused(Invite)` 审计（`AuditedAccount::NotInvited` 带上地址），不占额度；地址的额度（每分钟 1 封、每天 5 封，用完 `AllowanceUsedUp`，什么都不写；额度行也让同一地址的两次签发互相等待。每分钟一封的窗口按锁后读的时钟判断，等过另一个签发的那一个会被拒绝（`AllowanceUsedUp`）。超过一分钟时同一地址可能同时有两条待定邀请，接受时在锁下判断（`EmailTaken`））；读谁有这个地址（任何存活账号，包括停用和待激活的，都是 `EmailTaken`，只留下额度名额：对已有账号的地址签发也算一次）；读出这个地址仍是待定的邀请，逐个按主键锁住，按邀请生命周期撤销（连同链接）；插入新邀请，寿命取策略当时的 `FlowPolicy::with_invitation_lifetime`（默认 7 天），铸链接、寄 `FlowMail::Invitation`。提交后产品唤醒发信。密码登录关闭时 `FlowError::Disabled`（受邀者要设密码），什么都不读。
 - **列表**：`AccountStore::invitation_page(limit, cursor: Option<&DateTimeIdCursor>) -> CursorPage<Invitation, DateTimeIdCursor>`，按签发时间、id 降序，总数和这一页在同一个只读快照里读出，每个邀请按读到时的时钟判断状态（过期的待定邀请显示为 `Expired`）。已接受的邀请不再有地址（账号有它），`issued_by` 是 `Option`（命令行签发为 `None`）。
 - **撤销**：`revoke_invitation_in(auth, &by, id) -> InvitationRevoke::{Revoked, NotPending(Invitation), NotFound, SignInAgain}`，在邀请行的锁下由生命周期决定，撤销链接。
 - **查看和接受**：受邀者的页面先用 `find_invitation(token) -> Option<FoundInvitation>`（事务之外的普通读）显示地址和截止时间，未知、格式不对、过期、已接受、已撤销一律 `None`（链接随邀请一起失效）。接受是 `accept_invitation_in(auth, found, &username, &password, ctx) -> InvitationAcceptance::{Accepted(NewlyCreated), UsernameTaken, EmailTaken}`：密码先用产品的 verifier 哈希（`hash_new_password`）；账号生命周期的 `Event::AcceptInvitation` 决定账号（认领名字、插入，再证明地址），然后在邀请行的锁下由邀请生命周期接受它、消费链接，最后记 `CreatedThroughInvitation` 审计。期间邀请被撤销、接受或过期是 `FlowError::InvitationEndedMeanwhile`（账号已经插入，返回错误让事务回滚）。不受产品的开放注册开关影响：邀请就是为此。产品用返回的见证写自己的 profile 行。
@@ -713,7 +728,7 @@ AsterYggdrasil（`accounts` + `external`）实现 12 个方法和 `ExternalHooks
   - `EndSessions`：会话版本加一（"登出所有设备"）。
   - `Activate`：待激活的账号变成已假定（`Assumed`：管理员可以免掉地址证明，但不能代为证明，设计 §1.3），并离开注册窗口，清理不再删除它。其他账号什么都不做。
   - `RemoveSecondFactor`：经 `SecondFactors` 删除 TOTP 和恢复码，会话版本加一，并寄通知。没有第二因子时什么都不做。
-  - `Rename(&Username)`：和注册一样先认领新名字（保留也算），再用加锁的读确认别的账号（包括已删除的）没在用，所以 MySQL 不会读到事务快照里的旧状态；占用时回答 `UsernameTaken`。旧名字从提交起空出，但窗口内激活的账号的保留还在，要到窗口结束才空出。窗口内的待激活账号不改名（它的名字被保留到窗口结束），回答 `AwaitsActivation`，同一批里先 `Activate` 就可以改。
+  - `Rename(&Username)`：和注册一样先认领新名字（保留也算），再用加锁的读确认别的账号（包括已删除的）没在用；占用时回答 `UsernameTaken`。旧名字从提交起空出，但窗口内激活的账号的保留还在，要到窗口结束才空出。窗口内的待激活账号不改名（它的名字被保留到窗口结束），回答 `AwaitsActivation`，同一批里先 `Activate` 就可以改。
   - `Email(&NormalizedEmail)`（K6）：先用加锁的读确认别的存活账号没在用这个地址，在用时回答 `AdminOutcome::EmailTaken`，什么都不写；否则写新地址，状态变成已假定（`Assumed`：管理员可以免掉证明，不能代为证明；待激活的保持原状），清掉待确认的改邮箱，会话版本加一，结束重置链接和改邮箱链接，给旧地址寄 `FlowMail::EmailChanged` 通知。检查和写入之间被别人抢先写进这个地址（唯一索引拒绝）时整批回滚，回答 `FlowError::AddressTakenMeanwhile`。
 - **审计**：每项成功的变更记一条 `Administered(action)`（`AdminAction::as_str`，例如 `admin_temporary_password_set`），`FlowAudit::actor()` 是操作者。
 - **建号**（#709）：`AccountFlows::create_account_in(auth, &Actor, NewAccount { username, email, password, must_change_password }, Recency, ctx) -> Created`（`password` 是 `hash_new_password` 给出的 `&NewPasswordHash`），是管理员和服务器命令行建号的唯一入口，在产品的事务里执行，由产品提交。密码登录关闭时在做任何事之前拒绝（`FlowError::Disabled`，和 `register_in` 一样）。然后锁操作者并在锁下判断它的会话（和 `lock_for_admin` 一样，登录要多新由产品传入的 `Recency` 决定：建号设置一个管理员知道的密码，和临时密码同一类风险，路由一般要 `Recent`；会话已结束或不够新回答 `Created::SignInAgain`，什么都不写）；`Actor::Offline` 是服务器命令行（首个管理员、恢复），能访问服务器的数据库就是授权，和删除、管理员变更里的 `Actor::Offline` 一样。新账号的 id 通常比操作者大，但 PostgreSQL 落后的序列或插入换新键重试可能让它更小；这无害：新行是本事务自己的插入，提交前别的事务拿不到它。建号在操作者的锁下真正会等的是锁序之外的两样：新名字的保留，以及插入被拒后对占着名字或地址的账号加的共享锁；那个账号的 id 可能更小、被一个正在等操作者的事务锁着（比如对两者的 `lock_for_admin`），这时由数据库打破环，一方得到可重试的错误（见“账号与锁序”里的“锁序之外的等待”）。接着经 `lifecycle::next` 从 `Absent` 决定 `Event::Create`（唯一的写入是插入：名字或地址被占由插入回答，不先读），认领名字、插入账号（`UsernameTaken`、`EmailTaken`），再由执行器记 `Administered(AdminAction::Create)`（`admin_created`，`FlowAudit::actor()` 是操作者，命令行是 `None`），核对新账号就是 `next` 给的状态（`active`、`Assumed`、密码 `Set` 或要求修改时 `Temporary`）。返回的 `Created::Held` 锁在锁序最后一段，产品用它的 `auth().transaction()` 在同一个事务里写自己的行（profile、角色）。**谁能建号是产品的规则**，由产品唯一的管理员 hook 决定（#721，47 批准）：在操作者的锁下、认领名字之前问 `may_administer_in(txn, actor, AdminRequest::Create { new })`；拒绝回答 `Created::Refused`，记 `AdministrationRefused(AdminAction::Create)`（`admin_created_refused`），审计的账号是 `AuditedAccount::NotCreated(&NewAccount)`（没有 id，`id()` 是 `None`，产品用用户名命名它），别的什么都不写，名字也不认领。审计写在产品的事务里，只有产品提交才留下：先提交，再回答拒绝（`403`），和管理员变更被拒时一样。
@@ -808,7 +823,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 `external::sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`ExternalFlows::new(ExternalStores::connect(&ready)?, account_flows)` 建在产品唯一的 `AccountFlows` 上：hook、账号/链接/额度 store、用户名策略和发信唤醒都用它的，不再传第二遍。`ExternalFlows` 和 `ExternalStores` 实现 `Debug`，和 `AccountFlows` 一样只写各部分的类型名，不写 hook、密钥或连接（`H` 不需要 `Debug`），产品持有它们的类型可以直接 derive。`lock_provider_in(txn: TransactionRef, provider)` 在 `Provider` 阶段共享锁住（`FOR SHARE`：并发登录互不等待，修改 provider 的事务等它们）并重读产品的 provider 行（锁序由 Forge 守到这一阶段，有没有持有账号都一样；hook 只拿事务，不拿见证，签名里没有阶段或持有者泛型，#690），`delete_provider_row_in(txn, provider) -> bool` 在同一阶段删产品的 provider 行，只由 `ExternalFlows::delete_provider_in` 调用（之后 Forge 删经它关联的身份，见下文）。`lock_provider_in` 返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、受信任的 Microsoft 租户 `trusted_tenant: Option<MicrosoftTenantId>`）。受信任租户只来自 `aster_forge_external_auth::provider::microsoft::trusted_tenant(&config, tenant)`：只给 Microsoft provider，租户必须是 UUID 并等于 provider 配置的单租户（`common`、`organizations`、`consumers`、别的 kind、不一致都拒绝，错误说明怎么改）；产品在保存 provider 时调用它拒绝错误的设置，建 `ProviderPolicy` 时再调用一次。回调时只有这个租户签发的 token（driver 从已验签的 token 读 `tid`，要求等于 issuer 的租户，放进 `ExternalAuthProfile::tenant()`）才让权威域名里的地址算权威，而且只对这个租户自己的成员（没有别的 `idp`，`acct` 不存在或为 0：B2B 访客不算）、`xms_edov` 为 `true` 的 token（`ExternalAuthProfile::domain_owner_verified()`）。**产品必须在 Entra 应用注册里开启 `xms_edov` 可选声明**，否则没有地址算权威（fail closed）。运行时建 policy 时 `trusted_tenant` 报错（provider 行在保存检查之外被改了）：当作不受信任（`None`）并记一条警告，登录照常、只是没有权威。
 
-- **开始**：`start_login(config, driver, redirect_uri, return_path) -> Answered<LoginStart>`：驱动给出授权 URL（`LoginStart` 只剩 `authorization_url`），Forge 存登录流程（state 的哈希、浏览器绑定、nonce、PKCE、10 分钟）。浏览器绑定的 cookie 在 `Answered::cookies` 里，是一个 `CookieIntent`（#729）：名字 `__Host-aster-forge-external-sign-in-<随机后缀>`，每个登录一个名字，由 Forge 选；`HttpOnly`、`SameSite=Lax`、`Path=/`、`Secure`；`Max-Age` 70 分钟，覆盖所有比对这个 cookie 的步骤：回调（登录流程等 10 分钟）和回调之后的待定流程（邮件步骤、邮件里的链接、关联页，最多到回调后 60 分钟），更短的 cookie 会让后面的步骤回答“重新开始”（#708）。产品不自己拼 cookie：`CookieTransport::render(&intent)` 得到 `Set-Cookie` 头，原样写进响应，不管回答是什么。`CookieTransport` 在启动时按产品的公开 URL 选一次：`Https`，或 `PlainHttp`（由部署方选择，比如局域网安装：不带 `Secure` 和 `__Host-`，失去这层保证）。回调在 10 分钟内被接收、但和驱动交换（事务之外，Forge 不限时）之后才决定时，要留下待定流程的回调回答 `Rejected(ExternalRejection::LoginExpired)`（"重新开始"，什么都不写：插入待定流程后、按插入锁之后读到的时钟判断，已过登录流程的截止就回滚），所以待定流程一定在截止之前开始，cookie 覆盖它的整个寿命；当场登录（已关联、新建账号）之后不再比对 cookie，不受影响。
+- **开始**：`start_login(config, driver, redirect_uri, return_path) -> Answered<LoginStart>`：驱动给出授权 URL（`LoginStart` 只剩 `authorization_url`），Forge 存登录流程（state 的哈希、浏览器绑定、nonce、PKCE、10 分钟）。浏览器绑定的 cookie 在 `Answered::cookies` 里，是一个 `CookieIntent`（#729）：名字 `[__Host-]<前缀>-external-sign-in-<随机后缀>`，每个登录一个名字，由 Forge 选；`HttpOnly`、`SameSite=Lax`、`Path=/`，HTTPS 下加 `Secure`；`Max-Age` 70 分钟，覆盖所有比对这个 cookie 的步骤：回调（登录流程等 10 分钟）和回调之后的待定流程（邮件步骤、邮件里的链接、关联页，最多到回调后 60 分钟），更短的 cookie 会让后面的步骤回答“重新开始”（#708）。产品不自己拼 cookie：`CookieTransport::render(&intent)` 得到 `Set-Cookie` 头，原样写进响应，不管回答是什么。`CookieTransport` 每个请求按它的 `RequestOrigin` 算一次（`CookieTransport::for_request`，见“浏览器会话传输”）：HTTPS 来的请求带 `Secure` 和 `__Host-`，纯 HTTP 来的（由部署方选择，比如局域网安装）都不带，失去这层保证。回调在 10 分钟内被接收、但和驱动交换（事务之外，Forge 不限时）之后才决定时，要留下待定流程的回调回答 `Rejected(ExternalRejection::LoginExpired)`（"重新开始"，什么都不写：插入待定流程后、按插入锁之后读到的时钟判断，已过登录流程的截止就回滚），所以待定流程一定在截止之前开始，cookie 覆盖它的整个寿命；当场登录（已关联、新建账号）之后不再比对 cookie，不受影响。
 - **回调**：`begin_callback(state, CookieHeaders) -> Answered<Option<LoginCallback>>`（`None` 时，这个浏览器那次登录的流程行还在（已用或过期）就清掉它的 cookie；行已被清理则 cookie 等到 `Max-Age` 自己过期）：`CookieHeaders::new(&cookie_headers, transport)` 是请求原样的 `Cookie` 头，Forge 自己挑出这种 cookie（最多比对最新的 8 个）；在发起的浏览器里消费一次；产品在没有事务的情况下用 `LoginCallback::exchange(code)` 和驱动交换。
 - **决定**：`finish_callback(callback, profile, ctx) -> Answered<ExternalSignIn>`，`answer` 是 `ExternalSignIn::{SignedIn { first_factor, how: Linked | Created, return_path }, SignInToLink, VerificationRequired, Rejected(ExternalRejection)}`；登录了或被拒时，这次登录结束，`cookies` 里是清掉它的 cookie 的 intent（`Max-Age=0`），待定流程（关联页、邮件步骤）还要比对它，所以那两种回答不清。先在事务外按 (namespace, subject) 找身份。
   - **已关联**：锁账号 → 锁并重读 provider（关闭、地址不在域名列表里：拒绝；没有地址：照常登录，m9）→ 身份行的 provider 栅栏（经别的 provider：拒绝）、刷新快照 → 这次声明里 provider 权威、且等于锁下账号地址的地址被证明（静默证明）。已删除、停用、待激活：`AccountUnavailable`。
@@ -822,7 +837,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 - **请求邮件**：`request_email_verification(link, CookieHeaders, email, &RequestOrigin, ctx) -> Answered<MailStepRequest>`，`answer` 是 `MailStepRequest::{Sent, Limited { retry_after }, StartAgain, InvalidAddress, Refused(MailStepRejection)}`。**不读账号**。一个事务里：待定流程（这个浏览器的、存活的）延长到现在 + 15 分钟，最多到回调后 60 分钟，从不缩短；身份的额度（每分钟 1 次、每天 3 次，用完 `Limited`，什么都不写）；地址的额度（同样的窗口，用完照样回答 `Sent`，不铸链接、不寄信）；一条链接（目的 `EXTERNAL_MAIL_STEP`，主体是待定流程，目标是地址并绑定流程，寿命不超过流程）；锁并重读 provider（关闭、地址不在域名列表里：拒绝，什么都不写）；`FlowMail::ExternalMailStep`（写着 provider 名字和外部账号、待定流程 id）寄到这个地址。不记审计（没有人登录）；一条 INFO 日志写 provider 和结果，从不写地址。
 - **确认**：`confirm_email_verification(secret, link, CookieHeaders, ctx) -> Answered<MailStepConfirmation>`，`answer` 是 `MailStepConfirmation::{SignedIn { first_factor, return_path }, SignInToLink { return_path }, PasteInStartingWindow, Rejected(MailStepRejection)}`。链接必须是为这个流程寄的、流程在这个浏览器里存活；别处打开（另一个浏览器、邮件扫描器）、流程已拒绝或已过期：`PasteInStartingWindow`，什么都不写。地址没有账号：注册开放时（不管 `AccountCreation` 是哪个）建账号（已证明：邮箱确认了它；没有密码）、关联身份、消费链接和流程，provider 在建账号的事务里再锁一次并重新判断（关闭、注册关闭、不在域名列表里：回滚）；地址已有账号：`SignInToLink`，链接不消费，**邮箱从不关联**；身份在这期间被关联：`SignInWithProviderAgain`。
-- **关联页**：`describe_link(&SessionProof, link, CookieHeaders) -> Option<LinkDescription>`（provider、外部账号、provider 核实过的地址、这个地址是否属于另一个账号；什么都不预选）。`complete_link(&SessionProof, link, CookieHeaders, ctx) -> Answered<LinkCompletion>`，`answer` 是 `LinkCompletion::{Linked, AlreadyLinked, SignInAgain, NotLinked(NotLinked)}`：会话要在 10 分钟内登录过（否则 `SignInAgain`，产品让用户 reverify）；账号要能登录（停用、待激活的会话锁不住，也回答 `SignInAgain`：与登录同一准入）；流程在这个浏览器里存活；锁并重读 provider（关闭、provider 的地址或账号自己的地址不在域名列表里：拒绝）；写身份（已被别的账号关联、账号已有这个 provider 的身份：拒绝）；消费流程；（crate 内的）`AccountFlows::identity_linked_in` 寄"新的登录方式"通知（`FlowMail::SignInMethodAdded`）并记 `IdentityLinked` 审计。丢了响应后重复请求回答 `AlreadyLinked`，不再写、不再寄（G2）。`decline_link(link, CookieHeaders) -> Answered<()>` 消费流程（并清掉这个浏览器的 cookie），以后什么都关联不了。完成和拒绝在产品里只接 POST（带 CSRF token），查看可以是 GET。
+- **关联页**：`describe_link(&SessionProof, link, CookieHeaders) -> Option<LinkDescription>`（provider、外部账号，以及 `email: ReportedAddress::{None, NoOtherAccount(地址), AnotherAccount(地址)}`：provider 没有报告核实过的地址、报告的地址不属于别的账号（关联者自己的、没人用的，或根本不是合法地址），或属于另一个账号（页面提示，用户仍可继续）；什么都不预选）。`complete_link(&SessionProof, link, CookieHeaders, ctx) -> Answered<LinkCompletion>`，`answer` 是 `LinkCompletion::{Linked, AlreadyLinked, SignInAgain, NotLinked(NotLinked)}`：会话要在 10 分钟内登录过（否则 `SignInAgain`，产品让用户 reverify）；账号要能登录（停用、待激活的会话锁不住，也回答 `SignInAgain`：与登录同一准入）；流程在这个浏览器里存活；锁并重读 provider（关闭、provider 的地址或账号自己的地址不在域名列表里：拒绝）；写身份（已被别的账号关联、账号已有这个 provider 的身份：拒绝）；消费流程；（crate 内的）`AccountFlows::identity_linked_in` 寄"新的登录方式"通知（`FlowMail::SignInMethodAdded`）并记 `IdentityLinked` 审计。丢了响应后重复请求回答 `AlreadyLinked`，不再写、不再寄（G2）。`decline_link(link, CookieHeaders) -> Answered<()>` 消费流程（并清掉这个浏览器的 cookie），以后什么都关联不了。完成和拒绝在产品里只接 POST（带 CSRF token），查看可以是 GET。
 - **邮箱快照**：已关联身份每次登录把快照刷新成 provider 这次报告的地址，没有报告就是 `NULL`。快照只用于显示，从不比较、从不按它找账号或关联。
 
 **产品要删掉的**：`link_with_password`（Drive `services/auth/external/password_link.rs:22`、Ygg `password_link.rs:24` 和它们的路由）：关联只在登录后的关联页做；关联页的准入就是登录的准入，两个产品今天都没有专门针对关联的规则。
@@ -874,6 +889,156 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
+
+#### Change own password
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, None / Temporary / NoneMustChange | → password Set; write Password; sessions CarryOver; links [PasswordReset]; audit password_changed with notice PasswordChanged |
+| live: Active, Unchecked / Assumed / Proven, Set | state unchanged; write Password; sessions CarryOver; links [PasswordReset]; audit password_changed with notice PasswordChanged |
+| live: Disabled | refused: MayNotSignIn |
+
+#### Confirm a reset, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: LinkNotValid; audit reset_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change None, access review Done | → Proven, → password Set, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change None, access review Due | → Proven, → password Set; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change Pending, access review Done | → Proven, → password Set, → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change Pending, access review Due | → Proven, → password Set, → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change None, access review Done | → Proven, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change None, access review Due | → Proven; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change Pending, access review Done | → Proven, → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change Pending, access review Due | → Proven, → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change None, access review Done | → password Set, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change None, access review Due | → password Set; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change Pending, access review Done | → password Set, → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change Pending, access review Due | → password Set, → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change None, access review Done | → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change None, access review Due | state unchanged; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change Pending, access review Done | → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change Pending, access review Due | → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Disabled | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm a reset, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: LinkNotValid; audit reset_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | refused: ProductRefused; audit reset_refused |
+| live: Disabled | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm a reset, the link's address not the account's
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm a reset, password sign-in off
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm an activation, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: LinkNotValid; audit activation_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | → Proven; write Prove; allowance Activation cleared; link spent; audit activated |
+| live: Disabled | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: LinkNotValid; audit activation_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | refused: ProductRefused; audit activation_refused |
+| live: Disabled | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, the link's address not the account's
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, the session version moved
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit activation_refused |
+
+#### Deliver a reset link, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: NotEligible |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged |
+| live: Disabled | refused: NotEligible |
+
+#### Deliver a reset link, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: NotEligible |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | refused: ProductRefused |
+| live: Disabled | refused: NotEligible |
+
+#### Deliver an activation link, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: NotEligible |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | state unchanged |
+| live: Disabled | refused: NotEligible |
+
+#### Deliver an address-taken notice, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Ended) | refused: NotEligible |
+| live: AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged |
 
 #### Administer: PasswordChange(Required)
 
@@ -1260,7 +1425,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | O23 | 管理员变更或建号：操作者的会话已结束、已不能登录，或无权做这项变更、无权建号 | 防 | `lock_for_admin` 在锁下判断操作者的会话（`SignInAgain`）；`may_administer_in` 在同一把锁下读角色；拒绝只记 `AdministrationRefused` 审计，不写别的。建号（#709、#721）：`create_account_in` 同样在锁下判断操作者的会话，什么都不写就回答 `SignInAgain`；谁能建号由产品的 `may_administer_in`（`AdminRequest::Create`）在操作者的锁下、任何写入和认领名字之前判断，拒绝只记 `AdministrationRefused(Create)` 审计，不写别的；密码登录关闭时拒绝，建号记 `Administered(Create)` | `the_product_decides_and_the_actor_is_audited`、`a_refused_batch_writes_nothing`；`tests/accounts/admin.rs` 的 `an_administrator_is_judged_and_the_target_held`、`an_administrator_may_need_a_recent_sign_in`、`an_administrator_whose_sessions_end_while_waiting_signs_in_again`；建号：`the_product_decides_who_may_create`（含命令行被拒）、`the_command_line_creates_an_assumed_account`（命令行也问 hook）、`the_administrator_is_judged_and_audited`、`the_product_chooses_the_recency_of_the_sign_in`、`password_sign_in_off_refuses_a_creation` |
 | O24 | 设临时密码、停用之后，之前发出的重置链接 | 防 | 在同一个事务里结束账号的重置链接，重新启用后也不会复活。接受：设临时密码之前已经排队的重置请求仍可能在之后投递一条新链接；链接只寄到账号主人自己的邮箱，而且队列在各实例的进程内存里，跨实例清不掉 | `a_temporary_password_ends_the_reset_links`、`disabling_ends_the_reset_links` |
 | O25 | 要求改密码、设临时密码、移除第二因子之后仍在用的会话 | 防 | 会话版本加一，所有会话结束（`PasswordChange(Waived)` 也是）；要求改密码之后，新会话限制为 `MustChangePassword`，bearer 被拒 | `a_required_password_change_signs_out_everywhere`、`an_administrator_waives_a_password_change`、`removing_second_factors_ends_sessions` |
-| O26 | 改名改到被保留的名字，或别的账号（包括已删除的）用过的名字 | 防 | 和注册一样先认领名字（保留也算），再用加锁的读（MySQL 不读事务快照）确认没有账号用着，已删除账号的名字也算被占用；并发改成同一个名字，后一个等前一个提交后回答 `UsernameTaken`；窗口内的待激活账号不改名 | `a_rename_claims_the_name`（含已删除账号的名字）、`concurrent_renames_to_one_name_answer_taken`（PG、MySQL） |
+| O26 | 改名改到被保留的名字，或别的账号（包括已删除的）用过的名字 | 防 | 和注册一样先认领名字（保留也算），再用加锁的读确认没有账号用着，已删除账号的名字也算被占用；并发改成同一个名字，后一个等前一个提交后回答 `UsernameTaken`；窗口内的待激活账号不改名 | `a_rename_claims_the_name`（含已删除账号的名字）、`concurrent_renames_to_one_name_answer_taken`（PG、MySQL） |
 | O27 | 删除账号之后还能进来：旧会话、pending sign-in、第二因子、重置链接、发送名额、产品凭据、待定的外部链接提议 | 防 | 第一步在一个事务里按锁序删掉 Forge 的这些行（开 external 时由 Forge 一并删掉外部身份），再跑产品的 `remove_credentials_in`；账号行清掉地址和 hash、状态停用。待定的外部链接提议不在这里删：账号已停用，提议到期失效。测试证明：每张表都显式归类，Forge 删除的那些表里不再有这个账号的行，别的账号的行不受影响。剩余：只校验签名、不查库的服务在 access token 过期前仍然接受它（见会话一节） | `every_table_is_classified`、`a_deletion_leaves_nothing_that_reaches_the_account`、`an_unproven_reset_removes_the_external_identities`；external_auth `deletes_replace_the_cascades`、`a_deletion_removes_the_accounts_identities` |
 | O28 | 删除提交了但清理任务没记下（内容永远留着），或清理任务记下了但删除回滚 | 防 | `account_deleted_in` 在 `delete_account_in` 的事务里插入任务行，出错整个删除回滚 | `the_purge_task_commits_with_the_deletion` |
 | O29 | 清理任务删到存活账号的内容 | 防 | 清理每批只能拿 `lock_deleted` 给的 `DeletedHeld`，存活或不存在的 id 是 `NotDeleted`；`deleted_at` 只有删除写，没有地方清掉它 | `a_purge_locks_deleted_accounts_only` |
@@ -1285,7 +1450,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | O48 | 通过 provider A 关联的身份经 provider B 登录（同一 namespace 和 subject） | 防 | 身份行的 provider 栅栏：拒绝 | `a_linked_identity_is_judged` |
 | O49 | 地址不在 provider 的域名列表里 | 防 | 拒绝，新身份和已关联的身份都一样；没有地址的已关联身份照常登录（m9）。解析不了的 `email` 声明当作没有地址，所以已关联身份报一个畸形地址也照常登录（m9 的同一取舍） | `a_new_identity_is_judged`、`a_linked_identity_is_judged` |
 | O50 | 用旧的或别人的声明静默证明地址 | 防 | 只认这次登录的声明里 provider 权威的地址，并且等于锁下读到的账号地址；非权威域名的已核实地址、和账号不同的权威地址都不证明 | `a_linked_identity_is_judged` |
-| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加上 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里。Forge 给每个登录的 cookie 一个随机后缀的名字（`__Host-aster-forge-external-sign-in-<随机>`），一次登录不会覆盖另一次；产品只渲染 Forge 的 cookie intent。由部署方选择；纯 HTTP 下 cookie 不能带 `__Host-` 前缀、不带 Secure，失去这层保证 | `the_started_cookie_is_forges_and_each_start_names_its_own`、`a_callback_is_taken_once_in_its_browser`、`https_cookies_are_host_prefixed_and_secure` |
+| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加上 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里。Forge 给每个登录的 cookie 一个随机后缀的名字（`[__Host-]<产品前缀>-external-sign-in-<随机>`），一次登录不会覆盖另一次；产品只渲染 Forge 的 cookie intent。由部署方选择；纯 HTTP 下 cookie 不能带 `__Host-` 前缀、不带 Secure，失去这层保证 | `the_started_cookie_is_forges_and_each_start_names_its_own`、`a_callback_is_taken_once_in_its_browser`、`https_cookies_are_host_prefixed_and_secure` |
 | O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
 | O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个等前一个未提交的地址，之后得到"登录再关联"，不会出错；建账号期间身份被别的回调关联了，回滚并经那个关联登录；用户名最多试 5 个，都被占用回答"再试一次"，什么都不写。MySQL 上一个建号事务未结束时，另一个无关的建号会等它：影响吞吐，不影响正确性，#663 跟踪 | `two_first_callbacks_create_one_account`、`an_identity_linked_meanwhile_signs_in_through_the_link`（PostgreSQL、MySQL，等待由锁视图确认）、`exhausted_usernames_answer_try_again` |
 | O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_of_an_unavailable_account_is_refused`（待激活、停用、已删除） |
@@ -1306,7 +1471,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | O69 | 用邀请淹没一个地址 | 防 | 每个地址每分钟 1 封、每天 5 封，不管谁签发；产品提交时，回答 `EmailTaken` 的签发也占一个名额 | `five_invitations_a_day`、`taken_expired_and_allowance` |
 | O70 | 接受已撤销、已被取代、已过期或已被接受的邀请 | 防 | 在邀请行的锁下由邀请生命周期判断（过期按锁之后读的时钟），并在同一个事务里消费链接；结束了就 `InvitationEndedMeanwhile`，连同新账号回滚；同一链接的两个接受只建一个账号，后一个得到 `EmailTaken` | `a_revocation_meanwhile_rolls_the_acceptance_back`、`an_invitation_expiring_while_awaited_is_not_accepted`、`two_acceptances_of_one_link_create_one_account` |
 | O71 | 谁能以哪个操作者签发、撤销、列出邀请（列表暴露受邀地址） | **不防** | 签发由产品的 `may_administer_in`（`AdminRequest::Invite`）在操作者的锁下决定：拒绝只记 `AdministrationRefused(Invite)` 审计（带地址），不占地址额度。规则本身是产品的。撤销只收回访问，列出什么都不改，两者由产品路由决定，不问 hook。`Actor::Session` 证明的是存活的会话，不是管理员；产品在请求路径上构造 `Actor::Offline` 的误用同 O67 | `the_product_decides_who_may_invite`、`an_accepted_invitation_proves_the_address` |
-| O72 | 待定登录的 token 被放到 cookie 以外的地方（URL、请求体、非 HttpOnly 的 cookie），或者 cookie 的名字、寿命不对 | 防 | cookie 由 Forge 决定：名字 `__Host-aster-forge-pending-sign-in-<id>`，值是 token，`HttpOnly`、`SameSite=Lax`、`Path=/`、`Secure`，`Max-Age` = `PENDING_SIGN_IN_LIFETIME`。token 只存在于 `CookieIntent` 里（`Debug` 会隐藏），产品只能经 `CookieTransport::render` 渲染。读取时只看请求原样 `Cookie` 头里这种 cookie 的最新 8 个，从新到旧。纯 HTTP（`PlainHttp`）由部署方选择；纯 HTTP 下 cookie 不能带 `__Host-` 前缀、不带 Secure，失去这层保证 | `a_pending_sign_in_completes_once`（渲染真实的待定登录 cookie）、`the_newest_pending_cookie_is_checked_first`、`only_a_suffix_forge_could_write_is_read`、`plain_http_cookies_have_neither` |
+| O72 | 待定登录的 token 被放到 cookie 以外的地方（URL、请求体、非 HttpOnly 的 cookie），或者 cookie 的名字、寿命不对 | 防 | cookie 由 Forge 决定：名字 `[__Host-]<产品前缀>-pending-sign-in-<id>`，值是 token，`HttpOnly`、`SameSite=Lax`、`Path=/`、`Secure`，`Max-Age` = `PENDING_SIGN_IN_LIFETIME`。token 只存在于 `CookieIntent` 里（`Debug` 会隐藏），产品只能经 `CookieTransport::render` 渲染。读取时只看请求原样 `Cookie` 头里这种 cookie 的最新 8 个，从新到旧。是否经纯 HTTP 访问由部署方选择；按请求经纯 HTTP 访问时，cookie 不能带 `__Host-` 前缀、不带 Secure，失去这层保证 | `a_pending_sign_in_completes_once`（渲染真实的待定登录 cookie）、`the_newest_pending_cookie_is_checked_first`、`only_a_suffix_forge_could_write_is_read`、`plain_http_cookies_have_neither` |
 | O73 | 攻击者通过请求头（Host、X-Forwarded-*）让别人收到的邮件链接指向攻击者选择的站点（包括配置里的 http 站点） | 防 | 链接只用配置里的站点；请求的站点由 middleware 按可信代理解析一次（转发头只认可信代理），不在配置里就退回第一个；站点在请求时固定，随邮件一起走 | `the_request_origin_resolves_alike`（middleware：伪造的 Host、不可信的转发头、scheme 切换）、`the_request_origin_trusts_forwarded_fields_only_from_a_trusted_peer`、`the_listeners_scheme_names_the_origin_alike`（监听器的 scheme，absolute-form 的 `http://` URI 改不了它）、`for_request_picks_the_named_origin_else_the_first`、`every_link_points_at_the_origin_its_request_named`、`a_queued_link_keeps_its_origin_across_a_policy_change` |
 
 ### 4. 数据库只读泄漏（A5）
@@ -1382,9 +1547,9 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 上执行，每个
 | 原模块 | Forge 机制 | 产品保留责任 | 行为测试 |
 | --- | --- | --- | --- |
 | Drive JWT encode/decode | `SessionTokens`（签发）/ `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
-| Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
+| Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理）和 `browser::BrowserSessions`（cookie、CSRF、来源校验、`no-store`、登出，#734） | 每个会话的附加信息表（按 `sid`）、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
 | Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、429 渲染（来源由 Forge 的客户端地址中间件解析，`ClientAddress`，#735）、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
-| Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
+| Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约；会话 cookie、CSRF 与来源校验、`no-store`、登出（`browser::BrowserSessions`，#734） | cookie 名前缀、把 Forge 的 cookie intent 写进响应、会话列表与撤销的路由、access 撤销策略 | router、单会话窗口、账号级撤销；cookie 属性和 CSRF 见 `tests/sessions/browser.rs` |
 
 AsterDrive 的 `services/auth/local/tokens` 保存产品 policy/claims projection，`refresh` 实现事务 port，`db/repository` 保存 SQL 和实体；原始全局 JTI 锁、测试 hook 和重复 refresh 流程已经移除。Drive 旧 JWT 不兼容，升级后用户重新登录；Cookie、DTO 和 HTTP transport 不变，签发与刷新都读取同一份当前产品 TTL。
 

@@ -70,9 +70,6 @@ impl AccountStore {
     /// [`AdminLock::NotFound`]; a disabled one is held. Which changes ask for a recent sign-in is
     /// the caller's choice.
     ///
-    /// On `MySQL` a lock on an id that does not exist takes a gap lock that holds back new
-    /// accounts: end the transaction promptly on [`AdminLock::NotFound`].
-    ///
     /// Every administrative write goes through the [`AdminHeld`] this returns; whether the actor
     /// may make the change is the product's decision, made on the rows it holds.
     ///

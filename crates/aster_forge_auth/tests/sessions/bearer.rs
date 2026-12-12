@@ -80,7 +80,12 @@ pub(super) async fn bearer_session(
 }
 
 /// The launcher's invalidate of `token` under `account`'s lock at `now`.
-async fn invalidated(db: &DatabaseConnection, account: AccountId, token: &str, now: i64) -> bool {
+async fn invalidated(
+    db: &DatabaseConnection,
+    account: AccountId,
+    token: &str,
+    now: i64,
+) -> Revocation {
     let sessions = sessions_at(db, now).await;
     let store = ready_store(db, Arc::new(ManualClock::new(at(now)))).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
@@ -224,20 +229,23 @@ pub(super) async fn a_rotation_replaces_the_token_once(backend: Backend) {
         bearer_live(&db, &second, T0 + BEARER_LIFETIME.get::<i64>()).await,
         "the rotation renewed the expiry"
     );
-    assert!(
-        !invalidated(&db, alice.id(), &first, T0 + 12).await,
+    assert_eq!(
+        invalidated(&db, alice.id(), &first, T0 + 12).await,
+        Revocation::NotLive,
         "the replaced token invalidates nothing"
     );
     assert!(
         bearer_live(&db, &second, T0 + 12).await,
         "the rotated session stays"
     );
-    assert!(
-        !invalidated(&db, bob.id(), &second, T0 + 12).await,
+    assert_eq!(
+        invalidated(&db, bob.id(), &second, T0 + 12).await,
+        Revocation::NotLive,
         "nor does another account's lock"
     );
-    assert!(
+    assert_eq!(
         invalidated(&db, alice.id(), &second, T0 + 12).await,
+        Revocation::Revoked,
         "the current token invalidates"
     );
     assert!(!bearer_live(&db, &second, T0 + 12).await, "invalidated");
@@ -491,9 +499,11 @@ pub(super) async fn another_accounts_token_is_never_locked(backend: Backend) {
         probed.is_ok(),
         "alice's row is not locked by bob's transaction: {probed:?}"
     );
-    assert!(
-        !rotated && !invalidated,
-        "bob's lock acts on nothing of alice's"
+    assert!(!rotated, "bob's lock rotates nothing of alice's");
+    assert_eq!(
+        invalidated,
+        Revocation::NotLive,
+        "bob's lock invalidates nothing of alice's"
     );
     assert!(
         bearer_live(&db, &token, T0).await,
