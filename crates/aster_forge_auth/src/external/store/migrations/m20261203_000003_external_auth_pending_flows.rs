@@ -37,7 +37,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .big_integer()
                 .not_null(),
         )
-        .col(short_text(names::IDENTITY_NAMESPACE, 512).not_null())
+        .col(binary_key(backend, names::IDENTITY_NAMESPACE, 512).not_null())
         .col(short_text(names::SUBJECT, 255).not_null())
         .col(short_text(names::PROVIDER_EMAIL, 255).null())
         .col(short_text(names::DISPLAY_NAME, 255).null())

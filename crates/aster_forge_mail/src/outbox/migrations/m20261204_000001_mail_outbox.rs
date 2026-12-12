@@ -49,13 +49,13 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .binary_len(32)
                 .not_null(),
         )
-        .col(short_text(names::TEMPLATE_CODE, 64).not_null())
+        .col(binary_key(backend, names::TEMPLATE_CODE, 64).not_null())
         .col(short_text(names::TO_ADDRESS, 255).not_null())
         .col(short_text(names::TO_NAME, 255).null())
         // A rendered template's variables, up to `MAIL_OUTBOX_PAYLOAD_MAX_BYTES` (the store refuses
         // more before any statement): `mediumtext` on `MySQL`, whose `text` holds 65,535 bytes.
         .col(large_text(backend, names::PAYLOAD_JSON).not_null())
-        .col(short_text(names::STATUS, 16).not_null())
+        .col(binary_key(backend, names::STATUS, 16).not_null())
         .col(
             ColumnDef::new(Alias::new(names::ATTEMPT_COUNT))
                 .integer()
