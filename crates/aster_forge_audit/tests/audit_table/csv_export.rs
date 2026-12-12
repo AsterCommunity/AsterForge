@@ -670,7 +670,10 @@ pub(super) async fn csv_export_is_bounded_by_its_snapshot(backend: Backend) {
     // The oldest ten rows, on the second page, are purged in between.
     let deleted = store
         .at(at(10, 0) + Duration::days(1))
-        .delete_expired(std::time::Duration::from_hours(24))
+        .delete_expired(
+            std::time::Duration::from_hours(24),
+            std::num::NonZeroU32::MAX,
+        )
         .await
         .expect("purge");
     assert_eq!(deleted, 10);

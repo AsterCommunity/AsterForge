@@ -3,13 +3,11 @@
 //! dispatcher runs (#605).
 
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::lock::KeyOrdered;
-use aster_forge_db::transaction;
 use aster_forge_utils::time::{LATEST_STORABLE, storable};
 use chrono::{DateTime, Duration, Utc};
 use sea_orm::{
-    ActiveEnum, ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect,
-    sea_query::Expr,
+    ActiveEnum, ColumnTrait, Condition, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder,
+    QuerySelect, UpdateMany, sea_query::Expr,
 };
 
 use super::entity::{ClaimantColumn, Column, Entity, Model};
@@ -26,13 +24,6 @@ pub(crate) struct ClaimFence {
 }
 
 impl ClaimFence {
-    /// The rows a fenced mark may write: this row, still at this claim's version.
-    fn held(self) -> Condition {
-        Condition::all()
-            .add(Column::Id.eq(self.id))
-            .add(Column::StateVersion.eq(self.state_version))
-    }
-
     /// The version a fenced mark writes, which ends this claim.
     const fn released(self) -> i64 {
         next_state_version(self.state_version)
@@ -84,35 +75,26 @@ impl MailOutboxStore {
     /// Releases a claim the dispatcher never started: due again now, its attempt count and its
     /// last error unchanged (nothing was attempted), if the claim still holds.
     ///
-    /// The write goes through [`KeyOrdered`] (#543) in a transaction of its own: the row by the
-    /// claim's fence, written again only while the fence holds under its lock. It is one row, so
-    /// the order is trivial; the transaction costs a `BEGIN` and a `COMMIT` on a path that runs
-    /// only at shutdown and after a failed claim.
+    /// Like the claim and the marks, it is one fenced statement on the row (see [`update_row`]).
     pub(crate) async fn release_unstarted(&self, fence: ClaimFence) -> Result<MailOutboxMark> {
         let now = self.mark_reading()?;
-        let released = transaction::with_transaction(&self.db, async |txn| {
-            KeyOrdered::rows(Entity::find().filter(fence.held()))
-                .recheck(fence.held())
-                .update(txn, |update| {
-                    update
-                        .col_expr(
-                            Column::Status,
-                            Expr::value(MailOutboxStatus::Retry.to_value()),
-                        )
-                        .col_expr(Column::NextAttemptAt, Expr::value(now))
-                        .col_expr(
-                            Column::ProcessingStartedAt,
-                            Expr::value(Option::<DateTime<Utc>>::None),
-                        )
-                        .col_expr(
-                            Column::ClaimStaleAt,
-                            Expr::value(Option::<DateTime<Utc>>::None),
-                        )
-                        .col_expr(Column::UpdatedAt, Expr::value(now))
-                        .col_expr(Column::StateVersion, Expr::value(fence.released()))
-                })
-                .await
-                .map_err(database)
+        let released = update_row(&self.db, fence, Condition::all(), |update| {
+            update
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Retry.to_value()),
+                )
+                .col_expr(Column::NextAttemptAt, Expr::value(now))
+                .col_expr(
+                    Column::ProcessingStartedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(
+                    Column::ClaimStaleAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+                .col_expr(Column::StateVersion, Expr::value(fence.released()))
         })
         .await?;
         Ok(mark(released))
@@ -202,32 +184,29 @@ impl MailOutboxStore {
             .map_err(MailOutboxStoreError::Clock)?;
         let claim_stale_at = claim_deadline(now, processing_stale);
         aster_forge_db::pause_point!("mail_outbox_claim.read");
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one outbox row by id, fenced on its state version (the single-statement claim, #603)"
-        )]
-        let result = Entity::update_many()
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Processing.to_value()),
-            )
-            .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
-            .col_expr(Column::ClaimStaleAt, Expr::value(Some(claim_stale_at)))
-            .col_expr(Column::UpdatedAt, Expr::value(now))
-            .col_expr(Column::StateVersion, Expr::value(state_version))
-            // For operators only: the fence is the version alone, so a takeover by this same
-            // instance still ends the earlier claim.
-            .col_expr(
-                Column::ClaimedBy,
-                Expr::value(Some(ClaimantColumn(self.instance.clone()))),
-            )
-            .filter(Column::Id.eq(listed.id))
-            .filter(Column::StateVersion.eq(listed.state_version))
-            .filter(claimable_condition(now))
-            .exec(&self.db)
-            .await
-            .map_err(database)?;
-        if result.rows_affected != 1 {
+        let listing = ClaimFence {
+            id: listed.id,
+            state_version: listed.state_version,
+        };
+        let claimed = update_row(&self.db, listing, claimable_condition(now), |update| {
+            update
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Processing.to_value()),
+                )
+                .col_expr(Column::ProcessingStartedAt, Expr::value(Some(now)))
+                .col_expr(Column::ClaimStaleAt, Expr::value(Some(claim_stale_at)))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+                .col_expr(Column::StateVersion, Expr::value(state_version))
+                // For operators only: the fence is the version alone, so a takeover by this same
+                // instance still ends the earlier claim.
+                .col_expr(
+                    Column::ClaimedBy,
+                    Expr::value(Some(ClaimantColumn(self.instance.clone()))),
+                )
+        })
+        .await?;
+        if claimed != 1 {
             return Ok(None);
         }
         aster_forge_db::pause_point!("mail_outbox_claim.committed");
@@ -257,36 +236,31 @@ impl MailOutboxStore {
         fence: ClaimFence,
         sent_at: DateTime<Utc>,
     ) -> Result<MailOutboxMark> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one outbox row by its claim fence"
-        )]
-        let result = Entity::update_many()
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Sent.to_value()),
-            )
-            .col_expr(Column::SentAt, Expr::value(Some(sent_at)))
-            .col_expr(
-                Column::ProcessingStartedAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(
-                Column::ClaimStaleAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(Column::LastError, Expr::value(Option::<String>::None))
-            .col_expr(
-                Column::PayloadJson,
-                Expr::value(StoredMailPayload::CLEARED_JSON),
-            )
-            .col_expr(Column::UpdatedAt, Expr::value(sent_at))
-            .col_expr(Column::StateVersion, Expr::value(fence.released()))
-            .filter(fence.held())
-            .exec(&self.db)
-            .await
-            .map_err(database)?;
-        Ok(mark(result.rows_affected))
+        let marked = update_row(&self.db, fence, Condition::all(), |update| {
+            update
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Sent.to_value()),
+                )
+                .col_expr(Column::SentAt, Expr::value(Some(sent_at)))
+                .col_expr(
+                    Column::ProcessingStartedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(
+                    Column::ClaimStaleAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::LastError, Expr::value(Option::<String>::None))
+                .col_expr(
+                    Column::PayloadJson,
+                    Expr::value(StoredMailPayload::CLEARED_JSON),
+                )
+                .col_expr(Column::UpdatedAt, Expr::value(sent_at))
+                .col_expr(Column::StateVersion, Expr::value(fence.released()))
+        })
+        .await?;
+        Ok(mark(marked))
     }
 
     /// Schedules the claimed row for another attempt, if the claim still holds.
@@ -298,33 +272,28 @@ impl MailOutboxStore {
         next_attempt_at: DateTime<Utc>,
         last_error: &str,
     ) -> Result<MailOutboxMark> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one outbox row by its claim fence"
-        )]
-        let result = Entity::update_many()
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Retry.to_value()),
-            )
-            .col_expr(Column::AttemptCount, Expr::value(attempt_count))
-            .col_expr(Column::NextAttemptAt, Expr::value(next_attempt_at))
-            .col_expr(
-                Column::ProcessingStartedAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(
-                Column::ClaimStaleAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(Column::LastError, Expr::value(Some(last_error)))
-            .col_expr(Column::UpdatedAt, Expr::value(now))
-            .col_expr(Column::StateVersion, Expr::value(fence.released()))
-            .filter(fence.held())
-            .exec(&self.db)
-            .await
-            .map_err(database)?;
-        Ok(mark(result.rows_affected))
+        let marked = update_row(&self.db, fence, Condition::all(), |update| {
+            update
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Retry.to_value()),
+                )
+                .col_expr(Column::AttemptCount, Expr::value(attempt_count))
+                .col_expr(Column::NextAttemptAt, Expr::value(next_attempt_at))
+                .col_expr(
+                    Column::ProcessingStartedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(
+                    Column::ClaimStaleAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::LastError, Expr::value(Some(last_error)))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+                .col_expr(Column::StateVersion, Expr::value(fence.released()))
+        })
+        .await?;
+        Ok(mark(marked))
     }
 
     /// Marks the claimed row as permanently failed and clears its sensitive payload, if the
@@ -336,37 +305,32 @@ impl MailOutboxStore {
         failed_at: DateTime<Utc>,
         last_error: &str,
     ) -> Result<MailOutboxMark> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one outbox row by its claim fence"
-        )]
-        let result = Entity::update_many()
-            .col_expr(
-                Column::Status,
-                Expr::value(MailOutboxStatus::Failed.to_value()),
-            )
-            .col_expr(Column::AttemptCount, Expr::value(attempt_count))
-            .col_expr(Column::NextAttemptAt, Expr::value(failed_at))
-            .col_expr(
-                Column::ProcessingStartedAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(
-                Column::ClaimStaleAt,
-                Expr::value(Option::<DateTime<Utc>>::None),
-            )
-            .col_expr(Column::LastError, Expr::value(Some(last_error)))
-            .col_expr(
-                Column::PayloadJson,
-                Expr::value(StoredMailPayload::CLEARED_JSON),
-            )
-            .col_expr(Column::UpdatedAt, Expr::value(failed_at))
-            .col_expr(Column::StateVersion, Expr::value(fence.released()))
-            .filter(fence.held())
-            .exec(&self.db)
-            .await
-            .map_err(database)?;
-        Ok(mark(result.rows_affected))
+        let marked = update_row(&self.db, fence, Condition::all(), |update| {
+            update
+                .col_expr(
+                    Column::Status,
+                    Expr::value(MailOutboxStatus::Failed.to_value()),
+                )
+                .col_expr(Column::AttemptCount, Expr::value(attempt_count))
+                .col_expr(Column::NextAttemptAt, Expr::value(failed_at))
+                .col_expr(
+                    Column::ProcessingStartedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(
+                    Column::ClaimStaleAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .col_expr(Column::LastError, Expr::value(Some(last_error)))
+                .col_expr(
+                    Column::PayloadJson,
+                    Expr::value(StoredMailPayload::CLEARED_JSON),
+                )
+                .col_expr(Column::UpdatedAt, Expr::value(failed_at))
+                .col_expr(Column::StateVersion, Expr::value(fence.released()))
+        })
+        .await?;
+        Ok(mark(marked))
     }
 }
 
@@ -409,4 +373,30 @@ fn claimable_condition(now: DateTime<Utc>) -> Condition {
                         .add(Column::ClaimStaleAt.is_null()),
                 ),
         )
+}
+
+/// Writes the outbox row `fence` names while it is still at the fence's version (and `still`
+/// holds) with what `set` adds, and returns how many rows it wrote (0 or 1). The one-row
+/// exemption of #543: one statement by the full primary key, run on its own on the pool (it
+/// takes the connection, never a caller's transaction), so it locks that row and nothing else,
+/// and there is no lock order to keep.
+async fn update_row(
+    db: &DatabaseConnection,
+    fence: ClaimFence,
+    still: Condition,
+    set: impl FnOnce(UpdateMany<Entity>) -> UpdateMany<Entity>,
+) -> Result<u64> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one statement by the full primary key, on its own connection"
+    )]
+    let update = Entity::update_many();
+    let result = set(update)
+        .filter(Column::Id.eq(fence.id))
+        .filter(Column::StateVersion.eq(fence.state_version))
+        .filter(still)
+        .exec(db)
+        .await
+        .map_err(database)?;
+    Ok(result.rows_affected)
 }
