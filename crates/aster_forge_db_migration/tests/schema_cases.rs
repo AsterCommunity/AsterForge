@@ -18,10 +18,6 @@
     clippy::indexing_slicing,
     reason = "test code: a panic fails the test"
 )]
-#![expect(
-    clippy::disallowed_methods,
-    reason = "test fixture tables: raw column types on purpose (#713)"
-)]
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::ForgeMigrations;
@@ -564,6 +560,10 @@ async fn mysql_binary_key_declaration() {
 /// (#503).
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "test fixture: the plain key is a raw `varchar` on purpose, to show `binary_key` differs (#713)"
+)]
 async fn postgres_binary_key_declaration() {
     use aster_forge_db_migration::ddl;
     use sea_orm_migration::prelude::{Alias, ColumnDef, Index, PostgresQueryBuilder, Table};
