@@ -75,7 +75,10 @@ struct MemoryScheduleStore {
 
 impl MemoryScheduleStore {
     fn completed(&self) -> Vec<ScheduledTaskCompletion> {
-        self.completed.lock().expect("completions should lock").clone()
+        self.completed
+            .lock()
+            .expect("completions should lock")
+            .clone()
     }
 }
 
@@ -270,7 +273,10 @@ async fn scheduled_body_does_not_start_when_the_runtime_is_cancelled_during_the_
         store.completed().is_empty(),
         "the firing is not completed, so next_run_at does not advance"
     );
-    let released = store.released_claims.lock().expect("released claims should lock");
+    let released = store
+        .released_claims
+        .lock()
+        .expect("released claims should lock");
     assert_eq!(released.len(), 1, "the unstarted claim is released");
     assert_eq!(released[0].owner_id, owner("runtime-a"));
 }
@@ -300,7 +306,12 @@ async fn a_due_run_completes_its_claim_with_its_outcome() {
     assert_eq!(completed[0].claim.key, test_key());
     assert_eq!(completed[0].outcome, worked);
     assert_eq!(completed[0].finished_at, test_start());
-    assert_eq!(completed[0].started_at, test_start(), "the manual clock stood still");
+    // The start is the finish less the run's duration, measured with `Instant`.
+    let ran_for = completed[0].finished_at - completed[0].started_at;
+    assert!(
+        ran_for >= chrono::TimeDelta::zero() && ran_for < chrono::TimeDelta::seconds(5),
+        "{ran_for}"
+    );
     assert_eq!(completed[0].interval, TEST_INTERVAL);
 }
 

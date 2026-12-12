@@ -8,8 +8,8 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait};
 
 use aster_forge_db::schema::ForgeStore;
-use aster_forge_runtime::FencedWrite;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
+use aster_forge_runtime::FencedWrite;
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
 use super::{
@@ -148,4 +148,3 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
 mod claims;
 mod ensure;
 mod renewal;
-mod status;

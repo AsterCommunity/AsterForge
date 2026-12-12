@@ -48,11 +48,13 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(timestamp(backend, names::CLAIM_EXPIRES_AT).null())
         .col(timestamp(backend, names::LAST_CLAIMED_AT).null())
         .col(timestamp(backend, names::LAST_FINISHED_AT).null())
-        // The run status (#695): written only by a completion, under the claim's fence.
+        // The run status (#695): written only by a completion, under the claim's fence. The
+        // default is the healthy count a legacy import leaves (it copies the catalog only).
         .col(
             ColumnDef::new(Alias::new(names::CONSECUTIVE_FAILURES))
                 .integer()
-                .not_null(),
+                .not_null()
+                .default(0),
         )
         .col(timestamp(backend, names::FAILING_SINCE).null())
         .col(short_text(names::LAST_ERROR_CODE, names::ERROR_CODE_WIDTH).null())

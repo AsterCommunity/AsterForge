@@ -153,7 +153,11 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     assert_eq!(
         store
             .at(completed_at)
-            .complete_scheduled_task(completion(claim, finished_at, std::time::Duration::from_hours(1)))
+            .complete_scheduled_task(completion(
+                claim,
+                finished_at,
+                std::time::Duration::from_hours(1)
+            ))
             .await
             .expect("completion should succeed"),
         FencedWrite::Applied
@@ -221,7 +225,11 @@ async fn a_sub_microsecond_interval_rounds_up() {
     assert_eq!(
         store
             .at(now)
-            .complete_scheduled_task(completion(claim, now, std::time::Duration::from_nanos(1_500)))
+            .complete_scheduled_task(completion(
+                claim,
+                now,
+                std::time::Duration::from_nanos(1_500)
+            ))
             .await
             .expect("completion should succeed"),
         FencedWrite::Applied
@@ -256,7 +264,11 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
     wrong_owner.owner_id = owner("runtime-b");
     assert_eq!(
         store
-            .complete_scheduled_task(completion(wrong_owner, now + ChronoDuration::seconds(5), std::time::Duration::from_hours(1)))
+            .complete_scheduled_task(completion(
+                wrong_owner,
+                now + ChronoDuration::seconds(5),
+                std::time::Duration::from_hours(1)
+            ))
             .await
             .expect("wrong owner completion should query"),
         FencedWrite::Fenced
@@ -266,7 +278,11 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
     assert_eq!(
         store
-            .complete_scheduled_task(completion(wrong_claim_time, now + ChronoDuration::seconds(5), std::time::Duration::from_hours(1)))
+            .complete_scheduled_task(completion(
+                wrong_claim_time,
+                now + ChronoDuration::seconds(5),
+                std::time::Duration::from_hours(1)
+            ))
             .await
             .expect("wrong claim timestamp completion should query"),
         FencedWrite::Fenced
@@ -302,7 +318,11 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
         async move {
             store
                 .at(reading)
-                .complete_scheduled_task(completion(claim, now + ChronoDuration::seconds(5), interval))
+                .complete_scheduled_task(completion(
+                    claim,
+                    now + ChronoDuration::seconds(5),
+                    interval,
+                ))
                 .await
                 .expect_err("non-advancing next run should be rejected")
         }
@@ -439,7 +459,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
             FencedWrite::Fenced
         );
     }
-    assert_eq!(
+    assert!(
         store
             .at(now)
             .claim_scheduled_task(request(&runtime_b))
@@ -449,7 +469,7 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
         "a stale release must not clear the live claim"
     );
 
-    assert!(
+    assert_eq!(
         store
             .at(now)
             .release_scheduled_task_claim(&claim)

@@ -43,7 +43,8 @@ pub(crate) struct Model {
     /// Timestamp of the last successful completion: when the last run finished, by the
     /// runner's clock.
     pub(crate) last_finished_at: Option<DateTimeUtc>,
-    /// How many runs in a row failed: 0 while healthy.
+    /// How many runs in a row failed: 0 while healthy (the default an import leaves).
+    #[sea_orm(default_value = 0)]
     pub(crate) consecutive_failures: i32,
     /// When the current failure run's first run finished; `None` while healthy.
     pub(crate) failing_since: Option<DateTimeUtc>,

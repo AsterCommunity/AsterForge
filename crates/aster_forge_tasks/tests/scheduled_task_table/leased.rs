@@ -14,8 +14,8 @@ use aster_forge_runtime::{
     RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseDbStore,
 };
 use aster_forge_tasks::{
-    LeasedScheduledRuntimeConfig, RegisteredRuntimeTaskKind, ScheduledRuntimeTaskGroup,
-    ScheduledTaskClaim, ScheduledTaskDbStore, ScheduledTaskName, TaskRuntimeStatus,
+    LeasedScheduledRuntimeConfig, ScheduledRunOutcome, ScheduledRuntimeTaskGroup, ScheduledTask,
+    ScheduledTaskDbStore, ScheduledTaskName, TaskRuntimeStatus,
 };
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -29,27 +29,9 @@ const NAMESPACE: ReverseDns = ReverseDns::new("com.astercosm.test");
 const LEASE_ID: ReverseDns = ReverseDns::new("com.astercosm.test.background");
 
 /// The group's one scheduled task.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Cleanup {
-    Cleanup,
-}
+const CLEANUP: ScheduledTaskName = ScheduledTaskName::new("cleanup");
 
-impl RegisteredRuntimeTaskKind for Cleanup {
-    fn wire_value(self) -> &'static ScheduledTaskName {
-        static CLEANUP: ScheduledTaskName = ScheduledTaskName::new("cleanup");
-        &CLEANUP
-    }
-
-    fn display_name(self) -> &'static str {
-        "Cleanup"
-    }
-
-    fn from_wire_value(value: &str) -> Option<Self> {
-        (value == "cleanup").then_some(Self::Cleanup)
-    }
-}
-
-/// The group's record hook: counts the recorded runs.
+/// Called by each run of the group's scheduled task.
 type Record = Arc<dyn Fn() + Send + Sync>;
 
 /// The two stores over `db`, migrated with the tasks and runtime sets, reading `clock`.
@@ -126,18 +108,7 @@ fn start(
     lease: RuntimeLeaseConfig,
     record: Record,
 ) -> Group {
-    let config = LeasedScheduledRuntimeConfig::new(
-        NAMESPACE,
-        lease,
-        leases,
-        tasks,
-        (),
-        |_| "panic",
-        move |(), _name: Cleanup, _claim: ScheduledTaskClaim, _started, _finished, _outcome| {
-            let record = Arc::clone(&record);
-            async move { record() }
-        },
-    );
+    let config = LeasedScheduledRuntimeConfig::new(NAMESPACE, lease, leases, tasks);
     let status = config.status();
     let shutdown = CancellationToken::new();
     let (starts, stops) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
@@ -146,20 +117,30 @@ fn start(
         (Arc::clone(&starts), Arc::clone(&stops), Arc::clone(&fences));
     let run = tokio::spawn(config.run(
         shutdown.clone(),
-        move |group: &mut ScheduledRuntimeTaskGroup<'_, Cleanup, (), _, _, &'static str>| {
+        move |group: &mut ScheduledRuntimeTaskGroup<'_>| {
             group_fences.lock().unwrap().push(group.lease_fence());
             let (starts, stops) = (Arc::clone(&group_starts), Arc::clone(&group_stops));
-            group.singleton_worker(move |shutdown_token, ()| async move {
+            group.singleton_worker(move |shutdown_token| async move {
                 starts.fetch_add(1, Ordering::SeqCst);
                 shutdown_token.cancelled().await;
                 stops.fetch_add(1, Ordering::SeqCst);
             });
-            group.scheduled(
-                Cleanup::Cleanup,
-                |(): &()| Duration::from_hours(1),
-                None,
-                |()| async { "ok" },
-            );
+            let record = Arc::clone(&record);
+            group.register(ScheduledTask {
+                name: CLEANUP,
+                display_name: "Cleanup",
+                interval: || Duration::from_hours(1),
+                jitter_cap: None,
+                run: move || {
+                    let record = Arc::clone(&record);
+                    async move {
+                        record();
+                        ScheduledRunOutcome::Worked {
+                            summary: "cleaned".to_owned(),
+                        }
+                    }
+                },
+            });
         },
     ));
     Group {
@@ -190,6 +171,7 @@ pub(super) async fn the_leader_runs_its_workers_and_releases_the_lease(backend: 
     let recorded = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&recorded);
     let leader = owner();
+    let catalog = tasks.clone();
     let group = start(
         tasks,
         leases.clone(),
@@ -202,6 +184,21 @@ pub(super) async fn the_leader_runs_its_workers_and_releases_the_lease(backend: 
         recorded.load(Ordering::SeqCst) == 1
     })
     .await;
+    // The run's outcome is the task's run status, under the display name it registered.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let statuses = catalog.statuses(&NAMESPACE).await.expect("statuses");
+            if let [status] = statuses.as_slice()
+                && status.last_summary.as_deref() == Some("cleaned")
+            {
+                assert_eq!(status.display_name, "Cleanup");
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the run's outcome is recorded");
     assert!(
         group.status.ready(),
         "a leader whose store answers is ready"
