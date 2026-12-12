@@ -1153,7 +1153,7 @@ let others = OtherDbStore::connect(&ready, ())?;
   | `aster_forge_tasks` | `aster_forge_scheduled_tasks` | `ScheduledTaskDbStore` | `aster_forge_tasks::migrations()` |
   | `aster_forge_runtime` | `aster_forge_runtime_leases` | `RuntimeLeaseDbStore` | `aster_forge_runtime::migrations()` |
   | `aster_forge_config` | `aster_forge_system_config` | `SystemConfigStore` | `aster_forge_config::system::migrations()` |
-  | `aster_forge_auth`（`accounts`） | `aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` | `verification::VerificationTokenStore`、`verification::CooldownStore` | `aster_forge_auth::verification::migrations()` |
+  | `aster_forge_auth`（`accounts`） | `aster_forge_auth_verification_tokens`、`aster_forge_auth_verification_cooldowns` | `verification::VerificationTokenStore`（crate 私有，经 `flows`）、`verification::CooldownStore` | `aster_forge_auth::verification::migrations()` |
   | `aster_forge_auth`（`accounts`） | `aster_forge_auth_accounts` | `accounts::AccountStore` | `aster_forge_auth::accounts::migrations()` |
   | `aster_forge_auth`（`mfa`） | `aster_forge_auth_totp_factors`、`aster_forge_auth_recovery_codes` | `mfa::MfaStore` | `aster_forge_auth::mfa::migrations()` |
   | `aster_forge_auth`（feature `external`） | `aster_forge_external_auth_identities`、`aster_forge_external_auth_login_flows`、`aster_forge_external_auth_pending_flows` | `external::store::ExternalIdentityStore`（两张流程表由外部登录内核使用，它的 store 是 crate 私有的） | `aster_forge_auth::external::store::migrations()` |

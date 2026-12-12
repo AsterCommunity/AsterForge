@@ -1,6 +1,7 @@
-//! The verification token table through the public API, on every backend (`SQLite` always;
-//! `PostgreSQL` and `MySQL` with `database-container-tests`). The table is created only by the
-//! auth domain's migrations, through `run_product_migrations`. A hand-set clock throughout.
+//! The verification token table through its store (crate-private: products reach it only through
+//! the flows), on every backend (`SQLite` always; `PostgreSQL` and `MySQL` with
+//! `database-container-tests`). The table is created only by the auth domain's migrations,
+//! through `run_product_migrations`. A hand-set clock throughout.
 //!
 //! - **Startup contract**: the set makes the store ready, reruns are no-ops, and without it the
 //!   store refuses to connect naming the table.
@@ -17,26 +18,30 @@
 //!   view); forced interleavings (pause points) of a consumer holding the row against a re-issue
 //!   and a re-issue fencing a found link.
 //! - **Cleanup**: revocation, account deletion, bounded expiry deletion; D6 error texts.
+//! - **Events**: one DEBUG decision event per issue, check and cleanup, without a secret, a code
+//!   or a subject (#294, `SQLite`).
 
-use aster_forge_auth::verification::ExpiredRows as _;
+use crate::verification::expiry::ExpiredRows as _;
 use aster_forge_db::ExecuteSql as _;
-mod account_support;
-mod database_support;
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use account_support::{hold, seed_accounts};
-use aster_forge_auth::accounts::AccountStore;
-use aster_forge_auth::stage::Token;
-use aster_forge_auth::verification::VERIFICATION_DOMAIN;
-use aster_forge_auth::verification::{
-    CodeAttempts, CodeDigits, CodePolicy, CodeVerdict, IssuedCode, IssuedLink, Lifetime,
-    LinkSecret, TokenKeys, TokenTtl, VerificationField, VerificationFieldProblem, VerificationKind,
+#[cfg(feature = "mfa")]
+use super::{CodeVerdict, IssuedCode};
+use super::{IssuedLink, LINK, VerificationRecord, VerificationTokenStore, live, token};
+use crate::accounts::AccountStore;
+use crate::stage::Token;
+use crate::testing::{Backend, NoProduct, hold, independent_connections, lock};
+use crate::verification::VERIFICATION_DOMAIN;
+#[cfg(feature = "mfa")]
+use crate::verification::{CodeAttempts, CodeDigits, CodePolicy};
+use crate::verification::{
+    Lifetime, LinkSecret, TokenKeys, TokenTtl, VerificationField, VerificationFieldProblem,
     VerificationPurpose, VerificationStoreError, VerificationSubject, VerificationTarget,
-    VerificationTokenStore,
 };
-use aster_forge_auth::{AccountId, AuthConnection};
+use crate::{AccountId, AuthConnection};
+use aster_forge_db::clock::WaitBound;
 use aster_forge_db::schema::{ForgeReady, ForgeStore, SchemaGap};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::clock::LockAwareClock;
@@ -47,11 +52,18 @@ use aster_forge_db_migration::{ForgeMigrations, ForgeMigrationsError, run_produc
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
 use chrono::{DateTime, Utc};
-use database_support::{Backend, NoProduct, independent_connections, lock};
-use sea_orm::{ConnectionTrait, DatabaseConnection, Statement};
+use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait as _, QueryFilter as _, Statement};
 use sea_orm_migration::prelude::SchemaManager;
 
 const TABLE: &str = "aster_forge_auth_verification_tokens";
+
+/// A live account for each of `ids` that has no row yet.
+async fn seed_accounts(db: &DatabaseConnection, ids: &[AccountId]) {
+    crate::testing::seed_accounts(db, ids.iter().map(|id| id.get()))
+        .await
+        .expect("accounts");
+}
+
 /// 2027-01-15T08:00:00Z.
 const T0: i64 = 1_800_000_000;
 const ALICE: AccountId = AccountId::new(7);
@@ -106,6 +118,7 @@ fn ttl(seconds: u32) -> Lifetime {
     Lifetime::new(TokenTtl::try_from(u64::from(seconds)).expect("ttl"))
 }
 
+#[cfg(feature = "mfa")]
 fn policy(attempts: u32) -> CodePolicy {
     let attempts = CodeAttempts::try_from(u64::from(attempts)).expect("attempts");
     CodePolicy::new(CodeDigits::new::<6>(), attempts, ttl(600))
@@ -123,9 +136,9 @@ fn key() -> TokenKeys {
 
 /// Mails a link as a product does: plan it under the account's lock, then mail it at the `Token`
 /// stage (the live link again, or a new one).
-async fn mail_link<H: aster_forge_auth::stage::Holder>(
+async fn mail_link<H: crate::stage::Holder>(
     store: &VerificationTokenStore,
-    token: &aster_forge_auth::AuthTxn<'_, Token, H>,
+    token: &crate::AuthTxn<'_, Token, H>,
     purpose: &VerificationPurpose,
     subject: &VerificationSubject,
     target: Option<&VerificationTarget>,
@@ -143,8 +156,8 @@ async fn migrate(
     run_product_migrations::<NoProduct>(
         db,
         ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::verification::migrations()),
+            .extend(crate::accounts::migrations())
+            .extend(crate::verification::migrations()),
         &lock(),
         aster_forge_db::clock::Clock::new(clock),
     )
@@ -228,20 +241,31 @@ async fn issue_link(
     .expect("issue link")
 }
 
+/// A target no earlier code had, so a code starts with the policy's attempts.
+#[cfg(feature = "mfa")]
+fn code_target() -> VerificationTarget {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    VerificationTarget::new(format!("code{n}@example.com")).expect("target")
+}
+
+/// An account's code of `attempts` attempts, mailed to a new target.
+#[cfg(feature = "mfa")]
 async fn issue_code(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
     account: AccountId,
     attempts: u32,
 ) -> IssuedCode {
-    as_account!(db, account, |subject, token| store.issue_code_in(
+    as_account!(db, account, |subject, token| store.reissue_code_in(
         token,
         &EMAIL_CODE,
         &subject,
-        None,
+        &code_target(),
         policy(attempts)
     ))
     .expect("issue code")
+    .expect("a new target starts with the policy's attempts")
 }
 
 /// Finds and consumes a link in one go, as a confirmation does: `None` when either step refuses.
@@ -250,7 +274,7 @@ async fn confirm_link(
     store: &VerificationTokenStore,
     purpose: &VerificationPurpose,
     secret: &str,
-) -> Option<aster_forge_auth::verification::VerificationRecord> {
+) -> Option<VerificationRecord> {
     let secret = LinkSecret::parse(secret)?;
     let found = store.find_link(purpose, &secret).await.expect("find")?;
     let account = found.subject().account().expect("an account link");
@@ -259,13 +283,14 @@ async fn confirm_link(
     .expect("consume link")
 }
 
+#[cfg(feature = "mfa")]
 async fn consume_code(
     db: &DatabaseConnection,
     store: &VerificationTokenStore,
     account: AccountId,
     input: &str,
 ) -> CodeVerdict {
-    as_account!(db, account, |subject, token| store.consume_code_in(
+    as_account!(db, account, |subject, token| store.consume_account_code_in(
         token,
         &EMAIL_CODE,
         &subject,
@@ -275,6 +300,7 @@ async fn consume_code(
 }
 
 /// A code of six digits that is not `code`.
+#[cfg(feature = "mfa")]
 fn wrong(code: &str) -> String {
     let first = code.as_bytes()[0];
     let replaced = if first == b'9' {
@@ -285,15 +311,46 @@ fn wrong(code: &str) -> String {
     format!("{replaced}{}", &code[1..])
 }
 
+/// The live row of `purpose` and `subject` at the store's clock (unconsumed, unexpired, with an
+/// attempt left), read outside any transaction.
+async fn live_row(
+    store: &VerificationTokenStore,
+    purpose: &VerificationPurpose,
+    subject: &VerificationSubject,
+) -> Option<token::Model> {
+    let row = token::Entity::find()
+        .filter(super::key(subject, purpose))
+        .one(&store.db)
+        .await
+        .expect("the row")?;
+    let now = store
+        .clock
+        .now_unlocked(WaitBound::NoLock)
+        .expect("the clock");
+    live(&row, now).then_some(row)
+}
+
+/// The secret of the link `record` consumed: the same issue gives the same secret.
+fn secret_of(store: &VerificationTokenStore, record: &VerificationRecord) -> String {
+    LinkSecret::derive(
+        &store.link_key,
+        &record.purpose,
+        &record.subject,
+        &record.issue_id,
+    )
+    .expose()
+    .to_owned()
+}
+
+/// The attempts left of `subject`'s live code.
+#[cfg(feature = "mfa")]
 async fn attempts_left(
     store: &VerificationTokenStore,
     subject: &VerificationSubject,
 ) -> Option<u8> {
-    store
-        .find_pending(&EMAIL_CODE, subject)
+    live_row(store, &EMAIL_CODE, subject)
         .await
-        .expect("pending")
-        .map(|pending| pending.attempts_left())
+        .map(|row| u8::try_from(row.attempts_left).expect("attempts"))
 }
 
 /// Every text column of every row, for checks that a secret is stored nowhere.
@@ -314,6 +371,7 @@ async fn stored_text(db: &DatabaseConnection) -> Vec<String> {
 }
 
 /// The stored `token_hash` of one purpose and subject.
+#[cfg(feature = "mfa")]
 async fn stored_hash(
     db: &DatabaseConnection,
     subject: &VerificationSubject,
@@ -368,6 +426,7 @@ async fn has_table(db: &DatabaseConnection) -> bool {
 async fn contract(backend: Backend) {
     the_set_makes_the_store_ready(backend).await;
     links_are_single_use_and_never_stored(backend).await;
+    #[cfg(feature = "mfa")]
     codes_are_keyed_and_single_use(backend).await;
     issuing_again_supersedes(backend).await;
     a_consumed_token_is_issued_again(backend).await;
@@ -384,6 +443,7 @@ async fn contract(backend: Backend) {
     tokens_expire_exactly_at_expires_at(backend).await;
     tokens_expire_at_the_microsecond_and_survive_a_backward_step(backend).await;
     the_lifetime_cap_bounds_the_expiry(backend).await;
+    #[cfg(feature = "mfa")]
     codes_count_attempts(backend).await;
     concurrent_consumers_have_one_winner(backend).await;
     concurrent_issues_all_complete(backend).await;
@@ -395,7 +455,6 @@ async fn contract(backend: Backend) {
     delete_expired_honours_the_limit(backend).await;
     delete_expired_spares_a_re_issue_from_a_lagging_clock(backend).await;
     database_errors_hide_driver_text(backend).await;
-    list_reads_every_token_of_a_purpose(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -422,18 +481,13 @@ async fn mysql_verification() {
 // The schema snapshots of every auth table are checked in `src/external/store/migrations/tests.rs`
 // (it needs every set compiled: `external`, `mfa`, `migrations`).
 
-#[path = "verification/cleanup.rs"]
 mod cleanup;
-#[path = "verification/concurrency.rs"]
 mod concurrency;
-#[path = "verification/expiry.rs"]
+#[cfg(feature = "mfa")]
+mod events;
 mod expiry;
-#[path = "verification/issuing.rs"]
 mod issuing;
-#[path = "verification/remailing.rs"]
 mod remailing;
-#[path = "verification/snapshots.rs"]
-mod snapshots;
 
 use cleanup::{
     database_errors_hide_driver_text, delete_expired_honours_the_limit,
@@ -445,14 +499,17 @@ use concurrency::{
     a_consumer_holds_the_row_against_a_re_issue, a_re_issue_fences_a_waiting_consumer,
     concurrent_consumers_have_one_winner, concurrent_issues_all_complete,
 };
+#[cfg(feature = "mfa")]
+use expiry::codes_count_attempts;
 use expiry::{
-    account_subjects_need_their_account_held, codes_count_attempts,
-    the_lifetime_cap_bounds_the_expiry,
+    account_subjects_need_their_account_held, the_lifetime_cap_bounds_the_expiry,
     tokens_expire_at_the_microsecond_and_survive_a_backward_step,
     tokens_expire_exactly_at_expires_at,
 };
+#[cfg(feature = "mfa")]
+use issuing::codes_are_keyed_and_single_use;
 use issuing::{
-    a_consumed_token_is_issued_again, codes_are_keyed_and_single_use, issuing_again_supersedes,
+    a_consumed_token_is_issued_again, issuing_again_supersedes,
     links_are_single_use_and_never_stored, purpose_and_subject_bind_tokens,
     the_set_makes_the_store_ready,
 };
@@ -463,4 +520,3 @@ use remailing::{
     a_key_change_issues_a_new_link, a_live_link_is_mailed_again_until_half_its_lifetime,
     a_repeat_only_ever_shortens_the_expiry, a_stale_plan_mails_the_link_on_the_row,
 };
-use snapshots::list_reads_every_token_of_a_purpose;

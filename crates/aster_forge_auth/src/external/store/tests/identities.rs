@@ -22,7 +22,7 @@ use crate::external::store::{
     ExternalAuthField, ExternalAuthStoreError, ExternalIdentity, ExternalIdentityStore, IdentityId,
     IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
 };
-use crate::external::testing::{
+use crate::testing::{
     Backend, NoProduct, SecondsClock, accounts_of, hold, independent_connections, lock,
     racing_connections, seed_accounts, stores,
 };

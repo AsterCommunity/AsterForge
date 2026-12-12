@@ -261,7 +261,7 @@ pub(super) async fn the_external_upkeep_deletes_expired_flows(backend: Backend) 
         .await
         .expect("live login");
 
-    let ready = crate::external::testing::migrate(&db, clock.clone())
+    let ready = crate::testing::migrate(&db, clock.clone())
         .await
         .expect("migrate");
     let external =

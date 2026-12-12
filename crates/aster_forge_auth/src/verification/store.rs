@@ -19,35 +19,36 @@ use super::error::{
     Result, VerificationField, VerificationFieldProblem, VerificationStoreError, invalid,
 };
 use super::policy::Lifetime;
-use super::secret::{CodeHashKey, IssueId, LinkKey, TokenKeys, random_hash};
+#[cfg(feature = "mfa")]
+use super::secret::CodeHashKey;
+use super::secret::{IssueId, LinkKey, TokenKeys, random_hash};
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use crate::AuthTxn;
 use crate::stage::Holder;
 
+#[cfg(feature = "mfa")]
 mod code;
 pub(crate) mod entity;
 mod expiry;
 mod link;
 mod outcome;
-#[cfg(feature = "test-support")]
-mod test_support;
+#[cfg(all(test, feature = "migrations"))]
+mod tests;
 mod upkeep;
 
-pub use outcome::{
-    CodeVerdict, FoundLink, IssuedCode, IssuedLink, LinkPlan, PendingVerification,
-    VerificationKind, VerificationRecord,
-};
-#[cfg(feature = "test-support")]
-pub use test_support::VerificationTokenSnapshot;
+#[cfg(feature = "mfa")]
+pub(crate) use outcome::{CodeVerdict, IssuedCode};
+pub(crate) use outcome::{FoundLink, IssuedLink, LinkPlan, VerificationRecord};
 
 use entity as token;
 
 /// The auth domain: the name of its migration set, the prefix of its migration entries
-/// (`com.astercosm.forge.auth/<entry>`) and [`VerificationTokenStore`]'s `ForgeStore::DOMAIN`.
+/// (`com.astercosm.forge.auth/<entry>`) and the verification stores' `ForgeStore::DOMAIN`.
 /// The MFA tables are their own domain within it (`com.astercosm.forge.auth.mfa`).
 pub const VERIFICATION_DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.auth");
 
 const LINK: &str = "link";
+#[cfg(feature = "mfa")]
 const CODE: &str = "code";
 
 /// Logs a consume decision at DEBUG: the purpose, the token kind and the verdict, never the
@@ -90,8 +91,8 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 /// contains its table (`verification::migrations()` extended). The table holds at most one row
 /// per purpose and subject; `delete_expired` removes expired rows. Every `*_in` call must
 /// get an [`AuthTxn`] from a transaction on that same database (any connection or pool to it):
-/// the writes go to the transaction's database while [`Self::find_link`], [`Self::find_pending`]
-/// and `delete_expired` use the verified one, so a transaction on another database, even
+/// the writes go to the transaction's database while [`Self::find_link`] and `delete_expired`
+/// use the verified one, so a transaction on another database, even
 /// one migrated the same way, writes where those never look, and nothing reports it.
 ///
 /// Every write returns its error for the callback to return, so the transaction rolls back.
@@ -101,9 +102,10 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 /// spent its attempt. Return such a timeout from the callback as an error, never swallow it and
 /// return `Ok`.
 #[derive(Clone)]
-pub struct VerificationTokenStore {
+pub(crate) struct VerificationTokenStore {
     db: DatabaseConnection,
     clock: Clock,
+    #[cfg(feature = "mfa")]
     code_key: CodeHashKey,
     link_key: LinkKey,
 }
@@ -126,12 +128,12 @@ impl ForgeStore for VerificationTokenStore {
 
     fn assemble(proof: Verified<Self>, keys: TokenKeys) -> Self {
         let (db, clock) = proof.into_parts();
-        let (code_key, link_key) = keys.into_parts();
         Self {
             db,
             clock,
-            code_key,
-            link_key,
+            #[cfg(feature = "mfa")]
+            code_key: keys.code,
+            link_key: keys.link,
         }
     }
 }

@@ -368,19 +368,19 @@ impl CountBounds for AllowanceCountBounds {}
 #[cfg(feature = "accounts")]
 pub type AllowanceCount = Bounded<AllowanceCountBounds>;
 
-/// The decimal digits of a verification code: 6 to 10.
-#[cfg(feature = "accounts")]
+/// The decimal digits of a verification code (feature `mfa`, the email codes): 6 to 10.
+#[cfg(feature = "mfa")]
 #[derive(Debug)]
 pub enum CodeDigitsBounds {}
 
-#[cfg(feature = "accounts")]
+#[cfg(feature = "mfa")]
 impl Bounds for CodeDigitsBounds {
     const MIN: u64 = 6;
     const MAX: u64 = 10;
     const NAME: &'static str = "verification code digits";
 }
 
-#[cfg(feature = "accounts")]
+#[cfg(feature = "mfa")]
 impl CountBounds for CodeDigitsBounds {}
 
 /// A value of [`CodeDigitsBounds`]. A constant out of range does not compile:
@@ -392,22 +392,22 @@ impl CountBounds for CodeDigitsBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::verification::CodeDigits = aster_forge_auth::verification::CodeDigits::new::<5>();
 /// ```
-#[cfg(feature = "accounts")]
+#[cfg(feature = "mfa")]
 pub type CodeDigits = Bounded<CodeDigitsBounds>;
 
-/// The attempts a verification code allows: 1 to 20.
-#[cfg(feature = "accounts")]
+/// The attempts a verification code allows (feature `mfa`, the email codes): 1 to 20.
+#[cfg(feature = "mfa")]
 #[derive(Debug)]
 pub enum CodeAttemptsBounds {}
 
-#[cfg(feature = "accounts")]
+#[cfg(feature = "mfa")]
 impl Bounds for CodeAttemptsBounds {
     const MIN: u64 = 1;
     const MAX: u64 = 20;
     const NAME: &'static str = "verification code attempts";
 }
 
-#[cfg(feature = "accounts")]
+#[cfg(feature = "mfa")]
 impl CountBounds for CodeAttemptsBounds {}
 
 /// A value of [`CodeAttemptsBounds`]. A constant out of range does not compile:
@@ -419,7 +419,7 @@ impl CountBounds for CodeAttemptsBounds {}
 /// ```compile_fail,E0080
 /// const TOO_SMALL: aster_forge_auth::verification::CodeAttempts = aster_forge_auth::verification::CodeAttempts::new::<0>();
 /// ```
-#[cfg(feature = "accounts")]
+#[cfg(feature = "mfa")]
 pub type CodeAttempts = Bounded<CodeAttemptsBounds>;
 
 /// The recovery codes one replacement issues: 1 to 32.

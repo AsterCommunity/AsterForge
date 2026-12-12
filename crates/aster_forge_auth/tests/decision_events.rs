@@ -1,7 +1,11 @@
-//! The DEBUG decision events of the verification token, cooldown and MFA stores (#294), on
-//! `SQLite`: each decision is one event with its classification fields, and no event carries a
-//! secret, a code, a subject or an address.
+//! The DEBUG decision events of the cooldown and MFA stores (#294), on `SQLite`: each decision is
+//! one event with its classification fields, and no event carries a secret, a code, a subject or
+//! an address. The verification token store's are its own tests' (it is crate-private).
 
+#[expect(
+    dead_code,
+    reason = "the shared support module serves the other store targets too"
+)]
 mod account_support;
 #[expect(
     dead_code,
@@ -10,22 +14,20 @@ mod account_support;
 mod database_support;
 mod no_email_codes_support;
 
-use aster_forge_auth::verification::ExpiredRows as _;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
-use account_support::{hold, seed_accounts};
+use account_support::seed_accounts;
 use aster_forge_auth::accounts::AccountStore;
 use aster_forge_auth::mfa::{
     ImportedTotp, MfaSecretKeys, MfaStore, SecondFactorBudget, SecondFactorOutcome, TotpImport,
     TotpImportSecret,
 };
 use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
-use aster_forge_auth::stage::{Cooldown, Token};
+use aster_forge_auth::stage::Cooldown;
 use aster_forge_auth::verification::{
-    Allowance, AllowanceDecision, CodeAttempts, CodeDigits, CodePolicy, CodeVerdict, CooldownKey,
-    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenKeys, TokenTtl,
-    VerificationPurpose, VerificationSubject, VerificationTokenStore,
+    Allowance, AllowanceDecision, CooldownKey, CooldownPeriod, CooldownStore, CooldownSubject,
+    VerificationPurpose,
 };
 use aster_forge_auth::{AccountId, AuthConnection};
 use aster_forge_cache::{
@@ -35,11 +37,10 @@ use aster_forge_crypto::MasterKey;
 use aster_forge_db::schema::{ForgeReady, ForgeStore};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
-use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{ManualClock, TimeSource};
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use database_support::{Backend, NoProduct, lock};
 use sea_orm::DatabaseConnection;
 
@@ -48,8 +49,6 @@ const T0: i64 = 1_800_000_000;
 const ALICE: AccountId = AccountId::new(7);
 const RESET: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.test.password-reset"));
-const EMAIL_CODE: VerificationPurpose =
-    VerificationPurpose::new(ReverseDns::new("com.astercosm.test.email-code"));
 /// RFC 6238's SHA-1 key: a secret whose codes are known.
 const FIXED: &[u8] = b"12345678901234567890";
 
@@ -84,142 +83,6 @@ fn named<'a>(events: &'a [CapturedEvent], message: &str) -> Vec<&'a CapturedEven
         .iter()
         .filter(|event| event.message == message)
         .collect()
-}
-
-/// Issues a code for [`EMAIL_CODE`] and a link for [`RESET`] to [`ALICE`], in one transaction.
-async fn issue_code_and_link(
-    db: &sea_orm::DatabaseConnection,
-    accounts: &AccountStore,
-    store: &VerificationTokenStore,
-    policy: CodePolicy,
-) -> (
-    aster_forge_auth::verification::IssuedCode,
-    aster_forge_auth::verification::IssuedLink,
-) {
-    with_transaction(&AuthConnection::new(db), async |auth| {
-        let held = hold(accounts, auth, ALICE).await;
-        let subject = VerificationSubject::account_of(held.auth())?;
-        let held = held.advance::<Token>();
-        let token = held.auth();
-        let code = store
-            .issue_code_in(token, &EMAIL_CODE, &subject, None, policy)
-            .await?;
-        let plan = store.plan_link_in(token, &RESET, &subject, None).await?;
-        let link = store
-            .mail_link_in(token, plan, Lifetime::new(TokenTtl::secs::<60>()))
-            .await?;
-        Ok::<_, aster_forge_auth::verification::VerificationStoreError>((code, link))
-    })
-    .await
-    .expect("issue")
-}
-
-/// The token store under fixed keys.
-fn token_store(ready: &ForgeReady) -> VerificationTokenStore {
-    let keys = TokenKeys::derive(&master());
-    VerificationTokenStore::connect(ready, keys).expect("store")
-}
-
-#[tokio::test]
-async fn verification_tokens_log_issue_check_and_cleanup_decisions() {
-    let (database, db) = Backend::Sqlite.open().await;
-    let clock = Arc::new(ManualClock::new(at(T0)));
-    let ready = ready(&db, clock.clone()).await;
-    let accounts = AccountStore::connect(&ready, ()).expect("account store");
-    let store = token_store(&ready);
-    let policy = CodePolicy::new(
-        CodeDigits::new::<6>(),
-        CodeAttempts::new::<3>(),
-        Lifetime::new(TokenTtl::secs::<600>()),
-    );
-    let logs = CapturedLogs::new();
-
-    let (code, link) = logs
-        .capture_future(async {
-            let issued = issue_code_and_link(&db, &accounts, &store, policy).await;
-            for (input, accepted) in [("000000x", false), (issued.0.code(), true)] {
-                let verdict = with_transaction(&AuthConnection::new(&db), async |auth| {
-                    let held = hold(&accounts, auth, ALICE).await;
-                    let subject = VerificationSubject::account_of(held.auth())?;
-                    store
-                        .consume_code_in(
-                            held.advance::<Token>().auth(),
-                            &EMAIL_CODE,
-                            &subject,
-                            input,
-                        )
-                        .await
-                })
-                .await
-                .expect("consume code");
-                assert_eq!(matches!(verdict, CodeVerdict::Accepted(_)), accepted);
-            }
-            let found = store
-                .find_link(&RESET, issued.1.secret())
-                .await
-                .expect("find")
-                .expect("live link");
-            with_transaction(&AuthConnection::new(&db), async |auth| {
-                store
-                    .consume_link_in(
-                        hold(&accounts, auth, ALICE).await.advance::<Token>().auth(),
-                        found,
-                    )
-                    .await
-            })
-            .await
-            .expect("consume link")
-            .expect("consumed");
-            clock.advance(TimeDelta::seconds(3_600));
-            let deleted = store
-                .delete_expired(NonZeroU32::new(10).expect("limit"))
-                .await
-                .expect("delete");
-            assert_eq!(deleted, 2);
-            (
-                issued.0.code().to_owned(),
-                issued.1.secret().expose().to_owned(),
-            )
-        })
-        .await;
-
-    let events = logs.events();
-    let issued = named(&events, "verification token issued");
-    assert_eq!(issued.len(), 2);
-    assert_eq!(
-        issued[0].field("purpose"),
-        Some("com.astercosm.test.email-code")
-    );
-    assert_eq!(issued[0].field("token_kind"), Some("code"));
-    assert_eq!(issued[1].field("token_kind"), Some("link"));
-    let checked: Vec<_> = named(&events, "verification token checked")
-        .iter()
-        .map(|event| (event.field("token_kind"), event.field("verdict")))
-        .collect();
-    assert_eq!(
-        checked,
-        [
-            (Some("code"), Some(CodeVerdict::Rejected.as_str())),
-            (Some("code"), Some("accepted")),
-            (Some("link"), Some("accepted")),
-        ]
-    );
-    let deleted = named(&events, "expired verification rows deleted");
-    assert_eq!(deleted.len(), 1);
-    assert_eq!(deleted[0].field("deleted"), Some("2"));
-    assert_eq!(deleted[0].field("limit"), Some("10"));
-    assert!(
-        events
-            .iter()
-            .filter(|event| event.target.starts_with("aster_forge_auth"))
-            .all(|event| event.level == Level::Debug)
-    );
-    let text = logs.text();
-    assert!(!text.contains(&code), "{text}");
-    assert!(!text.contains(&link), "{text}");
-    assert!(!text.contains("account:7"), "{text}");
-    db.close().await.expect("close");
-    database.cleanup().await;
 }
 
 #[tokio::test]

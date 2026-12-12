@@ -122,6 +122,4 @@
 
 pub mod sign_in;
 pub mod store;
-#[cfg(all(test, feature = "migrations"))]
-mod testing;
 mod upkeep;
