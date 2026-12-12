@@ -168,11 +168,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   key-ordered writer, and on `MySQL` it never scans past the rows it writes. Clippy refuses
   sea-orm's bulk writes everywhere in Forge (Forge-local `disallowed-methods` in `clippy.toml`:
   `EntityTrait::delete_many`/`update_many`, `Delete::many`, `Update::many`, sea-query's
-  `Query::delete`/`update`, through any alias, glob or macro). A one-row write by the full key under
-  a held lock, or a migration-time write, carries `#[expect(clippy::disallowed_methods, reason)]`;
-  so do the sites still to convert (`reason = "pending #543 PR2|PR3: …"`: `aster_forge_auth` in
-  #543's second PR, the other crates in its third), each removal deleting its `expect`. Raw SQL
-  stays a review item.
+  `Query::delete`/`update`, through any alias, glob or macro). Three kinds of write stay exempt, each
+  in a named helper per store with `#[expect(clippy::disallowed_methods, reason)]`: one statement
+  writing one row by its full primary key (optionally with a fence) run on its own, on the pool
+  and never in a caller's transaction, so it locks that row only (`aster_forge_mail`'s claim and
+  marks, `aster_forge_runtime`'s lease writes); one row by its full primary key under a lock the
+  caller already holds in the documented order; a migration-time write. The sites still to
+  convert carry `reason = "pending #543 PR2|PR3: …"` (`aster_forge_auth` and `aster_forge_tasks`),
+  each removal deleting its `expect`. Raw SQL stays a review item.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
   (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
   envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
@@ -2075,6 +2078,27 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `LoginBackoff::policy()` is removed. Products drop their own per-username buckets in front of
   password entries.
 
+- **`AuditLogStore::delete_expired(retention, limit)` deletes in bounded batches (breaking,
+  `aster_forge_audit`, #543)** — it deletes at most `limit` rows per call, oldest first, in
+  batches of 256 keys, one transaction each, through `lock::KeyOrdered` with `skip_locked` (a row
+  another transaction holds is left for the next run), instead of one `DELETE` over every expired
+  row. `limit` is a maintenance tick's budget: a product calls it once per tick, and a backlog is
+  caught up over several ticks. `SystemConfigStore`'s seeding
+  deletes the retired keys through `KeyOrdered` too.
+
+- **One cursor page type, read in one snapshot (breaking, `aster_forge_api`, `aster_forge_audit`,
+  `aster_forge_config`, #728)** — `aster_forge_api::CursorPage<T, C>` is the page a store returns
+  and an API serializes: it no longer bounds `T` and `C` on the struct (serializing it and its
+  `OpenAPI` schema still need them, through the derives), so a store page of rows needs neither, and
+  it gains `CursorPage::from_overfetch(items, total, limit: NonZeroU64, cursor_of)` (cut to
+  `limit`, `next_cursor` from the last item kept); the last page has no `next_cursor`. `CursorSlice`
+  (and its `has_more`) is gone: build a `CursorPage` with `from_overfetch`. `aster_forge_audit::AuditLogPage` is gone:
+  `find_with_filters_cursor` returns `CursorPage<AuditLogEntry, AuditLogCursor>`, whose `limit` is
+  the clamped page size. `aster_forge_config::system::SystemConfigStore::list_page(limit, cursor:
+  Option<&IdCursor>)` replaces `list_page(SystemConfigPageRequest { limit, after_id })` (removed),
+  returns `CursorPage<SystemConfigEntry, IdCursor>` with a `next_cursor`, and reads its total and
+  page in one read-only snapshot: before, they were two reads that a concurrent write could set
+  apart. `SYSTEM_CONFIG_PAGE_MAX_LIMIT` is a `NonZeroU64`. The auth pages follow in their own PR.
 - **External sign-in adoption gaps (breaking, #708)** — `aster_forge_auth::external::sign_in::LoginStart`
   carries `cookie_max_age: Duration` instead of `expires_at`: the browser cookie's one lifetime,
   covering the callback and every later step that checks the cookie (the mail step, its link and

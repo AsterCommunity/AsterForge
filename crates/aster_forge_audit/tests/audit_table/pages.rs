@@ -130,7 +130,7 @@ pub(super) async fn a_rebuilt_cursor_continues_the_order(backend: Backend) {
     let ids: Vec<i64> = page.items.iter().map(|entry| entry.id).collect();
     assert_eq!(ids, expected, "only the later NULL rows remain");
     assert_eq!(page.total, 30, "the cursor does not change the total");
-    assert!(!page.has_more());
+    assert!(page.next_cursor.is_none());
     assert_eq!(page.next_cursor, None);
     db.close().await.expect("close");
     database.cleanup().await;

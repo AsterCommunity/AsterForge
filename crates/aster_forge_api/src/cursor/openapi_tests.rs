@@ -112,3 +112,22 @@ fn next_cursor_is_the_cursor_or_null_everywhere() {
         Value::Null
     );
 }
+
+/// The page's description is one API-facing sentence in every composed page, so a product's
+/// generated clients get no store-internal text.
+#[test]
+fn every_page_schema_has_the_api_description() {
+    let document = document();
+    let schemas = document["components"]["schemas"].as_object().unwrap();
+    let pages: Vec<_> = schemas
+        .iter()
+        .filter(|(name, _)| name.starts_with("CursorPage"))
+        .collect();
+    assert_eq!(pages.len(), 2, "{:?}", schemas.keys().collect::<Vec<_>>());
+    for (name, schema) in pages {
+        assert_eq!(
+            schema["description"], "One page of a cursor listing.",
+            "{name}"
+        );
+    }
+}
