@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 
 use super::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
-    TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskState, TaskTransition,
+    TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskSetAside, TaskState, TaskTransition,
 };
 use crate::{LeaseTtl, TaskRetryClass};
 
@@ -62,8 +62,10 @@ impl TaskState {
                 retry_delay,
             } => self.finish_failed(token, max_attempts, retry_delay, now),
             TaskEvent::RequestCancel => self.request_cancel(now),
-            TaskEvent::ManualRetry => self.manual_retry(now),
-            TaskEvent::Readmit => self.readmit(now),
+            TaskEvent::ManualRetry => match self.set_aside {
+                TaskSetAside::ForFinish => self.readmit(now),
+                TaskSetAside::No => self.manual_retry(now),
+            },
             TaskEvent::Purge { finished_before } => match self.phase.finished_at() {
                 Some(finished_at) if finished_at < finished_before => TaskTransition::Purged,
                 Some(_) | None => TaskTransition::Refused(TaskRefusal::Retained),
@@ -104,6 +106,7 @@ impl TaskState {
                 phase,
                 token,
                 attempts: self.attempts,
+                set_aside: self.set_aside,
             },
             effects: TaskEffects {
                 lease: TaskLeaseEffect::Taken,
@@ -321,9 +324,8 @@ impl TaskState {
         )
     }
 
-    /// An operator readmits a task set aside for its finish ([`TaskQuarantine::SetAside`]): it
-    /// is claimable now, with its attempts reset, and the store lifts the mark. Only the store
-    /// sends it, for a row set aside for its finish.
+    /// An operator's retry of a task set aside for its finish readmits it: claimable now, its
+    /// attempts reset, the mark lifted.
     fn readmit(&self, now: DateTime<Utc>) -> TaskTransition {
         let phase = match self.phase {
             TaskPhase::Retry { .. } => TaskPhase::Retry { due: now },
@@ -378,6 +380,11 @@ impl TaskState {
                 phase,
                 token: self.token,
                 attempts,
+                set_aside: match effects.quarantine {
+                    TaskQuarantine::SetAside => TaskSetAside::ForFinish,
+                    TaskQuarantine::Lift => TaskSetAside::No,
+                    TaskQuarantine::No => self.set_aside,
+                },
             },
             effects,
         }

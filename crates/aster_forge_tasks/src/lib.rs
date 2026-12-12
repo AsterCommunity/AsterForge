@@ -64,7 +64,7 @@ pub use queue::lane::{LaneLimits, PollIntervals, TaskConsumers, TaskLaneSettings
 pub use queue::lease::{LeaseTooLong, LeaseTtl};
 pub use queue::lifecycle::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
-    TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskState, TaskTransition,
+    TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskSetAside, TaskState, TaskTransition,
 };
 pub use queue::metrics::{TaskMetric, TaskMetricsRecorder};
 #[cfg(feature = "store")]

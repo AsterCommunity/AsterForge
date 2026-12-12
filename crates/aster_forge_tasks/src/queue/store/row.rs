@@ -8,8 +8,9 @@ use sea_orm::{DbErr, FromQueryResult, QueryResult};
 
 use super::TaskStoreError;
 use super::entity::task::{Column, Model};
+use super::quarantine::Quarantine;
 use crate::queue::lease::MAX_LEASE_SECS;
-use crate::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskState, TaskStatus};
+use crate::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskSetAside, TaskState, TaskStatus};
 
 /// A task row as read, with the lifecycle state its columns hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,10 +83,17 @@ impl StoredTask {
         if row.processing_token == i64::MAX && phase.finished_at().is_none() {
             return Err(corrupt("processing_token"));
         }
+        let set_aside = match row.quarantined_for.as_deref() {
+            Some(reason) if reason == Quarantine::Finish.as_str() => TaskSetAside::ForFinish,
+            Some(reason) if reason == Quarantine::Unreadable.as_str() => TaskSetAside::No,
+            None => TaskSetAside::No,
+            Some(_) => return Err(corrupt("quarantined_for")),
+        };
         let state = TaskState {
             phase,
             token: ProcessingToken::new(row.processing_token),
             attempts,
+            set_aside,
         };
         Ok(Self { row, state })
     }

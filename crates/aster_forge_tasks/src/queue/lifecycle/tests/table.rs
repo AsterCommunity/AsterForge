@@ -14,6 +14,7 @@ fn processing() -> TaskState {
         },
         token: token(3),
         attempts: 1,
+        set_aside: TaskSetAside::No,
     }
 }
 
@@ -61,6 +62,7 @@ fn claim() {
             },
             token: token(4),
             attempts: 1,
+            set_aside: TaskSetAside::No,
         }
     );
     assert_eq!(effects.lease, TaskLeaseEffect::Taken);
@@ -289,19 +291,20 @@ fn readmission() {
     let set_aside = |phase| TaskState {
         phase,
         attempts: 3,
+        set_aside: TaskSetAside::ForFinish,
         ..processing()
     };
     let (state, effects) =
-        applied(set_aside(TaskPhase::Retry { due: at(99) }).next(&TaskEvent::Readmit, at(5)));
+        applied(set_aside(TaskPhase::Retry { due: at(99) }).next(&TaskEvent::ManualRetry, at(5)));
     assert_eq!(state.phase, TaskPhase::Retry { due: at(5) });
-    assert_eq!(state.attempts, 0);
+    assert_eq!((state.attempts, state.set_aside), (0, TaskSetAside::No));
     assert_eq!(effects.quarantine, TaskQuarantine::Lift);
     assert_eq!(effects.notify, TaskNotify::Consumers);
     let (state, _) = applied(
         set_aside(TaskPhase::Canceling {
             lease_expires_at: at(99),
         })
-        .next(&TaskEvent::Readmit, at(5)),
+        .next(&TaskEvent::ManualRetry, at(5)),
     );
     assert_eq!(
         state.phase,
@@ -309,10 +312,18 @@ fn readmission() {
             lease_expires_at: at(5)
         }
     );
-    assert_eq!(
-        refused(processing().next(&TaskEvent::Readmit, at(5))),
-        TaskRefusal::NotFailed
-    );
+    // Not set aside: an operator's retry of a queued or canceling task changes nothing.
+    for phase in [
+        TaskPhase::Retry { due: at(99) },
+        TaskPhase::Canceling {
+            lease_expires_at: at(99),
+        },
+    ] {
+        assert_eq!(
+            refused(queued(phase).next(&TaskEvent::ManualRetry, at(5))),
+            TaskRefusal::NotFailed
+        );
+    }
 }
 
 #[test]
