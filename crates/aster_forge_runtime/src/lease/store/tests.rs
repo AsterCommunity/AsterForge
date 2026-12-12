@@ -711,3 +711,60 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
     }
     shown
 }
+
+/// Two leases with the same owner at the same generation: renewing or releasing one writes only
+/// that lease's row, since the write matches the lease id as well as the fence.
+#[tokio::test]
+async fn a_fenced_write_touches_only_its_own_lease() {
+    static OTHER_ID: aster_forge_utils::reverse_dns::ReverseDns =
+        aster_forge_utils::reverse_dns::ReverseDns::new("aster.other");
+    let store = sqlite_store().await;
+    let now = start();
+    let node = owner("node-a");
+    acquire(&store, "node-a", now, 30).await;
+    store.clock.set(now);
+    let other = store
+        .store
+        .try_acquire(RuntimeLeaseClaim {
+            lease_id: &OTHER_ID,
+            owner_id: &node,
+            ttl: Duration::from_secs(30),
+        })
+        .await
+        .expect("acquire the other lease");
+    assert_eq!(other, RuntimeLeaseAcquire::Acquired { generation: 1 });
+    let other_row = || async {
+        Entity::find_by_id("aster.other".to_string())
+            .one(&store.store.db)
+            .await
+            .expect("load")
+            .expect("the other lease")
+    };
+    let before = other_row().await;
+
+    let later = now + chrono::Duration::seconds(1);
+    assert!(
+        store
+            .renew(
+                &fence("node-a", 1),
+                later,
+                now + chrono::Duration::seconds(60)
+            )
+            .await
+            .expect("renew")
+    );
+    assert_eq!(
+        other_row().await,
+        before,
+        "a renewal of one lease leaves the other"
+    );
+    store
+        .release(&fence("node-a", 1), later)
+        .await
+        .expect("release");
+    assert_eq!(
+        other_row().await,
+        before,
+        "a release of one lease leaves the other"
+    );
+}
