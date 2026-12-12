@@ -202,41 +202,6 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 20] = [
-    AccountEvent::ResetMailed,
-    AccountEvent::ActivationMailed,
-    AccountEvent::AddressTakenNoticed,
-    AccountEvent::Activated,
-    AccountEvent::ActivationFailed,
-    AccountEvent::ActivationRefused,
-    AccountEvent::PasswordReset,
-    AccountEvent::CredentialsRemoved,
-    AccountEvent::ResetRefused,
-    AccountEvent::PasswordChanged,
-    AccountEvent::AccessReviewFinished,
-    AccountEvent::EmailChangeRequested,
-    AccountEvent::EmailChangeCancelled,
-    AccountEvent::EmailChanged,
-    AccountEvent::EmailChangeRefused,
-    AccountEvent::EmailCodeSent,
-    AccountEvent::CreatedThroughProvider,
-    AccountEvent::ProvenThroughProvider,
-    AccountEvent::IdentityLinked,
-    AccountEvent::CreatedThroughInvitation,
-];
-
-/// Every event, the administrative ones of each action included.
-fn every_event() -> impl Iterator<Item = AccountEvent> {
-    EVENTS
-        .into_iter()
-        .chain(AdminAction::ALL.into_iter().flat_map(|action| {
-            [
-                AccountEvent::Administered(action),
-                AccountEvent::AdministrationRefused(action),
-            ]
-        }))
-}
-
 // --- Accounts, stores, policy -------------------------------------------------------------------
 
 /// An account row in `standing` and `status`, named `user<id>` / `user<id>@example.com`.
@@ -971,6 +936,9 @@ mod email_change;
 mod email_change_more;
 #[path = "flows/email_codes.rs"]
 mod email_codes;
+#[path = "flows/events.rs"]
+mod events;
+use events::every_event;
 #[path = "flows/holds.rs"]
 mod holds;
 #[path = "flows/invitations.rs"]
