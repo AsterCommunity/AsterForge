@@ -10,7 +10,7 @@ use aster_forge_validation::email::NormalizedEmail;
 
 impl AccountStore {
     /// Whether another live account has `address`, by a locking read (shared, as `create_row`'s), so
-    /// `MySQL` answers from the current rows and not the transaction's snapshot.
+    /// the rows it finds cannot change before the transaction ends.
     pub(crate) async fn address_taken_in<H: HoldsAccount>(
         &self,
         held: &H,

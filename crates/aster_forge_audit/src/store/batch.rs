@@ -419,7 +419,7 @@ async fn store_chunk(
     if inserted.is_some_and(|rows| u64::try_from(digests.len()) == Ok(rows)) {
         return Ok(inserted);
     }
-    // A locking read, as in `already_present`: the latest committed rows, not a snapshot.
+    // A locking read, as in `already_present`: the committed rows, kept from changing.
     let stored: Vec<(String, Vec<u8>)> = Entity::find()
         .filter(Column::IdempotencyKey.is_in(digests.keys().map(String::as_str)))
         .all_for_share(txn)

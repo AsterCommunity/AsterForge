@@ -44,10 +44,6 @@ impl Rules {
     }
 }
 
-fn contains(message: &[u8], text: &str) -> bool {
-    message.windows(text.len()).any(|w| w == text.as_bytes())
-}
-
 async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -83,11 +79,11 @@ async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
                         .stall
                         .lock()
                         .unwrap()
-                        .take_if(|statement| contains(&seen, statement))
+                        .take_if(|statement| contains_word(&seen, statement))
                         .is_some()
                         || returned;
-                    committed = contains(&seen, "COMMIT");
-                    if contains(&seen, "INSERT INTO") {
+                    committed = contains_word(&seen, "COMMIT");
+                    if contains_word(&seen, "INSERT INTO") {
                         prepared = true;
                         seen.clear();
                     } else if stalled || committed {

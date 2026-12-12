@@ -245,7 +245,7 @@ pub(super) async fn recency_reads_the_clock_after_the_lock_wait(backend: Backend
 
 /// The lock is the first statement, and the decision is made on what it read. A sign-in waits
 /// while an administrator's transaction disables the account; once that commits, the first factor
-/// no longer counts, also on `MySQL`, where an earlier plain read would have fixed the snapshot.
+/// no longer counts, on every backend.
 /// The same for a session whose account signed out everywhere meanwhile.
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_lock_decides_on_what_committed_while_it_waited(backend: Backend) {

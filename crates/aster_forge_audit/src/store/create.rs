@@ -286,9 +286,8 @@ async fn already_present(
     txn: &impl InTransaction,
     stored: StoredAuditLog,
 ) -> Result<AuditLogCreateOutcome> {
-    // A locking read: inside a `MySQL` repeatable-read transaction a plain read would use the
-    // transaction's snapshot, which may predate the row that took the key. (`SQLite` has one
-    // writer and no row locks; sea-query renders no lock clause there.)
+    // A locking read: the row as committed, kept from changing until the transaction ends.
+    // (`SQLite` has one writer and no row locks; sea-query renders no lock clause there.)
     let existing = Entity::find()
         .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
         .one_for_share(txn)

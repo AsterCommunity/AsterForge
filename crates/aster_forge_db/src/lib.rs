@@ -645,6 +645,13 @@ pub enum ServerProblem {
         /// The oldest version Forge supports.
         minimum: ServerVersion,
     },
+    /// The `MySQL` server logs this connection's writes to its binary log as statements
+    /// (`log_bin` on, `binlog_format=STATEMENT`), which it refuses at `READ COMMITTED`, the level
+    /// Forge's write transactions run at (#799).
+    #[error(
+        "the MySQL server writes its binary log as statements (binlog_format=STATEMENT), which MySQL refuses for Forge's READ COMMITTED write transactions: set binlog_format=ROW (the default) or MIXED"
+    )]
+    StatementBinlog,
 }
 
 fn describe_scheme(scheme: Option<&str>) -> String {

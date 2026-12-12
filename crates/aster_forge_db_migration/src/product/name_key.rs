@@ -68,9 +68,10 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
 /// column, so a product runs it as a preflight before any schema change: nothing is renamed
 /// automatically, the operator renames the listed rows with the old version and starts again.
 ///
-/// [`Self::fill`] does the same in one transaction that holds writers off every table
-/// (`LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` on `PostgreSQL`, `SELECT ... FOR UPDATE` of
-/// every row on `MySQL`, `BEGIN IMMEDIATE` on `SQLite`), and then writes the key of every row
+/// [`Self::fill`] does the same in one transaction that holds writers off
+/// (`LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` of every table on `PostgreSQL`, inserts
+/// included; `SELECT ... FOR UPDATE` of every row on `MySQL`, which holds off updates and deletes
+/// of the rows it read but not inserts, see below; `BEGIN IMMEDIATE` on `SQLite`), and then writes the key of every row
 /// whose stored key differs, in statements of as many rows as the backend's bind limit allows
 /// (an update joined with a `VALUES` list of ids and keys, so the id column needs an index). A
 /// refusal or a failed statement rolls everything back. Idempotent: a rerun finds every key in
@@ -82,9 +83,10 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
 /// four scope expressions holds about 64 MB, up to twice that while a vector grows; the names are
 /// read only for the rows of a group.
 ///
-/// On `MySQL` the `FOR UPDATE` reads hold inserts off through gap locks, which exist under the
-/// default `REPEATABLE READ` only: under `READ COMMITTED` a writer outside the stopped product
-/// can still insert during `fill`.
+/// On `MySQL` the `FOR UPDATE` reads lock the rows they read and nothing more: `fill` runs in a
+/// Forge write transaction, at `READ COMMITTED` (#799), so no gap lock holds inserts off, and a
+/// writer outside the stopped product can still insert during `fill`. The product's instances
+/// must be stopped, as for every step before the unique index exists.
 ///
 /// The scope must be exactly the rest of the unique index the product creates after `fill`, in
 /// meaning: an expression that differs (`folder_id` here, `COALESCE(folder_id, 0)` in the

@@ -2239,6 +2239,27 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Forge's write transactions run at `READ COMMITTED` on `MySQL` and `PostgreSQL`, set explicitly
+  (breaking, `aster_forge_db`, #799)** — `begin_write`, and so every boundary
+  (`with_transaction`, `with_transaction_effects` and both retrying runners), begins a top-level
+  `MySQL` or `PostgreSQL` transaction at `READ COMMITTED`, whatever the server's, the role's or
+  the database's default (`MySQL`'s is `REPEATABLE READ`; a `PostgreSQL` role or database with
+  `default_transaction_isolation = 'repeatable read'` no longer changes it). Every statement, a
+  plain `SELECT` included, reads the latest committed rows instead of a snapshot fixed at the
+  transaction's first plain read. Before, a `MySQL` transaction that read anything before it
+  waited for a lock could miss rows the lock's holder committed: a `lock::KeyOrdered` key read
+  then left them unwritten (an identity linked during a provider deletion, a token written during
+  an expired registration's removal). Product SQL inside Forge's transactions runs at this level
+  too, and each write transaction sends one statement more (one round trip). `MySQL` no longer
+  takes gap locks for those transactions' searches, and releases the locks of rows that fail a
+  condition. Only `name_key`'s `fill` relied on gap locks, to hold inserts off on `MySQL`; the
+  stopped product, which `fill` already required, now does that alone, and `KeyOrdered`'s
+  `MySQL`-only caveats are gone. A savepoint keeps its outer transaction's level; `SQLite` gets no
+  setting; there is no switch back. **Deployment:** with binary logging on (`log_bin`), `MySQL`
+  refuses writes at `READ COMMITTED` under `binlog_format=STATEMENT`; opening the database now
+  refuses such a server with the new `ServerProblem::StatementBinlog`. `ROW` (`MySQL`'s default
+  since 5.7.7) and `MIXED` work. `with_read_snapshot` is unchanged.
+
 - **The last bool returns and fields of #687's table become enums (breaking, `aster_forge_crypto`,
   `aster_forge_auth`, #687)**:
   - `OpenedSecret::sealed_with()` returns `aster_forge_crypto::SealedWith::{Current, Previous}`,

@@ -164,8 +164,8 @@ async fn delete_batch<E: Ended>(
             return Ok(0);
         }
         // Only the candidates still there, by key in key order (#543): another cleanup may have
-        // deleted some since they were read, and a delete of a missing key takes a gap lock on
-        // `MySQL`. Nothing else deletes them while their accounts are held.
+        // deleted some since they were read. Nothing else deletes them while their accounts are
+        // held.
         let removed = KeyOrdered::rows(E::find().filter(E::id().is_in(ids)))
             .recheck(E::ended(now))
             .delete(txn)
