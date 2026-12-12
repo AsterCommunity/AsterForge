@@ -85,6 +85,7 @@ async fn permits<T>(hasher: &PasswordHashRuntime, job: impl Future<Output = T>) 
     // The budget, full: a job parked with the permit.
     let holder = hold(&scenario, hasher);
     let held = acquired.reached().await.unwrap();
+    assert_full(hasher).await;
     let mut job = std::pin::pin!(job);
     if let Ok(output) = tokio::time::timeout(Duration::from_millis(200), &mut job).await {
         held.release();
@@ -102,6 +103,18 @@ async fn permits<T>(hasher: &PasswordHashRuntime, job: impl Future<Output = T>) 
     acquired.reached().await.unwrap().release();
     let _ = (holder.join().await, behind.join().await);
     (output, 1)
+}
+
+/// The hash budget is full: a try for a permit is refused at once. Checked once a holder is
+/// parked, so a fixture with a second permit can't make "takes no permit" pass unseen.
+async fn assert_full(hasher: &PasswordHashRuntime) {
+    assert!(
+        matches!(
+            hasher.try_verify_password("password", "no hash").await,
+            Err(PasswordWorkError::Busy)
+        ),
+        "the hash budget is full"
+    );
 }
 
 /// The pause point right after the hash budget's permit is acquired.

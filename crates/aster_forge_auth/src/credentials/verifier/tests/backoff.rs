@@ -15,6 +15,7 @@ async fn rejections_back_off_and_backed_off_attempts_do_no_work_and_are_not_reco
         let acquired = scenario.arm(PERMIT_ACQUIRED).unwrap();
         let holder = hold(&scenario, &fixture.verifier.hasher);
         let held = acquired.reached().await.unwrap();
+        assert_full(&fixture.verifier.hasher).await;
         for _ in 0..3 {
             // Even the right password: nothing is looked up or hashed (the
             // budget is held), and the deadline is not extended.
@@ -279,6 +280,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
         let acquired = scenario.arm(PERMIT_ACQUIRED).unwrap();
         let holder = hold(&scenario, &fixture.verifier.hasher);
         let held = acquired.reached().await.unwrap();
+        assert_full(&fixture.verifier.hasher).await;
 
         let queued = tokio::spawn({
             let fixture = Arc::clone(&fixture);

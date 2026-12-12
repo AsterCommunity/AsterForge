@@ -212,7 +212,7 @@ impl ExternalIdentityStore {
     /// One page of the account's identities, oldest link first, and how many it has, read in one
     /// snapshot: `limit` per page (below 1 is 1, above [`MAX_IDENTITY_PAGE`] is
     /// [`MAX_IDENTITY_PAGE`]), continuing strictly after `cursor` (the previous page's
-    /// page's `next_cursor`). The total counts every identity of the account, whatever the cursor.
+    /// `next_cursor`). The total counts every identity of the account, whatever the cursor.
     /// Stable while identities are linked and unlinked: each identity appears on at most one page.
     ///
     /// # Errors

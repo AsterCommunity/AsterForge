@@ -53,17 +53,17 @@ impl Lifetime {
 pub struct CodePolicy {
     digits: CodeDigits,
     max_attempts: CodeAttempts,
-    ttl: Lifetime,
+    lifetime: Lifetime,
 }
 
 impl CodePolicy {
-    /// A policy of `digits` digits and `max_attempts` attempts, valid for `ttl`.
+    /// A policy of `digits` digits and `max_attempts` attempts, valid for `lifetime`.
     #[must_use]
-    pub const fn new(digits: CodeDigits, max_attempts: CodeAttempts, ttl: Lifetime) -> Self {
+    pub const fn new(digits: CodeDigits, max_attempts: CodeAttempts, lifetime: Lifetime) -> Self {
         Self {
             digits,
             max_attempts,
-            ttl,
+            lifetime,
         }
     }
 
@@ -82,6 +82,6 @@ impl CodePolicy {
     /// The codes' lifetime.
     #[must_use]
     pub const fn lifetime(self) -> Lifetime {
-        self.ttl
+        self.lifetime
     }
 }

@@ -210,11 +210,6 @@ async fn lock_existing<'t>(
     Ok(row)
 }
 
-/// `Clock` for a reading the store cannot use.
-const fn clock_error(problem: TimestampProblem) -> VerificationStoreError {
-    VerificationStoreError::Clock(problem)
-}
-
 /// Writes `issue` over the locked row at `now`, as `issue_id` with `token_hash`, and returns its
 /// expiry.
 async fn write_issue(
