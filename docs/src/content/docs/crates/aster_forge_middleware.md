@@ -147,7 +147,7 @@ cargo check -p aster_forge_middleware --example actix_middleware --features metr
 
 Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客户端地址（`ClientAddressMiddleware`，可信代理只在这里解析）→ 可选 metrics → request ID → security headers → CORS → Rate Limit → API scope CSRF → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
 
-没有中间件读取代理头：请求源来自产品（CORS 的 `request_origin`、CSRF 的 `RequestSourcePolicy`），客户端地址只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 解析一次，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
+代理头只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 读一次：它解析客户端地址（`ClientAddress`）和请求的源站（`RequestOrigin`，连接的 scheme 和 `Host`，可信代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`；#737，`aster_forge_auth` 的邮件链接按它选已配置的公开源站），其他中间件不读；CORS 的 `request_origin`、CSRF 的 `RequestSourcePolicy` 的请求源来自产品，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
 
 ## Rate Limit
 

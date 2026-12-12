@@ -194,7 +194,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         auth: AuthTxn<'t, Open, NoAccount>,
         by: &'f Actor<'f>,
         email: &'f NormalizedEmail,
-        request: RequestOrigin<'f>,
+        request: &'f RequestOrigin,
         context: &'f H::Context,
     ) -> impl Future<Output = Result<InvitationIssue, FlowError<H::Error>>> + Send + 'f {
         async move {
@@ -203,9 +203,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             if policy.password_sign_in() == PasswordSignIn::Disabled {
                 return Err(FlowError::Disabled);
             }
-            let origin = policy
-                .link_origin(request)
-                .ok_or(FlowError::NoPublicOrigin)?;
+            let origin = policy.link_origin(request)?;
             let actor = match inner
                 .accounts
                 .lock_actor_in(&auth, by, Recency::Any)

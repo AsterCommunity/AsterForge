@@ -32,10 +32,19 @@ use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::net::TrustedProxies;
 use aster_forge_utils::url::RequestOrigin;
 
 /// The origin of the test requests: the configured one.
-const REQUEST: RequestOrigin<'static> = RequestOrigin::new("https", "accounts.example.test");
+static REQUEST: std::sync::LazyLock<RequestOrigin> = std::sync::LazyLock::new(|| {
+    TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+        "https",
+        Some("accounts.example.test"),
+        None,
+        None,
+    )
+});
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
@@ -77,6 +86,8 @@ struct State {
 struct Sent {
     kind: &'static str,
     to: String,
+    /// The public origin of the mail's link.
+    origin: Option<String>,
     link: Option<String>,
     pending: Option<String>,
 }
@@ -140,12 +151,14 @@ impl AccountHooks for Product {
             FlowMail::ExternalMailStep(step) => Sent {
                 kind: "external_mail_step",
                 to: step.to().to_owned(),
+                origin: Some(origin_of(&step.url(LINK_PAGE))),
                 link: Some(fragment_value(&step.url(LINK_PAGE), "token")),
                 pending: Some(fragment_value(&step.url(LINK_PAGE), "pending")),
             },
             FlowMail::SignInMethodAdded(_) => Sent {
                 kind: "sign_in_method_added",
                 to: mail.recipient().to_owned(),
+                origin: None,
                 link: None,
                 pending: None,
             },
@@ -333,7 +346,8 @@ fn allowance() -> Allowance {
     .expect("allowance")
 }
 
-fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
+/// The account flows' policy, links on `origins`.
+fn flow_policy(usernames: UsernamePolicy, origins: &str) -> FlowPolicy {
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
@@ -358,7 +372,7 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
             allowance(),
         ),
         allowance(),
-        r#"["https://accounts.example.test"]"#.parse().expect("origins"),
+        origins.parse().expect("origins"),
     )
 }
 
@@ -478,7 +492,7 @@ async fn flows_on(
         stores,
         verifier,
         product.clone(),
-        flow_policy(usernames),
+        flow_policy(usernames, r#"["https://accounts.example.test"]"#),
         TaskWakeup::default(),
     );
     ExternalFlows::new(
@@ -942,12 +956,21 @@ async fn mysql_sign_in() {
 /// The test product's mail-step page.
 const LINK_PAGE: crate::flows::LinkPage = crate::flows::LinkPage::new("/auth/external/confirm");
 
-/// The value of `key` in a link URL's fragment, after checking the URL's origin and page.
+/// A link URL's origin and fragment, after checking its page.
+fn split_link(url: &str) -> (&str, &str) {
+    url.split_once("/auth/external/confirm#")
+        .expect("the origin, the page, then the fragment")
+}
+
+/// The origin of a link URL.
+fn origin_of(url: &str) -> String {
+    split_link(url).0.to_owned()
+}
+
+/// The value of `key` in a link URL's fragment.
 fn fragment_value(url: &str, key: &str) -> String {
-    let fragment = url
-        .strip_prefix("https://accounts.example.test/auth/external/confirm#")
-        .expect("the origin, the page, then the fragment");
-    fragment
+    split_link(url)
+        .1
         .split('&')
         .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
         .expect("the key")

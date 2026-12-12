@@ -570,8 +570,8 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
     let running = start(worker);
     for (flow, identifier) in requests {
         let queued = match flow {
-            MailFlow::PasswordReset => flows.request_password_reset(identifier, REQUEST, "request"),
-            MailFlow::Activation => flows.request_activation(identifier, REQUEST, "request"),
+            MailFlow::PasswordReset => flows.request_password_reset(identifier, &REQUEST, "request"),
+            MailFlow::Activation => flows.request_activation(identifier, &REQUEST, "request"),
             MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
             MailFlow::EmailChange => panic!("an email change is asked for in a session"),
         };
@@ -716,7 +716,7 @@ async fn sqlite_flows() {
     email_contract(Backend::Sqlite).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
-    origins::a_link_points_at_the_origin_its_request_named().await;
+    origins::every_link_points_at_the_origin_its_request_named().await;
     origins::a_queued_link_keeps_its_origin_across_a_policy_change().await;
     origins::no_origin_refuses_every_link_and_writes_nothing().await;
     worker::one_entry_per_waiting_address().await;

@@ -133,7 +133,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     ));
     let running = start(worker);
     resending
-        .request_activation("alice", REQUEST, "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     running.drain().await;
     let resent = world
@@ -178,7 +178,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     ));
     let running = start(worker);
     resending
-        .request_activation("alice", REQUEST, "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     running.drain().await;
     assert_eq!(
@@ -869,7 +869,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
     let (resending, worker) = world.flows();
     let running = start(worker);
     resending
-        .request_activation("alice", REQUEST, "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await
@@ -877,7 +877,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
     let (resetting, worker) = world.flows();
     let running = start(worker);
     resetting
-        .request_password_reset("alice@example.com", REQUEST, "request")
+        .request_password_reset("alice@example.com", &REQUEST, "request")
         .expect("queued");
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await

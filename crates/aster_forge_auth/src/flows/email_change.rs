@@ -167,7 +167,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         proof: &SessionProof,
         new: &str,
-        request: RequestOrigin<'_>,
+        request: &RequestOrigin,
         context: &H::Context,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let Ok(address) = NormalizedEmail::parse(new) else {
@@ -181,9 +181,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         };
         let own = account.email() == address.as_str();
         let policy = inner.policy();
-        let origin = policy
-            .link_origin(request)
-            .ok_or(FlowError::NoPublicOrigin)?;
+        let origin = policy.link_origin(request)?;
         let answer = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &policy.delivery_retry(),
@@ -215,14 +213,12 @@ impl<H: AccountHooks> AccountFlows<H> {
     pub async fn resend_email_change(
         &self,
         proof: &SessionProof,
-        request: RequestOrigin<'_>,
+        request: &RequestOrigin,
         context: &H::Context,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let inner = &self.inner;
         let policy = inner.policy();
-        let origin = policy
-            .link_origin(request)
-            .ok_or(FlowError::NoPublicOrigin)?;
+        let origin = policy.link_origin(request)?;
         let answer = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &policy.delivery_retry(),

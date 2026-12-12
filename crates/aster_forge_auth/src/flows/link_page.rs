@@ -4,16 +4,12 @@ use aster_forge_utils::url::PublicOrigin;
 
 use crate::verification::LinkSecret;
 
-/// The header a link's landing page sends, so the page's URL (its fragment holds no secret for
-/// the server, but the page may move it to a query) never leaves in a `Referer`.
-pub const LINK_PAGE_REFERRER_POLICY: (&str, &str) = ("Referrer-Policy", "no-referrer");
-
 /// The product's page a mailed link opens: a path on the public origin fixed at the request (one
 /// of the policy's origins, [`FlowPolicy`](super::FlowPolicy)). The product chooses only the
 /// path; Forge builds the URL (`LinkMail::url`), with the secret in the fragment, which a browser
 /// never sends to a server and a mail scanner's prefetch cannot consume. The page reads the
 /// fragment with script and submits it with `POST` (a `GET` must never consume a link: prefetches
-/// follow `GET`s, RFC 9110 §9.2.1), and sends [`LINK_PAGE_REFERRER_POLICY`]. On a plain `http://`
+/// follow `GET`s, RFC 9110 §9.2.1). A browser never puts the fragment in a `Referer`. On a plain `http://`
 /// origin (the operator's choice, a LAN install say) that `POST` carries the token in cleartext:
 /// the deployment owns that risk.
 ///

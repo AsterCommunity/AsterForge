@@ -150,9 +150,10 @@
 //!         email: &email,
 //!         password: &hash,
 //!         standing: NewStanding::AwaitingActivation, // `Assumed` with activation off
-//!         // The scheme and `Host` the framework resolved: the activation link points at the
-//!         // configured origin they name, else the first.
-//!         request: RequestOrigin::new(conn_info.scheme(), conn_info.host()),
+//!         // From the client-address middleware (`web::ReqData<RequestOrigin>`), never from
+//!         // headers: the activation link points at the configured origin it names, else the
+//!         // first.
+//!         request: &request_origin,
 //!     };
 //!     Ok(match flows.register_in(txn, new).await? {
 //!         Registration::Created { created, then } => {
@@ -263,7 +264,7 @@ pub use hooks::{
     FlowAudit, FlowMail, InvitationMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
-pub use link_page::{LINK_PAGE_REFERRER_POLICY, LinkPage};
+pub use link_page::LinkPage;
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
@@ -474,15 +475,15 @@ impl<H: AccountHooks> AccountFlows<H> {
         )
     }
 
-    /// The public origin a link mailed for `request` points at (the external mail step's);
-    /// `None` while no origin is configured.
+    /// The policy now (the external mail step picks its link's origin with it).
     #[cfg(feature = "external")]
-    pub(crate) fn link_origin(&self, request: RequestOrigin<'_>) -> Option<PublicOrigin> {
-        self.inner.policy().link_origin(request)
+    pub(crate) fn policy(&self) -> Arc<FlowPolicy> {
+        self.inner.policy()
     }
 
     /// Replaces the policy (a configuration reload). Requests queued before are delivered under
-    /// the new one: a reset queued before password sign-in was switched off is dropped.
+    /// the new one (a reset queued before password sign-in was switched off is dropped), except
+    /// their link's public origin: fixed at the request, a queued mail keeps it.
     pub fn set_policy(&self, policy: FlowPolicy) {
         *self
             .inner
@@ -504,16 +505,14 @@ impl<H: AccountHooks> AccountFlows<H> {
     pub fn request_password_reset(
         &self,
         email: &str,
-        request: RequestOrigin<'_>,
+        request: &RequestOrigin,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
         let policy = self.inner.policy();
         if !policy.takes(MailFlow::PasswordReset) {
             return Err(RequestRefused::Disabled);
         }
-        let origin = policy
-            .link_origin(request)
-            .ok_or(RequestRefused::NoPublicOrigin)?;
+        let origin = policy.link_origin(request)?;
         let email = NormalizedEmail::parse(email).map_err(|_| RequestRefused::Malformed)?;
         self.queue(
             MailFlow::PasswordReset,
@@ -535,16 +534,14 @@ impl<H: AccountHooks> AccountFlows<H> {
     pub fn request_activation(
         &self,
         identifier: &str,
-        request: RequestOrigin<'_>,
+        request: &RequestOrigin,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
         let policy = self.inner.policy();
         if !policy.takes(MailFlow::Activation) {
             return Err(RequestRefused::Disabled);
         }
-        let origin = policy
-            .link_origin(request)
-            .ok_or(RequestRefused::NoPublicOrigin)?;
+        let origin = policy.link_origin(request)?;
         let identifier = LoginIdentifier::parse(identifier, policy.usernames())
             .map_err(|_| RequestRefused::Malformed)?;
         self.queue(MailFlow::Activation, identifier, origin, context)

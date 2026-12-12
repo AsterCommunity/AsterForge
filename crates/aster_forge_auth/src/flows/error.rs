@@ -33,6 +33,23 @@ pub enum RequestRefused {
     WorkerStopped,
 }
 
+/// No public site origin is configured: the request is refused
+/// ([`RequestRefused::NoPublicOrigin`], [`FlowError::NoPublicOrigin`]) before it writes anything.
+#[derive(Debug)]
+pub(crate) struct NoOrigin;
+
+impl From<NoOrigin> for RequestRefused {
+    fn from(NoOrigin: NoOrigin) -> Self {
+        Self::NoPublicOrigin
+    }
+}
+
+impl<E> From<NoOrigin> for FlowError<E> {
+    fn from(NoOrigin: NoOrigin) -> Self {
+        Self::NoPublicOrigin
+    }
+}
+
 /// Why a flow call failed: a store, the product's hook, password work, or the policy. Nothing of
 /// the call was written (its transaction rolled back), and nothing was charged to an allowance.
 /// The worker logs it for a deferred request (never the address) and drops the request.

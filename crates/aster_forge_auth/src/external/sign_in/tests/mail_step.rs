@@ -3,8 +3,9 @@
 
 use super::*;
 use crate::external::sign_in::{
-    MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
+    ExternalFlowError, MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
 };
+use crate::flows::FlowError;
 
 /// The browser that started every sign-in of these tests, with a stray cookie beside it.
 pub(super) fn browser() -> BrowserProofs<'static> {
@@ -27,7 +28,7 @@ pub(super) fn mails(world: &World) -> Vec<Sent> {
 async fn ask(world: &World, link: &PendingLink, email: &str) -> MailStepRequest {
     world
         .flows
-        .request_email_verification(link, browser(), email, REQUEST, &"ask")
+        .request_email_verification(link, browser(), email, &REQUEST, &"ask")
         .await
         .expect("ask")
 }
@@ -174,7 +175,7 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
                 &link,
                 BrowserProofs::new(&["other"]),
                 "fay@mail.example",
-                REQUEST,
+                &REQUEST,
                 &"ask"
             )
             .await
@@ -344,8 +345,69 @@ impl Rejection for MailStepConfirmation {
     }
 }
 
+/// The ask's link is on the configured origin the request named; with no public origin
+/// configured the ask is refused before it reads anything: the flow is not kept alive, and no
+/// link, allowance slot or mail is written.
+async fn the_ask_links_on_the_requests_origin_or_is_refused(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let link = pending(&world, "o1", "fay@mail.example").await;
+    world.flows.accounts.set_policy(flow_policy(
+        UsernamePolicy::ASCII_4_TO_16,
+        r#"["https://accounts.example.test", "https://other.example.test"]"#,
+    ));
+    let other = TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+        "https",
+        Some("other.example.test"),
+        None,
+        None,
+    );
+    assert_eq!(
+        world
+            .flows
+            .request_email_verification(&link, browser(), "fay@mail.example", &other, &"ask")
+            .await
+            .expect("ask"),
+        MailStepRequest::Sent
+    );
+    assert_eq!(
+        mails(&world)[0].origin.as_deref(),
+        Some("https://other.example.test")
+    );
+    let counts = async || {
+        let mut counts = Vec::new();
+        for table in [
+            "aster_forge_auth_verification_tokens",
+            "aster_forge_auth_verification_cooldowns",
+            "aster_forge_mail_outbox",
+        ] {
+            counts.push(scalar::<i64>(&world, format!("SELECT COUNT(*) FROM {table}")).await);
+        }
+        counts
+    };
+    let (before, untouched) = (counts().await, flow_times(&world, &link).await);
+    world
+        .flows
+        .accounts
+        .set_policy(flow_policy(UsernamePolicy::ASCII_4_TO_16, "[]"));
+    assert!(matches!(
+        world
+            .flows
+            .request_email_verification(&link, browser(), "fay@mail.example", &REQUEST, &"ask")
+            .await,
+        Err(ExternalFlowError::Flow(FlowError::NoPublicOrigin))
+    ));
+    assert_eq!(flow_times(&world, &link).await, untouched);
+    assert_eq!(counts().await, before);
+    assert_eq!(mails(&world).len(), 1);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 pub(super) async fn contract(backend: Backend) {
     Box::pin(a_confirmed_mail_creates_the_account(backend)).await;
+    Box::pin(the_ask_links_on_the_requests_origin_or_is_refused(backend)).await;
     Box::pin(an_address_with_an_account_signs_in_to_link(backend)).await;
     Box::pin(the_ask_is_refused_and_limited(backend)).await;
     Box::pin(the_confirmation_is_refused(backend)).await;

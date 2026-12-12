@@ -48,9 +48,11 @@ pub struct NewRegistration<'a> {
     pub password: &'a NewPasswordHash,
     /// Whether the account waits for activation.
     pub standing: NewStanding,
-    /// The request's origin: the activation mail of an account awaiting activation, or the
-    /// notice of a taken address, points at the public origin it names (else the first).
-    pub request: RequestOrigin<'a>,
+    /// The request's origin, from the client-address middleware: an account awaiting activation
+    /// gets its activation link on the public origin it names (else the first). A registration
+    /// awaiting activation needs one whether the address is free or taken (the taken address's
+    /// notice carries no link), so the two answer alike.
+    pub request: &'a RequestOrigin,
 }
 
 /// What [`AccountFlows::register_in`] did.
@@ -164,11 +166,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let (standing, origin) = match new.standing {
             NewStanding::AwaitingActivation => (
                 RowStanding::AwaitingActivation(policy.registration_window()),
-                Some(
-                    policy
-                        .link_origin(new.request)
-                        .ok_or(FlowError::NoPublicOrigin)?,
-                ),
+                Some(policy.link_origin(new.request)?),
             ),
             NewStanding::Assumed => (RowStanding::Assumed, None),
         };
@@ -182,18 +180,18 @@ impl<H: AccountHooks> AccountFlows<H> {
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {
                 let account = created.account();
-                // Pending only when it awaits activation, which took an origin above.
-                let then = match origin {
-                    Some(origin)
-                        if Live::of(account, created.locked_at()).registration_pending() =>
-                    {
-                        AfterRegistration::Activation(RegistrationMail {
-                            flow: MailFlow::Activation,
-                            target: Target::Account(account.id()),
-                            origin,
-                        })
+                let pending = Live::of(account, created.locked_at()).registration_pending();
+                // An account awaiting activation took an origin above; an assumed one none.
+                let then = match (origin, pending) {
+                    (Some(origin), true) => AfterRegistration::Activation(RegistrationMail {
+                        flow: MailFlow::Activation,
+                        target: Target::Account(account.id()),
+                        origin,
+                    }),
+                    (None, false) => {
+                        AfterRegistration::SignIn(FirstFactor::after_registration(account))
                     }
-                    _ => AfterRegistration::SignIn(FirstFactor::after_registration(account)),
+                    (Some(_), false) | (None, true) => return Err(FlowError::LifecycleMismatch),
                 };
                 Registration::Created { created, then }
             }
@@ -211,7 +209,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                         origin,
                     })
                 }
-                _ => Registration::EmailTaken,
+                (None, None) => Registration::EmailTaken,
+                (Some(_), None) | (None, Some(_)) => return Err(FlowError::LifecycleMismatch),
             },
         })
     }

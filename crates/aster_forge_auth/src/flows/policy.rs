@@ -5,6 +5,7 @@ use aster_forge_utils::url::{PublicOrigin, PublicSiteOrigins, RequestOrigin};
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
+use super::error::NoOrigin;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
 use crate::verification::{Allowance, CodePolicy, Lifetime, TokenTtl, VerificationPurpose};
 
@@ -133,7 +134,8 @@ pub enum PasswordSignIn {
 /// public origins mailed links point at. Change
 /// it at run time with [`super::AccountFlows::set_policy`]: every part applies from the next
 /// request (a registration, a delivery) on, while what was stored when a link was issued or an
-/// account registered (the link's expiry, [`registration_expires_at`]) stays as it was.
+/// account registered (the link's expiry, [`registration_expires_at`]) stays as it was, and so
+/// does the public origin a queued mail took at its request.
 ///
 /// [`registration_expires_at`]: crate::accounts::Account::registration_expires_at
 #[derive(Clone, Debug)]
@@ -192,10 +194,10 @@ impl FlowPolicy {
         }
     }
 
-    /// The origin the links mailed for `request` point at, fixed at the request: `None` while no
-    /// origin is configured.
-    pub(super) fn link_origin(&self, request: RequestOrigin<'_>) -> Option<PublicOrigin> {
-        self.origins.for_request(request)
+    /// The origin the links mailed for `request` point at, fixed at the request: the one it
+    /// names, else the first; [`NoOrigin`] while none is configured.
+    pub(crate) fn link_origin(&self, request: &RequestOrigin) -> Result<PublicOrigin, NoOrigin> {
+        self.origins.for_request(request).ok_or(NoOrigin)
     }
 
     /// This policy with another registration window ([`DEFAULT_REGISTRATION_WINDOW`]

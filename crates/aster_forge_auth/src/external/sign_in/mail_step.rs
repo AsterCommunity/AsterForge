@@ -178,13 +178,14 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         link: &PendingLink,
         browser: BrowserProofs<'_>,
         email: &str,
-        request: RequestOrigin<'_>,
+        request: &RequestOrigin,
         context: &H::Context,
     ) -> Result<MailStepRequest, ExternalFlowError<H::Error>> {
         let origin = self
             .accounts
+            .policy()
             .link_origin(request)
-            .ok_or(FlowError::<H::Error>::NoPublicOrigin)?;
+            .map_err(FlowError::<H::Error>::from)?;
         let Ok(address) = NormalizedEmail::parse(email) else {
             return Ok(MailStepRequest::InvalidAddress);
         };

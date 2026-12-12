@@ -38,7 +38,7 @@ pub(super) async fn an_account_renamed_meanwhile_gets_nothing(backend: Backend) 
         .expect("change the address");
     let mut running = start(worker);
     flows
-        .request_password_reset("user1@example.com", REQUEST, "request")
+        .request_password_reset("user1@example.com", &REQUEST, "request")
         .expect("queued");
     wait_for_lock_waiter(
         &world.db,
@@ -94,7 +94,7 @@ pub(super) async fn a_profile_wait_is_cancelled_at_the_deadline(backend: Backend
     let running = start(worker);
     let started = std::time::Instant::now();
     flows
-        .request_password_reset("user1@example.com", REQUEST, "request")
+        .request_password_reset("user1@example.com", &REQUEST, "request")
         .expect("queued");
     running.drain().await;
     assert!(

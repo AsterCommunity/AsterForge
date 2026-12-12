@@ -2226,22 +2226,29 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     URL carries the secret: it goes into the mail's payload, never into a log.
   - `FlowPolicy::new` takes the product's `aster_forge_utils::url::PublicSiteOrigins` (its
     `public_site_url` setting, maybe empty on a fresh install) as its last argument. Every call
-    that mails a link takes the request's `aster_forge_utils::url::RequestOrigin::new(scheme,
-    host)`: `request_password_reset`, `request_activation`, `NewRegistration::request`,
+    that mails a link takes the request's `&aster_forge_utils::url::RequestOrigin`, which the
+    client-address middleware resolves once per request (below): `request_password_reset`, `request_activation`, `NewRegistration::request`,
     `request_email_change`, `resend_email_change`, `issue_invitation_in` and the external sign-in's
     `request_email_verification`. Forge picks the configured origin it names, else the first, fixes
     it at the request (a later `set_policy` leaves a queued mail as it was), and refuses the call
     with `RequestRefused::NoPublicOrigin` / `FlowError::NoPublicOrigin`, writing nothing, while
     none is configured. Products answer that as their "public site URL required", and refuse to
     save a configuration that turns on a link mail with no origin.
-  - `aster_forge_utils::url`: `PublicSiteOrigins::for_request(RequestOrigin) -> Option<PublicOrigin>`
-    replaces `public_site_origin_for_request`; `PublicOrigin` (new) is the chosen origin. Plain
+  - `aster_forge_middleware::client_ip`: `ClientAddressMiddleware` (Actix) and `client_address`
+    (Axum) also store the request's `RequestOrigin` in its extensions, next to `ClientAddress`:
+    the connection's scheme and `Host`, or, from a trusted proxy only, its last
+    `X-Forwarded-Proto` / `X-Forwarded-Host` (`TrustedProxies::request_origin`, the type's only
+    constructor). Handlers read it with `web::ReqData<RequestOrigin>` / `Extension<RequestOrigin>`;
+    products never build it from headers (Actix `ConnectionInfo` honours forwarded headers from
+    any client).
+  - `aster_forge_utils::url`: `PublicSiteOrigins::for_request(&RequestOrigin) -> Option<PublicOrigin>`
+    replaces `public_site_origin_for_request` (default ports compare equal to none);
+    `PublicOrigin` (new) is the chosen origin. Plain
     `http://` origins are accepted (the operator's deployment, a LAN install say; the landing
     page's `POST` then carries the token in cleartext).
   - `flows::LinkPage::new(path)` is the product's page, declared as a `const` (checked: one leading
-    `/`, RFC 3986 path characters only, no `?`, `#` or `%`). `flows::LINK_PAGE_REFERRER_POLICY` is
-    the header a landing page sends; the page reads the fragment with script and submits it with
-    `POST`.
+    `/`, RFC 3986 path characters only, no `?`, `#` or `%`); the page reads the fragment with
+    script and submits it with `POST`.
   - The three link flows' `MailPolicy`s are passed as one `flows::MailPolicies { password_reset,
     activation, email_change }` (were three positional arguments of the same type, which could be
     swapped).

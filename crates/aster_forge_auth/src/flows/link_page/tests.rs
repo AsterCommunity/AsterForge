@@ -1,4 +1,5 @@
-use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
+use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::url::PublicSiteOrigins;
 
 use super::{LinkPage, link_url};
 use crate::verification::LinkSecret;
@@ -13,7 +14,13 @@ fn the_secret_is_in_the_fragment() {
     let origins: PublicSiteOrigins =
         r#"["https://Accounts.Example.test/"]"#.parse().expect("origins");
     let origin = origins
-        .for_request(RequestOrigin::new("https", "accounts.example.test"))
+        .for_request(&TrustedProxies::default().request_origin(
+            std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+            "https",
+            Some("accounts.example.test"),
+            None,
+            None,
+        ))
         .expect("origin");
     let page = LinkPage::new("/auth/reset");
     let token = "A".repeat(43);
