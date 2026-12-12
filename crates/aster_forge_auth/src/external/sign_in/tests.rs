@@ -14,12 +14,12 @@ use crate::flows::{
     FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
-use crate::stage::{Account as AccountStage, Flow, Identity};
+use crate::stage::Flow;
 use crate::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
-use crate::{AccountId, AuthConnection, AuthTxn};
+use crate::{AccountId, AuthConnection};
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::{
@@ -109,7 +109,7 @@ impl AccountHooks for Product {
 
     async fn lock_profile_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<Option<()>, Failed> {
         held_across_an_await().await;
@@ -118,7 +118,7 @@ impl AccountHooks for Product {
 
     async fn admits_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _profile: &(),
         _flow: MailFlow,
@@ -179,7 +179,7 @@ impl AccountHooks for Product {
 
     async fn remove_unactivated_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<ExpiredRegistration, Failed> {
         held_across_an_await().await;
@@ -188,7 +188,7 @@ impl AccountHooks for Product {
 
     async fn remove_credentials_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
@@ -197,7 +197,7 @@ impl AccountHooks for Product {
 
     async fn account_deleted_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
@@ -206,7 +206,7 @@ impl AccountHooks for Product {
 
     async fn admits_new_address_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _address: &NormalizedEmail,
     ) -> Result<bool, Failed> {
@@ -216,7 +216,7 @@ impl AccountHooks for Product {
 
     async fn account_created_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         account: &Account,
         display_name: Option<&str>,
         _context: &&'static str,
@@ -236,7 +236,7 @@ impl AccountHooks for Product {
 
     async fn account_recovered_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _credentials_removed: bool,
     ) -> Result<(), Failed> {
@@ -246,7 +246,7 @@ impl AccountHooks for Product {
 
     async fn email_code_factor_in(
         &self,
-        _txn: &AuthTxn<'_, Flow>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<bool, Failed> {
         held_across_an_await().await;

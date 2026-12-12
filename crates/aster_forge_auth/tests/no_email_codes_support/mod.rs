@@ -8,7 +8,6 @@ use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::Arc;
 
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::AuthTxn;
 use aster_forge_auth::accounts::{Account, AdminActor};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
@@ -19,7 +18,6 @@ use aster_forge_auth::flows::{
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
-use aster_forge_auth::stage::{Account as AccountStage, Flow, Identity, Mfa};
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
@@ -62,7 +60,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn lock_profile_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<Option<()>, Never>> + Send {
         std::future::ready(Ok(None))
@@ -70,7 +68,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn admits_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _profile: &(),
         _flow: MailFlow,
@@ -92,7 +90,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn remove_unactivated_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<ExpiredRegistration, Never>> + Send {
         std::future::ready(Ok(ExpiredRegistration::Keep))
@@ -100,7 +98,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn remove_credentials_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<(), Never>> + Send {
         std::future::ready(Ok(()))
@@ -108,7 +106,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn account_deleted_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<(), Never>> + Send {
         std::future::ready(Ok(()))
@@ -116,7 +114,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn admits_new_address_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _address: &NormalizedEmail,
     ) -> impl Future<Output = Result<bool, Never>> + Send {
@@ -125,7 +123,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn account_created_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _display_name: Option<&str>,
         _context: &(),
@@ -135,7 +133,7 @@ impl AccountHooks for NoEmailCodes {
 
     fn account_recovered_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _credentials_removed: bool,
     ) -> impl Future<Output = Result<(), Never>> + Send {
@@ -145,7 +143,7 @@ impl AccountHooks for NoEmailCodes {
     /// No account of this product has email codes.
     fn email_code_factor_in(
         &self,
-        _txn: &AuthTxn<'_, Flow>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<bool, Never>> + Send {
         std::future::ready(Ok(false))
@@ -249,10 +247,14 @@ pub async fn flows(
 
 /// The second-factor step as a product runs it: whether email codes are a second factor of the
 /// account (here never), then `MfaStore::second_factor_in`.
-pub async fn second_factor_in<'t, P: SignInPurpose>(
+pub async fn second_factor_in<
+    't,
+    S: aster_forge_auth::Precedes<aster_forge_auth::stage::Mfa>,
+    P: SignInPurpose,
+>(
     flows: &AccountFlows<NoEmailCodes>,
     mfa: &MfaStore,
-    pending: PendingSignIn<'t, Flow, P>,
+    pending: PendingSignIn<'t, S, P>,
     input: P::Input<'_>,
     budget: &SecondFactorBudget,
 ) -> Result<SignInDecision<'t, P>, MfaStoreError> {
@@ -261,7 +263,7 @@ pub async fn second_factor_in<'t, P: SignInPurpose>(
         Err(FlowError::Hook(never)) => match never {},
         Err(error) => panic!("email codes: {error}"),
     };
-    mfa.second_factor_in(pending.advance::<Mfa>(), input, budget, &email_codes)
+    mfa.second_factor_in(pending, input, budget, &email_codes)
         .await
 }
 

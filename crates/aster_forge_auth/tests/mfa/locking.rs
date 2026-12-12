@@ -74,8 +74,8 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
     let mut confirmation = tokio::spawn({
         let (store, waiter) = (waiting, waiter.clone());
         async move {
-            in_txn!(store, &waiter, ALICE, |auth| store
-                .confirm_totp_in(auth, &budget, &code))
+            enrol!(store, &waiter, ALICE, |held| store
+                .confirm_totp_in(held, &budget, &code))
         }
     });
     tokio::select! {
@@ -137,8 +137,8 @@ pub(super) async fn a_first_enrolment_reads_the_clock_after_its_insert(backend: 
     let mut staging = tokio::spawn({
         let (store, waiter) = (store.clone(), waiter.clone());
         async move {
-            in_txn!(store, &waiter, ALICE, |auth| store
-                .stage_totp_in(auth, "Aster", "alice"))
+            enrol!(store, &waiter, ALICE, |held| store
+                .stage_totp_in(held, "Aster", "alice"))
         }
     });
     wait_for_lock_waiter(&db, &[session], &mut staging, "stage waits").await;
@@ -169,8 +169,8 @@ pub(super) async fn recovery_codes_alone_are_no_totp_factor(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     assert_eq!(codes.codes().len(), 2);
     assert_eq!(
@@ -298,7 +298,6 @@ pub(super) async fn the_spent_step_is_bound_to_the_secret_read(backend: Backend)
                 else {
                     panic!("the account may sign in");
                 };
-                let pending = pending.advance::<aster_forge_auth::stage::Flow>();
                 let txn = pending.auth().transaction();
                 let replace = async {
                     let paused = matched.reached().await.expect("the code matched");

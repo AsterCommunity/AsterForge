@@ -2341,6 +2341,23 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
 
+- **Product code never names a lock stage (breaking, #704)** — every `AccountHooks` hook that
+  gets the transaction takes `TransactionRef<'_>` instead of `&AuthTxn<'_, AccountStage>` /
+  `Identity` / `Flow` (the hooks run only the product's SQL, under the locks their docs name).
+  The entries a product calls take the witness as the product holds it and move the lock order
+  on themselves: `NoSecondFactors::sign_in`, `MfaStore::second_factor_in` and
+  `AccountFlows::email_codes_in` take the pending sign-in as `lock_first_factor` or
+  `continue_sign_in` returns it; `MfaStore::stage_totp_in`, `confirm_totp_in` and
+  `replace_recovery_codes_in` take the account's `Held` (as `lock_session(..).into_held()` gives
+  it) and return the advanced `Held` with their answer, for the product's own writes after them;
+  `ExternalIdentityStore::unlink_in` takes the `Held` by value; `delete_for_provider_in` takes
+  the transaction's witness by value (delete the product's provider row first);
+  `ExternalIdentityStore::delete_account_in(txn, account)` takes `TransactionRef` and the
+  account's id, only from `remove_credentials_in`. `PendingSignIn::auth()` is available at
+  every stage. `advance` stays public for Forge's stores and their tests; no product calls it.
+  Product adoption: drop every `advance::<…>()` and `stage::` import, and write the hooks with
+  `TransactionRef`.
+
 - **One administrator hook (breaking, #721)** — `AccountHooks::may_delete_in` and
   `may_release_name_in` are removed; `may_administer_in(txn: TransactionRef<'_>, actor:
   AdminActor, request: AdminRequest<'_>)` decides every administrator's request, so a product

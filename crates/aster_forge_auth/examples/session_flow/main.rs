@@ -18,7 +18,6 @@ use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
-use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
     JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes,
 };
@@ -111,10 +110,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             return Err("refused".into());
         };
-        let Some(signed_in) = no_second
-            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
-            .await?
-        else {
+        let Some(signed_in) = no_second.sign_in(pending, SecondFactorInput::None).await? else {
             return Err("a second factor is needed".into());
         };
         let (_held, issued) = sessions.issue_in(signed_in, LIFETIMES).await?;

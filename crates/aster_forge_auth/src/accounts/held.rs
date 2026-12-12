@@ -43,7 +43,8 @@ impl<'t, S> Held<'t, S> {
         &self.auth
     }
 
-    /// Moves forward to stage `Next` ([`AuthTxn::advance`]).
+    /// Moves forward to stage `Next` ([`AuthTxn::advance`]): for Forge's stores and their tests,
+    /// no product calls it (#704).
     pub fn advance<Next>(self) -> Held<'t, Next>
     where
         S: Precedes<Next>,
@@ -216,7 +217,8 @@ impl<'t> AdminHeld<'t> {
 }
 
 impl<'t, S> AdminHeld<'t, S> {
-    /// Moves forward to stage `Next` ([`AuthTxn::advance`]).
+    /// Moves forward to stage `Next` ([`AuthTxn::advance`]): for Forge's stores and their tests,
+    /// no product calls it (#704).
     pub fn advance<Next>(self) -> AdminHeld<'t, Next>
     where
         S: Precedes<Next>,

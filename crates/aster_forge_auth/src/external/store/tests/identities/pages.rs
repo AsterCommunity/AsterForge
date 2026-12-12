@@ -177,15 +177,16 @@ pub(super) async fn deletes_replace_the_cascades(backend: Backend) {
     let bob_mirror = linked(&db, &store, BOB, MIRROR, (ISSUER, "b2")).await;
     let accounts = accounts_of(&db).await;
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = hold(&accounts, auth, ALICE).await.advance::<Identity>();
-        store.delete_account_in(held.auth()).await
+        let held = hold(&accounts, auth, ALICE).await;
+        store
+            .delete_account_in(held.auth().transaction(), held.account().id())
+            .await
     })
     .await;
     assert_eq!(removed.expect("delete account"), 2);
     assert_eq!(row_count(&db).await, 2);
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let anonymous: AuthTxn<'_, Identity, NoAccount> = auth.advance();
-        store.delete_for_provider_in(&anonymous, GITHUB).await
+        store.delete_for_provider_in(auth, GITHUB).await
     })
     .await;
     assert_eq!(removed.expect("delete provider"), 1);

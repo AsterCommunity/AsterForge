@@ -9,11 +9,9 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
+use crate::AccountId;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
-use crate::stage::Account as AccountStage;
-use crate::stage::Identity as IdentityStage;
 use crate::verification::LinkSecret;
-use crate::{AccountId, AuthTxn};
 use aster_forge_db::transaction::TransactionRef;
 
 /// The flow a deferred request runs.
@@ -478,8 +476,12 @@ pub enum AdminRequest<'a> {
 /// The product's part of the account flows. No method has a default body; an error rolls the
 /// whole delivery back.
 ///
+/// Every hook that gets the transaction gets it as a `TransactionRef`, for the product's own SQL
+/// only: Forge already holds the locks each hook's doc names, in Forge's lock order, and the
+/// product never names a lock stage (#704).
+///
 /// Under the account's lock, in this order: [`Self::lock_profile_in`] and [`Self::admits_in`]
-/// read the product's rows at the `Account` stage, in the transaction; then, after the allowance
+/// read the product's rows, in the transaction; then, after the allowance
 /// and the link, [`Self::flow_mail`] and [`Self::flow_audit`] compose the outbox row and the
 /// audit row (unless the product's audit scope declines it), which Forge writes in the same
 /// transaction (`aster_forge_mail` and `aster_forge_audit`). The activation writes its events
@@ -489,7 +491,7 @@ pub enum AdminRequest<'a> {
 /// the product's own rows: the whole delivery must end within the policy's
 /// [`DeliveryDeadline`](super::DeliveryDeadline), or it is rolled back and dropped.
 ///
-/// One hook writes in the transaction: [`Self::remove_unactivated_in`], at the `Account` stage of
+/// One hook writes in the transaction: [`Self::remove_unactivated_in`], under the account's lock in
 /// the removal of an account that never activated, removes the product's rows keyed to the
 /// account, which only the product can find.
 ///
@@ -510,7 +512,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// is none, and nothing is mailed.
     fn lock_profile_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<Option<Self::Profile>, Self::Error>> + Send;
 
@@ -520,7 +522,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// whether it goes.
     fn admits_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         profile: &Self::Profile,
         flow: MailFlow,
@@ -570,7 +572,7 @@ pub trait AccountHooks: Send + Sync + 'static {
 
     /// Removes the product's rows of an account that never activated, before Forge deletes the
     /// account in the same transaction ([`AccountFlows::delete_unactivated`](super::AccountFlows::delete_unactivated)),
-    /// at the `Account` stage. Delete, or detach, every row keyed to the account (keys into the
+    /// under the account's lock. Delete, or detach, every row keyed to the account (keys into the
     /// account table are `RESTRICT`): its profile row and anything else of the product's; write
     /// nothing new. Async, with the transaction, because only the product knows its own rows; it
     /// runs within the removal's deadline (the policy's
@@ -580,16 +582,17 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// activation link is mailed or accepted any more; an administrator activates or deletes it.
     fn remove_unactivated_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<ExpiredRegistration, Self::Error>> + Send;
 
     /// Removes what gives access to `account` without a sign-in, when a password reset of an
-    /// unproven account completes, in its transaction at the last stage of the lock order
-    /// (`Identity`): sessions of the product's own kinds (Drive: WOPI sessions, upload links;
-    /// Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords, and the account's external
-    /// identities (`external::store::ExternalIdentityStore::delete_account_in`, which takes this
-    /// stage). Not its second factors, which stay. Also any change of the account the product keeps
+    /// unproven account completes, in its transaction, after every Forge lock of it (the last
+    /// stage of Forge's lock order): sessions of the product's own kinds (Drive: WOPI sessions,
+    /// upload links; Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords, and the
+    /// account's external identities (`external::store::ExternalIdentityStore::delete_account_in`
+    /// with this transaction and `account.id()`: only from this hook, under the lock Forge
+    /// holds here). Not its second factors, which stay. Also any change of the account the product keeps
     /// pending in its own tables. Forge has already ended its own sessions (the session version),
     /// cleared the pending address and deleted every link and code of the account, on every
     /// reset. Async, with the transaction, because only the product knows its rows; it runs
@@ -601,13 +604,13 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// before the profile, say): delete such a row by its own key, or leave it to a task.
     fn remove_credentials_in(
         &self,
-        txn: &AuthTxn<'_, IdentityStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// An administrator deletes `account`
-    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), at the last
-    /// stage of the lock order, after Forge's rows of it and the product's credentials
+    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), after every
+    /// Forge lock of it, after Forge's rows of it and the product's credentials
     /// ([`Self::remove_credentials_in`]) are gone and before its row is marked deleted: revoke
     /// public access (Drive's shares, Yggdrasil's public texture URLs) and insert the product's
     /// purge task, in this transaction, so the task and the deletion commit together, or neither
@@ -618,7 +621,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// applies.
     fn account_deleted_in(
         &self,
-        txn: &AuthTxn<'_, IdentityStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
@@ -627,14 +630,14 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// under the account's lock. `false` refuses it, with nothing written but the audit.
     fn admits_new_address_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         address: &NormalizedEmail,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// A password reset completed for `account`
     /// ([`AccountFlows::confirm_password_reset`](super::AccountFlows::confirm_password_reset)),
-    /// at the last stage of the lock order, after Forge cleared what it keeps (every other link
+    /// after every Forge lock of it, after Forge cleared what it keeps (every other link
     /// and code, the pending address) and, for an unproven account, after
     /// [`Self::remove_credentials_in`] (`credentials_removed`): clear the product's own pending
     /// changes started before the reset (its own email-change rows, say), so nothing an intruder
@@ -642,13 +645,13 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// [`Self::remove_credentials_in`] applies.
     fn account_recovered_in(
         &self,
-        txn: &AuthTxn<'_, IdentityStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         credentials_removed: bool,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Whether email codes are a second factor of `account` (feature `mfa`): the product's
-    /// per-account setting, read under the account's lock at the `Flow` stage of a sign-in
+    /// per-account setting, read under the account's lock during a sign-in
     /// ([`AccountFlows::email_codes_in`](super::AccountFlows::email_codes_in),
     /// [`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)). Forge asks
     /// only for an account whose address is assumed or proven: a code never goes to an address
@@ -658,7 +661,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     #[cfg(feature = "mfa")]
     fn email_code_factor_in(
         &self,
-        txn: &AuthTxn<'_, crate::stage::Flow>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
@@ -667,7 +670,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// the provider's `display_name` if it reported one. Called before the identity is linked.
     fn account_created_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         display_name: Option<&str>,
         context: &Self::Context,

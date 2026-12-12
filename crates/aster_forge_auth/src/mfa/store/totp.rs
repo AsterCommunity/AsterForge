@@ -10,10 +10,11 @@ use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _};
 use zeroize::Zeroizing;
 
-use crate::AuthTxn;
+use crate::accounts::Held;
 use crate::mfa::budget::SecondFactorBudget;
 use crate::mfa::totp::{TotpSecret, matching_step, parse_code, provisioning_uri};
 use crate::stage::Mfa;
+use crate::{AuthTxn, Precedes};
 
 use super::entity::totp_factor;
 use super::error::database;
@@ -100,14 +101,16 @@ impl MfaStore {
     /// [`MfaStoreError::InvalidEntry`] for an empty label, one with a colon or one over
     /// [`MAX_TOTP_LABEL_BYTES`], checked before anything is read; [`MfaStoreError::Clock`],
     /// [`MfaStoreError::Sealing`] and [`MfaStoreError::Database`].
-    pub async fn stage_totp_in(
+    pub async fn stage_totp_in<'t, S: Precedes<Mfa>>(
         &self,
-        txn: &AuthTxn<'_, Mfa>,
+        held: Held<'t, S>,
         issuer: &str,
         account_label: &str,
-    ) -> Result<TotpEnrollment> {
+    ) -> Result<(Held<'t, Mfa>, TotpEnrollment)> {
         check_label(MfaField::Issuer, issuer)?;
         check_label(MfaField::AccountLabel, account_label)?;
+        let held = held.advance::<Mfa>();
+        let txn = held.auth();
         let account = txn.account();
         let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;
@@ -133,11 +136,12 @@ impl MfaStore {
             .exec(db)
             .await
             .map_err(database)?;
-        Ok(TotpEnrollment {
+        let enrollment = TotpEnrollment {
             secret_base32: secret.to_base32(),
             provisioning_uri: provisioning_uri(&secret, issuer, account_label),
             expires_at,
-        })
+        };
+        Ok((held, enrollment))
     }
 
     /// Confirms the staged secret with a code from the authenticator: on
@@ -152,12 +156,14 @@ impl MfaStore {
     /// [`MfaStoreError::SecretUnreadable`], [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`]. The attempt stays counted; return the error from the
     /// transaction callback so the transaction rolls back.
-    pub async fn confirm_totp_in(
+    pub async fn confirm_totp_in<'t, S: Precedes<Mfa>>(
         &self,
-        txn: &AuthTxn<'_, Mfa>,
+        held: Held<'t, S>,
         budget: &SecondFactorBudget,
         code: &str,
-    ) -> Result<SecondFactorOutcome> {
+    ) -> Result<(Held<'t, Mfa>, SecondFactorOutcome)> {
+        let held = held.advance::<Mfa>();
+        let txn = held.auth();
         let account_id = txn.account().get();
         let checked = async {
             let account = txn.account();
@@ -214,7 +220,8 @@ impl MfaStore {
             Ok(outcome(updated.rows_affected))
         }
         .await;
-        logged_outcome("confirm_totp", account_id, checked)
+        let outcome = logged_outcome("confirm_totp", account_id, checked)?;
+        Ok((held, outcome))
     }
 
     /// Checks a TOTP code against the account's active secret and spends its step.

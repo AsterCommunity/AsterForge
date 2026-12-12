@@ -242,17 +242,27 @@ macro_rules! in_txn {
     }};
 }
 
-/// A probe for "an error writes nothing": runs one MFA operation like [`in_txn!`] but commits
-/// whatever it answered, so anything the store wrote before failing would stay and the caller's
-/// read afterwards would see it. Evaluates to the operation's result.
-macro_rules! committed {
-    ($stores:expr, $db:expr, $account:expr, |$auth:ident| $body:expr) => {{
+/// Runs one enrolment entry (`stage_totp_in`, `confirm_totp_in`, `replace_recovery_codes_in`)
+/// like [`in_txn!`], on the account's lock as a product holds it: the entry moves to the MFA stage
+/// itself (#704). Evaluates to its answer.
+macro_rules! enrol {
+    ($stores:expr, $db:expr, $account:expr, |$held:ident| $body:expr) => {{
         with_transaction(&AuthConnection::new($db), async |auth| {
-            let held = hold(&$stores.accounts, auth, $account)
-                .await
-                .advance::<Mfa>();
-            let $auth = held.auth();
-            Ok::<_, aster_forge_db::DbError>($body.await)
+            let $held = hold(&$stores.accounts, auth, $account).await;
+            $body.await.map(|(_, answer)| answer)
+        })
+        .await
+    }};
+}
+
+/// A probe for "an error writes nothing": runs one enrolment entry like [`enrol!`] but commits
+/// whatever it answered, so anything the store wrote before failing would stay and the caller's
+/// read afterwards would see it. Evaluates to the entry's answer.
+macro_rules! enrol_committed {
+    ($stores:expr, $db:expr, $account:expr, |$held:ident| $body:expr) => {{
+        with_transaction(&AuthConnection::new($db), async |auth| {
+            let $held = hold(&$stores.accounts, auth, $account).await;
+            Ok::<_, aster_forge_db::DbError>($body.await.map(|(_, answer)| answer))
         })
         .await
         .expect("commit")
@@ -295,8 +305,8 @@ async fn import(
 }
 
 async fn stage(db: &DatabaseConnection, store: &Stores, account: AccountId) -> TotpEnrollment {
-    in_txn!(store, db, account, |auth| store
-        .stage_totp_in(auth, "Aster", "alice"))
+    enrol!(store, db, account, |held| store
+        .stage_totp_in(held, "Aster", "alice"))
     .expect("stage")
 }
 
@@ -307,8 +317,8 @@ async fn confirm(
     budget: &SecondFactorBudget,
     code: &str,
 ) -> SecondFactorOutcome {
-    in_txn!(store, db, account, |auth| store
-        .confirm_totp_in(auth, budget, code))
+    enrol!(store, db, account, |held| store
+        .confirm_totp_in(held, budget, code))
     .expect("confirm")
 }
 
@@ -540,9 +550,13 @@ struct Stores {
 
 impl Stores {
     /// The second-factor step of `pending`, as a product runs it.
-    async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
+    async fn step<
+        't,
+        S: aster_forge_auth::Precedes<aster_forge_auth::stage::Mfa>,
+        P: aster_forge_auth::sign_in::SignInPurpose,
+    >(
         &self,
-        pending: aster_forge_auth::sign_in::PendingSignIn<'t, aster_forge_auth::stage::Flow, P>,
+        pending: aster_forge_auth::sign_in::PendingSignIn<'t, S, P>,
         input: P::Input<'_>,
         budget: &SecondFactorBudget,
     ) -> Result<SignInDecision<'t, P>, MfaStoreError> {

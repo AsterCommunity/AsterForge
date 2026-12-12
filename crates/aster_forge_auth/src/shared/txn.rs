@@ -368,7 +368,8 @@ impl<'t> AuthTxn<'t, Open, NoAccount> {
 
 impl<'t, S, H> AuthTxn<'t, S, H> {
     /// Moves forward to stage `Next`. The transaction can never return to `S` or an
-    /// earlier stage.
+    /// earlier stage. For Forge's stores and their tests: no product calls it (#704), every entry
+    /// a product calls takes the witness as the product holds it and moves on itself.
     pub fn advance<Next>(self) -> AuthTxn<'t, Next, H>
     where
         S: Precedes<Next>,

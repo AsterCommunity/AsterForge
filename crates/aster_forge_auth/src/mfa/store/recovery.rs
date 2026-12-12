@@ -4,11 +4,12 @@ use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, Set};
 
-use crate::AuthTxn;
+use crate::accounts::Held;
 use crate::mfa::budget::SecondFactorBudget;
 use crate::mfa::recovery::{RecoveryCodeHash, RecoveryCodes};
 use crate::shared::setting::RecoveryCodeCount;
 use crate::stage::Mfa;
+use crate::{AuthTxn, Precedes};
 
 #[cfg(doc)]
 use super::MfaStoreError;
@@ -37,11 +38,13 @@ impl MfaStore {
     ///
     /// [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`].
-    pub async fn replace_recovery_codes_in(
+    pub async fn replace_recovery_codes_in<'t, S: Precedes<Mfa>>(
         &self,
-        txn: &AuthTxn<'_, Mfa>,
+        held: Held<'t, S>,
         count: RecoveryCodeCount,
-    ) -> Result<RecoveryCodes> {
+    ) -> Result<(Held<'t, Mfa>, RecoveryCodes)> {
+        let held = held.advance::<Mfa>();
+        let txn = held.auth();
         let account = txn.account();
         let db = &txn.transaction();
         let factor = ensure_factor(db, account).await?;
@@ -68,7 +71,7 @@ impl MfaStore {
         .exec(db)
         .await
         .map_err(database)?;
-        Ok(codes)
+        Ok((held, codes))
     }
 
     /// Consumes one of the account's recovery codes. One attempt of `budget` is taken first.

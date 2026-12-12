@@ -5,6 +5,7 @@ use std::time::Duration;
 use super::email_codes::Offered;
 use super::purpose::Plan;
 use super::{EmailCodes, NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
+use crate::Precedes;
 use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
 use crate::stage::Mfa;
 use aster_forge_db::lock::LockedOne;
@@ -96,13 +97,15 @@ impl MfaStore {
     /// [`MfaStoreError::Clock`](crate::mfa::MfaStoreError::Clock) and
     /// [`MfaStoreError::Database`](crate::mfa::MfaStoreError::Database) (the factor row's lock
     /// included). Return the error from the callback so the transaction rolls back.
-    pub async fn second_factor_in<'t, P: SignInPurpose>(
+    pub async fn second_factor_in<'t, S: Precedes<Mfa>, P: SignInPurpose>(
         &self,
-        mut pending: PendingSignIn<'t, Mfa, P>,
+        pending: PendingSignIn<'t, S, P>,
         input: P::Input<'_>,
         budget: &SecondFactorBudget,
         email_codes: &EmailCodes<'_>,
     ) -> Result<SignInDecision<'t, P>> {
+        // Forge moves to its own stage: the product passes the sign-in as it holds it.
+        let mut pending = pending.advance::<Mfa>();
         // Bound to this sign-in, offered or not: another's answer is a product bug, not "none".
         let email_codes = email_codes
             .for_sign_in(pending.account().id(), pending.id())

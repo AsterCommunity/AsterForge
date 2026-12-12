@@ -49,13 +49,12 @@ use aster_forge_auth::flows::{
     PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
-use aster_forge_auth::stage::Account as AccountStage;
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
     CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenKeys, TokenTtl,
     VerificationSubject,
 };
-use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection};
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
 use aster_forge_crypto::{

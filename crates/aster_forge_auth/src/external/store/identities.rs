@@ -1,11 +1,12 @@
 //! [`ExternalIdentityStore`]: reads and deletes of linked external identities (public), and the
 //! kernel's link and sign-in (crate-private, in [`link`]).
 
+use crate::accounts::Held;
 use crate::stage::Identity;
-use crate::{AccountId, AuthTxn};
+use crate::{AccountId, AuthTxn, Precedes};
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
-use aster_forge_db::transaction::with_read_snapshot;
+use aster_forge_db::transaction::{TransactionRef, with_read_snapshot};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -292,19 +293,22 @@ impl ExternalIdentityStore {
         .await
     }
 
-    /// Unlinks the identity `identity` from the account the transaction holds. Returns whether
-    /// it was linked to that account; an identity of another account is left alone. Whether
-    /// the account keeps another way to sign in is the product's rule.
+    /// Unlinks the identity `identity` from the account `held` locks (as `lock_session` gives it:
+    /// Forge moves to the identity stage itself). Returns whether it was linked to that account;
+    /// an identity of another account is left alone. Whether the account keeps another way to
+    /// sign in is the product's rule.
     ///
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the transaction
     /// callback so the transaction rolls back.
-    pub async fn unlink_in(
+    pub async fn unlink_in<S: Precedes<Identity>>(
         &self,
-        txn: &AuthTxn<'_, Identity>,
+        held: Held<'_, S>,
         identity: IdentityId,
     ) -> Result<bool> {
+        let held = held.advance::<Identity>();
+        let txn = held.auth();
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: one identity by id and account"
@@ -326,37 +330,48 @@ impl ExternalIdentityStore {
         Ok(unlinked)
     }
 
-    /// Deletes every identity of the account the transaction holds, for the product's account
-    /// deletion, in its transaction. Returns how many it deleted. (Pending sign-ins name no
-    /// account: nothing of them is the account's.)
+    /// Deletes every identity of `account`, in the transaction `txn` of the product's
+    /// `AccountHooks::remove_credentials_in`, and only there: that hook runs after every Forge
+    /// lock of the account, at the identity stage, so the transaction is all it needs (#704).
+    /// Returns how many it deleted. (Pending sign-ins name no account: nothing of them is the
+    /// account's.)
     ///
     /// # Errors
     ///
-    /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
-    pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Identity>) -> Result<u64> {
+    /// [`super::ExternalAuthStoreError::Database`]; return it from the hook.
+    pub async fn delete_account_in(
+        &self,
+        txn: TransactionRef<'_>,
+        account: AccountId,
+    ) -> Result<u64> {
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: several rows: an account's identities"
         )]
         let removed = identity::Entity::delete_many()
-            .filter(identity::Column::AccountId.eq(txn.account().get()))
-            .exec(&txn.transaction())
+            .filter(identity::Column::AccountId.eq(account.get()))
+            .exec(&txn)
             .await
             .map_err(database)?;
         Ok(removed.rows_affected)
     }
 
     /// Deletes every identity linked through `provider`, for the product's provider deletion,
-    /// in its transaction (which holds no account). Returns how many it deleted.
+    /// in its transaction (which holds no account), taken as the product holds it: Forge moves
+    /// to the identity stage itself (#704). Delete the product's provider row first, as the
+    /// transaction's first statement: that takes the provider's row before the identities, in
+    /// the order a sign-in through the provider takes them (the row, then the identities).
+    /// Returns how many it deleted.
     ///
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
-    pub async fn delete_for_provider_in<H>(
+    pub async fn delete_for_provider_in<S: Precedes<Identity>, H>(
         &self,
-        txn: &AuthTxn<'_, Identity, H>,
+        auth: AuthTxn<'_, S, H>,
         provider: ProviderId,
     ) -> Result<u64> {
+        let txn = auth.advance::<Identity>();
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: several rows: a provider's identities"
