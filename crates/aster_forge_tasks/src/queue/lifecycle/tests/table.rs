@@ -193,10 +193,25 @@ fn cancellation() {
         }
     );
     assert_eq!(effects.outcome, None);
+    // A queued task is not finished here: a consumer claims it at once and finishes it.
     let (state, effects) =
         applied(queued(TaskPhase::Pending { due: at(9) }).next(&TaskEvent::RequestCancel, at(5)));
-    assert_eq!(state.phase, TaskPhase::Canceled { finished_at: at(5) });
-    assert_eq!(effects.outcome, Some(TaskOutcome::Canceled));
+    assert_eq!(
+        state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(5)
+        }
+    );
+    assert_eq!(effects.outcome, None);
+    assert_eq!(effects.notify, TaskNotify::Consumers);
+    let (claimed, _) = applied(state.next(&TaskEvent::Claim { lease_ttl: LEASE }, at(5)));
+    assert_eq!(
+        claimed.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(65)
+        },
+        "claimable at the request's own time, to be finished"
+    );
     assert_eq!(
         refused(canceling().next(&TaskEvent::RequestCancel, at(5))),
         TaskRefusal::AlreadyRequested
@@ -205,6 +220,57 @@ fn cancellation() {
         refused(
             queued(TaskPhase::Succeeded { finished_at: at(0) })
                 .next(&TaskEvent::RequestCancel, at(5))
+        ),
+        TaskRefusal::Finished
+    );
+}
+
+#[test]
+fn failed_finishes() {
+    let finish_failed = |token, budget| TaskEvent::FinishFailed {
+        token,
+        max_attempts: max(budget),
+        retry_delay: Duration::from_secs(30),
+    };
+    let (state, effects) = applied(processing().next(&finish_failed(token(3), 3), at(5)));
+    assert_eq!(state.phase, TaskPhase::Retry { due: at(35) });
+    assert_eq!(state.attempts, 2);
+    assert_eq!(effects.lease, TaskLeaseEffect::Ended);
+    assert_eq!(effects.notify, TaskNotify::Consumers);
+    assert_eq!(effects.quarantine, TaskQuarantine::No);
+    assert_eq!(effects.outcome, None);
+
+    let (state, effects) = applied(canceling().next(&finish_failed(token(3), 3), at(5)));
+    assert_eq!(
+        state.phase,
+        TaskPhase::Canceling {
+            lease_expires_at: at(35)
+        },
+        "a requested cancellation stays requested, for the next claim to finish"
+    );
+    assert_eq!(effects.quarantine, TaskQuarantine::No);
+
+    // The budget: below it the task waits for its next claim; reaching it sets the task aside.
+    let spent = |attempts| TaskState {
+        attempts,
+        ..processing()
+    };
+    let (state, effects) = applied(spent(1).next(&finish_failed(token(3), 3), at(5)));
+    assert_eq!(state.attempts, 2);
+    assert_eq!(effects.quarantine, TaskQuarantine::No);
+    let (state, effects) = applied(spent(2).next(&finish_failed(token(3), 3), at(5)));
+    assert_eq!(state.attempts, 3);
+    assert_eq!(effects.quarantine, TaskQuarantine::SetAside);
+    assert_eq!(effects.notify, TaskNotify::Nobody, "nothing to claim");
+
+    assert_eq!(
+        refused(processing().next(&finish_failed(token(0), 3), at(5))),
+        TaskRefusal::Stale
+    );
+    assert_eq!(
+        refused(
+            queued(TaskPhase::Succeeded { finished_at: at(0) })
+                .next(&finish_failed(token(3), 3), at(5))
         ),
         TaskRefusal::Finished
     );

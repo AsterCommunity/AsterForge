@@ -164,6 +164,14 @@ impl TaskView {
     pub const fn started_at(&self) -> Option<DateTime<Utc>> {
         self.0.row.started_at
     }
+
+    /// When the task was set aside because finishing it (its outcome with the kind's
+    /// `on_finished_in`) failed on every attempt: no consumer claims it again, its hook does
+    /// not run again, and no purge deletes it; [`Self::error`] holds the hook's last error.
+    #[must_use]
+    pub const fn quarantined_at(&self) -> Option<DateTime<Utc>> {
+        self.0.row.quarantined_at
+    }
 }
 
 /// `json` decoded as `T`, or the `field` that does not decode.

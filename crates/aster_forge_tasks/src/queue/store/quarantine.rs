@@ -1,4 +1,8 @@
-//! Rows the store cannot read, set aside by a flag of their own (`quarantined_at`).
+//! Rows set aside by a flag of their own (`quarantined_at`, with its reason in
+//! `quarantined_for`): rows the store cannot read ([`Quarantine::Unreadable`], below), and tasks
+//! whose finish failed on every attempt ([`Quarantine::Finish`], set by the executor on the
+//! lifecycle's [`TaskQuarantine::SetAside`](crate::TaskQuarantine::SetAside); claims skip them,
+//! purges never delete them, the recheck leaves them, and they stay listed).
 //!
 //! A claim or a purge that locks a candidate row and cannot decode it (a value the lifecycle does
 //! not know, or one the driver cannot read into its column's type) marks it quarantined by id, in
@@ -20,14 +24,43 @@ use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{
-    ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
+    ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, QueryOrder as _,
+    QuerySelect as _,
 };
 
 use super::entity::task::{Column, Entity};
 use super::row::StoredTask;
 use super::{Result, database};
+
+/// Why a row is set aside, as `quarantined_for` stores it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Quarantine {
+    /// The row does not decode: a purge's recheck clears the mark once it does.
+    Unreadable,
+    /// Finishing the task (its outcome with the kind's `on_finished_in`) failed on every
+    /// attempt: it decodes, and only an operator clears the mark.
+    Finish,
+}
+
+impl Quarantine {
+    /// The stored value.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unreadable => "unreadable",
+            Self::Finish => "finish",
+        }
+    }
+
+    /// The columns that set a row aside at `now` for this reason.
+    pub(crate) fn columns(self, now: DateTime<Utc>) -> [(Column, SimpleExpr); 2] {
+        [
+            (Column::QuarantinedAt, Expr::value(Some(now))),
+            (Column::QuarantinedFor, Expr::value(Some(self.as_str()))),
+        ]
+    }
+}
 
 /// Quarantined rows one purge rechecks, at most.
 pub(super) const RECHECK_BATCH: u64 = 256;
@@ -46,9 +79,11 @@ pub(super) async fn quarantine(
         clippy::disallowed_methods,
         reason = "one task row by its primary key, which the caller's read locked"
     )]
-    let update = Entity::update_many();
+    let mut update = Entity::update_many();
+    for (column, value) in Quarantine::Unreadable.columns(now) {
+        update = update.col_expr(column, value);
+    }
     update
-        .col_expr(Column::QuarantinedAt, Expr::value(Some(now)))
         .filter(Column::Id.eq(id))
         .exec(txn)
         .await
@@ -76,6 +111,12 @@ pub(super) async fn recheck(
         .column(Column::Id)
         .filter(Column::Namespace.eq(namespace.as_str()))
         .filter(Column::QuarantinedAt.is_not_null())
+        // A row set aside for its finish decodes: only an operator readmits it.
+        .filter(
+            Condition::any()
+                .add(Column::QuarantinedFor.is_null())
+                .add(Column::QuarantinedFor.ne(Quarantine::Finish.as_str())),
+        )
         .filter(Column::Id.gt(after))
         .order_by_asc(Column::Id)
         .limit(RECHECK_BATCH)
@@ -105,6 +146,7 @@ pub(super) async fn recheck(
                     Column::QuarantinedAt,
                     Expr::value(Option::<DateTime<Utc>>::None),
                 )
+                .col_expr(Column::QuarantinedFor, Expr::value(Option::<&str>::None))
                 .filter(Column::Id.eq(*id))
                 .exec(txn)
                 .await

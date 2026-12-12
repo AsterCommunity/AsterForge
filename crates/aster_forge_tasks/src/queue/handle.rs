@@ -16,14 +16,26 @@ use super::store::apply::{Applied, TaskChange};
 use super::store::query::TaskListFilter;
 use super::store::{TaskStore, TaskStoreError};
 use super::view::TaskView;
-use crate::{EnsuredTask, TaskEnqueueOutcome, TaskLifecycleState, TaskPhase, TaskRefusal};
+use crate::{EnsuredTask, TaskEnqueueOutcome, TaskLifecycleState, TaskRefusal, TaskWakeup};
 
 /// The product's task queue: one per product namespace, cloned freely (clones share the store's
-/// pool). Built at startup from the [`TaskStore`] the migrations made ready.
+/// pool and the wakeup). Built at startup from the [`TaskStore`] the migrations made ready.
+///
+/// # Waking consumers
+///
+/// The queue's consumers poll, and wake early when [`Self::wake`] is called. A method that runs
+/// in the product's transaction ([`Self::enqueue_in`], [`Self::retry_in`], [`Self::cancel_in`])
+/// cannot know when that transaction commits, so the product calls [`Self::wake`] after the
+/// commit: right after it, or from the product's own
+/// [`TransactionEffects`](aster_forge_db::transaction::TransactionEffects) when the outcome may
+/// have committed (committed or unknown; an extra wake is harmless). [`Self::ensure`] commits
+/// its own transaction and wakes them itself. A missed wake costs at most one poll interval of
+/// latency, never correctness: the table is the queue, and every consumer polls it.
 #[derive(Clone, Debug)]
 pub struct TaskQueue {
     store: TaskStore,
     namespace: ReverseDns,
+    wakeup: TaskWakeup,
 }
 
 /// What [`TaskQueue::enqueue_in`] did.
@@ -40,9 +52,10 @@ pub enum Enqueued {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
 pub enum CancelOutcome {
-    /// The task was queued, so it is canceled now.
-    Canceled(TaskView),
-    /// A worker runs the task: it is asked to stop, and acknowledges with the cancellation.
+    /// The cancellation is requested: a worker running the task stops and finishes it; a queued
+    /// task is claimed and finished by a consumer of its lane, without running the handler.
+    /// Either way the kind's `on_finished_in` runs with the cancellation, in the transaction
+    /// that writes `Canceled`.
     Requested(TaskView),
     /// A cancellation was already requested.
     AlreadyRequested(TaskView),
@@ -103,14 +116,26 @@ impl TaskFilter<'_> {
 }
 
 impl TaskQueue {
-    /// The queue of `namespace`'s tasks over `store`.
+    /// The queue of `namespace`'s tasks over `store`, with a wakeup of its own that its
+    /// consumers share.
     #[must_use]
-    pub const fn new(store: TaskStore, namespace: ReverseDns) -> Self {
-        Self { store, namespace }
+    pub fn new(store: TaskStore, namespace: ReverseDns) -> Self {
+        Self {
+            store,
+            namespace,
+            wakeup: TaskWakeup::default(),
+        }
+    }
+
+    /// Wakes this instance's consumers, after a commit that queued work: see
+    /// [Waking consumers](Self#waking-consumers).
+    pub fn wake(&self) {
+        self.wakeup.notify();
     }
 
     /// Queues `task` in the product's transaction `txn`: it exists only if `txn` commits, so the
     /// product writes its own rows for the task (an owner, a side table) in the same transaction.
+    /// Wake the consumers after the commit ([`Self::wake`]).
     ///
     /// # Errors
     ///
@@ -146,7 +171,10 @@ impl TaskQueue {
     ) -> Result<EnsuredTask<TaskView>, TaskStoreError> {
         let row = task.row(self.display_now()?)?;
         Ok(match self.store.ensure(&self.namespace, row).await? {
-            EnsuredTask::Enqueued(task) => EnsuredTask::Enqueued(TaskView::new(task)),
+            EnsuredTask::Enqueued(task) => {
+                self.wake();
+                EnsuredTask::Enqueued(TaskView::new(task))
+            }
             EnsuredTask::AlreadyActive(task) => EnsuredTask::AlreadyActive(TaskView::new(task)),
             EnsuredTask::PreviouslyFailed(task) => {
                 EnsuredTask::PreviouslyFailed(TaskView::new(task))
@@ -155,8 +183,12 @@ impl TaskQueue {
         })
     }
 
-    /// Cancels the task `id` in the product's transaction `txn`, after the product's own checks
-    /// there (who may cancel, a scope lock), so the checks and the cancellation commit together.
+    /// Requests the cancellation of the task `id` in the product's transaction `txn`, after the
+    /// product's own checks there (who may cancel, a scope lock), so the checks and the request
+    /// commit together. Wake the consumers after the commit ([`Self::wake`]): a queued task is
+    /// finished by a consumer of its lane, so until one claims it, it shows as cancel-requested
+    /// (`Canceling`), and on a lane no consumer runs it stays so (as it would have stayed
+    /// queued).
     ///
     /// # Errors
     ///
@@ -173,15 +205,8 @@ impl TaskQueue {
                 .apply_in(txn, &self.namespace, id, &TaskChange::RequestCancel)
                 .await?
             {
-                Applied::Written { task, .. } => match task.state.phase {
-                    TaskPhase::Canceling { .. } => CancelOutcome::Requested(TaskView::new(task)),
-                    TaskPhase::Pending { .. }
-                    | TaskPhase::Retry { .. }
-                    | TaskPhase::Processing { .. }
-                    | TaskPhase::Succeeded { .. }
-                    | TaskPhase::Failed { .. }
-                    | TaskPhase::Canceled { .. } => CancelOutcome::Canceled(TaskView::new(task)),
-                },
+                // The lifecycle writes a request only as `Canceling`.
+                Applied::Written { task, .. } => CancelOutcome::Requested(TaskView::new(task)),
                 Applied::Refused {
                     task,
                     refusal: TaskRefusal::AlreadyRequested,
@@ -195,7 +220,7 @@ impl TaskQueue {
 
     /// Queues the failed task `id` again in the product's transaction `txn`, as an operator's
     /// retry: attempts and the run's columns reset, the stored steps start over (under the
-    /// task's row lock).
+    /// task's row lock). Wake the consumers after the commit ([`Self::wake`]).
     ///
     /// # Errors
     ///

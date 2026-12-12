@@ -33,6 +33,7 @@ table def "processing_token" "integer" NOT NULL
 table def "progress_current" "integer" NOT NULL
 table def "progress_total" "integer" NOT NULL
 table def "quarantined_at" "timestamp_with_timezone_text"
+table def "quarantined_for" "varchar" ( 16 )
 table def "result_json" "text"
 table def "started_at" "timestamp_with_timezone_text"
 table def "state_json" "text"

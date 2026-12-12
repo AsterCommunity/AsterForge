@@ -102,6 +102,13 @@ fn events(state: &TaskState) -> Vec<TaskEvent> {
         events.push(TaskEvent::Succeed { token });
         events.push(TaskEvent::Release { token });
         events.push(TaskEvent::AcknowledgeCancel { token });
+        for budget in [1, 3, 4] {
+            events.push(TaskEvent::FinishFailed {
+                token,
+                max_attempts: max(budget),
+                retry_delay: Duration::from_secs(30),
+            });
+        }
         for class in [
             TaskRetryClass::Auto,
             TaskRetryClass::Manual,
@@ -127,7 +134,8 @@ const fn worker_token(event: &TaskEvent) -> Option<ProcessingToken> {
         | TaskEvent::Succeed { token }
         | TaskEvent::Fail { token, .. }
         | TaskEvent::Release { token }
-        | TaskEvent::AcknowledgeCancel { token } => Some(token),
+        | TaskEvent::AcknowledgeCancel { token }
+        | TaskEvent::FinishFailed { token, .. } => Some(token),
         TaskEvent::Claim { .. }
         | TaskEvent::RequestCancel
         | TaskEvent::ManualRetry
@@ -202,20 +210,20 @@ fn check(from: &TaskState, event: &TaskEvent, now: DateTime<Utc>, context: &str)
     }
 
     // 3. A requested cancellation is never lost: from `Canceling`, only its acknowledgement
-    //    (to `Canceled`) and a reclaim (staying `Canceling`) apply.
+    //    (to `Canceled`), a reclaim and a failed finish (staying `Canceling`) apply.
     if matches!(from.phase, TaskPhase::Canceling { .. }) {
         match event {
             TaskEvent::AcknowledgeCancel { .. } => {
                 assert!(matches!(to.phase, TaskPhase::Canceled { .. }), "{context}");
             }
-            TaskEvent::Claim { .. } => {
+            TaskEvent::Claim { .. } | TaskEvent::FinishFailed { .. } => {
                 assert!(matches!(to.phase, TaskPhase::Canceling { .. }), "{context}");
             }
             _ => panic!("{context}: a pending cancellation was overwritten"),
         }
     }
 
-    // 4. A lease exists exactly while a worker holds the task.
+    // 4. A lease time exists exactly while the task is `Processing` or `Canceling`.
     assert_eq!(
         to.phase.lease_expires_at().is_some(),
         matches!(
@@ -225,15 +233,27 @@ fn check(from: &TaskState, event: &TaskEvent, now: DateTime<Utc>, context: &str)
         "{context}"
     );
 
-    // 5. Only a claim changes the token, by exactly one, and only a claim makes a task held.
+    // 5. Only a claim changes the token, by exactly one, and only a claim makes a task held;
+    //    a cancellation of a queued task makes it `Canceling` with a lease that already ended,
+    //    for the next claim to finish.
     if matches!(event, TaskEvent::Claim { .. }) {
         assert_eq!(Some(to.token), from.token.next(), "{context}");
     } else {
         assert_eq!(to.token, from.token, "{context}");
-        assert!(
-            !is_held(to.phase) || is_held(from.phase),
-            "{context}: only a claim makes a task held"
-        );
+        if matches!(event, TaskEvent::RequestCancel) && is_queued(from.phase) {
+            assert_eq!(
+                to.phase,
+                TaskPhase::Canceling {
+                    lease_expires_at: now
+                },
+                "{context}"
+            );
+        } else {
+            assert!(
+                !is_held(to.phase) || is_held(from.phase),
+                "{context}: only a claim makes a task held"
+            );
+        }
     }
 
     check_attempts_and_effects(from, &to, effects, event, now, context);
@@ -248,9 +268,10 @@ fn check_attempts_and_effects(
     now: DateTime<Utc>,
     context: &str,
 ) {
-    // 6. Attempts grow only by a failure, by one, and reset only by an operator's retry.
+    // 6. Attempts grow only by a failure or a failed finish, by one, and reset only by an
+    //    operator's retry.
     match event {
-        TaskEvent::Fail { .. } => {
+        TaskEvent::Fail { .. } | TaskEvent::FinishFailed { .. } => {
             assert_eq!(Some(to.attempts), from.attempts.checked_add(1), "{context}");
         }
         TaskEvent::ManualRetry => assert_eq!(to.attempts, 0, "{context}"),
@@ -288,9 +309,23 @@ fn check_attempts_and_effects(
         assert_eq!(to.phase.finished_at(), Some(now), "{context}");
     }
 
-    // The lease effect follows the phases; consumers wake exactly for work queued by it.
+    // 9. Only a failed finish sets a task aside, and exactly once its attempts reach the budget.
+    let set_aside = match *event {
+        TaskEvent::FinishFailed { max_attempts, .. } => to.attempts >= max_attempts.get(),
+        _ => false,
+    };
+    assert_eq!(
+        effects.quarantine == TaskQuarantine::SetAside,
+        set_aside,
+        "{context}"
+    );
+
+    // The lease effect follows the phases; consumers wake exactly for work queued by it (a
+    // cancellation of a queued task included: a consumer finishes it), never for a task set
+    // aside.
     let lease = match (is_held(from.phase), is_held(to.phase)) {
         _ if matches!(event, TaskEvent::Claim { .. }) => TaskLeaseEffect::Taken,
+        _ if matches!(event, TaskEvent::FinishFailed { .. }) => TaskLeaseEffect::Ended,
         (true, true)
             if matches!(
                 event,
@@ -303,7 +338,9 @@ fn check_attempts_and_effects(
         _ => TaskLeaseEffect::Unchanged,
     };
     assert_eq!(effects.lease, lease, "{context}");
-    let woken = is_queued(to.phase) && !is_queued(from.phase);
+    let woken = !set_aside
+        && (is_queued(to.phase) && !is_queued(from.phase)
+            || matches!(event, TaskEvent::RequestCancel) && is_queued(from.phase));
     assert_eq!(effects.notify == TaskNotify::Consumers, woken, "{context}");
 }
 
@@ -321,7 +358,7 @@ fn every_phase_and_event_keeps_the_invariants() {
 }
 
 /// The events a sequence draws from: the worker events with the task's current token.
-fn sequence_events(state: &TaskState) -> [TaskEvent; 11] {
+fn sequence_events(state: &TaskState) -> [TaskEvent; 12] {
     let current = state.token;
     [
         TaskEvent::Claim { lease_ttl: LEASE },
@@ -344,6 +381,11 @@ fn sequence_events(state: &TaskState) -> [TaskEvent; 11] {
         },
         TaskEvent::Release { token: current },
         TaskEvent::AcknowledgeCancel { token: current },
+        TaskEvent::FinishFailed {
+            token: current,
+            max_attempts: max(3),
+            retry_delay: Duration::from_secs(1),
+        },
         TaskEvent::RequestCancel,
         TaskEvent::ManualRetry,
         TaskEvent::Purge {

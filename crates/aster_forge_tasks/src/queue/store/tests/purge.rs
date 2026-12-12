@@ -33,7 +33,7 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
         let queued = tasks.enqueue(at(0), task("render")).await;
         tasks
             .at(at(10 + second))
-            .apply(&NAMESPACE, queued.row.id, &TaskChange::RequestCancel)
+            .cancel(&NAMESPACE, queued.row.id)
             .await
             .expect("cancel");
         if second < 3 {
@@ -122,7 +122,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
         let queued = tasks.enqueue(at(0), task("render")).await;
         let applied = tasks
             .at(at(second))
-            .apply(&NAMESPACE, queued.row.id, &TaskChange::RequestCancel)
+            .cancel(&NAMESPACE, queued.row.id)
             .await
             .expect("cancel");
         assert!(matches!(applied, Applied::Written { .. }));
@@ -158,7 +158,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
     };
     tasks
         .at(at(1))
-        .apply(&OTHER_NAMESPACE, other.row.id, &TaskChange::RequestCancel)
+        .cancel(&OTHER_NAMESPACE, other.row.id)
         .await
         .expect("cancel");
 
@@ -225,7 +225,7 @@ async fn many_undecodable_tasks_never_stop_the_purge(backend: Backend) {
     let template = tasks.enqueue(at(0), task("render")).await;
     let canceled = tasks
         .at(at(10))
-        .apply(&NAMESPACE, template.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, template.row.id)
         .await
         .expect("cancel");
     let Applied::Written { task: canceled, .. } = canceled else {
@@ -237,7 +237,7 @@ async fn many_undecodable_tasks_never_stop_the_purge(backend: Backend) {
     let healthy = tasks.enqueue(at(0), task("render")).await;
     tasks
         .at(at(20))
-        .apply(&NAMESPACE, healthy.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, healthy.row.id)
         .await
         .expect("cancel");
     tasks
@@ -278,7 +278,7 @@ async fn a_finished_task_without_a_finish_time_is_inert(backend: Backend) {
     for id in [broken.row.id, healthy.row.id] {
         tasks
             .at(at(10))
-            .apply(&NAMESPACE, id, &TaskChange::RequestCancel)
+            .cancel(&NAMESPACE, id)
             .await
             .expect("cancel");
     }
@@ -343,7 +343,7 @@ pub(super) async fn each_namespace_keeps_its_own_count(backend: Backend) {
     let broken = tasks.enqueue(at(0), task("render")).await;
     tasks
         .at(at(10))
-        .apply(&NAMESPACE, broken.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, broken.row.id)
         .await
         .expect("cancel");
     tasks

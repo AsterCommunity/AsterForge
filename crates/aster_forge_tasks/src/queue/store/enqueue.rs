@@ -101,6 +101,7 @@ impl NewTaskRow<'_> {
             created_at: UNSTAMPED,
             updated_at: UNSTAMPED,
             quarantined_at: None,
+            quarantined_for: None,
         }
     }
 }

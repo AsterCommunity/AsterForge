@@ -356,7 +356,7 @@ async fn a_failed_reconcile_after_the_commit_keeps_the_purge(backend: Backend) {
     let finished = tasks.enqueue(at(0), task("render")).await;
     tasks
         .at(at(1))
-        .apply(&NAMESPACE, finished.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, finished.row.id)
         .await
         .expect("cancel");
     let scenario = Scenario::new();

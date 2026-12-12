@@ -73,7 +73,7 @@ pub use queue::kind::{TaskKind, TaskKindName, TaskLaneName};
 pub use queue::lease::{LeaseTooLong, LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
 pub use queue::lifecycle::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
-    TaskOutcome, TaskPhase, TaskRefusal, TaskState, TaskTransition,
+    TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskState, TaskTransition,
 };
 #[cfg(feature = "store")]
 pub use queue::new_task::NewTask;

@@ -42,6 +42,7 @@ use crate::TaskEnqueueOutcome;
 mod claims;
 mod enqueue;
 mod executor;
+mod finish;
 mod import;
 mod purge;
 mod quarantine;
@@ -93,6 +94,32 @@ fn at(secs: i64) -> DateTime<Utc> {
 /// A page size, for listings.
 fn page(limit: u64) -> std::num::NonZeroU64 {
     std::num::NonZeroU64::new(limit).expect("a page size")
+}
+
+impl TaskStore {
+    /// Cancels the queued task `id` and finishes the cancellation, as the consumer that claims it
+    /// does (without the claim: the queued task's token is the one the request leaves).
+    async fn cancel(
+        &self,
+        namespace: &ReverseDns,
+        id: i64,
+    ) -> Result<super::apply::Applied, super::TaskStoreError> {
+        use super::apply::{Applied, TaskChange};
+        let requested = self
+            .apply(namespace, id, &TaskChange::RequestCancel)
+            .await?;
+        let Applied::Written { task, .. } = requested else {
+            return Ok(requested);
+        };
+        self.apply(
+            namespace,
+            id,
+            &TaskChange::AcknowledgeCancel {
+                token: task.state.token,
+            },
+        )
+        .await
+    }
 }
 
 /// The filter naming every task (a purge's: every finished one).
@@ -280,6 +307,7 @@ fn task(kind: &str) -> NewTaskRow<'_> {
 async fn contract(backend: Backend) {
     enqueue::contract(backend).await;
     executor::contract(backend).await;
+    finish::contract(backend).await;
     claims::contract(backend).await;
     purge::contract(backend).await;
     reads::contract(backend).await;

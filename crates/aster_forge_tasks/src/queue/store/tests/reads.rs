@@ -11,7 +11,6 @@ use super::executor::lane;
 use super::*;
 use crate::TaskLifecycleState;
 use crate::queue::store::TaskStoreError;
-use crate::queue::store::apply::TaskChange;
 use crate::queue::store::query::TaskListFilter;
 use crate::queue::store::row::UndecodableTask;
 
@@ -84,7 +83,7 @@ async fn listings_filter_and_page(backend: Backend) {
         .await;
     tasks
         .at(at(1))
-        .apply(&NAMESPACE, b.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, b.row.id)
         .await
         .expect("cancel");
     let ids = |listed: Vec<StoredTask>| {

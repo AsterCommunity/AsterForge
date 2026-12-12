@@ -148,9 +148,8 @@ async fn typed_tasks_round_trip(backend: Backend) {
     tasks.close().await;
 }
 
-/// A queued task is canceled at once, a running one is asked to stop, a second request (or one for
-/// a canceled task) is already requested, a succeeded task is finished, and an unknown id is not
-/// found.
+/// A queued task and a running one are both asked to stop (a consumer finishes each), a second
+/// request is already requested, a succeeded task is finished, and an unknown id is not found.
 async fn cancellation_outcomes(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queue = queue(&tasks);
@@ -183,14 +182,16 @@ async fn cancellation_outcomes(backend: Backend) {
         }
     };
     assert!(
-        matches!(cancel(queued.row.id).await, CancelOutcome::Canceled(view) if view.id() == queued.row.id)
+        matches!(cancel(queued.row.id).await, CancelOutcome::Requested(view)
+            if view.id() == queued.row.id && view.lifecycle().phase.status() == TaskLifecycleState::Canceling),
+        "a queued task is not finished here: a consumer finishes it"
     );
     assert!(
         matches!(
             cancel(queued.row.id).await,
             CancelOutcome::AlreadyRequested(_)
         ),
-        "a canceled task is already canceled"
+        "a second request is already requested"
     );
     assert!(matches!(
         cancel(done.row.id).await,
@@ -374,18 +375,30 @@ async fn purges_take_the_list_filter(backend: Backend) {
                 .id,
         );
     }
-    let live = tasks.enqueue(at(0), task("render")).await.row.id;
+    // Each is canceled: requested, then claimed and finished as a consumer does.
     tasks.at(at(1));
     for id in &ids {
         let id = *id;
-        let canceled = with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, id).await)
+        let requested = with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, id).await)
             .await
             .expect("cancel");
         assert!(
-            matches!(canceled, CancelOutcome::Canceled(_)),
-            "{canceled:?}"
+            matches!(requested, CancelOutcome::Requested(_)),
+            "{requested:?}"
         );
     }
+    for kind in ["render", "render", "thumbnail"] {
+        let claimed = claim_one(&tasks, at(1), kind).await;
+        let acknowledge = TaskChange::AcknowledgeCancel {
+            token: claimed.state.token,
+        };
+        tasks
+            .at(at(1))
+            .apply(&NAMESPACE, claimed.row.id, &acknowledge)
+            .await
+            .expect("acknowledge");
+    }
+    let live = tasks.enqueue(at(1), task("render")).await.row.id;
     tasks.at(at(100));
     let left = async || {
         let page = queue

@@ -180,7 +180,7 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
     let canceled = tasks.enqueue(at(0), task("render")).await;
     tasks
         .at(at(0))
-        .apply(&NAMESPACE, canceled.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, canceled.row.id)
         .await
         .expect("cancel");
     let claimed = tasks

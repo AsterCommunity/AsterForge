@@ -63,8 +63,8 @@ impl TaskFailureRetry {
     }
 }
 
-/// Where a task is in its lifecycle, with the times that status reads. A lease exists exactly
-/// while a worker holds the task (`Processing`, `Canceling`), and a finish time exactly once the
+/// Where a task is in its lifecycle, with the times that status reads. A lease time exists
+/// exactly while the task is `Processing` or `Canceling`, and a finish time exactly once the
 /// task ended: the shape makes any other combination unrepresentable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskPhase {
@@ -83,9 +83,12 @@ pub enum TaskPhase {
         /// When another consumer may reclaim it.
         lease_expires_at: DateTime<Utc>,
     },
-    /// Claimed, and a cancellation was requested: the worker stops and acknowledges it.
+    /// A cancellation was requested: the worker holding the task stops and acknowledges it, or,
+    /// once no worker holds it (it was queued, its worker's lease ended, or finishing failed),
+    /// the next claim finishes it without running the handler.
     Canceling {
-        /// When another consumer may reclaim it (to acknowledge the cancellation).
+        /// When a consumer may claim it to finish the cancellation: the end of its worker's
+        /// lease, the request's time for a queued task, or after a failed finish's delay.
         lease_expires_at: DateTime<Utc>,
     },
     /// Finished successfully.

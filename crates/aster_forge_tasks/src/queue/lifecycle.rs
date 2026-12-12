@@ -12,7 +12,8 @@
 //! | `Fail` | `Processing` → `Retry` (automatic class, attempts + 1 below the budget), else `Failed` | as `Heartbeat` |
 //! | `Release` | `Processing` → `Retry` due now, the attempt not counted | as `Heartbeat` |
 //! | `AcknowledgeCancel` | `Canceling` → `Canceled` | `NotRequested` while `Processing`; else `Stale` / `Finished` |
-//! | `RequestCancel` | `Pending`/`Retry` → `Canceled`; `Processing` → `Canceling` | `AlreadyRequested`, `Finished` |
+//! | `FinishFailed` | `Processing` → `Retry`, `Canceling` → `Canceling` claimable after the delay; attempts + 1; set aside once they reach the budget | `Stale` / `Finished` |
+//! | `RequestCancel` | `Processing` → `Canceling`; `Pending`/`Retry` → `Canceling` claimable now (a consumer finishes it) | `AlreadyRequested`, `Finished` |
 //! | `ManualRetry` | `Failed` (manual) → `Pending`, attempts reset | `NotRetryable`, `NotFailed` |
 //! | `Purge` | finished before the boundary → deleted | `Retained` |
 //!
@@ -26,7 +27,8 @@ mod next;
 mod state;
 
 pub use effect::{
-    TaskEffects, TaskLeaseEffect, TaskNotify, TaskOutcome, TaskRefusal, TaskTransition,
+    TaskEffects, TaskLeaseEffect, TaskNotify, TaskOutcome, TaskQuarantine, TaskRefusal,
+    TaskTransition,
 };
 pub use event::TaskEvent;
 pub use state::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskState};

@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 
 use super::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
-    TaskOutcome, TaskPhase, TaskRefusal, TaskState, TaskTransition,
+    TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskState, TaskTransition,
 };
 use crate::{LeaseTtl, TaskRetryClass};
 
@@ -18,11 +18,11 @@ impl TaskState {
     /// lock and reads `now` after that lock, then writes what this returns.
     ///
     /// A worker event (`Heartbeat`, `Progress`, `Succeed`, `Fail`, `Release`,
-    /// `AcknowledgeCancel`) whose token is not the task's is [`TaskRefusal::Stale`]; with the
-    /// task's token it is refused as `Stale` once the task is queued again, as
-    /// [`TaskRefusal::Finished`] once it ended, and every outcome but an acknowledgement as
-    /// [`TaskRefusal::CancellationRequested`] while a cancellation is pending: a requested
-    /// cancellation is never overwritten.
+    /// `AcknowledgeCancel`, `FinishFailed`) whose token is not the task's is
+    /// [`TaskRefusal::Stale`]; with the task's token it is refused as `Stale` once the task is
+    /// queued again, as [`TaskRefusal::Finished`] once it ended, and every outcome but an
+    /// acknowledgement or a failed finish as [`TaskRefusal::CancellationRequested`] while a
+    /// cancellation is pending: a requested cancellation is never overwritten.
     #[must_use]
     pub fn next(&self, event: &TaskEvent, now: DateTime<Utc>) -> TaskTransition {
         match *event {
@@ -56,6 +56,11 @@ impl TaskState {
                 })
             }
             TaskEvent::AcknowledgeCancel { token } => self.acknowledge_cancel(token, now),
+            TaskEvent::FinishFailed {
+                token,
+                max_attempts,
+                retry_delay,
+            } => self.finish_failed(token, max_attempts, retry_delay, now),
             TaskEvent::RequestCancel => self.request_cancel(now),
             TaskEvent::ManualRetry => self.manual_retry(now),
             TaskEvent::Purge { finished_before } => match self.phase.finished_at() {
@@ -103,6 +108,7 @@ impl TaskState {
                 lease: TaskLeaseEffect::Taken,
                 notify: TaskNotify::Nobody,
                 outcome: None,
+                quarantine: TaskQuarantine::No,
             },
         }
     }
@@ -123,6 +129,7 @@ impl TaskState {
                     lease: TaskLeaseEffect::Renewed,
                     notify: TaskNotify::Nobody,
                     outcome: None,
+                    quarantine: TaskQuarantine::No,
                 },
             ),
             Err(refusal) => TaskTransition::Refused(refusal),
@@ -178,23 +185,27 @@ impl TaskState {
     }
 
     fn request_cancel(&self, now: DateTime<Utc>) -> TaskTransition {
-        let unchanged = |outcome| TaskEffects {
+        let requested = |notify| TaskEffects {
             lease: TaskLeaseEffect::Unchanged,
-            notify: TaskNotify::Nobody,
-            outcome,
+            notify,
+            outcome: None,
+            quarantine: TaskQuarantine::No,
         };
         match self.phase {
-            // Nobody holds it: it ends now.
+            // Nobody holds it: a consumer claims it now and finishes the cancellation (the kind's
+            // `on_finished_in` runs there, the one finish path), without running the handler.
             TaskPhase::Pending { .. } | TaskPhase::Retry { .. } => self.applied(
-                TaskPhase::Canceled { finished_at: now },
+                TaskPhase::Canceling {
+                    lease_expires_at: now,
+                },
                 self.attempts,
-                unchanged(Some(TaskOutcome::Canceled)),
+                requested(TaskNotify::Consumers),
             ),
             // Its worker stops at its next checkpoint or heartbeat and acknowledges it.
             TaskPhase::Processing { lease_expires_at } => self.applied(
                 TaskPhase::Canceling { lease_expires_at },
                 self.attempts,
-                unchanged(None),
+                requested(TaskNotify::Nobody),
             ),
             TaskPhase::Canceling { .. } | TaskPhase::Canceled { .. } => {
                 TaskTransition::Refused(TaskRefusal::AlreadyRequested)
@@ -217,6 +228,7 @@ impl TaskState {
                     lease: TaskLeaseEffect::Unchanged,
                     notify: TaskNotify::Consumers,
                     outcome: None,
+                    quarantine: TaskQuarantine::No,
                 },
             ),
             TaskPhase::Failed {
@@ -230,6 +242,50 @@ impl TaskState {
             | TaskPhase::Succeeded { .. }
             | TaskPhase::Canceled { .. } => TaskTransition::Refused(TaskRefusal::NotFailed),
         }
+    }
+
+    fn finish_failed(
+        &self,
+        token: ProcessingToken,
+        max_attempts: NonZeroU32,
+        retry_delay: Duration,
+        now: DateTime<Utc>,
+    ) -> TaskTransition {
+        if token != self.token {
+            return TaskTransition::Refused(TaskRefusal::Stale);
+        }
+        let due = retry_due(now, retry_delay);
+        let (phase, notify) = match self.phase {
+            TaskPhase::Processing { .. } => (TaskPhase::Retry { due }, TaskNotify::Consumers),
+            TaskPhase::Canceling { .. } => (
+                TaskPhase::Canceling {
+                    lease_expires_at: due,
+                },
+                TaskNotify::Nobody,
+            ),
+            TaskPhase::Pending { .. } | TaskPhase::Retry { .. } => {
+                return TaskTransition::Refused(TaskRefusal::Stale);
+            }
+            TaskPhase::Succeeded { .. } | TaskPhase::Failed { .. } | TaskPhase::Canceled { .. } => {
+                return TaskTransition::Refused(TaskRefusal::Finished);
+            }
+        };
+        let attempts = self.attempts.saturating_add(1);
+        let (quarantine, notify) = if attempts < max_attempts.get() {
+            (TaskQuarantine::No, notify)
+        } else {
+            (TaskQuarantine::SetAside, TaskNotify::Nobody)
+        };
+        self.applied(
+            phase,
+            attempts,
+            TaskEffects {
+                lease: TaskLeaseEffect::Ended,
+                notify,
+                outcome: None,
+                quarantine,
+            },
+        )
     }
 
     /// Whether a worker with `token` still holds the task for an outcome: the executor's
@@ -272,6 +328,7 @@ const fn ended(notify: TaskNotify, outcome: Option<TaskOutcome>) -> TaskEffects 
         lease: TaskLeaseEffect::Ended,
         notify,
         outcome,
+        quarantine: TaskQuarantine::No,
     }
 }
 

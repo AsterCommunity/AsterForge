@@ -29,12 +29,16 @@ use super::entity::task::{
     Column, DISPLAY_NAME_WIDTH, ERROR_CODE_WIDTH, Entity, LAST_ERROR_MAX_BYTES, Model,
     STATUS_TEXT_WIDTH,
 };
+use super::quarantine::Quarantine;
 use super::row::{StoredTask, state_columns, written};
 use super::{
     Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text, reading,
 };
 use crate::queue::steps::restart_steps_json;
-use crate::{ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition};
+use crate::{
+    ProcessingToken, TaskEffects, TaskEvent, TaskQuarantine, TaskRefusal, TaskRetryClass,
+    TaskTransition,
+};
 
 /// What a worker's progress writes besides renewing its lease, and what a success writes as the
 /// task's final progress.
@@ -120,6 +124,19 @@ pub(crate) enum TaskChange<'a> {
         /// The worker's claim.
         token: ProcessingToken,
     },
+    /// The worker's finishing transaction rolled back on an error of the kind's `on_finished_in`:
+    /// `failure` records it. One attempt counts; the task is claimable again after
+    /// `retry_delay`, or set aside once the attempts reach `max_attempts`.
+    FinishFailed {
+        /// The worker's claim.
+        token: ProcessingToken,
+        /// The kind's attempt budget.
+        max_attempts: NonZeroU32,
+        /// The delay before the next claim.
+        retry_delay: Duration,
+        /// What it records (its `steps_json` is not written: the steps stay as they were).
+        failure: FailureWrite<'a>,
+    },
     /// The product asks to cancel the task.
     RequestCancel,
     /// An operator queues a failed task again: the run starts over, and the stored steps start
@@ -150,6 +167,16 @@ impl TaskChange<'_> {
             },
             Self::Release { token } => TaskEvent::Release { token },
             Self::AcknowledgeCancel { token } => TaskEvent::AcknowledgeCancel { token },
+            Self::FinishFailed {
+                token,
+                max_attempts,
+                retry_delay,
+                ..
+            } => TaskEvent::FinishFailed {
+                token,
+                max_attempts,
+                retry_delay,
+            },
             Self::RequestCancel => TaskEvent::RequestCancel,
             Self::ManualRetry => TaskEvent::ManualRetry,
         }
@@ -176,6 +203,7 @@ impl TaskChange<'_> {
             Self::Heartbeat { .. }
             | Self::Release { .. }
             | Self::AcknowledgeCancel { .. }
+            | Self::FinishFailed { .. }
             | Self::RequestCancel
             | Self::ManualRetry => Ok(()),
         }
@@ -217,6 +245,14 @@ impl TaskChange<'_> {
             Self::Release { .. } | Self::AcknowledgeCancel { .. } => {
                 columns.run_ended();
                 columns.status_text(None);
+            }
+            Self::FinishFailed { failure, .. } => {
+                columns.run_ended();
+                columns.status_text(None);
+                columns.error(
+                    Some(operator_text(failure.code, ERROR_CODE_WIDTH)),
+                    Some(FreeText::bytes(failure.message, LAST_ERROR_MAX_BYTES).into_string()),
+                );
             }
             // An operator's retry starts the run over: no progress, start, result or failure
             // stands any more.
@@ -497,6 +533,11 @@ pub(super) async fn write_transition(
         TaskTransition::Applied { state, effects } => {
             let mut set = state_columns(&state, now);
             set.extend(columns(&mut task.row));
+            if effects.quarantine == TaskQuarantine::SetAside {
+                set.extend(Quarantine::Finish.columns(now));
+                task.row.quarantined_at = Some(now);
+                task.row.quarantined_for = Some(Quarantine::Finish.as_str().to_owned());
+            }
             #[expect(
                 clippy::disallowed_methods,
                 reason = "one task row by its primary key, which the executor's read locked"
