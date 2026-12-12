@@ -16,7 +16,7 @@ use sea_orm::{EntityTrait as _, Set};
 use super::entity::{Column, ERROR_CODE_WIDTH, Entity, Model, OPERATOR_TEXT_WIDTH, event};
 use super::{Result, ScheduledTaskStoreError, after, validate_next_run};
 use crate::{
-    ScheduledHealth, ScheduledRunEdges, ScheduledRunOutcome, ScheduledRunState,
+    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState,
     ScheduledTaskCompletion,
 };
 
@@ -84,8 +84,8 @@ pub(super) async fn complete_in(
         }));
     }
 
-    for kind in event_kinds(transition.edges) {
-        event::Entity::insert(event_row(&row, completion, kind))
+    for written in transition.events.iter().flatten() {
+        event::Entity::insert(event_row(&row, completion, written))
             .exec_without_returning(txn)
             .await
             .map_err(DbError::from)?;
@@ -143,64 +143,30 @@ fn health_columns(
     ]
 }
 
-/// One event a completion appends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EventKind {
-    Worked,
-    Failed,
-    Recovered(NonZeroU32),
-}
-
-impl EventKind {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Worked => super::reads::WORKED,
-            Self::Failed => super::reads::FAILED,
-            Self::Recovered(_) => super::reads::RECOVERED,
-        }
-    }
-}
-
-/// The events `edges` writes, in order.
-fn event_kinds(edges: ScheduledRunEdges) -> Vec<EventKind> {
-    match edges {
-        ScheduledRunEdges::None => Vec::new(),
-        ScheduledRunEdges::Worked => vec![EventKind::Worked],
-        ScheduledRunEdges::Failed => vec![EventKind::Failed],
-        ScheduledRunEdges::Recovered { failures } => vec![EventKind::Recovered(failures)],
-        ScheduledRunEdges::RecoveredThenWorked { failures } => {
-            vec![EventKind::Recovered(failures), EventKind::Worked]
-        }
-    }
-}
-
+/// The row of `written`, an event of `completion`'s run on the task `row`.
 fn event_row(
     row: &Model,
     completion: &ScheduledTaskCompletion,
-    kind: EventKind,
+    written: &ScheduledRunEvent,
 ) -> event::ActiveModel {
-    let (summary, code, message) = match (&completion.outcome, kind) {
-        (ScheduledRunOutcome::Worked { summary }, EventKind::Worked) => {
-            (Some(text(summary)), None, None)
-        }
-        (
-            ScheduledRunOutcome::Failed {
-                code,
-                text: message,
-            },
-            EventKind::Failed,
-        ) => (None, Some(error_code(code)), Some(text(message))),
-        (_, EventKind::Worked | EventKind::Failed | EventKind::Recovered(_)) => (None, None, None),
-    };
-    let failures = match kind {
-        EventKind::Recovered(failures) => Some(i32::try_from(failures.get()).unwrap_or(i32::MAX)),
-        EventKind::Worked | EventKind::Failed => None,
+    let (summary, code, message, failures) = match written {
+        ScheduledRunEvent::Worked { summary } => (Some(text(summary)), None, None, None),
+        ScheduledRunEvent::Failed {
+            code,
+            text: message,
+        } => (None, Some(error_code(code)), Some(text(message)), None),
+        ScheduledRunEvent::Recovered { failures } => (
+            None,
+            None,
+            None,
+            Some(i32::try_from(failures.get()).unwrap_or(i32::MAX)),
+        ),
     };
     event::ActiveModel {
         id: sea_orm::ActiveValue::NotSet,
         namespace: Set(row.namespace.clone()),
         task_name: Set(row.task_name.clone()),
-        event: Set(kind.as_str().to_owned()),
+        event: Set(super::reads::stored_name(written).to_owned()),
         started_at: Set(completion.started_at),
         finished_at: Set(completion.finished_at),
         summary: Set(summary),

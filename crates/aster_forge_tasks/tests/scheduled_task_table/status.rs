@@ -15,7 +15,7 @@ use aster_forge_db::testing::interleave::Scenario;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_tasks::{
-    ScheduledHealth, ScheduledRunOutcome, ScheduledTaskEvent, ScheduledTaskEventKind,
+    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledTaskEvent,
     ScheduledTaskStatus,
 };
 
@@ -151,37 +151,34 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
     let one = NonZeroU32::MIN;
     let expected = [
         (
-            ScheduledTaskEventKind::Worked {
+            ScheduledRunEvent::Worked {
                 summary: "removed 1 row".to_owned(),
             },
             minute(6),
         ),
+        (ScheduledRunEvent::Recovered { failures: one }, minute(6)),
         (
-            ScheduledTaskEventKind::Recovered { failures: one },
-            minute(6),
-        ),
-        (
-            ScheduledTaskEventKind::Failed {
+            ScheduledRunEvent::Failed {
                 code: "storage".to_owned(),
                 text: "again".to_owned(),
             },
             minute(5),
         ),
         (
-            ScheduledTaskEventKind::Recovered {
+            ScheduledRunEvent::Recovered {
                 failures: NonZeroU32::new(2).expect("two"),
             },
             minute(4),
         ),
         (
-            ScheduledTaskEventKind::Failed {
+            ScheduledRunEvent::Failed {
                 code: "storage".to_owned(),
                 text: "first".to_owned(),
             },
             minute(2),
         ),
         (
-            ScheduledTaskEventKind::Worked {
+            ScheduledRunEvent::Worked {
                 summary: "removed 3 rows".to_owned(),
             },
             minute(0),

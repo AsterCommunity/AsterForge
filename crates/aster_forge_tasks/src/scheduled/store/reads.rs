@@ -17,14 +17,23 @@ use sea_orm::{
 use super::complete::stored_state;
 use super::entity::{self, event};
 use super::{Result, ScheduledTaskDbStore, ScheduledTaskStoreError};
-use crate::ScheduledRunState;
+use crate::{ScheduledRunEvent, ScheduledRunState};
 
 /// The stored name of a `worked` event.
-pub(super) const WORKED: &str = "worked";
+const WORKED: &str = "worked";
 /// The stored name of a `failed` event.
-pub(super) const FAILED: &str = "failed";
+const FAILED: &str = "failed";
 /// The stored name of a `recovered` event.
-pub(super) const RECOVERED: &str = "recovered";
+const RECOVERED: &str = "recovered";
+
+/// The `event` column's value for `event`.
+pub(super) const fn stored_name(event: &ScheduledRunEvent) -> &'static str {
+    match event {
+        ScheduledRunEvent::Worked { .. } => WORKED,
+        ScheduledRunEvent::Failed { .. } => FAILED,
+        ScheduledRunEvent::Recovered { .. } => RECOVERED,
+    }
+}
 
 /// The ceiling on one [`ScheduledTaskDbStore::events`] page, an overflow guard: a larger `limit`
 /// is cut to it.
@@ -62,33 +71,11 @@ pub struct ScheduledTaskEvent {
     /// The task's name.
     pub task_name: String,
     /// What happened.
-    pub kind: ScheduledTaskEventKind,
+    pub kind: ScheduledRunEvent,
     /// When the run started.
     pub started_at: DateTime<Utc>,
     /// When the run finished.
     pub finished_at: DateTime<Utc>,
-}
-
-/// What a [`ScheduledTaskEvent`] records.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ScheduledTaskEventKind {
-    /// A run did work.
-    Worked {
-        /// What it did.
-        summary: String,
-    },
-    /// A failure run started: its first run failed.
-    Failed {
-        /// The stable code.
-        code: String,
-        /// The operator text.
-        text: String,
-    },
-    /// A failure run ended: a run did not fail after `failures` that did.
-    Recovered {
-        /// How many runs failed.
-        failures: NonZeroU32,
-    },
 }
 
 impl ScheduledTaskDbStore {
@@ -162,14 +149,14 @@ impl ScheduledTaskDbStore {
 /// outside the store); a row of another event was filtered out by the query.
 fn event_of(row: event::Model) -> Option<ScheduledTaskEvent> {
     let kind = match row.event.as_str() {
-        WORKED => ScheduledTaskEventKind::Worked {
+        WORKED => ScheduledRunEvent::Worked {
             summary: row.summary.unwrap_or_default(),
         },
-        FAILED => ScheduledTaskEventKind::Failed {
+        FAILED => ScheduledRunEvent::Failed {
             code: row.error_code.unwrap_or_default(),
             text: row.error.unwrap_or_default(),
         },
-        RECOVERED => ScheduledTaskEventKind::Recovered {
+        RECOVERED => ScheduledRunEvent::Recovered {
             failures: row
                 .failures
                 .and_then(|failures| u32::try_from(failures).ok())

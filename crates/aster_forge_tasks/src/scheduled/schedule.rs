@@ -10,7 +10,7 @@ mod leased;
 mod run;
 
 #[cfg(feature = "store")]
-pub use leased::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup, ScheduledTask};
+pub use leased::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
 #[cfg(any(feature = "store", test))]
 pub(crate) use run::{ScheduledPeriodicTask, run_scheduled_periodic_task};
 
@@ -25,7 +25,45 @@ use aster_forge_utils::id::RuntimeId;
 #[cfg(any(feature = "store", test))]
 use aster_forge_runtime::FencedWrite;
 
-use crate::{ScheduledRunOutcome, ScheduledTaskKey};
+use crate::{ScheduledRunOutcome, ScheduledTaskKey, ScheduledTaskName};
+
+/// One scheduled task a group runs: its name and display name in the catalog, how often it runs,
+/// and its body.
+///
+/// The body and the interval are closures that capture what they need (the product's state, or
+/// a Forge domain's stores and the configuration key it reads), so a Forge domain builds its
+/// upkeep as a `ScheduledTask` of its own and the product registers it like one of its own tasks:
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use aster_forge_tasks::{ScheduledRunOutcome, ScheduledTask, ScheduledTaskName};
+///
+/// const TRASH_CLEANUP: ScheduledTaskName = ScheduledTaskName::new("trash-cleanup");
+///
+/// let task = ScheduledTask {
+///     name: TRASH_CLEANUP,
+///     display_name: "Trash cleanup",
+///     interval: || Duration::from_hours(1),
+///     jitter_cap: Some(Duration::from_secs(30)),
+///     run: || async { ScheduledRunOutcome::Idle },
+/// };
+/// # let _ = task;
+/// ```
+pub struct ScheduledTask<Interval, Run> {
+    /// The task's name: the catalog key is the group's namespace and this name.
+    pub name: ScheduledTaskName,
+    /// The operator-facing name, stored in the catalog for the product's admin pages.
+    pub display_name: &'static str,
+    /// The interval, read after every run (a configuration value the operator may change).
+    pub interval: Interval,
+    /// An upper bound for the positive jitter added to each wait (at most a tenth of the
+    /// interval), or `None`.
+    pub jitter_cap: Option<Duration>,
+    /// The body: what one run did. A panic is recorded as
+    /// `Failed { code: "panic", .. }` with Forge's own text, never the payload.
+    pub run: Run,
+}
 
 /// One scheduled runtime task entry registered by a product runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,34 +145,36 @@ pub struct ScheduledTaskClaimRenewal<'a> {
     pub claim_ttl: Duration,
 }
 
-/// Persistence contract used by scheduled task runners.
+/// The catalog's claim protocol, which the leased group's runner drives (feature `store`; public
+/// only with `test-support`, for tests that drive it step by step). Products never call it: they
+/// register `ScheduledTask`s and read `ScheduledTaskDbStore::statuses` and `events`.
 ///
 /// The store reads the current time from its own clock when it serves a call, and derives every
-/// time it writes from that reading; only a completion carries a time, the runner's measured
-/// [`ScheduledTaskCompletion::finished_at`].
+/// time it writes from that reading; only a completion carries times, the runner's measured
+/// [`ScheduledTaskCompletion::started_at`] and [`ScheduledTaskCompletion::finished_at`].
 ///
-/// A scheduled task is a product-owned runtime job with a stable name and interval. Forge keeps
-/// the reusable coordination contract here: products register catalog entries, a store atomically
-/// claims due firings, and the runner records one panic-protected execution before advancing the
-/// next due timestamp. The database implementation is `ScheduledTaskDbStore` (feature `store`).
+/// The runner ensures the task's catalog row, atomically claims each due firing, runs the body
+/// once (a panic is a failure) and completes the firing with its outcome, which advances the next
+/// due timestamp. The database implementation is `ScheduledTaskDbStore`; the unit tests use
+/// in-memory doubles.
 ///
 /// # Time
 ///
 /// The store dates catalog rows, claims and completions from its own clock
 /// (`ScheduledTaskDbStore`: the clock set on its `ForgeReady`), and computes a completed task's
 /// next due time from its reading plus the task's interval. The runner reads that same clock,
-/// through [`ScheduledTaskStore::clock`], only for what it measures itself: when a body started
-/// and finished, which the outcome hook records and the completion stores as the last finish.
+/// through [`ScheduledTaskStore::clock`], only for what it measures itself: when a body finished,
+/// which the completion stores as the last finish and dates the run's status and events with.
 /// One handle serves both by construction (#404).
 #[cfg(any(feature = "store", test))]
 #[async_trait::async_trait]
-pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
+pub trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Store error type.
     type Error: std::error::Error + Send + Sync + 'static;
 
     /// The clock the store dates its rows with (for `ScheduledTaskDbStore`, the one set on its
-    /// `ForgeReady`). The runner reads it for a body's start and finish, so the runner's times
-    /// and the store's come from one source.
+    /// `ForgeReady`). The runner reads it for a body's finish, so the runner's times and the
+    /// store's come from one source.
     fn clock(&self) -> &Clock;
 
     /// Ensures one scheduled task is present in the catalog, with the entry's display name. A
@@ -143,6 +183,11 @@ pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     ///
     /// Returns whether this call added the task. The runner ensures a task when it starts and
     /// after a declined claim, and claims again in the same tick when the task was missing.
+    ///
+    /// # Errors
+    ///
+    /// The store's error: for `ScheduledTaskDbStore`, an invalid entry, a clock reading or a
+    /// database failure.
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
@@ -150,6 +195,11 @@ pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
 
     /// Attempts to claim one due scheduled task firing. `None` when the task is not due, another
     /// runtime holds a fresh claim, or the catalog does not hold the task.
+    ///
+    /// # Errors
+    ///
+    /// The store's error: for `ScheduledTaskDbStore`, an invalid request, a clock reading or a
+    /// database failure.
     async fn claim_scheduled_task(
         &self,
         request: ScheduledTaskClaimRequest<'_>,
@@ -160,6 +210,11 @@ pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// [`FencedWrite::Fenced`] means the ownership predicate did not match, so
     /// the worker must treat the claim as lost and stop renewing. Returning
     /// `Err(_)` is treated as transient and retried on the next renewal tick.
+    ///
+    /// # Errors
+    ///
+    /// The store's error: for `ScheduledTaskDbStore`, an invalid renewal, a clock reading or a
+    /// database failure.
     async fn renew_scheduled_task_claim(
         &self,
         renewal: ScheduledTaskClaimRenewal<'_>,
@@ -171,6 +226,10 @@ pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// The store must apply the completion ownership predicate (task key,
     /// owner id and claim acquisition timestamp) so a claim another runtime
     /// has taken over is never cleared ([`FencedWrite::Fenced`]).
+    ///
+    /// # Errors
+    ///
+    /// The store's error: for `ScheduledTaskDbStore`, a clock reading or a database failure.
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
@@ -179,6 +238,14 @@ pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     /// Completes a claimed firing with its run's outcome: applies it to the task's run status,
     /// writes the status and its events, and advances the next due timestamp to the store's
     /// reading plus the completion's interval, all under the claim's fence.
+    /// `ScheduledTaskDbStore` does it in one transaction that holds the task's row lock, reads
+    /// its clock after the lock, and runs again after a deadlock or serialization failure; a
+    /// claim that moved on ([`FencedWrite::Fenced`]) writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The store's error: for `ScheduledTaskDbStore`, a next due time that overflows or does
+    /// not pass the claimed one, a clock reading or a database failure; nothing is written then.
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,

@@ -56,45 +56,79 @@ const fn failures(state: &ScheduledRunState) -> u32 {
     }
 }
 
-/// Invariants 1, 4, 5, 6 and the edges' counts for one transition.
+/// The events a transition writes, in order.
+fn written(transition: &ScheduledRunTransition) -> Vec<&ScheduledRunEvent> {
+    transition.events.iter().flatten().collect()
+}
+
+/// How many runs the transition's `recovered` event carries (0 without one).
+fn recovered(events: &[&ScheduledRunEvent]) -> u32 {
+    events
+        .iter()
+        .map(|event| match event {
+            ScheduledRunEvent::Recovered { failures } => failures.get(),
+            ScheduledRunEvent::Worked { .. } | ScheduledRunEvent::Failed { .. } => 0,
+        })
+        .sum()
+}
+
+/// Invariants 1, 4, 5, 6 and the events' counts for one transition.
 fn check(from: &ScheduledRunState, outcome: &ScheduledRunOutcome, now: DateTime<Utc>) {
     let context = format!("{from:?} + {outcome:?}");
-    let ScheduledRunTransition { state, edges } = from.next(outcome, now);
+    let transition = from.next(outcome, now);
+    let events = written(&transition);
+    let state = transition.state;
+    // An event never follows an empty slot: the array is filled in order.
+    assert!(
+        transition.events[0].is_some() || transition.events[1].is_none(),
+        "{context}"
+    );
     match outcome {
         ScheduledRunOutcome::Idle => {
-            // 1. Idle writes an event only as a recovery edge.
+            // 1. Idle writes an event only as a recovery.
             assert!(
-                matches!(
-                    edges,
-                    ScheduledRunEdges::None | ScheduledRunEdges::Recovered { .. }
-                ),
+                events
+                    .iter()
+                    .all(|event| matches!(event, ScheduledRunEvent::Recovered { .. })),
                 "{context}"
             );
             assert_eq!(failures(&state), 0, "{context}");
         }
-        ScheduledRunOutcome::Worked { .. } => {
-            // 5. Every Worked writes exactly one worked event.
-            assert!(
-                matches!(
-                    edges,
-                    ScheduledRunEdges::Worked | ScheduledRunEdges::RecoveredThenWorked { .. }
-                ),
+        ScheduledRunOutcome::Worked { summary } => {
+            // 5. Every Worked writes exactly one worked event, the last, with its summary.
+            assert_eq!(
+                events.last(),
+                Some(&&ScheduledRunEvent::Worked {
+                    summary: summary.clone()
+                }),
+                "{context}"
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, ScheduledRunEvent::Worked { .. }))
+                    .count(),
+                1,
                 "{context}"
             );
             assert_eq!(state.last_worked_at, Some(now), "{context}");
             assert_eq!(failures(&state), 0, "{context}");
         }
-        ScheduledRunOutcome::Failed { .. } => {
+        ScheduledRunOutcome::Failed { code, text } => {
             // 4. Each Failed adds exactly one failure (saturating at the type's end).
             assert_eq!(
                 failures(&state),
                 failures(from).saturating_add(1),
                 "{context}"
             );
-            // 2. Only a failure run's first failure writes `failed`.
+            // 2. Only a failure run's first failure writes `failed`, carrying the run's error.
+            let expected = (failures(from) == 0).then(|| ScheduledRunEvent::Failed {
+                code: (*code).to_owned(),
+                text: text.clone(),
+            });
             assert_eq!(
-                edges == ScheduledRunEdges::Failed,
-                failures(from) == 0,
+                events.iter().copied().cloned().collect::<Vec<_>>(),
+                expected.into_iter().collect::<Vec<_>>(),
                 "{context}"
             );
         }
@@ -104,14 +138,13 @@ fn check(from: &ScheduledRunState, outcome: &ScheduledRunOutcome, now: DateTime<
         assert_eq!(state.last_worked_at, from.last_worked_at, "{context}");
     }
     // 3. A run that ends a failure run of n failures writes one recovery carrying n.
-    if failures(from) > 0 && failures(&state) == 0 {
-        let carried = match edges {
-            ScheduledRunEdges::Recovered { failures }
-            | ScheduledRunEdges::RecoveredThenWorked { failures } => failures.get(),
-            ScheduledRunEdges::None | ScheduledRunEdges::Worked | ScheduledRunEdges::Failed => 0,
-        };
-        assert_eq!(carried, failures(from), "{context}");
-    }
+    // A run that leaves the task failing writes no recovery.
+    let ended = if failures(&state) == 0 {
+        failures(from)
+    } else {
+        0
+    };
+    assert_eq!(recovered(&events), ended, "{context}");
     // 4. Healthy iff no failures.
     assert_eq!(
         matches!(state.health, ScheduledHealth::Healthy),
@@ -144,13 +177,12 @@ fn explore(state: ScheduledRunState, depth: usize, run: u32, now: i64, visited: 
             ScheduledRunOutcome::Failed { .. } => run.saturating_add(1),
             ScheduledRunOutcome::Idle | ScheduledRunOutcome::Worked { .. } => 0,
         };
-        match next.edges {
-            ScheduledRunEdges::Failed => assert_eq!(run, 0),
-            ScheduledRunEdges::Recovered { failures }
-            | ScheduledRunEdges::RecoveredThenWorked { failures } => {
-                assert_eq!(failures.get(), run);
+        for event in written(&next) {
+            match event {
+                ScheduledRunEvent::Failed { .. } => assert_eq!(run, 0),
+                ScheduledRunEvent::Recovered { failures } => assert_eq!(failures.get(), run),
+                ScheduledRunEvent::Worked { .. } => {}
             }
-            ScheduledRunEdges::None | ScheduledRunEdges::Worked => {}
         }
         if let ScheduledHealth::Failing { since, .. } = next.state.health {
             // The failure run's start stands while it lasts.

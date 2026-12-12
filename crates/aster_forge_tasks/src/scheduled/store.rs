@@ -29,7 +29,7 @@ mod reads;
 mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
-pub use reads::{ScheduledTaskEvent, ScheduledTaskEventKind, ScheduledTaskStatus};
+pub use reads::{ScheduledTaskEvent, ScheduledTaskStatus};
 #[cfg(feature = "test-support")]
 pub use test_support::ScheduledTaskSnapshot;
 
@@ -213,36 +213,45 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> std::result::Result<ScheduledTaskEnsured, Self::Error> {
-        Self::ensure_scheduled_task(self, entry).await
+    ) -> Result<ScheduledTaskEnsured> {
+        validate_catalog_entry(entry)?;
+        ensure_task(&self.db, entry, self.reading()?).await
     }
 
     async fn claim_scheduled_task(
         &self,
         request: ScheduledTaskClaimRequest<'_>,
-    ) -> std::result::Result<Option<ScheduledTaskClaim>, Self::Error> {
-        Self::claim_scheduled_task(self, request).await
+    ) -> Result<Option<ScheduledTaskClaim>> {
+        validate_claim_request(request)?;
+        claim_due(&self.db, request, self.reading()?).await
     }
 
     async fn renew_scheduled_task_claim(
         &self,
         renewal: ScheduledTaskClaimRenewal<'_>,
-    ) -> std::result::Result<FencedWrite, Self::Error> {
-        Self::renew_scheduled_task_claim(self, renewal).await
+    ) -> Result<FencedWrite> {
+        validate_renewal(&renewal)?;
+        renew_claim(&self.db, renewal, self.reading()?).await
     }
 
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
-    ) -> std::result::Result<FencedWrite, Self::Error> {
-        Self::release_scheduled_task_claim(self, claim).await
+    ) -> Result<FencedWrite> {
+        release_claim(&self.db, claim, self.reading()?).await
     }
 
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,
-    ) -> std::result::Result<FencedWrite, Self::Error> {
-        Self::complete_scheduled_task(self, completion).await
+    ) -> Result<FencedWrite> {
+        with_transaction_retrying(
+            &self.db,
+            &RetryConfig::deadlock(),
+            |Attempt { txn, .. }| Box::pin(complete::complete_in(txn, &self.clock, &completion)),
+            ScheduledTaskStoreError::is_retryable,
+        )
+        .await
     }
 }
 
@@ -256,94 +265,6 @@ impl ScheduledTaskDbStore {
                  completion's transaction on its row",
             ))
             .map_err(ScheduledTaskStoreError::Clock)
-    }
-
-    /// Ensures one product scheduled task is present in the catalog, with the entry's display
-    /// name; returns whether this call added it. A task the catalog does not hold yet is due at
-    /// once: its first due time is the store's reading.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for an invalid entry, a clock reading or a database
-    /// failure.
-    pub async fn ensure_scheduled_task(
-        &self,
-        entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<ScheduledTaskEnsured> {
-        validate_catalog_entry(entry)?;
-        ensure_task(&self.db, entry, self.reading()?).await
-    }
-
-    /// Attempts to claim one due scheduled task firing. `None` when the task is not due, another
-    /// runtime holds a fresh claim, or the catalog does not hold the task.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for an invalid request, a clock reading or a database
-    /// failure.
-    pub async fn claim_scheduled_task(
-        &self,
-        request: ScheduledTaskClaimRequest<'_>,
-    ) -> Result<Option<ScheduledTaskClaim>> {
-        validate_claim_request(request)?;
-        claim_due(&self.db, request, self.reading()?).await
-    }
-
-    /// Renews an owned claim while the task body is still running. [`FencedWrite::Fenced`] when
-    /// the claim is no longer this owner's.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for an invalid renewal, a clock reading or a database
-    /// failure.
-    pub async fn renew_scheduled_task_claim(
-        &self,
-        renewal: ScheduledTaskClaimRenewal<'_>,
-    ) -> Result<FencedWrite> {
-        validate_renewal(&renewal)?;
-        renew_claim(&self.db, renewal, self.reading()?).await
-    }
-
-    /// Releases an owned claim whose task body never started.
-    ///
-    /// Clears the claim under the completion ownership predicate (task id,
-    /// owner id, claim timestamp) and keeps `next_run_at`, so the same firing
-    /// is immediately claimable again; a claim another runtime took over is
-    /// left alone ([`FencedWrite::Fenced`]).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for a clock reading or a database failure.
-    pub async fn release_scheduled_task_claim(
-        &self,
-        claim: &ScheduledTaskClaim,
-    ) -> Result<FencedWrite> {
-        release_claim(&self.db, claim, self.reading()?).await
-    }
-
-    /// Completes a claimed firing with its run's outcome, in one transaction that holds the
-    /// task's row lock: when the row still holds this claim (owner and claim time), it applies
-    /// [`ScheduledRunState::next`](crate::ScheduledRunState::next) to the stored run status,
-    /// writes the new status, clears the claim, sets the next due time to the store's reading
-    /// (taken after the lock) plus the completion's interval, and appends the events the
-    /// transition returns. A claim that moved on ([`FencedWrite::Fenced`]) writes nothing:
-    /// neither the status nor an event. A deadlock or serialization failure runs it again.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for a next due time that overflows or does not pass
-    /// the claimed one, a clock reading or a database failure; nothing is written then.
-    pub async fn complete_scheduled_task(
-        &self,
-        completion: ScheduledTaskCompletion,
-    ) -> Result<FencedWrite> {
-        with_transaction_retrying(
-            &self.db,
-            &RetryConfig::deadlock(),
-            |Attempt { txn, .. }| Box::pin(complete::complete_in(txn, &self.clock, &completion)),
-            ScheduledTaskStoreError::is_retryable,
-        )
-        .await
     }
 }
 

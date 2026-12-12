@@ -44,7 +44,7 @@ use aster_forge_tasks::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
     ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskDbStore, ScheduledTaskField,
     ScheduledTaskFieldProblem, ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError,
-    ScheduledTaskStoreError, legacy, migrations,
+    ScheduledTaskStore as _, ScheduledTaskStoreError, legacy, migrations,
 };
 use aster_forge_utils::reverse_dns::{REVERSE_DNS_MAX_LEN, ReverseDns};
 use aster_forge_utils::time::ManualClock;

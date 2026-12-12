@@ -12,48 +12,8 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 
 use aster_forge_runtime::{RuntimeLeaseDbStore, RuntimeLeaseHealth};
 
-use super::{ScheduledPeriodicTask, run_scheduled_periodic_task};
-use crate::{
-    BackgroundTasks, ScheduledRunOutcome, ScheduledTaskDbStore, ScheduledTaskKey, ScheduledTaskName,
-};
-
-/// One scheduled task a group runs: its name and display name in the catalog, how often it runs,
-/// and its body.
-///
-/// The body and the interval are closures that capture what they need (the product's state, or
-/// a Forge domain's stores and the configuration key it reads), so a Forge domain builds its
-/// upkeep as a `ScheduledTask` of its own and the product registers it like one of its own tasks:
-///
-/// ```
-/// use std::time::Duration;
-///
-/// use aster_forge_tasks::{ScheduledRunOutcome, ScheduledTask, ScheduledTaskName};
-///
-/// const TRASH_CLEANUP: ScheduledTaskName = ScheduledTaskName::new("trash-cleanup");
-///
-/// let task = ScheduledTask {
-///     name: TRASH_CLEANUP,
-///     display_name: "Trash cleanup",
-///     interval: || Duration::from_hours(1),
-///     jitter_cap: Some(Duration::from_secs(30)),
-///     run: || async { ScheduledRunOutcome::Idle },
-/// };
-/// # let _ = task;
-/// ```
-pub struct ScheduledTask<Interval, Run> {
-    /// The task's name: the catalog key is the group's namespace and this name.
-    pub name: ScheduledTaskName,
-    /// The operator-facing name, stored in the catalog for the product's admin pages.
-    pub display_name: &'static str,
-    /// The interval, read after every run (a configuration value the operator may change).
-    pub interval: Interval,
-    /// An upper bound for the positive jitter added to each wait (at most a tenth of the
-    /// interval), or `None`.
-    pub jitter_cap: Option<Duration>,
-    /// The body: what one run did. A panic is recorded as
-    /// `Failed { code: "panic", .. }` with Forge's own text, never the payload.
-    pub run: Run,
-}
+use super::{ScheduledPeriodicTask, ScheduledTask, run_scheduled_periodic_task};
+use crate::{BackgroundTasks, ScheduledRunOutcome, ScheduledTaskDbStore, ScheduledTaskKey};
 
 /// Configuration for a leased group of scheduled runtime tasks.
 ///

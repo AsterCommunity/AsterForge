@@ -1,8 +1,7 @@
 //! A scheduled task's run status (#695): what its last run did, whether it is failing and since
 //! when, kept on its catalog row. [`ScheduledRunState::next`] is the only transition function;
-//! a completion applies it with the claim's fence, and writes the edges it returns as events
-//! (one when a failure run starts, one when it ends, one per run that did work), never one row
-//! per run.
+//! a completion applies it with the claim's fence, and writes the events it returns (one when a
+//! failure run starts, one when it ends, one per run that did work), never one row per run.
 
 use std::num::NonZeroU32;
 
@@ -29,18 +28,6 @@ pub enum ScheduledRunOutcome {
     },
 }
 
-impl ScheduledRunOutcome {
-    /// The stable lowercase name, stored as the task's `last_outcome`.
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Worked { .. } => "worked",
-            Self::Failed { .. } => "failed",
-        }
-    }
-}
-
 /// Whether a scheduled task is failing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ScheduledHealth {
@@ -64,35 +51,38 @@ pub struct ScheduledRunState {
     pub last_worked_at: Option<DateTime<Utc>>,
 }
 
-/// The events one run writes, in order.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScheduledRunEdges {
-    /// None: an idle run of a healthy task, or another failure of a failing one.
-    None,
-    /// `worked`: a healthy task did work.
-    Worked,
-    /// `failed`: a failure run starts.
-    Failed,
-    /// `recovered`: a failure run of `failures` runs ends with an idle run.
-    Recovered {
-        /// How many runs failed.
-        failures: NonZeroU32,
+/// One event of a scheduled task's runs: what a transition writes
+/// ([`ScheduledRunTransition::events`]) and what an operator reads back
+/// (`ScheduledTaskEvent::kind`). Only edges and runs that did work are events: an idle run of a
+/// healthy task, or another failure of a failing one, writes none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ScheduledRunEvent {
+    /// A run did work.
+    Worked {
+        /// What it did.
+        summary: String,
     },
-    /// `recovered`, then `worked`: a failure run of `failures` runs ends with a run that did
-    /// work.
-    RecoveredThenWorked {
+    /// A failure run started: its first run failed.
+    Failed {
+        /// The stable code.
+        code: String,
+        /// The operator text.
+        text: String,
+    },
+    /// A failure run ended: a run did not fail after `failures` that did.
+    Recovered {
         /// How many runs failed.
         failures: NonZeroU32,
     },
 }
 
 /// What one finished run does to a scheduled task's run state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledRunTransition {
     /// The state after the run.
     pub state: ScheduledRunState,
-    /// The events the run writes.
-    pub edges: ScheduledRunEdges,
+    /// The events the run writes, in order: none, one, or a recovery and then the run's work.
+    pub events: [Option<ScheduledRunEvent>; 2],
 }
 
 impl ScheduledRunState {
@@ -113,22 +103,19 @@ impl ScheduledRunState {
         outcome: &ScheduledRunOutcome,
         finished_at: DateTime<Utc>,
     ) -> ScheduledRunTransition {
-        let worked = Self {
+        let worked_state = Self {
             health: ScheduledHealth::Healthy,
             last_worked_at: Some(finished_at),
         };
-        let healthy = |state: &Self| Self {
-            health: ScheduledHealth::Healthy,
-            ..*state
+        let worked = |summary: &String| ScheduledRunEvent::Worked {
+            summary: summary.clone(),
         };
-        let (state, edges) = match (self.health, outcome) {
-            (ScheduledHealth::Healthy, ScheduledRunOutcome::Idle) => {
-                (*self, ScheduledRunEdges::None)
+        let (state, events) = match (self.health, outcome) {
+            (ScheduledHealth::Healthy, ScheduledRunOutcome::Idle) => (*self, [None, None]),
+            (ScheduledHealth::Healthy, ScheduledRunOutcome::Worked { summary }) => {
+                (worked_state, [Some(worked(summary)), None])
             }
-            (ScheduledHealth::Healthy, ScheduledRunOutcome::Worked { .. }) => {
-                (worked, ScheduledRunEdges::Worked)
-            }
-            (ScheduledHealth::Healthy, ScheduledRunOutcome::Failed { .. }) => (
+            (ScheduledHealth::Healthy, ScheduledRunOutcome::Failed { code, text }) => (
                 Self {
                     health: ScheduledHealth::Failing {
                         since: finished_at,
@@ -136,7 +123,13 @@ impl ScheduledRunState {
                     },
                     ..*self
                 },
-                ScheduledRunEdges::Failed,
+                [
+                    Some(ScheduledRunEvent::Failed {
+                        code: (*code).to_owned(),
+                        text: text.clone(),
+                    }),
+                    None,
+                ],
             ),
             (
                 ScheduledHealth::Failing { since, consecutive },
@@ -149,22 +142,34 @@ impl ScheduledRunState {
                     },
                     ..*self
                 },
-                ScheduledRunEdges::None,
+                [None, None],
             ),
             (ScheduledHealth::Failing { consecutive, .. }, ScheduledRunOutcome::Idle) => (
-                healthy(self),
-                ScheduledRunEdges::Recovered {
-                    failures: consecutive,
+                Self {
+                    health: ScheduledHealth::Healthy,
+                    ..*self
                 },
+                [
+                    Some(ScheduledRunEvent::Recovered {
+                        failures: consecutive,
+                    }),
+                    None,
+                ],
             ),
-            (ScheduledHealth::Failing { consecutive, .. }, ScheduledRunOutcome::Worked { .. }) => (
-                worked,
-                ScheduledRunEdges::RecoveredThenWorked {
-                    failures: consecutive,
-                },
+            (
+                ScheduledHealth::Failing { consecutive, .. },
+                ScheduledRunOutcome::Worked { summary },
+            ) => (
+                worked_state,
+                [
+                    Some(ScheduledRunEvent::Recovered {
+                        failures: consecutive,
+                    }),
+                    Some(worked(summary)),
+                ],
             ),
         };
-        ScheduledRunTransition { state, edges }
+        ScheduledRunTransition { state, events }
     }
 }
 

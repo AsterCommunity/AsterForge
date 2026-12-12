@@ -97,24 +97,24 @@ pub use scheduled::key::{
     SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledTaskKey, ScheduledTaskName,
     ScheduledTaskNameError,
 };
-pub use scheduled::metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, RuntimeTaskName};
-#[cfg(feature = "store")]
-pub use scheduled::schedule::{
-    LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup, ScheduledTask,
-};
 #[cfg(feature = "runtime")]
+pub use scheduled::schedule::ScheduledTask;
+#[cfg(feature = "store")]
+pub use scheduled::schedule::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
+// The catalog's claim protocol is the leased group's; tests drive it directly.
+#[cfg(feature = "test-support")]
 pub use scheduled::schedule::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured, ScheduledTaskStore,
 };
 pub use scheduled::status::{
-    ScheduledHealth, ScheduledRunEdges, ScheduledRunOutcome, ScheduledRunState,
+    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState,
     ScheduledRunTransition,
 };
 #[cfg(feature = "test-support")]
 pub use scheduled::store::ScheduledTaskSnapshot;
 #[cfg(feature = "store")]
 pub use scheduled::store::{
-    DOMAIN, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskEventKind, ScheduledTaskField,
+    DOMAIN, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskField,
     ScheduledTaskFieldProblem, ScheduledTaskStatus, ScheduledTaskStoreError,
 };
