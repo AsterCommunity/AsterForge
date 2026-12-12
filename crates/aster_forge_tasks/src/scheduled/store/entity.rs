@@ -1,7 +1,15 @@
-//! The `SeaORM` entity of `aster_forge_scheduled_tasks`: current state, crate-private. Products
-//! use [`super::ScheduledTaskDbStore`]; the migration entries carry the frozen DDL.
+//! The `SeaORM` entities of `aster_forge_scheduled_tasks` (here) and
+//! `aster_forge_scheduled_task_events` ([`event`]): current state, crate-private. Products use
+//! [`super::ScheduledTaskDbStore`]; the migration entries carry the frozen DDL.
 
 use sea_orm::entity::prelude::*;
+
+pub(crate) mod event;
+
+/// The widest error code (the task's last one, a `failed` event's).
+pub(crate) const ERROR_CODE_WIDTH: u32 = 64;
+/// The widest summary or error text, in characters: the store cuts what it writes there.
+pub(crate) const OPERATOR_TEXT_WIDTH: u32 = 512;
 
 /// `SeaORM` model for `aster_forge_scheduled_tasks`.
 #[derive(Clone, Debug, PartialEq, DeriveEntityModel)]
@@ -32,8 +40,24 @@ pub(crate) struct Model {
     pub(crate) claim_expires_at: Option<DateTimeUtc>,
     /// Timestamp of the last successful claim.
     pub(crate) last_claimed_at: Option<DateTimeUtc>,
-    /// Timestamp of the last successful completion.
+    /// Timestamp of the last successful completion: when the last run finished, by the
+    /// runner's clock.
     pub(crate) last_finished_at: Option<DateTimeUtc>,
+    /// How many runs in a row failed: 0 while healthy.
+    pub(crate) consecutive_failures: i32,
+    /// When the current failure run's first run finished; `None` while healthy.
+    pub(crate) failing_since: Option<DateTimeUtc>,
+    /// The last failure's stable code; `None` while healthy.
+    #[sea_orm(column_type = "String(StringLen::N(64))")]
+    pub(crate) last_error_code: Option<String>,
+    /// The last failure's operator text; `None` while healthy.
+    #[sea_orm(column_type = "String(StringLen::N(512))")]
+    pub(crate) last_error: Option<String>,
+    /// When a run last did work.
+    pub(crate) last_worked_at: Option<DateTimeUtc>,
+    /// What the last run that did work did.
+    #[sea_orm(column_type = "String(StringLen::N(512))")]
+    pub(crate) last_summary: Option<String>,
     /// Row creation timestamp.
     pub(crate) created_at: DateTimeUtc,
     /// Row update timestamp.

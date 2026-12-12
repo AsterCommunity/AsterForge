@@ -10,7 +10,7 @@ mod leased;
 mod run;
 
 #[cfg(feature = "store")]
-pub use leased::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
+pub use leased::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup, ScheduledTask};
 #[cfg(any(feature = "store", test))]
 pub(crate) use run::{ScheduledPeriodicTask, run_scheduled_periodic_task};
 
@@ -22,7 +22,10 @@ use chrono::{DateTime, Utc};
 
 use aster_forge_utils::id::RuntimeId;
 
-use crate::ScheduledTaskKey;
+#[cfg(any(feature = "store", test))]
+use aster_forge_runtime::FencedWrite;
+
+use crate::{ScheduledRunOutcome, ScheduledTaskKey};
 
 /// One scheduled runtime task entry registered by a product runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +34,16 @@ pub struct ScheduledTaskCatalogEntry<'a> {
     pub key: &'a ScheduledTaskKey,
     /// Operator-facing display name.
     pub display_name: &'a str,
+}
+
+/// Whether an ensure added the task to the catalog.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[must_use = "a task the ensure added is due at once"]
+pub enum ScheduledTaskEnsured {
+    /// The catalog did not hold the task; it does now, due at once.
+    Added,
+    /// The catalog held the task already; its schedule is unchanged.
+    Present,
 }
 
 /// Request to atomically claim one due scheduled task firing.
@@ -60,17 +73,22 @@ pub struct ScheduledTaskClaim {
     pub claim_expires_at: DateTime<Utc>,
 }
 
-/// Completion update for a claimed scheduled task.
+/// Completion update for a claimed scheduled task: its run's outcome and times.
 ///
 /// The store dates the completion with its own reading and sets the next due time to that
-/// reading plus [`Self::interval`], so time spent after the body (the outcome hook, the store
-/// call) never makes the row's times stale.
+/// reading plus [`Self::interval`], so time spent after the body (the store call) never makes
+/// the row's times stale.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledTaskCompletion {
     /// Claimed firing to complete.
     pub claim: ScheduledTaskClaim,
-    /// When the task body finished, by the runner's clock: a measurement, like the
-    /// `finished_at` the outcome hook gets. The store keeps it as the task's last finish.
+    /// What the run did: the store applies it to the task's run status.
+    pub outcome: ScheduledRunOutcome,
+    /// When the task body started: its finish less its duration (`Instant`), so a run is dated
+    /// by one clock reading.
+    pub started_at: DateTime<Utc>,
+    /// When the task body finished, by the runner's clock: a measurement. The store keeps it as
+    /// the task's last finish, and it dates the run's status and events.
     pub finished_at: DateTime<Utc>,
     /// The task's interval: the next firing is due this long after the store's reading when it
     /// completes this one.
@@ -129,7 +147,7 @@ pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> std::result::Result<bool, Self::Error>;
+    ) -> std::result::Result<ScheduledTaskEnsured, Self::Error>;
 
     /// Attempts to claim one due scheduled task firing. `None` when the task is not due, another
     /// runtime holds a fresh claim, or the catalog does not hold the task.
@@ -140,31 +158,32 @@ pub(crate) trait ScheduledTaskStore: Clone + Send + Sync + 'static {
 
     /// Renews an owned claim while the task body is still running.
     ///
-    /// Returning `Ok(false)` means the ownership predicate did not match, so
+    /// [`FencedWrite::Fenced`] means the ownership predicate did not match, so
     /// the worker must treat the claim as lost and stop renewing. Returning
     /// `Err(_)` is treated as transient and retried on the next renewal tick.
     async fn renew_scheduled_task_claim(
         &self,
         renewal: ScheduledTaskClaimRenewal<'_>,
-    ) -> std::result::Result<bool, Self::Error>;
+    ) -> std::result::Result<FencedWrite, Self::Error>;
 
     /// Releases an owned claim whose task body never started, keeping the
     /// due timestamp so another runtime can claim the same firing at once.
     ///
     /// The store must apply the completion ownership predicate (task key,
     /// owner id and claim acquisition timestamp) so a claim another runtime
-    /// has taken over is never cleared. Returns whether the claim was released.
+    /// has taken over is never cleared ([`FencedWrite::Fenced`]).
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
-    ) -> std::result::Result<bool, Self::Error>;
+    ) -> std::result::Result<FencedWrite, Self::Error>;
 
-    /// Completes a claimed firing and advances the next due timestamp to the store's reading
-    /// plus the completion's interval.
+    /// Completes a claimed firing with its run's outcome: applies it to the task's run status,
+    /// writes the status and its events, and advances the next due timestamp to the store's
+    /// reading plus the completion's interval, all under the claim's fence.
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,
-    ) -> std::result::Result<bool, Self::Error>;
+    ) -> std::result::Result<FencedWrite, Self::Error>;
 }
 
 #[cfg(test)]

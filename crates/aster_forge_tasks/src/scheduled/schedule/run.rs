@@ -2,11 +2,12 @@
 //! ([`run_scheduled_periodic_task`]) and its claim renewal.
 
 use std::future::Future;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use aster_forge_logging::{FailureEdge, Instrument};
+use aster_forge_runtime::FencedWrite;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use futures::FutureExt;
 use tokio_util::sync::CancellationToken;
 
@@ -16,14 +17,17 @@ use super::claim::claim_firing;
 use super::{
     ScheduledTaskClaim, ScheduledTaskClaimRenewal, ScheduledTaskCompletion, ScheduledTaskStore,
 };
-use crate::runtime::loops::panic_payload_message;
 use crate::runtime::loops::periodic_sleep_duration;
-use crate::{RecordedTaskHooks, ScheduledTaskKey};
+use crate::{ScheduledRunOutcome, ScheduledTaskKey};
+
+/// The stable code of a run whose body panicked.
+pub(crate) const PANIC_CODE: &str = "panic";
+/// The operator text of a run whose body panicked: Forge's own, never the payload, which may
+/// hold anything the body formatted.
+const PANIC_TEXT: &str = "the task panicked";
 
 /// Configuration for one scheduled periodic runtime task worker.
-pub(crate) struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn> {
-    /// Product task identifier.
-    pub name: Name,
+pub(crate) struct ScheduledPeriodicTask<Store, Interval, Run> {
     /// The task's namespace and name in the scheduled task catalog.
     pub key: ScheduledTaskKey,
     /// Operator-facing display name.
@@ -32,62 +36,37 @@ pub(crate) struct ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, 
     pub owner_id: RuntimeId,
     /// Claim TTL used to recover from crashed workers.
     pub claim_ttl: Duration,
-    /// Reads the latest product-configured interval.
-    pub interval_fn: IntervalFn,
+    /// Reads the latest configured interval.
+    pub interval: Interval,
     /// Optional upper bound for positive jitter.
     pub jitter_cap: Option<Duration>,
     /// Shared shutdown token.
     pub shutdown_token: CancellationToken,
-    /// Product runtime state passed to callbacks.
-    pub state: State,
-    /// Scheduled task store; its [`ScheduledTaskStore::clock`] dates the body's start and finish.
+    /// Scheduled task store; its [`ScheduledTaskStore::clock`] dates each run.
     pub store: Store,
-    /// Product callbacks for execution, panic conversion, and recording.
-    pub hooks: RecordedTaskHooks<TaskFn, PanicFn, RecordFn>,
+    /// The body.
+    pub run: Run,
 }
 
 /// Runs a scheduled periodic task until shutdown.
 ///
 /// Unlike [`crate::run_periodic_task`], this runner first claims a due catalog row. If the row is
-/// not due, or another process owns a fresh claim, the worker skips that iteration. Successful and
-/// failed task outcomes both complete the claim and advance `next_run_at`; crashes and process
-/// exits before completion are recovered by claim expiry.
+/// not due, or another process owns a fresh claim, the worker skips that iteration. Every run,
+/// whatever its outcome (a panic is `Failed`), completes the claim with that outcome, which the
+/// store keeps as the task's run status, and advances `next_run_at`; crashes and process exits
+/// before completion are recovered by claim expiry.
 ///
 /// While the task body runs, a renewal loop extends the claim at
 /// [`scheduled_claim_renew_interval`] ticks, so a task that outlives `claim_ttl` is not reclaimed
 /// and executed twice by another runtime. Renewal failures never abort the task body: a lost
 /// claim only stops the renewal loop, and completion still guards on ownership.
-#[expect(
-    clippy::future_not_send,
-    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
-)]
-pub(crate) async fn run_scheduled_periodic_task<
-    Name,
-    State,
-    Store,
-    IntervalFn,
-    TaskFn,
-    TaskFut,
-    PanicFn,
-    RecordFn,
-    RecordFut,
-    Outcome,
->(
-    task: ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
+pub(crate) async fn run_scheduled_periodic_task<Store, Interval, Run, RunFut>(
+    task: ScheduledPeriodicTask<Store, Interval, Run>,
 ) where
-    Name: Copy + Send + 'static,
-    State: Clone + Send + Sync + 'static,
     Store: ScheduledTaskStore,
-    IntervalFn: Fn(&State) -> Duration + Send + Sync + 'static,
-    TaskFn: Fn(State) -> TaskFut + Send + Sync + 'static,
-    TaskFut: Future<Output = Outcome> + Send + 'static,
-    PanicFn: Fn(String) -> Outcome + Send + Sync + 'static,
-    RecordFn: Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut
-        + Send
-        + Sync
-        + 'static,
-    RecordFut: Future<Output = ()> + Send + 'static,
-    Outcome: Send + 'static,
+    Interval: Fn() -> Duration + Send + Sync + 'static,
+    Run: Fn() -> RunFut + Send + Sync + 'static,
+    RunFut: Future<Output = ScheduledRunOutcome> + Send + 'static,
 {
     if task.shutdown_token.is_cancelled() {
         return;
@@ -106,8 +85,7 @@ pub(crate) async fn run_scheduled_periodic_task<
         .await;
 
     loop {
-        let sleep_duration =
-            periodic_sleep_duration((task.interval_fn)(&task.state), task.jitter_cap);
+        let sleep_duration = periodic_sleep_duration((task.interval)(), task.jitter_cap);
         tokio::select! {
             biased;
             () = task.shutdown_token.cancelled() => break,
@@ -144,7 +122,7 @@ pub(crate) fn scheduled_claim_renew_interval(claim_ttl: Duration) -> Duration {
 
 /// Renews one owned scheduled task claim until stopped or the claim is lost.
 ///
-/// Mirrors the background task heartbeat loop: `Ok(false)` means the ownership
+/// Mirrors the background task heartbeat loop: [`FencedWrite::Fenced`] means the ownership
 /// predicate no longer matches (another runtime reclaimed the firing), so the
 /// loop stops; `Err(_)` is logged and retried on the next tick. The loop never
 /// aborts the running task body — completion still guards on ownership.
@@ -175,8 +153,8 @@ pub(crate) async fn run_scheduled_claim_renewal_loop<Store>(
                 };
 
                 match result {
-                    Ok(true) => {}
-                    Ok(false) => {
+                    Ok(FencedWrite::Applied) => {}
+                    Ok(FencedWrite::Fenced) => {
                         aster_forge_logging::warn!(
                             task = claim.key.name().as_str(),
                             "scheduled task claim lost; stopping claim renewal"
@@ -196,40 +174,16 @@ pub(crate) async fn run_scheduled_claim_renewal_loop<Store>(
     }
 }
 
-#[expect(
-    clippy::future_not_send,
-    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
-)]
-async fn run_scheduled_periodic_iteration<
-    Name,
-    State,
-    Store,
-    IntervalFn,
-    TaskFn,
-    TaskFut,
-    PanicFn,
-    RecordFn,
-    RecordFut,
-    Outcome,
->(
-    task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
+async fn run_scheduled_periodic_iteration<Store, Interval, Run, RunFut>(
+    task: &ScheduledPeriodicTask<Store, Interval, Run>,
     catalogued: &mut bool,
     tick_failures: &FailureEdge,
     clock_failures: &FailureEdge,
 ) where
-    Name: Copy + Send + 'static,
-    State: Clone + Send + Sync + 'static,
     Store: ScheduledTaskStore,
-    IntervalFn: Fn(&State) -> Duration + Send + Sync + 'static,
-    TaskFn: Fn(State) -> TaskFut + Send + Sync + 'static,
-    TaskFut: Future<Output = Outcome> + Send + 'static,
-    PanicFn: Fn(String) -> Outcome + Send + Sync + 'static,
-    RecordFn: Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut
-        + Send
-        + Sync
-        + 'static,
-    RecordFut: Future<Output = ()> + Send + 'static,
-    Outcome: Send + 'static,
+    Interval: Fn() -> Duration + Send + Sync + 'static,
+    Run: Fn() -> RunFut + Send + Sync + 'static,
+    RunFut: Future<Output = ScheduledRunOutcome> + Send + 'static,
 {
     let Ok(Some(claim)) = claim_firing(task, catalogued, tick_failures).await else {
         return;
@@ -241,10 +195,10 @@ async fn run_scheduled_periodic_iteration<
     // claim to expire.
     if task.shutdown_token.is_cancelled() {
         match task.store.release_scheduled_task_claim(&claim).await {
-            Ok(true) => aster_forge_logging::debug!(
+            Ok(FencedWrite::Applied) => aster_forge_logging::debug!(
                 "scheduled task claimed after its runtime was cancelled; claim released"
             ),
-            Ok(false) => aster_forge_logging::warn!(
+            Ok(FencedWrite::Fenced) => aster_forge_logging::warn!(
                 "scheduled task claim was not released because ownership changed"
             ),
             Err(error) => aster_forge_logging::warn!(
@@ -264,19 +218,21 @@ async fn run_scheduled_periodic_iteration<
         renewal_stop.clone(),
     ));
 
-    let started_at = crate::runtime::loops::measured(task.store.clock(), clock_failures, "start");
-    let started = std::time::Instant::now();
-    let outcome = match std::panic::AssertUnwindSafe((task.hooks.task_fn)(task.state.clone()))
+    let started = Instant::now();
+    let outcome = match std::panic::AssertUnwindSafe((task.run)())
         .catch_unwind()
         .await
     {
         Ok(outcome) => outcome,
-        Err(panic) => {
-            let panic_message = panic_payload_message(&panic);
-            aster_forge_logging::error!("scheduled task panicked");
-            (task.hooks.panic_outcome)(panic_message)
+        Err(_payload) => {
+            aster_forge_logging::error!(error_kind = "panic", "scheduled task panicked");
+            ScheduledRunOutcome::Failed {
+                code: PANIC_CODE,
+                text: PANIC_TEXT.to_owned(),
+            }
         }
     };
+    let elapsed = started.elapsed();
     let finished_at = crate::runtime::loops::measured(task.store.clock(), clock_failures, "finish");
 
     renewal_stop.cancel();
@@ -287,56 +243,52 @@ async fn run_scheduled_periodic_iteration<
         );
     }
     // An unreadable clock is logged by `measured`. Without a finish there is no time to complete
-    // the firing with, so its claim expires after its TTL; without a start only the outcome goes
-    // unrecorded, and the firing still completes, so it does not run twice.
+    // the firing with, so its claim expires after its TTL and the firing runs again.
     let Some(finished_at) = finished_at else {
         return;
     };
-    if let Some(started_at) = started_at {
-        let record_result = std::panic::AssertUnwindSafe((task.hooks.record_outcome)(
-            task.state.clone(),
-            task.name,
-            claim.clone(),
-            started_at,
-            finished_at,
-            outcome,
-        ))
-        .catch_unwind()
-        .await;
-        if record_result.is_err() {
-            aster_forge_logging::error!("scheduled task outcome recorder panicked");
-            return;
-        }
-    }
 
-    let interval = (task.interval_fn)(&task.state);
+    let interval = (task.interval)();
     match task
         .store
         .complete_scheduled_task(ScheduledTaskCompletion {
             claim,
+            outcome,
+            started_at: started_at(finished_at, elapsed),
             finished_at,
             interval,
         })
         .await
     {
-        Ok(true) => {
+        Ok(FencedWrite::Applied) => {
             aster_forge_logging::debug!(
                 decision = "completed",
                 interval_ms = duration_to_u64_millis_saturating(interval),
-                elapsed_ms = duration_to_u64_millis_saturating(started.elapsed()),
+                elapsed_ms = duration_to_u64_millis_saturating(elapsed),
                 "scheduled task completed"
             );
         }
-        Ok(false) => {
+        Ok(FencedWrite::Fenced) => {
             aster_forge_logging::warn!(
-                "scheduled task claim was not completed because ownership changed"
+                "scheduled task claim was not completed because ownership changed; its outcome \
+                 is not recorded"
             );
         }
         Err(error) => {
             aster_forge_logging::warn!(
                 error = &error as &dyn std::error::Error,
-                "failed to complete scheduled task claim"
+                "failed to complete scheduled task claim; it expires after its TTL"
             );
         }
     }
+}
+
+/// When a body that ran for `elapsed` and finished at `finished_at` started: in whole
+/// microseconds (the stored precision); `finished_at` itself for a duration no timestamp spans.
+fn started_at(finished_at: DateTime<Utc>, elapsed: Duration) -> DateTime<Utc> {
+    i64::try_from(elapsed.as_micros())
+        .ok()
+        .map(TimeDelta::microseconds)
+        .and_then(|elapsed| finished_at.checked_sub_signed(elapsed))
+        .unwrap_or(finished_at)
 }

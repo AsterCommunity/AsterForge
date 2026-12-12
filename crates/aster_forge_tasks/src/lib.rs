@@ -97,11 +97,13 @@ pub use scheduled::key::{
 };
 pub use scheduled::metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, RuntimeTaskName};
 #[cfg(feature = "store")]
-pub use scheduled::schedule::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
+pub use scheduled::schedule::{
+    LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup, ScheduledTask,
+};
 #[cfg(feature = "runtime")]
 pub use scheduled::schedule::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured,
 };
 pub use scheduled::status::{
     ScheduledHealth, ScheduledRunEdges, ScheduledRunOutcome, ScheduledRunState,
@@ -111,6 +113,6 @@ pub use scheduled::status::{
 pub use scheduled::store::ScheduledTaskSnapshot;
 #[cfg(feature = "store")]
 pub use scheduled::store::{
-    DOMAIN, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
-    ScheduledTaskStoreError,
+    DOMAIN, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskEventKind, ScheduledTaskField,
+    ScheduledTaskFieldProblem, ScheduledTaskStatus, ScheduledTaskStoreError,
 };

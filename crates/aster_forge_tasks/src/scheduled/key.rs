@@ -2,7 +2,8 @@
 //!
 //! [`ScheduledTaskKey`] is built only from validated parts: the namespace is a
 //! [`ReverseDns`] (`com.astercosm.drive`) and the name a [`ScheduledTaskName`]
-//! (`trash-cleanup`). Neither may contain `:`, so the persisted id `<namespace>:<name>` is
+//! (`trash-cleanup`, or `com.astercosm.forge.audit.upkeep` for a task a Forge domain builds).
+//! Neither may contain `:`, so the persisted id `<namespace>:<name>` is
 //! unambiguous by construction (`("a:b", "c")` and `("a", "b:c")` cannot both exist), and the
 //! limits make every id fit the id column: [`REVERSE_DNS_MAX_LEN`] + 1 +
 //! [`SCHEDULED_TASK_NAME_MAX_LEN`] = [`SCHEDULED_TASK_ID_MAX_LEN`]. Products declare their keys as
@@ -25,11 +26,15 @@ pub const SCHEDULED_TASK_NAME_MAX_LEN: usize = SCHEDULED_TASK_ID_MAX_LEN - REVER
 /// The separator between namespace and name in the persisted id. Neither part can contain it.
 const ID_SEPARATOR: char = ':';
 
-/// A validated scheduled task name: one reverse-DNS segment.
+/// A validated scheduled task name: one or more reverse-DNS segments joined by `.`.
 ///
-/// - Starts with a lowercase ASCII letter, contains only `[a-z0-9_-]`, and does not end with `-`
-///   (the rules of one [`ReverseDns`] segment), so it never contains `:` or `.`.
+/// - Each segment starts with a lowercase ASCII letter, contains only `[a-z0-9_-]`, and does not
+///   end with `-` (the rules of a [`ReverseDns`] segment), so a name never contains `:`.
 /// - At most [`SCHEDULED_TASK_NAME_MAX_LEN`] bytes.
+///
+/// A product names its own tasks with one segment (`trash-cleanup`); a task a Forge domain builds
+/// carries a reverse-DNS name of its own (`com.astercosm.forge.audit.upkeep`), so it never
+/// collides with a product's task in the product's namespace.
 ///
 /// An invalid literal in a `const` item does not compile:
 ///
@@ -119,14 +124,15 @@ pub enum ScheduledTaskNameError {
     /// Longer than [`SCHEDULED_TASK_NAME_MAX_LEN`] bytes.
     #[error("a scheduled task name must be at most 62 bytes")]
     TooLong,
-    /// The name does not start with a lowercase ASCII letter.
-    #[error("a scheduled task name must start with a lowercase ASCII letter")]
+    /// A segment does not start with a lowercase ASCII letter (also an empty segment: a leading,
+    /// trailing or doubled `.`).
+    #[error("each segment of a scheduled task name must start with a lowercase ASCII letter")]
     InvalidStart,
-    /// The name contains a byte outside `[a-z0-9_-]` (such as `:`, `.` or an uppercase letter).
-    #[error("a scheduled task name may contain only a-z, 0-9, '_' and '-'")]
+    /// The name contains a byte outside `[a-z0-9_.-]` (such as `:` or an uppercase letter).
+    #[error("a scheduled task name may contain only a-z, 0-9, '_', '-' and '.'")]
     InvalidCharacter,
-    /// The name ends with `-`.
-    #[error("a scheduled task name must not end with '-'")]
+    /// A segment ends with `-`.
+    #[error("no segment of a scheduled task name may end with '-'")]
     TrailingHyphen,
 }
 
@@ -136,33 +142,52 @@ impl ScheduledTaskNameError {
         match self {
             Self::Empty => "a scheduled task name must not be empty",
             Self::TooLong => "a scheduled task name must be at most 62 bytes",
-            Self::InvalidStart => "a scheduled task name must start with a lowercase ASCII letter",
-            Self::InvalidCharacter => {
-                "a scheduled task name may contain only a-z, 0-9, '_' and '-'"
+            Self::InvalidStart => {
+                "each segment of a scheduled task name must start with a lowercase ASCII letter"
             }
-            Self::TrailingHyphen => "a scheduled task name must not end with '-'",
+            Self::InvalidCharacter => {
+                "a scheduled task name may contain only a-z, 0-9, '_', '-' and '.'"
+            }
+            Self::TrailingHyphen => "no segment of a scheduled task name may end with '-'",
         }
     }
 }
 
 const fn validate_name(bytes: &[u8]) -> Result<(), ScheduledTaskNameError> {
-    let [first, rest @ ..] = bytes else {
+    if bytes.is_empty() {
         return Err(ScheduledTaskNameError::Empty);
-    };
+    }
     if bytes.len() > SCHEDULED_TASK_NAME_MAX_LEN {
         return Err(ScheduledTaskNameError::TooLong);
     }
-    if !first.is_ascii_lowercase() {
-        return Err(ScheduledTaskNameError::InvalidStart);
-    }
-    let mut tail = rest;
+    let mut tail = bytes;
+    let mut segment_starts = true;
+    let mut previous = b'.';
     while let [byte, more @ ..] = tail {
-        if !(byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_' || *byte == b'-') {
+        if segment_starts {
+            if !byte.is_ascii_lowercase() {
+                return Err(ScheduledTaskNameError::InvalidStart);
+            }
+            segment_starts = false;
+        } else if *byte == b'.' {
+            if previous == b'-' {
+                return Err(ScheduledTaskNameError::TrailingHyphen);
+            }
+            segment_starts = true;
+        } else if !(byte.is_ascii_lowercase()
+            || byte.is_ascii_digit()
+            || *byte == b'_'
+            || *byte == b'-')
+        {
             return Err(ScheduledTaskNameError::InvalidCharacter);
         }
+        previous = *byte;
         tail = more;
     }
-    if let [.., b'-'] = bytes {
+    if segment_starts {
+        return Err(ScheduledTaskNameError::InvalidStart);
+    }
+    if previous == b'-' {
         return Err(ScheduledTaskNameError::TrailingHyphen);
     }
     Ok(())
@@ -293,7 +318,11 @@ mod tests {
             ("_cleanup", ScheduledTaskNameError::InvalidStart),
             ("Cleanup", ScheduledTaskNameError::InvalidStart),
             ("trash:cleanup", ScheduledTaskNameError::InvalidCharacter),
-            ("trash.cleanup", ScheduledTaskNameError::InvalidCharacter),
+            (".cleanup", ScheduledTaskNameError::InvalidStart),
+            ("trash.", ScheduledTaskNameError::InvalidStart),
+            ("trash..cleanup", ScheduledTaskNameError::InvalidStart),
+            ("trash.1cleanup", ScheduledTaskNameError::InvalidStart),
+            ("trash-.cleanup", ScheduledTaskNameError::TrailingHyphen),
             ("trashCleanup", ScheduledTaskNameError::InvalidCharacter),
             ("trash cleanup", ScheduledTaskNameError::InvalidCharacter),
             ("trash/cleanup", ScheduledTaskNameError::InvalidCharacter),
@@ -306,7 +335,14 @@ mod tests {
             assert_eq!(ScheduledTaskName::parse(value), Err(error), "{value:?}");
             assert!(!error.to_string().contains(value) || value.is_empty());
         }
-        for value in ["trash-cleanup", "mfa_flow_cleanup", "a1", "task-2", "a_"] {
+        for value in [
+            "trash-cleanup",
+            "mfa_flow_cleanup",
+            "a1",
+            "task-2",
+            "a_",
+            "com.astercosm.forge.audit.upkeep",
+        ] {
             assert_eq!(
                 ScheduledTaskName::parse(value).expect(value).as_str(),
                 value
@@ -314,12 +350,11 @@ mod tests {
         }
     }
 
-    /// The name rules are exactly the rules of one `ReverseDns` segment, within the name's
-    /// length: a value without `.` (the segment separator) is a valid name iff `x.<value>` is a
-    /// valid `ReverseDns`.
+    /// The name rules are exactly the rules of `ReverseDns` segments, within the name's length:
+    /// a value is a valid name iff `x.<value>` is a valid `ReverseDns`.
     #[test]
-    fn name_rules_equal_a_reverse_dns_segment() {
-        let alphabet: Vec<char> = "az09_-:A \u{e9}".chars().collect();
+    fn name_rules_equal_reverse_dns_segments() {
+        let alphabet: Vec<char> = "az09_-.:A \u{e9}".chars().collect();
         let mut values = vec![String::new()];
         for _ in 0..3 {
             let mut next = Vec::new();
@@ -363,6 +398,7 @@ mod tests {
             ("com.example", "b"),
             ("com.example.a", "b"),
             ("com.example_a", "b"),
+            ("com.example", "a.b"),
             ("org.example", "a"),
         ]
         .map(|(namespace, name)| {

@@ -1,12 +1,10 @@
-//! [`LeasedScheduledRuntimeConfig`], a leased group of scheduled runtime tasks, and
-//! [`ScheduledRuntimeTaskGroup`], the group product code declares its workers and scheduled
-//! tasks in, and the run loop that supervises the group's lease.
+//! [`LeasedScheduledRuntimeConfig`], a leased group of scheduled runtime tasks,
+//! [`ScheduledRuntimeTaskGroup`], the group product code registers its [`ScheduledTask`]s in, and
+//! the run loop that supervises the group's lease.
 
 use std::future::Future;
-use std::marker::PhantomData;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use tokio_util::sync::CancellationToken;
 
 use aster_forge_utils::id::RuntimeId;
@@ -14,19 +12,59 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 
 use aster_forge_runtime::{RuntimeLeaseDbStore, RuntimeLeaseHealth};
 
-use super::{ScheduledPeriodicTask, ScheduledTaskClaim, run_scheduled_periodic_task};
-use crate::ScheduledTaskDbStore;
-use crate::{BackgroundTasks, RecordedTaskHooks, RegisteredRuntimeTaskKind, ScheduledTaskKey};
+use super::{ScheduledPeriodicTask, run_scheduled_periodic_task};
+use crate::{
+    BackgroundTasks, ScheduledRunOutcome, ScheduledTaskDbStore, ScheduledTaskKey, ScheduledTaskName,
+};
+
+/// One scheduled task a group runs: its name and display name in the catalog, how often it runs,
+/// and its body.
+///
+/// The body and the interval are closures that capture what they need (the product's state, or
+/// a Forge domain's stores and the configuration key it reads), so a Forge domain builds its
+/// upkeep as a `ScheduledTask` of its own and the product registers it like one of its own tasks:
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use aster_forge_tasks::{ScheduledRunOutcome, ScheduledTask, ScheduledTaskName};
+///
+/// const TRASH_CLEANUP: ScheduledTaskName = ScheduledTaskName::new("trash-cleanup");
+///
+/// let task = ScheduledTask {
+///     name: TRASH_CLEANUP,
+///     display_name: "Trash cleanup",
+///     interval: || Duration::from_hours(1),
+///     jitter_cap: Some(Duration::from_secs(30)),
+///     run: || async { ScheduledRunOutcome::Idle },
+/// };
+/// # let _ = task;
+/// ```
+pub struct ScheduledTask<Interval, Run> {
+    /// The task's name: the catalog key is the group's namespace and this name.
+    pub name: ScheduledTaskName,
+    /// The operator-facing name, stored in the catalog for the product's admin pages.
+    pub display_name: &'static str,
+    /// The interval, read after every run (a configuration value the operator may change).
+    pub interval: Interval,
+    /// An upper bound for the positive jitter added to each wait (at most a tenth of the
+    /// interval), or `None`.
+    pub jitter_cap: Option<Duration>,
+    /// The body: what one run did. A panic is recorded as
+    /// `Failed { code: "panic", .. }` with Forge's own text, never the payload.
+    pub run: Run,
+}
 
 /// Configuration for a leased group of scheduled runtime tasks.
 ///
 /// This is the high-level entrypoint for multi-instance Aster services. Forge
 /// supervises the runtime lease under the process's runtime id, creates the
-/// lease-scoped [`BackgroundTasks`] group, and wires every declared scheduled
-/// task into the shared catalog store. Product code only declares singleton
-/// workers and scheduled task bodies through [`ScheduledRuntimeTaskGroup`].
+/// lease-scoped [`BackgroundTasks`] group, and wires every registered scheduled
+/// task into the shared catalog store, where each run's outcome is kept as the task's run status
+/// ([`ScheduledTaskDbStore::statuses`]). Product code only registers its tasks (and Forge
+/// domains' upkeep) through [`ScheduledRuntimeTaskGroup`].
 #[derive(Clone)]
-pub struct LeasedScheduledRuntimeConfig<Name, Outcome, State, PanicFn, RecordFn> {
+pub struct LeasedScheduledRuntimeConfig {
     status: crate::TaskRuntimeStatus,
     /// The lease's health, which the supervisor updates and `status` reads.
     lease_health: RuntimeLeaseHealth,
@@ -35,16 +73,9 @@ pub struct LeasedScheduledRuntimeConfig<Name, Outcome, State, PanicFn, RecordFn>
     lease_store: RuntimeLeaseDbStore,
     schedule_store: ScheduledTaskDbStore,
     claim_ttl: Duration,
-    state: State,
-    panic_outcome: PanicFn,
-    record_outcome: RecordFn,
-    _name: PhantomData<fn() -> Name>,
-    _outcome: PhantomData<fn() -> Outcome>,
 }
 
-impl<Name, Outcome, State, PanicFn, RecordFn>
-    LeasedScheduledRuntimeConfig<Name, Outcome, State, PanicFn, RecordFn>
-{
+impl LeasedScheduledRuntimeConfig {
     /// Creates configuration for one leased scheduled runtime task group.
     ///
     /// `namespace` is the product's namespace in the scheduled task catalog (the namespace of
@@ -53,24 +84,15 @@ impl<Name, Outcome, State, PanicFn, RecordFn>
     /// ([`aster_forge_runtime::RuntimeLeaseConfig`], with its TTL and intervals): its owner id,
     /// the process's runtime id generated once at startup ([`RuntimeId::generate`]) and shared
     /// with every store that records the instance (the mail outbox's `claimed_by`), also owns
-    /// every scheduled task claim. The runner dates
-    /// each body's start and finish with the schedule store's own clock
+    /// every scheduled task claim. The runner dates each run with the schedule store's own clock
     /// (`ScheduledTaskDbStore`'s clock).
-    pub fn new<RecordFut>(
+    #[must_use]
+    pub fn new(
         namespace: ReverseDns,
         lease: aster_forge_runtime::RuntimeLeaseConfig,
         lease_store: RuntimeLeaseDbStore,
         schedule_store: ScheduledTaskDbStore,
-        state: State,
-        panic_outcome: PanicFn,
-        record_outcome: RecordFn,
-    ) -> Self
-    where
-        PanicFn: Fn(String) -> Outcome,
-        RecordFn:
-            Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut,
-        RecordFut: Future<Output = ()> + Send + 'static,
-    {
+    ) -> Self {
         let lease_health = RuntimeLeaseHealth::default();
         Self {
             status: crate::TaskRuntimeStatus::observing_lease(lease_health.clone()),
@@ -80,11 +102,6 @@ impl<Name, Outcome, State, PanicFn, RecordFn>
             lease_store,
             schedule_store,
             claim_ttl: Duration::from_mins(2),
-            state,
-            panic_outcome,
-            record_outcome,
-            _name: PhantomData,
-            _outcome: PhantomData,
         }
     }
 
@@ -104,96 +121,47 @@ impl<Name, Outcome, State, PanicFn, RecordFn>
 
     /// Runs this configured leased scheduled runtime group until shutdown.
     ///
-    /// Prefer this method at product entrypoints because it keeps the call
-    /// shaped like a component declaration: configure shared resources once,
-    /// then declare workers and scheduled tasks in the closure.
+    /// `configure` registers the group's tasks; it runs again on every lease acquisition, so the
+    /// tasks it builds belong to that acquisition.
     pub async fn run<ConfigureFn>(self, shutdown_token: CancellationToken, configure: ConfigureFn)
     where
-        Name: RegisteredRuntimeTaskKind + Send + Sync + 'static,
-        State: Clone + Send + Sync + 'static,
-        ConfigureFn: for<'a> FnMut(
-                &mut ScheduledRuntimeTaskGroup<'a, Name, State, PanicFn, RecordFn, Outcome>,
-            ) + Send
-            + 'static,
-        PanicFn: Clone + Fn(String) -> Outcome + Send + Sync + 'static,
-        RecordFn: Clone + Send + Sync + 'static,
-        Outcome: Send + 'static,
+        ConfigureFn: for<'a> FnMut(&mut ScheduledRuntimeTaskGroup<'a>) + Send + 'static,
     {
         run_leased_scheduled_runtime_tasks(self, shutdown_token, configure).await;
     }
-
-    fn into_parts(self) -> LeasedScheduledRuntimeParts<State, PanicFn, RecordFn> {
-        let owner_id = self.lease.owner_id().clone();
-        let lease_config = self.lease;
-        LeasedScheduledRuntimeParts {
-            namespace: self.namespace,
-            owner_id,
-            lease_store: self.lease_store,
-            schedule_store: self.schedule_store,
-            claim_ttl: self.claim_ttl,
-            state: self.state,
-            panic_outcome: self.panic_outcome,
-            record_outcome: self.record_outcome,
-            lease_config,
-            lease_health: self.lease_health,
-        }
-    }
-}
-
-struct LeasedScheduledRuntimeParts<State, PanicFn, RecordFn> {
-    namespace: ReverseDns,
-    owner_id: RuntimeId,
-    lease_store: RuntimeLeaseDbStore,
-    lease_health: RuntimeLeaseHealth,
-    schedule_store: ScheduledTaskDbStore,
-    claim_ttl: Duration,
-    state: State,
-    panic_outcome: PanicFn,
-    record_outcome: RecordFn,
-    lease_config: aster_forge_runtime::RuntimeLeaseConfig,
 }
 
 /// Lease-scoped task group used by product registration closures.
 ///
 /// A value of this type exists only while Forge is building the worker group
-/// for one lease acquisition. Use [`Self::singleton_worker`] for singleton workers that
-/// should run only on the active owner, and [`Self::scheduled`] for tasks that
-/// should additionally coordinate each firing through the scheduled task
-/// catalog.
-pub struct ScheduledRuntimeTaskGroup<'a, Name, State, PanicFn, RecordFn, Outcome> {
+/// for one lease acquisition. Use [`Self::register`] for scheduled tasks, which coordinate each
+/// firing through the scheduled task catalog, and [`Self::singleton_worker`] for workers that
+/// should run only on the active owner.
+pub struct ScheduledRuntimeTaskGroup<'a> {
     tasks: &'a mut BackgroundTasks,
     namespace: ReverseDns,
     owner_id: RuntimeId,
     lease_fence: aster_forge_runtime::RuntimeLeaseFence,
     claim_ttl: Duration,
     shutdown_token: CancellationToken,
-    state: State,
     store: ScheduledTaskDbStore,
-    panic_outcome: PanicFn,
-    record_outcome: RecordFn,
-    _name: std::marker::PhantomData<Name>,
-    _outcome: std::marker::PhantomData<Outcome>,
 }
 
-impl<Name, State, PanicFn, RecordFn, Outcome>
-    ScheduledRuntimeTaskGroup<'_, Name, State, PanicFn, RecordFn, Outcome>
-where
-    State: Clone + Send + Sync + 'static,
-{
+impl ScheduledRuntimeTaskGroup<'_> {
     /// Spawns one lease-scoped singleton worker into this group.
     pub fn singleton_worker<WorkerFn, WorkerFut>(&mut self, worker: WorkerFn)
     where
-        WorkerFn: FnOnce(CancellationToken, State) -> WorkerFut,
+        WorkerFn: FnOnce(CancellationToken) -> WorkerFut,
         WorkerFut: Future<Output = ()> + Send + 'static,
     {
-        self.tasks
-            .push(worker(self.shutdown_token.clone(), self.state.clone()));
+        self.tasks.push(worker(self.shutdown_token.clone()));
     }
 
     /// Returns a clone of the lease-scoped shutdown token.
     ///
     /// It is cancelled when the lease is lost, its local deadline passes, or the
     /// process shuts down. Long task bodies can capture it to stop early.
+    #[must_use]
     pub fn shutdown_token(&self) -> CancellationToken {
         self.shutdown_token.clone()
     }
@@ -206,107 +174,71 @@ where
     /// then rejected, and the returned witness dates the writes
     /// (`clock.now(&fenced)`). The group is rebuilt on every acquisition, so the fence
     /// captured here always belongs to the workers it is handed to.
+    #[must_use]
     pub fn lease_fence(&self) -> aster_forge_runtime::RuntimeLeaseFence {
         self.lease_fence.clone()
     }
 
-    /// Returns a clone of the product runtime state.
-    pub fn state(&self) -> State {
-        self.state.clone()
-    }
-}
-
-impl<Name, State, PanicFn, RecordFn, Outcome>
-    ScheduledRuntimeTaskGroup<'_, Name, State, PanicFn, RecordFn, Outcome>
-where
-    Name: RegisteredRuntimeTaskKind + Send + Sync + 'static,
-    State: Clone + Send + Sync + 'static,
-    PanicFn: Clone + Fn(String) -> Outcome + Send + Sync + 'static,
-    RecordFn: Clone + Send + Sync + 'static,
-    Outcome: Send + 'static,
-{
-    /// Registers one scheduled runtime task in the lease-scoped worker group.
-    ///
-    /// The task's catalog key is the group's namespace and `name`'s wire value
-    /// ([`RegisteredRuntimeTaskKind::wire_value`]). The wire value is already a validated
-    /// [`ScheduledTaskName`](crate::ScheduledTaskName), checked at compile time by
-    /// [`crate::runtime_task_registry!`], so registration cannot fail and the group never starts
-    /// without one of its scheduled tasks.
-    pub fn scheduled<IntervalFn, TaskFn, TaskFut, RecordFut>(
-        &mut self,
-        name: Name,
-        interval_fn: IntervalFn,
-        jitter_cap: Option<Duration>,
-        task_fn: TaskFn,
-    ) where
-        IntervalFn: Fn(&State) -> Duration + Send + Sync + 'static,
-        TaskFn: Fn(State) -> TaskFut + Send + Sync + 'static,
-        TaskFut: Future<Output = Outcome> + Send + 'static,
-        RecordFn:
-            Fn(State, Name, ScheduledTaskClaim, DateTime<Utc>, DateTime<Utc>, Outcome) -> RecordFut,
-        RecordFut: Future<Output = ()> + Send + 'static,
+    /// Registers one scheduled task in the lease-scoped worker group: the leader runs it every
+    /// interval, claiming each firing in the catalog, and records each run's outcome as the
+    /// task's run status. Registration cannot fail: the name is a valid
+    /// [`ScheduledTaskName`] by construction.
+    pub fn register<Interval, Run, RunFut>(&mut self, task: ScheduledTask<Interval, Run>)
+    where
+        Interval: Fn() -> Duration + Send + Sync + 'static,
+        Run: Fn() -> RunFut + Send + Sync + 'static,
+        RunFut: Future<Output = ScheduledRunOutcome> + Send + 'static,
     {
-        let key = ScheduledTaskKey::new(self.namespace.clone(), name.wire_value().clone());
+        let ScheduledTask {
+            name,
+            display_name,
+            interval,
+            jitter_cap,
+            run,
+        } = task;
         self.tasks
             .push(run_scheduled_periodic_task(ScheduledPeriodicTask {
-                name,
-                key,
-                display_name: name.display_name(),
+                key: ScheduledTaskKey::new(self.namespace.clone(), name),
+                display_name,
                 owner_id: self.owner_id.clone(),
                 claim_ttl: self.claim_ttl,
-                interval_fn,
+                interval,
                 jitter_cap,
                 shutdown_token: self.shutdown_token.clone(),
-                state: self.state.clone(),
                 store: self.store.clone(),
-                hooks: RecordedTaskHooks::new(
-                    task_fn,
-                    self.panic_outcome.clone(),
-                    self.record_outcome.clone(),
-                ),
+                run,
             }));
     }
 }
 
 /// Runs a lease-supervised scheduled runtime task group until shutdown.
 ///
-/// Forge owns the lifecycle glue: owner id generation, runtime lease
-/// supervision, lease-scoped shutdown token creation, scheduled task catalog
-/// registration, and graceful worker shutdown. Product code supplies the
-/// runtime config and a closure that declares workers and scheduled tasks.
-async fn run_leased_scheduled_runtime_tasks<Name, Outcome, State, ConfigureFn, PanicFn, RecordFn>(
-    config: LeasedScheduledRuntimeConfig<Name, Outcome, State, PanicFn, RecordFn>,
+/// Forge owns the lifecycle glue: runtime lease supervision, lease-scoped shutdown token
+/// creation, scheduled task catalog registration, and graceful worker shutdown. Product code
+/// supplies the runtime config and a closure that registers its tasks.
+async fn run_leased_scheduled_runtime_tasks<ConfigureFn>(
+    config: LeasedScheduledRuntimeConfig,
     shutdown_token: CancellationToken,
     mut configure: ConfigureFn,
 ) where
-    Name: RegisteredRuntimeTaskKind + Send + Sync + 'static,
-    State: Clone + Send + Sync + 'static,
-    ConfigureFn: for<'a> FnMut(&mut ScheduledRuntimeTaskGroup<'a, Name, State, PanicFn, RecordFn, Outcome>)
-        + Send
-        + 'static,
-    PanicFn: Clone + Fn(String) -> Outcome + Send + Sync + 'static,
-    RecordFn: Clone + Send + Sync + 'static,
-    Outcome: Send + 'static,
+    ConfigureFn: for<'a> FnMut(&mut ScheduledRuntimeTaskGroup<'a>) + Send + 'static,
 {
     let status = config.status.clone();
     let _running = status.start();
-    let parts = config.into_parts();
-    let LeasedScheduledRuntimeParts {
+    let LeasedScheduledRuntimeConfig {
         namespace,
-        owner_id,
+        lease,
         lease_store,
         lease_health,
         schedule_store,
         claim_ttl,
-        state,
-        panic_outcome,
-        record_outcome,
-        lease_config,
-    } = parts;
+        ..
+    } = config;
+    let owner_id = lease.owner_id().clone();
 
     aster_forge_runtime::run_runtime_lease_supervisor(
         lease_store,
-        lease_config,
+        lease,
         &lease_health,
         shutdown_token,
         move |leased_shutdown_token, lease_fence| {
@@ -319,12 +251,7 @@ async fn run_leased_scheduled_runtime_tasks<Name, Outcome, State, ConfigureFn, P
                 lease_fence,
                 claim_ttl,
                 shutdown_token: group_shutdown_token,
-                state: state.clone(),
                 store: schedule_store.clone(),
-                panic_outcome: panic_outcome.clone(),
-                record_outcome: record_outcome.clone(),
-                _name: std::marker::PhantomData,
-                _outcome: std::marker::PhantomData,
             };
             configure(&mut group);
             tasks

@@ -8,6 +8,7 @@ use super::{
     ScheduledPeriodicTask, ScheduledTaskCatalogEntry, ScheduledTaskClaim,
     ScheduledTaskClaimRequest, ScheduledTaskStore,
 };
+use crate::ScheduledTaskEnsured;
 
 /// A tick that ends before its claim is decided: a store call failed (logged), or the runtime was
 /// cancelled.
@@ -24,10 +25,10 @@ pub(super) struct TickEnded;
 /// claim it cannot run, and a claim that was already declined still ends the tick as declined.
 #[expect(
     clippy::future_not_send,
-    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+    reason = "generic: the future is `Send` when the closures are, which the caller chooses"
 )]
-pub(super) async fn claim_firing<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
-    task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
+pub(super) async fn claim_firing<Store, Interval, Run>(
+    task: &ScheduledPeriodicTask<Store, Interval, Run>,
     catalogued: &mut bool,
     tick_failures: &FailureEdge,
 ) -> Result<Option<ScheduledTaskClaim>, TickEnded>
@@ -36,7 +37,8 @@ where
 {
     let first = !*catalogued;
     if first {
-        ensure_catalogued(task, tick_failures).await?;
+        // Due at once when added, and claimed below either way.
+        let _ = ensure_catalogued(task, tick_failures).await?;
         *catalogued = true;
         if task.shutdown_token.is_cancelled() {
             return Err(TickEnded);
@@ -46,7 +48,7 @@ where
     if claim.is_none()
         && !first
         && !task.shutdown_token.is_cancelled()
-        && ensure_catalogued(task, tick_failures).await?
+        && ensure_catalogued(task, tick_failures).await? == ScheduledTaskEnsured::Added
         && !task.shutdown_token.is_cancelled()
     {
         claim = try_claim(task, tick_failures).await?;
@@ -67,15 +69,15 @@ where
     Ok(claim)
 }
 
-/// Ensures the task's catalog row: whether it was missing.
+/// Ensures the task's catalog row: whether it was missing ([`ScheduledTaskEnsured::Added`]).
 #[expect(
     clippy::future_not_send,
-    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+    reason = "generic: the future is `Send` when the closures are, which the caller chooses"
 )]
-async fn ensure_catalogued<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
-    task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
+async fn ensure_catalogued<Store, Interval, Run>(
+    task: &ScheduledPeriodicTask<Store, Interval, Run>,
     tick_failures: &FailureEdge,
-) -> Result<bool, TickEnded>
+) -> Result<ScheduledTaskEnsured, TickEnded>
 where
     Store: ScheduledTaskStore,
 {
@@ -93,10 +95,10 @@ where
 
 #[expect(
     clippy::future_not_send,
-    reason = "generic: the future is `Send` when the product's types and callbacks are, which the caller chooses"
+    reason = "generic: the future is `Send` when the closures are, which the caller chooses"
 )]
-async fn try_claim<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>(
-    task: &ScheduledPeriodicTask<Name, State, Store, IntervalFn, TaskFn, PanicFn, RecordFn>,
+async fn try_claim<Store, Interval, Run>(
+    task: &ScheduledPeriodicTask<Store, Interval, Run>,
     tick_failures: &FailureEdge,
 ) -> Result<Option<ScheduledTaskClaim>, TickEnded>
 where
