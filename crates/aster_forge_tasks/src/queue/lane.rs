@@ -232,7 +232,11 @@ impl TaskConsumers {
                     }))
                 })
                 .collect(),
-            cancellations: CancellationConsumer(run),
+            cancellations: CancellationConsumer {
+                // One name per queue, for its logs: built once per process, at startup.
+                name: Box::leak(format!("{}/cancellations", run.queue.namespace).into_boxed_str()),
+                run,
+            },
             shutdown,
         })
     }
@@ -282,9 +286,9 @@ impl TaskConsumers {
                 return Ok(ran);
             }
             for task in claimed {
-                // `execute` reports no error: every outcome is written or logged.
-                let _outcome = built
+                built
                     .cancellations
+                    .run
                     .execute(task, CancellationToken::new())
                     .await;
                 ran = ran.saturating_add(1);
@@ -463,14 +467,18 @@ impl TaskConsumer for LaneConsumer {
 /// The consumer that finishes requested cancellations of every registered kind, outside the
 /// lanes' quotas: finishing one runs only the kind's `on_finished_in`.
 #[derive(Clone)]
-pub(crate) struct CancellationConsumer(Arc<RunShared>);
+pub(crate) struct CancellationConsumer {
+    run: Arc<RunShared>,
+    /// `<namespace>/cancellations`, logged as the consumer.
+    name: &'static str,
+}
 
 impl TaskConsumer for CancellationConsumer {
     type Task = Claimed;
     type Error = TaskStoreError;
 
     fn name(&self) -> &'static str {
-        "task_cancellations"
+        self.name
     }
 
     fn concurrency(&self) -> usize {
@@ -478,16 +486,16 @@ impl TaskConsumer for CancellationConsumer {
     }
 
     fn poll_interval(&self) -> Duration {
-        self.0.settings.poll().interval
+        self.run.settings.poll().interval
     }
 
     fn idle_max_interval(&self) -> Duration {
-        let poll = self.0.settings.poll();
+        let poll = self.run.settings.poll();
         poll.idle_max.max(poll.interval)
     }
 
     fn wakeup(&self) -> &TaskWakeup {
-        &self.0.queue.wakeup
+        &self.run.queue.wakeup
     }
 
     fn error_kind(&self, error: &TaskStoreError) -> &'static str {
@@ -495,7 +503,7 @@ impl TaskConsumer for CancellationConsumer {
     }
 
     async fn claim(&self, available: usize) -> Result<Vec<Claimed>, TaskStoreError> {
-        let run = &self.0;
+        let run = &self.run;
         let kinds: Vec<&str> = run.handlers.keys().copied().collect();
         run.queue
             .store
@@ -513,11 +521,11 @@ impl TaskConsumer for CancellationConsumer {
         task: Claimed,
         cancellation: CancellationToken,
     ) -> Result<TaskDispatchOutcome, TaskStoreError> {
-        Ok(self.0.execute(task, cancellation).await)
+        Ok(self.run.execute(task, cancellation).await)
     }
 
     async fn release_unstarted(&self, task: Claimed) -> Result<(), TaskStoreError> {
-        self.0.release(task).await
+        self.run.release(task).await
     }
 }
 

@@ -98,8 +98,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `AcknowledgeCancel` | `Canceling` → `Canceled` | `Processing` 时 `NotRequested`；否则 `Stale` / `Finished` |
 | `FinishFailed { max_attempts, retry_delay }` | 结束事务里 `on_finished_in` 出错回滚后：`Processing` → `Retry`，`Canceling` → `Canceling`（延迟后可认领）；attempts + 1；达到预算时由 effects 的 `TaskQuarantine::SetAside` 搁置 | `Stale` / `Finished` |
 | `RequestCancel` | `Processing` → `Canceling`；`Pending`/`Retry` → `Canceling`，lease 时间就是请求时间（立刻可认领，由消费者结束） | `AlreadyRequested`、`Finished` |
-| `ManualRetry` | `Failed`（`Manual`）→ `Pending`，attempts 归零 | `NotRetryable`、`NotFailed` |
-| `Readmit` | 因结束失败被搁置的任务：`Retry` → 立刻到期的 `Retry`，`Canceling` → 立刻可认领的 `Canceling`；attempts 归零，标记清掉（运维对它 `retry_in` 时由 store 发出） | `NotFailed` |
+| `ManualRetry` | `Failed`（`Manual`）→ `Pending`，attempts 归零；因结束失败被搁置的任务（`TaskState::set_aside`）：`Retry` → 立刻到期的 `Retry`，`Canceling` → 立刻可认领的 `Canceling`，attempts 归零，标记清掉 | `NotRetryable`、`NotFailed` |
 | `Purge { finished_before }` | 在边界前结束的任务 → 删除 | `Retained` |
 
 不变量（`queue/lifecycle/tests.rs` 对每个 phase × event 以及从排队任务出发深度 8 的每条序列检查）：过期 token 不改任何东西；结束态只接受 `ManualRetry` 和 `Purge`；`Canceling` 只接受确认和 reclaim，取消请求不会丢；lease 时间存在当且仅当 `Processing`/`Canceling`；只有 `Claim` 改 token 且恰好 + 1；attempts 只由 `Fail` 和 `FinishFailed` 增加、只由 `ManualRetry` 归零；只有 `FinishFailed` 会搁置任务，且恰好在 attempts 达到预算那一次；`Retry` 只来自自动类且未用完预算；每个 `outcome: Some(_)` 都落在结束态。
@@ -170,7 +169,7 @@ tasks.wake();
 - **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。
 - **清理**：`purge_finished` 用同一个 `TaskFilter`（状态与已结束状态取交集，不写状态时就是全部已结束状态）。每个 namespace 都要定期用默认 filter 跑：它同时重查被隔离的行。
 - **取消**：只有一条结束路径。排队中的任务也只是写成 cancel-requested（`Canceling`），由每个队列一个的取消消费者认领后，不跑 handler，直接在写 `Canceled` 的事务里跑 `on_finished_in(TaskEnd::Canceled)`；它不占任何 lane 的配额，暂停或占满的 lane 不会让任务一直停在 `Canceling`。运行中的任务在下一次写入或心跳时停下，同样结束。代价：UI 会短暂显示 cancel requested。
-- **重新放回**：被搁置的任务（结束失败用完 attempt）由运维的 `retry_in` 放回（`TaskEvent::Readmit`：清掉标记，attempts 归零，立刻可认领）。
+- **重新放回**：被搁置的任务（结束失败用完 attempt）由运维的 `retry_in` 放回（`TaskEvent::ManualRetry` 读到 `TaskState::set_aside`：清掉标记，attempts 归零，立刻可认领）；没被搁置的排队或取消中任务的 `retry_in` 什么都不改。
 
 ### 运行中：TaskContext
 
@@ -189,7 +188,7 @@ tasks.wake();
 
 ### 结束和 on_finished_in
 
-结果（成功、最终失败、取消）和 kind 的 `on_finished_in(txn, &view, TaskEnd)` 在同一个事务里提交。死锁、序列化失败，以及 kind 归为自动重试（`TaskRetryClass::Auto`）的 hook 错误，会在 deadlock 预算内把整个结束事务重跑，不计任何东西。其他 hook 错误（或 hook panic，code `panic`）让整个事务回滚，这次尝试算一次失败（`FinishFailed`）：另开一个事务记录 hook 的错误，按重试退避重新排队（cancel-requested 的任务下次认领时直接再走结束步骤）；attempts 用完时任务被搁置（`quarantined_at`，`quarantined_for = 'finish'`）：认领跳过它、purge 不删它、purge 的重查不放回它，列表里照样能看到（`TaskView::quarantined_at()`），hook 不再运行。成功后 hook 失败也走同一条路径，handler 会再跑一次。
+结果（成功、最终失败、取消）和 kind 的 `on_finished_in(txn, &view, TaskEnd)` 在同一个事务里提交。死锁、序列化失败，以及 kind 归为自动重试（`TaskRetryClass::Auto`）的 hook 错误，会在 deadlock 预算内把整个结束事务重跑，不计任何东西。其他 hook 错误（或 hook panic，code `panic`）让整个事务回滚，这次尝试算一次失败（`FinishFailed`）：另开一个事务记录 hook 的错误，按重试退避重新排队（cancel-requested 的任务下次认领时直接再走结束步骤）；attempts 用完时任务被搁置（`quarantined_at`，`quarantined_for = 'finish'`）：认领跳过它、purge 不删它、purge 的重查不放回它，列表里照样能看到（`TaskView::quarantined_at()`），在运维用 `retry_in` 放回之前 hook 不再运行。成功后 hook 失败也走同一条路径，handler 会再跑一次。一次结束最多把 hook 跑四次（第一次加 deadlock 预算内的三次重跑），只有提交的那个事务里的写入算数。
 
 ### lane 消费者
 

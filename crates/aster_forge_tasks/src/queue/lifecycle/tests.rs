@@ -68,11 +68,14 @@ fn states() -> Vec<TaskState> {
     for phase in phases {
         for token in [token(5), token(i64::MAX)] {
             for attempts in [0, 2] {
-                states.push(TaskState {
-                    phase,
-                    token,
-                    attempts,
-                });
+                for set_aside in [TaskSetAside::No, TaskSetAside::ForFinish] {
+                    states.push(TaskState {
+                        phase,
+                        token,
+                        attempts,
+                        set_aside,
+                    });
+                }
             }
         }
     }
@@ -85,7 +88,6 @@ fn events(state: &TaskState) -> Vec<TaskEvent> {
         TaskEvent::Claim { lease_ttl: LEASE },
         TaskEvent::RequestCancel,
         TaskEvent::ManualRetry,
-        TaskEvent::Readmit,
         TaskEvent::Purge {
             finished_before: at(0),
         },
@@ -140,7 +142,6 @@ const fn worker_token(event: &TaskEvent) -> Option<ProcessingToken> {
         TaskEvent::Claim { .. }
         | TaskEvent::RequestCancel
         | TaskEvent::ManualRetry
-        | TaskEvent::Readmit
         | TaskEvent::Purge { .. } => None,
     }
 }
@@ -221,7 +222,7 @@ fn check(from: &TaskState, event: &TaskEvent, now: DateTime<Utc>, context: &str)
             TaskEvent::Claim { .. }
             | TaskEvent::FinishFailed { .. }
             | TaskEvent::Heartbeat { .. }
-            | TaskEvent::Readmit => {
+            | TaskEvent::ManualRetry => {
                 assert!(matches!(to.phase, TaskPhase::Canceling { .. }), "{context}");
             }
             _ => panic!("{context}: a pending cancellation was overwritten"),
@@ -279,7 +280,7 @@ fn check_attempts_and_effects(
         TaskEvent::Fail { .. } | TaskEvent::FinishFailed { .. } => {
             assert_eq!(Some(to.attempts), from.attempts.checked_add(1), "{context}");
         }
-        TaskEvent::ManualRetry | TaskEvent::Readmit => assert_eq!(to.attempts, 0, "{context}"),
+        TaskEvent::ManualRetry => assert_eq!(to.attempts, 0, "{context}"),
         _ => assert_eq!(to.attempts, from.attempts, "{context}"),
     }
 
@@ -324,11 +325,21 @@ fn check_attempts_and_effects(
         set_aside,
         "{context}"
     );
+    let readmitted =
+        matches!(event, TaskEvent::ManualRetry) && from.set_aside == TaskSetAside::ForFinish;
     assert_eq!(
         effects.quarantine == TaskQuarantine::Lift,
-        matches!(event, TaskEvent::Readmit),
-        "{context}: only a readmission lifts the mark"
+        readmitted,
+        "{context}: only an operator's retry of a task set aside lifts the mark"
     );
+    // 10. The state says whether the task is set aside: set by a failed finish at its budget,
+    //     cleared only by a readmission.
+    let expected = match effects.quarantine {
+        TaskQuarantine::SetAside => TaskSetAside::ForFinish,
+        TaskQuarantine::Lift => TaskSetAside::No,
+        TaskQuarantine::No => from.set_aside,
+    };
+    assert_eq!(to.set_aside, expected, "{context}");
 
     // The lease effect follows the phases; consumers wake exactly for work queued by it (a
     // cancellation of a queued task included: a consumer finishes it), never for a task set
@@ -351,7 +362,7 @@ fn check_attempts_and_effects(
     let woken = !set_aside
         && (is_queued(to.phase) && !is_queued(from.phase)
             || matches!(event, TaskEvent::RequestCancel) && is_queued(from.phase)
-            || matches!(event, TaskEvent::Readmit));
+            || readmitted);
     assert_eq!(effects.notify == TaskNotify::Consumers, woken, "{context}");
 }
 
@@ -486,6 +497,7 @@ fn an_exhausted_token_refuses_the_claim() {
         phase: TaskPhase::Pending { due: at(0) },
         token: token(i64::MAX),
         attempts: 0,
+        set_aside: TaskSetAside::No,
     };
     assert_eq!(
         state.next(&TaskEvent::Claim { lease_ttl: LEASE }, at(0)),
@@ -501,6 +513,7 @@ fn a_retry_due_beyond_the_storable_range_is_capped() {
         },
         token: token(1),
         attempts: 0,
+        set_aside: TaskSetAside::No,
     };
     let TaskTransition::Applied { state, .. } = state.next(
         &TaskEvent::Fail {

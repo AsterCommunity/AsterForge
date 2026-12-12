@@ -53,11 +53,15 @@ pub trait TaskHandler: TaskKind {
     }
 
     /// Runs in the transaction that writes the task's end, before it commits: the product's own
-    /// rows change with the outcome, or not at all. An error rolls the transaction back; the
-    /// attempt counts as failed and the task is claimed again after the retry delay (a
-    /// cancellation is finished again, without running the handler), until the attempts are
-    /// spent: then it is set aside ([`TaskView::quarantined_at`]) and this hook does not run for
-    /// it again.
+    /// rows change with the outcome, or not at all. Only the writes of the transaction that
+    /// commits count: one finish may run this hook up to four times, since a deadlock, a
+    /// serialization failure, or an error [`Self::failure`] classifies as
+    /// [`TaskRetryClass::Auto`] rolls the transaction back and runs it again (three times at
+    /// most). Any other error (or a panic) rolls it back and the attempt counts as failed: the
+    /// task is claimed again after the retry delay (a cancellation is finished again, without
+    /// running the handler), until the attempts are spent. Then it is set aside
+    /// ([`TaskView::quarantined_at`]): no consumer claims it, and this hook does not run for it
+    /// until an operator's retry (`TaskQueue::retry_in`) readmits it.
     fn on_finished_in(
         &self,
         txn: TransactionRef<'_>,

@@ -14,7 +14,7 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
 use serde::{Deserialize, Serialize};
 
-use super::enqueue::claim_one;
+use super::enqueue::{claim_cancellation_one, claim_one};
 use super::*;
 use crate::queue::store::apply::{FailureWrite, TaskChange};
 use crate::{
@@ -392,7 +392,7 @@ async fn purges_take_the_list_filter(backend: Backend) {
         );
     }
     for kind in ["render", "render", "thumbnail"] {
-        let claimed = claim_one(&tasks, at(1), kind).await;
+        let claimed = claim_cancellation_one(&tasks, at(1), kind).await;
         let acknowledge = TaskChange::AcknowledgeCancel {
             token: claimed.state.token,
         };

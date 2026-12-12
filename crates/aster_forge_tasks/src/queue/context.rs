@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use aster_forge_db::transaction::InTransaction;
-use aster_forge_logging::FailureEdge;
+use aster_forge_logging::{FailureEdge, FailureRun, Recovery};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use serde::Serialize;
 use tokio::time::Instant;
@@ -336,7 +336,7 @@ impl TaskContext {
                     guard.last_renewed = Instant::now();
                 }
                 drop(guard);
-                if inner.write_failures.recovered() {
+                if inner.write_failures.recovered() == Recovery::RunEnded {
                     aster_forge_logging::info!(task_id = inner.id, "task lease renewal recovered");
                 }
                 // A heartbeat renews a lease whose cancellation was requested, and reports it.
@@ -352,7 +352,7 @@ impl TaskContext {
             }
             Err(error) => {
                 let error = &error as &dyn std::error::Error;
-                if inner.write_failures.failed() {
+                if inner.write_failures.failed() == FailureRun::Started {
                     aster_forge_logging::warn!(
                         task_id = inner.id,
                         error,

@@ -166,6 +166,20 @@ pub struct TaskState {
     /// Finished attempts that counted: failures since it was queued. A release, a lost lease and
     /// a cancellation do not count.
     pub attempts: u32,
+    /// Whether it is set aside because finishing it failed on every attempt: claims skip it
+    /// until an operator's retry readmits it.
+    pub set_aside: TaskSetAside,
+}
+
+/// Whether a task is set aside for its finish ([`TaskQuarantine::SetAside`]).
+///
+/// [`TaskQuarantine::SetAside`]: crate::TaskQuarantine::SetAside
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskSetAside {
+    /// It is claimable as its phase says.
+    No,
+    /// Finishing it failed on every attempt; an operator's retry readmits it.
+    ForFinish,
 }
 
 impl TaskState {
@@ -176,6 +190,7 @@ impl TaskState {
             phase: TaskPhase::Pending { due },
             token: ProcessingToken::new(0),
             attempts: 0,
+            set_aside: TaskSetAside::No,
         }
     }
 }

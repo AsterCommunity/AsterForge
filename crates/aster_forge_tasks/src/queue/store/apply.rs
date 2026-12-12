@@ -428,24 +428,10 @@ impl TaskStore {
         let now = self.clock.now(&locked).map_err(TaskStoreError::Clock)?;
         aster_forge_db::pause_point!("tasks_apply.locked");
         let task = StoredTask::decode(locked.into_row())?;
-        // An operator's retry of a task set aside for its finish readmits it.
-        let event = match change {
-            TaskChange::ManualRetry
-                if task.row.quarantined_for.as_deref() == Some(Quarantine::Finish.as_str()) =>
-            {
-                TaskEvent::Readmit
-            }
-            TaskChange::Heartbeat { .. }
-            | TaskChange::Progress { .. }
-            | TaskChange::Succeed { .. }
-            | TaskChange::Fail { .. }
-            | TaskChange::Release { .. }
-            | TaskChange::AcknowledgeCancel { .. }
-            | TaskChange::FinishFailed { .. }
-            | TaskChange::RequestCancel
-            | TaskChange::ManualRetry => change.event(),
-        };
-        write_transition(txn, task, &event, now, |row| change.columns(row, now)).await
+        write_transition(txn, task, &change.event(), now, |row| {
+            change.columns(row, now)
+        })
+        .await
     }
 
     /// [`Self::apply_in`] in a transaction of its own, run again after a deadlock or a

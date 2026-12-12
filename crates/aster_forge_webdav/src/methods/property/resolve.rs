@@ -693,7 +693,7 @@ fn writable_dead_properties(
         if dav_property_name_element(&name).to_bytes().is_ok() {
             return Some((property, name));
         }
-        if UNWRITABLE.failed() {
+        if UNWRITABLE.failed() == aster_forge_logging::FailureRun::Started {
             warn!("a stored dead property is left out: its name or namespace is not valid XML");
         } else {
             debug!("a stored dead property is left out: its name or namespace is not valid XML");

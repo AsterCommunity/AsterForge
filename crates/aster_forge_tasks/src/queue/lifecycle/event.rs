@@ -76,12 +76,9 @@ pub enum TaskEvent {
     },
     /// The product asks to cancel the task.
     RequestCancel,
-    /// An operator queues a permanently failed task again, its attempts reset.
+    /// An operator queues a permanently failed task again, its attempts reset; for a task set
+    /// aside for its finish, it readmits it.
     ManualRetry,
-    /// An operator readmits a task set aside because its finish failed on every attempt
-    /// (`TaskQuarantine::SetAside`): it is claimable now, its attempts reset, its mark lifted.
-    /// The store sends it for an operator's retry of such a task.
-    Readmit,
     /// Retention removes a task that finished before `finished_before`.
     Purge {
         /// The retention boundary.
@@ -104,7 +101,6 @@ impl TaskEvent {
             Self::FinishFailed { .. } => "finish_failed",
             Self::RequestCancel => "request_cancel",
             Self::ManualRetry => "manual_retry",
-            Self::Readmit => "readmit",
             Self::Purge { .. } => "purge",
         }
     }

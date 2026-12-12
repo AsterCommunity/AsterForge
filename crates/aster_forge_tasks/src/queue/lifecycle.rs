@@ -15,8 +15,7 @@
 //! | `AcknowledgeCancel` | `Canceling` → `Canceled` | `NotRequested` while `Processing`; else `Stale` / `Finished` |
 //! | `FinishFailed` | `Processing` → `Retry`, `Canceling` → `Canceling` claimable after the delay; attempts + 1; set aside once they reach the budget | `Stale` / `Finished` |
 //! | `RequestCancel` | `Processing` → `Canceling`; `Pending`/`Retry` → `Canceling` claimable now (a consumer finishes it) | `AlreadyRequested`, `Finished` |
-//! | `ManualRetry` | `Failed` (manual) → `Pending`, attempts reset | `NotRetryable`, `NotFailed` |
-//! | `Readmit` | a task set aside for its finish: `Retry` → `Retry` due now, `Canceling` → `Canceling` claimable now; attempts reset, mark lifted | `NotFailed` |
+//! | `ManualRetry` | `Failed` (manual) → `Pending`, attempts reset; a task set aside for its finish: `Retry` → `Retry` due now, `Canceling` → `Canceling` claimable now, attempts reset, mark lifted | `NotRetryable`, `NotFailed` |
 //! | `Purge` | finished before the boundary → deleted | `Retained` |
 //!
 //! Products read it too: whether an action is possible for a task they show is
@@ -33,7 +32,7 @@ pub use effect::{
     TaskTransition,
 };
 pub use event::TaskEvent;
-pub use state::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskState};
+pub use state::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskSetAside, TaskState};
 
 #[cfg(test)]
 mod tests;

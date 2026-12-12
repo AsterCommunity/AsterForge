@@ -406,8 +406,8 @@ impl<H: TaskHandler> Finisher<'_, H> {
                         task_id = self.task.row.id,
                         task_kind = H::KIND.as_str(),
                         error_code = failure.code(),
-                        "finishing the task failed on every attempt; it is set aside and \
-                         its on_finished_in does not run again"
+                        "finishing the task failed on every attempt; it is set aside until \
+                         an operator retries it"
                     );
                     Ended::SetAside
                 } else {

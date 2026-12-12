@@ -93,9 +93,7 @@ pub enum TaskQuarantine {
     No,
     /// The task is set aside.
     SetAside,
-    /// The mark is lifted: the task is claimable again ([`TaskEvent::Readmit`]).
-    ///
-    /// [`TaskEvent::Readmit`]: crate::TaskEvent::Readmit
+    /// The mark is lifted: an operator's retry readmitted the task.
     Lift,
 }
 

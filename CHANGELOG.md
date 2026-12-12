@@ -174,7 +174,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   beside a handler that has not stopped. The finishing transaction runs again after a deadlock,
   a serialization failure or a hook error the kind classifies as automatic, before anything
   counts; a panic in `on_finished_in` counts as a failed finish (code `panic`). An operator's
-  retry readmits a task set aside (`TaskEvent::Readmit`: the mark lifted, attempts reset). Tasks
+  retry readmits a task set aside (`TaskState::set_aside`, decided by `TaskEvent::ManualRetry`:
+  the mark lifted, attempts reset). Tasks
   run at least once. `TaskMetricsRecorder` receives
   handler, transition, lease takeover and backlog measurements; `aster_forge_metrics::TaskQueueMetrics`
   (feature `tasks`) records them on the `aster.task.*` instruments.
@@ -2186,6 +2187,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   restarts the stored steps under the task's row lock. The `store` feature implies
   `runtime-component`.
 
+- **`FailureEdge` answers with enums (breaking, #687)** — `FailureEdge::failed()` returns
+  `FailureRun::{Started, Continued}` and `FailureEdge::recovered()` returns
+  `Recovery::{RunEnded, Unchanged}`, both re-exported at `aster_forge_logging`'s root, instead of a
+  `bool` whose meaning differed between the two calls. Write `edge.failed() == FailureRun::Started`
+  (or `match`) where `if edge.failed()` stood. `aster_forge_cache`'s fallback circuit reports its
+  opening and closing with the same two enums.
 - **The auth entry points take the request's `ClientAddress` (breaking, `aster_forge_auth`,
   #735)** — `LoginBackoffKey::new(identifier, client)`, `CredentialAttempt::source`,
   `flows::PasswordChangeRequest::source` and `AccountFlows::confirm_activation(.., source, ..)`
