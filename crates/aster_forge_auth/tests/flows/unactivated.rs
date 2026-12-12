@@ -544,7 +544,9 @@ async fn claimed_only(accounts: &AccountStore, db: &DatabaseConnection, name: &s
             NewAccount {
                 username: &username,
                 email: &email,
-                password: &hash,
+                password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                    hash.clone(),
+                ),
                 must_change_password: false,
             },
         )
@@ -751,7 +753,9 @@ pub(super) async fn the_upkeep_skips_a_claimed_name(backend: Backend) {
                     NewAccount {
                         username: &username,
                         email: &email,
-                        password: &hash,
+                        password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                            hash.clone(),
+                        ),
                         must_change_password: false,
                     },
                 )

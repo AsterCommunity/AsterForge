@@ -57,7 +57,7 @@ pub(super) async fn register_as(
     let new = NewRegistration {
         username: &username,
         email: &email,
-        password: &hash,
+        password: &aster_forge_auth::accounts::test_support::new_password_hash(hash.clone()),
         standing: NewStanding::AwaitingActivation,
     };
     let mail = with_transaction(&AuthConnection::new(&world.db), async |auth| {
@@ -216,7 +216,7 @@ pub(super) async fn register_with(
         let new = NewRegistration {
             username: &username,
             email: &email,
-            password: &hash,
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(hash.clone()),
             standing,
         };
         Ok(match flows.register_in(auth, new).await? {
@@ -318,7 +318,7 @@ async fn rolled_back_factor(world: &World, flows: &AccountFlows<Hooks>) -> First
         let new = NewRegistration {
             username: &username,
             email: &email,
-            password: &hash,
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(hash.clone()),
             standing: NewStanding::Assumed,
         };
         if let Registration::Created {

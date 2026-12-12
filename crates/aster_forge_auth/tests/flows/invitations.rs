@@ -67,8 +67,7 @@ async fn accept(
         .credentials
         .hash_new_password(PASSWORD)
         .await
-        .expect("hash")
-        .expect("within the limit");
+        .expect("hash");
     let Some(found) = flows.find_invitation(token).await? else {
         return Ok(Accepted::NotValid);
     };
@@ -577,8 +576,7 @@ async fn the_invitation_futures_fit_the_stack_budget() {
         .credentials
         .hash_new_password(PASSWORD)
         .await
-        .expect("hash")
-        .expect("within the limit");
+        .expect("hash");
     let accept = with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let accept = flows.accept_invitation_in(auth, found, &username, &hash, &"accept");
         let size = std::mem::size_of_val(&accept);

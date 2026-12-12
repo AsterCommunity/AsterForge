@@ -157,6 +157,10 @@ required-features = ["cache"]
 name = "db_recorder"
 required-features = ["db"]
 
+[[test]]
+name = "task_recorder"
+required-features = ["tasks"]
+
 [lints]
 workspace = true
 

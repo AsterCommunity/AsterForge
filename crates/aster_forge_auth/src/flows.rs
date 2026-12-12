@@ -137,6 +137,12 @@
 //! // account with a shared lock until this transaction ends, which the removal of an account past
 //! // its window waits for.
 //! let retry = RetryConfig::deadlock().within(delivery_deadline);
+//! // The verifier checks its password policy and hashes, outside the transaction.
+//! let hash = match credentials.hash_new_password(&body.password).await {
+//!     Ok(hash) => hash,
+//!     Err(NewPasswordError::Rejected(rejected)) => return answer_password_rejected(rejected),
+//!     Err(NewPasswordError::Work(error)) => return Err(error.into()),
+//! };
 //! enum Registered { CheckYourMail(RegistrationMail), SignIn(FirstFactor), EmailTaken, UsernameTaken }
 //! let registered = with_transaction_retrying(&conn, &retry, |Attempt { txn, .. }| Box::pin(async {
 //!     let new = NewRegistration {
@@ -172,8 +178,8 @@
 //!     Registered::UsernameTaken => answer_username_taken(),
 //! }
 //!
-//! // GET the reset page, before its form; then POST /password/reset/confirm, after the
-//! // product's own password rules:
+//! // GET the reset page, before its form; then POST /password/reset/confirm (the verifier's
+//! // password policy checks the new password):
 //! match flows.preview_password_reset(&query.token).await? {
 //!     ResetPreview::KeepsCredentials => reset_form(),
 //!     ResetPreview::RemovesCredentials => reset_form_saying_what_goes(),
@@ -181,7 +187,8 @@
 //! }
 //! match flows.confirm_password_reset(&body.token, &body.new_password, &request_info).await? {
 //!     PasswordReset::Reset(done) => sign_in_with(done.first_factor()), // a review session next
-//!     PasswordReset::PasswordTooLong => answer_password_too_long(),
+//!     // One stable code, with the policy's bounds for the message.
+//!     PasswordReset::PasswordRejected(rejected) => answer_password_rejected(rejected),
 //!     PasswordReset::LinkNotValid => answer_link_not_valid(),
 //! }
 //!

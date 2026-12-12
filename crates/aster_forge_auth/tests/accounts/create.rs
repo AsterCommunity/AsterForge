@@ -21,7 +21,9 @@ pub(super) async fn a_new_account_is_returned_locked(backend: Backend) {
             NewAccount {
                 username: &username,
                 email: &email,
-                password: &password,
+                password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                    password.clone(),
+                ),
                 must_change_password: true,
             },
         )
@@ -130,7 +132,9 @@ pub(super) async fn a_refused_create_leaves_the_transaction_usable(backend: Back
             NewAccount {
                 username: &username,
                 email: &email,
-                password: &password,
+                password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                    password.clone(),
+                ),
                 must_change_password: false,
             },
         )
@@ -202,7 +206,10 @@ async fn race_on(backend: Backend, shared: Shared) {
                             NewAccount {
                                 username: &username,
                                 email: &email,
-                                password: &password,
+                                password:
+                                    &aster_forge_auth::accounts::test_support::new_password_hash(
+                                        password.clone(),
+                                    ),
                                 must_change_password: false,
                             },
                         )
@@ -292,7 +299,9 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
                     NewAccount {
                         username: &username,
                         email: &email,
-                        password: &password,
+                        password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                            password.clone(),
+                        ),
                         must_change_password: false,
                     },
                 )
@@ -370,7 +379,9 @@ async fn create_on(db: &DatabaseConnection, store: &AccountStore, username: &str
             NewAccount {
                 username: &username,
                 email: &email,
-                password: &password,
+                password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                    password.clone(),
+                ),
                 must_change_password: false,
             },
         )
@@ -427,7 +438,9 @@ pub(super) async fn concurrent_first_accounts_record_once(backend: Backend) {
                         NewAccount {
                             username: &username,
                             email: &email,
-                            password: &password,
+                            password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                                password.clone(),
+                            ),
                             must_change_password: false,
                         },
                     )

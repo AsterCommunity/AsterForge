@@ -1,7 +1,7 @@
 //! Local passwords: password-hash execution (feature `password`), and with feature `credentials`
 //! the login failure backoff, the identifiers it keys on, and the one local-password entry point
 //! (`CredentialVerifier`): identifier parsing, the backoff check, the lookup, one hash (a dummy for
-//! unknown accounts), then the account.
+//! unknown accounts), then the account; and the rule new passwords meet (`PasswordPolicy`).
 
 #[cfg(feature = "credentials")]
 mod identifier;
@@ -9,6 +9,8 @@ mod identifier;
 mod login_backoff;
 #[cfg(feature = "password")]
 mod password;
+#[cfg(feature = "credentials")]
+mod policy;
 #[cfg(feature = "credentials")]
 mod verifier;
 
@@ -24,13 +26,17 @@ pub use login_backoff::{
 pub use password::{
     DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
 };
+#[cfg(feature = "credentials")]
+pub use policy::{PasswordPolicy, PasswordRejected, PasswordRuleViolation};
+#[cfg(feature = "flows")]
+pub use verifier::NewPasswordError;
 #[cfg(feature = "accounts")]
 pub use verifier::NewPasswordHash;
 #[cfg(feature = "credentials")]
 pub use verifier::{
-    CredentialAccount, CredentialAttempt, CredentialError, CredentialLimits, CredentialOutcome,
-    CredentialRejection, CredentialRejectionReason, CredentialVerifier,
-    DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
+    CredentialAccount, CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejection,
+    CredentialRejectionReason, CredentialVerifier, DEFAULT_MAX_IDENTIFIER_BYTES,
+    DEFAULT_MAX_PASSWORD_BYTES, IdentifierParser, VerifiedCredential,
 };
 
 #[cfg(feature = "credentials")]
