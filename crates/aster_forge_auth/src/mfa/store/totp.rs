@@ -3,6 +3,7 @@
 
 use std::time::Duration;
 
+use aster_forge_crypto::SealedWith;
 use aster_forge_db::lock::LockedOne;
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
@@ -262,7 +263,7 @@ impl MfaStore {
             };
             let envelope = envelope.as_str();
             let now = Now::read(&self.clock, &row)?;
-            let (secret, needs_reseal) = self.open(account, Slot::Active, envelope)?;
+            let (secret, sealed_with) = self.open(account, Slot::Active, envelope)?;
             let Some(step) = matching_step(&secret, &code[..], now.unix) else {
                 return Ok(SecondFactorOutcome::Rejected);
             };
@@ -270,7 +271,7 @@ impl MfaStore {
             let mut update = update_factor(account)
                 .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
                 .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at));
-            if needs_reseal {
+            if sealed_with == SealedWith::Previous {
                 // Opened with the previous key: seal it again with the current one.
                 let resealed = self.seal(account, Slot::Active, &secret)?;
                 update = update.col_expr(

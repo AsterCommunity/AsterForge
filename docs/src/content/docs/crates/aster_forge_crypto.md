@@ -223,7 +223,7 @@ if let Some(previous) = config.mfa_previous_secret_key.take() {
 }
 let envelope = sealer.seal(aad, secret)?;
 let opened = sealer.open(aad, &envelope)?;
-if opened.needs_reseal() { /* 用当前 key 重新 seal 并保存，完成轮换 */ }
+if opened.sealed_with() == SealedWith::Previous { /* 用当前 key 重新 seal 并保存，完成轮换 */ }
 ```
 
 - **fail-fast**：`MasterKey::new` 是唯一的校验规则：32 到 1024 字节的可打印 ASCII，首尾不能有
@@ -237,8 +237,8 @@ if opened.needs_reseal() { /* 用当前 key 重新 seal 并保存，完成轮换
 - `derive_subkey(label)` 是 HKDF-SHA256（无 salt，IKM 为 key 字节，info 为固定且带版本的
   label），同一 key 和 label 结果确定，不同 label 互相独立。
 - `SecretSealer` 绑定一个 `SecretContext`（HKDF info）：一种用途的 sealer 打不开另一种用途的
-  envelope，previous key 回退也一样。`with_previous` 只用于解密回退，`OpenedSecret::needs_reseal()`
-  报告是否由旧 key 打开；非认证类错误（格式错误、未知版本）不会回退重试。明文在 `OpenedSecret`
+  envelope，previous key 回退也一样。`with_previous` 只用于解密回退，`OpenedSecret::sealed_with()`
+  报告由哪把 key 打开（`SealedWith::{Current, Previous}`）；非认证类错误（格式错误、未知版本）不会回退重试。明文在 `OpenedSecret`
   drop 时清零。
 - **格式不变**：sealer 写出的就是 `encrypt_secret` 的 v1 envelope，用同样的 key 字节和 context
   能读出 `encrypt_secret` 写过的所有 envelope，旧版本的 `decrypt_secret` 也能读 sealer 写的
@@ -300,7 +300,7 @@ Forge 只保证同一套哈希实现被多个项目复用。
   非法 nonce、未知版本和固定兼容 fixture。
 - `MasterKey` 覆盖长度 31/32/33/1024/1025、首尾空白（含各种 Unicode 空白）、非可打印 ASCII、
   不同字符数 7/8 边界、错误信息脱敏且给出修法、子密钥固定向量。
-- `SecretSealer` 覆盖 context 隔离（含 previous key 回退）、previous key 回退与 `needs_reseal`、
+- `SecretSealer` 覆盖 context 隔离（含 previous key 回退）、previous key 回退与 `SealedWith`、
   以及升级前 `encrypt_secret` 生成的冻结 fixture；产品新增 context 时把它的 fixture 加进
   `tests/secret_sealer_legacy.rs`。
 

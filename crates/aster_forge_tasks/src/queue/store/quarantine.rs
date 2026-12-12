@@ -32,7 +32,7 @@ use sea_orm::{
 };
 
 use super::entity::task::{Column, Entity};
-use super::row::StoredTask;
+use super::row::{StoredTask, update_locked};
 use super::{Result, database};
 
 /// Why a row is set aside, as `quarantined_for` stores it.
@@ -87,19 +87,11 @@ pub(super) async fn quarantine(
     id: i64,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "one task row by its primary key, which the caller's read locked"
-    )]
-    let mut update = Entity::update_many();
+    let mut update = update_locked(id);
     for (column, value) in Quarantine::Unreadable.columns(now) {
         update = update.col_expr(column, value);
     }
-    update
-        .filter(Column::Id.eq(id))
-        .exec(txn)
-        .await
-        .map_err(database)?;
+    update.exec(txn).await.map_err(database)?;
     Ok(())
 }
 
@@ -148,20 +140,11 @@ pub(super) async fn recheck(
             Err(error) => return Err(database(error)),
         };
         if decodes {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "one task row by its primary key, which the recheck's read locked"
-            )]
-            let update = Entity::update_many();
-            let mut update = update;
+            let mut update = update_locked(*id);
             for (column, value) in Quarantine::lifted() {
                 update = update.col_expr(column, value);
             }
-            update
-                .filter(Column::Id.eq(*id))
-                .exec(txn)
-                .await
-                .map_err(database)?;
+            update.exec(txn).await.map_err(database)?;
             cleared = cleared.saturating_add(1);
         }
     }

@@ -2260,6 +2260,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   refuses such a server with the new `ServerProblem::StatementBinlog`. `ROW` (`MySQL`'s default
   since 5.7.7) and `MIXED` work. `with_read_snapshot` is unchanged.
 
+- **The last bool returns and fields of #687's table become enums (breaking, `aster_forge_crypto`,
+  `aster_forge_auth`, #687)**:
+  - `OpenedSecret::sealed_with()` returns `aster_forge_crypto::SealedWith::{Current, Previous}`,
+    replacing `needs_reseal()`: `Previous` (only the key from before a rotation opened it) is when
+    to seal the secret again with the current key. MFA's TOTP verification reseals on it.
+  - The verification store's `revoke_in` (crate-private) returns nothing: no caller read whether
+    the removed token was live.
+  - Link mails carry `Mailing::{New, Again}` internally (the store's issued link and plan, the
+    delivery's outcome, `LinkMail` and `FlowAudit`) instead of `repeat: bool`; a `FlowAudit` of an
+    event that mailed no link has none. The public predicates `LinkMail::is_repeat` and
+    `FlowAudit::is_repeat` stay.
+  - Product adoption: a caller of `OpenedSecret::needs_reseal()` matches `sealed_with()`; nothing
+    else changes for products.
+
 - **Revoking one session answers `Revocation` (breaking, `aster_forge_auth`, #687)** —
   `Sessions::revoke_in`, `sign_out_in` and `revoke_bearer_in` return
   `sessions::Revocation::{Revoked, NotLive}` (were `bool`). `NotLive` is what `false` meant:
