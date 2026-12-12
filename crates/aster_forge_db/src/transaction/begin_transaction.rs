@@ -46,12 +46,16 @@ pub type BeginFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, DbErr>> + Se
 pub trait Begin: TransactionTrait {
     fn begin_transaction(&self, options: TransactionOptions) -> BeginFuture<'_, Self::Transaction>;
 
-    /// The options of a write transaction begun here ([`super::begin_write`]).
-    fn write_options(&self) -> TransactionOptions;
+    /// The options of a write transaction begun here ([`super::begin_write`]): `BEGIN IMMEDIATE`
+    /// on `SQLite`, which `PostgreSQL` and `MySQL` ignore. A savepoint (a transaction's) keeps
+    /// these: it keeps its outer transaction's level, and `MySQL` refuses `SET TRANSACTION` inside
+    /// a transaction.
+    fn write_options(&self) -> TransactionOptions {
+        write_options()
+    }
 }
 
-/// The options of a write transaction: `BEGIN IMMEDIATE` on `SQLite`, which `PostgreSQL` and
-/// `MySQL` ignore.
+/// [`Begin::write_options`]'s default.
 fn write_options() -> TransactionOptions {
     TransactionOptions {
         sqlite_transaction_mode: Some(sea_orm::SqliteTransactionMode::Immediate),
@@ -97,12 +101,6 @@ async fn in_own_task<T: Send + 'static>(
 impl Begin for DatabaseTransaction {
     fn begin_transaction(&self, options: TransactionOptions) -> BeginFuture<'_, Self::Transaction> {
         direct(self, options)
-    }
-
-    /// A savepoint keeps its outer transaction's level: `MySQL` refuses `SET TRANSACTION` inside
-    /// a transaction.
-    fn write_options(&self) -> TransactionOptions {
-        write_options()
     }
 }
 
