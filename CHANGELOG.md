@@ -2249,8 +2249,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `Admission::Admitted(Admitted)`. The credential keeps the submitted password in `Zeroizing`
   only when a rehash is due; the product never passes it again. `AccountStore` implements
   `LoginStore<LoginAccount>` with the locked sign-in's own rule (the lifecycle's
-  `Event::SignIn`, refusing with `Reason::MayNotSignIn` or `Reason::AccessReviewInProgress`),
-  read without the lock; `lock_first_factor` decides again under it. A password first factor
+  `Event::SignIn`), read without the lock: since `find_login_in` finds only accounts that may
+  sign in, the refusal a login meets is `Reason::AccessReviewInProgress`; `lock_first_factor` decides again under it. A password first factor
   comes only from an admitted login: `FirstFactor::password(&Admitted)`.
   - Removed: `VerifiedCredential::into_account`, `VerifiedCredential::needs_rehash`,
     `AccountStore::rehash` and `accounts::Rehash`.

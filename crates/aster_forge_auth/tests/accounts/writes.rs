@@ -204,8 +204,9 @@ pub(super) async fn the_hash_replacement_compares_the_old_hash(backend: Backend)
 }
 
 /// The admission of a password login ([`LoginStore::refusal`]) is the locked sign-in's rule, on
-/// the account as the login read it: an active account is admitted, a disabled one refused as
-/// one that may not sign in, and one whose access review is due as such, before any hash.
+/// the account as the login read it. The lookup (`find_login_in`) finds only accounts that may
+/// sign in, so the refusal a login meets is a due access review: admitted before, refused as
+/// `AccessReviewInProgress` once a reset made the review due, before any hash.
 pub(super) async fn the_admission_is_the_sign_in_rule(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
@@ -216,23 +217,19 @@ pub(super) async fn the_admission_is_the_sign_in_rule(backend: Backend) {
             .expect("find")
             .expect("alice")
     };
-    let admitted = read().await;
-    assert_eq!(store.refusal(&admitted).expect("decide"), None);
-    for (column, reason) in [
-        ("access_review_due = TRUE", Reason::AccessReviewInProgress),
-        ("status = 'disabled'", Reason::MayNotSignIn),
-    ] {
-        execute(
-            &db,
-            &format!("UPDATE {TABLE} SET {column} WHERE id = {}", alice.id()),
-        )
-        .await;
-        assert_eq!(
-            store.refusal(&read().await).expect("decide"),
-            Some(reason),
-            "{column}"
-        );
-    }
+    assert_eq!(store.refusal(&read().await).expect("decide"), None);
+    execute(
+        &db,
+        &format!(
+            "UPDATE {TABLE} SET access_review_due = TRUE WHERE id = {}",
+            alice.id()
+        ),
+    )
+    .await;
+    assert_eq!(
+        store.refusal(&read().await).expect("decide"),
+        Some(Reason::AccessReviewInProgress)
+    );
     close(database, db).await;
 }
 

@@ -25,9 +25,10 @@ pub(crate) fn sign_in_refusal(live: Live, origin: SessionOrigin) -> Result<Optio
 }
 
 /// Forge's accounts admit a password login by the locked sign-in's own rule
-/// (`AccountStore::lock_first_factor`), read without the lock: an account that may not sign in
-/// (`Reason::MayNotSignIn`), or whose access review a reset made due
-/// (`Reason::AccessReviewInProgress`), is refused before any hash. The lock decides again.
+/// (`AccountStore::lock_first_factor`), read without the lock: an account whose access review a
+/// reset made due (`Reason::AccessReviewInProgress`) is refused before any hash. An account that
+/// may not sign in never reaches it (`AccountStore::find_login_in` leaves it out, as an unknown
+/// name); the rule would refuse it too (`Reason::MayNotSignIn`). The lock decides again.
 impl LoginStore<LoginAccount> for AccountStore {
     type Refusal = Reason;
     type Error = AccountStoreError;
