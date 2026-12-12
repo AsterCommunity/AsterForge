@@ -196,7 +196,7 @@ async fn actix_instances_share_one_limit_on_redis() {
     let mut apps = Vec::new();
     for _ in 0..2 {
         let limiter = instance(container.url()).await;
-        let config = aster_forge_middleware::rate_limit::actix::build_ip_rate_limit_config(
+        let config = aster_forge_middleware::rate_limit::actix::RateLimiterConfig::new(
             &limiter,
             RateLimitTier::new(
                 id.clone(),
@@ -204,6 +204,7 @@ async fn actix_instances_share_one_limit_on_redis() {
                 GcraFallback::Local,
                 RateLimitMetrics::disabled(),
             ),
+            aster_forge_middleware::rate_limit::actix::ClientAddressKeyExtractor::default(),
         );
         apps.push(
             actix_test::init_service(

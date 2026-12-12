@@ -90,10 +90,8 @@ impl<C: Clock> IpRateLimitConfig<C> {
     }
 }
 
-/// Applies IP limits keyed by the request's [`ClientAddress`]. Requests without a connection
-/// peer (UDS) resolve to `127.0.0.1` and share one bucket: products disable IP limits or use keyed
-/// limits on UDS deployments. Without the client-address middleware the request is refused with a
-/// 500, never keyed by an unresolved address.
+/// Applies IP limits keyed by the request's [`ClientAddress`]. Without the client-address
+/// middleware the request is refused with a 500, never keyed by an unresolved address.
 pub async fn ip_rate_limit<C: Clock + Send + Sync>(
     State(config): State<IpRateLimitConfig<C>>,
     request: Request,

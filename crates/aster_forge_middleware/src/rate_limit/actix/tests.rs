@@ -1,8 +1,5 @@
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
-use super::{
-    ClientAddressKeyExtractor, RateLimit, RateLimitKeyExtractor, RateLimiterConfig,
-    build_ip_rate_limit_config,
-};
+use super::{ClientAddressKeyExtractor, RateLimit, RateLimitKeyExtractor, RateLimiterConfig};
 use crate::client_ip::actix::ClientAddressMiddleware;
 use crate::rate_limit::RateLimitRejection;
 use crate::rate_limit::RateLimitTier;
@@ -246,8 +243,7 @@ async fn quota_refills_after_the_period_elapses() {
 async fn default_rejection_is_plaintext_with_retry_after_header() {
     use governor::clock::FakeRelativeClock;
 
-    // The plaintext default is the ClientAddressKeyExtractor behavior;
-    // requests without a peer address resolve to the loopback bucket key.
+    // The plaintext default is the ClientAddressKeyExtractor behavior.
     let quota = test_tier(
         aster_forge_cache::GcraLimitConfig::new(
             NonZeroU64::new(30).unwrap(),
@@ -269,12 +265,24 @@ async fn default_rejection_is_plaintext_with_retry_after_header() {
     )
     .await;
 
-    let exhausted =
-        actix_test::call_service(&app, actix_test::TestRequest::get().uri("/").to_request()).await;
+    let exhausted = actix_test::call_service(
+        &app,
+        actix_test::TestRequest::get()
+            .uri("/")
+            .peer_addr("127.0.0.1:1".parse().unwrap())
+            .to_request(),
+    )
+    .await;
     assert_eq!(exhausted.status(), StatusCode::OK);
 
-    let rejected =
-        actix_test::call_service(&app, actix_test::TestRequest::get().uri("/").to_request()).await;
+    let rejected = actix_test::call_service(
+        &app,
+        actix_test::TestRequest::get()
+            .uri("/")
+            .peer_addr("127.0.0.1:1".parse().unwrap())
+            .to_request(),
+    )
+    .await;
     assert_eq!(rejected.status(), StatusCode::TOO_MANY_REQUESTS);
     assert!(rejected.headers().contains_key("Retry-After"));
     assert_eq!(
@@ -462,7 +470,7 @@ async fn custom_rejection_response_preserves_product_envelope() {
 #[actix_web::test]
 async fn the_limiter_keys_by_the_client_behind_a_trusted_proxy() {
     // Two clients behind one trusted proxy must get independent buckets.
-    let config = crate::rate_limit::actix::build_ip_rate_limit_config(
+    let config = RateLimiterConfig::new(
         &memory_limiter(),
         test_tier(
             aster_forge_cache::GcraLimitConfig::new(
@@ -471,6 +479,7 @@ async fn the_limiter_keys_by_the_client_behind_a_trusted_proxy() {
             )
             .unwrap(),
         ),
+        ClientAddressKeyExtractor::default(),
     );
     let app = actix_test::init_service(
         App::new()
@@ -533,7 +542,11 @@ fn build_from_config(
     )
     .unwrap();
     Ok((
-        build_ip_rate_limit_config(&memory_limiter(), test_tier(limit)),
+        RateLimiterConfig::new(
+            &memory_limiter(),
+            test_tier(limit),
+            ClientAddressKeyExtractor::default(),
+        ),
         config.trusted_proxies,
     ))
 }

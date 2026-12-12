@@ -145,9 +145,9 @@ cargo run -p aster_forge_middleware --example actix_middleware
 cargo check -p aster_forge_middleware --example actix_middleware --features metrics
 ```
 
-Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代理来源边界 → 可选 metrics → request ID → security headers → CORS → Rate Limit → API scope CSRF → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
+Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客户端地址（`ClientAddressMiddleware`，可信代理只在这里解析）→ 可选 metrics → request ID → security headers → CORS → Rate Limit → API scope CSRF → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
 
-没有中间件读取代理头：请求源来自产品（CORS 的 `request_origin`、CSRF 的 `RequestSourcePolicy`），客户端 IP 只经 `TrustedProxies` 判定，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
+没有中间件读取代理头：请求源来自产品（CORS 的 `request_origin`、CSRF 的 `RequestSourcePolicy`），客户端地址只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 解析一次，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
 
 ## Rate Limit
 
@@ -307,18 +307,18 @@ if let Some(rejection) = limiter.check("User@Example.com").await {
 
 模块：`aster_forge_middleware::client_ip`（#735）
 
-每个请求只解析一次客户端地址：中间件按启动时的可信代理（`TrustedProxies`）把 `aster_forge_utils::net::ClientAddress` 存进请求的 extensions。登录退避、IP 限流、会话附加信息和审计只用它；`ClientAddress` 没有从裸 `IpAddr` 构造的入口，解析只在 `TrustedProxies::client_address` 里。
+每个请求只解析一次客户端地址：中间件按启动时的可信代理（`TrustedProxies`）把 `aster_forge_utils::net::ClientAddress` 存进请求的 extensions。登录退避、IP 限流、会话附加信息和审计只用它；唯一的构造入口是 `TrustedProxies::client_address`，其中的 `peer` 必须是连接的对端。
 
 - Actix：`client_ip::actix::ClientAddressMiddleware::new(trusted_proxies)`，放在最外层（Actix 最后 `.wrap` 的最先执行）。
 - Axum：`axum::middleware::from_fn_with_state(trusted_proxies, client_ip::axum::client_address)`，放在最外层（Axum 最后 `.layer` 的最先执行）。
-- handler 用框架自带的 extension 提取器：Actix `web::ReqData<ClientAddress>`，Axum `Extension<ClientAddress>`；其他代码读 `request.extensions().get::<ClientAddress>()`。没装中间件时提取失败（500），不会悄悄退回 peer。
-- `ClientAddress::ip()` 给出地址；`Display` 写出地址供存储（审计行）；`Debug` 不显示地址，日志里的 `?` 字段不会记下它。
+- handler 用框架自带的 extension 提取器：Actix `web::ReqData<ClientAddress>`，Axum `Extension<ClientAddress>`。没装中间件时提取失败（500），不会悄悄退回 peer。不经提取器、直接读 `request.extensions().get::<ClientAddress>()` 的代码把 `None` 当作内部错误（中间件没装），不要退回别的地址。
+- `ClientAddress::ip()` 给出地址；审计行写 `ip().to_string()`；`Debug` 不显示地址，日志里的 `?` 字段不会记下它。
 
 解析规则（`TrustedProxies::client_address`）：
 
 - peer 不是可信代理时，peer 就是客户端，header 一律不读。
 - peer 是可信代理时，从右向左读 `X-Forwarded-For`（多行按顺序拼成一条链），跳过可信代理，第一个不可信的一跳是客户端；支持裸 IPv4/IPv6 和 `IPv4:port`、`[IPv6]:port`。任一行不是可见 ASCII 或为空白、链里有非法值、或整条链都是可信代理时，回退到 peer。`Forwarded` 从不读。
-- 没有 peer（Unix socket）时客户端是 `127.0.0.1`，无论 header 写什么；这些请求共用一个限流桶，也和真正的 loopback 客户端共用。UDS 产品关闭 IP 限流或改用字符串 key。
+- 没有连接对端（Unix socket；Axum 没用 `into_make_service_with_connect_info`）时中间件回 500 并记 ERROR：没有可计数、可审计的客户端，一个共用的兜底地址会让所有客户端进同一个限流桶和同一个退避来源。
 
 ```rust
 use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
@@ -622,7 +622,7 @@ app.wrap(RequestIdMiddleware)
 
 ## 决策日志
 
-请求路径上的决策只记 `DEBUG`（客户端 IP 来源记 `TRACE`），字段都是代码选定的静态分类，从不记录 key、IP、Origin、token 或请求头的值：
+请求路径上的决策只记 `DEBUG`（客户端地址来源记 `TRACE`；没有连接对端、或 IP 限流外层没装客户端地址中间件这两种配置错误记 `ERROR`），字段都是代码选定的静态分类，从不记录 key、IP、Origin、token 或请求头的值：
 
 | 事件 | 级别 | 字段 |
 | --- | --- | --- |
@@ -633,7 +633,9 @@ app.wrap(RequestIdMiddleware)
 | `rate limit tier decides on the shared store again` | INFO | `rate_limit_tier`；故障后共享存储第一次重新决定 |
 | `CORS refused the request` | DEBUG | `reason`（`CorsRejection::as_str`：`origin_not_allowed`、`method_not_allowed`、`headers_not_allowed`） |
 | `CSRF refused the request` | DEBUG | `reason`（`CsrfErrorKind::as_str`），由两端 adapter 背后的同一份核心检查记录 |
-| `client IP resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
+| `client address resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
+| `no connection peer: use TCP; on axum use into_make_service_with_connect_info` | ERROR | 无；请求回 500（`client_ip` 中间件） |
+| `the IP rate limit has no client address: …` | ERROR | 无；请求回 500（IP 限流外层没装 `client_ip` 中间件） |
 
 ## Security headers
 

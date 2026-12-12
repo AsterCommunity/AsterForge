@@ -6,14 +6,14 @@ use aster_forge_utils::net::TrustedProxies;
 use axum::{
     extract::{ConnectInfo, Request, State},
     middleware::Next,
-    response::Response,
+    response::{IntoResponse, Response},
 };
 
-use super::FORWARDED_FOR;
+use super::{FORWARDED_FOR, NO_PEER};
 
 /// Resolves the request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) from its peer
 /// (`ConnectInfo<SocketAddr>`) and the trusted proxies, and stores it in the request's
-/// extensions.
+/// extensions. Without `ConnectInfo` the request is refused with a 500 and an ERROR.
 ///
 /// ```ignore
 /// router.layer(axum::middleware::from_fn_with_state(trusted_proxies, client_address))
@@ -23,11 +23,16 @@ pub async fn client_address(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let Some(peer) = request
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|peer| peer.0.ip())
+    else {
+        aster_forge_logging::error!("{NO_PEER}");
+        return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
     let address = trusted.client_address(
-        request
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|peer| peer.0.ip()),
+        peer,
         request
             .headers()
             .get_all(FORWARDED_FOR)

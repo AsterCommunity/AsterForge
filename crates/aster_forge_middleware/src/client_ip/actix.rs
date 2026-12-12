@@ -5,13 +5,14 @@ use actix_web::{
     dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
 };
 use aster_forge_utils::net::TrustedProxies;
-use futures::future::{Ready, ok};
+use futures::future::{Either, Ready, err, ok};
 
-use super::FORWARDED_FOR;
+use super::{FORWARDED_FOR, NO_PEER};
 
 /// Resolves each request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) from its
-/// peer and `trusted`, and stores it in the request's extensions. `trusted` is validated when it
-/// is parsed ([`TrustedProxies::parse`] or the configuration's deserialization).
+/// peer and `trusted`, and stores it in the request's extensions; a request without a peer (a
+/// Unix socket) is refused with a 500 and an ERROR. `trusted` is validated when it is parsed
+/// ([`TrustedProxies::parse`] or the configuration's deserialization).
 ///
 /// ```ignore
 /// App::new().wrap(ClientAddressMiddleware::new(config.trusted_proxies.clone()))
@@ -58,19 +59,25 @@ where
 {
     type Response = ServiceResponse<B>;
     type Error = Error;
-    type Future = S::Future;
+    type Future = Either<S::Future, Ready<Result<Self::Response, Self::Error>>>;
 
     forward_ready!(service);
 
     fn call(&self, request: ServiceRequest) -> Self::Future {
+        let Some(peer) = request.peer_addr() else {
+            aster_forge_logging::error!("{NO_PEER}");
+            return Either::Right(err(actix_web::error::ErrorInternalServerError(
+                "no connection peer",
+            )));
+        };
         let address = self.trusted.client_address(
-            request.peer_addr().map(|peer| peer.ip()),
+            peer.ip(),
             request
                 .headers()
                 .get_all(FORWARDED_FOR)
                 .map(|value| value.to_str().ok()),
         );
         request.extensions_mut().insert(address);
-        self.service.call(request)
+        Either::Left(self.service.call(request))
     }
 }

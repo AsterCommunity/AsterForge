@@ -13,8 +13,7 @@
 //!   state across Actix workers (and, on a shared cache, across instances);
 //! - [`RateLimit`], the Actix middleware installed via [`actix_web::dev::Transform`];
 //! - an IP key extractor keyed by the request's client address ([`ClientAddressKeyExtractor`]);
-//! - small helpers for building IP configs from non-zero
-//!   `(seconds_per_request, burst_size)` pairs;
+//! - [`build_ip_rate_limit_config_with_rejection_response`], the IP config builder;
 //! - a keyed string limiter for protocol endpoints that rate-limit by usernames,
 //!   emails, or other normalized business keys (see [`NormalizedStringRateLimiter`](crate::rate_limit::NormalizedStringRateLimiter)).
 
@@ -220,11 +219,6 @@ type RejectionResponseFactory =
 /// ([`crate::client_ip::actix::ClientAddressMiddleware`]) resolved from the trusted proxies.
 /// Install that middleware outside the limiter; without it every request is refused with a 500
 /// (an Actix error), never keyed by an unresolved address.
-///
-/// A request without a connection peer (a Unix socket) resolves to `127.0.0.1`, so every such
-/// client shares one bucket and a single burst refuses all of them. Products serving over UDS
-/// disable IP rate limiting or use
-/// [`NormalizedStringRateLimiter`](crate::rate_limit::NormalizedStringRateLimiter) business keys.
 #[derive(Clone, Default)]
 pub struct ClientAddressKeyExtractor {
     rejection_response: Option<Arc<RejectionResponseFactory>>,
@@ -290,20 +284,12 @@ impl RateLimitKeyExtractor for ClientAddressKeyExtractor {
     }
 }
 
-/// Builds the rate-limit config of `tier` on the product's GCRA `limiter`, keyed by the
-/// request's [`ClientAddress`].
+/// Builds the IP rate-limit config of `tier` on the product's GCRA `limiter`, keyed by the
+/// request's [`ClientAddress`], with the product's rejection response (its envelope and error
+/// code).
 ///
 /// The tier's limit is validated when the configuration loads, and `limiter` passed its startup
 /// checks when it was built, so the construction is infallible.
-#[must_use]
-pub fn build_ip_rate_limit_config(
-    limiter: &GcraLimiter,
-    tier: RateLimitTier,
-) -> RateLimiterConfig<ClientAddressKeyExtractor> {
-    RateLimiterConfig::new(limiter, tier, ClientAddressKeyExtractor::default())
-}
-
-/// Builds the rate-limit config of `tier` with a product-provided rejection response.
 #[must_use]
 pub fn build_ip_rate_limit_config_with_rejection_response<F>(
     limiter: &GcraLimiter,

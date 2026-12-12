@@ -362,7 +362,7 @@ fn the_trace_event_carries_the_source_and_never_an_address() {
     let trusted = proxies(&["10.0.0.0/8"]);
     let logs = CapturedLogs::new();
     let resolved =
-        logs.capture(|| trusted.client_address(Some(addr("10.0.0.5")), [Some("203.0.113.10")]));
+        logs.capture(|| trusted.client_address(addr("10.0.0.5"), [Some("203.0.113.10")]));
     assert_eq!(resolved.ip(), addr("203.0.113.10"));
 
     let events = logs.events();
@@ -374,20 +374,10 @@ fn the_trace_event_carries_the_source_and_never_an_address() {
     assert!(!text.contains("10.0.0.5"));
 }
 
-/// Without a peer the client is loopback, whatever the headers say; the source says so.
+/// `Debug` hides the address from `?` log fields.
 #[test]
-fn a_request_without_a_peer_is_loopback_and_ignores_headers() {
-    let trusted = proxies(&["0.0.0.0/0"]);
-    let logs = CapturedLogs::new();
-    let resolved = logs.capture(|| trusted.client_address(None, [Some("203.0.113.10")]));
-    assert_eq!(resolved.ip(), addr("127.0.0.1"));
-    assert_eq!(logs.events()[0].field("source"), Some("missing_peer"));
-}
-
-/// `Display` writes the address for storage; `Debug` hides it from `?` log fields.
-#[test]
-fn display_writes_the_address_and_debug_hides_it() {
-    let resolved = proxies(&[]).client_address(Some(addr("2001:db8::1")), []);
-    assert_eq!(resolved.to_string(), "2001:db8::1");
+fn debug_hides_the_address() {
+    let resolved = proxies(&[]).client_address(addr("2001:db8::1"), []);
+    assert_eq!(resolved.ip(), addr("2001:db8::1"));
     assert_eq!(format!("{resolved:?}"), "ClientAddress(..)");
 }
