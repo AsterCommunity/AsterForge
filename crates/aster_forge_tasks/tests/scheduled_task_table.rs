@@ -11,6 +11,9 @@
 //!   insert: no read after it, and a failure after it cannot fail the ensure (#211).
 //! - **Claim races** (`claim_races`, `PostgreSQL` and `MySQL`): a claim that loses to one committed
 //!   while it waits for the row, or after it read the row (`MySQL`).
+//! - **Run status** (`status`): what each completion writes, read with `statuses` and `events`;
+//!   a completion whose claim moved writes nothing; a claim waits for a completion holding the
+//!   row (`PostgreSQL` and `MySQL`).
 //! - **Test-support read**: `find` returns a task's row after each runtime step (feature
 //!   `test-support`).
 //! - **Adoption**: the legacy `scheduled_tasks` table imported by `legacy::import()`.
@@ -34,13 +37,14 @@ use aster_forge_db_migration::{
     FORGE_MIGRATION_TABLE, ForgeMigrations, ForgeMigrationsAssemblyError, ForgeMigrationsError,
     run_product_migrations,
 };
+use aster_forge_runtime::FencedWrite;
 use aster_forge_tasks::legacy::{LegacyKeyCollision, NamespaceRename, ScheduledTaskImportError};
 use aster_forge_tasks::{
-    DOMAIN, SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledTaskCatalogEntry,
-    ScheduledTaskClaim, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
-    ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError, ScheduledTaskStoreError, legacy,
-    migrations,
+    DOMAIN, SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledRunOutcome,
+    ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskDbStore, ScheduledTaskField,
+    ScheduledTaskFieldProblem, ScheduledTaskKey, ScheduledTaskName, ScheduledTaskNameError,
+    ScheduledTaskStore as _, ScheduledTaskStoreError, legacy, migrations,
 };
 use aster_forge_utils::reverse_dns::{REVERSE_DNS_MAX_LEN, ReverseDns};
 use aster_forge_utils::time::ManualClock;
@@ -188,6 +192,8 @@ async fn contract(backend: Backend) {
     an_ensure_that_loses_the_first_insert_succeeds(backend).await;
     a_failure_after_the_insert_cannot_fail_the_ensure(backend).await;
     find_reads_each_step_of_a_task(backend).await;
+    status::the_run_status_follows_each_completion(backend).await;
+    status::a_completion_whose_claim_moved_writes_nothing(backend).await;
     adoption_on_a_fresh_install(backend).await;
     adoption_keeps_the_next_run(backend).await;
     adoption_refuses_unplaceable_rows(backend).await;
@@ -288,6 +294,8 @@ mod leased;
 mod snapshot;
 #[path = "scheduled_task_table/startup.rs"]
 mod startup;
+#[path = "scheduled_task_table/status.rs"]
+mod status;
 
 use adoption::{
     adoption_keeps_the_next_run, adoption_on_a_fresh_install, adoption_refuses_bad_renames,

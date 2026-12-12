@@ -5,6 +5,8 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_tasks::ScheduledTaskEnsured;
+
 use super::*;
 
 /// A store over `db`, verified by the preflight a runtime-only consumer runs.
@@ -72,7 +74,7 @@ pub(super) async fn store_calls_run_the_fewest_statements(backend: Backend) {
         .ensure_scheduled_task(entry())
         .await
         .expect("ensure");
-    assert!(added);
+    assert_eq!(added, ScheduledTaskEnsured::Added);
     assert_eq!(
         log.take(),
         [Succeeded(Select), Succeeded(Insert)],
@@ -83,7 +85,7 @@ pub(super) async fn store_calls_run_the_fewest_statements(backend: Backend) {
         .ensure_scheduled_task(entry())
         .await
         .expect("ensure again");
-    assert!(!added);
+    assert_eq!(added, ScheduledTaskEnsured::Present);
     assert_eq!(log.take(), [Succeeded(Select)], "an unchanged task");
     store
         .at(at(60, 0))
@@ -129,18 +131,28 @@ pub(super) async fn store_calls_run_the_fewest_statements(backend: Backend) {
         .expect("claim");
     assert_eq!(held, None);
     assert_eq!(log.take(), declined, "a declined claim");
-    assert!(
+    assert_eq!(
         store
             .at(at(62, 0))
             .complete_scheduled_task(ScheduledTaskCompletion {
                 claim,
+                outcome: ScheduledRunOutcome::Idle,
+                started_at: at(62, 0),
                 finished_at: at(62, 0),
                 interval: std::time::Duration::from_secs(5),
             })
             .await
-            .expect("complete")
+            .expect("complete"),
+        FencedWrite::Applied
     );
-    assert_eq!(log.take(), [Succeeded(Update)], "a completion");
+    // The row is locked (the fence is checked on what it reads), then written; an idle run of a
+    // healthy task appends no event. `PostgreSQL` probes for an aborted transaction before its
+    // commit (`SELECT 1`).
+    let completion = match db.get_database_backend() {
+        DatabaseBackend::Postgres => vec![Succeeded(Select), Succeeded(Update), Succeeded(Select)],
+        _ => vec![Succeeded(Select), Succeeded(Update)],
+    };
+    assert_eq!(log.take(), completion, "a completion");
     handles.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
@@ -170,20 +182,22 @@ pub(super) async fn an_ensure_that_loses_the_first_insert_succeeds(backend: Back
     });
     let paused = before_insert.reached().await.expect("no row was read");
     // Not a scenario task, so the armed point does not stop it.
-    assert!(
+    assert_eq!(
         store
             .at(at(0, 0))
             .ensure_scheduled_task(entry())
             .await
-            .expect("the second ensure")
+            .expect("the second ensure"),
+        ScheduledTaskEnsured::Added
     );
     paused.release();
-    assert!(
-        !ensure
+    assert_eq!(
+        ensure
             .join()
             .await
             .expect("ensure task")
             .expect("the row is there"),
+        ScheduledTaskEnsured::Present,
         "the first ensure added nothing"
     );
     assert_eq!(count_rows(&db, TABLE).await, 1);

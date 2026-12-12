@@ -4,6 +4,7 @@
 -- entry com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000001_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000002_task_lanes
+-- entry com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events
 -- current schema
 item PRIMARY KEY (`namespace`,`lane`)
 item `lane` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL

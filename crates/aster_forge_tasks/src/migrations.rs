@@ -1,6 +1,6 @@
 //! The Forge migrations of the tasks domain (feature `migrations`): the frozen entries that
-//! create `aster_forge_scheduled_tasks`, `aster_forge_tasks` and `aster_forge_task_lanes`, and
-//! the legacy-table imports.
+//! create `aster_forge_scheduled_tasks`, `aster_forge_tasks`, `aster_forge_task_lanes` and
+//! `aster_forge_scheduled_task_events`, and the legacy-table imports.
 //!
 //! Products extend [`migrations()`] into their `ForgeMigrations` and start through
 //! `run_product_migrations`, which records the entries as `com.astercosm.forge.tasks/<entry>` in
@@ -16,6 +16,7 @@ use aster_forge_db_migration::ForgeMigrationSet;
 
 pub mod legacy;
 mod m20261204_000001_scheduled_tasks;
+mod m20261212_000001_scheduled_task_events;
 mod names;
 pub(crate) mod queue;
 
@@ -36,6 +37,7 @@ pub fn migrations() -> ForgeMigrationSet {
         .entry(m20261204_000001_scheduled_tasks::ENTRY)
         .entry(queue::m20261211_000001_tasks::ENTRY)
         .entry(queue::m20261211_000002_task_lanes::ENTRY)
+        .entry(m20261212_000001_scheduled_task_events::ENTRY)
 }
 
 #[cfg(test)]
