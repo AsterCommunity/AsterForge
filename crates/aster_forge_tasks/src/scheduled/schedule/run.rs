@@ -26,6 +26,13 @@ pub(crate) const PANIC_CODE: &str = "panic";
 /// hold anything the body formatted.
 const PANIC_TEXT: &str = "the task panicked";
 
+/// The shortest interval a scheduled task runs at: a zero interval from a configuration mistake
+/// would claim the firing again at once, on every instance's store.
+pub(crate) const MIN_SCHEDULED_INTERVAL: Duration = Duration::from_secs(1);
+/// The longest interval a scheduled task runs at: a year, far below what the store can add to
+/// its reading before `next_run_at` passes the latest storable time.
+pub(crate) const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+
 /// Configuration for one scheduled periodic runtime task worker.
 pub(crate) struct ScheduledPeriodicTask<Store, Interval, Run> {
     /// The task's namespace and name in the scheduled task catalog.
@@ -46,6 +53,15 @@ pub(crate) struct ScheduledPeriodicTask<Store, Interval, Run> {
     pub store: Store,
     /// The body.
     pub run: Run,
+}
+
+impl<Store, Interval: Fn() -> Duration, Run> ScheduledPeriodicTask<Store, Interval, Run> {
+    /// The task's interval as configured now, within [`MIN_SCHEDULED_INTERVAL`] and
+    /// [`MAX_SCHEDULED_INTERVAL`]: read once per run, the one value the completion schedules
+    /// with and the runner sleeps for.
+    fn interval_now(&self) -> Duration {
+        (self.interval)().clamp(MIN_SCHEDULED_INTERVAL, MAX_SCHEDULED_INTERVAL)
+    }
 }
 
 /// Runs a scheduled periodic task until shutdown.
@@ -76,16 +92,17 @@ pub(crate) async fn run_scheduled_periodic_task<Store, Interval, Run, RunFut>(
     let tick_failures = FailureEdge::new();
     let clock_failures = FailureEdge::new();
     let mut catalogued = false;
-    run_scheduled_periodic_iteration(&task, &mut catalogued, &tick_failures, &clock_failures)
-        .instrument(aster_forge_logging::span!(
-            INFO,
-            "scheduled_task",
-            task = task.key.name().as_str()
-        ))
-        .await;
+    let mut interval =
+        run_scheduled_periodic_iteration(&task, &mut catalogued, &tick_failures, &clock_failures)
+            .instrument(aster_forge_logging::span!(
+                INFO,
+                "scheduled_task",
+                task = task.key.name().as_str()
+            ))
+            .await;
 
     loop {
-        let sleep_duration = periodic_sleep_duration((task.interval)(), task.jitter_cap);
+        let sleep_duration = periodic_sleep_duration(interval, task.jitter_cap);
         tokio::select! {
             biased;
             () = task.shutdown_token.cancelled() => break,
@@ -96,13 +113,18 @@ pub(crate) async fn run_scheduled_periodic_task<Store, Interval, Run, RunFut>(
             break;
         }
 
-        run_scheduled_periodic_iteration(&task, &mut catalogued, &tick_failures, &clock_failures)
-            .instrument(aster_forge_logging::span!(
-                INFO,
-                "scheduled_task",
-                task = task.key.name().as_str()
-            ))
-            .await;
+        interval = run_scheduled_periodic_iteration(
+            &task,
+            &mut catalogued,
+            &tick_failures,
+            &clock_failures,
+        )
+        .instrument(aster_forge_logging::span!(
+            INFO,
+            "scheduled_task",
+            task = task.key.name().as_str()
+        ))
+        .await;
     }
 }
 
@@ -179,14 +201,15 @@ async fn run_scheduled_periodic_iteration<Store, Interval, Run, RunFut>(
     catalogued: &mut bool,
     tick_failures: &FailureEdge,
     clock_failures: &FailureEdge,
-) where
+) -> Duration
+where
     Store: ScheduledTaskStore,
     Interval: Fn() -> Duration + Send + Sync + 'static,
     Run: Fn() -> RunFut + Send + Sync + 'static,
     RunFut: Future<Output = ScheduledRunOutcome> + Send + 'static,
 {
     let Ok(Some(claim)) = claim_firing(task, catalogued, tick_failures).await else {
-        return;
+        return task.interval_now();
     };
 
     // The claim call may have outlived the lease's local deadline (or the
@@ -206,7 +229,7 @@ async fn run_scheduled_periodic_iteration<Store, Interval, Run, RunFut>(
                 "failed to release a scheduled task claim; it expires after its TTL"
             ),
         }
-        return;
+        return task.interval_now();
     }
 
     let renewal_stop = task.shutdown_token.child_token();
@@ -244,11 +267,11 @@ async fn run_scheduled_periodic_iteration<Store, Interval, Run, RunFut>(
     }
     // An unreadable clock is logged by `measured`. Without a finish there is no time to complete
     // the firing with, so its claim expires after its TTL and the firing runs again.
+    let interval = task.interval_now();
     let Some(finished_at) = finished_at else {
-        return;
+        return interval;
     };
 
-    let interval = (task.interval)();
     match task
         .store
         .complete_scheduled_task(ScheduledTaskCompletion {
@@ -281,6 +304,7 @@ async fn run_scheduled_periodic_iteration<Store, Interval, Run, RunFut>(
             );
         }
     }
+    interval
 }
 
 /// When a body that ran for `elapsed` and finished at `finished_at` started: in whole

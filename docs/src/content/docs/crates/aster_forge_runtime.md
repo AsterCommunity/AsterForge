@@ -349,7 +349,6 @@ AsterRuntime::builder()
     .component(http_component)
     .component(
         aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
-            .definitions(registered_runtime_tasks())
             .spawn(|shutdown_token| spawn_runtime_background_tasks(state.clone(), shutdown_token)),
     )
     .component(mail_outbox)

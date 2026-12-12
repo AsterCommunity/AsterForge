@@ -347,6 +347,43 @@ async fn the_interval_is_read_after_each_run() {
     assert_eq!(completed[0].interval, Duration::from_mins(7));
 }
 
+/// The interval is clamped once, within a second and a year: a zero interval would claim the
+/// firing again at once, and one past the storable range would fail every completion.
+#[tokio::test]
+async fn the_interval_is_clamped_to_a_second_and_a_year() {
+    for (configured, scheduled) in [
+        (Duration::ZERO, super::run::MIN_SCHEDULED_INTERVAL),
+        (Duration::MAX, super::run::MAX_SCHEDULED_INTERVAL),
+    ] {
+        let shutdown = CancellationToken::new();
+        let store = memory_store();
+        let body_shutdown = shutdown.clone();
+        run_scheduled_periodic_task(ScheduledPeriodicTask {
+            key: test_key(),
+            display_name: "Cleanup",
+            owner_id: owner("runtime-a"),
+            claim_ttl: Duration::from_secs(30),
+            interval: move || configured,
+            jitter_cap: None,
+            shutdown_token: shutdown.clone(),
+            store: store.clone(),
+            run: move || {
+                body_shutdown.cancel();
+                futures::future::ready(ScheduledRunOutcome::Idle)
+            },
+        })
+        .await;
+        let completed = store.completed();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].interval, scheduled, "{configured:?}");
+    }
+    assert_eq!(super::run::MIN_SCHEDULED_INTERVAL, Duration::from_secs(1));
+    assert_eq!(
+        super::run::MAX_SCHEDULED_INTERVAL,
+        Duration::from_secs(366 * 86_400)
+    );
+}
+
 /// A finish the clock cannot read leaves the claim to expire: there is no time to date the run
 /// with, so nothing is completed and the firing runs again after its claim (#404).
 #[tokio::test]

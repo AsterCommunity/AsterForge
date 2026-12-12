@@ -39,8 +39,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .primary_key(),
         )
         // Compared byte for byte, as the task table's namespace and name.
-        .col(binary_key(backend, names::EVENT_NAMESPACE, 128).not_null())
-        .col(binary_key(backend, names::EVENT_TASK_NAME, 62).not_null())
+        .col(binary_key(backend, names::EVENT_NAMESPACE, names::NAMESPACE_WIDTH).not_null())
+        .col(binary_key(backend, names::EVENT_TASK_NAME, names::NAME_WIDTH).not_null())
         .col(binary_key(backend, names::EVENT, 16).not_null())
         .col(timestamp(backend, names::EVENT_STARTED_AT).not_null())
         .col(timestamp(backend, names::EVENT_FINISHED_AT).not_null())

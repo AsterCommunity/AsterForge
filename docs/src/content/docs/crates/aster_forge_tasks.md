@@ -62,7 +62,6 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 定时运行时任务（`scheduled/`，`aster_forge_scheduled_tasks` 目录表）：
 
 - `scheduled::dedupe`：`scheduled_task_dedupe_key(...)`，返回共享的 `aster_forge_utils::idempotency_key::IdempotencyKey`。
-- `scheduled::metadata`：`RuntimeTaskDefinition`、`RegisteredRuntimeTaskKind`、`RuntimeTaskName<K>` 和 `runtime_task_registry!`。
 - `scheduled::schedule`：`LeasedScheduledRuntimeConfig`、`ScheduledRuntimeTaskGroup`（feature `store`）。scheduled task 的存储 trait 是 crate 私有的（#640）：唯一的实现是 `ScheduledTaskDbStore`，它的 ensure / claim / renew / release / complete 都是自己的方法。
 - `scheduled::key`：`ScheduledTaskKey`、`ScheduledTaskName`。
 - `scheduled::store`：见下文「Scheduled task 表」（feature `store`）。
@@ -223,8 +222,7 @@ let component = tasks
 - `BACKGROUND_TASKS_COMPONENT` 是稳定组件名，默认 API 可用，方便 database、mail、audit 这类 crate 声明 shutdown 依赖而不启用 runtime worker。
 - `BackgroundTasks`、`run_periodic_task` 和 leased scheduled runtime 需要 `runtime` feature；`BackgroundTaskComponent` 需要 `runtime-component` feature。
 - 一个组件一个名字：`BackgroundTaskComponent::new(name)`，再链式加 `.spawn(|stop| tasks)`（产品 worker，可多次）、
-  `.consumer(consumer, config)`（可多次）、`.definitions(iter)`（静态任务描述，可过滤：
-  `.definitions(TASKS.iter().filter(|task| task.kind == Kind::Cleanup))`）和 `.after_service()`。旧的四个
+  `.consumer(consumer, config)`（可多次）和 `.after_service()`。旧的四个
   `background_task_component*` 构造器及其四个类型已删除（#607）。
 - 注册到 `AsterRuntime::builder().component(..)` 时 worker 立即启动，停止 token 是 runtime 的 shutdown token；
   `.after_service()` 换成组件自己的 token，到组件关机阶段才取消，给服务停止期间仍要运行的进程维护任务用。
@@ -292,7 +290,7 @@ scheduled task claim    -> 防多个实例同时运行同一个计划触发点
 - 用 `ScheduledTaskDbStore::claim_scheduled_task` 原子 claim 当前 due firing。
 - 只有 claim 成功的进程执行任务体。
 - 任务体执行期间，runner 按 claim TTL 的三分之一（下限 10ms）周期性调用 `renew_scheduled_task_claim` 延长 claim，任务运行超过 `claim_ttl` 也不会被其他实例重复认领执行。
-- 任务体返回 `ScheduledRunOutcome`（`Idle` / `Worked { summary }` / `Failed { code, text }`；panic 记为 `Failed { code: "panic", text: "the task panicked" }`，payload 不存），runner 用 `complete_scheduled_task` 把它连同运行时间交给 store：同一个事务里更新任务的运行状态、追加事件、推进 `next_run_at`（store 完成时的读数加上**运行之后读到的** interval）并释放 claim。
+- 任务体返回 `ScheduledRunOutcome`（`Idle` / `Worked { summary }` / `Failed { code, text }`；panic 记为 `Failed { code: "panic", text: "the task panicked" }`，payload 不存），runner 用 `complete_scheduled_task` 把它连同运行时间交给 store：同一个事务里更新任务的运行状态、追加事件、推进 `next_run_at`（store 完成时的读数加上**运行之后读到的** interval）并释放 claim。interval 每次运行读一次，夹在 1 秒到一年之间，runner 睡眠和 completion 用同一个值：零间隔不会让 firing 立刻再被认领，过大的值不会让每次 completion 都溢出。
 - 如果进程在执行中崩溃，续约随之停止，其他进程会在 `claim_ttl` 过期后重新 claim——崩溃恢复语义不变。
 
 续约循环的错误语义和后台任务 heartbeat 对齐：
@@ -374,6 +372,11 @@ scheduled runner 不公开（`run_scheduled_periodic_task`、`ScheduledPeriodicT
 - `ScheduledTaskDbStore::statuses(&namespace) -> Vec<ScheduledTaskStatus>`：每个任务一行，名字、注册时的 display name、`state`（health 和 `last_worked_at`）、`last_run_at`、`last_summary`、失败时的错误码和文本、`next_run_at`。
 - `ScheduledTaskDbStore::events(&namespace, limit, cursor) -> CursorPage<ScheduledTaskEvent, IdCursor>`：新的在前，`total` 和页在同一个快照里读，`limit` 夹到 1..=1000。事件的保留期由 tasks 自己的 upkeep 负责（#706）。
 
+已知限制（不改代码，记录在此）：
+
+- 事件按 id 翻页。PostgreSQL 上 id 在插入时分配、提交可能乱序，一个先拿到较小 id 却晚提交的事件可能落在已经翻过的页之前，翻页时看不到（下次从头读能看到）。事件是给运维看的历史，不是要逐条消费的队列。
+- `statuses()` 列出 catalog 里该 namespace 的所有行，包括产品已经不再注册的任务（行不会自动删除）；产品按自己当前的任务名过滤或展示为已停用。
+
 ### Scheduled task 表
 
 源码：`src/scheduled/store.rs`（feature `store`），migration：`aster_forge_tasks::migrations()`（feature `migrations`，源码 `src/migrations.rs`）
@@ -390,9 +393,9 @@ claim 生命周期有四个条件更新，分两类谓词：
 - `release_scheduled_task_claim`：任务体没启动时释放 claim，保留 `next_run_at`，谓词不匹配返回 `FencedWrite::Fenced`。
 - `complete_scheduled_task`：锁行后检查谓词，写运行状态和事件，把 `next_run_at` 推进到 store 的读数加上 completion 的 `interval`，并释放 claim；谓词不匹配返回 `FencedWrite::Fenced`。
 
-这些方法加上 `statuses` 和 `events` 就是这张表对产品的全部 facade。
+这些是 crate 私有的 `ScheduledTaskStore` 协议（只在 `test-support` 下公开给测试），由 leased group 的 runner 调用；产品看到的只有 `LeasedScheduledRuntimeConfig`、`ScheduledTask`、`statuses` 和 `events`。
 
-**时间**（#273）：请求不带时间。ensure、claim、renew、release 每次调用在语句之前读一次 `ForgeReady` 带来的 `Clock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁）；completion 在锁住行之后读（`now(&locked)`），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 同样由这个读数定时间（#412）：`updated_at` 是读数，`next_run_at` 是读数加上 completion 的 `interval`（同样向上取整到微秒），所以 runner 交给 store 之前花多久都不会让这两个时间滞后；超过 `LATEST_STORABLE` 返回 `NextRunOverflow`；不晚于所认领的到期时间（store 的时钟比给 firing 定时的时钟慢出 interval 以上，或 interval 为零且读数没动）返回 `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`，两种都什么都不写，claim 留到过期。completion 带两个时间：runner 用 store 自己的 `clock()` 读出的任务体结束时间 `finished_at`（存为 `last_finished_at`，也是状态和事件的时间），和 `started_at` = `finished_at` 减去用 `Instant` 量出的运行时长（一次运行只读一次钟）。结束时间读不出来时不 complete，claim 到期后重跑。
+**时间**（#273）：请求不带时间。ensure、claim、renew、release 每次调用在语句之前读一次 `ForgeReady` 带来的 `Clock`（`now_unlocked(WaitBound::RowLocksOf(..))`：每个写都是一条自动提交语句，之前不持锁，可能等的只有同一行其他单语句写入的行锁，或 completion 的短事务），用它判断是否到期、claim 是否过期，并写 `last_claimed_at`、`claim_expires_at = now + claim_ttl`（TTL 向上取整到微秒，正的 TTL 不会让 claim 在读数当刻就过期）、`updated_at`；新任务以这个读数作为第一次到期时间。读数不可存返回 `ScheduledTaskStoreError::Clock`（什么都没写）；`now + claim_ttl` 超过 `LATEST_STORABLE` 返回 `ClaimExpiryOverflow`。completion 在锁住行之后读一次（`now(&locked)`），由这个读数定时间（#412）：`updated_at` 是读数，`next_run_at` 是读数加上 completion 的 `interval`（同样向上取整到微秒），所以 runner 交给 store 之前花多久都不会让这两个时间滞后；超过 `LATEST_STORABLE` 返回 `NextRunOverflow`；不晚于所认领的到期时间（store 的时钟比给 firing 定时的时钟慢出 interval 以上，或 interval 为零且读数没动）返回 `InvalidEntry { field: NextRunAt, problem: NotAfterScheduledAt }`，两种都什么都不写，claim 留到过期。completion 带两个时间：runner 用 store 自己的 `clock()` 读出的任务体结束时间 `finished_at`（存为 `last_finished_at`，也是状态和事件的时间），和 `started_at` = `finished_at` 减去用 `Instant` 量出的运行时长（一次运行只读一次钟）。结束时间读不出来时不 complete，claim 到期后重跑。
 
 每个任务由 `ScheduledTaskKey { namespace: ReverseDns, name: ScheduledTaskName }` 标识。`ScheduledTaskName` 是一段或用 `.` 连起来的多段反向域名（每段小写字母开头，只含 `[a-z0-9_-]`，不以 `-` 结尾），最长 `SCHEDULED_TASK_NAME_MAX_LEN`（62）字节；两部分都不可能含 `:`，所以持久化的 id `<namespace>:<name>`（`ScheduledTaskKey::id()`）没有歧义：`("a:b", "c")` 和 `("a", "b:c")` 这样会撞在同一行的两个 key 根本构造不出来。长度按列宽定：namespace 最长 128（`REVERSE_DNS_MAX_LEN`）+ 1 + 62 = 191（`SCHEDULED_TASK_ID_MAX_LEN`，id 列宽）。常量 key 写错在编译期失败：
 
@@ -488,17 +491,13 @@ Drive 那类更复杂的后台生成任务，比如缩略图、预览、离线�
 aster_forge_runtime::AsterRuntime::builder()
     .component(
         aster_forge_tasks::BackgroundTaskComponent::new(aster_forge_tasks::BACKGROUND_TASKS_COMPONENT)
-            .definitions(registered_runtime_tasks())
             .spawn(move |stop| spawn_runtime_background_tasks(state.clone(), stop)),
     );
 ```
 
-这让 Forge 持有通用生命周期：组件名、shutdown phase、取消 token、等待 worker 退出、超时 abort 和 shutdown report。产品只保留任务目录、调度策略、具体 worker body 和运行结果持久化。
+这让 Forge 持有通用生命周期：组件名、shutdown phase、取消 token、等待 worker 退出、超时 abort 和 shutdown report。产品只保留调度策略和具体 worker body。不要为了拿 runtime shutdown token 自己实现 `AsterRuntimeComponent`。
 
-如果产品需要在 runtime descriptor 里暴露任务目录，应该先用
-`runtime_task_registry!` 生成 `RuntimeTaskDefinition` 目录，再交给 `.definitions(..)`（一个组只挂目录的一部分时
-在迭代器上过滤）。不要在产品侧再写一层只循环 `wire_value/display_name` 的 registrar，也不要为了拿 runtime
-shutdown token 自己实现 `AsterRuntimeComponent`。
+任务目录不再有第二处声明（#695）：`runtime_task_registry!`、`RuntimeTaskDefinition`、`RegisteredRuntimeTaskKind`、`RuntimeTaskName` 和 `BackgroundTaskComponent::definitions` 都已删除。scheduled task 的名字和 display name 写在 `ScheduledTask` 里，存进 catalog；管理页面的 i18n code 是产品语义，产品对 `ScheduledTaskStatus::name` 自己 `match` 映射。
 
 ## Step 状态
 

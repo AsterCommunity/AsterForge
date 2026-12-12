@@ -87,7 +87,8 @@ pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
 
     // One minute apart: each run's completion makes the next one due.
     let minute = |n: i64| at(n * 60, 0);
-    let long = "e".repeat(600);
+    // Multibyte: the cut is by characters, at a character boundary, on every backend.
+    let long = "\u{e9}".repeat(600);
     let steps: [(ScheduledRunOutcome, Option<u32>); 7] = [
         (worked("removed 3 rows"), None),
         (ScheduledRunOutcome::Idle, None),

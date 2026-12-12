@@ -71,5 +71,28 @@ pub(crate) const EVENTS_NAMESPACE_INDEX: &str = "idx_aster_forge_scheduled_task_
 /// Retention's scan of a namespace's events by finish.
 pub(crate) const EVENTS_FINISHED_INDEX: &str = "idx_aster_forge_scheduled_task_events_finished";
 
+/// The namespace columns' width: the longest reverse-DNS namespace.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a const: the assertion below fails the build if the limit outgrew a u32"
+)]
+pub(crate) const NAMESPACE_WIDTH: u32 = aster_forge_utils::reverse_dns::REVERSE_DNS_MAX_LEN as u32;
+/// The task name columns' width: the longest scheduled task name.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a const: the assertion below fails the build if the limit outgrew a u32"
+)]
+pub(crate) const NAME_WIDTH: u32 = crate::SCHEDULED_TASK_NAME_MAX_LEN as u32;
+/// The id column's width: namespace, `:` and name.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a const: the assertion below fails the build if the limit outgrew a u32"
+)]
+pub(crate) const ID_WIDTH: u32 = crate::SCHEDULED_TASK_ID_MAX_LEN as u32;
+const _: () = assert!(
+    aster_forge_utils::reverse_dns::REVERSE_DNS_MAX_LEN < 65_536
+        && crate::SCHEDULED_TASK_ID_MAX_LEN < 65_536
+);
+
 // The widths the store's cutting shares.
 pub(crate) use crate::scheduled::store::entity::{ERROR_CODE_WIDTH, OPERATOR_TEXT_WIDTH};

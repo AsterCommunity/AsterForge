@@ -18,7 +18,8 @@
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `ScheduledTaskDbStore::find`,
-//!   a catalogued task's state for product tests, and `TaskWakeup::observe`, a `WakeObserver`
+//!   a catalogued task's state for product tests, the scheduled catalog's claim protocol
+//!   (`ScheduledTaskStore`) for tests that drive it step by step, and `TaskWakeup::observe`, a `WakeObserver`
 //!   that tells a product test whether its code woke consumers.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on

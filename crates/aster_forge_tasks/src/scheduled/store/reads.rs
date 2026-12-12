@@ -79,7 +79,9 @@ pub struct ScheduledTaskEvent {
 }
 
 impl ScheduledTaskDbStore {
-    /// The run status of every scheduled task of `namespace` the catalog holds, by name.
+    /// The run status of every scheduled task of `namespace` the catalog holds, by name. The
+    /// catalog keeps the row of a task the product no longer registers: the product filters or
+    /// marks those by its current task names.
     ///
     /// # Errors
     ///
@@ -109,6 +111,11 @@ impl ScheduledTaskDbStore {
     /// Up to `limit` events of `namespace`'s scheduled tasks (at least one; at most 1,000),
     /// newest first, after `cursor` when it is set, with how many there are in all, read in one
     /// snapshot. A row whose event is not one this store writes is not listed or counted.
+    ///
+    /// Pages run by id. On `PostgreSQL` ids are taken at insert and commits may land out of
+    /// order, so an event that took a lower id but committed after a page was read can be
+    /// missed by that paging (a later read from the start shows it): this is an operator's
+    /// history, not a queue to consume.
     ///
     /// # Errors
     ///

@@ -92,14 +92,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   is `Failed { code: "panic" }` with Forge's own text, never the payload), and the completion
   applies it to the task's catalog row through one explicit state machine,
   `ScheduledRunState::next(&outcome, finished_at) -> ScheduledRunTransition` (`ScheduledHealth`
-  `Healthy` / `Failing { since, consecutive }`, `ScheduledRunEdges`). Events are written only at
+  `Healthy` / `Failing { since, consecutive }`, and up to two `ScheduledRunEvent`s, the one event
+  type the store writes and reads back). Events are written only at
   the edges and for runs that did work: `failed` when a failure run starts, `recovered` (with its
   length) when it ends, `worked` per run that did work; an idle healthy run writes nothing. The
   completion locks the row, checks the claim's fence on what it read and writes the status and
   events in the same transaction; a completion whose claim moved on writes nothing. Admin pages
   read `ScheduledTaskDbStore::statuses(&namespace)` (one `ScheduledTaskStatus` per task, with its
-  display name) and `ScheduledTaskDbStore::events(&namespace, limit, cursor)` (a
-  `CursorPage<ScheduledTaskEvent, IdCursor>`, newest first).
+  display name; rows of tasks no longer registered stay listed) and
+  `ScheduledTaskDbStore::events(&namespace, limit, cursor)` (a
+  `CursorPage<ScheduledTaskEvent, IdCursor>`, newest first; paging by id can miss an event a
+  `PostgreSQL` commit lands behind a page already read). The interval is read once per run and
+  kept between one second and a year.
 - **`TaskLaneName::MAINTENANCE` (`aster_forge_tasks`, #695)** — the lane of the queue kinds Forge
   domains ship (#706); a product declares it with its limits like any of its own lanes.
 
@@ -2225,12 +2229,27 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `lease_fence` and `state` are removed (no product called the last four). The scheduled path no
   longer uses `RecordedTaskHooks` (`run_periodic_task` still does). Products drop their
   `system_runtime` history rows, record function and panic outcome.
-- **Scheduled store answers are enums (breaking, `aster_forge_tasks`, #695, #687)** —
-  `ScheduledTaskDbStore::renew_scheduled_task_claim`, `release_scheduled_task_claim` and
-  `complete_scheduled_task` return `aster_forge_runtime::FencedWrite` (`Applied` / `Fenced`)
-  instead of `bool`, and `ensure_scheduled_task` returns `ScheduledTaskEnsured` (`Added` /
-  `Present`). `ScheduledTaskCompletion` carries the run's `outcome` and `started_at` besides its
-  `finished_at`.
+- **The scheduled catalog's claim protocol is crate-private (breaking, `aster_forge_tasks`,
+  #695, #687)** — `ScheduledTaskDbStore`'s `ensure_scheduled_task`, `claim_scheduled_task`,
+  `renew_scheduled_task_claim`, `release_scheduled_task_claim` and `complete_scheduled_task`
+  are now the methods of the `ScheduledTaskStore` trait, which, with `ScheduledTaskCatalogEntry`,
+  `ScheduledTaskClaimRequest`, `ScheduledTaskClaim`, `ScheduledTaskClaimRenewal`,
+  `ScheduledTaskCompletion` and `ScheduledTaskEnsured`, is exported only with `test-support`: the
+  leased group drives it, products never did. Its answers are enums: renew, release and complete
+  return `aster_forge_runtime::FencedWrite` (`Applied` / `Fenced`) instead of `bool`, ensure
+  returns `ScheduledTaskEnsured` (`Added` / `Present`). `ScheduledTaskCompletion` carries the
+  run's `outcome` and `started_at` besides its `finished_at`. Every write of a scheduled task row
+  is one row by its full primary key (#543's one-row exemption; the pending #543 sites of this
+  crate are gone).
+- **No second task catalog (breaking, `aster_forge_tasks`, `aster_forge_runtime`, #695)** —
+  `runtime_task_registry!`, `RuntimeTaskDefinition`, `RegisteredRuntimeTaskKind`,
+  `RuntimeTaskName` and `BackgroundTaskComponent::definitions` are deleted, and so are
+  `aster_forge_runtime::RuntimeTaskDescriptor`, `RuntimeComponentDescriptor::tasks` and
+  `RuntimeComponentBuilder::task`: nothing read the descriptors, and a scheduled task's name and
+  display name live in its `ScheduledTask`. Products keep their presentation codes as product
+  semantics: they map each `ScheduledTaskStatus::name` (and `ScheduledTaskEvent::task_name`) to
+  their i18n code with their own `match` on the `ScheduledTaskName`s they register, and drop the
+  `.definitions(..)` call.
 - **A scheduled task name may have several segments (`aster_forge_tasks`, #695)** —
   `ScheduledTaskName` accepts reverse-DNS segments joined by `.`
   (`com.astercosm.forge.audit.upkeep`), so a task a Forge domain builds never collides with a
