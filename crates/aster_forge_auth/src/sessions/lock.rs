@@ -54,7 +54,6 @@ impl<'t> HeldSession<'t> {
         &self.session
     }
 
-    #[cfg(feature = "flows")]
     pub(crate) const fn held_mut(&mut self) -> &mut Held<'t> {
         &mut self.held
     }
@@ -137,7 +136,6 @@ impl AccountStore {
     }
 }
 
-#[cfg(feature = "flows")]
 impl AccountStore {
     /// Whether the session `by` proves was signed in recently, read without a lock on the clock
     /// read without one: the check before work that costs the owner (a password checked against

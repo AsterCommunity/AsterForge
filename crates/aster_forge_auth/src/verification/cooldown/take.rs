@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use aster_forge_db::transaction::InTransaction;
-use aster_forge_utils::time::storable;
+use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _, QuerySelect as _};
@@ -93,8 +93,12 @@ impl CooldownStore {
             return Ok(decision);
         }
         for window in &windows {
-            let free_again = storable(now + TimeDelta::seconds(i64::from(window.period_secs)))
-                .map_err(|_| CooldownStoreError::Clock)?;
+            // Past the last representable time is past the last storable one too.
+            let free_again = now
+                .checked_add_signed(TimeDelta::seconds(i64::from(window.period_secs)))
+                .ok_or(TimestampProblem::AfterYear9999)
+                .and_then(storable)
+                .map_err(CooldownStoreError::Clock)?;
             #[expect(
                 clippy::disallowed_methods,
                 reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
@@ -138,7 +142,7 @@ impl CooldownStore {
         let now = self
             .clock
             .now(&all_locked)
-            .map_err(|_| CooldownStoreError::Clock)?;
+            .map_err(CooldownStoreError::Clock)?;
         rows.push(all_locked.into_row());
 
         let mut windows: Vec<WindowState<'k>> = Vec::new();
@@ -229,7 +233,8 @@ fn longest_wait(windows: &[WindowState<'_>], now: DateTime<Utc>) -> Option<Durat
         .filter(|window| window.free_at > now)
         .map(|window| {
             let most = u64::try_from(window.period_secs).unwrap_or(1).max(1);
-            wait_secs(window.free_at - now).map_or(most, |secs| secs.clamp(1, most))
+            wait_secs(window.free_at.signed_duration_since(now))
+                .map_or(most, |secs| secs.clamp(1, most))
         })
         .max()
         .map(Duration::from_secs)

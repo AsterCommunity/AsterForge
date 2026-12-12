@@ -7,12 +7,14 @@ use std::num::NonZeroU32;
 
 use aster_forge_auth::accounts::{AccountStatus, DeletedAccount, DeletedLock};
 use aster_forge_auth::flows::{AccountDeletion, FlowError, NameRelease, PasswordReset};
+#[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::RecoveryCodeCount;
 use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock, Recency};
-use aster_forge_auth::stage::Mfa;
 
 use super::activation::last_link;
-use super::admin::{find_account, mfa, sessions, sign_in};
+#[cfg(feature = "mfa")]
+use super::admin::mfa;
+use super::admin::{find_account, sessions, sign_in};
 use super::deletion_tables::{Class, Fate, TABLES};
 use super::reset::confirm_reset;
 use super::*;
@@ -78,7 +80,7 @@ async fn count(world: &World, sql: &str) -> i64 {
     row.try_get_by_index::<i64>(0).expect("count")
 }
 
-/// Gives `id` a password hash, a pending sign-in, a TOTP factor and recovery codes, the way the
+/// Gives `id` a password hash, a pending sign-in, and with `mfa` a TOTP factor and recovery codes, the way the
 /// stores write them: what a deletion must take (`lock_deleted` refuses a deleted row that still
 /// has a hash).
 async fn second_factor_rows(world: &World, id: i64) {
@@ -120,30 +122,34 @@ async fn second_factor_rows(world: &World, id: i64) {
         ))
         .await
         .expect("pending sign-in");
-    let totp: [Value; 2] = [id.into(), at(T0).into()];
-    world
-        .db
-        .execute_raw(Statement::from_sql_and_values(
-            backend,
-            format!(
-                "INSERT INTO aster_forge_auth_totp_factors (account_id, updated_at) VALUES ({})",
-                marks(2)
-            ),
-            totp,
-        ))
-        .await
-        .expect("totp factor");
-    let store = mfa(world);
-    let accounts = world.accounts.clone();
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let held = hold(&accounts, auth, AccountId::new(id)).await;
-        store
-            .replace_recovery_codes_in(held.advance::<Mfa>().auth(), RecoveryCodeCount::new::<2>())
+    // The second factors with feature `mfa` (without it their tables are not there).
+    #[cfg(feature = "mfa")]
+    {
+        let totp: [Value; 2] = [id.into(), at(T0).into()];
+        world
+            .db
+            .execute_raw(Statement::from_sql_and_values(
+                backend,
+                format!(
+                    "INSERT INTO aster_forge_auth_totp_factors (account_id, updated_at) VALUES ({})",
+                    marks(2)
+                ),
+                totp,
+            ))
             .await
-            .map(|_| ())
-    })
-    .await
-    .expect("recovery codes");
+            .expect("totp factor");
+        let store = mfa(world);
+        let accounts = world.accounts.clone();
+        with_transaction(&AuthConnection::new(&world.db), async |auth| {
+            let held = hold(&accounts, auth, AccountId::new(id)).await;
+            store
+                .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>())
+                .await
+                .map(|_| ())
+        })
+        .await
+        .expect("recovery codes");
+    }
 }
 
 /// The rows of `id` in every table Forge deletes (keyed by the account's id, or its link
@@ -154,6 +160,14 @@ async fn rows_of(world: &World, id: i64) -> Vec<(String, i64)> {
         let Class::AccountOwned(columns, Fate::DeletedByForge) = class else {
             continue;
         };
+        // Without feature `mfa` the second-factor tables are not migrated.
+        #[cfg(not(feature = "mfa"))]
+        if matches!(
+            table,
+            "aster_forge_auth_totp_factors" | "aster_forge_auth_recovery_codes"
+        ) {
+            continue;
+        }
         let key = match columns {
             ["account_id"] => format!("account_id = {id}"),
             ["subject"] => format!("subject = 'account:{id}'"),

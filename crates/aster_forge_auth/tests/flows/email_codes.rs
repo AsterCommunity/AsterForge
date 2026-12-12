@@ -9,11 +9,23 @@ use aster_forge_auth::sign_in::{
     ContinuedLock, FirstFactor, PasskeyVerification, ReverifyLock, SecondFactorInput,
     SignInDecision, SignInLock,
 };
-use aster_forge_auth::stage::{Flow, Mfa};
+use aster_forge_auth::stage::Flow;
 
 use super::admin::{budget, find_account, mfa, notices, sessions};
 use super::email_change::signed_in;
 use super::*;
+
+/// Every email-code case, boxed where it is built (as a `contract.rs` group).
+pub(super) fn cases(backend: Backend) -> std::pin::Pin<Box<impl Future<Output = ()>>> {
+    Box::pin(async move {
+        Box::pin(a_code_signs_in_and_proves_an_assumed_address(backend)).await;
+        Box::pin(codes_go_only_to_vouched_addresses(backend)).await;
+        Box::pin(a_registration_factor_needs_the_second_factor(backend)).await;
+        Box::pin(the_allowances_and_attempts_hold(backend)).await;
+        Box::pin(a_code_to_a_former_address_is_refused(backend)).await;
+        Box::pin(email_codes_answers_belong_to_their_sign_in(backend)).await;
+    })
+}
 
 /// Email codes are a second factor of `id`, by the product's word.
 fn use_email_codes(world: &World, id: i64) {
@@ -66,10 +78,9 @@ async fn start_from(
         else {
             panic!("the account may sign in");
         };
-        let pending = pending.advance::<Flow>();
         let email_codes = flows.email_codes_in(&pending).await?;
         let decision = store
-            .second_factor_in(pending.advance::<Mfa>(), input, &budget, &email_codes)
+            .second_factor_in(pending, input, &budget, &email_codes)
             .await
             .map_err(FlowError::Mfa)?;
         Ok::<_, FlowError<HookFailed>>(match decision {
@@ -89,7 +100,10 @@ async fn send(
     token: &PendingToken,
 ) -> Option<EmailCodeSend> {
     let found = sessions
-        .find_pending(token.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(token).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")?;
     let accounts = world.accounts.clone();
@@ -117,7 +131,14 @@ async fn verify(
     code: &str,
     budget: &SecondFactorBudget,
 ) -> &'static str {
-    let Some(found) = sessions.find_pending(token.token()).await.expect("lookup") else {
+    let Some(found) = sessions
+        .find_pending(CookieHeaders::new(
+            &[pending_header(token).as_str()],
+            CookieTransport::Https,
+        ))
+        .await
+        .expect("lookup")
+    else {
         return "gone";
     };
     let (store, accounts) = (mfa(world), world.accounts.clone());
@@ -132,7 +153,7 @@ async fn verify(
         let email_codes = flows.email_codes_in(&pending).await?;
         let decision = store
             .second_factor_in(
-                pending.advance::<Mfa>(),
+                pending,
                 SecondFactorInput::EmailCode(code),
                 budget,
                 &email_codes,
@@ -259,7 +280,6 @@ pub(super) async fn codes_go_only_to_vouched_addresses(backend: Backend) {
         else {
             panic!("a live session");
         };
-        let pending = pending.advance::<Flow>();
         Ok::<_, FlowError<HookFailed>>(flows.email_codes_in(&pending).await?.offered())
     })
     .await
@@ -553,12 +573,7 @@ async fn step_with(
             panic!("the account may sign in");
         };
         let decision = store
-            .second_factor_in(
-                pending.advance::<Mfa>(),
-                SecondFactorInput::None,
-                &budget,
-                kept,
-            )
+            .second_factor_in(pending, SecondFactorInput::None, &budget, kept)
             .await
             .map_err(FlowError::Mfa)?;
         Ok(decision.as_str())

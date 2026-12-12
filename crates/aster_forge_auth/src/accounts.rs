@@ -16,7 +16,7 @@
 //! - **Accounts are marked deleted, never removed.** Ids, public ids and usernames are not reused.
 //!   Every lookup and lock here sees live accounts only; [`AccountStore::any_ever_in`] tells
 //!   whether any account ever existed, from a record of the first one rather than the rows. One
-//!   exception (feature `flows`): an account a registration created that never activated within
+//!   exception (feature `accounts`): an account a registration created that never activated within
 //!   its registration window ([`Account::registration_expires_at`]) is removed for good
 //!   (`AccountFlows::delete_unactivated`), and its username and address are free again; it never
 //!   signed in, so its public id was never handed out. Imported accounts are never removed so.
@@ -42,9 +42,7 @@
 //! [`AccountStore::page_in`]: crate::accounts::AccountStore::page_in
 //! [`AccountStore::find_many_in`]: crate::accounts::AccountStore::find_many_in
 
-#[cfg(feature = "flows")]
 mod admin;
-#[cfg(feature = "flows")]
 mod email;
 pub(crate) mod entity;
 mod error;
@@ -63,28 +61,24 @@ pub(crate) mod rows;
 mod store;
 #[cfg(feature = "test-support")]
 pub mod test_support;
-#[cfg(feature = "flows")]
 mod unactivated;
 
-#[cfg(feature = "flows")]
 pub(crate) use admin::Renamed;
-#[cfg(feature = "flows")]
 pub(crate) use holds::upkeep::ExpiredHold;
-#[cfg(feature = "flows")]
 pub(crate) use lifecycle::AddressWrite;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
-#[cfg(feature = "flows")]
 pub use held::DeletedAdminHeld;
 pub use held::{
     AccountLock, AdminActor, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount,
     NewlyCreated, TakenAddress,
 };
-#[cfg(feature = "flows")]
+#[cfg(feature = "invitations")]
 pub(crate) use invitations::LockedInvitation;
+#[cfg(feature = "invitations")]
 pub use invitations::{Invitation, InvitationId};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
@@ -93,11 +87,8 @@ pub use list::{
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-#[cfg(any(feature = "flows", feature = "test-support"))]
 pub(crate) use model::NewRow;
-#[cfg(feature = "flows")]
 pub(crate) use model::RowStanding;
 pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
-#[cfg(any(feature = "flows", feature = "test-support"))]
 pub(crate) use store::CreatedRow;
 pub use store::{ACCOUNTS_DOMAIN, AccountStore};

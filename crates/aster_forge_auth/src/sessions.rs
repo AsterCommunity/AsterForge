@@ -49,7 +49,6 @@ use crate::{AccountId, AuthError, SessionId};
 
 mod admin;
 mod bearer;
-#[cfg(feature = "flows")]
 mod carry_over;
 mod catalog;
 mod cleanup;
@@ -62,9 +61,7 @@ mod signed_in;
 mod version;
 
 pub use crate::shared::setting::{BearerSessions, BearerSessionsBounds};
-#[cfg(feature = "flows")]
 pub(crate) use admin::ActorLock;
-#[cfg(feature = "flows")]
 pub use admin::DeletedAdminLock;
 pub use admin::{Actor, AdminLock};
 pub use bearer::{BearerIssue, BearerRequest, BearerToken, IssuedBearer};
@@ -612,16 +609,20 @@ impl Sessions {
         cleanup::delete_expired(&self.db, &self.clock, limit).await
     }
 
-    /// The pending sign-in of `token` (the second request of a sign-in), read without a lock on
-    /// this store's connection, before the transaction that continues it
+    /// The pending sign-in the request's cookies carry (the second request of a sign-in: the
+    /// request's raw `Cookie` headers, `cookies`), read without a lock on this store's
+    /// connection, before the transaction that continues it
     /// ([`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)): look
-    /// up outside, lock first inside. `None` for an unknown token.
+    /// up outside, lock first inside. `None` when no cookie names a pending sign-in.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn find_pending(&self, token: &str) -> Result<Option<PendingLookup>> {
-        Ok(pending::find(&self.db, token).await?)
+    pub async fn find_pending(
+        &self,
+        cookies: crate::cookies::CookieHeaders<'_>,
+    ) -> Result<Option<PendingLookup>> {
+        Ok(pending::find(&self.db, cookies).await?)
     }
 
     const fn tokens(&self) -> &SessionTokens {

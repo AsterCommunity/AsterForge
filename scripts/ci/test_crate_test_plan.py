@@ -1087,8 +1087,8 @@ class TestWorkspace:
             ("aster_forge_test", "fixture-platform"),
             ("aster_forge_audit", "writer-platform"),
             ("aster_forge_process", "platform"),
-            ("aster_forge_auth", "tokens-credentials"),
-            ("aster_forge_auth", "no-tokens"),
+            ("aster_forge_auth", "password"),
+            ("aster_forge_auth", "accounts"),
         ]:
             with subtests.test(key=key):
                 assert oses[key] == {"linux", "macos", "windows"}

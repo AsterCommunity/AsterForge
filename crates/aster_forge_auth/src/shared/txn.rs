@@ -19,7 +19,7 @@ use sea_orm::DatabaseConnection;
 pub mod stage {
     /// A transaction that has not locked anything yet. Anonymous flows (a password reset
     /// requested for an address, say) advance from here without an account. Two creations stay
-    /// here with an account locked (feature `flows`): an administrator's
+    /// here with an account locked (feature `accounts`): an administrator's
     /// (`AccountFlows::create_account_in`), which locks the acting administrator's account first,
     /// and the external sign-in's, which tries its next name after a taken one. See "Waits
     /// outside the order" on [`AuthTxn`](super::AuthTxn).
@@ -69,9 +69,11 @@ use stage::{
     Account, AccountHeld, Cooldown, Flow, Identity, Mfa, NoAccount, Open, Provider, Token,
 };
 
-/// `Self` comes before `Next` in the lock order, so a transaction at `Self` may advance to
-/// `Next`. Implemented exactly for the forward pairs; sealed. ([`Account`] is entered only
-/// through the locks of `accounts::AccountStore`, feature `accounts`.)
+/// `Self` comes before `Next` in the lock order, or is `Next`, so a transaction at `Self` may
+/// advance to `Next`. Implemented exactly for the forward pairs and each stage itself (an entry
+/// that moves to its own stage also takes a transaction already there: TOTP's confirmation, then
+/// the recovery codes, in one transaction); sealed. ([`Account`] is entered only through the
+/// locks of `accounts::AccountStore`, feature `accounts`, from `Open`.)
 pub trait Precedes<Next>: sealed::Stage {}
 
 mod sealed {
@@ -105,6 +107,7 @@ mod sealed {
     impl Stage for super::Identity {}
 }
 
+impl<S: sealed::Stage> Precedes<S> for S {}
 impl Precedes<Flow> for Open {}
 impl Precedes<Cooldown> for Open {}
 impl Precedes<Token> for Open {}
@@ -155,7 +158,8 @@ impl Precedes<Identity> for Provider {}
 /// So Forge's stores, which take a stage, never lock an earlier stage after a later one in
 /// the transaction, and Forge's writes in it commit or roll back with the callback's result.
 /// The witness does not see the product's own SQL through [`Self::transaction`]: that SQL
-/// must keep the global order itself (the product's flow rows at `Flow`, nothing earlier later).
+/// must keep the global order itself: its rows of an account after the account's lock, its
+/// provider row at `Provider` (the hooks name where they run), nothing earlier later.
 /// The account a witness holds is always the row `AccountStore` locked: only its locks enter
 /// [`stage::Account`]. Raw transaction-control SQL through it (`SAVEPOINT`, `ROLLBACK TO`) is
 /// outside the contract.
@@ -350,13 +354,6 @@ impl<'t> AuthTxn<'t, Open, NoAccount> {
 
     /// Records that this transaction holds the lock on `account`'s row, the first lock of the
     /// order. Only `AccountStore`'s locks call it, right after they locked that row.
-    #[cfg_attr(
-        not(any(feature = "accounts", all(test, feature = "verification"))),
-        expect(
-            dead_code,
-            reason = "only the account store (and the verification unit tests) record a held account"
-        )
-    )]
     pub(crate) fn account_locked(self, account: AccountId) -> AuthTxn<'t, Account, AccountHeld> {
         AuthTxn {
             txn: self.txn,
@@ -368,7 +365,8 @@ impl<'t> AuthTxn<'t, Open, NoAccount> {
 
 impl<'t, S, H> AuthTxn<'t, S, H> {
     /// Moves forward to stage `Next`. The transaction can never return to `S` or an
-    /// earlier stage.
+    /// earlier stage. For Forge's stores and their tests: no product calls it (#704), every entry
+    /// a product calls takes the witness as the product holds it and moves on itself.
     pub fn advance<Next>(self) -> AuthTxn<'t, Next, H>
     where
         S: Precedes<Next>,
@@ -380,7 +378,8 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
         }
     }
 
-    /// The transaction, for the product's own SQL at this stage (its flow rows at `Flow`) and for other domains' `_in` methods (an audit row or a
+    /// The transaction, for the product's own SQL (its rows of the account, after the account's
+    /// lock) and for other domains' `_in` methods (an audit row or a
     /// queued mail that must commit with the auth writes): statements and queries only. It has
     /// no `begin` (savepoint), `commit` or `rollback`: the boundary that began the transaction
     /// ends it.
@@ -397,10 +396,6 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
 impl<S, H: stage::Holder> AuthTxn<'_, S, H> {
     /// The account whose row the product locked, or `None` without one: for store methods
     /// that also serve anonymous flows and check an account subject against it.
-    #[cfg_attr(
-        not(feature = "verification"),
-        expect(dead_code, reason = "only the verification store checks the holder")
-    )]
     pub(crate) fn held_account(&self) -> Option<AccountId> {
         sealed::Holder::held(&self.holder)
     }

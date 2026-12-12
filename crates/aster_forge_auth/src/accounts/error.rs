@@ -59,6 +59,7 @@ pub enum AccountStoreError {
     LifecycleMismatch,
     /// A stored invitation row holds a value the store never writes; only that invitation is
     /// affected.
+    #[cfg(feature = "invitations")]
     #[error("invitation {invitation} has an invalid {column} in its row")]
     CorruptInvitation {
         /// The invitation.

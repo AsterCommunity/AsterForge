@@ -1,42 +1,30 @@
 //! The auth crate's settings: each has its documented range and name. The shared type itself is
 //! tested in `aster_forge_utils::setting`.
 
-#[cfg(any(
-    feature = "tokens",
-    feature = "password",
-    feature = "credentials",
-    feature = "credentials",
-    feature = "verification",
-    feature = "mfa"
-))]
+#[cfg(feature = "password")]
 use super::*;
 
 /// One setting's range, after checking that both ends convert and the values next to them do
 /// not.
-#[cfg(any(
-    feature = "tokens",
-    feature = "password",
-    feature = "credentials",
-    feature = "credentials",
-    feature = "verification",
-    feature = "mfa"
-))]
+#[cfg(feature = "password")]
 fn range<S: Bounds>() -> (u64, u64, &'static str) {
     assert_eq!(Bounded::<S>::try_from(S::MIN).map(u64::from), Ok(S::MIN));
     assert_eq!(Bounded::<S>::try_from(S::MAX).map(u64::from), Ok(S::MAX));
     if let Some(below) = S::MIN.checked_sub(1) {
         assert!(Bounded::<S>::try_from(below).is_err());
     }
-    let error = Bounded::<S>::try_from(S::MAX + 1).unwrap_err();
-    assert!(error.is_for::<Bounded<S>>());
+    if let Some(above) = S::MAX.checked_add(1) {
+        let error = Bounded::<S>::try_from(above).unwrap_err();
+        assert!(error.is_for::<Bounded<S>>());
+    }
     (S::MIN, S::MAX, S::NAME)
 }
 
 /// One day in seconds.
-#[cfg(any(feature = "tokens", feature = "credentials", feature = "verification"))]
+#[cfg(feature = "accounts")]
 const DAY: u64 = 24 * 60 * 60;
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 #[test]
 fn jwt_settings_have_their_documented_ranges() {
     assert_eq!(
@@ -59,7 +47,7 @@ fn password_settings_have_their_documented_ranges() {
     );
 }
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 #[test]
 fn backoff_settings_have_their_documented_ranges() {
     assert_eq!(
@@ -72,7 +60,7 @@ fn backoff_settings_have_their_documented_ranges() {
     );
 }
 
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 #[test]
 fn credential_settings_have_their_documented_ranges() {
     assert_eq!(
@@ -81,7 +69,7 @@ fn credential_settings_have_their_documented_ranges() {
     );
 }
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 #[test]
 fn the_delivery_deadline_has_its_documented_range() {
     assert_eq!(
@@ -90,7 +78,7 @@ fn the_delivery_deadline_has_its_documented_range() {
     );
 }
 
-#[cfg(feature = "flows")]
+#[cfg(feature = "accounts")]
 #[test]
 fn the_registration_window_has_its_documented_range() {
     assert_eq!(
@@ -99,7 +87,7 @@ fn the_registration_window_has_its_documented_range() {
     );
 }
 
-#[cfg(feature = "verification")]
+#[cfg(feature = "accounts")]
 #[test]
 fn verification_settings_have_their_documented_ranges() {
     assert_eq!(
@@ -132,7 +120,7 @@ fn mfa_settings_have_their_documented_ranges() {
 
 /// The longest token lifetime added to the latest time the clock can read stays representable:
 /// issuing cannot overflow on a lifetime that parsed.
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 #[test]
 fn the_longest_token_lifetime_never_overflows_an_expiry() {
     let latest = chrono::DateTime::<chrono::Utc>::MAX_UTC.timestamp();

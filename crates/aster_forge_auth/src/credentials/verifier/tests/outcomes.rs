@@ -1,5 +1,10 @@
 //! Accepted and rejected attempts, input limits and hashing for unknown identifiers.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 #[tokio::test]

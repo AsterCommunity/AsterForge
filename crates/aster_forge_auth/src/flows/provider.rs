@@ -90,7 +90,12 @@ impl<H: AccountHooks> AccountFlows<H> {
         let account = held.account().clone();
         inner
             .hooks
-            .account_created_in(held.auth(), &account, new.display_name, context)
+            .account_created_in(
+                held.auth().transaction(),
+                &account,
+                new.display_name,
+                context,
+            )
             .await
             .map_err(FlowError::Hook)?;
         inner

@@ -8,7 +8,15 @@ use super::*;
 pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await;
+    let _created = finish(
+        &world,
+        &profile(
+            "l1",
+            Some("carol@mail.example"),
+            EmailVerification::Verified,
+        ),
+    )
+    .await;
     let carol = account_by(&world, "carol@mail.example").await;
     world
         .db
@@ -21,7 +29,15 @@ pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backe
         .expect("awaiting activation");
     assert!(
         matches!(
-            finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
+            finish(
+                &world,
+                &profile(
+                    "l1",
+                    Some("carol@mail.example"),
+                    EmailVerification::Verified
+                )
+            )
+            .await,
             ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
         ),
         "awaiting activation"
@@ -35,7 +51,15 @@ pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backe
         .await
         .expect("disabled");
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile(
+                "l1",
+                Some("carol@mail.example"),
+                EmailVerification::Verified
+            )
+        )
+        .await,
         ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
     ));
     world
@@ -49,7 +73,15 @@ pub(super) async fn a_linked_identity_of_an_unavailable_account_is_refused(backe
         .expect("deleted");
     assert!(
         matches!(
-            finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
+            finish(
+                &world,
+                &profile(
+                    "l1",
+                    Some("carol@mail.example"),
+                    EmailVerification::Verified
+                )
+            )
+            .await,
             ExternalSignIn::Rejected(ExternalRejection::AccountUnavailable)
         ),
         "O54: a deleted account"
@@ -87,7 +119,7 @@ pub(super) async fn the_creation_judges_again(backend: Backend) {
     set_policy(&world, |policy| policy.registration_open = false);
     release.notify_one();
     assert!(matches!(
-        create.await.expect("create").expect("an answer"),
+        create.await.expect("create").expect("an answer").answer,
         ExternalSignIn::Rejected(ExternalRejection::ProviderChanged)
     ));
     assert!(
@@ -141,7 +173,12 @@ pub(super) async fn a_taken_address_is_judged_again(backend: Backend) {
             });
         }
         paused.release();
-        let answer = create.join().await.expect("create").expect("an answer");
+        let answer = create
+            .join()
+            .await
+            .expect("create")
+            .expect("an answer")
+            .answer;
         let expected = if close_domains {
             matches!(
                 answer,
@@ -169,7 +206,11 @@ pub(super) async fn exhausted_usernames_answer_try_again(backend: Backend) {
         .await
         .expect("alice taken");
     assert!(matches!(
-        finish(&world, &profile("u1", Some("erin@mail.example"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile("u1", Some("erin@mail.example"), EmailVerification::Verified)
+        )
+        .await,
         ExternalSignIn::Rejected(ExternalRejection::TryAgain)
     ));
     assert!(world.product.0.created.lock().expect("created").is_empty());

@@ -34,5 +34,5 @@ pub fn migrations() -> ForgeMigrationSet {
 }
 
 // The tables reference the account table, so the tests need it.
-#[cfg(all(test, feature = "accounts"))]
+#[cfg(test)]
 mod tests;

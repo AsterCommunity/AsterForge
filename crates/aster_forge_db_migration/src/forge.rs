@@ -887,4 +887,6 @@ pub(crate) fn statement(
 }
 
 #[cfg(test)]
+mod raw_column_canary;
+#[cfg(test)]
 mod tests;

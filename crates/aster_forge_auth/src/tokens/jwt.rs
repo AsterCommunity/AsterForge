@@ -1,11 +1,9 @@
 //! Strict local-session JWT issuance and verification over compact HMAC JWS.
 
 use crate::shared::time::unix_seconds;
-#[cfg(feature = "accounts")]
 use crate::tokens::IdSource;
 use crate::tokens::{JwtLeeway, TokenBytes, TokenLifetime};
 use crate::{AccountPublicId, AuthError, RefreshJti, Result, SessionId, SessionVersion};
-#[cfg(feature = "accounts")]
 use aster_forge_crypto::hmac_sign;
 use aster_forge_crypto::{HmacAlgorithm, hmac_verify};
 use aster_forge_utils::time::TimeSource;
@@ -241,7 +239,6 @@ impl fmt::Debug for AuthTokenPair {
 
 /// The claims of one access and refresh pair, as a session row fixes them: signing the same
 /// claims again gives the same pair (the refresh grace window).
-#[cfg(feature = "accounts")]
 #[derive(Clone, Debug)]
 pub(crate) struct PairClaims {
     /// The account's public id.
@@ -265,14 +262,12 @@ pub(crate) struct PairClaims {
 /// The signer of session tokens (feature `accounts`), crate-private: only the session store
 /// (`sessions::Sessions`) signs, from a session row it wrote, so a token always has a session
 /// behind it. `SessionTokens::new` builds it from the verifier's key and domain, with random ids.
-#[cfg(feature = "accounts")]
 #[derive(Clone)]
 pub(crate) struct JwtSigner {
     key: JwtKey,
     domain: JwtDomain,
     ids: Arc<dyn IdSource>,
 }
-#[cfg(feature = "accounts")]
 impl fmt::Debug for JwtSigner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("JwtSigner")
@@ -280,7 +275,6 @@ impl fmt::Debug for JwtSigner {
             .finish_non_exhaustive()
     }
 }
-#[cfg(feature = "accounts")]
 impl JwtSigner {
     /// The signer of `verifier`'s key and domain, drawing unpredictable ids
     /// ([`RandomIdSource`](crate::tokens::RandomIdSource)), so the two can't disagree.
@@ -415,12 +409,12 @@ impl JwtVerifier {
         let now = unix_seconds(&*self.clock)?;
         let leeway = self.leeway.as_secs();
         // Widen arithmetic: expiry near i64::MAX cannot wrap when combined with clock skew.
-        let latest = i128::from(now) + i128::from(leeway);
+        let latest = i128::from(now).saturating_add(i128::from(leeway));
         if i128::from(claims.iat) > latest || claims.nbf.is_some_and(|nbf| i128::from(nbf) > latest)
         {
             return Err(AuthError::NotYetValid);
         }
-        if i128::from(now) >= i128::from(claims.exp) + i128::from(leeway) {
+        if i128::from(now) >= i128::from(claims.exp).saturating_add(i128::from(leeway)) {
             return Err(AuthError::Expired);
         }
         Ok(VerifiedToken(claims))
@@ -499,7 +493,6 @@ impl From<JwtAlgorithm> for JwsAlgorithm {
     }
 }
 
-#[cfg(feature = "accounts")]
 fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
     let header = serde_json::to_vec(&JoseHeader {
         typ: JwtType::Jwt,
@@ -552,6 +545,11 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
 }
 
 /// Parses `bytes` as one JSON object of type `T`; anything else is [`AuthError::InvalidToken`].
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a token is refused with one error whatever part failed: the cause is not an oracle \
+              for crafting tokens"
+)]
 fn from_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice::<ObjectOnly<T>>(bytes)
         .map(|ObjectOnly(value)| value)
@@ -559,6 +557,11 @@ fn from_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 }
 
 // The caller enforces the size budget and the configured algorithm's key length first.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a token is refused with one error whatever part failed: which decode or the tag \
+              check failed is not an oracle for crafting tokens"
+)]
 fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<Vec<u8>> {
     let (signing_input, tag) = token.rsplit_once('.').ok_or(AuthError::InvalidToken)?;
     let (header, payload) = signing_input
@@ -575,7 +578,18 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
         alg if alg == JwsAlgorithm::from(algorithm) => {}
         JwsAlgorithm::Unknown => return Err(AuthError::InvalidToken),
         // A known algorithm, but not the configured one: refused without being tried.
-        _ => return Err(AuthError::AlgorithmMismatch),
+        JwsAlgorithm::Hs256
+        | JwsAlgorithm::Hs384
+        | JwsAlgorithm::Hs512
+        | JwsAlgorithm::Rs256
+        | JwsAlgorithm::Rs384
+        | JwsAlgorithm::Rs512
+        | JwsAlgorithm::Ps256
+        | JwsAlgorithm::Ps384
+        | JwsAlgorithm::Ps512
+        | JwsAlgorithm::Es256
+        | JwsAlgorithm::Es384
+        | JwsAlgorithm::EdDsa => return Err(AuthError::AlgorithmMismatch),
     }
     let tag = URL_SAFE_NO_PAD
         .decode(tag)
@@ -587,9 +601,9 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
         .map_err(|_| AuthError::InvalidToken)
 }
 
-#[cfg(all(test, feature = "accounts"))]
+#[cfg(test)]
 mod algorithm_tests;
-#[cfg(all(test, feature = "accounts"))]
+#[cfg(test)]
 mod contract_tests;
 #[cfg(test)]
 mod tests;

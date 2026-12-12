@@ -262,14 +262,28 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
     flows.set_policy(policy(PasswordSignIn::Disabled));
     assert!(
         matches!(
-            register_as(&world, &flows, "bobby", "bobby@example.com", Product::Commits).await,
+            register_as(
+                &world,
+                &flows,
+                "bobby",
+                "bobby@example.com",
+                Product::Commits
+            )
+            .await,
             Err(NotRegistered::Flow(FlowError::Disabled))
         ),
         "no local registration while password sign-in is off"
     );
     assert!(
         matches!(
-            register_as(&world, &flows, "carol", "alice@example.com", Product::Commits).await,
+            register_as(
+                &world,
+                &flows,
+                "carol",
+                "alice@example.com",
+                Product::Commits
+            )
+            .await,
             Err(NotRegistered::Flow(FlowError::Disabled))
         ),
         "nor with a taken address: without activation it is not hidden"
@@ -371,7 +385,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
     let holder = connections.pop().expect("holder");
     let ready = ready_on(&confirm_db, &world.clock).await;
     let (confirming, _worker) = AccountFlows::new(
-        flow_stores(&ready, &confirm_db),
+        flow_stores(&ready, &confirm_db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
@@ -428,7 +442,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
     let holder = connections.pop().expect("holder");
     let ready = ready_on(&confirm_db, &world.clock).await;
     let (confirming, _worker) = AccountFlows::new(
-        flow_stores(&ready, &confirm_db),
+        flow_stores(&ready, &confirm_db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
@@ -501,7 +515,7 @@ pub(super) async fn two_confirmations_of_one_link_activate_once(backend: Backend
     for confirm_db in connections {
         let ready = ready_on(&confirm_db, &world.clock).await;
         let (confirming, _worker) = AccountFlows::new(
-            flow_stores(&ready, &confirm_db),
+            flow_stores(&ready, &confirm_db, &world.second_factors),
             world.credentials.clone(),
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),

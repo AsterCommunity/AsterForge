@@ -33,6 +33,8 @@ mod database_support;
 use aster_forge_auth::accounts::lifecycle::{
     AccountEvent, AdminAction, AdminChange, ExpiredRegistration, PasswordChangeDue, Permission,
 };
+#[cfg(feature = "mfa")]
+use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,20 +45,22 @@ use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, AdminActo
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
+#[cfg(feature = "mfa")]
+use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
-    EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, ResetCredentials,
-    SecondFactors,
+    FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy, PASSWORD_RESET,
+    PasswordSignIn, RegistrationWindow, RequestRefused, ResetCredentials, SecondFactors,
 };
+#[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
-use aster_forge_auth::stage::Account as AccountStage;
 use aster_forge_auth::verification::{
-    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
-    CooldownPeriod, CooldownStore, CooldownSubject, Lifetime, TokenKeys, TokenTtl,
-    VerificationSubject,
+    Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, CooldownStore,
+    CooldownSubject, Lifetime, TokenKeys, TokenTtl, VerificationSubject,
 };
-use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
+#[cfg(feature = "mfa")]
+use aster_forge_auth::verification::{CodeAttempts, CodeDigits, CodePolicy};
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection};
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
 use aster_forge_crypto::{
@@ -149,8 +153,10 @@ struct Record {
     /// The name each administrative audit of a deleted account named.
     audited_deleted: Mutex<Vec<(AdminAction, String)>>,
     /// What `account_created_in` was told: the account a provider created, and its display name.
+    #[cfg(feature = "external")]
     created: Mutex<Vec<(AccountId, Option<String>)>>,
     /// `email_code_factor_in` says email codes are a second factor of these accounts.
+    #[cfg(feature = "mfa")]
     email_codes: Mutex<HashSet<AccountId>>,
     /// `admits_new_address_in` refuses every address.
     refuse_address: std::sync::atomic::AtomicBool,
@@ -187,6 +193,7 @@ struct Hooks(Arc<Record>);
 /// The template of the "password changed" notice a reset queues.
 const PASSWORD_CHANGED: MailTemplateCode = MailTemplateCode::new("password_changed");
 /// The template of the notice that an administrator removed the second factors.
+#[cfg(feature = "mfa")]
 const SECOND_FACTOR_REMOVED: MailTemplateCode = MailTemplateCode::new("second_factor_removed");
 
 const fn template(flow: MailFlow) -> MailTemplateCode {
@@ -273,6 +280,7 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
         mail(),
         mail(),
         mail(),
+        #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     )
@@ -283,6 +291,7 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
 const REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::secs::<3600>();
 
 /// Six-digit email codes of three attempts for ten minutes, one a minute per account and address.
+#[cfg(feature = "mfa")]
 fn email_codes() -> EmailCodePolicy {
     EmailCodePolicy::new(
         CodePolicy::new(
@@ -346,14 +355,21 @@ fn master() -> MasterKey {
 
 /// The product's startup on `db`, its stores reading `clock` (a rerun finds nothing to migrate).
 async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeReady {
+    let migrations = ForgeMigrations::new()
+        .extend(aster_forge_auth::accounts::migrations())
+        .extend(aster_forge_auth::verification::migrations())
+        .extend(aster_forge_mail::migrations())
+        .extend(aster_forge_audit::migrations());
+    // Second factors with feature `mfa`; without it the product has none (`NoSecondFactors`,
+    // which refuses a database with the MFA tables).
+    #[cfg(feature = "mfa")]
+    let migrations = migrations.extend(aster_forge_auth::mfa::migrations());
+    // The flows' executors delete the account's external identities with feature `external`.
+    #[cfg(feature = "external")]
+    let migrations = migrations.extend(aster_forge_auth::external::store::migrations());
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::verification::migrations())
-            .extend(aster_forge_auth::mfa::migrations())
-            .extend(aster_forge_mail::migrations())
-            .extend(aster_forge_audit::migrations()),
+        migrations,
         &lock(),
         aster_forge_db::clock::Clock::new(clock.clone() as Arc<dyn TimeSource>),
     )
@@ -362,7 +378,11 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
 }
 
 /// The flows' stores of `ready`, migrated on `db`; the audit store's writer handles are `db` too.
-fn flow_stores(ready: &ForgeReady, db: &DatabaseConnection) -> FlowStores {
+fn flow_stores(
+    ready: &ForgeReady,
+    db: &DatabaseConnection,
+    second_factors: &SecondFactors,
+) -> FlowStores {
     FlowStores::connect(
         ready,
         TokenKeys::derive(&master()),
@@ -373,9 +393,7 @@ fn flow_stores(ready: &ForgeReady, db: &DatabaseConnection) -> FlowStores {
             aster_forge_db::DbHandles::single(db.clone()),
         )
         .expect("audit store"),
-        SecondFactors::Mfa(
-            MfaStore::connect(ready, MfaSecretKeys::new(master())).expect("mfa store"),
-        ),
+        second_factors.clone(),
     )
     .expect("stores")
 }
@@ -390,12 +408,26 @@ struct World {
     hooks: Hooks,
     /// The outbox consumer's wakeup the flows notify.
     mail_wakeup: TaskWakeup,
+    /// The second-factor step: the MFA store with feature `mfa`, none without (the products'
+    /// two shapes; `NoSecondFactors` refuses a database with the MFA tables).
+    second_factors: SecondFactors,
 }
 
 async fn world(db: DatabaseConnection) -> World {
     let clock = Arc::new(ManualClock::new(at(T0)));
     let ready = ready_on(&db, &clock).await;
+    #[cfg(feature = "mfa")]
+    let second_factors = SecondFactors::Mfa(
+        MfaStore::connect(&ready, MfaSecretKeys::new(master())).expect("mfa store"),
+    );
+    #[cfg(not(feature = "mfa"))]
+    let second_factors = SecondFactors::None(
+        aster_forge_auth::sign_in::NoSecondFactors::connect(&ready)
+            .await
+            .expect("no second factors"),
+    );
     World {
+        second_factors,
         credentials: verifier(&clock).await,
         accounts: AccountStore::connect(&ready, ()).expect("accounts"),
         cooldowns: CooldownStore::connect(&ready, CooldownKey::derive(&master()))
@@ -474,7 +506,7 @@ impl World {
 
     fn flows_with(&self, policy: FlowPolicy) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
         AccountFlows::new(
-            flow_stores(&self.ready, &self.db),
+            flow_stores(&self.ready, &self.db, &self.second_factors),
             self.credentials.clone(),
             self.hooks.clone(),
             policy,
@@ -623,6 +655,48 @@ async fn connect_refuses_a_ready_without_the_audit_tables() {
     assert_eq!(refused.domain(), &aster_forge_audit::DOMAIN);
 }
 
+/// With feature `external` the flows delete an account's external identities (a deletion, an
+/// unproven reset, a temporary password that removes the other ways in), so a ready without the
+/// external auth tables is refused at startup, naming that domain.
+#[cfg(feature = "external")]
+#[tokio::test]
+async fn connect_refuses_a_ready_without_the_external_identities() {
+    let clock = Arc::new(ManualClock::new(at(T0)));
+    let db = memory_db().await;
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::verification::migrations())
+            .extend(aster_forge_mail::migrations())
+            .extend(aster_forge_audit::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(clock.clone() as Arc<dyn TimeSource>),
+    )
+    .await
+    .expect("migrate");
+    let audit = aster_forge_audit::AuditLogStore::connect(
+        &ready,
+        aster_forge_db::DbHandles::single(db.clone()),
+    )
+    .expect("audit store");
+    let Err(refused) = FlowStores::connect(
+        &ready,
+        TokenKeys::derive(&master()),
+        CooldownKey::derive(&master()),
+        aster_forge_utils::id::RuntimeId::generate(),
+        &audit,
+        SecondFactors::None(
+            aster_forge_auth::sign_in::NoSecondFactors::connect(&ready)
+                .await
+                .expect("no second factors"),
+        ),
+    ) else {
+        panic!("a ready without the external auth tables is refused");
+    };
+    assert_eq!(refused.domain(), &aster_forge_auth::external::store::DOMAIN);
+}
+
 /// The address flows' part of the contract: the email change and email codes. Called beside
 /// [`contract::cases`], not from it: one more level of nested polls overflows the test thread's stack
 /// on `MySQL` in a debug build.
@@ -647,21 +721,9 @@ async fn email_contract(backend: Backend) {
         backend,
     ))
     .await;
-    Box::pin(email_codes::a_code_signs_in_and_proves_an_assumed_address(
-        backend,
-    ))
-    .await;
-    Box::pin(email_codes::codes_go_only_to_vouched_addresses(backend)).await;
-    Box::pin(email_codes::a_registration_factor_needs_the_second_factor(
-        backend,
-    ))
-    .await;
-    Box::pin(email_codes::the_allowances_and_attempts_hold(backend)).await;
-    Box::pin(email_codes::a_code_to_a_former_address_is_refused(backend)).await;
-    Box::pin(email_codes::email_codes_answers_belong_to_their_sign_in(
-        backend,
-    ))
-    .await;
+    // Email codes are a second factor: feature `mfa`.
+    #[cfg(feature = "mfa")]
+    email_codes::cases(backend).await;
 }
 
 /// The access review's part of the contract (#689). Called beside [`contract::cases`], not from it,
@@ -685,8 +747,10 @@ async fn access_review_contract(backend: Backend) {
         backend,
     ))
     .await;
+    #[cfg(feature = "mfa")]
     Box::pin(access_review::a_sign_in_opened_otherwise_stays_so(backend)).await;
     Box::pin(access_review::a_second_reset_moves_the_review_to_its_session(backend)).await;
+    #[cfg(feature = "mfa")]
     Box::pin(access_review::a_reset_sign_in_waiting_for_its_code_stays_the_resets(backend)).await;
     Box::pin(access_review::a_temporary_password_ends_the_review(backend)).await;
 }
@@ -849,6 +913,7 @@ mod deletion_tables;
 mod email_change;
 #[path = "flows/email_change_more.rs"]
 mod email_change_more;
+#[cfg(feature = "mfa")]
 #[path = "flows/email_codes.rs"]
 mod email_codes;
 #[path = "flows/events.rs"]
@@ -856,6 +921,7 @@ mod events;
 use events::every_event;
 #[path = "flows/holds.rs"]
 mod holds;
+#[cfg(feature = "invitations")]
 #[path = "flows/invitations.rs"]
 mod invitations;
 #[path = "flows/losses.rs"]
@@ -882,3 +948,15 @@ mod stack;
 mod unactivated;
 #[path = "flows/worker.rs"]
 mod worker;
+
+/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
+/// and valued as Forge set it.
+#[cfg(feature = "mfa")]
+fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
+    let set = CookieTransport::Https.render(&pending.cookie());
+    set.as_str()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}

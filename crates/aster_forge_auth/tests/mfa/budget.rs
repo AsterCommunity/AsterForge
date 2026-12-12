@@ -10,8 +10,8 @@ pub(super) async fn an_exhausted_budget_never_touches_the_store(backend: Backend
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     let recovery = codes.codes()[0].to_owned();
 
@@ -223,13 +223,13 @@ pub(super) async fn a_failed_write_rolls_back_its_earlier_writes(backend: Backen
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<3>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<3>()))
     .expect("codes");
 
     inject_fault(&db, Fault::CodeInsertAfterOldCodesDeleted).await;
-    let error = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<3>()))
+    let error = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<3>()))
     .expect_err("the insert fails after the delete");
     assert!(matches!(error, MfaStoreError::Database(_)), "{error:?}");
     assert_eq!(

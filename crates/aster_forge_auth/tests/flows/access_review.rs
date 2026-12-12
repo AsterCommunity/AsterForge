@@ -6,24 +6,29 @@
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
 use aster_forge_auth::credentials::{CredentialAttempt, CredentialOutcome};
-use aster_forge_auth::flows::{
-    AccessReviewFinish, AdminOutcome, FlowError, PasswordChange, PasswordReset,
-};
+use aster_forge_auth::flows::{AccessReviewFinish, AdminOutcome, PasswordChange, PasswordReset};
 use aster_forge_auth::sessions::{
     AccessReviewProof, Actor, BearerIssue, BearerSessions, IssuedSession, PasswordChangeProof,
-    PendingToken, Refresh, RefreshRefusal, SessionProof, Sessions,
+    Refresh, RefreshRefusal, SessionProof, Sessions,
 };
-use aster_forge_auth::sign_in::{
-    ContinuedLock, FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
-};
+use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SignInLock};
 use aster_forge_auth::tokens::{AuthTokenPair, Restriction, TokenLifetime};
+#[cfg(feature = "mfa")]
+use aster_forge_auth::{
+    flows::FlowError,
+    sessions::PendingToken,
+    sign_in::ContinuedLock,
+    sign_in::{SecondFactorInput, SignInDecision},
+};
 use aster_forge_validation::identity::login::LoginIdentifier;
 
-use super::admin::{LIFETIMES, budget, find_account, mfa, notices, sessions, sign_in, step};
+use super::admin::{LIFETIMES, complete, find_account, notices, sessions, sign_in};
 use super::admin::{administer, administer_as, temporary_password};
-use aster_forge_auth::stage::Mfa;
+#[cfg(feature = "mfa")]
+use super::admin::{budget, mfa, step};
 
 use super::password::change;
+#[cfg(feature = "mfa")]
 use super::password_others::with_totp;
 use super::reset::{confirm_reset, reset_link};
 use super::*;
@@ -47,18 +52,12 @@ pub(super) async fn sign_in_by(
     sessions: &Sessions,
     factor: FirstFactor,
 ) -> IssuedSession {
-    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("the account may sign in");
         };
-        let SignInDecision::Completed(signed_in) =
-            step(world, &store, pending, SecondFactorInput::None, &budget)
-                .await
-                .expect("second factor")
-        else {
-            panic!("no second factor");
-        };
+        let signed_in = complete(world, pending).await;
         Ok::<_, AccountStoreError>(sessions.issue_in(signed_in, LIFETIMES).await?.1)
     })
     .await
@@ -80,20 +79,14 @@ enum Launcher {
 async fn launcher_sign_in(world: &World, sessions: &Sessions, id: i64) -> Launcher {
     let account = find_account(world, id).await;
     let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
-    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let pending = match accounts.lock_first_factor(auth, &factor).await? {
             SignInLock::Pending(pending) => pending,
             SignInLock::AccessReviewInProgress => return Ok(Launcher::AccessReviewInProgress),
             SignInLock::Refused => panic!("the account may sign in"),
         };
-        let SignInDecision::Completed(signed_in) =
-            step(world, &store, pending, SecondFactorInput::None, &budget)
-                .await
-                .expect("second factor")
-        else {
-            panic!("a passkey with user verification signs in");
-        };
+        let signed_in = complete(world, pending).await;
         let lifetime = TokenLifetime::secs::<86_400>();
         Ok::<_, AccountStoreError>(
             match sessions
@@ -458,7 +451,7 @@ pub(super) async fn two_finishes_of_one_review_finish_once(backend: Backend) {
     for finish_db in connections {
         let ready = ready_on(&finish_db, &world.clock).await;
         let (finishing, _worker) = AccountFlows::new(
-            flow_stores(&ready, &finish_db),
+            flow_stores(&ready, &finish_db, &world.second_factors),
             world.credentials.clone(),
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
@@ -647,6 +640,7 @@ pub(super) async fn no_other_sign_in_while_the_review_is_due(backend: Backend) {
     database.cleanup().await;
 }
 
+#[cfg(feature = "mfa")]
 /// Sets the access review of `id` due in place, without the reset's version move: the state a
 /// session or a pending sign-in opened another way would meet if one survived the reset. No flow
 /// makes it; it shows that the origin, not the version, keeps such a session out.
@@ -660,6 +654,7 @@ async fn make_review_due(world: &World, id: i64) {
         .expect("review due");
 }
 
+#[cfg(feature = "mfa")]
 /// A sign-in opened another way stays another way's through its second factor (the pending row
 /// and the session keep `opened_by_reset` false). No flow lets one meet a due review, so either
 /// meeting one is a Forge bug (`LifecycleMismatch`), and nothing is written: a pending TOTP
@@ -681,7 +676,10 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     make_review_due(&world, 49).await;
 
     let found = sessions
-        .find_pending(waiting.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&waiting).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")
         .expect("the pending sign-in");
@@ -689,7 +687,7 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     let continued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
         Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await? {
             ContinuedLock::Pending(_) => "pending",
-            ContinuedLock::SignInAgain => "sign_in_again",
+            ContinuedLock::SignInAgain(_) => "sign_in_again",
         })
     })
     .await;
@@ -699,7 +697,10 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     );
     assert!(
         sessions
-            .find_pending(waiting.token())
+            .find_pending(CookieHeaders::new(
+                &[pending_header(&waiting).as_str()],
+                CookieTransport::Https
+            ))
             .await
             .expect("lookup")
             .is_some(),
@@ -760,6 +761,7 @@ pub(super) async fn a_second_reset_moves_the_review_to_its_session(backend: Back
     database.cleanup().await;
 }
 
+#[cfg(feature = "mfa")]
 /// The RFC 6238 code (SHA-1, 6 digits, 30-second steps) of the raw `key` at `unix`.
 fn totp_code(key: &[u8], unix: i64) -> String {
     let step = u64::try_from(unix / 30).expect("after 1970");
@@ -776,6 +778,7 @@ fn totp_code(key: &[u8], unix: i64) -> String {
     format!("{:06}", binary % 1_000_000)
 }
 
+#[cfg(feature = "mfa")]
 /// `factor` on an account with TOTP: the code is asked for, and the sign-in waits in its pending
 /// row.
 async fn start_pending(world: &World, factor: FirstFactor) -> PendingToken {
@@ -796,6 +799,7 @@ async fn start_pending(world: &World, factor: FirstFactor) -> PendingToken {
     .expect("pending")
 }
 
+#[cfg(feature = "mfa")]
 /// The reset's first factor on an account with TOTP: the code is asked for, the sign-in waits in
 /// its pending row, and the session the code completes is still the reset's.
 async fn sign_in_by_with_code(
@@ -806,7 +810,10 @@ async fn sign_in_by_with_code(
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
     let token = Box::pin(start_pending(world, factor)).await;
     let found = sessions
-        .find_pending(token.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")
         .expect("the pending sign-in");
@@ -820,7 +827,7 @@ async fn sign_in_by_with_code(
         let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
         let SignInDecision::Completed(signed_in) = store
             .second_factor_in(
-                pending.advance::<Mfa>(),
+                pending,
                 SecondFactorInput::Totp(&code),
                 &budget,
                 &email_codes,
@@ -830,13 +837,28 @@ async fn sign_in_by_with_code(
         else {
             panic!("the code completes it");
         };
-        Ok::<_, AccountStoreError>(sessions.issue_in(signed_in, LIFETIMES).await?.1)
+        // Signed in: the sign-in's cookie cleared, by the name it was found with.
+        let cleared: Vec<String> = signed_in
+            .cookies
+            .iter()
+            .map(|intent| CookieTransport::Https.render(intent).as_str().to_owned())
+            .collect();
+        assert_eq!(
+            cleared,
+            [format!(
+                "__Host-aster-forge-pending-sign-in-{}=; Max-Age=0; Path=/; HttpOnly; \
+                 SameSite=Lax; Secure",
+                token.id()
+            )]
+        );
+        Ok::<_, AccountStoreError>(sessions.issue_in(signed_in.answer, LIFETIMES).await?.1)
     })
     .await
     .expect("issue")
     .into_tokens()
 }
 
+#[cfg(feature = "mfa")]
 /// The reset's sign-in that waits for its TOTP code between two requests keeps being the
 /// reset's (the pending row carries it): its session finishes the review.
 pub(super) async fn a_reset_sign_in_waiting_for_its_code_stays_the_resets(backend: Backend) {

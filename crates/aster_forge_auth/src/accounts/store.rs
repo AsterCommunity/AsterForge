@@ -6,23 +6,19 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 #[cfg(feature = "external")]
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
-#[cfg(feature = "flows")]
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{ConnectionTrait, DatabaseConnection};
 
-#[cfg(any(doc, feature = "flows"))]
 use super::error::AccountStoreError;
 use super::error::Result;
 use super::first_account;
 use super::held::{AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, TakenAddress};
 use super::holds::{self, Claim};
-#[cfg(feature = "flows")]
 use super::lifecycle::Password;
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
     DeletedCursor, DeletedPage,
 };
-#[cfg(feature = "flows")]
 use super::model::EmailStanding;
 use super::model::{Account, LoginAccount, NewRow, RowStanding};
 use super::rows;
@@ -85,7 +81,6 @@ impl AccountStore {
     }
 
     /// The store's clock.
-    #[cfg(feature = "flows")]
     pub(super) const fn clock(&self) -> &Clock {
         &self.clock
     }
@@ -185,32 +180,17 @@ impl AccountStore {
     /// row's times could not be set, and [`AccountStoreError::ClaimLost`] when the claimed name
     /// could not be held. Return every error, so the transaction rolls back (the claim's
     /// placeholder too).
-    #[cfg_attr(
-        not(any(feature = "flows", feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "only the account flows and the test support create accounts"
-        )
-    )]
     pub(crate) async fn create_row<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
         new: NewRow<'_>,
     ) -> Result<CreatedRow<'t>> {
-        #[cfg_attr(
-            not(feature = "flows"),
-            expect(
-                unused_variables,
-                reason = "only a registration's window starts at the claim"
-            )
-        )]
         let claimed_at =
             match holds::claim(&auth.transaction(), &self.clock, new.username.as_str()).await? {
                 Claim::Free(at) => at,
                 Claim::Held => return Ok(CreatedRow::UsernameTaken(auth)),
             };
         let registration_ends = match new.standing {
-            #[cfg(feature = "flows")]
             RowStanding::AwaitingActivation(window) => Some(registration_end(claimed_at, window)?),
             RowStanding::Assumed => None,
         };
@@ -230,7 +210,6 @@ impl AccountStore {
                 rows::Insert::UsernameTaken => CreatedRow::UsernameTaken(auth),
                 rows::Insert::EmailTaken => CreatedRow::EmailTaken {
                     taken: TakenAddress { auth },
-                    #[cfg(feature = "flows")]
                     registration_ends,
                 },
             },
@@ -249,7 +228,6 @@ impl AccountStore {
     ///
     /// [`AccountStoreError::ClaimLost`] when the claimed row is not there to hold, and
     /// [`AccountStoreError::Database`]. Return it, so the transaction rolls back.
-    #[cfg(feature = "flows")]
     pub(crate) async fn hold_in(
         taken: &TakenAddress<'_>,
         username: &str,
@@ -261,7 +239,6 @@ impl AccountStore {
     /// Marks the held account's address as proven, at the time of its lock: the activation of an
     /// account awaiting it (the account flows), or an accepted email code to an assumed address.
     /// The account may sign in from then on, its status allowing.
-    #[cfg(feature = "flows")]
     pub(crate) async fn prove_address_in<H: crate::accounts::held::sealed::HoldsAccount>(
         &self,
         held: &mut H,
@@ -278,7 +255,6 @@ impl AccountStore {
     /// no password change due, the address proven (the mail proved it: an account awaiting
     /// activation leaves its registration window, so the removal leaves it alone), and the access
     /// review due. The account flows' reset confirmation bumps the session version with it.
-    #[cfg(feature = "flows")]
     pub(crate) async fn reset_password_in(
         &self,
         held: &mut Held<'_>,
@@ -298,7 +274,6 @@ impl AccountStore {
     /// Sets the password the held account chose for itself (the account flows' password change),
     /// with no change due: the hash only, in its transaction. The session version and the links
     /// are the flow's.
-    #[cfg(feature = "flows")]
     pub(crate) async fn change_own_password_in<S>(
         &self,
         held: &mut Held<'_, S>,
@@ -399,7 +374,6 @@ impl AccountStore {
     /// The live account `identifier` names, with its hash, whatever its standing and status: the
     /// account flows' lookup (a reset or an activation mail asked for, an activation's password
     /// check), which decide on the account's state themselves.
-    #[cfg(feature = "flows")]
     pub(crate) async fn find_any_login_in(
         &self,
         conn: &impl ConnectionTrait,
@@ -543,13 +517,6 @@ impl AccountStore {
 /// What [`AccountStore::create_row`] did, with the transaction back when the name is taken, so a
 /// caller can claim another in it.
 #[derive(Debug)]
-#[cfg_attr(
-    not(any(feature = "flows", feature = "test-support")),
-    expect(
-        dead_code,
-        reason = "only the account flows and the test support read a creation"
-    )
-)]
 pub(crate) enum CreatedRow<'t> {
     Held(NewlyCreated<'t>),
     UsernameTaken(
@@ -566,14 +533,12 @@ pub(crate) enum CreatedRow<'t> {
         taken: TakenAddress<'t>,
         /// The end of a registration's window from the claim, awaiting activation: until when
         /// the account flows hold the name. `None` for a row that awaits nothing.
-        #[cfg(feature = "flows")]
         registration_ends: Option<DateTime<Utc>>,
     },
 }
 
 /// The end of a registration window of `window` that starts at `claimed_at`, as the store can
 /// write it: the account's [`Account::registration_expires_at`] and its name's hold alike.
-#[cfg(feature = "flows")]
 fn registration_end(
     claimed_at: DateTime<Utc>,
     window: crate::shared::setting::RegistrationWindow,

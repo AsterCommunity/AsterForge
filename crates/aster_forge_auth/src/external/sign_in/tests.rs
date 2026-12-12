@@ -9,19 +9,22 @@ use crate::accounts::{Account, AccountStore, AdminActor, EmailStanding};
 use crate::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
+#[cfg(feature = "mfa")]
+use crate::flows::EmailCodePolicy;
 use crate::flows::{
-    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
+    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
-use crate::stage::{Account as AccountStage, Flow, Identity};
+use crate::stage::Flow;
 use crate::verification::{
-    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
-    CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
+    Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, Lifetime, TokenKeys,
+    TokenTtl,
 };
-use crate::{AccountId, AuthConnection, AuthTxn};
+#[cfg(feature = "mfa")]
+use crate::verification::{CodeAttempts, CodeDigits, CodePolicy};
+use crate::{AccountId, AuthConnection};
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_external_auth::flow::EmailVerification;
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::{
     MasterKey, PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
@@ -30,6 +33,7 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::{TransactionRef, with_transaction};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_external_auth::flow::EmailVerification;
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::time::{SystemClock, TimeSource};
@@ -38,24 +42,32 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
 
 use super::{
-    AccountCreation, BrowserProofs, ExternalFlows, ExternalHooks, ExternalRejection,
-    ExternalSignIn, ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
+    AccountCreation, ExternalFlows, ExternalHooks, ExternalRejection, ExternalSignIn,
+    ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
 };
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
 use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
 use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
+mod callback;
+mod clearing;
 mod cookie;
+mod deletion;
 mod judged;
 mod link;
 mod mail_step;
 #[cfg(feature = "database-container-tests")]
 mod race;
+mod start;
 
 /// The provider the scenarios sign in through.
 const PROVIDER: ProviderId = ProviderId::new(1);
+
+/// A hook's pause: it tells the first and waits for the second.
+type Pause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
 /// What the test product's hooks say and saw.
 #[derive(Default)]
@@ -66,7 +78,13 @@ struct State {
     /// The mails the flows composed: their kind, recipient, link and pending id.
     mails: Mutex<Vec<Sent>>,
     /// While set, the first `account_created_in` tells `reached` and waits for `release`.
-    pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    pause: Mutex<Option<Pause>>,
+    /// The provider rows are the `product_providers` table (`PostgreSQL`, `MySQL`): locked shared
+    /// by `lock_provider_in` and deleted by `delete_provider_row_in`.
+    provider_table: std::sync::atomic::AtomicBool,
+    /// While set, the `lock_provider_in` call with this number (`provider_locks` after it counts
+    /// itself) tells `reached` once it holds the row and waits for `release`.
+    provider_pause: Mutex<Option<(usize, Pause)>>,
 }
 
 /// A mail as the test product composed it.
@@ -110,7 +128,7 @@ impl AccountHooks for Product {
 
     async fn lock_profile_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<Option<()>, Failed> {
         held_across_an_await().await;
@@ -119,7 +137,7 @@ impl AccountHooks for Product {
 
     async fn admits_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _profile: &(),
         _flow: MailFlow,
@@ -180,7 +198,7 @@ impl AccountHooks for Product {
 
     async fn remove_unactivated_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<ExpiredRegistration, Failed> {
         held_across_an_await().await;
@@ -189,7 +207,7 @@ impl AccountHooks for Product {
 
     async fn remove_credentials_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
@@ -198,7 +216,7 @@ impl AccountHooks for Product {
 
     async fn account_deleted_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
@@ -207,7 +225,7 @@ impl AccountHooks for Product {
 
     async fn admits_new_address_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _address: &NormalizedEmail,
     ) -> Result<bool, Failed> {
@@ -217,7 +235,7 @@ impl AccountHooks for Product {
 
     async fn account_created_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         account: &Account,
         display_name: Option<&str>,
         _context: &&'static str,
@@ -237,7 +255,7 @@ impl AccountHooks for Product {
 
     async fn account_recovered_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _credentials: crate::flows::ResetCredentials,
     ) -> Result<(), Failed> {
@@ -245,9 +263,10 @@ impl AccountHooks for Product {
         Ok(())
     }
 
+    #[cfg(feature = "mfa")]
     async fn email_code_factor_in(
         &self,
-        _txn: &AuthTxn<'_, Flow>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<bool, Failed> {
         held_across_an_await().await;
@@ -258,10 +277,14 @@ impl AccountHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _actor: AdminActor,
-        _request: AdminRequest<'_>,
+        request: AdminRequest<'_>,
     ) -> Result<Permission, Failed> {
         held_across_an_await().await;
-        Ok(Permission::Refused)
+        // Deletions only: the deletion test (O27) deletes an account the provider created.
+        Ok(match request {
+            AdminRequest::Delete { .. } => Permission::Allowed,
+            _ => Permission::Refused,
+        })
     }
 
     fn is_retryable(&self, _error: &Failed) -> bool {
@@ -274,12 +297,54 @@ impl ExternalHooks for Product {
     /// row is the state).
     async fn lock_provider_in(
         &self,
-        _txn: TransactionRef<'_>,
-        _provider: ProviderId,
+        txn: TransactionRef<'_>,
+        provider: ProviderId,
     ) -> Result<Option<ProviderPolicy>, Failed> {
         held_across_an_await().await;
-        self.0.provider_locks.fetch_add(1, Ordering::SeqCst);
+        let call = self.0.provider_locks.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.0.provider_table.load(Ordering::SeqCst) {
+            let sql = format!(
+                "SELECT id FROM product_providers WHERE id = {} FOR SHARE",
+                provider.get()
+            );
+            let row = txn
+                .query_one_raw(Statement::from_string(txn.get_database_backend(), sql))
+                .await
+                .map_err(|_error| Failed)?;
+            if row.is_none() {
+                return Ok(None);
+            }
+            let pause = {
+                let mut slot = self.0.provider_pause.lock().expect("pause");
+                if slot.as_ref().is_some_and(|(at, _)| *at == call) {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, (reached, release))) = pause {
+                reached.notify_one();
+                release.notified().await;
+            }
+        }
         Ok(self.0.policy.lock().expect("policy").clone())
+    }
+
+    async fn delete_provider_row_in(
+        &self,
+        txn: TransactionRef<'_>,
+        provider: ProviderId,
+    ) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        if !self.0.provider_table.load(Ordering::SeqCst) {
+            return Ok(true);
+        }
+        let sql = format!(
+            "DELETE FROM product_providers WHERE id = {}",
+            provider.get()
+        );
+        let deleted = txn.execute_sql(&sql).await.map_err(|_error| Failed)?;
+        Ok(deleted.rows_affected() == 1)
     }
 }
 
@@ -344,6 +409,7 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
         mail(),
         mail(),
         mail(),
+        #[cfg(feature = "mfa")]
         EmailCodePolicy::new(
             CodePolicy::new(
                 CodeDigits::new::<6>(),
@@ -520,11 +586,35 @@ async fn start(world: &World, provider: ProviderId) -> String {
 
 /// The callback of `state`, taken with the browser's cookies beside a stray one.
 async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
-    world
+    let answered = world
         .flows
-        .begin_callback(state, BrowserProofs::new(&["other", "browser"]))
+        .begin_callback(
+            state,
+            CookieHeaders::new(
+                &[cookie_header(&["other", "browser"]).as_str()],
+                CookieTransport::Https,
+            ),
+        )
         .await
-        .expect("callback")
+        .expect("callback");
+    if answered.answer.is_some() {
+        assert!(
+            answered.cookies.is_empty(),
+            "taking a callback clears nothing"
+        );
+    }
+    answered.answer
+}
+
+/// A request's `Cookie` header carrying an external sign-in cookie of each of `values`, in order,
+/// as browsers send them over HTTPS.
+fn cookie_header(values: &[&str]) -> String {
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| format!("__Host-aster-forge-external-sign-in-{index}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn profile(
@@ -541,13 +631,24 @@ fn profile(
     profile
 }
 
+/// The callback's answer. Every answer's cookies are checked: signed in or refused, the sign-in
+/// ended and its cookie clears; a pending flow still checks it, so it stays.
 async fn finish(world: &World, profile: &ExternalAuthProfile) -> ExternalSignIn {
     let callback = callback(world, PROVIDER).await;
-    world
+    let answered = world
         .flows
         .finish_callback(callback, profile, &"callback")
         .await
-        .expect("finish")
+        .expect("finish");
+    match answered.answer {
+        ExternalSignIn::SignedIn { .. } | ExternalSignIn::Rejected(_) => {
+            mail_step::assert_clears_the_browser(&answered.cookies);
+        }
+        ExternalSignIn::SignInToLink { .. } | ExternalSignIn::VerificationRequired { .. } => {
+            assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
+        }
+    }
+    answered.answer
 }
 
 fn set_policy(world: &World, change: impl FnOnce(&mut ProviderPolicy)) {
@@ -625,7 +726,15 @@ async fn pending_email_of(world: &World, subject: &str) -> Option<String> {
 async fn a_vouched_address_creates_the_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let signed = finish(&world, &profile("s1", Some("Alice@Mail.example"), EmailVerification::Verified)).await;
+    let signed = finish(
+        &world,
+        &profile(
+            "s1",
+            Some("Alice@Mail.example"),
+            EmailVerification::Verified,
+        ),
+    )
+    .await;
     assert!(matches!(
         signed,
         ExternalSignIn::SignedIn { how: SignedInHow::Created, ref return_path, .. } if return_path == "/home"
@@ -642,13 +751,25 @@ async fn a_vouched_address_creates_the_account(backend: Backend) {
         [(account.id(), Some("Alice Example".to_owned()))]
     );
     assert!(matches!(
-        finish(&world, &profile("s1", Some("alice@mail.example"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile(
+                "s1",
+                Some("alice@mail.example"),
+                EmailVerification::Verified
+            )
+        )
+        .await,
         ExternalSignIn::SignedIn {
             how: SignedInHow::Linked,
             ..
         }
     ));
-    let _created = finish(&world, &profile("s2", Some("bob@corp.example"), EmailVerification::Verified)).await;
+    let _created = finish(
+        &world,
+        &profile("s2", Some("bob@corp.example"), EmailVerification::Verified),
+    )
+    .await;
     assert!(matches!(
         account_by(&world, "bob@corp.example").await.standing(),
         EmailStanding::Proven { .. }
@@ -666,15 +787,25 @@ async fn a_new_identity_is_judged(backend: Backend) {
     let world = world_on(db).await;
     let verify =
         |signed: &ExternalSignIn| matches!(signed, ExternalSignIn::VerificationRequired { .. });
-    assert!(verify(&finish(&world, &profile("n1", None, EmailVerification::Unverified)).await));
     assert!(verify(
-        &finish(&world, &profile("n2", Some("n2@mail.example"), EmailVerification::Unverified)).await
+        &finish(&world, &profile("n1", None, EmailVerification::Unverified)).await
+    ));
+    assert!(verify(
+        &finish(
+            &world,
+            &profile("n2", Some("n2@mail.example"), EmailVerification::Unverified)
+        )
+        .await
     ));
     set_policy(&world, |policy| {
         policy.kind = ExternalAuthProviderKind::Microsoft;
     });
     assert!(verify(
-        &finish(&world, &profile("n3", Some("n3@mail.example"), EmailVerification::Verified)).await
+        &finish(
+            &world,
+            &profile("n3", Some("n3@mail.example"), EmailVerification::Verified)
+        )
+        .await
     ));
     assert_eq!(
         pending_email_of(&world, "n3").await,
@@ -682,7 +813,11 @@ async fn a_new_identity_is_judged(backend: Backend) {
         "m2: the raw verified flag is never kept"
     );
     assert!(verify(
-        &finish(&world, &profile("n3a", Some("n3a@corp.example"), EmailVerification::Verified)).await
+        &finish(
+            &world,
+            &profile("n3a", Some("n3a@corp.example"), EmailVerification::Verified)
+        )
+        .await
     ));
     assert_eq!(
         pending_email_of(&world, "n3a").await,
@@ -691,7 +826,11 @@ async fn a_new_identity_is_judged(backend: Backend) {
     );
     set_policy(&world, |policy| policy.kind = ExternalAuthProviderKind::Qq);
     assert!(verify(
-        &finish(&world, &profile("n3q", Some("n3q@mail.example"), EmailVerification::Verified)).await
+        &finish(
+            &world,
+            &profile("n3q", Some("n3q@mail.example"), EmailVerification::Verified)
+        )
+        .await
     ));
     assert_eq!(
         pending_email_of(&world, "n3q").await,
@@ -703,7 +842,11 @@ async fn a_new_identity_is_judged(backend: Backend) {
         policy.account_creation = AccountCreation::AfterMailConfirmation;
     });
     assert!(verify(
-        &finish(&world, &profile("n4", Some("n4@mail.example"), EmailVerification::Verified)).await
+        &finish(
+            &world,
+            &profile("n4", Some("n4@mail.example"), EmailVerification::Verified)
+        )
+        .await
     ));
     assert_eq!(
         pending_email_of(&world, "n4").await.as_deref(),
@@ -714,7 +857,11 @@ async fn a_new_identity_is_judged(backend: Backend) {
         policy.account_creation = AccountCreation::Immediate;
     });
     assert!(matches!(
-        finish(&world, &profile("n5", Some("user5@example.com"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile("n5", Some("user5@example.com"), EmailVerification::Verified)
+        )
+        .await,
         ExternalSignIn::SignInToLink { .. }
     ));
     assert_eq!(links_of(&world, "n5").await, 0, "O46: nothing is linked");
@@ -722,7 +869,11 @@ async fn a_new_identity_is_judged(backend: Backend) {
         policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
     });
     assert!(matches!(
-        finish(&world, &profile("n8", Some("n8@mail.example"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile("n8", Some("n8@mail.example"), EmailVerification::Verified)
+        )
+        .await,
         ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
     ));
     set_policy(&world, |policy| {
@@ -730,7 +881,11 @@ async fn a_new_identity_is_judged(backend: Backend) {
         policy.registration_open = false;
     });
     assert!(matches!(
-        finish(&world, &profile("n7", Some("n7@mail.example"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile("n7", Some("n7@mail.example"), EmailVerification::Verified)
+        )
+        .await,
         ExternalSignIn::Rejected(ExternalRejection::RegistrationClosed)
     ));
     assert!(world.product.0.created.lock().expect("created").is_empty());
@@ -751,7 +906,15 @@ async fn a_new_identity_is_judged(backend: Backend) {
 async fn a_linked_identity_is_judged(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await;
+    let _created = finish(
+        &world,
+        &profile(
+            "l1",
+            Some("carol@mail.example"),
+            EmailVerification::Verified,
+        ),
+    )
+    .await;
     let carol = account_by(&world, "carol@mail.example").await;
     assert_eq!(carol.standing(), EmailStanding::Assumed);
     assert!(
@@ -768,11 +931,27 @@ async fn a_linked_identity_is_judged(backend: Backend) {
         policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
     });
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile(
+                "l1",
+                Some("carol@mail.example"),
+                EmailVerification::Verified
+            )
+        )
+        .await,
         ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
     ));
     set_policy(&world, |policy| policy.allowed_domains = None);
-    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await;
+    let _signed = finish(
+        &world,
+        &profile(
+            "l1",
+            Some("carol@mail.example"),
+            EmailVerification::Verified,
+        ),
+    )
+    .await;
     assert_eq!(
         account_by(&world, "carol@mail.example").await.standing(),
         EmailStanding::Assumed,
@@ -781,13 +960,29 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     set_policy(&world, |policy| {
         policy.authoritative_domains = vec!["mail.example".to_owned()];
     });
-    let _signed = finish(&world, &profile("l1", Some("carla@mail.example"), EmailVerification::Verified)).await;
+    let _signed = finish(
+        &world,
+        &profile(
+            "l1",
+            Some("carla@mail.example"),
+            EmailVerification::Verified,
+        ),
+    )
+    .await;
     assert_eq!(
         account_by(&world, "carol@mail.example").await.standing(),
         EmailStanding::Assumed,
         "O50: an authoritative claim of another address proves nothing"
     );
-    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await;
+    let _signed = finish(
+        &world,
+        &profile(
+            "l1",
+            Some("carol@mail.example"),
+            EmailVerification::Verified,
+        ),
+    )
+    .await;
     assert!(
         matches!(
             account_by(&world, "carol@mail.example").await.standing(),
@@ -801,112 +996,69 @@ async fn a_linked_identity_is_judged(backend: Backend) {
             .flows
             .finish_callback(
                 other,
-                &profile("l1", Some("carol@mail.example"), EmailVerification::Verified),
+                &profile(
+                    "l1",
+                    Some("carol@mail.example"),
+                    EmailVerification::Verified
+                ),
                 &"callback"
             )
             .await
-            .expect("finish"),
+            .expect("finish")
+            .answer,
         ExternalSignIn::Rejected(ExternalRejection::LinkedThroughAnotherProvider)
     ));
     set_policy(&world, |policy| policy.enabled = false);
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), EmailVerification::Verified)).await,
+        finish(
+            &world,
+            &profile(
+                "l1",
+                Some("carol@mail.example"),
+                EmailVerification::Verified
+            )
+        )
+        .await,
         ExternalSignIn::Rejected(ExternalRejection::ProviderUnavailable)
     ));
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
 
-/// A callback is taken once, and only in a browser that started it.
-async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let world = world_on(db).await;
-    let state = super::start::random_token();
-    let flows = world.flows.stores.flows.clone();
-    let state_hash = StateHash::of(&state);
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        flows
-            .insert_login_in(
-                &auth.advance::<Flow>(),
-                NewLoginFlow {
-                    state: &state_hash,
-                    binding: &BrowserBinding::of("browser"),
-                    provider: PROVIDER,
-                    nonce: None,
-                    pkce_verifier: None,
-                    redirect_uri: "https://app.example/callback",
-                    return_path: "/",
-                },
-                FlowLifetime::from_secs(super::start::LOGIN_FLOW_SECS).expect("lifetime"),
-            )
-            .await
-    })
-    .await
-    .expect("login flow");
-    let take = |proofs: &'static [&'static str]| {
-        let flows = world.flows.clone();
-        let state = state.clone();
-        async move {
-            flows
-                .begin_callback(&state, BrowserProofs::new(proofs))
-                .await
-                .expect("callback")
-                .is_some()
-        }
-    };
-    assert!(!take(&["another browser"]).await);
-    assert!(take(&["browser"]).await);
-    assert!(!take(&["browser"]).await, "once");
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// `Debug` of the flows and their stores names the parts and nothing they hold, for hooks without
-/// `Debug` (#708): a product type holding them derives it.
-async fn debug_shows_no_state(backend: Backend) {
-    #[derive(Debug)]
-    #[expect(dead_code, reason = "a product type its derived `Debug` reads")]
-    struct Kernel {
-        stores: ExternalStores,
-        flows: ExternalFlows<Product>,
-    }
-    let (database, db) = backend.open().await;
-    let world = world_on(db).await;
-    let kernel = Kernel {
-        stores: world.flows.stores.clone(),
-        flows: world.flows.clone(),
-    };
-    let stores = "ExternalStores { identities: ExternalIdentityStore { .. }, \
-                  flows: ExternalAuthFlowStore { .. } }";
-    assert_eq!(
-        format!("{kernel:?}"),
-        format!(
-            "Kernel {{ stores: {stores}, flows: ExternalFlows {{ stores: {stores}, \
-             accounts: AccountFlows {{ .. }}, .. }} }}"
-        )
-    );
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
 async fn contract(backend: Backend) {
-    Box::pin(debug_shows_no_state(backend)).await;
+    Box::pin(start::debug_shows_no_state(backend)).await;
     Box::pin(a_vouched_address_creates_the_account(backend)).await;
     Box::pin(a_new_identity_is_judged(backend)).await;
     Box::pin(a_linked_identity_is_judged(backend)).await;
     Box::pin(judged::a_linked_identity_of_an_unavailable_account_is_refused(backend)).await;
-    Box::pin(a_callback_is_taken_once_in_its_browser(backend)).await;
+    Box::pin(callback::a_callback_is_taken_once_in_its_browser(backend)).await;
     Box::pin(judged::the_creation_judges_again(backend)).await;
     Box::pin(judged::a_taken_address_is_judged_again(backend)).await;
     Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;
     Box::pin(mail_step::contract(backend)).await;
     Box::pin(link::contract(backend)).await;
+    Box::pin(deletion::contract(backend)).await;
     Box::pin(cookie::the_cookie_outlives_every_step_that_checks_it(
         backend,
     ))
     .await;
     Box::pin(cookie::the_link_page_at_the_last_microsecond(backend)).await;
     Box::pin(cookie::the_newest_cookie_is_checked(backend)).await;
+    Box::pin(cookie::a_callback_decided_after_the_deadline_starts_again(
+        backend,
+    ))
+    .await;
+    Box::pin(start::the_started_cookie_is_forges_and_each_start_names_its_own(backend)).await;
+    Box::pin(cookie::a_creation_past_the_deadline_starts_again(backend)).await;
+    Box::pin(clearing::a_replayed_callback_clears_only_a_spent_cookie(
+        backend,
+    ))
+    .await;
+    Box::pin(clearing::an_expired_login_flow_clears_its_cookie(backend)).await;
+    Box::pin(clearing::steps_that_wrote_nothing_clear_only_a_spent_flow(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -923,6 +1075,10 @@ async fn postgres_sign_in() {
     ))
     .await;
     Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::Postgres)).await;
+    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -931,4 +1087,8 @@ async fn mysql_sign_in() {
     contract(Backend::MySql).await;
     Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
     Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::MySql)).await;
+    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
+        Backend::MySql,
+    ))
+    .await;
 }

@@ -11,7 +11,13 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.runtime/m20261204_000001_runtime_leases`
   (`aster_forge_runtime::migrations()`, feature `migrations`) — `aster_forge_runtime_leases`.
 - `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks`
-  (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
+  (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`,
+  including each task's run status (#695): `consecutive_failures` (`NOT NULL DEFAULT 0`),
+  `failing_since`, `last_error_code`, `last_error`, `last_worked_at` and `last_summary`.
+- `com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events` (the same set) —
+  `aster_forge_scheduled_task_events` (#695): the `worked`, `failed` and `recovered` events of
+  scheduled runs, indexed by (`namespace`, `id`) for listings and (`namespace`, `finished_at`)
+  for retention.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
@@ -81,7 +87,27 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
-- **Invitations as a Forge account flow (`aster_forge_auth`, feature `flows`, #683)** — an
+- **A scheduled task's run status, kept by Forge (`aster_forge_tasks`, #695)** — a scheduled body
+  returns `ScheduledRunOutcome` (`Idle`, `Worked { summary }`, `Failed { code, text }`; a panic
+  is `Failed { code: "panic" }` with Forge's own text, never the payload), and the completion
+  applies it to the task's catalog row through one explicit state machine,
+  `ScheduledRunState::next(&outcome, finished_at) -> ScheduledRunTransition` (`ScheduledHealth`
+  `Healthy` / `Failing { since, consecutive }`, and up to two `ScheduledRunEvent`s, the one event
+  type the store writes and reads back). Events are written only at
+  the edges and for runs that did work: `failed` when a failure run starts, `recovered` (with its
+  length) when it ends, `worked` per run that did work; an idle healthy run writes nothing. The
+  completion locks the row, checks the claim's fence on what it read and writes the status and
+  events in the same transaction; a completion whose claim moved on writes nothing. Admin pages
+  read `ScheduledTaskDbStore::statuses(&namespace)` (one `ScheduledTaskStatus` per task, with its
+  display name; rows of tasks no longer registered stay listed) and
+  `ScheduledTaskDbStore::events(&namespace, limit, cursor)` (a
+  `CursorPage<ScheduledTaskEvent, IdCursor>`, newest first; paging by id can miss an event a
+  `PostgreSQL` commit lands behind a page already read). The interval is read once per run and
+  kept between one second and a year.
+- **`TaskLaneName::MAINTENANCE` (`aster_forge_tasks`, #695)** — the lane of the queue kinds Forge
+  domains ship (#706); a product declares it with its limits like any of its own lanes.
+
+- **Invitations as a Forge account flow (`aster_forge_auth`, feature `invitations`, #683)** — an
   administrator invites an address, Forge mails the link, and accepting it creates the account with
   the address proven: the mail is the only way the link leaves Forge (47's option A: no invitation
   URL). `AccountFlows::issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue`,
@@ -101,7 +127,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   address through `AuditedAccount::NotInvited`), and spends no allowance slot. Revoking asks
   nothing: it only takes access away, so the product's route guard decides. Breaking for
   products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`, `AdminRequest::Invite`,
-  `AdminAction::Invite` (`AdminAction::ALL` has 14), `AuditedAccount::NotInvited`,
+  `AdminAction::Invite` (`AdminAction::ALL` lists 14 with feature `invitations`, 13 without), `AuditedAccount::NotInvited`,
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
   `AccountStoreError::CorruptInvitation`.
 
@@ -2191,6 +2217,111 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Provider URLs may be plain `http` (breaking, `aster_forge_external_auth`, `aster_forge_utils`,
+  #729)** — whether a deployment runs over `http` is the operator's choice (a self-hosted provider
+  on a LAN), so a provider's issuer, endpoints and icon URL take `http` or `https` on any host;
+  other schemes and fragments are still refused. `ExternalAuthFieldProblem::NotHttps` is gone (an
+  `ftp:` URL is `NotHttpScheme`), and `NotPathOrHttps` becomes `NotPathOrHttpUrl`.
+  `aster_forge_utils::url::is_https_or_loopback_http` is removed (no caller left; use
+  `has_http_scheme`). Microsoft's fixed `https://login.microsoftonline.com` checks are unchanged.
+
+- **Forge sets and reads its sign-in cookies through cookie intents (breaking, `aster_forge_auth`,
+  #729)** — the new `cookies` module is the one place a Forge cookie's name, value, `Max-Age` and
+  attributes are decided. A flow that sets or clears a cookie answers `Answered<T> { answer,
+  cookies: Vec<CookieIntent> }`; the product renders each intent with its `CookieTransport`
+  (`Https`, or `PlainHttp`, the operator's choice, without `Secure` and `__Host-`, so their
+  guarantees are lost) through `CookieTransport::render(&intent) -> SetCookie` and copies the
+  header onto the response, whatever the answer. Reading goes the same way: the product hands Forge
+  the request's raw `Cookie` headers (`CookieHeaders::new(&values, transport)`), and Forge picks its
+  own cookies (the newest eight of a kind, only names Forge could have written). The external
+  sign-in: `start_login` answers `Answered<LoginStart>` (`LoginStart` keeps only
+  `authorization_url`, and its `Debug` hides it; `browser_secret` and `cookie_max_age` are gone,
+  the cookie is `__Host-aster-forge-external-sign-in-<random>` for 70 minutes); `begin_callback`,
+  `describe_link`, `request_email_verification`, `complete_link`, `decline_link` and
+  `confirm_email_verification` take `CookieHeaders` instead of `BrowserProofs`; `begin_callback`,
+  `finish_callback`, `request_email_verification`, `complete_link`, `decline_link` and
+  `confirm_email_verification` answer `Answered<_>`. One clearing rule: the cookie clears when its
+  flow is consumed (from the committed step's own row, never by a read after the commit) or over
+  (expired or used, for an answer that wrote nothing); a rolled-back refusal keeps the flow live,
+  and its cookie. The pending sign-in: `PendingToken::cookie()` replaces `token()`
+  (`__Host-aster-forge-pending-sign-in-<id>`, its token as value, for `PENDING_SIGN_IN_LIFETIME`),
+  `Sessions::find_pending(CookieHeaders)` reads it (newest first), and every ending answer carries
+  its clearing: `ContinuedLock::SignInAgain(CookieIntent)`, `SignInDecision::SignInAgain(_)` (a
+  continued sign-in's intent, `()` for the others), and a continued sign-in completes into
+  `Answered<SignedIn>`. Also (#708): a callback decided after the login flow's deadline that would
+  leave a pending flow (the link page, the mail step) is `ExternalRejection::LoginExpired` and
+  writes nothing, so every pending flow starts while the cookie covers it.
+
+- **`aster_forge_auth`'s features are the combinations a product chooses (breaking, #692,
+  #696)** — `tokens`, `credentials`, `verification` and `flows` merge into `accounts` (the account
+  kernel): no product builds one of them alone. The features are now `password` (hashing only:
+  `aster_forge_middleware`'s `metrics-auth`), `accounts` (AsterYggdrasil, AsterDrive at adoption),
+  `mfa` (AsterDrive), `external` (AsterYggdrasil), the new `invitations` (AsterDrive), `migrations`
+  (a product's migration crate) and the test features. A product implements only what its
+  features call: `AccountHooks::account_created_in` needs `external`; `FlowMail::SecondFactorRemoved`
+  and `EmailCode` (with `CodeMail`) need `mfa`; `ExternalMailStep` and `SignInMethodAdded` (with
+  `ExternalStepMail`, `MethodNotice`) and `AccountEvent::CreatedThroughProvider`,
+  `ProvenThroughProvider` and `IdentityLinked` need `external`; the invitation flow, `FlowMail::Invitation`,
+  `AdminRequest::Invite`, `AdminAction::Invite`, `AuditedAccount::NotInvited`,
+  `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`,
+  `AccountStoreError::CorruptInvitation`, `FlowPolicy::with_invitation_lifetime` and their audits
+  need `invitations` (the invitation table stays in the accounts domain either way, one schema
+  per domain); `EmailCodePolicy`, `EMAIL_CODE`, `AccountEvent::EmailCodeSent` and
+  `FlowPolicy::new`'s `email_codes` parameter need `mfa`.
+  `AdminAction::ALL` is a slice. `mfa`, `external` and `invitations` are not additive: every
+  crate in a build that implements `AccountHooks` or matches `FlowMail` enables the same ones, and
+  a product never enables `database-container-tests`. The crate's 17 test sets are 10. Product
+  adoption: replace `tokens`, `credentials`, `verification` and `flows` with `accounts` in
+  `features` (a migration crate: the server's features plus `migrations`); add `invitations` if
+  the product issues invitations; drop `email_codes` from `FlowPolicy::new` without `mfa`; delete
+  the mail, request and audit-event arms of features it doesn't enable.
+- **Clippy refuses sea-query's raw column type builders in Forge (#713)** — `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}` and sea-orm-migration's `schema` shorthands that call them (`string`, `text`, `char`, `json`, `json_binary` with their `_len`/`_null`/`_uniq` forms) are Forge-local `disallowed-methods` entries, with a canary test in `aster_forge_db_migration` (`raw_column_canary`) that fails clippy if an entry stops resolving. A column's type comes from an `aster_forge_db_migration::ddl` helper.
+  - The unreleased Forge entries that used `string_len` (audit, mail, config, tasks' scheduled tasks, auth's verification tokens and external sign-in tables) now use `ddl::short_text`. Their DDL is unchanged: the schema snapshots are identical on all three backends.
+  - Three columns keep `text` under an `#[expect]` that names the cap holding them within it:
+    - audit `details` (`AUDIT_LOG_DETAILS_MAX_BYTES`, 65,535);
+    - mail `last_error` (only the outbox's own short fixed messages: `MailDeliveryError`'s `Display` and the claim-release note);
+    - config `value` (`SYSTEM_CONFIG_VALUE_MAX_BYTES`, 65,535).
+  - The frozen legacy builders and the test fixtures carry file-level expects.
+  - Products receive the same rule through aster-automation's contract (aster-automation#44, b305fe902f26d761896a41bc0d3e288517020d95), gated on `aster_forge_db_migration` `0.1.0-beta.1`. Their shipped migrations are tracked in AsterDrive#874 and AsterYggdrasil#185.
+
+- **The leased scheduled group registers `ScheduledTask`s and keeps their outcomes (breaking,
+  `aster_forge_tasks`, #695)** — `LeasedScheduledRuntimeConfig::new(namespace, lease,
+  lease_store, schedule_store)` and `ScheduledRuntimeTaskGroup` have no type parameters (they had
+  `Name`, `Outcome`, `State`, `PanicFn` and `RecordFn`): the product's state, panic mapping and
+  outcome record hook are gone, since Forge records every run as the task's run status. Tasks are
+  registered with `group.register(ScheduledTask { name, display_name, interval, jitter_cap, run
+  })`, where `interval` (`Fn() -> Duration`, read after every run) and `run` (`Fn() -> Fut`, `Fut`
+  yielding `ScheduledRunOutcome`) capture what they need, so a Forge domain can build a task of
+  its own. `ScheduledRuntimeTaskGroup::scheduled`, `singleton_worker`, `shutdown_token`,
+  `lease_fence` and `state` are removed (no product called the last four). The scheduled path no
+  longer uses `RecordedTaskHooks` (`run_periodic_task` still does). Products drop their
+  `system_runtime` history rows, record function and panic outcome.
+- **The scheduled catalog's claim protocol is crate-private (breaking, `aster_forge_tasks`,
+  #695, #687)** — `ScheduledTaskDbStore`'s `ensure_scheduled_task`, `claim_scheduled_task`,
+  `renew_scheduled_task_claim`, `release_scheduled_task_claim` and `complete_scheduled_task`
+  are now the methods of the `ScheduledTaskStore` trait, which, with `ScheduledTaskCatalogEntry`,
+  `ScheduledTaskClaimRequest`, `ScheduledTaskClaim`, `ScheduledTaskClaimRenewal`,
+  `ScheduledTaskCompletion` and `ScheduledTaskEnsured`, is exported only with `test-support`: the
+  leased group drives it, products never did. Its answers are enums: renew, release and complete
+  return `aster_forge_runtime::FencedWrite` (`Applied` / `Fenced`) instead of `bool`, ensure
+  returns `ScheduledTaskEnsured` (`Added` / `Present`). `ScheduledTaskCompletion` carries the
+  run's `outcome` and `started_at` besides its `finished_at`. Every write of a scheduled task row
+  is one row by its full primary key (#543's one-row exemption; the pending #543 sites of this
+  crate are gone).
+- **No second task catalog (breaking, `aster_forge_tasks`, `aster_forge_runtime`, #695)** —
+  `runtime_task_registry!`, `RuntimeTaskDefinition`, `RegisteredRuntimeTaskKind`,
+  `RuntimeTaskName` and `BackgroundTaskComponent::definitions` are deleted, and so are
+  `aster_forge_runtime::RuntimeTaskDescriptor`, `RuntimeComponentDescriptor::tasks` and
+  `RuntimeComponentBuilder::task`: nothing read the descriptors, and a scheduled task's name and
+  display name live in its `ScheduledTask`. Products keep their presentation codes as product
+  semantics: they map each `ScheduledTaskStatus::name` (and `ScheduledTaskEvent::task_name`) to
+  their i18n code with their own `match` on the `ScheduledTaskName`s they register, and drop the
+  `.definitions(..)` call.
+- **A scheduled task name may have several segments (`aster_forge_tasks`, #695)** —
+  `ScheduledTaskName` accepts reverse-DNS segments joined by `.`
+  (`com.astercosm.forge.audit.upkeep`), so a task a Forge domain builds never collides with a
+  product's one-segment names. `ScheduledTaskNameError`'s messages name the segment rules.
+
 - **The Linux and Windows cloud files adapters take enums, not `bool` (breaking,
   `aster_forge_cloud_files_linux`, `aster_forge_cloud_files_windows`, #687)**:
   - Linux: `LinuxMountConfig::with_kernel_threads(threads, LinuxFuseDevice::{Shared,
@@ -2500,6 +2631,32 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
+
+- **Product code never names a lock stage (breaking, #704)** — every `AccountHooks` hook that
+  gets the transaction takes `TransactionRef<'_>` instead of `&AuthTxn<'_, AccountStage>` /
+  `Identity` / `Flow` (the hooks run only the product's SQL, under the locks their docs name).
+  The entries a product calls take the witness as the product holds it and move the lock order
+  on themselves: `NoSecondFactors::sign_in`, `MfaStore::second_factor_in` and
+  `AccountFlows::email_codes_in` take the pending sign-in as `lock_first_factor` or
+  `continue_sign_in` returns it (the first two are plain `fn`s returning `impl Future`, bounded in
+  `tests/flows/stack.rs`); `MfaStore::stage_totp_in`, `confirm_totp_in` and
+  `replace_recovery_codes_in` take the account's `Held` (as `lock_session(..).into_held()` gives
+  it); `confirm_totp_in` returns the `Held<'_, Mfa>` with its outcome so `replace_recovery_codes_in`
+  follows in the same transaction (`Precedes` now holds for each stage itself), the other two
+  return only their answer; `ExternalIdentityStore::unlink_in` takes the `Held` by value.
+  `PendingSignIn::auth()` is available at every stage. `advance` stays public for Forge's stores
+  and their tests; no product calls it. **External identities:** Forge deletes an account's
+  identities itself, before `remove_credentials_in`, in the deletion, the unproven reset and an
+  administrator's `TemporaryPassword(_, OtherWaysIn::Remove)`
+  (feature `external`); `ExternalIdentityStore::delete_account_in` is removed, and with
+  `external` `FlowStores::connect` refuses a ready without the identity table. A provider is
+  deleted through the new `ExternalFlows::delete_provider_in(auth, provider)`, which calls the
+  new hook `ExternalHooks::delete_provider_row_in(txn, provider)` first, then deletes the
+  identities (a sign-in through the provider meanwhile can't leave one behind);
+  `delete_for_provider_in` is crate-private. Product adoption: drop every `advance::<…>()` and
+  `stage::` import, write the hooks with `TransactionRef`, drop the identity deletion from
+  `remove_credentials_in`, implement `delete_provider_row_in`, and delete providers through
+  `delete_provider_in`.
 
 - **One administrator hook (breaking, #721)** — `AccountHooks::may_delete_in` and
   `may_release_name_in` are removed; `may_administer_in(txn: TransactionRef<'_>, actor:

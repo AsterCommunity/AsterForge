@@ -1,6 +1,6 @@
 //! Frozen: creates `aster_forge_mail_outbox` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, large_text, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, large_text, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -49,29 +49,13 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .binary_len(32)
                 .not_null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::TEMPLATE_CODE))
-                .string_len(64)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::TO_ADDRESS))
-                .string_len(255)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::TO_NAME))
-                .string_len(255)
-                .null(),
-        )
+        .col(short_text(names::TEMPLATE_CODE, 64).not_null())
+        .col(short_text(names::TO_ADDRESS, 255).not_null())
+        .col(short_text(names::TO_NAME, 255).null())
         // A rendered template's variables, up to `MAIL_OUTBOX_PAYLOAD_MAX_BYTES` (the store refuses
         // more before any statement): `mediumtext` on `MySQL`, whose `text` holds 65,535 bytes.
         .col(large_text(backend, names::PAYLOAD_JSON).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::STATUS))
-                .string_len(16)
-                .not_null(),
-        )
+        .col(short_text(names::STATUS, 16).not_null())
         .col(
             ColumnDef::new(Alias::new(names::ATTEMPT_COUNT))
                 .integer()
@@ -83,7 +67,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         // Each claim's own deadline, from the claimant's takeover window (#239).
         .col(timestamp(backend, names::CLAIM_STALE_AT).null())
         .col(timestamp(backend, names::SENT_AT).null())
-        .col(ColumnDef::new(Alias::new(names::LAST_ERROR)).text().null())
+        .col(last_error_column())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::UPDATED_AT).not_null())
         .col(
@@ -101,5 +85,19 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .binary_len(32)
                 .null(),
         )
+        .to_owned()
+}
+
+/// The `last_error` column: `text`. What fills it is always one of the outbox's own short, fixed
+/// messages (a `MailDeliveryError`'s `Display`, or the dispatcher's claim-release note), never
+/// server or product text, so it stays far inside `text` on every backend.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "last_error stays `text`: it only ever holds the outbox's own short fixed messages (MailDeliveryError's Display, the claim-release note), never server or product text (#713)"
+)]
+fn last_error_column() -> ColumnDef {
+    ColumnDef::new(Alias::new(names::LAST_ERROR))
+        .text()
+        .null()
         .to_owned()
 }

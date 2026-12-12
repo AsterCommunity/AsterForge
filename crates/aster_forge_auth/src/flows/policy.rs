@@ -5,15 +5,18 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
-use crate::verification::{
-    Allowance, CodePolicy, Lifetime, LinkPlan, TokenTtl, VerificationPurpose,
-};
+#[cfg(feature = "mfa")]
+use crate::verification::CodePolicy;
+#[cfg(feature = "invitations")]
+use crate::verification::TokenTtl;
+use crate::verification::{Allowance, Lifetime, LinkPlan, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.password-reset"));
 /// The purpose of invitation links, and of the allowance of invitation mails per address.
 /// Crate-private: no product names it (the invitation flows are its only users).
+#[cfg(feature = "invitations")]
 pub(crate) const INVITATION: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.invitation"));
 /// The purpose of activation links and their allowance.
@@ -31,27 +34,23 @@ pub const EMAIL_CHANGE: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-change"));
 
 /// The purpose of the codes mailed as a second factor, and their allowance (the account's, and
-/// the address's).
+/// the address's). Feature `mfa`: email codes are a second factor.
+#[cfg(feature = "mfa")]
 pub const EMAIL_CODE: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-code"));
 
 /// The email codes of the second factor: the code (digits, attempts, lifetime) and how often one
 /// is mailed, per account and per address alike (the design's "one a minute"). Built from
-/// configuration, so a bad one refuses the start-up.
+/// configuration, so a bad one refuses the start-up. Feature `mfa`: email codes are a second
+/// factor.
+#[cfg(feature = "mfa")]
 #[derive(Clone, Debug)]
 pub struct EmailCodePolicy {
-    #[cfg_attr(
-        not(feature = "mfa"),
-        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
-    )]
     code: CodePolicy,
-    #[cfg_attr(
-        not(feature = "mfa"),
-        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
-    )]
     allowance: Allowance,
 }
 
+#[cfg(feature = "mfa")]
 impl EmailCodePolicy {
     /// Codes of `code`, mailed within `allowance` for the account and for its address each.
     #[must_use]
@@ -59,12 +58,10 @@ impl EmailCodePolicy {
         Self { code, allowance }
     }
 
-    #[cfg(feature = "mfa")]
     pub(super) const fn code(&self) -> CodePolicy {
         self.code
     }
 
-    #[cfg(feature = "mfa")]
     pub(super) const fn allowance(&self) -> &Allowance {
         &self.allowance
     }
@@ -130,14 +127,12 @@ pub struct FlowPolicy {
     password_reset: MailPolicy,
     activation: MailPolicy,
     email_change: MailPolicy,
-    #[cfg_attr(
-        not(feature = "mfa"),
-        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
-    )]
+    #[cfg(feature = "mfa")]
     email_codes: EmailCodePolicy,
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
     registration_window: RegistrationWindow,
+    #[cfg(feature = "invitations")]
     invitation_lifetime: TokenTtl,
 }
 
@@ -145,6 +140,7 @@ pub struct FlowPolicy {
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
 
 /// The invitation lifetime of a [`FlowPolicy`] that does not set one: seven days.
+#[cfg(feature = "invitations")]
 pub(crate) const DEFAULT_INVITATION_LIFETIME: TokenTtl = TokenTtl::secs::<604_800>();
 
 /// The registration window of a [`FlowPolicy`] that does not set one: one day.
@@ -163,7 +159,7 @@ impl FlowPolicy {
         password_reset: MailPolicy,
         activation: MailPolicy,
         email_change: MailPolicy,
-        email_codes: EmailCodePolicy,
+        #[cfg(feature = "mfa")] email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
     ) -> Self {
         Self {
@@ -172,10 +168,12 @@ impl FlowPolicy {
             password_reset,
             activation,
             email_change,
+            #[cfg(feature = "mfa")]
             email_codes,
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
             registration_window: DEFAULT_REGISTRATION_WINDOW,
+            #[cfg(feature = "invitations")]
             invitation_lifetime: DEFAULT_INVITATION_LIFETIME,
         }
     }
@@ -194,12 +192,14 @@ impl FlowPolicy {
     /// This policy with another invitation lifetime (seven days otherwise):
     /// how long an invitation, and its link, wait for the invitee. An issue takes the lifetime
     /// of the policy at its moment; a later change leaves the end it was given.
+    #[cfg(feature = "invitations")]
     #[must_use]
     pub fn with_invitation_lifetime(mut self, lifetime: TokenTtl) -> Self {
         self.invitation_lifetime = lifetime;
         self
     }
 
+    #[cfg(feature = "invitations")]
     pub(super) const fn invitation_lifetime(&self) -> TokenTtl {
         self.invitation_lifetime
     }

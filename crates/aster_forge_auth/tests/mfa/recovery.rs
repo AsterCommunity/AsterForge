@@ -9,8 +9,8 @@ pub(super) async fn recovery_codes_are_single_use_and_per_account(backend: Backe
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<10>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<10>()))
     .expect("codes");
     let codes: Vec<String> = codes.codes().into_iter().map(str::to_owned).collect();
     assert_eq!(
@@ -56,8 +56,8 @@ pub(super) async fn recovery_codes_are_single_use_and_per_account(backend: Backe
         8
     );
 
-    let fresh = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<32>()))
+    let fresh = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<32>()))
     .expect("codes");
     assert_eq!(fresh.codes().len(), 32);
     assert_eq!(
@@ -83,13 +83,13 @@ pub(super) async fn recovery_code_counts_are_1_to_32(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let all = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<32>()))
+    let all = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<32>()))
     .expect("codes");
     assert_eq!(all.codes().len(), 32);
     assert_eq!(recovery_rows(&db, ALICE).await.len(), 32);
-    let one = in_txn!(store, &db, BOB, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<1>()))
+    let one = enrol!(store, &db, BOB, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<1>()))
     .expect("one");
     assert_eq!(one.codes().len(), 1);
     assert_eq!(recovery_rows(&db, BOB).await.len(), 1);
@@ -103,8 +103,8 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
     let (database, db) = backend.open().await;
     let clock = TestClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<3>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<3>()))
     .expect("codes");
     exactly_one_winner(
         &database,
@@ -133,8 +133,8 @@ pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backen
     let store = ready_store(&db, clock.clone()).await;
     for account in [ALICE, BOB] {
         enrol(&db, &store, account, &clock).await;
-        let codes = in_txn!(store, &db, account, |auth| store
-            .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<4>()))
+        let codes = enrol!(store, &db, account, |held| store
+            .replace_recovery_codes_in(held, RecoveryCodeCount::new::<4>()))
         .expect("codes");
         assert_eq!(codes.codes().len(), 4);
     }
@@ -175,8 +175,8 @@ pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     let secret = enrol(&db, &store, ALICE, &clock).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     clock.set(T0 + 2 * STEP);
     let code = code_at(&secret, clock.now());
@@ -217,8 +217,8 @@ pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
     let store = ready_store(&db, clock.clone()).await;
     let budget = ample().await;
     adopt_fixed(&db, &store, ALICE).await;
-    let codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<2>()))
+    let codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>()))
     .expect("codes");
     let recovery = codes.codes()[0].to_owned();
     clock.set(T0 + 2 * STEP);

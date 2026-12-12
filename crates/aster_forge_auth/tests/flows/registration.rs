@@ -551,9 +551,15 @@ pub(super) async fn a_stopped_worker_still_registers_and_a_resend_mails(backend:
     let world = world(db).await;
     let (flows, _not_running) = world.flows();
     assert_eq!(
-        register_as(&world, &flows, "alice", "alice@example.com", Product::Commits)
-            .await
-            .expect("registered"),
+        register_as(
+            &world,
+            &flows,
+            "alice",
+            "alice@example.com",
+            Product::Commits
+        )
+        .await
+        .expect("registered"),
         Answer::CheckYourMail
     );
     let alice = find(&world, "alice").await.expect("the account committed");

@@ -82,6 +82,7 @@ pub enum FlowError<E> {
     /// The invitation an acceptance found pending was revoked, accepted or expired before its
     /// lock (`AccountFlows::accept_invitation_in`): the account was created by then, so return
     /// the error and the transaction rolls back. Answer "invitation not valid".
+    #[cfg(feature = "invitations")]
     #[error("the invitation ended meanwhile")]
     InvitationEndedMeanwhile,
     /// The MFA store failed (an administrator removing the second factors).
@@ -131,8 +132,9 @@ impl<E> FlowError<E> {
             | Self::Disabled
             | Self::ConflictingChanges
             | Self::AddressTakenMeanwhile
-            | Self::InvitationEndedMeanwhile
             | Self::LifecycleMismatch => false,
+            #[cfg(feature = "invitations")]
+            Self::InvitationEndedMeanwhile => false,
             #[cfg(feature = "mfa")]
             Self::Mfa(crate::mfa::MfaStoreError::Database(error)) => error.is_retryable(),
             #[cfg(feature = "mfa")]

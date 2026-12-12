@@ -22,7 +22,7 @@ enum Registered {
 async fn stores_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hooks> {
     let ready = ready_on(db, &world.clock).await;
     let (flows, _worker) = AccountFlows::new(
-        flow_stores(&ready, db),
+        flow_stores(&ready, db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
@@ -76,20 +76,48 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
 
     // A free address, then the name again.
     assert_eq!(
-        register(&world.db, &stores, "carol", "carol@example.com", NewStanding::AwaitingActivation).await,
+        register(
+            &world.db,
+            &stores,
+            "carol",
+            "carol@example.com",
+            NewStanding::AwaitingActivation
+        )
+        .await,
         Registered::Account
     );
     assert_eq!(
-        register(&world.db, &stores, "carol", "carol2@example.com", NewStanding::AwaitingActivation).await,
+        register(
+            &world.db,
+            &stores,
+            "carol",
+            "carol2@example.com",
+            NewStanding::AwaitingActivation
+        )
+        .await,
         Registered::UsernameTaken
     );
     // A taken address, then the name again: the same answer.
     assert_eq!(
-        register(&world.db, &stores, "bobby", taken, NewStanding::AwaitingActivation).await,
+        register(
+            &world.db,
+            &stores,
+            "bobby",
+            taken,
+            NewStanding::AwaitingActivation
+        )
+        .await,
         Registered::NameHeld
     );
     assert_eq!(
-        register(&world.db, &stores, "bobby", "bobby@example.com", NewStanding::AwaitingActivation).await,
+        register(
+            &world.db,
+            &stores,
+            "bobby",
+            "bobby@example.com",
+            NewStanding::AwaitingActivation
+        )
+        .await,
         Registered::UsernameTaken,
         "the hold answers as an account would"
     );
@@ -99,7 +127,14 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
         Registered::NameHeld
     );
     assert_eq!(
-        register(&world.db, &stores, "dave", "dave@example.com", NewStanding::AwaitingActivation).await,
+        register(
+            &world.db,
+            &stores,
+            "dave",
+            "dave@example.com",
+            NewStanding::AwaitingActivation
+        )
+        .await,
         Registered::Account,
         "a claim alone holds nothing"
     );
@@ -107,7 +142,14 @@ pub(super) async fn a_hold_answers_as_an_account_would(backend: Backend) {
     // keeps its name until the upkeep removes it.
     world.clock.set(at(T0 + 3600));
     assert_eq!(
-        register(&world.db, &stores, "bobby", "bobby@example.com", NewStanding::AwaitingActivation).await,
+        register(
+            &world.db,
+            &stores,
+            "bobby",
+            "bobby@example.com",
+            NewStanding::AwaitingActivation
+        )
+        .await,
         Registered::UsernameTaken,
         "an expired hold counts until the upkeep deletes it"
     );
@@ -174,7 +216,14 @@ pub(super) async fn a_concurrent_create_of_a_held_name_waits(backend: Backend) {
     held.notified().await;
     let session = Session::of(&second).await.unwrap().expect("not SQLite");
     let mut task = tokio::spawn(async move {
-        let answer = register(&second, &second_stores, "bobby", "bobby@example.com", NewStanding::AwaitingActivation).await;
+        let answer = register(
+            &second,
+            &second_stores,
+            "bobby",
+            "bobby@example.com",
+            NewStanding::AwaitingActivation,
+        )
+        .await;
         second.close().await.expect("close");
         answer
     });

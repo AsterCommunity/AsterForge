@@ -6,7 +6,6 @@
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-#[cfg(feature = "flows")]
 use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
@@ -176,7 +175,6 @@ pub(crate) async fn lock_unheld(
 /// The id of the live account named `username`: the removal of accounts that never activated
 /// finds a hold's account so. A plain read; the removal locks the account by its id next, and
 /// judges it under that lock.
-#[cfg(feature = "flows")]
 pub(in crate::accounts) async fn live_id_named(
     conn: &impl ConnectionTrait,
     username: &str,
@@ -195,7 +193,6 @@ pub(in crate::accounts) async fn live_id_named(
 
 /// Deletes the row of the live account `id` for good: the removal of an account that never
 /// activated, which holds its lock and judged it under the lock. Whether it deleted the row.
-#[cfg(feature = "flows")]
 pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<bool> {
     #[expect(
         clippy::disallowed_methods,
@@ -420,7 +417,6 @@ pub(crate) async fn set_session_version(
 
 /// Marks the address of an account the transaction holds as proven at `now`; its registration is
 /// no longer pending, so its window end goes.
-#[cfg(feature = "flows")]
 pub(super) async fn set_proven(
     txn: &impl InTransaction,
     id: AccountId,
@@ -450,7 +446,6 @@ pub(super) async fn set_proven(
 /// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
 /// password change due, no pending address, the address proven (an account awaiting activation leaves its window),
 /// and the access review due. The session version is the caller's (`bump_session_version`).
-#[cfg(feature = "flows")]
 pub(super) async fn set_reset_password(
     txn: &impl InTransaction,
     id: AccountId,
@@ -481,7 +476,6 @@ pub(super) async fn set_reset_password(
 }
 
 /// Clears the access review of an account the transaction holds, at `now`.
-#[cfg(feature = "flows")]
 pub(super) async fn clear_access_review(
     txn: &impl InTransaction,
     id: AccountId,
@@ -604,10 +598,8 @@ impl TryFrom<Model> for DeletedAccount {
     }
 }
 
-#[cfg(feature = "flows")]
 pub(in crate::accounts) mod flow_writes;
 mod list;
-#[cfg(feature = "flows")]
 pub(in crate::accounts) mod row_write;
 
 #[cfg(feature = "migrations")]

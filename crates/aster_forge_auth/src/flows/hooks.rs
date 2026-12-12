@@ -10,11 +10,9 @@ use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
 use super::ResetCredentials;
+use crate::AccountId;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
-use crate::stage::Account as AccountStage;
-use crate::stage::Identity as IdentityStage;
 use crate::verification::LinkSecret;
-use crate::{AccountId, AuthTxn};
 use aster_forge_db::transaction::TransactionRef;
 
 /// The flow a deferred request runs.
@@ -71,6 +69,7 @@ pub enum FlowMail<'a> {
     /// wasn't you, …"): no link.
     PasswordChanged(NoticeMail<'a>),
     /// A notice that an administrator removed the account's second factors: no link.
+    #[cfg(feature = "mfa")]
     SecondFactorRemoved(NoticeMail<'a>),
     /// A notice to the owner of another address: someone tried to change an account's address
     /// to theirs ([`AddressNotice::to`]). No link; it names no account.
@@ -80,18 +79,22 @@ pub enum FlowMail<'a> {
     EmailChanged(AddressNotice<'a>),
     /// A sign-in's email code, to the account's address
     /// (`AccountFlows::send_email_code_in`, feature `mfa`).
+    #[cfg(feature = "mfa")]
     EmailCode(CodeMail<'a>),
     /// The link that confirms an address for a sign-in through an external provider, to that
     /// address (the external sign-in's mail step, `crate::external`): no account yet. It names
     /// the provider and the external account.
+    #[cfg(feature = "external")]
     ExternalMailStep(ExternalStepMail<'a>),
     /// A notice that an external provider's identity was linked to the account: a new way to sign
     /// in ("if this wasn't you, …"). No link.
+    #[cfg(feature = "external")]
     SignInMethodAdded(MethodNotice<'a>),
     /// An invitation's link, to the invited address
     /// ([`AccountFlows::issue_invitation_in`](super::AccountFlows::issue_invitation_in)): no
     /// account yet. The mail is the only way the link leaves Forge, which is why accepting the
     /// invitation proves the address.
+    #[cfg(feature = "invitations")]
     Invitation(InvitationMail<'a>),
 }
 
@@ -102,13 +105,17 @@ impl FlowMail<'_> {
     pub fn recipient(&self) -> &str {
         match self {
             Self::Link(mail) => mail.to,
-            Self::AddressTaken(notice)
-            | Self::PasswordChanged(notice)
-            | Self::SecondFactorRemoved(notice) => notice.account.email(),
+            Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.account.email(),
+            #[cfg(feature = "mfa")]
+            Self::SecondFactorRemoved(notice) => notice.account.email(),
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.to,
+            #[cfg(feature = "mfa")]
             Self::EmailCode(mail) => mail.account.email(),
+            #[cfg(feature = "external")]
             Self::SignInMethodAdded(notice) => notice.account.email(),
+            #[cfg(feature = "external")]
             Self::ExternalMailStep(mail) => mail.to,
+            #[cfg(feature = "invitations")]
             Self::Invitation(mail) => mail.to,
         }
     }
@@ -119,13 +126,17 @@ impl FlowMail<'_> {
     pub const fn idempotency_key(&self) -> &IdempotencyKey {
         match self {
             Self::Link(mail) => mail.key,
-            Self::AddressTaken(notice)
-            | Self::PasswordChanged(notice)
-            | Self::SecondFactorRemoved(notice) => notice.key,
+            Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.key,
+            #[cfg(feature = "mfa")]
+            Self::SecondFactorRemoved(notice) => notice.key,
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.key,
+            #[cfg(feature = "mfa")]
             Self::EmailCode(mail) => mail.key,
+            #[cfg(feature = "external")]
             Self::SignInMethodAdded(notice) => notice.key,
+            #[cfg(feature = "external")]
             Self::ExternalMailStep(mail) => mail.key,
+            #[cfg(feature = "invitations")]
             Self::Invitation(mail) => mail.key,
         }
     }
@@ -137,17 +148,19 @@ impl FlowMail<'_> {
     #[must_use]
     pub const fn supersede(&self) -> MailSupersede {
         match self {
-            Self::Link(_)
-            | Self::AddressTaken(_)
-            | Self::AddressInUse(_)
-            | Self::EmailCode(_)
-            | Self::ExternalMailStep(_)
+            Self::Link(_) | Self::AddressTaken(_) | Self::AddressInUse(_) => MailSupersede::Unsent,
+            #[cfg(feature = "mfa")]
+            Self::EmailCode(_) => MailSupersede::Unsent,
+            #[cfg(feature = "external")]
+            Self::ExternalMailStep(_) => MailSupersede::Unsent,
             // A newer invitation to the address revoked the older one with its link.
-            | Self::Invitation(_) => MailSupersede::Unsent,
-            Self::PasswordChanged(_)
-            | Self::SecondFactorRemoved(_)
-            | Self::EmailChanged(_)
-            | Self::SignInMethodAdded(_) => MailSupersede::Never,
+            #[cfg(feature = "invitations")]
+            Self::Invitation(_) => MailSupersede::Unsent,
+            Self::PasswordChanged(_) | Self::EmailChanged(_) => MailSupersede::Never,
+            #[cfg(feature = "mfa")]
+            Self::SecondFactorRemoved(_) => MailSupersede::Never,
+            #[cfg(feature = "external")]
+            Self::SignInMethodAdded(_) => MailSupersede::Never,
         }
     }
 }
@@ -192,6 +205,7 @@ impl AddressNotice<'_> {
 }
 
 /// An invitation's link, for [`FlowMail::Invitation`]. `Debug` hides the link and the address.
+#[cfg(feature = "invitations")]
 pub struct InvitationMail<'a> {
     pub(super) to: &'a str,
     pub(super) link: &'a LinkSecret,
@@ -199,6 +213,7 @@ pub struct InvitationMail<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "invitations")]
 impl InvitationMail<'_> {
     /// The invited address the link goes to.
     #[must_use]
@@ -220,6 +235,7 @@ impl InvitationMail<'_> {
     }
 }
 
+#[cfg(feature = "invitations")]
 impl std::fmt::Debug for InvitationMail<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -231,6 +247,7 @@ impl std::fmt::Debug for InvitationMail<'_> {
 
 /// The external mail step's link, for [`FlowMail::ExternalMailStep`]. `Debug` hides the link and
 /// the address.
+#[cfg(feature = "external")]
 pub struct ExternalStepMail<'a> {
     pub(super) to: &'a str,
     pub(super) link: &'a LinkSecret,
@@ -241,6 +258,7 @@ pub struct ExternalStepMail<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "external")]
 impl ExternalStepMail<'_> {
     /// The pending sign-in's public id, for the link's URL beside [`Self::link`]: the page it
     /// opens continues that sign-in, in the browser that started it.
@@ -280,6 +298,7 @@ impl ExternalStepMail<'_> {
     }
 }
 
+#[cfg(feature = "external")]
 impl std::fmt::Debug for ExternalStepMail<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -291,6 +310,7 @@ impl std::fmt::Debug for ExternalStepMail<'_> {
 }
 
 /// A notice of a new way to sign in, for [`FlowMail::SignInMethodAdded`].
+#[cfg(feature = "external")]
 #[derive(Debug)]
 pub struct MethodNotice<'a> {
     pub(super) account: &'a Account,
@@ -299,6 +319,7 @@ pub struct MethodNotice<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "external")]
 impl MethodNotice<'_> {
     /// The account, as read under its lock: its address gets the notice.
     #[must_use]
@@ -320,6 +341,7 @@ impl MethodNotice<'_> {
 }
 
 /// A sign-in's email code, for [`FlowMail::EmailCode`]. `Debug` hides the code.
+#[cfg(feature = "mfa")]
 pub struct CodeMail<'a> {
     pub(super) account: &'a Account,
     pub(super) code: &'a str,
@@ -327,6 +349,7 @@ pub struct CodeMail<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "mfa")]
 impl CodeMail<'_> {
     /// The account, as read under its lock; the code goes to its address.
     #[must_use]
@@ -347,6 +370,7 @@ impl CodeMail<'_> {
     }
 }
 
+#[cfg(feature = "mfa")]
 impl std::fmt::Debug for CodeMail<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -472,17 +496,20 @@ pub enum AuditedAccount<'a> {
     /// The address a refused invitation would have invited
     /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Invite`): no account has it;
     /// name it by the address.
+    #[cfg(feature = "invitations")]
     NotInvited(&'a NormalizedEmail),
 }
 
 impl AuditedAccount<'_> {
-    /// The internal id; `None` for [`Self::NotCreated`] and [`Self::NotInvited`].
+    /// The internal id; `None` for [`Self::NotCreated`] and `NotInvited` (feature `invitations`).
     #[must_use]
     pub const fn id(&self) -> Option<AccountId> {
         match self {
             Self::Live(account) => Some(account.id()),
             Self::Deleted(account) => Some(account.id()),
-            Self::NotCreated(_) | Self::NotInvited(_) => None,
+            Self::NotCreated(_) => None,
+            #[cfg(feature = "invitations")]
+            Self::NotInvited(_) => None,
         }
     }
 }
@@ -528,6 +555,7 @@ pub enum AdminRequest<'a> {
     },
     /// Invite `email` (`AccountFlows::issue_invitation_in`). Revoking an invitation asks nothing:
     /// it only takes access away, so the product's route guard is enough.
+    #[cfg(feature = "invitations")]
     Invite {
         /// The address to invite.
         email: &'a NormalizedEmail,
@@ -537,8 +565,12 @@ pub enum AdminRequest<'a> {
 /// The product's part of the account flows. No method has a default body; an error rolls the
 /// whole delivery back.
 ///
+/// Every hook that gets the transaction gets it as a `TransactionRef`, for the product's own SQL
+/// only: Forge already holds the locks each hook's doc names, in Forge's lock order, and the
+/// product never names a lock stage (#704).
+///
 /// Under the account's lock, in this order: [`Self::lock_profile_in`] and [`Self::admits_in`]
-/// read the product's rows at the `Account` stage, in the transaction; then, after the allowance
+/// read the product's rows, in the transaction; then, after the allowance
 /// and the link, [`Self::flow_mail`] and [`Self::flow_audit`] compose the outbox row and the
 /// audit row (unless the product's audit scope declines it), which Forge writes in the same
 /// transaction (`aster_forge_mail` and `aster_forge_audit`). The activation writes its events
@@ -548,7 +580,7 @@ pub enum AdminRequest<'a> {
 /// the product's own rows: the whole delivery must end within the policy's
 /// [`DeliveryDeadline`](super::DeliveryDeadline), or it is rolled back and dropped.
 ///
-/// One hook writes in the transaction: [`Self::remove_unactivated_in`], at the `Account` stage of
+/// One hook writes in the transaction: [`Self::remove_unactivated_in`], under the account's lock in
 /// the removal of an account that never activated, removes the product's rows keyed to the
 /// account, which only the product can find.
 ///
@@ -569,7 +601,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// is none, and nothing is mailed.
     fn lock_profile_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<Option<Self::Profile>, Self::Error>> + Send;
 
@@ -579,7 +611,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// whether it goes.
     fn admits_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         profile: &Self::Profile,
         flow: MailFlow,
@@ -629,7 +661,7 @@ pub trait AccountHooks: Send + Sync + 'static {
 
     /// Removes the product's rows of an account that never activated, before Forge deletes the
     /// account in the same transaction ([`AccountFlows::delete_unactivated`](super::AccountFlows::delete_unactivated)),
-    /// at the `Account` stage. Delete, or detach, every row keyed to the account (keys into the
+    /// under the account's lock. Delete, or detach, every row keyed to the account (keys into the
     /// account table are `RESTRICT`): its profile row and anything else of the product's; write
     /// nothing new. Async, with the transaction, because only the product knows its own rows; it
     /// runs within the removal's deadline (the policy's
@@ -639,19 +671,20 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// activation link is mailed or accepted any more; an administrator activates or deletes it.
     fn remove_unactivated_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<ExpiredRegistration, Self::Error>> + Send;
 
-    /// Removes what gives access to `account` without a sign-in, when a password reset of an
-    /// unproven account completes, in its transaction at the last stage of the lock order
-    /// (`Identity`): sessions of the product's own kinds (Drive: WOPI sessions, upload links;
-    /// Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords, and the account's external
-    /// identities (`external::store::ExternalIdentityStore::delete_account_in`, which takes this
-    /// stage). Not its second factors, which stay. Also any change of the account the product keeps
-    /// pending in its own tables. Forge has already ended its own sessions (the session version),
-    /// cleared the pending address and deleted every link and code of the account, on every
-    /// reset. Async, with the transaction, because only the product knows its rows; it runs
+    /// Removes what gives access to `account` without a sign-in, when its credentials go (a
+    /// password reset of an unproven account, the account's deletion, or an administrator's
+    /// temporary password with `OtherWaysIn::Remove`), in that transaction, after every Forge
+    /// lock of it (the last
+    /// stage of Forge's lock order): sessions of the product's own kinds (Drive: WOPI sessions,
+    /// upload links; Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords. Not its second
+    /// factors, which stay. Also any change of the account the product keeps pending in its own
+    /// tables. Forge has already ended its own sessions (the session version), cleared the pending
+    /// address and deleted every link and code of the account, on every reset, and, with feature
+    /// `external`, the account's external identities, just before this hook. Async, with the transaction, because only the product knows its rows; it runs
     /// within the policy's [`DeliveryDeadline`](super::DeliveryDeadline), and an error rolls the
     /// reset back.
     ///
@@ -660,13 +693,13 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// before the profile, say): delete such a row by its own key, or leave it to a task.
     fn remove_credentials_in(
         &self,
-        txn: &AuthTxn<'_, IdentityStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// An administrator deletes `account`
-    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), at the last
-    /// stage of the lock order, after Forge's rows of it and the product's credentials
+    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), after every
+    /// Forge lock of it, after Forge's rows of it and the product's credentials
     /// ([`Self::remove_credentials_in`]) are gone and before its row is marked deleted: revoke
     /// public access (Drive's shares, Yggdrasil's public texture URLs) and insert the product's
     /// purge task, in this transaction, so the task and the deletion commit together, or neither
@@ -677,7 +710,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// applies.
     fn account_deleted_in(
         &self,
-        txn: &AuthTxn<'_, IdentityStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
@@ -686,14 +719,14 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// under the account's lock. `false` refuses it, with nothing written but the audit.
     fn admits_new_address_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         address: &NormalizedEmail,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// A password reset completed for `account`
     /// ([`AccountFlows::confirm_password_reset`](super::AccountFlows::confirm_password_reset)),
-    /// at the last stage of the lock order, after Forge cleared what it keeps (every other link
+    /// after every Forge lock of it, after Forge cleared what it keeps (every other link
     /// and code, the pending address) and, for an unproven account, after
     /// [`Self::remove_credentials_in`] ([`ResetCredentials::Removed`]): clear the product's own pending
     /// changes started before the reset (its own email-change rows, say), so nothing an intruder
@@ -701,13 +734,13 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// [`Self::remove_credentials_in`] applies.
     fn account_recovered_in(
         &self,
-        txn: &AuthTxn<'_, IdentityStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         credentials: ResetCredentials,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Whether email codes are a second factor of `account` (feature `mfa`): the product's
-    /// per-account setting, read under the account's lock at the `Flow` stage of a sign-in
+    /// per-account setting, read under the account's lock during a sign-in
     /// ([`AccountFlows::email_codes_in`](super::AccountFlows::email_codes_in),
     /// [`AccountFlows::send_email_code_in`](super::AccountFlows::send_email_code_in)). Forge asks
     /// only for an account whose address is assumed or proven: a code never goes to an address
@@ -717,16 +750,17 @@ pub trait AccountHooks: Send + Sync + 'static {
     #[cfg(feature = "mfa")]
     fn email_code_factor_in(
         &self,
-        txn: &AuthTxn<'_, crate::stage::Flow>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// An external provider created `account` (the external sign-in, `crate::external`), held:
     /// write the product's profile row for it (its role, say), in the creating transaction, with
     /// the provider's `display_name` if it reported one. Called before the identity is linked.
+    #[cfg(feature = "external")]
     fn account_created_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
         display_name: Option<&str>,
         context: &Self::Context,

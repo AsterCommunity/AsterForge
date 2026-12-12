@@ -20,7 +20,6 @@ use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
-use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
     AuthTokenPair, JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes,
 };
@@ -176,7 +175,7 @@ pub async fn create_with(
 
 /// A new account with `username` and `email`, password `pw`, awaiting activation without a
 /// registration window, as an import leaves one: only a registration (`AccountFlows::register_in`,
-/// feature `flows`) gives a window, and these tests need only the standing.
+/// feature `accounts`) gives a window, and these tests need only the standing.
 pub async fn awaiting_activation(
     db: &DatabaseConnection,
     store: &AccountStore,
@@ -376,7 +375,7 @@ pub async fn live_session(
             panic!("the account may sign in");
         };
         let signed_in = no_second
-            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+            .sign_in(pending, SecondFactorInput::None)
             .await?
             .expect("signed in");
         let (_, issued) = sessions.issue_in(signed_in, LIFETIMES).await?;

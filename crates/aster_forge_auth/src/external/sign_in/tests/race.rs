@@ -10,6 +10,7 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 use crate::accounts::AccountLock;
 use crate::stage::Identity;
 use crate::{AccountId, AuthConnection};
+use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
 
 use super::{
@@ -59,7 +60,15 @@ async fn second_flows(
 /// An account created through the flows: the first-account row is written once, so racing
 /// creations below wait on the keys under test, not on that row.
 async fn first_account(world: &World) {
-    let _created = super::finish(world, &profile("warm", Some("warm@mail.example"), EmailVerification::Verified)).await;
+    let _created = super::finish(
+        world,
+        &profile(
+            "warm",
+            Some("warm@mail.example"),
+            EmailVerification::Verified,
+        ),
+    )
+    .await;
     world.product.0.created.lock().expect("created").clear();
 }
 
@@ -77,7 +86,11 @@ pub(super) async fn two_first_callbacks_create_one_account(backend: Backend) {
         Arc::new(tokio::sync::Notify::new()),
     );
     *world.product.0.pause.lock().expect("pause") = Some((reached.clone(), release.clone()));
-    let claims = profile("race", Some("racer@mail.example"), EmailVerification::Verified);
+    let claims = profile(
+        "race",
+        Some("racer@mail.example"),
+        EmailVerification::Verified,
+    );
     let mut other_name = claims.clone();
     other_name.preferred_username = Some("racer".to_owned());
     let first_callback = callback(&world, super::PROVIDER).await;
@@ -110,11 +123,13 @@ pub(super) async fn two_first_callbacks_create_one_account(backend: Backend) {
     let first = first
         .await
         .expect("first")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     let second = second
         .await
         .expect("second")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     assert!(matches!(
         first,
         ExternalSignIn::SignedIn {
@@ -145,7 +160,11 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
     );
     *world.product.0.pause.lock().expect("pause") = Some((reached.clone(), release.clone()));
     let callback = callback(&world, super::PROVIDER).await;
-    let claims = profile("twice", Some("fay@mail.example"), EmailVerification::Verified);
+    let claims = profile(
+        "twice",
+        Some("fay@mail.example"),
+        EmailVerification::Verified,
+    );
     let create = tokio::spawn({
         let (world, claims) = (world.clone(), claims.clone());
         async move {
@@ -190,7 +209,8 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
     let answer = create
         .await
         .expect("create")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     assert!(
         matches!(
             answer,
@@ -220,6 +240,98 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
             .expect("find")
             .is_none(),
         "the creation rolled back"
+    );
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A provider deleted while a first sign-in through it holds its row shared in the transaction
+/// that creates the account and links the identity (its second lock of the row, after the
+/// judgement's): the deletion (`delete_provider_in`, on its own connection) waits for it, then
+/// deletes the row and the identity it linked, so none survives to sign in through a provider
+/// created again with the same id. With the identities deleted first, that one would stay on
+/// `PostgreSQL` (the mutant's check); `MySQL` deadlocks instead.
+pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = Arc::new(world_on(db).await);
+    for sql in [
+        "CREATE TABLE product_providers (id BIGINT PRIMARY KEY)".to_owned(),
+        format!(
+            "INSERT INTO product_providers (id) VALUES ({})",
+            super::PROVIDER.get()
+        ),
+    ] {
+        world.db.execute_sql(&sql).await.expect("provider row");
+    }
+    world
+        .product
+        .0
+        .provider_table
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let (flows, session, connection) = second_flows(&database, &world).await;
+    let (reached, release) = (
+        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(tokio::sync::Notify::new()),
+    );
+    let claims = profile("gone", Some("gone@mail.example"), true);
+    let first_callback = callback(&world, super::PROVIDER).await;
+    // The creation's lock: the judgement locks the row first, then the creation again.
+    let creation = world
+        .product
+        .0
+        .provider_locks
+        .load(std::sync::atomic::Ordering::SeqCst)
+        + 2;
+    *world.product.0.provider_pause.lock().expect("pause") =
+        Some((creation, (reached.clone(), release.clone())));
+    let sign_in = tokio::spawn({
+        let world = world.clone();
+        async move {
+            world
+                .flows
+                .finish_callback(first_callback, &claims, &"sign-in")
+                .await
+        }
+    });
+    reached.notified().await;
+    let mut deletion = tokio::spawn(async move {
+        let deleted = with_transaction(&AuthConnection::new(&connection), async |auth| {
+            flows.delete_provider_in(auth, super::PROVIDER).await
+        })
+        .await;
+        connection.close().await.expect("close");
+        deleted
+    });
+    wait_for_lock_waiter(
+        &world.db,
+        &[session],
+        &mut deletion,
+        "the deletion waits on the sign-in's shared lock of the provider row",
+    )
+    .await;
+    release.notify_one();
+    let signed_in = sign_in
+        .await
+        .expect("sign-in")
+        .expect("an answer, not an error")
+        .answer;
+    assert!(
+        matches!(signed_in, ExternalSignIn::SignedIn { .. }),
+        "{signed_in:?}"
+    );
+    let deleted = deletion
+        .await
+        .expect("deletion")
+        .expect("deleted, not an error");
+    assert!(deleted, "the product had the row");
+    assert_eq!(
+        links_of(&world, "gone").await,
+        0,
+        "no identity of the deleted provider survives"
+    );
+    assert_eq!(
+        scalar::<i64>(&world, "SELECT COUNT(*) FROM product_providers".to_owned()).await,
+        0
     );
     world.db.clone().close().await.expect("close");
     database.cleanup().await;

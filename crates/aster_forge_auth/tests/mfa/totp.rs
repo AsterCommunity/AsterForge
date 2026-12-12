@@ -235,6 +235,36 @@ pub(super) async fn re_enrolment_replaces_the_secret_only_when_confirmed(backend
     database.cleanup().await;
 }
 
+/// The confirming request replaces the recovery codes in its own transaction, on the lock the
+/// confirmation hands back (as Drive enrols): staying at the MFA stage is allowed.
+pub(super) async fn a_confirmation_and_new_recovery_codes_share_a_transaction(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = TestClock::at(T0);
+    let store = ready_store(&db, clock.clone()).await;
+    let budget = ample().await;
+    let staged = stage(&db, &store, ALICE).await;
+    let key = secret_bytes(staged.secret_base32());
+    clock.set(T0 + STEP);
+    let code = raw_code_at(&key, clock.now());
+    let codes = enrol!(store, &db, ALICE, |held| async {
+        let (held, outcome) = store.confirm_totp_in(held, &budget, &code).await?;
+        assert_eq!(outcome, SecondFactorOutcome::Accepted);
+        store
+            .replace_recovery_codes_in(held, RecoveryCodeCount::new::<3>())
+            .await
+    })
+    .expect("one transaction");
+    assert_eq!(codes.codes().len(), 3);
+    let status = store.status(ALICE).await.expect("status");
+    assert_eq!(
+        status.totp_enabled_at.map(|at| at.timestamp()),
+        Some(T0 + STEP)
+    );
+    assert_eq!(status.recovery_codes_remaining, 3);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// An envelope copied to another account, or from the pending slot to the active one, does not
 /// open: `SecretUnreadable`, never `Accepted`.
 pub(super) async fn secrets_are_bound_to_their_account_and_slot(backend: Backend) {

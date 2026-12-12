@@ -4,6 +4,10 @@
     clippy::too_many_lines,
     reason = "test code: a panic fails the test, and each scenario reads top to bottom"
 )]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test fixture tables: raw column types on purpose (#713)"
+)]
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::ddl::timestamp;

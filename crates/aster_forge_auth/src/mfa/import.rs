@@ -246,7 +246,10 @@ impl TotpImport {
             .clock
             .now_unlocked(WaitBound::NoLock)
             .map_err(TotpImportError::Clock)?;
-        let latest = now.timestamp().div_euclid(TOTP_STEP_SECONDS) + TOTP_SKEW_STEPS;
+        let latest = now
+            .timestamp()
+            .div_euclid(TOTP_STEP_SECONDS)
+            .saturating_add(TOTP_SKEW_STEPS);
         let mut seen = BTreeSet::new();
         let mut refused = Vec::new();
         let mut ready = Vec::with_capacity(records.len());

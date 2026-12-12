@@ -738,7 +738,7 @@ async fn flows_on(
 ) -> (AccountFlows<Hooks>, DeferredMailWorker<Hooks>) {
     let ready = ready_on(db, &world.clock).await;
     AccountFlows::new(
-        flow_stores(&ready, db),
+        flow_stores(&ready, db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),

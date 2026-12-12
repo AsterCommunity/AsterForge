@@ -20,11 +20,12 @@
 //! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
 //!     return Ok(SignIn::Refused);
 //! };
-//! // The product's own flow row, if it has one, at the `Flow` stage, and whether email codes are a
-//! // second factor of the account (the product's hook answers; `false` without email codes):
-//! let pending = pending.advance::<Flow>();
+//! // The product's own rows of the sign-in, if any, under the account's lock
+//! // (`pending.auth().transaction()`), and whether email codes are a second factor of the account
+//! // (the product's hook answers; `false` without email codes). Forge moves the lock order on
+//! // itself: the product passes the sign-in as it holds it.
 //! let email_codes = flows.email_codes_in(&pending).await?;
-//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget, &email_codes).await? {
+//! let signed_in = match mfa.second_factor_in(pending, input, &budget, &email_codes).await? {
 //!     SignInDecision::Completed(signed_in) => signed_in,
 //!     // A pending sign-in started: send its token in a `__Host-` cookie and ask for the code.
 //!     SignInDecision::SecondFactorNeeded(pending) => return Ok(SignIn::AskForTheCode(pending)),
@@ -40,7 +41,9 @@
 //!
 //! ```ignore
 //! // `Sessions` finds it on its connection, before the transaction:
-//! let Some(found) = sessions.find_pending(&cookie_token).await? else { return Ok(SignIn::Again) };
+//! // The request's raw `Cookie` headers: Forge picks the pending sign-in's cookie from them.
+//! let cookies = CookieHeaders::new(&cookie_headers, transport);
+//! let Some(found) = sessions.find_pending(cookies).await? else { return Ok(SignIn::Again) };
 //! // `AccountStore` locks the account, then the row, as the transaction's first statements:
 //! let ContinuedLock::Pending(pending) = accounts.continue_sign_in(txn, &found).await? else {
 //!     return Ok(SignIn::Again);
@@ -48,7 +51,7 @@
 //! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
 //! let email_codes = flows.email_codes_in(&pending).await?;
 //! let decision = mfa
-//!     .second_factor_in(pending.advance(), SecondFactorInput::Totp(&code), &budget, &email_codes)
+//!     .second_factor_in(pending, SecondFactorInput::Totp(&code), &budget, &email_codes)
 //!     .await?;
 //! ```
 //!
@@ -60,6 +63,7 @@ use chrono::{DateTime, Utc};
 use crate::SessionId;
 use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, AccountStoreError, Held};
+use crate::cookies::{Answered, CookieIntent};
 use crate::{AuthTxn, Precedes, stage};
 use factors::Factors;
 use purpose::Plan;
@@ -90,14 +94,9 @@ pub use mfa::SignInDecision;
 /// feature `mfa`, or [`NoSecondFactors::sign_in`]), at the `Mfa` stage, with the purpose's input
 /// ([`SignInPurpose`]). Dropping it completes nothing.
 ///
-/// Between the two steps a product locks its own flow row at the `Flow` stage, where
-/// [`Self::auth`] gives the transaction; before it, there is none.
-///
-/// ```compile_fail,E0599
-/// # fn pending(pending: aster_forge_auth::sign_in::PendingSignIn<'_>) {
-/// let _ = pending.auth(); // no transaction before the `Flow` stage
-/// # }
-/// ```
+/// Between the two steps the product's own SQL (its flow or credential rows) runs under the
+/// account's lock, through [`Self::auth`]; the second-factor step takes the sign-in as the
+/// product holds it and moves the lock order on itself (#704).
 ///
 /// ```compile_fail,E0277
 /// # fn copied<T: Clone>(_: &T) {}
@@ -153,8 +152,16 @@ impl<'t, S, P> PendingSignIn<'t, S, P> {
         self.held.locked_at()
     }
 
-    /// Moves forward to stage `Next` of the lock order: `Flow` for the product's flow row,
-    /// `Mfa` for the second-factor step.
+    /// The witness, for the product's own SQL under the account's lock
+    /// ([`AuthTxn::transaction`]: its credential or flow rows, say).
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, S> {
+        self.held.auth()
+    }
+
+    /// Moves forward to stage `Next` of the lock order. For Forge's stores and their tests: no
+    /// product calls it (#704); the second-factor step and the email codes take the sign-in as
+    /// the product holds it.
     pub fn advance<Next>(self) -> PendingSignIn<'t, Next, P>
     where
         S: Precedes<Next>,
@@ -192,9 +199,10 @@ impl<'t, P: SignInPurpose> PendingSignIn<'t, stage::Mfa, P> {
         purpose::Complete::needed(self.purpose, self.held).await
     }
 
-    /// The sign-in can never complete: a continued one deletes its pending row.
+    /// The sign-in can never complete: a continued one deletes its pending row and clears its
+    /// cookie.
     #[cfg(feature = "mfa")]
-    async fn abandon(self) -> Result<(), aster_forge_db::DbError> {
+    async fn abandon(self) -> Result<P::Ended, aster_forge_db::DbError> {
         purpose::Complete::abandon(self.purpose, self.held).await
     }
 }
@@ -212,15 +220,6 @@ impl<'t, S, P> PendingSignIn<'t, S, P> {
     /// The account's lock: for a step that does not complete the sign-in (mailing its code).
     pub(crate) fn into_held(self) -> Held<'t, S> {
         self.held
-    }
-}
-
-impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
-    /// The witness at the `Flow` stage, for the product's own flow row
-    /// ([`AuthTxn::transaction`]).
-    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
-    pub const fn auth(&self) -> &AuthTxn<'t, stage::Flow> {
-        self.held.auth()
     }
 }
 
@@ -326,6 +325,10 @@ mod purpose {
         /// confirmation in place, which already have their own.
         #[cfg(feature = "mfa")]
         type Needed: std::fmt::Debug;
+        /// What "sign in again" carries when the factor a sign-in waited for is gone: the
+        /// clearing of a continued sign-in's cookie; nothing for the others.
+        #[cfg(feature = "mfa")]
+        type Ended: std::fmt::Debug;
 
         /// The pending row's id of a continued sign-in, which its email codes are bound to;
         /// `None` for the others (a new session has no row yet, so no code was mailed for it).
@@ -350,14 +353,13 @@ mod purpose {
         ) -> impl Future<Output = Result<Self::Needed, aster_forge_db::DbError>> + Send;
 
         /// The sign-in can never complete (the factor it waited for is gone): a continued
-        /// sign-in deletes its pending row on `held`; nothing for the others.
+        /// sign-in deletes its pending row on `held` and clears its cookie; nothing for the
+        /// others.
         #[cfg(feature = "mfa")]
         fn abandon(
             self,
-            _held: Held<'_, stage::Mfa>,
-        ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
-            std::future::ready(Ok(()))
-        }
+            held: Held<'_, stage::Mfa>,
+        ) -> impl Future<Output = Result<Self::Ended, aster_forge_db::DbError>> + Send;
     }
 }
 
@@ -384,6 +386,8 @@ impl purpose::Complete for NewSession {
     type Done<'t> = SignedIn<'t>;
     #[cfg(feature = "mfa")]
     type Needed = crate::sessions::PendingToken;
+    #[cfg(feature = "mfa")]
+    type Ended = ();
 
     fn plan<'a>(&self, _account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match (self.factors, input) {
@@ -415,6 +419,14 @@ impl purpose::Complete for NewSession {
         )
         .await
     }
+
+    #[cfg(feature = "mfa")]
+    fn abandon(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
+    }
 }
 
 /// A sign-in continued from its pending row
@@ -427,11 +439,17 @@ impl purpose::Complete for NewSession {
 pub struct Continued {
     pending: String,
     origin: SessionOrigin,
+    /// The clearing of the sign-in's cookie, for every answer that ends it.
+    clear: CookieIntent,
 }
 
 impl Continued {
-    const fn new(pending: String, origin: SessionOrigin) -> Self {
-        Self { pending, origin }
+    const fn new(pending: String, origin: SessionOrigin, clear: CookieIntent) -> Self {
+        Self {
+            pending,
+            origin,
+            clear,
+        }
     }
 }
 
@@ -448,9 +466,12 @@ impl SignInPurpose for Continued {}
 impl purpose::Complete for Continued {
     const EMAIL_CODES: bool = true;
     type Input<'a> = SecondFactorInput<'a>;
-    type Done<'t> = SignedIn<'t>;
+    /// Signed in, and the sign-in's cookie cleared: put [`Answered::cookies`] on the response.
+    type Done<'t> = Answered<SignedIn<'t>>;
     #[cfg(feature = "mfa")]
     type Needed = ();
+    #[cfg(feature = "mfa")]
+    type Ended = CookieIntent;
 
     fn pending_row(&self) -> Option<&str> {
         Some(&self.pending)
@@ -463,9 +484,12 @@ impl purpose::Complete for Continued {
     async fn complete(
         self,
         held: Held<'_, stage::Mfa>,
-    ) -> Result<SignedIn<'_>, aster_forge_db::DbError> {
+    ) -> Result<Answered<SignedIn<'_>>, aster_forge_db::DbError> {
         crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?;
-        Ok(SignedIn::new(held, self.origin))
+        Ok(Answered::new(
+            SignedIn::new(held, self.origin),
+            vec![self.clear],
+        ))
     }
 
     #[cfg(feature = "mfa")]
@@ -477,8 +501,12 @@ impl purpose::Complete for Continued {
     }
 
     #[cfg(feature = "mfa")]
-    async fn abandon(self, held: Held<'_, stage::Mfa>) -> Result<(), aster_forge_db::DbError> {
-        Ok(crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?)
+    async fn abandon(
+        self,
+        held: Held<'_, stage::Mfa>,
+    ) -> Result<CookieIntent, aster_forge_db::DbError> {
+        crate::sessions::pending::delete(&held.auth().transaction(), &self.pending).await?;
+        Ok(self.clear)
     }
 }
 
@@ -504,6 +532,8 @@ impl purpose::Complete for InPlace {
     type Done<'t> = Reverified<'t>;
     #[cfg(feature = "mfa")]
     type Needed = ();
+    #[cfg(feature = "mfa")]
+    type Ended = ();
 
     fn plan<'a>(&self, account: &Account, input: Self::Input<'a>) -> Plan<'a> {
         match input {
@@ -552,6 +582,14 @@ impl purpose::Complete for InPlace {
 
     #[cfg(feature = "mfa")]
     fn needed(
+        self,
+        _held: Held<'_, stage::Mfa>,
+    ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
+        std::future::ready(Ok(()))
+    }
+
+    #[cfg(feature = "mfa")]
+    fn abandon(
         self,
         _held: Held<'_, stage::Mfa>,
     ) -> impl Future<Output = Result<(), aster_forge_db::DbError>> + Send {
@@ -660,18 +698,24 @@ impl NoSecondFactors {
     ///
     /// [`AccountStoreError::Database`] when confirming in
     /// place could not write the sign-in time; return it so the transaction rolls back.
-    pub async fn sign_in<'t, P: SignInPurpose>(
+    pub fn sign_in<'t, S: Precedes<stage::Mfa>, P: SignInPurpose>(
         &self,
-        pending: PendingSignIn<'t, stage::Mfa, P>,
+        pending: PendingSignIn<'t, S, P>,
         input: P::Input<'_>,
-    ) -> Result<Option<P::Done<'t>>, AccountStoreError> {
-        match pending.plan(input) {
-            Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
-            Plan::Pending(_)
-            | Plan::Totp(_)
-            | Plan::RecoveryCode(_)
-            | Plan::EmailCode(_)
-            | Plan::Refuse => Ok(None),
+    ) -> impl std::future::Future<Output = Result<Option<P::Done<'t>>, AccountStoreError>> {
+        // Forge moves to its own stage: the product passes the sign-in as it holds it.
+        // Moving before the future is built keeps one copy of it in the future; an
+        // `async fn` would keep both, and this future nests in every sign-in handler.
+        let pending = pending.advance::<stage::Mfa>();
+        async move {
+            match pending.plan(input) {
+                Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
+                Plan::Pending(_)
+                | Plan::Totp(_)
+                | Plan::RecoveryCode(_)
+                | Plan::EmailCode(_)
+                | Plan::Refuse => Ok(None),
+            }
         }
     }
 }

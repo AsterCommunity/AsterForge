@@ -3,18 +3,18 @@
 
 use crate::sessions::{SessionProof, SessionTokens, Sessions};
 use crate::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
-use crate::stage::Mfa;
 use crate::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes};
 use aster_forge_utils::time::ManualClock;
 
-use super::mail_step::{browser, mails, pending};
+use super::mail_step::{assert_clears_the_browser, browser, mails, pending};
 use super::*;
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// A session of `account` issued the real way, signed in `ago` seconds before now.
-async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof {
+pub(super) async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof {
     let now = aster_forge_db::clock::Clock::new(Arc::new(SystemClock) as Arc<dyn TimeSource>)
         .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
         .expect("now");
@@ -49,7 +49,7 @@ pub(super) async fn session_at(
             panic!("the account may sign in");
         };
         let signed_in = no_second
-            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+            .sign_in(pending, SecondFactorInput::None)
             .await?
             .expect("signed in");
         let (_, issued) = sessions.issue_in(signed_in, lifetimes).await?;
@@ -67,18 +67,44 @@ pub(super) async fn session_at(
 
 /// A sign-in whose provider vouches for `email`, an address an account has: its pending flow.
 async fn to_link(world: &World, subject: &str, email: &str) -> PendingLink {
-    match finish(world, &profile(subject, Some(email), EmailVerification::Verified)).await {
+    match finish(
+        world,
+        &profile(subject, Some(email), EmailVerification::Verified),
+    )
+    .await
+    {
         ExternalSignIn::SignInToLink { link, .. } => link,
         other => panic!("the link page, not {other:?}"),
     }
 }
 
+/// The completion's answer, its cookies checked: linked, the committed link consumed the flow and
+/// its cookie clears, as for "already linked" (the flow consumed before); "sign in again" and a
+/// rolled-back refusal leave the flow live, and its cookie.
 async fn complete(world: &World, by: &SessionProof, link: &PendingLink) -> LinkCompletion {
-    world
+    let answered = world
         .flows
         .complete_link(by, link, browser(), &"link")
         .await
-        .expect("complete")
+        .expect("complete");
+    match answered.answer {
+        LinkCompletion::Linked | LinkCompletion::AlreadyLinked => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        LinkCompletion::SignInAgain
+        | LinkCompletion::NotLinked(
+            NotLinked::IdentityTaken
+            | NotLinked::ProviderSlotTaken
+            | NotLinked::ProviderUnavailable
+            | NotLinked::DomainNotAllowed,
+        ) => assert!(answered.cookies.is_empty(), "{:?}", answered.answer),
+        // Clears once the flow is spent (`clearing.rs`), only this browser's cookie.
+        LinkCompletion::NotLinked(NotLinked::Expired) if !answered.cookies.is_empty() => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        LinkCompletion::NotLinked(NotLinked::Expired) => {}
+    }
+    answered.answer
 }
 
 /// A recent session links the identity (a notice mailed), and the repeat answers "already
@@ -153,9 +179,18 @@ async fn the_link_is_refused(backend: Backend) {
     assert_eq!(
         world
             .flows
-            .complete_link(&by, &link, BrowserProofs::new(&["other"]), &"link")
+            .complete_link(
+                &by,
+                &link,
+                CookieHeaders::new(
+                    &["__Host-aster-forge-external-sign-in-0=other"],
+                    CookieTransport::Https
+                ),
+                &"link"
+            )
             .await
-            .expect("complete"),
+            .expect("complete")
+            .answer,
         LinkCompletion::NotLinked(NotLinked::Expired)
     );
     set_policy(&world, |policy| policy.enabled = false);
@@ -228,11 +263,12 @@ async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
         LinkCompletion::SignInAgain,
         "nor an account awaiting activation's"
     );
-    world
+    let declined = world
         .flows
         .decline_link(&link, browser())
         .await
         .expect("decline");
+    assert_clears_the_browser(&declined.cookies);
     world
         .db
         .execute_sql(&format!(
@@ -257,7 +293,11 @@ async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
 async fn the_snapshot_follows_and_never_links(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("s1", Some("ivy@mail.example"), EmailVerification::Verified)).await;
+    let _created = finish(
+        &world,
+        &profile("s1", Some("ivy@mail.example"), EmailVerification::Verified),
+    )
+    .await;
     let snapshot = async || {
         world
             .db
@@ -276,7 +316,15 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
     assert_eq!(snapshot().await.as_deref(), Some("ivy@mail.example"));
     let _signed_in = finish(&world, &profile("s1", None, EmailVerification::Unverified)).await;
     assert_eq!(snapshot().await, None, "the provider reports none now");
-    let _signed_in = finish(&world, &profile("s1", Some("ivy@mail.example"), EmailVerification::Unverified)).await;
+    let _signed_in = finish(
+        &world,
+        &profile(
+            "s1",
+            Some("ivy@mail.example"),
+            EmailVerification::Unverified,
+        ),
+    )
+    .await;
     let _link = pending(&world, "s2", "ivy@mail.example").await;
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -288,7 +336,11 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
 async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("r1", Some("rita@mail.example"), EmailVerification::Verified)).await;
+    let _created = finish(
+        &world,
+        &profile("r1", Some("rita@mail.example"), EmailVerification::Verified),
+    )
+    .await;
     let rita = account_by(&world, "rita@mail.example").await;
     let review_due = |due: bool| {
         format!(

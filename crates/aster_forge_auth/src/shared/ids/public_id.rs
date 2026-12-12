@@ -72,12 +72,13 @@ impl FromStr for AccountPublicId {
     /// [`AccountPublicIdError::NotCanonical`] unless the text is exactly the lowercase hyphenated
     /// form; [`AccountPublicIdError::NotVersion4`] for a UUID of another version.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
-        let uuid = Uuid::try_parse(text).map_err(|_| AccountPublicIdError::NotCanonical)?;
         // `try_parse` also takes uppercase, simple, braced and URN forms; only the one form this
-        // type prints is accepted, so every id has exactly one text form.
-        if uuid.hyphenated().encode_lower(&mut Uuid::encode_buffer()) != text {
-            return Err(AccountPublicIdError::NotCanonical);
-        }
+        // type prints is accepted, so every id has exactly one text form. Text that does not parse
+        // at all is not that form either.
+        let uuid = Uuid::try_parse(text)
+            .ok()
+            .filter(|uuid| uuid.hyphenated().encode_lower(&mut Uuid::encode_buffer()) == text)
+            .ok_or(AccountPublicIdError::NotCanonical)?;
         Self::try_from(uuid)
     }
 }
@@ -88,14 +89,14 @@ impl fmt::Display for AccountPublicId {
     }
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl serde::Serialize for AccountPublicId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl<'de> serde::Deserialize<'de> for AccountPublicId {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;

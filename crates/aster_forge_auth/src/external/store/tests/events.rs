@@ -211,13 +211,7 @@ async fn identity_decisions_are_debug_events_without_personal_data() {
         assert_eq!(signed_in.as_str(), "provider_mismatch");
         let unlinked = with_transaction(&AuthConnection::new(&db), async |auth| -> Outcome<_> {
             identities
-                .unlink_in(
-                    hold(&accounts, auth, ALICE)
-                        .await
-                        .advance::<Identity>()
-                        .auth(),
-                    identity.id,
-                )
+                .unlink_in(hold(&accounts, auth, ALICE).await, identity.id)
                 .await
         })
         .await

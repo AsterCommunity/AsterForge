@@ -115,15 +115,6 @@ pub struct RuntimeStartupDescriptor {
     pub failure_policy: StartupPhaseFailurePolicy,
 }
 
-/// Static runtime task metadata for a registered component.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RuntimeTaskDescriptor {
-    /// Stable task name used in logs, persisted runtime payloads, or admin UI.
-    pub task_name: &'static str,
-    /// Operator-facing display name.
-    pub display_name: &'static str,
-}
-
 /// Static metadata for a registered runtime component.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RuntimeComponentDescriptor {
@@ -137,8 +128,6 @@ pub struct RuntimeComponentDescriptor {
     pub startup: Vec<RuntimeStartupDescriptor>,
     /// Registered health checks owned by this component.
     pub health_checks: Vec<HealthCheckDescriptor>,
-    /// Registered runtime tasks owned by this component.
-    pub tasks: Vec<RuntimeTaskDescriptor>,
     /// Registered shutdown phases owned by this component.
     pub shutdown: Vec<RuntimeShutdownDescriptor>,
 }
@@ -151,7 +140,6 @@ impl RuntimeComponentDescriptor {
             dependencies: Vec::new(),
             startup: Vec::new(),
             health_checks: Vec::new(),
-            tasks: Vec::new(),
             shutdown: Vec::new(),
         }
     }
@@ -539,15 +527,6 @@ impl RuntimeComponentBuilder<'_> {
                 phase_name,
                 failure_policy,
             });
-        self
-    }
-
-    /// Registers a component-owned runtime task descriptor.
-    pub fn task(&mut self, task_name: &'static str, display_name: &'static str) -> &mut Self {
-        self.descriptor_mut().tasks.push(RuntimeTaskDescriptor {
-            task_name,
-            display_name,
-        });
         self
     }
 

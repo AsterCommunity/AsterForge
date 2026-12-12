@@ -1,6 +1,7 @@
 //! The lifecycle over every state and every event: invariants that hold for each pair (not a
 //! second copy of the table), and the documentation's table, rendered from [`next`].
 
+#[cfg(feature = "invitations")]
 mod table;
 
 use std::sync::Arc;
@@ -189,6 +190,7 @@ fn events<'a>() -> Vec<Event<'a>> {
             origin: SessionOrigin::SignIn,
         },
         Event::ReleaseName { allowed: None },
+        #[cfg(feature = "invitations")]
         Event::AcceptInvitation,
     ];
     for name in [NameAfterDeletion::Reserve, NameAfterDeletion::Release] {
@@ -249,9 +251,9 @@ fn answer(need: Need<'_, '_>, choice: usize, administer: &[Permission]) -> bool 
     let permissions = [Permission::Refused, Permission::Allowed];
     match need {
         Need::MayAdminister { ask, .. } => pick(ask, administer, choice),
-        Need::MayCreate(ask)
-        | Need::MayDelete(ask)
-        | Need::MayReleaseName(ask) => pick(ask, &permissions, choice),
+        Need::MayCreate(ask) | Need::MayDelete(ask) | Need::MayReleaseName(ask) => {
+            pick(ask, &permissions, choice)
+        }
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -341,10 +343,11 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::Create { .. } => vec![AdminAction::Create],
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::AcceptInvitation
-        | Event::RemoveUnactivated { .. }
+        Event::RemoveUnactivated { .. }
         | Event::FinishAccessReview { .. }
         | Event::SignIn { .. } => Vec::new(),
+        #[cfg(feature = "invitations")]
+        Event::AcceptInvitation => Vec::new(),
     }
 }
 
@@ -405,6 +408,7 @@ fn transition_invariants(
     // Only a creation makes an account live from none, and a creation only that.
     match event {
         Event::Create { new, .. } => return creation_invariants(state, new, transition, context),
+        #[cfg(feature = "invitations")]
         Event::AcceptInvitation => return acceptance_invariants(state, transition, context),
         _ => {}
     }
@@ -615,6 +619,7 @@ fn creation_invariants(
 
 /// An invitation's acceptance makes an account live from none only, active, its address proven,
 /// a password set and nothing due: the insert, then the proof, audited once.
+#[cfg(feature = "invitations")]
 fn acceptance_invariants(state: State, transition: &Transition<'_>, context: &dyn Fn() -> String) {
     assert_eq!(state, State::Absent, "{}", context());
     let State::Live(after) = transition.state else {
@@ -760,6 +765,8 @@ fn writes_invariants(
     }
 }
 
+/// The page shows every event, so the table is checked with every one of them compiled in.
+#[cfg(feature = "invitations")]
 #[test]
 fn the_table_in_the_docs_is_the_code_s() {
     let runtime = tokio::runtime::Builder::new_current_thread()
