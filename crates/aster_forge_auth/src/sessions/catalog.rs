@@ -65,6 +65,11 @@ async fn not_cascading_into(
     table: &str,
 ) -> Result<Option<NotCascading>, DbErr> {
     let backend = db.get_database_backend();
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm \
+                  adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     let query = match backend {
         DatabaseBackend::Postgres => Statement::from_sql_and_values(
             backend,

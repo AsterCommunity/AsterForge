@@ -15,7 +15,7 @@ async fn sqlite_world() -> (aster_forge_test::database::TestDatabase, World) {
 /// Waits until the hooks locked `count` profiles: a delivery in flight reached the gate. On
 /// `SQLite` the second delivery in flight waits for the writer lock at `BEGIN IMMEDIATE` instead,
 /// so both of the worker's slots are busy once the first is at the gate.
-async fn profile_locks_reach(hooks: &Hooks, count: u32) {
+pub(super) async fn profile_locks_reach(hooks: &Hooks, count: u32) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while hooks.0.profile_locks.load(Ordering::SeqCst) < count {
         assert!(Instant::now() < deadline, "deliveries did not start");
@@ -29,25 +29,25 @@ pub(super) async fn the_worker_refuses_until_it_runs_and_after_it_ends() {
     let (database, world) = sqlite_world().await;
     let (flows, worker) = world.flows();
     assert_eq!(
-        flows.request_password_reset("a@example.com", "request"),
+        flows.request_password_reset("a@example.com", &REQUEST, "request"),
         Err(RequestRefused::WorkerStopped),
         "not started"
     );
     let running = start(worker);
     assert_eq!(
-        flows.request_password_reset("a@example.com", "request"),
+        flows.request_password_reset("a@example.com", &REQUEST, "request"),
         Ok(())
     );
     running.drain().await;
     assert_eq!(
-        flows.request_password_reset("a@example.com", "request"),
+        flows.request_password_reset("a@example.com", &REQUEST, "request"),
         Err(RequestRefused::WorkerStopped),
         "ended"
     );
     let (flows, worker) = world.flows();
     drop(worker.run(async {}));
     assert_eq!(
-        flows.request_password_reset("a@example.com", "request"),
+        flows.request_password_reset("a@example.com", &REQUEST, "request"),
         Err(RequestRefused::WorkerStopped),
         "its future dropped"
     );
@@ -67,7 +67,7 @@ pub(super) async fn the_worker_drains_on_shutdown() {
     let running = start(worker);
     for id in 1..=5 {
         flows
-            .request_password_reset(&format!("user{id}@example.com"), "request")
+            .request_password_reset(&format!("user{id}@example.com"), &REQUEST, "request")
             .expect("queued");
     }
     profile_locks_reach(&world.hooks, 1).await;
@@ -94,15 +94,15 @@ pub(super) async fn one_entry_per_waiting_address() {
     let (flows, worker) = world.flows();
     let running = start(worker);
     flows
-        .request_password_reset("user1@example.com", "request")
+        .request_password_reset("user1@example.com", &REQUEST, "request")
         .expect("queued");
     flows
-        .request_password_reset("user2@example.com", "request")
+        .request_password_reset("user2@example.com", &REQUEST, "request")
         .expect("queued");
     profile_locks_reach(&world.hooks, 1).await;
     for _ in 0..3 {
         flows
-            .request_password_reset("User3@Example.COM", "request")
+            .request_password_reset("User3@Example.COM", &REQUEST, "request")
             .expect("accepted");
     }
     gate.add_permits(10);
@@ -127,17 +127,21 @@ pub(super) async fn a_full_queue_answers_alike_and_warns_once() {
     let (flows, worker) = world.flows();
     let running = start(worker);
     flows
-        .request_password_reset("user1@example.com", "request")
+        .request_password_reset("user1@example.com", &REQUEST, "request")
         .expect("queued");
     flows
-        .request_password_reset("user2@example.com", "request")
+        .request_password_reset("user2@example.com", &REQUEST, "request")
         .expect("queued");
     profile_locks_reach(&world.hooks, 1).await;
     let logs = CapturedLogs::new();
     logs.capture(|| {
         for index in 0..aster_forge_auth::flows::DEFERRED_QUEUE_CAPACITY + 3 {
             assert_eq!(
-                flows.request_password_reset(&format!("nobody{index}@example.com"), "request"),
+                flows.request_password_reset(
+                    &format!("nobody{index}@example.com"),
+                    &REQUEST,
+                    "request"
+                ),
                 Ok(()),
                 "a full queue answers as accepted"
             );
@@ -163,16 +167,16 @@ pub(super) async fn malformed_input_is_refused() {
     let (database, world) = sqlite_world().await;
     let (flows, worker) = world.flows();
     assert_eq!(
-        flows.request_password_reset("not an address", "request"),
+        flows.request_password_reset("not an address", &REQUEST, "request"),
         Err(RequestRefused::Malformed)
     );
     let running = start(worker);
     assert_eq!(
-        flows.request_password_reset("not an address", "request"),
+        flows.request_password_reset("not an address", &REQUEST, "request"),
         Err(RequestRefused::Malformed)
     );
     assert_eq!(
-        flows.request_activation("x", "request"),
+        flows.request_activation("x", &REQUEST, "request"),
         Err(RequestRefused::Malformed),
         "too short a username"
     );
@@ -201,7 +205,7 @@ pub(super) async fn the_request_path_does_no_store_work() {
         ] {
             let started = Instant::now();
             assert_eq!(
-                flows.request_password_reset(&address, "request"),
+                flows.request_password_reset(&address, &REQUEST, "request"),
                 Ok(()),
                 "queued without the database"
             );
@@ -228,7 +232,7 @@ pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
     let (flows, worker) = world.flows_with(policy(PasswordSignIn::Disabled));
     for input in ["user1@example.com", "nobody@example.com", "not an address"] {
         assert_eq!(
-            flows.request_password_reset(input, "request"),
+            flows.request_password_reset(input, &REQUEST, "request"),
             Err(RequestRefused::Disabled),
             "{input}, no worker"
         );
@@ -236,13 +240,13 @@ pub(super) async fn password_sign_in_off_refuses_resets_at_once() {
     let running = start(worker);
     for input in ["user1@example.com", "nobody@example.com", "not an address"] {
         assert_eq!(
-            flows.request_password_reset(input, "request"),
+            flows.request_password_reset(input, &REQUEST, "request"),
             Err(RequestRefused::Disabled),
             "{input}"
         );
     }
     assert_eq!(
-        flows.request_activation("user1", "request"),
+        flows.request_activation("user1", &REQUEST, "request"),
         Err(RequestRefused::Disabled),
         "no activation either: it takes the password"
     );
@@ -264,13 +268,13 @@ pub(super) async fn a_queued_reset_is_dropped_once_password_sign_in_is_off() {
     let running = start(worker);
     for id in 1..=3 {
         flows
-            .request_password_reset(&format!("user{id}@example.com"), "request")
+            .request_password_reset(&format!("user{id}@example.com"), &REQUEST, "request")
             .expect("queued");
     }
     profile_locks_reach(&world.hooks, 1).await;
     flows.set_policy(policy(PasswordSignIn::Disabled));
     assert_eq!(
-        flows.request_password_reset("user1@example.com", "request"),
+        flows.request_password_reset("user1@example.com", &REQUEST, "request"),
         Err(RequestRefused::Disabled)
     );
     gate.add_permits(10);
@@ -302,7 +306,7 @@ pub(super) async fn refusals_log_once_per_episode() {
     let running = logs.capture(|| {
         for _ in 0..3 {
             assert_eq!(
-                flows.request_password_reset("a@example.com", "request"),
+                flows.request_password_reset("a@example.com", &REQUEST, "request"),
                 Err(RequestRefused::WorkerStopped)
             );
         }

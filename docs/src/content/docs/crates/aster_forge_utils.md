@@ -343,15 +343,13 @@ let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's
 
 - `parse_url`
 - `has_http_scheme`
-- `is_https_or_loopback_http`
 - `normalize_http_base_url`
 - `normalize_origin(origin, OriginWildcard::{Allowed, Refused})`
-- `PublicSiteOrigins`（#512）
-- `public_site_origin_for_request`
+- `PublicSiteOrigins`（#512），`PublicSiteOrigins::for_request(RequestOrigin) -> Option<PublicOrigin>`（#737）
 - `join_origin_and_path`
 - `url_with_credentials`
 
-适合 external auth callback、CORS origin、公开 base URL 等配置规范化。`PublicSiteOrigins` 是公开站点 origin 列表设置的类型：JSON 字符串数组，逐项规范化、按给出顺序去重、去掉空项，拒绝通配符和带路径的值，存储为紧凑 JSON，和原来的 `normalize_public_site_origins_config_value` 写的一样；产品声明成 `ConfigKey<PublicSiteOrigins>`。原来的 `parse_public_site_origins`、`normalize_public_site_origins_config_value` 和逐项忽略非法值的宽松读取 `runtime_public_site_origins_with` 已删除（#512）。`public_site_*` helper 只处理产品无关的 origin 解析、去重、请求 origin 匹配和 URL 拼接；产品侧仍然保留具体 config key、runtime snapshot、日志上下文和错误映射。
+适合 external auth callback、CORS origin、公开 base URL 等配置规范化。`PublicSiteOrigins` 是公开站点 origin 列表设置的类型：JSON 字符串数组，逐项规范化、按给出顺序去重、去掉空项，拒绝通配符和带路径的值，存储为紧凑 JSON，和原来的 `normalize_public_site_origins_config_value` 写的一样；产品声明成 `ConfigKey<PublicSiteOrigins>`。`for_request(&RequestOrigin)` 取请求源站命中的那个已配置 origin（默认端口和不写端口视为相同），没命中就取第一个，没配置时是 `None`；`RequestOrigin` 只由 `TrustedProxies::request_origin(peer, OriginFields { scheme, host, forwarded_proto, forwarded_host })` 产生（`scheme` 是 `net::Scheme::{Http, Https}`，监听器说的协议；转发字段只认可信代理，取最后一项），客户端地址中间件每个请求调一次并存进 extensions；答案总是配置里的某一项，伪造的 `Host` 不会被回显（#737，替代原来的 `public_site_origin_for_request`）。`PublicOrigin` 只由它产生，是邮件链接指向的 origin；接受 `http://`（运维的部署选择，比如局域网，落地页的 POST 这时明文传 token，风险由部署承担）。原来的 `parse_public_site_origins`、`normalize_public_site_origins_config_value` 和逐项忽略非法值的宽松读取 `runtime_public_site_origins_with` 已删除（#512）。`public_site_*` helper 只处理产品无关的 origin 解析、去重、请求 origin 匹配和 URL 拼接；产品侧仍然保留具体 config key、runtime snapshot、日志上下文和错误映射。
 
 URL helper 的 `field` / `label` 参数是 `&'static str`，作为错误里的字段名；失败返回
 `UtilsError::InvalidUrl { field, problem: UrlProblem }`，`problem` 说明违反的规则（`Empty`、`NotAbsolute(UrlParseProblem)`（Forge 自己的语法规则枚举，不是 `url` crate 的 `ParseError`）、

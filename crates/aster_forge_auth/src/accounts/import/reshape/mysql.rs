@@ -2,7 +2,6 @@
 //! from the catalog, so a rerun continues after any of them.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
@@ -34,19 +33,15 @@ pub(super) async fn reshape(
                 what,
             });
         }
-        let mut drop_indexes = String::new();
-        for index in &dropped {
-            let _ = write!(drop_indexes, "DROP INDEX {}, ", quoted(BACKEND, index));
-        }
-        execute(
-            conn,
-            &format!(
-                "ALTER TABLE {table} {drop_indexes}{}, {}",
+        let clauses: Vec<String> = dropped
+            .iter()
+            .map(|index| format!("DROP INDEX {}", quoted(BACKEND, index)))
+            .chain([
                 drop_columns(BACKEND, &pending.moved),
-                add_account_key(BACKEND)
-            ),
-        )
-        .await?;
+                add_account_key(BACKEND),
+            ])
+            .collect();
+        execute(conn, &format!("ALTER TABLE {table} {}", clauses.join(", "))).await?;
     }
     aster_forge_db::pause_point!("account_reshape.columns_dropped");
     if let Some(column_type) = auto_increment_type(conn, pending.users).await? {

@@ -51,7 +51,9 @@ fn row(account: &ImportedAccount) -> ActiveModel {
         email_standing: Set(Some(account.standing.as_str().to_owned())),
         email_proven_at: Set(match account.standing {
             EmailStanding::Proven { at } => Some(at),
-            _ => None,
+            EmailStanding::AwaitingActivation
+            | EmailStanding::Unchecked
+            | EmailStanding::Assumed => None,
         }),
         pending_email: Set(None),
         password_hash: Set(account.password_hash.clone()),

@@ -15,14 +15,14 @@ use aster_forge_cache::{
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
-use aster_forge_middleware::client_ip::axum::client_address;
+use aster_forge_middleware::client_ip::axum::{ClientAddressConfig, client_address};
 use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit};
 use aster_forge_middleware::rate_limit::{
     RateLimitEvent, RateLimitMetrics, RateLimitMetricsRecorder, RateLimitRejection,
     RateLimitSource, RateLimitTier,
 };
 use aster_forge_test::{redis::RedisTestContainer, suite::TestContainerSuite};
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::net::{Scheme, TrustedProxies};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use axum::{Router, body::Body, extract::ConnectInfo, middleware, routing::get};
 use http::{Request, StatusCode};
@@ -105,7 +105,7 @@ fn router(limiter: &GcraLimiter, tier: RateLimitTier) -> Router {
         .route("/", get(|| async { "called" }))
         .layer(middleware::from_fn_with_state(config, ip_rate_limit))
         .layer(middleware::from_fn_with_state(
-            TrustedProxies::default(),
+            ClientAddressConfig::new(TrustedProxies::default(), Scheme::Http),
             client_address,
         ))
 }

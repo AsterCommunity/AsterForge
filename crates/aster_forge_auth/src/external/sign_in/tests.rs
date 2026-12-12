@@ -13,7 +13,7 @@ use crate::credentials::{
 use crate::flows::EmailCodePolicy;
 use crate::flows::{
     AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::Flow;
@@ -35,22 +35,39 @@ use aster_forge_db::transaction::{TransactionRef, with_transaction};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
+use aster_forge_utils::net::TrustedProxies;
 use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::url::RequestOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
 
 use super::{
-    AccountCreation, BrowserProofs, ExternalFlows, ExternalHooks, ExternalRejection,
-    ExternalSignIn, ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
+    AccountCreation, ExternalFlows, ExternalHooks, ExternalRejection, ExternalSignIn,
+    ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
 };
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
 use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
 use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
+/// The origin of the test requests: the configured one.
+static REQUEST: std::sync::LazyLock<RequestOrigin> = std::sync::LazyLock::new(|| {
+    TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Https,
+            host: Some("accounts.example.test"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    )
+});
+
 mod callback;
+mod clearing;
 mod cookie;
 mod deletion;
 mod judged;
@@ -58,6 +75,7 @@ mod link;
 mod mail_step;
 #[cfg(feature = "database-container-tests")]
 mod race;
+mod start;
 
 /// The provider the scenarios sign in through.
 const PROVIDER: ProviderId = ProviderId::new(1);
@@ -88,6 +106,8 @@ struct State {
 struct Sent {
     kind: &'static str,
     to: String,
+    /// The public origin of the mail's link.
+    origin: Option<String>,
     link: Option<String>,
     pending: Option<String>,
 }
@@ -151,12 +171,14 @@ impl AccountHooks for Product {
             FlowMail::ExternalMailStep(step) => Sent {
                 kind: "external_mail_step",
                 to: step.to().to_owned(),
-                link: Some(step.link().expose().to_owned()),
-                pending: Some(step.pending().to_owned()),
+                origin: Some(origin_of(&step.url(LINK_PAGE))),
+                link: Some(fragment_value(&step.url(LINK_PAGE), "token")),
+                pending: Some(fragment_value(&step.url(LINK_PAGE), "pending")),
             },
             FlowMail::SignInMethodAdded(_) => Sent {
                 kind: "sign_in_method_added",
                 to: mail.recipient().to_owned(),
+                origin: None,
                 link: None,
                 pending: None,
             },
@@ -391,7 +413,8 @@ fn allowance() -> Allowance {
     .expect("allowance")
 }
 
-fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
+/// The account flows' policy, links on `origins`.
+fn flow_policy(usernames: UsernamePolicy, origins: &str) -> FlowPolicy {
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
@@ -402,9 +425,11 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
     FlowPolicy::new(
         usernames,
         PasswordSignIn::Enabled,
-        mail(),
-        mail(),
-        mail(),
+        MailPolicies {
+            password_reset: mail(),
+            activation: mail(),
+            email_change: mail(),
+        },
         #[cfg(feature = "mfa")]
         EmailCodePolicy::new(
             CodePolicy::new(
@@ -415,6 +440,7 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
             allowance(),
         ),
         allowance(),
+        origins.parse().expect("origins"),
     )
 }
 
@@ -534,7 +560,7 @@ async fn flows_on(
         stores,
         verifier,
         product.clone(),
-        flow_policy(usernames),
+        flow_policy(usernames, r#"["https://accounts.example.test"]"#),
         TaskWakeup::default(),
     );
     ExternalFlows::new(
@@ -582,11 +608,35 @@ async fn start(world: &World, provider: ProviderId) -> String {
 
 /// The callback of `state`, taken with the browser's cookies beside a stray one.
 async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
-    world
+    let answered = world
         .flows
-        .begin_callback(state, BrowserProofs::new(&["other", "browser"]))
+        .begin_callback(
+            state,
+            CookieHeaders::new(
+                &[cookie_header(&["other", "browser"]).as_str()],
+                CookieTransport::Https,
+            ),
+        )
         .await
-        .expect("callback")
+        .expect("callback");
+    if answered.answer.is_some() {
+        assert!(
+            answered.cookies.is_empty(),
+            "taking a callback clears nothing"
+        );
+    }
+    answered.answer
+}
+
+/// A request's `Cookie` header carrying an external sign-in cookie of each of `values`, in order,
+/// as browsers send them over HTTPS.
+fn cookie_header(values: &[&str]) -> String {
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| format!("__Host-aster-forge-external-sign-in-{index}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
@@ -603,13 +653,24 @@ fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthPr
     profile
 }
 
+/// The callback's answer. Every answer's cookies are checked: signed in or refused, the sign-in
+/// ended and its cookie clears; a pending flow still checks it, so it stays.
 async fn finish(world: &World, profile: &ExternalAuthProfile) -> ExternalSignIn {
     let callback = callback(world, PROVIDER).await;
-    world
+    let answered = world
         .flows
         .finish_callback(callback, profile, &"callback")
         .await
-        .expect("finish")
+        .expect("finish");
+    match answered.answer {
+        ExternalSignIn::SignedIn { .. } | ExternalSignIn::Rejected(_) => {
+            mail_step::assert_clears_the_browser(&answered.cookies);
+        }
+        ExternalSignIn::SignInToLink { .. } | ExternalSignIn::VerificationRequired { .. } => {
+            assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
+        }
+    }
+    answered.answer
 }
 
 fn set_policy(world: &World, change: impl FnOnce(&mut ProviderPolicy)) {
@@ -867,7 +928,8 @@ async fn a_linked_identity_is_judged(backend: Backend) {
                 &"callback"
             )
             .await
-            .expect("finish"),
+            .expect("finish")
+            .answer,
         ExternalSignIn::Rejected(ExternalRejection::LinkedThroughAnotherProvider)
     ));
     set_policy(&world, |policy| policy.enabled = false);
@@ -879,36 +941,8 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     database.cleanup().await;
 }
 
-/// `Debug` of the flows and their stores names the parts and nothing they hold, for hooks without
-/// `Debug` (#708): a product type holding them derives it.
-async fn debug_shows_no_state(backend: Backend) {
-    #[derive(Debug)]
-    #[expect(dead_code, reason = "a product type its derived `Debug` reads")]
-    struct Kernel {
-        stores: ExternalStores,
-        flows: ExternalFlows<Product>,
-    }
-    let (database, db) = backend.open().await;
-    let world = world_on(db).await;
-    let kernel = Kernel {
-        stores: world.flows.stores.clone(),
-        flows: world.flows.clone(),
-    };
-    let stores = "ExternalStores { identities: ExternalIdentityStore { .. }, \
-                  flows: ExternalAuthFlowStore { .. } }";
-    assert_eq!(
-        format!("{kernel:?}"),
-        format!(
-            "Kernel {{ stores: {stores}, flows: ExternalFlows {{ stores: {stores}, \
-             accounts: AccountFlows {{ .. }}, .. }} }}"
-        )
-    );
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
 async fn contract(backend: Backend) {
-    Box::pin(debug_shows_no_state(backend)).await;
+    Box::pin(start::debug_shows_no_state(backend)).await;
     Box::pin(a_vouched_address_creates_the_account(backend)).await;
     Box::pin(a_new_identity_is_judged(backend)).await;
     Box::pin(a_linked_identity_is_judged(backend)).await;
@@ -926,6 +960,21 @@ async fn contract(backend: Backend) {
     .await;
     Box::pin(cookie::the_link_page_at_the_last_microsecond(backend)).await;
     Box::pin(cookie::the_newest_cookie_is_checked(backend)).await;
+    Box::pin(cookie::a_callback_decided_after_the_deadline_starts_again(
+        backend,
+    ))
+    .await;
+    Box::pin(start::the_started_cookie_is_forges_and_each_start_names_its_own(backend)).await;
+    Box::pin(cookie::a_creation_past_the_deadline_starts_again(backend)).await;
+    Box::pin(clearing::a_replayed_callback_clears_only_a_spent_cookie(
+        backend,
+    ))
+    .await;
+    Box::pin(clearing::an_expired_login_flow_clears_its_cookie(backend)).await;
+    Box::pin(clearing::steps_that_wrote_nothing_clear_only_a_spent_flow(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -958,4 +1007,28 @@ async fn mysql_sign_in() {
         Backend::MySql,
     ))
     .await;
+}
+
+/// The test product's mail-step page.
+const LINK_PAGE: crate::flows::LinkPage = crate::flows::LinkPage::new("/auth/external/confirm");
+
+/// A link URL's origin and fragment, after checking its page.
+fn split_link(url: &str) -> (&str, &str) {
+    url.split_once("/auth/external/confirm#")
+        .expect("the origin, the page, then the fragment")
+}
+
+/// The origin of a link URL.
+fn origin_of(url: &str) -> String {
+    split_link(url).0.to_owned()
+}
+
+/// The value of `key` in a link URL's fragment.
+fn fragment_value(url: &str, key: &str) -> String {
+    split_link(url)
+        .1
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+        .expect("the key")
+        .to_owned()
 }

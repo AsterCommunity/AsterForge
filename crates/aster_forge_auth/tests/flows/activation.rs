@@ -275,7 +275,7 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
         "nor with a taken address: without activation it is not hidden"
     );
     assert_eq!(
-        flows.request_activation("alice", "request"),
+        flows.request_activation("alice", &REQUEST, "request"),
         Err(RequestRefused::Disabled),
         "no activation resend while password sign-in is off"
     );

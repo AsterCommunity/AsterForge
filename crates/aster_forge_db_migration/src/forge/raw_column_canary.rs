@@ -1,10 +1,11 @@
-//! The canary of the Forge-local raw column type entries in `clippy.toml` (#713): sea-query's
-//! `ColumnDef` builders and sea-orm-migration's `schema` shorthands, which call them.
+//! The canary of the raw column type entries in `clippy.toml`'s aster-automation managed block
+//! (#713, aster-automation v0.1.8): sea-query's `ColumnDef` builders and sea-orm-migration's
+//! `schema` shorthands, which call them.
 //!
-//! Those entries carry `allow-invalid`, so one that stops resolving (a typo, or a sea-query
-//! release that moves the method) would be dropped without a word. Each method is called here
-//! once, under its own `#[expect]`: an entry that no longer resolves leaves its expectation
-//! unfulfilled, and clippy `--all-targets -D warnings` fails.
+//! An entry that stops resolving (a sea-query or sea-orm-migration release that moves the method)
+//! would refuse nothing. Each method is called here once, under its own `#[expect]`: an entry that
+//! no longer resolves leaves its expectation unfulfilled, and clippy `--all-targets -D warnings`
+//! fails.
 
 use sea_orm_migration::prelude::{Alias, ColumnDef};
 use sea_orm_migration::schema;

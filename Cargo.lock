@@ -955,6 +955,7 @@ dependencies = [
 name = "aster_forge_middleware"
 version = "0.1.0-beta.1"
 dependencies = [
+ "actix-service",
  "actix-web",
  "aster_forge_auth",
  "aster_forge_cache",

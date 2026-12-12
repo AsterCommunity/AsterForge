@@ -132,9 +132,11 @@ fn without_literals(sql: &str) -> String {
 
 /// Whether `word` occurs in `text` as a whole word (an identifier may be quoted around it).
 fn contains_word(text: &str, word: &str) -> bool {
-    text.match_indices(word).any(|(start, _)| {
-        let before = text[..start].chars().next_back();
-        let after = text[start + word.len()..].chars().next();
+    text.match_indices(word).any(|(start, found)| {
+        let before = text.get(..start).and_then(|head| head.chars().next_back());
+        let after = text
+            .get(start.saturating_add(found.len())..)
+            .and_then(|tail| tail.chars().next());
         let boundary =
             |character: Option<char>| character.is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
         boundary(before) && boundary(after)

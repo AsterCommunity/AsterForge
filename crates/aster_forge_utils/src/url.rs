@@ -10,7 +10,7 @@ use std::cell::Cell;
 use http::Uri;
 use url::{SyntaxViolation, Url};
 
-use crate::{Result, UtilsError, net::is_loopback_host};
+use crate::{Result, UtilsError};
 
 mod credentialed;
 
@@ -174,15 +174,6 @@ pub fn has_http_scheme(url: &Url) -> bool {
 /// [`Url::parse`].
 pub fn parse_url(value: &str, field: &'static str) -> Result<Url> {
     Url::parse(value).map_err(|error| invalid(field, UrlProblem::NotAbsolute(error.into())))
-}
-
-/// Returns whether `url` is HTTPS or an HTTP loopback URL.
-///
-/// This is useful for development-friendly security checks where plain HTTP is accepted only for
-/// localhost and loopback IP addresses.
-pub fn is_https_or_loopback_http(url: &Url) -> bool {
-    url.scheme() == "https"
-        || (url.scheme() == "http" && url.host_str().is_some_and(is_loopback_host))
 }
 
 /// Parses an absolute base URL and injects raw credentials through [`Url`] setters.
@@ -438,6 +429,59 @@ pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
     })
 }
 
+/// One configured public origin, `scheme://authority` (normalized, no trailing slash), chosen
+/// for a request by [`PublicSiteOrigins::for_request`], its only constructor: the origin a mailed
+/// link points at (`aster_forge_auth`'s link mails build their URL on it).
+///
+/// A plain `http://` origin is accepted: it is the operator's deployment (a LAN install, say).
+/// The link's landing page then submits the token over cleartext HTTP, a risk the deployment
+/// owns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PublicOrigin(String);
+
+impl PublicOrigin {
+    /// The origin, `scheme://authority` without a trailing slash.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// The origin a request came in on, resolved once per request by Forge's client-address
+/// middleware with the trusted proxies ([`TrustedProxies::request_origin`](crate::net::TrustedProxies::request_origin),
+/// its only constructor): the connection's scheme and `Host`, or a trusted proxy's
+/// `X-Forwarded-Proto` / `X-Forwarded-Host`. Products read it from the request
+/// (`aster_forge_middleware::client_ip`), never build it from headers. Still the client's
+/// choice among what reaches the server: only [`PublicSiteOrigins::for_request`] reads it, to
+/// pick the configured origin it names, so it never becomes part of a URL itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RequestOrigin(Option<String>);
+
+impl RequestOrigin {
+    /// A request that names no origin (no `Host`).
+    pub(crate) const NONE: Self = Self(None);
+
+    /// The origin of `scheme` and `host`, normalized without a default port; `None` when they
+    /// name no origin.
+    pub(crate) fn of(scheme: &str, host: &str) -> Self {
+        Self(
+            normalize_origin(&format!("{scheme}://{host}"), OriginWildcard::Refused)
+                .ok()
+                .map(|origin| without_default_port(&origin).to_owned()),
+        )
+    }
+}
+
+/// `origin` without `:443` (`https`) or `:80` (`http`), as a URL's origin serializes.
+fn without_default_port(origin: &str) -> &str {
+    let default = if origin.starts_with("https://") {
+        ":443"
+    } else {
+        ":80"
+    };
+    origin.strip_suffix(default).unwrap_or(origin)
+}
+
 /// The public site origins setting: concrete origins (no wildcard, path, query or fragment),
 /// normalized, de-duplicated in the order given and stored as a JSON array of strings. Blank
 /// entries are dropped; an empty value is refused (an empty list is stored as `[]`).
@@ -469,6 +513,44 @@ impl PublicSiteOrigins {
     #[must_use]
     pub fn into_vec(self) -> Vec<String> {
         self.0
+    }
+
+    /// The configured origin `request` names, else the first one; `None` when none is
+    /// configured. Default ports compare equal to none (`https://a.test:443` is
+    /// `https://a.test`). A `Host` that names no configured origin is never echoed: the answer is
+    /// always one of these origins, as configured.
+    ///
+    /// ```
+    /// use std::net::{IpAddr, Ipv4Addr};
+    /// use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
+    /// use aster_forge_utils::url::PublicSiteOrigins;
+    ///
+    /// let origins: PublicSiteOrigins =
+    ///     r#"["https://drive.example.com", "http://192.168.1.10:8080"]"#.parse()?;
+    /// let peer = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+    /// let request = |scheme, host| {
+    ///     let fields = OriginFields {
+    ///         scheme,
+    ///         host: Some(host),
+    ///         forwarded_proto: None,
+    ///         forwarded_host: None,
+    ///     };
+    ///     TrustedProxies::default().request_origin(peer, fields)
+    /// };
+    /// let lan = origins.for_request(&request(Scheme::Http, "192.168.1.10:8080"));
+    /// assert_eq!(lan.as_ref().map(|origin| origin.as_str()), Some("http://192.168.1.10:8080"));
+    /// let forged = origins.for_request(&request(Scheme::Https, "evil.example"));
+    /// assert_eq!(forged.as_ref().map(|origin| origin.as_str()), Some("https://drive.example.com"));
+    /// assert_eq!(PublicSiteOrigins::default().for_request(&request(Scheme::Https, "a.test")), None);
+    /// # Ok::<(), aster_forge_utils::UtilsError>(())
+    /// ```
+    #[must_use]
+    pub fn for_request(&self, request: &RequestOrigin) -> Option<PublicOrigin> {
+        self.0
+            .iter()
+            .find(|origin| request.0.as_deref() == Some(without_default_port(origin)))
+            .or_else(|| self.0.first())
+            .map(|origin| PublicOrigin(origin.clone()))
     }
 }
 
@@ -503,29 +585,6 @@ impl std::fmt::Display for PublicSiteOrigins {
     }
 }
 
-/// Selects the configured public-site origin that matches the current request, falling back to the
-/// first configured origin.
-#[must_use]
-pub fn public_site_origin_for_request(
-    origins: &[String],
-    scheme: &str,
-    host: &str,
-) -> Option<String> {
-    if origins.is_empty() {
-        return None;
-    }
-
-    let request_origin =
-        normalize_origin(&format!("{scheme}://{host}"), OriginWildcard::Refused).ok();
-    if let Some(request_origin) = request_origin
-        && origins.iter().any(|origin| origin == &request_origin)
-    {
-        return Some(request_origin);
-    }
-
-    origins.first().cloned()
-}
-
 /// Joins an origin and an application path.
 #[must_use]
 pub fn join_origin_and_path(base: &str, path: &str) -> String {
@@ -542,9 +601,8 @@ pub fn join_origin_and_path(base: &str, path: &str) -> String {
 mod tests {
     use super::UrlProblem;
     use super::{
-        HttpBaseUrlOptions, OriginWildcard, PublicSiteOrigins, has_http_scheme,
-        is_https_or_loopback_http, normalize_http_base_url, normalize_origin, parse_url,
-        public_site_origin_for_request, url_with_credentials,
+        HttpBaseUrlOptions, OriginWildcard, PublicSiteOrigins, RequestOrigin, has_http_scheme,
+        normalize_http_base_url, normalize_origin, parse_url, url_with_credentials,
     };
     use crate::UtilsError;
     use percent_encoding::percent_decode_str;
@@ -879,24 +937,54 @@ mod tests {
     }
 
     #[test]
-    fn public_site_origin_for_request_prefers_matching_origin() {
-        let origins = vec![
-            "https://forge.example.com".to_string(),
-            "https://panel.example.com".to_string(),
-        ];
+    fn for_request_picks_the_named_origin_else_the_first() {
+        let origins: PublicSiteOrigins = r#"["https://forge.example.com",
+            "https://panel.example.com", "http://lan.example.com:80", "https://alt.example.com:8443"]"#
+            .parse()
+            .unwrap();
+        let pick = |scheme, host| {
+            origins
+                .for_request(&RequestOrigin::of(scheme, host))
+                .map(|origin| origin.as_str().to_owned())
+        };
 
         assert_eq!(
-            public_site_origin_for_request(&origins, "https", "panel.example.com").as_deref(),
+            pick("https", "Panel.Example.com").as_deref(),
             Some("https://panel.example.com")
         );
         assert_eq!(
-            public_site_origin_for_request(&origins, "https", "evil.example.com").as_deref(),
+            pick("https", "evil.example.com").as_deref(),
+            Some("https://forge.example.com")
+        );
+        assert_eq!(
+            pick("http", "panel.example.com").as_deref(),
+            Some("https://forge.example.com")
+        );
+        assert_eq!(
+            pick("https", "not a host").as_deref(),
+            Some("https://forge.example.com")
+        );
+        // Default ports compare equal to none, on either side; the answer is as configured.
+        assert_eq!(
+            pick("https", "panel.example.com:443").as_deref(),
+            Some("https://panel.example.com")
+        );
+        assert_eq!(
+            pick("http", "lan.example.com").as_deref(),
+            Some("http://lan.example.com:80")
+        );
+        assert_eq!(
+            pick("https", "alt.example.com:8443").as_deref(),
+            Some("https://alt.example.com:8443")
+        );
+        assert_eq!(
+            pick("https", "alt.example.com").as_deref(),
             Some("https://forge.example.com")
         );
     }
 
     #[test]
-    fn url_scheme_predicates_match_http_and_loopback_rules() {
+    fn the_http_scheme_predicate_takes_http_and_https() {
         let https = parse_url("https://example.com/callback", "callback").unwrap();
         let http_loopback = parse_url("http://127.0.0.1/callback", "callback").unwrap();
         let http_public = parse_url("http://example.com/callback", "callback").unwrap();
@@ -905,8 +993,6 @@ mod tests {
         assert!(has_http_scheme(&https));
         assert!(has_http_scheme(&http_loopback));
         assert!(!has_http_scheme(&ftp));
-        assert!(is_https_or_loopback_http(&https));
-        assert!(is_https_or_loopback_http(&http_loopback));
-        assert!(!is_https_or_loopback_http(&http_public));
+        assert!(has_http_scheme(&http_public));
     }
 }

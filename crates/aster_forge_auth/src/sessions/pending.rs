@@ -15,6 +15,7 @@ use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter a
 use sea_orm::{QueryOrder as _, QuerySelect as _, Set};
 
 use crate::accounts::entity::pending_sign_in as entity;
+use crate::cookies::{CookieHeaders, CookieIntent, CookieKind};
 
 /// How long a sign-in waits for its second factor after the first passed.
 pub const PENDING_SIGN_IN_LIFETIME: Duration = Duration::from_mins(5);
@@ -25,10 +26,15 @@ pub const PENDING_SIGN_IN_LIFETIME: Duration = Duration::from_mins(5);
 /// ([`ContinuedLock::SignInAgain`](crate::sign_in::ContinuedLock::SignInAgain)).
 pub const PENDING_SIGN_INS_KEPT: usize = 5;
 
+/// The pending sign-in's browser cookie: one per sign-in waiting, living
+/// [`PENDING_SIGN_IN_LIFETIME`], named after the sign-in's id.
+pub(crate) const PENDING_SIGN_IN: CookieKind =
+    CookieKind::new("pending-sign-in", PENDING_SIGN_IN_LIFETIME);
+
 /// A sign-in waiting for its second factor (`SignInDecision::SecondFactorNeeded`, feature
-/// `mfa`): its id, for the product's extras row, and its token, shown to the client once. Carry
-/// the token in a `__Host-` cookie bound to the browser, not in the URL or the body; the kernel
-/// keeps only its SHA-256. Its `Debug` hides the token.
+/// `mfa`): its id, for the product's extras row, and the cookie that carries its token
+/// ([`Self::cookie`]), which only that browser brings back; the kernel keeps only the token's
+/// SHA-256. Its `Debug` hides the token.
 ///
 /// **The id is no secret**: it names the sign-in for the product's extras and logs, and never
 /// stands in for the token. Only the token continues the sign-in.
@@ -46,10 +52,12 @@ impl PendingToken {
         &self.id
     }
 
-    /// The token, for the client.
+    /// The cookie that carries the token to the browser: render it with the product's
+    /// `CookieTransport` and copy it onto the response. The browser brings it back with the code
+    /// ([`Sessions::find_pending`](super::Sessions::find_pending)).
     #[must_use]
-    pub fn token(&self) -> &str {
-        &self.token
+    pub fn cookie(&self) -> CookieIntent {
+        PENDING_SIGN_IN.set(&self.id, &self.token)
     }
 }
 
@@ -73,6 +81,9 @@ pub struct PendingLookup {
     pub(crate) id: String,
     pub(crate) account: crate::AccountId,
     pub(crate) token_hash: String,
+    /// The clearing of the sign-in's cookie, which every ending answer of
+    /// `AccountStore::continue_sign_in` and the second-factor step carries.
+    pub(crate) clear: CookieIntent,
 }
 
 impl std::fmt::Debug for PendingLookup {
@@ -151,24 +162,28 @@ pub(crate) async fn start(
     Ok(pending)
 }
 
-/// The pending sign-in of `token`, read without a lock; `None` for an unknown token.
+/// The pending sign-in of one of the request's pending sign-in cookies (the last ones, newest
+/// last: the first that names a row), read without a lock on `conn`.
 pub(crate) async fn find(
     conn: &impl ConnectionTrait,
-    token: &str,
+    cookies: CookieHeaders<'_>,
 ) -> Result<Option<PendingLookup>, sea_orm::DbErr> {
-    let token_hash = hash_of(token);
-    let Some(row) = entity::Entity::find()
-        .filter(entity::Column::TokenHash.eq(token_hash.as_str()))
-        .one(conn)
-        .await?
-    else {
-        return Ok(None);
-    };
-    Ok(Some(PendingLookup {
-        id: row.id,
-        account: crate::AccountId::new(row.account_id),
-        token_hash,
-    }))
+    for cookie in cookies.of(PENDING_SIGN_IN).iter().rev() {
+        let token_hash = hash_of(cookie.value());
+        if let Some(row) = entity::Entity::find()
+            .filter(entity::Column::TokenHash.eq(token_hash.as_str()))
+            .one(conn)
+            .await?
+        {
+            return Ok(Some(PendingLookup {
+                id: row.id,
+                account: crate::AccountId::new(row.account_id),
+                token_hash,
+                clear: cookie.clear(),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 /// Locks the pending sign-in `id`, after its account's lock.

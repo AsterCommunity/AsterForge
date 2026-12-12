@@ -1,6 +1,15 @@
 //! The documentation's transition table, rendered from [`next`]: each event with its facts
 //! answered, the states grouped by what it does to them.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::let_underscore_must_use,
+    clippy::string_slice,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 

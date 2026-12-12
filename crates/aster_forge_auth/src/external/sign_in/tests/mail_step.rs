@@ -2,13 +2,36 @@
 //! started the sign-in.
 
 use super::*;
+use crate::cookies::{CookieHeaders, CookieIntent, CookieTransport};
 use crate::external::sign_in::{
-    MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
+    ExternalFlowError, MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
 };
+use crate::flows::FlowError;
+
+/// The `Cookie` header of the browser that started every sign-in of these tests (its cookie
+/// `browser`), with a stray cookie before it.
+const BROWSER: &str =
+    "__Host-aster-forge-external-sign-in-0=other; __Host-aster-forge-external-sign-in-1=browser";
+/// Another browser's `Cookie` header.
+const OTHER_BROWSER: &str = "__Host-aster-forge-external-sign-in-0=other";
 
 /// The browser that started every sign-in of these tests, with a stray cookie beside it.
-pub(super) fn browser() -> BrowserProofs<'static> {
-    BrowserProofs::new(&["other", "browser"])
+pub(super) fn browser() -> CookieHeaders<'static> {
+    CookieHeaders::new(&[BROWSER], CookieTransport::Https)
+}
+
+/// Asserts `cookies` only clear the cookie [`browser`] started the sign-in with.
+pub(super) fn assert_clears_the_browser(cookies: &[CookieIntent]) {
+    let rendered: Vec<_> = cookies
+        .iter()
+        .map(|intent| CookieTransport::Https.render(intent).as_str().to_owned())
+        .collect();
+    assert_eq!(
+        rendered,
+        [
+            "__Host-aster-forge-external-sign-in-1=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure"
+        ]
+    );
 }
 
 /// A sign-in of `subject` reporting the unverified `email`: its pending flow.
@@ -24,20 +47,45 @@ pub(super) fn mails(world: &World) -> Vec<Sent> {
     world.product.0.mails.lock().expect("mails").clone()
 }
 
+/// The ask's answer, its cookies checked: only "start again" may clear (once the flow is spent,
+/// `clearing.rs`), and only this browser's cookie.
 async fn ask(world: &World, link: &PendingLink, email: &str) -> MailStepRequest {
-    world
+    let answered = world
         .flows
-        .request_email_verification(link, browser(), email, &"ask")
+        .request_email_verification(link, browser(), email, &REQUEST, &"ask")
         .await
-        .expect("ask")
+        .expect("ask");
+    match answered.answer {
+        MailStepRequest::StartAgain if !answered.cookies.is_empty() => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        _ => assert!(answered.cookies.is_empty(), "{:?}", answered.answer),
+    }
+    answered.answer
 }
 
+/// The confirmation's answer, its cookies checked: signed in, the committed confirmation
+/// consumed the flow and its cookie clears; "sign in to link" keeps the flow live, and its cookie.
 async fn confirm(world: &World, secret: &str, link: &PendingLink) -> MailStepConfirmation {
-    world
+    let answered = world
         .flows
         .confirm_email_verification(secret, link, browser(), &"confirm")
         .await
-        .expect("confirm")
+        .expect("confirm");
+    match answered.answer {
+        MailStepConfirmation::SignedIn { .. } => assert_clears_the_browser(&answered.cookies),
+        // "Sign in to link" goes on to the link page; a refusal rolls back. The flow runs either
+        // way, and its cookie stays.
+        MailStepConfirmation::SignInToLink { .. } | MailStepConfirmation::Rejected(_) => {
+            assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
+        }
+        // Clears once the flow is spent (`clearing.rs`), only this browser's cookie.
+        MailStepConfirmation::PasteInStartingWindow if !answered.cookies.is_empty() => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        MailStepConfirmation::PasteInStartingWindow => {}
+    }
+    answered.answer
 }
 
 /// The pending flow's stored creation and expiry, in microseconds.
@@ -143,11 +191,12 @@ async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
         ),
         "nothing linked"
     );
-    world
+    let declined = world
         .flows
         .decline_link(&link, browser())
         .await
         .expect("decline");
+    assert_clears_the_browser(&declined.cookies);
     assert!(
         matches!(
             confirm(&world, &secret, &link).await,
@@ -172,12 +221,14 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
             .flows
             .request_email_verification(
                 &link,
-                BrowserProofs::new(&["other"]),
+                CookieHeaders::new(&[OTHER_BROWSER], CookieTransport::Https),
                 "fay@mail.example",
+                &REQUEST,
                 &"ask"
             )
             .await
-            .expect("ask"),
+            .expect("ask")
+            .answer,
         MailStepRequest::StartAgain
     );
     assert_eq!(
@@ -253,9 +304,15 @@ async fn the_confirmation_is_refused(backend: Backend) {
     assert!(matches!(
         world
             .flows
-            .confirm_email_verification(&secret, &link, BrowserProofs::new(&["other"]), &"c")
+            .confirm_email_verification(
+                &secret,
+                &link,
+                CookieHeaders::new(&[OTHER_BROWSER], CookieTransport::Https),
+                &"c"
+            )
             .await
-            .expect("confirm"),
+            .expect("confirm")
+            .answer,
         MailStepConfirmation::PasteInStartingWindow
     ));
     assert!(matches!(
@@ -286,11 +343,12 @@ async fn the_confirmation_is_refused(backend: Backend) {
         "the flow untouched"
     );
     set_policy(&world, |policy| policy.registration_open = true);
-    world
+    let declined = world
         .flows
         .decline_link(&link, browser())
         .await
         .expect("decline");
+    assert_clears_the_browser(&declined.cookies);
     assert!(
         matches!(
             confirm(&world, &secret, &link).await,
@@ -343,8 +401,72 @@ impl Rejection for MailStepConfirmation {
     }
 }
 
+/// The ask's link is on the configured origin the request named; with no public origin
+/// configured the ask is refused before it reads anything: the flow is not kept alive, and no
+/// link, allowance slot or mail is written.
+async fn the_ask_links_on_the_requests_origin_or_is_refused(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let link = pending(&world, "o1", "fay@mail.example").await;
+    world.flows.accounts.set_policy(flow_policy(
+        UsernamePolicy::ASCII_4_TO_16,
+        r#"["https://accounts.example.test", "https://other.example.test"]"#,
+    ));
+    let other = TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9)),
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Https,
+            host: Some("other.example.test"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    );
+    assert_eq!(
+        world
+            .flows
+            .request_email_verification(&link, browser(), "fay@mail.example", &other, &"ask")
+            .await
+            .expect("ask")
+            .answer,
+        MailStepRequest::Sent
+    );
+    assert_eq!(
+        mails(&world)[0].origin.as_deref(),
+        Some("https://other.example.test")
+    );
+    let counts = async || {
+        let mut counts = Vec::new();
+        for table in [
+            "aster_forge_auth_verification_tokens",
+            "aster_forge_auth_verification_cooldowns",
+            "aster_forge_mail_outbox",
+        ] {
+            counts.push(scalar::<i64>(&world, format!("SELECT COUNT(*) FROM {table}")).await);
+        }
+        counts
+    };
+    let (before, untouched) = (counts().await, flow_times(&world, &link).await);
+    world
+        .flows
+        .accounts
+        .set_policy(flow_policy(UsernamePolicy::ASCII_4_TO_16, "[]"));
+    assert!(matches!(
+        world
+            .flows
+            .request_email_verification(&link, browser(), "fay@mail.example", &REQUEST, &"ask")
+            .await,
+        Err(ExternalFlowError::Flow(FlowError::NoPublicOrigin))
+    ));
+    assert_eq!(flow_times(&world, &link).await, untouched);
+    assert_eq!(counts().await, before);
+    assert_eq!(mails(&world).len(), 1);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 pub(super) async fn contract(backend: Backend) {
     Box::pin(a_confirmed_mail_creates_the_account(backend)).await;
+    Box::pin(the_ask_links_on_the_requests_origin_or_is_refused(backend)).await;
     Box::pin(an_address_with_an_account_signs_in_to_link(backend)).await;
     Box::pin(the_ask_is_refused_and_limited(backend)).await;
     Box::pin(the_confirmation_is_refused(backend)).await;

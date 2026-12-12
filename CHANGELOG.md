@@ -2217,6 +2217,84 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Forge builds the URLs of mailed links, on the origin the request named (breaking,
+  `aster_forge_auth`, `aster_forge_utils`, #737)**:
+  - `LinkMail`, `ExternalStepMail` and `InvitationMail` lose `link()` (and
+    `ExternalStepMail::pending()`) and gain `url(page: LinkPage) -> String`: the public origin
+    fixed at the request, the product's page path, and the secret in the fragment (`#token=…`,
+    plus `&pending=…` for the external mail step), never in a query, a path or a `Referer`. The
+    URL carries the secret: it goes into the mail's payload, never into a log.
+  - `FlowPolicy::new` takes the product's `aster_forge_utils::url::PublicSiteOrigins` (its
+    `public_site_url` setting, maybe empty on a fresh install) as its last argument. Every call
+    that mails a link takes the request's `&aster_forge_utils::url::RequestOrigin`, which the
+    client-address middleware resolves once per request (below): `request_password_reset`, `request_activation`, `NewRegistration::request`,
+    `request_email_change`, `resend_email_change`, `issue_invitation_in` and the external sign-in's
+    `request_email_verification`. Forge picks the configured origin it names, else the first, fixes
+    it at the request (a later `set_policy` leaves a queued mail as it was), and refuses the call
+    with `RequestRefused::NoPublicOrigin` / `FlowError::NoPublicOrigin`, writing nothing, while
+    none is configured. Products answer that as their "public site URL required", and refuse to
+    save a configuration that turns on a link mail with no origin.
+  - `aster_forge_middleware::client_ip`: `ClientAddressMiddleware` (Actix) and `client_address`
+    (Axum) also store the request's `RequestOrigin` in its extensions, next to `ClientAddress`:
+    the connection's scheme and `Host`, or, from a trusted proxy only, its last
+    `X-Forwarded-Proto` / `X-Forwarded-Host` (`TrustedProxies::request_origin(peer,
+    OriginFields { scheme, host, forwarded_proto, forwarded_host })`, the type's only
+    constructor; `net::Scheme::{Http, Https}` is the listener's). The connection's scheme is the
+    listener's: Actix reads its app config's `secure()`; the Axum layer's state becomes
+    `client_ip::axum::ClientAddressConfig::new(trusted_proxies, Scheme)` (was the bare
+    `TrustedProxies`), since Axum doesn't tell a handler whether its connection is TLS. Handlers
+    read the origin with `web::ReqData<RequestOrigin>` / `Extension<RequestOrigin>`; products
+    never build it from headers (Actix `ConnectionInfo` honours forwarded headers from any
+    client).
+  - `aster_forge_utils::url`: `PublicSiteOrigins::for_request(&RequestOrigin) -> Option<PublicOrigin>`
+    replaces `public_site_origin_for_request` (default ports compare equal to none);
+    `PublicOrigin` (new) is the chosen origin. Plain
+    `http://` origins are accepted (the operator's deployment, a LAN install say; the landing
+    page's `POST` then carries the token in cleartext).
+  - `flows::LinkPage::new(path)` is the product's page, declared as a `const` (checked: one leading
+    `/`, RFC 3986 path characters only, no `?`, `#` or `%`); the page reads the fragment with
+    script and submits it with `POST`.
+  - The three link flows' `MailPolicy`s are passed as one `flows::MailPolicies { password_reset,
+    activation, email_change }` (were three positional arguments of the same type, which could be
+    swapped).
+  - Products drop their own link URL building (`public_app_url_or_path` and its relative-path
+    fallback).
+
+- **Provider URLs may be plain `http` (breaking, `aster_forge_external_auth`, `aster_forge_utils`,
+  #729)** — whether a deployment runs over `http` is the operator's choice (a self-hosted provider
+  on a LAN), so a provider's issuer, endpoints and icon URL take `http` or `https` on any host;
+  other schemes and fragments are still refused. `ExternalAuthFieldProblem::NotHttps` is gone (an
+  `ftp:` URL is `NotHttpScheme`), and `NotPathOrHttps` becomes `NotPathOrHttpUrl`.
+  `aster_forge_utils::url::is_https_or_loopback_http` is removed (no caller left; use
+  `has_http_scheme`). Microsoft's fixed `https://login.microsoftonline.com` checks are unchanged.
+
+- **Forge sets and reads its sign-in cookies through cookie intents (breaking, `aster_forge_auth`,
+  #729)** — the new `cookies` module is the one place a Forge cookie's name, value, `Max-Age` and
+  attributes are decided. A flow that sets or clears a cookie answers `Answered<T> { answer,
+  cookies: Vec<CookieIntent> }`; the product renders each intent with its `CookieTransport`
+  (`Https`, or `PlainHttp`, the operator's choice, without `Secure` and `__Host-`, so their
+  guarantees are lost) through `CookieTransport::render(&intent) -> SetCookie` and copies the
+  header onto the response, whatever the answer. Reading goes the same way: the product hands Forge
+  the request's raw `Cookie` headers (`CookieHeaders::new(&values, transport)`), and Forge picks its
+  own cookies (the newest eight of a kind, only names Forge could have written). The external
+  sign-in: `start_login` answers `Answered<LoginStart>` (`LoginStart` keeps only
+  `authorization_url`, and its `Debug` hides it; `browser_secret` and `cookie_max_age` are gone,
+  the cookie is `__Host-aster-forge-external-sign-in-<random>` for 70 minutes); `begin_callback`,
+  `describe_link`, `request_email_verification`, `complete_link`, `decline_link` and
+  `confirm_email_verification` take `CookieHeaders` instead of `BrowserProofs`; `begin_callback`,
+  `finish_callback`, `request_email_verification`, `complete_link`, `decline_link` and
+  `confirm_email_verification` answer `Answered<_>`. One clearing rule: the cookie clears when its
+  flow is consumed (from the committed step's own row, never by a read after the commit) or over
+  (expired or used, for an answer that wrote nothing); a rolled-back refusal keeps the flow live,
+  and its cookie. The pending sign-in: `PendingToken::cookie()` replaces `token()`
+  (`__Host-aster-forge-pending-sign-in-<id>`, its token as value, for `PENDING_SIGN_IN_LIFETIME`),
+  `Sessions::find_pending(CookieHeaders)` reads it (newest first), and every ending answer carries
+  its clearing: `ContinuedLock::SignInAgain(CookieIntent)`, `SignInDecision::SignInAgain(_)` (a
+  continued sign-in's intent, `()` for the others), and a continued sign-in completes into
+  `Answered<SignedIn>`. Also (#708): a callback decided after the login flow's deadline that would
+  leave a pending flow (the link page, the mail step) is `ExternalRejection::LoginExpired` and
+  writes nothing, so every pending flow starts while the cookie covers it.
+
 - **`aster_forge_auth`'s features are the combinations a product chooses (breaking, #692,
   #696)** — `tokens`, `credentials`, `verification` and `flows` merge into `accounts` (the account
   kernel): no product builds one of them alone. The features are now `password` (hashing only:

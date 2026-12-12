@@ -4,7 +4,7 @@ use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
     RedisEvictionPolicy, create_cache,
 };
-use aster_forge_middleware::client_ip::axum::client_address;
+use aster_forge_middleware::client_ip::axum::{ClientAddressConfig, client_address};
 use aster_forge_middleware::cors::axum::{RuntimeCorsConfig, runtime_cors};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
@@ -16,7 +16,10 @@ use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit}
 use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_middleware::request_id::axum::request_id;
 use aster_forge_middleware::security_headers::axum::security_headers;
-use aster_forge_utils::{net::TrustedProxies, reverse_dns::ReverseDns};
+use aster_forge_utils::{
+    net::{Scheme, TrustedProxies},
+    reverse_dns::ReverseDns,
+};
 use axum::{Router, middleware, response::IntoResponse, routing::get};
 use http::{HeaderValue, StatusCode};
 use std::{
@@ -95,7 +98,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(middleware::from_fn(security_headers))
         .layer(middleware::from_fn(request_id))
         .layer(middleware::from_fn_with_state(
-            TrustedProxies::default(),
+            ClientAddressConfig::new(TrustedProxies::default(), Scheme::Http),
             client_address,
         ));
     #[cfg(feature = "metrics")]

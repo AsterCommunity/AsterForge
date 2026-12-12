@@ -33,6 +33,8 @@ mod database_support;
 use aster_forge_auth::accounts::lifecycle::{
     AccountEvent, AdminAction, AdminChange, ExpiredRegistration, PasswordChangeDue, Permission,
 };
+#[cfg(feature = "mfa")]
+use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -47,8 +49,8 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
-    FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy, PASSWORD_RESET,
-    PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
+    FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy,
+    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
@@ -73,6 +75,7 @@ use aster_forge_mail::{MailOutboxCreate, MailSupersede, MailTemplateCode};
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_utils::time::{ManualClock, TimeSource};
+use aster_forge_utils::url::PublicSiteOrigins;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use chrono::{DateTime, Utc};
@@ -265,6 +268,11 @@ fn allowance(windows: &[(u64, u64)]) -> Allowance {
 /// Links of an hour; one new link an hour and two repeats a day (distinct periods: windows of one
 /// period would share their slots).
 fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
+    policy_on(password_sign_in, product_hooks::origins())
+}
+
+/// [`policy`] with these public origins.
+fn policy_on(password_sign_in: PasswordSignIn, origins: PublicSiteOrigins) -> FlowPolicy {
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
@@ -275,12 +283,15 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
     FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         password_sign_in,
-        mail(),
-        mail(),
-        mail(),
+        MailPolicies {
+            password_reset: mail(),
+            activation: mail(),
+            email_change: mail(),
+        },
         #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        origins,
     )
     .with_registration_window(REGISTRATION_WINDOW)
 }
@@ -464,7 +475,7 @@ impl World {
                         .find(|flow| template(*flow).as_str() == template_code)
                         .expect("a flow's template"),
                     to: text(1),
-                    link: payload["link"].as_str().unwrap_or_default().to_owned(),
+                    link: product_hooks::linked(&payload),
                     expires_at: payload["expires_at"]
                         .as_i64()
                         .map(|seconds| DateTime::from_timestamp(seconds, 0).expect("time")),
@@ -592,8 +603,10 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
     let running = start(worker);
     for (flow, identifier) in requests {
         let queued = match flow {
-            MailFlow::PasswordReset => flows.request_password_reset(identifier, "request"),
-            MailFlow::Activation => flows.request_activation(identifier, "request"),
+            MailFlow::PasswordReset => {
+                flows.request_password_reset(identifier, &REQUEST, "request")
+            }
+            MailFlow::Activation => flows.request_activation(identifier, &REQUEST, "request"),
             MailFlow::AddressTaken => panic!("a notice is queued by a registration"),
             MailFlow::EmailChange => panic!("an email change is asked for in a session"),
         };
@@ -770,6 +783,9 @@ async fn sqlite_flows() {
     email_contract(Backend::Sqlite).await;
     access_review_contract(Backend::Sqlite).await;
     worker::the_worker_refuses_until_it_runs_and_after_it_ends().await;
+    origins::every_link_points_at_the_origin_its_request_named().await;
+    origins::a_queued_link_keeps_its_origin_across_a_policy_change().await;
+    origins::no_origin_refuses_every_link_and_writes_nothing().await;
     worker::one_entry_per_waiting_address().await;
     worker::a_full_queue_answers_alike_and_warns_once().await;
     worker::malformed_input_is_refused().await;
@@ -927,10 +943,13 @@ mod losses;
 #[path = "flows/password.rs"]
 mod password;
 use password::client;
+#[path = "flows/origins.rs"]
+mod origins;
 #[path = "flows/password_others.rs"]
 mod password_others;
 #[path = "flows/product_hooks.rs"]
 mod product_hooks;
+use product_hooks::REQUEST;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
@@ -946,3 +965,15 @@ mod stack;
 mod unactivated;
 #[path = "flows/worker.rs"]
 mod worker;
+
+/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
+/// and valued as Forge set it.
+#[cfg(feature = "mfa")]
+fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
+    let set = CookieTransport::Https.render(&pending.cookie());
+    set.as_str()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}

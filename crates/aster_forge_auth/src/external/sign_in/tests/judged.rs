@@ -87,7 +87,7 @@ pub(super) async fn the_creation_judges_again(backend: Backend) {
     set_policy(&world, |policy| policy.registration_open = false);
     release.notify_one();
     assert!(matches!(
-        create.await.expect("create").expect("an answer"),
+        create.await.expect("create").expect("an answer").answer,
         ExternalSignIn::Rejected(ExternalRejection::ProviderChanged)
     ));
     assert!(
@@ -141,7 +141,12 @@ pub(super) async fn a_taken_address_is_judged_again(backend: Backend) {
             });
         }
         paused.release();
-        let answer = create.join().await.expect("create").expect("an answer");
+        let answer = create
+            .join()
+            .await
+            .expect("create")
+            .expect("an answer")
+            .answer;
         let expected = if close_domains {
             matches!(
                 answer,
