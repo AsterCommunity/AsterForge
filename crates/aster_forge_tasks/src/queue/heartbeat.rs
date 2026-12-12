@@ -24,12 +24,6 @@ pub enum TaskHeartbeatOutcome {
     CancellationRequested,
 }
 
-impl From<bool> for TaskHeartbeatOutcome {
-    fn from(renewed: bool) -> Self {
-        if renewed { Self::Renewed } else { Self::Lost }
-    }
-}
-
 /// Product storage adapter used by the generic heartbeat loop.
 #[async_trait::async_trait]
 pub trait TaskHeartbeatStore: Send + Sync {

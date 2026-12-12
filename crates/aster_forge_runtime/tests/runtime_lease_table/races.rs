@@ -46,11 +46,12 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
         RuntimeLeaseAcquire::Acquired { generation: 1 }
     );
     let at = now + chrono::Duration::milliseconds(500);
-    assert!(
+    assert_eq!(
         store
             .renew(&fence("node-a", 1), at, at + chrono::Duration::seconds(1))
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     guarded_write(&store, db, &fence("node-a", 1), 1)
         .await
@@ -71,11 +72,12 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
             current: Some(2)
         }
     ));
-    assert!(
-        !store
+    assert_eq!(
+        store
             .renew(&fence("node-a", 1), later, later)
             .await
             .expect("renew"),
+        FencedWrite::Fenced,
         "a stale generation cannot renew"
     );
     guarded_write(&store, db, &fence("node-b", 2), 3)
@@ -89,8 +91,8 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
         .release(&fence("node-b", 2), later)
         .await
         .expect("release");
-    assert!(
-        !store
+    assert_eq!(
+        store
             .renew(
                 &fence("node-b", 2),
                 later,
@@ -98,6 +100,7 @@ pub(super) async fn assert_generations_and_stale_writes(db: &DatabaseConnection)
             )
             .await
             .expect("renew"),
+        FencedWrite::Fenced,
         "a released lease is not renewable"
     );
     assert_eq!(
