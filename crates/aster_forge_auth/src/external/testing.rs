@@ -4,6 +4,11 @@
 //! `database-container-tests`), the migrated stores, the accounts identities belong to, and
 //! hand-set clocks.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Arc;
 
 use crate::accounts::{AccountLock, AccountStore, Held};
@@ -136,11 +141,6 @@ pub(crate) const ACCOUNTS: std::ops::RangeInclusive<i64> = 1..=9;
 
 /// A live account for each of `ids` that has no row yet, written with its id as the account
 /// import writes it (`user<id>`), so the identities' key to the account table holds.
-#[expect(
-    clippy::wildcard_enum_match_arm,
-    reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm adds \
-              later takes, which `match_same_arms` keeps from being listed twice"
-)]
 pub(crate) async fn seed_accounts(
     db: &impl ConnectionTrait,
     ids: impl IntoIterator<Item = i64>,
