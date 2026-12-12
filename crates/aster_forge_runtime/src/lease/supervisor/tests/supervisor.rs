@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::lease::supervisor::{
-    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
+    FencedWrite, RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
     RuntimeLeaseOwner, RuntimeLeaseStore, runtime_lease_expires_at,
 };
 use aster_forge_utils::id::RuntimeId;
@@ -45,7 +45,7 @@ struct TestLeaseRow {
 
 /// Scripted behavior for the next renewal call.
 enum RenewStep {
-    Return(Result<bool, TestLeaseError>),
+    Return(Result<FencedWrite, TestLeaseError>),
     /// Waits on the (paused) runtime clock, then renews normally.
     Delay(Duration),
     /// Never returns, like a renewal blocked on a locked database.
@@ -155,7 +155,11 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
         }
     }
 
-    async fn renew(&self, fence: &RuntimeLeaseFence, ttl: Duration) -> Result<bool, Self::Error> {
+    async fn renew(
+        &self,
+        fence: &RuntimeLeaseFence,
+        ttl: Duration,
+    ) -> Result<FencedWrite, Self::Error> {
         self.renewals.fetch_add(1, Ordering::SeqCst);
         let step = self.renew_steps.lock().await.pop_front();
         let blocked = matches!(step, Some(RenewStep::BlockThread(_)));
@@ -178,9 +182,9 @@ impl RuntimeLeaseStore for Arc<TestLeaseStore> {
                 if blocked {
                     self.blocked_successes.fetch_add(1, Ordering::SeqCst);
                 }
-                Ok(true)
+                Ok(FencedWrite::Applied)
             }
-            _ => Ok(false),
+            _ => Ok(FencedWrite::Fenced),
         }
     }
 
@@ -322,7 +326,9 @@ async fn supervisor_stays_standby_when_another_owner_holds_the_lease() {
 #[tokio::test(start_paused = true)]
 async fn supervisor_stops_workload_when_renewal_loses_ownership() {
     let store = Arc::new(TestLeaseStore::default());
-    store.script_renewals([RenewStep::Return(Ok(false))]).await;
+    store
+        .script_renewals([RenewStep::Return(Ok(FencedWrite::Fenced))])
+        .await;
     let log = WorkloadLog::default();
     let shutdown = CancellationToken::new();
     let started = Instant::now();
@@ -787,11 +793,12 @@ async fn test_store_hands_over_a_released_lease_whatever_the_claimant_clock() {
         store.try_acquire(claim(&node_b)).await.expect("acquire"),
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
-    assert!(
-        !store
+    assert_eq!(
+        store
             .renew(&fence_a, Duration::from_secs(30))
             .await
             .expect("renew"),
+        FencedWrite::Fenced,
         "A's late renewal cannot revive the lease"
     );
 }
