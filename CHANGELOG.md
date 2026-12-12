@@ -7423,6 +7423,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **Client address resolution reads IPv4-mapped peers and hops as IPv4 (`aster_forge_utils`,
+  breaking, #748)** — on a dual-stack listener an IPv4 proxy arrives as `::ffff:10.0.0.5`, which
+  did not match a `10.0.0.0/8` entry: its `X-Forwarded-For` chain was ignored and every client
+  behind it resolved to the proxy, sharing one rate-limit bucket and backoff source.
+  `TrustedProxies::client_address` and `contains` now compare the peer and every hop with
+  `IpAddr::to_canonical()`, and `ClientAddress` always holds the canonical form. An entry inside
+  `::ffff:0:0/96` could then never match, so `TrustedProxies::parse` refuses it with the new
+  `TrustedProxyError::Ipv4Mapped { position }`: write it as IPv4. Nothing untrusted gained trust
+  before (the failure was closed).
+
 - **`aster_forge_webdav`: the actix body readers classify a transport overflow like the Axum
   adapter (#688)** — `ensure_empty_body` reported actix's `PayloadError::Overflow` as `ReadFailed`
   and now reports `BodyNotAllowed` (that limit only trips on body data);

@@ -317,6 +317,7 @@ if let Some(rejection) = limiter.check("User@Example.com").await {
 解析规则（`TrustedProxies::client_address`）：
 
 - peer 不是可信代理时，peer 就是客户端，header 一律不读。
+- peer 和每一跳都先规范化：IPv4 映射的 IPv6 地址（双栈监听上的 `::ffff:10.0.0.5`）按 IPv4 比较、按 IPv4 返回（#748）。
 - peer 是可信代理时，从右向左读 `X-Forwarded-For`（多行按顺序拼成一条链），跳过可信代理，第一个不可信的一跳是客户端；支持裸 IPv4/IPv6 和 `IPv4:port`、`[IPv6]:port`。任一行不是可见 ASCII 或为空白、链里有非法值、或整条链都是可信代理时，回退到 peer。`Forwarded` 从不读。
 - 没有连接对端（Unix socket；Axum 没用 `into_make_service_with_connect_info`）时中间件回 500 并记 ERROR：没有可计数、可审计的客户端，一个共用的兜底地址会让所有客户端进同一个限流桶和同一个退避来源。
 
