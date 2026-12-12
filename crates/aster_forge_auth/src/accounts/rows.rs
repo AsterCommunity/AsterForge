@@ -6,7 +6,7 @@
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
+use aster_forge_db::lock::{Inserted, KeyOrdered, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
 #[cfg(feature = "external")]
@@ -15,8 +15,8 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{
-    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QuerySelect as _,
-    QueryTrait as _, Select, Set,
+    ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, QueryFilter as _,
+    QuerySelect as _, QueryTrait as _, Select, Set,
 };
 
 use super::error::{AccountStoreError, Result};
@@ -193,16 +193,11 @@ pub(in crate::accounts) async fn live_id_named(
 /// Deletes the row of the live account `id` for good: the removal of an account that never
 /// activated, which holds its lock and judged it under the lock. Whether it deleted the row.
 pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId) -> Result<bool> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: auth store, #585: the never-activated account's row by id under its account lock"
-    )]
-    let removed = Entity::delete_many()
-        .filter(Column::Id.eq(id.get()))
-        .filter(Column::DeletedAt.is_null())
-        .exec(txn)
-        .await?
-        .rows_affected;
+    // The row by its key, under the account's lock, still live (#543, #585).
+    let removed = KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .recheck(Condition::all().add(Column::DeletedAt.is_null()))
+        .delete(txn)
+        .await?;
     Ok(removed == 1)
 }
 
@@ -401,20 +396,21 @@ pub(crate) async fn set_session_version(
     version: i64,
     now: DateTime<Utc>,
 ) -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-    )]
-    Entity::update_many()
-        .col_expr(Column::SessionVersion, Expr::value(version))
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::Id.eq(id.get()))
-        .exec(txn)
+    // The row by its key, under the account's lock (#543).
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .update(txn, |update| {
+            update
+                .col_expr(Column::SessionVersion, Expr::value(version))
+                .col_expr(Column::UpdatedAt, Expr::value(now))
+        })
         .await?;
     Ok(())
 }
 
-/// Replaces the hash of the live account `id` if it still is `old`.
+/// Replaces the hash of the live account `id` if it still is `old`. #543's one-row exemption: one
+/// conditional statement by the account's full primary key, fenced on the old hash, on a pool
+/// connection outside any transaction (the rehash stays one conditional update, never a read then
+/// a write), so it holds no lock beyond its own statement.
 pub(super) async fn replace_hash(
     conn: &impl ConnectionTrait,
     id: AccountId,
@@ -423,7 +419,7 @@ pub(super) async fn replace_hash(
 ) -> Result<bool> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
+        reason = "#543 one-row exemption: one account row by its full primary key, fenced on the old hash, a single statement outside any transaction"
     )]
     let updated = Entity::update_many()
         .col_expr(Column::PasswordHash, Expr::value(new.as_str()))
