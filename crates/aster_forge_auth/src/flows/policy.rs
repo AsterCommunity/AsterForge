@@ -189,7 +189,7 @@ impl FlowPolicy {
         self
     }
 
-    /// This policy with another invitation lifetime ([`DEFAULT_INVITATION_LIFETIME`] otherwise):
+    /// This policy with another invitation lifetime (seven days otherwise):
     /// how long an invitation, and its link, wait for the invitee. An issue takes the lifetime
     /// of the policy at its moment; a later change leaves the end it was given.
     #[must_use]
