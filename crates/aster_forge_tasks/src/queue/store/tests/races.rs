@@ -175,8 +175,14 @@ async fn a_fence_holds_off_reclaims_and_cancellations(backend: Backend) {
         matches!(&canceled, Applied::Written { task, .. } if matches!(task.state.phase, TaskPhase::Canceling { .. })),
         "{canceled:?}"
     );
-    let after = other
+    // Now `Canceling` with an ended lease: the cancellation consumer's to finish, not a lane's.
+    let lane_claim = other
         .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim");
+    assert!(lane_claim.is_empty(), "{lane_claim:?}");
+    let after = other
+        .claim_cancellations(&namespace, &["render"], 1, LeaseTtl::secs::<60>())
         .await
         .expect("claim")
         .into_tasks();
