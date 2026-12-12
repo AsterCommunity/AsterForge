@@ -267,13 +267,13 @@ pub(super) async fn a_pending_insert_reads_the_clock_after_the_insert(backend: B
     let inserted = scenario.arm("external_auth_flows.inserted").expect("arm");
     let holder = scenario.spawn("holder", {
         let (store, origin, flow) = (store.clone(), origin.clone(), flow.clone());
-        async move { insert_pending(&holder_db, &store, &origin, &flow, true).await }
+        async move { insert_pending(&holder_db, &store, &origin, &flow, Then::RollBack).await }
     });
     let holder_paused = inserted.reached().await.expect("the holder inserted");
     let session = Session::of(&waiter_db).await.unwrap().expect("not SQLite");
     let waiter = scenario.spawn("waiter", {
         let (origin, flow) = (origin.clone(), flow.clone());
-        async move { insert_pending(&waiter_db, &waiting, &origin, &flow, false).await }
+        async move { insert_pending(&waiter_db, &waiting, &origin, &flow, Then::Commit).await }
     });
     let mut waiter = tokio::spawn(waiter.join());
     wait_for_lock_waiter(&db, &[session], &mut waiter, "insert waits").await;

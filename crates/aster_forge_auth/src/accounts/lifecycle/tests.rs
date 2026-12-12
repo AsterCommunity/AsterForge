@@ -219,13 +219,18 @@ fn answered<'a>(state: State, event: &Event<'a>) -> Vec<Event<'a>> {
             .any(|facts| facts.allowed == Some(Permission::Refused)),
         _ => false,
     };
+    let administer: &[Permission] = if declined_before {
+        &[Permission::Allowed]
+    } else {
+        &[Permission::Refused, Permission::Allowed]
+    };
     let mut out = Vec::new();
     for choice in 0.. {
         let mut answered = event.clone();
         let Decision::Need(need) = next(state, &mut answered) else {
             panic!("{state:?}: {event:?} asked, then didn't");
         };
-        if !answer(need, choice, declined_before) {
+        if !answer(need, choice, administer) {
             break;
         }
         out.push(answered);
@@ -233,8 +238,9 @@ fn answered<'a>(state: State, event: &Event<'a>) -> Vec<Event<'a>> {
     out
 }
 
-/// Answers `need` with its `choice`-th value; `false` when it has fewer.
-fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
+/// Answers `need` with its `choice`-th value (`administer`: the product's answers to explore for
+/// an administrator's change); `false` when it has fewer.
+fn answer(need: Need<'_, '_>, choice: usize, administer: &[Permission]) -> bool {
     fn pick<T: Copy>(ask: Ask<'_, T>, values: &[T], choice: usize) -> bool {
         let Some(&value) = values.get(choice) else {
             return false;
@@ -244,13 +250,10 @@ fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
     }
     let permissions = [Permission::Refused, Permission::Allowed];
     match need {
-        Need::MayAdminister { ask, .. } if declined_before => {
-            pick(ask, &[Permission::Allowed], choice)
+        Need::MayAdminister { ask, .. } => pick(ask, administer, choice),
+        Need::MayCreate(ask) | Need::MayDelete(ask) | Need::MayReleaseName(ask) => {
+            pick(ask, &permissions, choice)
         }
-        Need::MayAdminister { ask, .. }
-        | Need::MayCreate(ask)
-        | Need::MayDelete(ask)
-        | Need::MayReleaseName(ask) => pick(ask, &permissions, choice),
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -416,11 +419,7 @@ fn transition_invariants(
     }
     if matches!(transition.state, State::Deleted(_)) && matches!(state, State::Live(_)) {
         assert!(matches!(event, Event::Delete { .. }), "{}", context());
-        assert!(
-            matches!(effects.end, End::MarkDeleted { .. }),
-            "{}",
-            context()
-        );
+        assert!(matches!(effects.end, End::MarkDeleted(_)), "{}", context());
     }
     // Only an event the owner makes in a session carries that session over: the end of the
     // access review in the session the reset opened; and it always does, so its other sessions,
@@ -446,16 +445,9 @@ fn transition_invariants(
     }
     // The end matches the state after it.
     match effects.end {
-        End::MarkDeleted { release_name } => assert_eq!(
-            transition.state,
-            State::Deleted(if release_name {
-                DeletedName::Released
-            } else {
-                DeletedName::Reserved
-            }),
-            "{}",
-            context()
-        ),
+        End::MarkDeleted(name) => {
+            assert_eq!(transition.state, State::Deleted(name), "{}", context());
+        }
         End::Remove => assert_eq!(transition.state, State::Absent, "{}", context()),
         End::ReleaseName => assert_eq!(
             transition.state,

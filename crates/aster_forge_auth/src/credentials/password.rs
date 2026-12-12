@@ -113,6 +113,9 @@ impl PasswordHashRuntime {
             .acquire_owned()
             .await
             .map_err(|_| PasswordWorkError::Closed)?;
+        // A test parks a job here, the permit held: the budget is full while it waits.
+        #[cfg(feature = "accounts")]
+        aster_forge_db::pause_point!("password_hash.permit_acquired");
         Ok(permit)
     }
 
@@ -217,12 +220,6 @@ impl PasswordHashRuntime {
         .await
         .map_err(|_| PasswordWorkError::Worker)?
         .map_err(PasswordWorkError::from)
-    }
-
-    /// The execution budget, so tests can saturate it and observe which paths queue for a hash.
-    #[cfg(all(test, feature = "accounts"))]
-    pub(crate) fn budget_for_tests(&self) -> Arc<Semaphore> {
-        Arc::clone(&self.semaphore)
     }
 
     async fn verify_with_permit(

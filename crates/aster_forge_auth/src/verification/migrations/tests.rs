@@ -19,15 +19,39 @@ use crate::verification::cooldown::entity as cooldown;
 use crate::verification::store::entity;
 use crate::verification::{CooldownStore, VerificationTokenStore};
 
+/// Every token column, in table order.
+const COLUMNS: &[&str] = &[
+    names::SUBJECT,
+    names::PURPOSE,
+    names::KIND,
+    names::TOKEN_HASH,
+    names::TARGET,
+    names::BINDING,
+    names::ATTEMPTS_LEFT,
+    names::ISSUE_ID,
+    names::ISSUED_AT,
+    names::EXPIRES_AT,
+    names::CONSUMED_AT,
+];
+
+/// Every cooldown column, in table order.
+const COOLDOWN_COLUMNS: &[&str] = &[
+    names::SUBJECT_DIGEST,
+    names::PURPOSE,
+    names::PERIOD_SECS,
+    names::SLOT,
+    names::AVAILABLE_AT,
+];
+
 /// The entities carry their names as literals; the frozen entries use [`names`]. They agree.
 #[test]
 fn the_entities_use_the_migration_names() {
     let table = TableSpec::of::<entity::Entity>();
     assert_eq!(table.table(), names::TABLE);
-    assert_eq!(table.columns(), names::COLUMNS, "in table order");
+    assert_eq!(table.columns(), COLUMNS, "in table order");
     let table = TableSpec::of::<cooldown::Entity>();
     assert_eq!(table.table(), names::COOLDOWN_TABLE);
-    assert_eq!(table.columns(), names::COOLDOWN_COLUMNS, "in table order");
+    assert_eq!(table.columns(), COOLDOWN_COLUMNS, "in table order");
 }
 
 /// The set is the auth domain's, both stores belong to it, and its entry names are a persistent

@@ -36,7 +36,7 @@ pub(super) fn assert_clears_the_browser(cookies: &[CookieIntent]) {
 
 /// A sign-in of `subject` reporting the unverified `email`: its pending flow.
 pub(super) async fn pending(world: &World, subject: &str, email: &str) -> PendingLink {
-    match finish(world, &profile(subject, Some(email), false)).await {
+    match finish(world, &profile(subject, Some(email), Unverified)).await {
         ExternalSignIn::VerificationRequired { link, .. } => link,
         other => panic!("the mail step, not {other:?}"),
     }
@@ -146,7 +146,7 @@ async fn a_confirmed_mail_creates_the_account(backend: Backend) {
         assert!(!has_password(&world, account.id()).await);
         assert!(
             matches!(
-                finish(&world, &profile(subject, None, false)).await,
+                finish(&world, &profile(subject, None, Unverified)).await,
                 ExternalSignIn::SignedIn {
                     how: SignedInHow::Linked,
                     ..
@@ -186,7 +186,7 @@ async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
     ));
     assert!(
         matches!(
-            finish(&world, &profile("o1", None, false)).await,
+            finish(&world, &profile("o1", None, Unverified)).await,
             ExternalSignIn::VerificationRequired { .. }
         ),
         "nothing linked"

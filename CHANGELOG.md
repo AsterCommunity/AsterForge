@@ -2256,6 +2256,26 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   transaction, holding `SQLite`'s writer lock throughout); a failure keeps the batches committed
   before it.
 
+- **auth's public surface: test-only items out of production files, pages as `CursorPage`, enums for
+  bool parameters (breaking, `aster_forge_auth`, #612, #728, #687)**:
+  - Pages: `ExternalIdentityStore::list_for_account` returns
+    `aster_forge_api::CursorPage<ExternalIdentity, IdentityCursor>` (`IdentityPage` removed).
+    `AccountStore::page_deleted_in(conn, limit, cursor) -> DeletedPage` becomes
+    `page_deleted(limit, cursor) -> CursorPage<DeletedEntry, DeletedCursor>`: the total and the page
+    are read in one read-only snapshot on the store's own connection, and an unreadable row holds
+    its place as `DeletedEntry::Unreadable` (was a separate `unreadable` list).
+  - Enums for bool parameters: `AccountHooks::account_recovered_in` takes
+    `flows::ResetCredentials::{Kept, Removed}` (was `credentials_removed: bool`), and
+    `ResetDone::credentials()` replaces `credentials_removed()`. `clippy.toml` sets
+    `max-fn-params-bools = 0` (#687's last sites).
+  - Clock errors keep their source: `MfaStoreError::Clock` and `VerificationStoreError::Clock` carry
+    the `TimestampProblem` (were unit variants).
+  - `CodePolicy::not_after` is removed (build the policy with a capped `Lifetime`), and
+    `CodePolicy::ttl()` is renamed `lifetime()`.
+  - No test-only item in a production file any more (#490): the hashing budget is held in tests
+    through a pause point (`password_hash.permit_acquired`) instead of a read-back of the
+    semaphore, and the schema tests' column lists and entity tables live in the test modules.
+
 - **Forge builds the URLs of mailed links, on the origin the request named (breaking,
   `aster_forge_auth`, `aster_forge_utils`, #737)**:
   - `LinkMail`, `ExternalStepMail` and `InvitationMail` lose `link()` (and

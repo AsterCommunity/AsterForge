@@ -8,14 +8,14 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
-use super::super::error::Result;
+use super::super::error::{Result, VerificationStoreError};
 use super::super::policy::Lifetime;
 use super::super::secret::{IssueId, LinkSecret};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
     FoundLink, Issue, IssuedLink, LINK, LinkPlan, VerificationRecord, VerificationTokenStore,
-    check_holder, clock_error, database, ensure_locked, expiry, key, live, lock_existing,
-    log_consumed, record, token, write_issue,
+    check_holder, database, ensure_locked, expiry, key, live, lock_existing, log_consumed, record,
+    token, write_issue,
 };
 use crate::AuthTxn;
 use crate::stage::{Holder, Token};
@@ -55,7 +55,7 @@ impl VerificationTokenStore {
         let now = self
             .clock
             .now_unlocked(WaitBound::NoLock)
-            .map_err(clock_error)?;
+            .map_err(VerificationStoreError::Clock)?;
         let repeat = row.is_some_and(|row| self.mails_again(&row, purpose, subject, target, now));
         Ok(LinkPlan {
             purpose: purpose.clone(),
@@ -123,7 +123,10 @@ impl VerificationTokenStore {
         let db = &txn.transaction();
         aster_forge_db::pause_point!("verification_tokens.mail");
         let ensured = ensure_locked(db, purpose, subject).await?;
-        let now = self.clock.now(&ensured).map_err(clock_error)?;
+        let now = self
+            .clock
+            .now(&ensured)
+            .map_err(VerificationStoreError::Clock)?;
         if self.mails_again(&ensured, purpose, subject, target, now) {
             aster_forge_logging::debug!(
                 purpose = purpose.as_str(),
@@ -207,7 +210,7 @@ impl VerificationTokenStore {
         let now = self
             .clock
             .now_unlocked(WaitBound::NoLock)
-            .map_err(clock_error)?;
+            .map_err(VerificationStoreError::Clock)?;
         Ok(row.filter(|row| live(row, now)).map(|row| FoundLink {
             purpose: purpose.clone(),
             subject: VerificationSubject::stored(row.subject),
@@ -236,7 +239,10 @@ impl VerificationTokenStore {
             log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         };
-        let now = self.clock.now(&row).map_err(clock_error)?;
+        let now = self
+            .clock
+            .now(&row)
+            .map_err(VerificationStoreError::Clock)?;
         let row = row.into_row();
         if !(row.kind == LINK && row.issue_id == found.issue_id.as_str() && live(&row, now)) {
             log_consumed(&found.purpose, LINK, "rejected");

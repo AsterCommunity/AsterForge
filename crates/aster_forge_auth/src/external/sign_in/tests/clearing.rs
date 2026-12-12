@@ -44,7 +44,7 @@ pub(super) async fn a_replayed_callback_clears_only_a_spent_cookie(backend: Back
         .flows
         .finish_callback(
             callback,
-            &profile("r1", Some("ray@mail.example"), false),
+            &profile("r1", Some("ray@mail.example"), Unverified),
             &"cb",
         )
         .await
@@ -79,7 +79,7 @@ pub(super) async fn a_replayed_callback_clears_only_a_spent_cookie(backend: Back
         .flows
         .finish_callback(
             callback,
-            &profile("r2", Some("rex@corp.example"), true),
+            &profile("r2", Some("rex@corp.example"), Verified),
             &"cb",
         )
         .await
@@ -193,7 +193,7 @@ pub(super) async fn steps_that_wrote_nothing_clear_only_a_spent_flow(backend: Ba
 
     // The link page.
     let owner = account_by(&world, "user4@example.com").await;
-    let to_link = match finish(&world, &profile("p2", Some("user4@example.com"), true)).await {
+    let to_link = match finish(&world, &profile("p2", Some("user4@example.com"), Verified)).await {
         ExternalSignIn::SignInToLink { link, .. } => link,
         other => panic!("the link page, not {other:?}"),
     };

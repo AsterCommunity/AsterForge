@@ -269,19 +269,12 @@ impl<H: AccountHooks> Inner<H> {
                 }
             }
             match effects.end {
-                End::MarkDeleted { release_name } => {
-                    let name = if release_name {
-                        DeletedName::Released
-                    } else {
-                        DeletedName::Reserved
-                    };
+                End::MarkDeleted(name) => {
                     if expected != State::Deleted(name) {
                         return Err(FlowError::LifecycleMismatch);
                     }
                     Ok(Executed::Deleted(
-                        self.accounts
-                            .mark_deleted_in(identity, release_name)
-                            .await?,
+                        self.accounts.mark_deleted_in(identity, name).await?,
                     ))
                 }
                 End::Keep | End::ReleaseHold => {

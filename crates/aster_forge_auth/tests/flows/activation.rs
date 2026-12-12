@@ -2,7 +2,7 @@
 
 use aster_forge_auth::flows::{Activation, FlowError};
 
-use super::registration::{NotRegistered, PASSWORD, find, register_as, registered};
+use super::registration::{NotRegistered, PASSWORD, Product, find, register_as, registered};
 use super::*;
 
 fn source() -> aster_forge_utils::net::ClientAddress {
@@ -262,14 +262,28 @@ pub(super) async fn password_sign_in_off_activates_without_a_sign_in(backend: Ba
     flows.set_policy(policy(PasswordSignIn::Disabled));
     assert!(
         matches!(
-            register_as(&world, &flows, "bobby", "bobby@example.com", false).await,
+            register_as(
+                &world,
+                &flows,
+                "bobby",
+                "bobby@example.com",
+                Product::Commits
+            )
+            .await,
             Err(NotRegistered::Flow(FlowError::Disabled))
         ),
         "no local registration while password sign-in is off"
     );
     assert!(
         matches!(
-            register_as(&world, &flows, "carol", "alice@example.com", false).await,
+            register_as(
+                &world,
+                &flows,
+                "carol",
+                "alice@example.com",
+                Product::Commits
+            )
+            .await,
             Err(NotRegistered::Flow(FlowError::Disabled))
         ),
         "nor with a taken address: without activation it is not hidden"

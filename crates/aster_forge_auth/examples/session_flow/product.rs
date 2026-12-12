@@ -143,7 +143,7 @@ impl AccountHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _account: &Account,
-        _credentials_removed: bool,
+        _credentials: aster_forge_auth::flows::ResetCredentials,
     ) -> impl Future<Output = Result<(), NoMail>> + Send {
         std::future::ready(Ok(()))
     }

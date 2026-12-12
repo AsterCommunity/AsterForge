@@ -83,7 +83,7 @@ pub use invitations::{Invitation, InvitationId};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,
-    DeletedPage, PAGE_LIMIT_MAX, SEARCH_TERM_MAX_BYTES, StandingKind, UnreadableAccount,
+    DeletedEntry, PAGE_LIMIT_MAX, SEARCH_TERM_MAX_BYTES, StandingKind, UnreadableAccount,
 };
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;

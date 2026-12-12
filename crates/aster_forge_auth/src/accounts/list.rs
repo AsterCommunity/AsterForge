@@ -11,7 +11,7 @@ use super::rows;
 use crate::{AccountId, AccountPublicId};
 
 /// The largest page [`AccountStore::page_in`](super::AccountStore::page_in) and
-/// [`AccountStore::page_deleted_in`](super::AccountStore::page_deleted_in) return.
+/// [`AccountStore::page_deleted`](super::AccountStore::page_deleted) return.
 pub const PAGE_LIMIT_MAX: u64 = 100;
 
 /// The longest search term, in bytes: the longest address.
@@ -336,17 +336,15 @@ pub struct DeletedCursor {
     pub id: AccountId,
 }
 
-/// A page of [`AccountStore::page_deleted_in`](super::AccountStore::page_deleted_in).
+/// One deleted account of a page ([`AccountStore::page_deleted`](super::AccountStore::page_deleted)),
+/// in its place in the order.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DeletedPage {
-    /// The readable deleted accounts, newest deletion first.
-    pub items: Vec<DeletedAccount>,
-    /// The page's rows set aside (a deleted row that still holds a live account's values).
-    pub unreadable: Vec<UnreadableAccount>,
-    /// Every deleted account.
-    pub total: u64,
-    /// Where the next page starts; `None` on the last page.
-    pub next_cursor: Option<DeletedCursor>,
+pub enum DeletedEntry {
+    /// A deleted account, read.
+    Account(DeletedAccount),
+    /// A deleted row that holds a value the store never writes (a live account's values, say):
+    /// set aside in its place, so the product shows it where it stands instead of hiding it.
+    Unreadable(UnreadableAccount),
 }
 
 /// What history shows for an account, live or deleted: the name an audit entry or a share was

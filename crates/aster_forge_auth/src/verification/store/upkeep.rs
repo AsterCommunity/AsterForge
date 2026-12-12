@@ -5,12 +5,12 @@ use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::LockedOne;
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
-use super::super::error::Result;
+use super::super::error::{Result, VerificationStoreError};
 use super::super::secret::IssueId;
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
-    CODE, PendingVerification, VerificationKind, VerificationTokenStore, check_holder, clock_error,
-    database, key, live, lock_existing, token,
+    CODE, PendingVerification, VerificationKind, VerificationTokenStore, check_holder, database,
+    key, live, lock_existing, token,
 };
 use crate::AuthTxn;
 use crate::stage::{Holder, Token};
@@ -35,7 +35,7 @@ impl VerificationTokenStore {
         let now = self
             .clock
             .now_unlocked(WaitBound::NoLock)
-            .map_err(clock_error)?;
+            .map_err(VerificationStoreError::Clock)?;
         Ok(row
             .filter(|row| live(row, now))
             .map(|row| PendingVerification {
@@ -70,7 +70,10 @@ impl VerificationTokenStore {
         let LockedOne::Found(row) = lock_existing(db, purpose, subject).await? else {
             return Ok(false);
         };
-        let now = self.clock.now(&row).map_err(clock_error)?;
+        let now = self
+            .clock
+            .now(&row)
+            .map_err(VerificationStoreError::Clock)?;
         let row = row.into_row();
         #[expect(
             clippy::disallowed_methods,

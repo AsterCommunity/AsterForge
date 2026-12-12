@@ -23,6 +23,50 @@ use crate::external::store::ExternalIdentityStore;
 use crate::external::store::{identity, login_flow, pending_flow};
 use crate::external::testing::{ACCOUNTS, Backend, NoProduct, lock, seed_accounts};
 
+/// Every identity column, in table order.
+const IDENTITY_COLUMNS: &[&str] = &[
+    identities::ID,
+    identities::ACCOUNT_ID,
+    identities::PROVIDER_ID,
+    identities::IDENTITY_NAMESPACE,
+    identities::SUBJECT,
+    identities::EMAIL_SNAPSHOT,
+    identities::DISPLAY_NAME_SNAPSHOT,
+    identities::CREATED_AT,
+    identities::UPDATED_AT,
+    identities::LAST_LOGIN_AT,
+];
+
+/// Every login flow column, in table order.
+const LOGIN_FLOW_COLUMNS: &[&str] = &[
+    login_flows::STATE_HASH,
+    login_flows::BROWSER_BINDING_HASH,
+    login_flows::PROVIDER_ID,
+    login_flows::NONCE,
+    login_flows::PKCE_VERIFIER,
+    login_flows::REDIRECT_URI,
+    login_flows::RETURN_PATH,
+    login_flows::CREATED_AT,
+    login_flows::EXPIRES_AT,
+    login_flows::CONSUMED_AT,
+];
+
+/// Every pending flow column, in table order.
+const PENDING_FLOW_COLUMNS: &[&str] = &[
+    pending_flows::FLOW_HASH,
+    pending_flows::BROWSER_BINDING_HASH,
+    pending_flows::PROVIDER_ID,
+    pending_flows::IDENTITY_NAMESPACE,
+    pending_flows::SUBJECT,
+    pending_flows::PROVIDER_EMAIL,
+    pending_flows::DISPLAY_NAME,
+    pending_flows::PREFERRED_USERNAME,
+    pending_flows::RETURN_PATH,
+    pending_flows::CREATED_AT,
+    pending_flows::EXPIRES_AT,
+    pending_flows::CONSUMED_AT,
+];
+
 /// The entities carry their names as literals; the frozen entries use [`super::names`].
 #[test]
 fn the_entities_use_the_migration_names() {
@@ -30,17 +74,17 @@ fn the_entities_use_the_migration_names() {
         (
             TableSpec::of::<identity::Entity>(),
             identities::TABLE,
-            identities::COLUMNS,
+            IDENTITY_COLUMNS,
         ),
         (
             TableSpec::of::<login_flow::Entity>(),
             login_flows::TABLE,
-            login_flows::COLUMNS,
+            LOGIN_FLOW_COLUMNS,
         ),
         (
             TableSpec::of::<pending_flow::Entity>(),
             pending_flows::TABLE,
-            pending_flows::COLUMNS,
+            PENDING_FLOW_COLUMNS,
         ),
     ] {
         assert_eq!(spec.table(), table);
