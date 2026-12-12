@@ -3,6 +3,7 @@
 //! store and the startup contract are tested through the public API in `tests/audit_table.rs`.
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
+use aster_forge_db_migration::ddl::{binary_key_type, timestamp_type};
 use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
@@ -79,6 +80,34 @@ fn admission_limits_are_the_column_definitions() {
                 Some(ColumnType::String(StringLen::N(length))) => {
                     strings.push((name, usize::try_from(*length).expect("a small length")));
                 }
+                // The compared columns are binary keys: a custom type on `MySQL` and `PostgreSQL`,
+                // which must be the binary key of the admission limit.
+                Some(custom @ ColumnType::Custom(_)) if name == names::IDEMPOTENCY_KEY => {
+                    let limit = aster_forge_utils::idempotency_key::IdempotencyKey::MAX_BYTES;
+                    let length = <u32 as std::convert::TryFrom<usize>>::try_from(limit)
+                        .expect("a small limit");
+                    assert_eq!(custom, &binary_key_type(backend, length), "{backend:?}");
+                }
+                // Any other custom type is a timestamp (`MySQL`'s `datetime(6)`); a custom-typed
+                // column that is neither fails.
+                Some(custom @ ColumnType::Custom(_)) => {
+                    if let Some((_, limit)) = limits.iter().find(|(column, _)| *column == name) {
+                        let length = <u32 as std::convert::TryFrom<usize>>::try_from(*limit)
+                            .expect("a small limit");
+                        assert_eq!(
+                            custom,
+                            &binary_key_type(backend, length),
+                            "{backend:?} {name}: the binary key of its limit"
+                        );
+                        strings.push((name, *limit));
+                    } else {
+                        assert_eq!(
+                            custom,
+                            &timestamp_type(backend),
+                            "{backend:?} {name}: a custom type without an admission limit"
+                        );
+                    }
+                }
                 Some(ColumnType::String(_)) => {
                     panic!("{backend:?} {name}: a string without a length")
                 }
@@ -127,7 +156,7 @@ fn every_identifier_fits_the_postgres_limit() {
 }
 
 /// The table as the entity describes it, plus the indexes the entry creates and the byte-wise
-/// idempotency key.
+/// columns: the idempotency key, and the compared action and entity type.
 fn audit_table() -> EntityTable {
     use names::{
         ACTION, ACTION_CREATED_ID_INDEX, ACTION_CREATED_USER_INDEX, ACTION_INDEX, CREATED_AT,
@@ -137,6 +166,8 @@ fn audit_table() -> EntityTable {
     EntityTable::of::<entity::Entity>()
         .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
         .binary_key(IDEMPOTENCY_KEY)
+        .binary_key(ACTION)
+        .binary_key(ENTITY_TYPE)
         .index(CREATED_AT_INDEX, &[CREATED_AT])
         .index(ACTION_INDEX, &[ACTION])
         .index(USER_ID_INDEX, &[USER_ID])

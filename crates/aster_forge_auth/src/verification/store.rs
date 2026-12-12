@@ -26,6 +26,7 @@ use crate::stage::Holder;
 
 mod code;
 pub(crate) mod entity;
+mod expiry;
 mod link;
 mod outcome;
 #[cfg(feature = "test-support")]
@@ -87,10 +88,10 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 ///
 /// It is a `ForgeStore` of the auth domain: built only from a `ForgeReady` whose verified set
 /// contains its table (`verification::migrations()` extended). The table holds at most one row
-/// per purpose and subject; [`Self::delete_expired`] removes expired rows. Every `*_in` call must
+/// per purpose and subject; `delete_expired` removes expired rows. Every `*_in` call must
 /// get an [`AuthTxn`] from a transaction on that same database (any connection or pool to it):
 /// the writes go to the transaction's database while [`Self::find_link`], [`Self::find_pending`]
-/// and [`Self::delete_expired`] use the verified one, so a transaction on another database, even
+/// and `delete_expired` use the verified one, so a transaction on another database, even
 /// one migrated the same way, writes where those never look, and nothing reports it.
 ///
 /// Every write returns its error for the callback to return, so the transaction rolls back.

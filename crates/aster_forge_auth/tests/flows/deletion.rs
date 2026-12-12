@@ -3,6 +3,7 @@
 //! name is kept or released, and nothing deletes or hands over an account by itself.
 
 use aster_forge_auth::accounts::lifecycle::NameAfterDeletion;
+use aster_forge_auth::verification::ExpiredRows as _;
 use std::num::NonZeroU32;
 
 use aster_forge_auth::accounts::{AccountStatus, DeletedAccount, DeletedLock};

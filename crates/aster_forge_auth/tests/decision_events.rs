@@ -10,6 +10,7 @@ mod account_support;
 mod database_support;
 mod no_email_codes_support;
 
+use aster_forge_auth::verification::ExpiredRows as _;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 

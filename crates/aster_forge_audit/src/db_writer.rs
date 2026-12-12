@@ -253,7 +253,7 @@ impl Counters {
 ///
 /// Writing an unknown commit again is safe because every record carries its idempotency key: rows
 /// it stored are found, not written twice, while they exist. If retention
-/// ([`AuditLogStore::delete_expired`]) purged one before the retry, the retry stores it again with
+/// (the upkeep, `AuditLogStore::upkeep`) purged one before the retry, the retry stores it again with
 /// its original time, and the next pass removes it. A record whose key belongs to a different
 /// entry is stored under a key derived from its key and content, counted and logged.
 ///
@@ -467,7 +467,7 @@ impl AuditWriter {
     /// Writing them again through [`AuditLogStore::create_many`] stores each entry once only
     /// while the row an earlier, unconfirmed attempt stored still exists: the key is checked
     /// against the table, not remembered elsewhere. A record whose row retention
-    /// ([`AuditLogStore::delete_expired`]) already purged is created again by the replay, and
+    /// (the upkeep, `AuditLogStore::upkeep`) already purged is created again by the replay, and
     /// retention removes it again on its next pass.
     #[must_use]
     pub fn unconfirmed(&self) -> Vec<AuditRecord> {

@@ -131,16 +131,39 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
   `AccountStoreError::CorruptInvitation`.
 
-- **A retention for the mail outbox: `MailOutboxStore::delete_expired(retention, limit)` (#749)**
-  — finished rows (sent, failed, superseded) were kept forever. The call deletes the ones that
-  finished (`updated_at`) more than `retention` ago, at most `limit` per call (one maintenance
-  tick's budget), through `KeyOrdered` batches of 256 that skip a row another transaction holds,
-  as `AuditLogStore::delete_expired` does. `DEFAULT_MAIL_OUTBOX_RETENTION` is 90 days; products
-  may pass another age. A pending, retry or processing row is never deleted. A row's payload is
-  still cleared the moment it is sent, fails for good or is superseded; the retention bounds how
-  long its metadata (recipient, template code, delivery fields) stays. Products call it from
-  their maintenance task. The auth threat model's §4 now says a link mail's payload holds the
-  link in clear until the mail is sent.
+- **A retention for the mail outbox (#749, #706)** — finished rows (sent, failed, superseded) were
+  kept forever. The outbox's upkeep (`MailOutboxStore::upkeep`, below) deletes the ones that
+  finished (`updated_at`) longer ago than the product's retention, through `KeyOrdered` batches of
+  256 that skip a row another transaction holds. A pending, retry or processing row is never
+  deleted. A row's payload is still cleared the moment it is sent, fails for good or is
+  superseded; the retention bounds how long its metadata (recipient, template code, delivery
+  fields) stays. The auth threat model's §4 now says a link mail's payload holds the link in
+  clear until the mail is sent.
+
+- **Forge domains ship their upkeep as scheduled tasks (`aster_forge_tasks`, `aster_forge_audit`,
+  `aster_forge_mail`, `aster_forge_auth`, #706)** — each domain builds one `ScheduledTask` the
+  product registers in its leased group, so no product schedules Forge's cleanups itself:
+  `TaskQueue::upkeep(group.events(), ..)` (finished tasks and the scheduled task events past the
+  retention, the events table had no retention before; and the quarantine recheck on every pass,
+  also when kept forever; the events are the group's own, `ScheduledRuntimeTaskGroup::events`
+  returning `ScheduledEvents`, so they are purged under the scheduler's namespace whatever the
+  queue's), `AuditLogStore::upkeep` (new feature `tasks`),
+  `MailOutboxStore::upkeep` (feature `runtime-component`), `AccountFlows::upkeep(&sessions, ..)`
+  (ended sessions and pending sign-ins, expired verification links and codes, free allowance
+  slots, expired unactivated registrations; Yggdrasil's adoption scheduled no verification
+  cleanup, so those rows grew) and `ExternalStores::upkeep` (expired login and pending flows). The
+  settings are value types the product declares keys for in its own config groups, read on every
+  run through `UpkeepSettings`: `UpkeepInterval` (1 minute to 1 day) and `RetentionDays` (0 to
+  36,500 days; 0 keeps forever). A stored retention that does not read (a negative value written
+  outside the product's check, which the type's parse refuses) keeps every row, with one WARN,
+  never the default; a bad interval WARNs once for every domain that reads it. Every step of a
+  run runs; the run is `Failed` with the first failing step's code, `Worked` with what each step
+  deleted, or `Idle` (`UpkeepSteps`). Each step deletes at most `UPKEEP_BATCH` (10,000) rows per
+  run, at most 256 per transaction: `aster_forge_db::retention` has the one cutoff (`cutoff`,
+  `None` on overflow or at or before the Unix epoch) and the one batched delete
+  (`delete_in_batches`) the events, audit and mail outbox retentions use; the task purge shares
+  the cutoff and the batch size. `TaskLaneName::MAINTENANCE` stays for the account
+  purge kind of #706's second part.
 
 - **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
   could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)
@@ -170,18 +193,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   all: an `int` past `i32::MAX` or a date-only text on `SQLite`, a zero date on `MySQL`,
   `infinity` or a year past `chrono`'s range on `PostgreSQL`) is **quarantined**: its own
   nullable `quarantined_at` column is set by id (nothing else needs to decode), claims and purges
-  skip it from then on, and each purge rechecks up to 256 quarantined rows and clears the mark of
-  each that decodes again, so a row repaired in place is claimed after the next purge. Correctness
+  skip it from then on, and the store's reconcile (a step of the tasks domain's upkeep, #706, run
+  on every pass whatever the retention) rechecks up to 256 quarantined rows and clears the mark of
+  each that decodes again, so a row repaired in place is claimed after the next reconcile. Correctness
   rests on the quarantine alone; no SQL condition tries to predict decoding. The cluster quota
   counts neither quarantined rows nor leases past the longest lease from now. `apply`, `apply_in`
   and `fence_in` return `CorruptRow` for such a row and write nothing. `find` returns
   `CorruptRow`, and `list` (one statement per page, at most `TASK_LIST_LIMIT_CEILING`, 1000, an
   overflow ceiling below which products keep their own limit) reports such rows beside the page.
-  A claim or purge that quarantines rows logs one WARN; each purge counts its namespace's
+  A claim or purge that quarantines rows logs one WARN; each reconcile counts its namespace's
   quarantined rows, WARN for rows this process has not reported, INFO when none is left; a failed
-  recheck or count after the purge committed is a WARN, and the purge still returns its count.
-  Every namespace's purge has to run periodically, whatever its retention, to readmit repaired
-  rows. Bad rows no claim or purge meets (a finished row without `finished_at`, a due time in the
+  reconcile fails that upkeep run with code `quarantine`. Bad rows no claim or purge meets (a finished row without `finished_at`, a due time in the
   far future, an unknown status) are not quarantined or counted; they show only in `list`. A missing lane row is created
   in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
   claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
@@ -2217,6 +2239,23 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Forge's retention and expiry cleanups are its upkeep's (breaking, `aster_forge_audit`,
+  `aster_forge_mail`, `aster_forge_auth`, #706)** — `AuditLogStore::delete_expired`,
+  `MailOutboxStore::delete_expired`, `VerificationTokenStore::delete_expired` and
+  `CooldownStore::delete_expired` are now methods of crate-internal traits (`AuditLogRetention`,
+  `MailOutboxRetention`, `verification::ExpiredRows`) exported only with `test-support`, for tests
+  that pass their own budget; products register the domains' upkeep instead.
+  `DEFAULT_MAIL_OUTBOX_RETENTION` is removed: the retention's default is the product's key
+  default. `Sessions::delete_expired`, `AccountFlows::delete_unactivated` and
+  `ExternalStores::delete_expired_flows` stay public until the open auth changes that touch their
+  files land, then follow. `TaskQueue::purge_finished` only purges (an operator's cleanup): the
+  quarantine recheck and count moved to the queue's upkeep, which runs it on every pass whatever
+  the retention. With a retention reaching back before the Unix epoch (`Duration::MAX` included)
+  it sends no query and returns 0; it used to bind a time out of PostgreSQL's and MySQL's range
+  and fail. It deletes in transactions of at most 256 tasks (it ran its whole `limit` in one
+  transaction, holding `SQLite`'s writer lock throughout); a failure keeps the batches committed
+  before it.
+
 - **auth's public surface: test-only items out of production files, pages as `CursorPage`, enums for
   bool parameters (breaking, `aster_forge_auth`, #612, #728, #687)**:
   - Pages: `ExternalIdentityStore::list_for_account` returns
@@ -2338,6 +2377,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `features` (a migration crate: the server's features plus `migrations`); add `invitations` if
   the product issues invitations; drop `email_codes` from `FlowPolicy::new` without `mfa`; delete
   the mail, request and audit-event arms of features it doesn't enable.
+- **Compared text columns are byte-exact on MySQL (`utf8mb4_0900_bin`) and PostgreSQL (`COLLATE "C"`) (breaking schema, unreleased tables, #713)** — `ddl::binary_key` replaces `short_text` for four columns that queries compare. On MySQL they used the table's default collation, which ignores case and trailing spaces:
+  - mail outbox `status`;
+  - audit `action` and `entity_type`;
+  - scheduled tasks `claim_owner_id`.
+
+  The tables are unreleased, so their original migration entries change in place, and the schema snapshots are regenerated on all three backends. Each crate's schema test declares the columns with `EntityTable::binary_key`, so on MySQL and PostgreSQL it requires their byte-exact collation (`ddl::binary_key`'s comparison is tested once in `aster_forge_db_migration`).
+
 - **Clippy refuses sea-query's raw column type builders in Forge (#713)** — `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}` and sea-orm-migration's `schema` shorthands that call them (`string`, `text`, `char`, `json`, `json_binary` with their `_len`/`_null`/`_uniq` forms) are Forge-local `disallowed-methods` entries, with a canary test in `aster_forge_db_migration` (`raw_column_canary`) that fails clippy if an entry stops resolving. A column's type comes from an `aster_forge_db_migration::ddl` helper.
   - The unreleased Forge entries that used `string_len` (audit, mail, config, tasks' scheduled tasks, auth's verification tokens and external sign-in tables) now use `ddl::short_text`. Their DDL is unchanged: the schema snapshots are identical on all three backends.
   - Three columns keep `text` under an `#[expect]` that names the cap holding them within it:

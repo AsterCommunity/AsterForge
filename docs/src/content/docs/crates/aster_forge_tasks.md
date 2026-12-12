@@ -108,7 +108,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 每次转移在同一条语句里写本次运行的列：成功写最终进度、steps、saved state 和结果，并清掉之前尝试留下的 `error_code` / `last_error`；失败写 steps（当前 step 标为失败）、错误码和消息（消息按字节截到 65,535，在字符边界截断），清掉进度文本；release 和确认取消清掉进度文本；所有结束 lease 的转移都清掉 `processing_started_at` 和 `last_heartbeat_at`（`claimed_by` 留给运维）；运维重试从头开始一次运行：`progress_current`、`started_at`、进度文本、结果和错误都清空，kind 有 steps 时写回初始 steps。
 
-claim 先锁 lane 行，锁后读时钟，统计该 lane 各 kind 仍持有有效 lease 的任务作为集群配额占用，再按 `(next_run_at, id)` 的 keyset 分页只读候选的 id（翻页在 SQL 里比较上一行的 key 和 id，不解码任何时间、不绑定 id 列表），逐个 `SKIP LOCKED` 加锁、单独解码这一行，再走 `Claim`（claim 和 purge 共用同一个候选遍历）；整个 claim 事务遇到死锁或序列化失败会重跑。lane 行不存在时 claim 不在自己的事务里插入它（`MySQL` 在 `REPEATABLE READ` 下对不存在的键加锁读会拿 gap lock，两个实例的第一次 claim 在同一事务里插入会互相死锁），而是结束事务、用一个独立的短事务确保 lane 行（`ensure_lane`，consumer 启动时也调用），再重跑 claim；空闲轮询只有一次加锁读，不写任何东西。被别的事务持有的行和 lifecycle 拒绝的行跳过且不占名额（每次 claim 或 purge 逐行检查，最多跳过 256 行）。加锁后解码失败的行被**隔离**（quarantine）：在同一事务里只按 id 写它自己的 `quarantined_at` 列（这条 `UPDATE` 不需要别的列能解码），之后 claim 和 purge 的候选都排除它（加锁读时再确认一次标记），所以坏行只花一次加锁和一次写入，不占跳过名额；每次 claim 或 purge 最多隔离 1024 行。对坏行的正确处理只靠隔离，候选查询没有任何"能否解码"的 SQL 条件。解码失败包括：lifecycle 不认识的值（未知 status、attempt 数不在 `0..=i32::MAX`、未知的重试决定、终态行没有 `finished_at`、排队或持有中的行 token 已是 `i64::MAX`、lease 晚于 `updated_at` 加最长 lease），以及驱动读不出来的值（SQLite 上超过 `i32::MAX` 的 int、`'2024-01-01'` 这类时间文本、BLOB 或非 UTF-8 文本、整数列里的 REAL，非严格 `sql_mode` 下写入的 MySQL 零日期，PostgreSQL 的 `infinity` 和超出 chrono 范围的年份），后者由 `aster_forge_db::is_row_decode_failure` 和连接/语句错误区分开。集群配额只统计没被隔离、lease 未过期且不晚于"现在加最长 lease"的任务；lease 更远的行会成为候选、解码失败后被隔离，不会永久占着名额。执行器（`apply`、`apply_in`）和 fence（`fence_in`）遇到这样的行只返回 `CorruptRow`，什么都不写，由下一次遇到它的 claim 或 purge 隔离。规则是：claim 或 purge 遇到一个未标记、解码失败的行就隔离它；标记一直保留到 purge 的重查能解码它为止；修好后又坏掉的行会再次被隔离。purge 在它的事务提交之后对账：先重新解码这个 namespace 最多 256 个被隔离的行（按 id 分批轮转，到末尾回到开头），能解码的清掉标记，运维原地修好的行在下一次 purge（被隔离的行多于一批时是之后几次）后就能被 claim，不用重启；再统计这个 namespace 被隔离的行数（`(namespace, quarantined_at)` 索引）。WARN 只有一条路径：claim 或 purge 隔离了行时记一条（带行数），purge 的统计只对本进程还没报过的行（例如重启前隔离的）记 WARN，降到 0 时记 INFO，各 namespace 互不影响；重查或统计失败只记 WARN，purge 照常返回删除数。**每个 namespace 都要定期跑 purge**，不管保留期多长，否则修好的行不会被放回（PR 2 的队列句柄负责）。已接受的限制：claim 和 purge 都碰不到的坏行（终态但没有 `finished_at`、`next_run_at` 在极远的将来、未知 status）不会被隔离或计数，只在列表里作为 `TaskEntry::Undecodable(id)` 可见。`find` 对坏行返回 `CorruptRow`；列表在一个只读快照里读总数和一页，读不出的行在原位置作为 `TaskEntry::Undecodable(id)`，不会整页失败；一页最多 `TASK_LIST_LIMIT_CEILING`（1000）条，这只是防溢出的上限，产品用自己更小的 limit（Drive 的 `task_list_max_limit` 设置，范围 1..=1000；Ygg 的 100）。
+claim 先锁 lane 行，锁后读时钟，统计该 lane 各 kind 仍持有有效 lease 的任务作为集群配额占用，再按 `(next_run_at, id)` 的 keyset 分页只读候选的 id（翻页在 SQL 里比较上一行的 key 和 id，不解码任何时间、不绑定 id 列表），逐个 `SKIP LOCKED` 加锁、单独解码这一行，再走 `Claim`（claim 和 purge 共用同一个候选遍历）；整个 claim 事务遇到死锁或序列化失败会重跑。lane 行不存在时 claim 不在自己的事务里插入它（`MySQL` 在 `REPEATABLE READ` 下对不存在的键加锁读会拿 gap lock，两个实例的第一次 claim 在同一事务里插入会互相死锁），而是结束事务、用一个独立的短事务确保 lane 行（`ensure_lane`，consumer 启动时也调用），再重跑 claim；空闲轮询只有一次加锁读，不写任何东西。被别的事务持有的行和 lifecycle 拒绝的行跳过且不占名额（每次 claim 或 purge 逐行检查，最多跳过 256 行）。加锁后解码失败的行被**隔离**（quarantine）：在同一事务里只按 id 写它自己的 `quarantined_at` 列（这条 `UPDATE` 不需要别的列能解码），之后 claim 和 purge 的候选都排除它（加锁读时再确认一次标记），所以坏行只花一次加锁和一次写入，不占跳过名额；每次 claim 或 purge 最多隔离 1024 行。对坏行的正确处理只靠隔离，候选查询没有任何"能否解码"的 SQL 条件。解码失败包括：lifecycle 不认识的值（未知 status、attempt 数不在 `0..=i32::MAX`、未知的重试决定、终态行没有 `finished_at`、排队或持有中的行 token 已是 `i64::MAX`、lease 晚于 `updated_at` 加最长 lease），以及驱动读不出来的值（SQLite 上超过 `i32::MAX` 的 int、`'2024-01-01'` 这类时间文本、BLOB 或非 UTF-8 文本、整数列里的 REAL，非严格 `sql_mode` 下写入的 MySQL 零日期，PostgreSQL 的 `infinity` 和超出 chrono 范围的年份），后者由 `aster_forge_db::is_row_decode_failure` 和连接/语句错误区分开。集群配额只统计没被隔离、lease 未过期且不晚于"现在加最长 lease"的任务；lease 更远的行会成为候选、解码失败后被隔离，不会永久占着名额。执行器（`apply`、`apply_in`）和 fence（`fence_in`）遇到这样的行只返回 `CorruptRow`，什么都不写，由下一次遇到它的 claim 或 purge 隔离。规则是：claim 或 purge 遇到一个未标记、解码失败的行就隔离它；标记一直保留到 reconcile 的重查能解码它为止；修好后又坏掉的行会再次被隔离。reconcile（`TaskStore::reconcile`，队列 upkeep 每次运行都执行的一步，#706）对账：先重新解码这个 namespace 最多 256 个被隔离的行（按 id 分批轮转，到末尾回到开头），能解码的清掉标记，运维原地修好的行在下一次 reconcile（被隔离的行多于一批时是之后几次）后就能被 claim，不用重启；再统计这个 namespace 被隔离的行数（`(namespace, quarantined_at)` 索引）。WARN 只有一条路径：claim 或 purge 隔离了行时记一条（带行数），reconcile 的统计只对本进程还没报过的行（例如重启前隔离的）记 WARN，降到 0 时记 INFO，各 namespace 互不影响；重查或统计失败时这次 upkeep 运行以 code `quarantine` 失败。队列 upkeep 不管保留期多长每次都跑 reconcile，修好的行由它放回。已接受的限制：claim 和 purge 都碰不到的坏行（终态但没有 `finished_at`、`next_run_at` 在极远的将来、未知 status）不会被隔离或计数，只在列表里作为 `TaskEntry::Undecodable(id)` 可见。`find` 对坏行返回 `CorruptRow`；列表在一个只读快照里读总数和一页，读不出的行在原位置作为 `TaskEntry::Undecodable(id)`，不会整页失败；一页最多 `TASK_LIST_LIMIT_CEILING`（1000）条，这只是防溢出的上限，产品用自己更小的 limit（Drive 的 `task_list_max_limit` 设置，范围 1..=1000；Ygg 的 100）。
 
 产品事务里的 fence（`fence_in`）在锁住的任务行上检查 token、`Processing` 和锁后时钟下 lease 未结束；行锁让其他 claim、结果和取消都等到产品事务结束，所以产品写入只在 worker 仍持有任务时提交。
 
@@ -166,7 +166,7 @@ tasks.wake();
 - `*_in` 在产品事务里运行：产品的检查和旁表写入（归属、作用域锁）与任务一起提交或回滚。
 - **唤醒**：`enqueue_in`、`retry_in`、`cancel_in` 不知道产品事务何时提交，产品在提交后调用 `tasks.wake()`：提交后直接调，或者在产品自己的 `TransactionEffects` 里 Committed 或 Unknown 时调（多唤醒一次无害）。`ensure` 自己提交、自己唤醒；Forge 自己提交的转移（重新排队、release）按生命周期的 `TaskNotify` 唤醒。`wake()` 只唤醒本进程的消费者，其他实例在下一次轮询时发现任务；漏掉唤醒最多多出空闲轮询间隔（`PollIntervals::idle_max`）的延迟，不影响正确性。
 - **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。
-- **清理**：`purge_finished` 用同一个 `TaskFilter`（状态与已结束状态取交集，不写状态时就是全部已结束状态）。每个 namespace 都要定期用默认 filter 跑：它同时重查被隔离的行。
+- **清理**：`purge_finished` 用同一个 `TaskFilter`（状态与已结束状态取交集，不写状态时就是全部已结束状态），只删除，给运维的清理用；定期清理和隔离行的重查由队列 upkeep（`TaskQueue::upkeep`）负责。
 - **取消**：只有一条结束路径。排队中的任务也只是写成 cancel-requested（`Canceling`），由每个队列一个的取消消费者认领后，不跑 handler，直接在写 `Canceled` 的事务里跑 `on_finished_in(TaskEnd::Canceled)`；它不占任何 lane 的配额，暂停或占满的 lane 不会让任务一直停在 `Canceling`。运行中的任务在下一次写入或心跳时停下，同样结束。代价：UI 会短暂显示 cancel requested。
 - **重新放回**：被搁置的任务（结束失败用完 attempt）由运维的 `retry_in` 放回（`TaskEvent::ManualRetry` 读到 `TaskState::set_aside`：清掉标记，attempts 归零，立刻可认领）；没被搁置的排队或取消中任务的 `retry_in` 什么都不改。
 
@@ -187,7 +187,7 @@ tasks.wake();
 
 ### 结束和 on_finished_in
 
-结果（成功、最终失败、取消）和 kind 的 `on_finished_in(txn, &view, TaskEnd)` 在同一个事务里提交。死锁、序列化失败，以及 kind 归为自动重试（`TaskRetryClass::Auto`）的 hook 错误，会在 deadlock 预算内把整个结束事务重跑，不计任何东西。其他 hook 错误（或 hook panic，code `panic`）让整个事务回滚，这次尝试算一次失败（`FinishFailed`）：另开一个事务记录 hook 的错误，按重试退避重新排队（cancel-requested 的任务下次认领时直接再走结束步骤）；attempts 用完时任务被搁置（`quarantined_at`，`quarantined_for = 'finish'`）：认领跳过它、purge 不删它、purge 的重查不放回它，列表里照样能看到（`TaskView::quarantined_at()`），在运维用 `retry_in` 放回之前 hook 不再运行。成功后 hook 失败也走同一条路径，handler 会再跑一次。一次结束最多把 hook 跑四次（第一次加 deadlock 预算内的三次重跑），只有提交的那个事务里的写入算数。
+结果（成功、最终失败、取消）和 kind 的 `on_finished_in(txn, &view, TaskEnd)` 在同一个事务里提交。死锁、序列化失败，以及 kind 归为自动重试（`TaskRetryClass::Auto`）的 hook 错误，会在 deadlock 预算内把整个结束事务重跑，不计任何东西。其他 hook 错误（或 hook panic，code `panic`）让整个事务回滚，这次尝试算一次失败（`FinishFailed`）：另开一个事务记录 hook 的错误，按重试退避重新排队（cancel-requested 的任务下次认领时直接再走结束步骤）；attempts 用完时任务被搁置（`quarantined_at`，`quarantined_for = 'finish'`）：认领跳过它、purge 不删它、reconcile 的重查不放回它，列表里照样能看到（`TaskView::quarantined_at()`），在运维用 `retry_in` 放回之前 hook 不再运行。成功后 hook 失败也走同一条路径，handler 会再跑一次。一次结束最多把 hook 跑四次（第一次加 deadlock 预算内的三次重跑），只有提交的那个事务里的写入算数。
 
 ### lane 消费者
 
@@ -370,12 +370,43 @@ scheduled runner 不公开（`run_scheduled_periodic_task`、`ScheduledPeriodicT
 产品的维护页面读：
 
 - `ScheduledTaskDbStore::statuses(&namespace) -> Vec<ScheduledTaskStatus>`：每个任务一行，名字、注册时的 display name、`state`（health 和 `last_worked_at`）、`last_run_at`、`last_summary`、失败时的错误码和文本、`next_run_at`。
-- `ScheduledTaskDbStore::events(&namespace, limit, cursor) -> CursorPage<ScheduledTaskEvent, IdCursor>`：新的在前，`total` 和页在同一个快照里读，`limit` 夹到 1..=1000。事件的保留期由 tasks 自己的 upkeep 负责（#706）。
+- `ScheduledTaskDbStore::events(&namespace, limit, cursor) -> CursorPage<ScheduledTaskEvent, IdCursor>`：新的在前，`total` 和页在同一个快照里读，`limit` 夹到 1..=1000。事件的保留期由 tasks 自己的 upkeep（`TaskQueue::upkeep`，见下文「领域 upkeep」）负责。
 
 已知限制（不改代码，记录在此）：
 
 - 事件按 id 翻页。PostgreSQL 上 id 在插入时分配、提交可能乱序，一个先拿到较小 id 却晚提交的事件可能落在已经翻过的页之前，翻页时看不到（下次从头读能看到）。事件是给运维看的历史，不是要逐条消费的队列。
 - `statuses()` 列出 catalog 里该 namespace 的所有行，包括产品已经不再注册的任务（行不会自动删除）；产品按自己当前的任务名过滤或展示为已停用。
+
+### 领域 upkeep（#706）
+
+Forge 各领域自带的清理以“每个领域一个 scheduled task”的形式交付，产品像注册自己的任务一样注册它们，不再自己写这些清理（源码 `src/upkeep.rs`，feature `runtime`）：
+
+```rust
+// The product declares the keys in its own config groups (its stored key names and defaults).
+const UPKEEP_INTERVAL: ConfigKey<UpkeepInterval, Product> = /* define_config_group! */;
+const AUDIT_LOG_RETENTION_DAYS: ConfigKey<RetentionDays, Product> = /* ... */;
+
+let upkeep = UpkeepSettings::new(runtime_config.clone(), &UPKEEP_INTERVAL);
+config
+    .run(shutdown_token, move |group| {
+        group.register(task_queue.upkeep(group.events(), &upkeep, &TASK_RETENTION_DAYS));
+        group.register(audit_store.upkeep(&upkeep, &AUDIT_LOG_RETENTION_DAYS));
+        group.register(outbox_store.upkeep(&upkeep, &MAIL_OUTBOX_RETENTION_DAYS));
+        group.register(account_flows.upkeep(&sessions, &upkeep));
+        group.register(external_stores.upkeep(&upkeep));
+    })
+    .await;
+```
+
+- **设置是值类型，key 由产品声明**：`UpkeepInterval`（1 分钟到 1 天，秒）和 `RetentionDays`（0 到 36,500 天，0 表示永久保留）。产品在自己的 config group 里声明 key（沿用原来的 key 名和默认值），把 key 交给领域；每次运行都重新读，运维改了值下一次运行就生效。
+- **读不出来时不删**：`RetentionDays` 解析时拒绝负数，所以产品的写入校验会拒绝它。表外写进去的负数、文本或越界值读作永久保留，每个失败段只 WARN 一次，读回正常时 INFO 一次；从不退回默认值（默认值可能删掉运维想留的行）。interval 读不出来时用 key 的默认值（interval 不删东西）。interval 是唯一被多个领域共读的 key，它的失败段放在 `UpkeepSettings` 里、所有 clone 共享，坏值全局只 WARN 一次；各领域的保留期 key 只被自己的任务读，本来就是每个 key 一次。
+- **一次运行多个步骤**（`UpkeepSteps`，从 `UpkeepSteps::default()` 开始）：每一步都会跑，不管前面的步骤是否失败；有失败时结果是 `Failed`，带第一个失败步骤的 code，文本是 "the {what} step failed: …"；有删除时是 `Worked`，summary 列出每步删了多少；否则是 `Idle`。每步最多删 `UPKEEP_BATCH`（10,000）行，每个事务最多 256 行（`aster_forge_db::retention`），积压留给之后的运行。
+- **各领域**：
+  - tasks：`TaskQueue::upkeep(group.events(), &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务（每个事务最多 256 个）和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引，`aster_forge_db::retention::delete_in_batches` 分批删）。事件的 namespace 来自注册它的 leased group（`ScheduledRuntimeTaskGroup::events()` 返回 `ScheduledEvents`，字段 crate 私有），也就是调度器写事件用的 namespace，和 queue 的 namespace 无关；测试可以用 `ScheduledTaskDbStore::events_for(namespace)`（只在 `test-support` 下导出）。每次运行无论保留期都执行 store 的 reconcile（在删除之后）（复查最多 256 个 quarantine 任务，能解码的清掉标记重新可领取，并上报 quarantine 计数；失败时这次运行以 code `quarantine` 失败），保留期有限时才删任务和事件。保留期为永久（设为 0，或存的值读不出来）时，一次运行只有这一个复查查询。`purge_finished` 只删除、不再复查；截止时间早于 Unix epoch 时（包括 `Duration::MAX` 这种减法溢出的情况）不发查询，返回 0。任务的临时目录仍由产品清理。
+  - audit：`AuditLogStore::upkeep`（feature `tasks`），`com.astercosm.forge.audit.upkeep`。
+  - mail：`MailOutboxStore::upkeep`（feature `runtime-component`），`com.astercosm.forge.mail.upkeep`。投递器仍是独立组件（#605）。
+  - auth：`AccountFlows::upkeep(&sessions, &settings)`（feature `accounts`），`com.astercosm.forge.auth.upkeep`：结束的 session 和 pending sign-in、过期的验证链接和验证码、重新空闲的发送额度名额、过了窗口仍未激活的注册。`ExternalStores::upkeep(&settings)`（feature `external`），`com.astercosm.forge.auth.external.upkeep`：过期的登录和待关联流程。这些行各自带过期时间，没有保留期设置。
+- **清理方法只给测试**：audit、mail 的 `delete_expired` 和验证 token、发送额度的 `delete_expired` 改为各 crate 内部的 trait（`AuditLogRetention`、`MailOutboxRetention`、`ExpiredRows`），只在 `test-support` 下导出，给需要自己传 `limit` 的测试用。产品只注册 upkeep。
 
 ### Scheduled task 表
 
