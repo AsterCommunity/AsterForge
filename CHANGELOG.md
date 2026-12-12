@@ -11,7 +11,13 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.runtime/m20261204_000001_runtime_leases`
   (`aster_forge_runtime::migrations()`, feature `migrations`) — `aster_forge_runtime_leases`.
 - `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks`
-  (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
+  (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`,
+  including each task's run status (#695): `consecutive_failures` (`NOT NULL DEFAULT 0`),
+  `failing_since`, `last_error_code`, `last_error`, `last_worked_at` and `last_summary`.
+- `com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events` (the same set) —
+  `aster_forge_scheduled_task_events` (#695): the `worked`, `failed` and `recovered` events of
+  scheduled runs, indexed by (`namespace`, `id`) for listings and (`namespace`, `finished_at`)
+  for retention.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
@@ -80,6 +86,22 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 `system_config` and run the migrations again (#713).
 
 ### Added
+
+- **A scheduled task's run status, kept by Forge (`aster_forge_tasks`, #695)** — a scheduled body
+  returns `ScheduledRunOutcome` (`Idle`, `Worked { summary }`, `Failed { code, text }`; a panic
+  is `Failed { code: "panic" }` with Forge's own text, never the payload), and the completion
+  applies it to the task's catalog row through one explicit state machine,
+  `ScheduledRunState::next(&outcome, finished_at) -> ScheduledRunTransition` (`ScheduledHealth`
+  `Healthy` / `Failing { since, consecutive }`, `ScheduledRunEdges`). Events are written only at
+  the edges and for runs that did work: `failed` when a failure run starts, `recovered` (with its
+  length) when it ends, `worked` per run that did work; an idle healthy run writes nothing. The
+  completion locks the row, checks the claim's fence on what it read and writes the status and
+  events in the same transaction; a completion whose claim moved on writes nothing. Admin pages
+  read `ScheduledTaskDbStore::statuses(&namespace)` (one `ScheduledTaskStatus` per task, with its
+  display name) and `ScheduledTaskDbStore::events(&namespace, limit, cursor)` (a
+  `CursorPage<ScheduledTaskEvent, IdCursor>`, newest first).
+- **`TaskLaneName::MAINTENANCE` (`aster_forge_tasks`, #695)** — the lane of the queue kinds Forge
+  domains ship (#706); a product declares it with its limits like any of its own lanes.
 
 - **A retention for the mail outbox: `MailOutboxStore::delete_expired(retention, limit)` (#749)**
   — finished rows (sent, failed, superseded) were kept forever. The call deletes the ones that
@@ -2166,6 +2188,29 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **The leased scheduled group registers `ScheduledTask`s and keeps their outcomes (breaking,
+  `aster_forge_tasks`, #695)** — `LeasedScheduledRuntimeConfig::new(namespace, lease,
+  lease_store, schedule_store)` and `ScheduledRuntimeTaskGroup` have no type parameters (they had
+  `Name`, `Outcome`, `State`, `PanicFn` and `RecordFn`): the product's state, panic mapping and
+  outcome record hook are gone, since Forge records every run as the task's run status. Tasks are
+  registered with `group.register(ScheduledTask { name, display_name, interval, jitter_cap, run
+  })`, where `interval` (`Fn() -> Duration`, read after every run) and `run` (`Fn() -> Fut`, `Fut`
+  yielding `ScheduledRunOutcome`) capture what they need, so a Forge domain can build a task of
+  its own. `ScheduledRuntimeTaskGroup::scheduled`, `singleton_worker`, `shutdown_token`,
+  `lease_fence` and `state` are removed (no product called the last four). The scheduled path no
+  longer uses `RecordedTaskHooks` (`run_periodic_task` still does). Products drop their
+  `system_runtime` history rows, record function and panic outcome.
+- **Scheduled store answers are enums (breaking, `aster_forge_tasks`, #695, #687)** —
+  `ScheduledTaskDbStore::renew_scheduled_task_claim`, `release_scheduled_task_claim` and
+  `complete_scheduled_task` return `aster_forge_runtime::FencedWrite` (`Applied` / `Fenced`)
+  instead of `bool`, and `ensure_scheduled_task` returns `ScheduledTaskEnsured` (`Added` /
+  `Present`). `ScheduledTaskCompletion` carries the run's `outcome` and `started_at` besides its
+  `finished_at`.
+- **A scheduled task name may have several segments (`aster_forge_tasks`, #695)** —
+  `ScheduledTaskName` accepts reverse-DNS segments joined by `.`
+  (`com.astercosm.forge.audit.upkeep`), so a task a Forge domain builds never collides with a
+  product's one-segment names. `ScheduledTaskNameError`'s messages name the segment rules.
 
 - **The product-implemented task traits are gone (breaking, `aster_forge_tasks`, #695)** —
   replaced by the API above, with no shims: `ClaimedTaskExecutionStore`,

@@ -10,9 +10,11 @@
 //!
 //! Features beyond the core:
 //!
-//! - `store` (implies `runtime`): the `aster_forge_scheduled_tasks` table, owned by this crate
-//!   (RFC 0001): `ScheduledTaskDbStore`, a `ForgeStore` built from a `ForgeReady` and the
-//!   database implementation of `ScheduledTaskStore`. Runtime-only consumers enable this alone.
+//! - `store` (implies `runtime`): the `aster_forge_scheduled_tasks` and
+//!   `aster_forge_scheduled_task_events` tables, owned by this crate (RFC 0001):
+//!   `ScheduledTaskDbStore`, a `ForgeStore` built from a `ForgeReady` that claims firings and
+//!   keeps each scheduled task's run status, and the leased group that runs them
+//!   (`LeasedScheduledRuntimeConfig`). Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `ScheduledTaskDbStore::find`,

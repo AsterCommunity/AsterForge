@@ -141,7 +141,8 @@ impl ScheduledTaskStoreError {
 
 type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 
-/// SeaORM-backed scheduled task store over `aster_forge_scheduled_tasks`.
+/// SeaORM-backed scheduled task store over `aster_forge_scheduled_tasks` and
+/// `aster_forge_scheduled_task_events`.
 ///
 /// Built once at startup with [`ForgeStore::connect`] from the `ForgeReady` that
 /// `aster_forge_db_migration::run_product_migrations` (with `aster_forge_tasks::migrations()`
@@ -169,14 +170,15 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 /// due-work claims across service instances. The table `aster_forge_scheduled_tasks` belongs to
 /// this crate's domain ([`DOMAIN`]): its entity is crate-private, its migration entries are
 /// `crate::migrations()` (feature `migrations`), and products reach it only through
-/// [`ScheduledTaskDbStore`], built from a verified `ForgeReady`. Product crates still own task
-/// names, intervals, execution bodies, and outcome records.
+/// [`ScheduledTaskDbStore`], built from a verified `ForgeReady`. Product crates own task names,
+/// intervals and execution bodies; the store keeps each task's run status and its events
+/// ([`Self::statuses`], [`Self::events`]).
 ///
 /// The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
-/// call, before the call's statements. Every write is one autocommitted statement that takes no
-/// lock first, so no lock witness precedes the reading: it is [`Clock::now_unlocked`] with
-/// [`WaitBound::RowLocksOf`] the other single-statement writes of the same row, which hold its
-/// lock only for their own statement.
+/// call. An ensure, claim, renewal or release is one autocommitted statement that takes no lock
+/// first, so no lock witness precedes the reading: it is [`Clock::now_unlocked`] with
+/// [`WaitBound::RowLocksOf`] the other writes of the same row (single statements, and a
+/// completion's short transaction). A completion reads it after it locked the task's row.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskDbStore {
     db: DatabaseConnection,
@@ -250,7 +252,8 @@ impl ScheduledTaskDbStore {
     fn reading(&self) -> Result<DateTime<Utc>> {
         self.clock
             .now_unlocked(WaitBound::RowLocksOf(
-                "a single-statement ensure, claim, renewal, release or completion of the same task",
+                "a single-statement ensure, claim, renewal or release of the same task, or a \
+                 completion's transaction on its row",
             ))
             .map_err(ScheduledTaskStoreError::Clock)
     }
