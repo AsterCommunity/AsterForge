@@ -27,7 +27,6 @@ mod key;
 mod take;
 #[cfg(feature = "test-support")]
 mod test_support;
-#[cfg(any(feature = "flows", feature = "test-support"))]
 mod upkeep;
 
 pub use crate::shared::setting::{
@@ -95,7 +94,7 @@ impl CooldownSubject<'_> {
     }
 }
 
-/// The `aster_forge_auth_verification_cooldowns` table (feature `verification`):
+/// The `aster_forge_auth_verification_cooldowns` table (feature `accounts`):
 /// how often something is sent per purpose and subject (an address, an account, a flow, or a
 /// requester and an address), as an [`Allowance`] of windows whose takes are stored slots.
 ///
@@ -135,13 +134,6 @@ impl CooldownSubject<'_> {
 /// `Ok`.
 #[derive(Clone)]
 pub struct CooldownStore {
-    #[cfg_attr(
-        not(any(feature = "flows", feature = "test-support")),
-        expect(
-            dead_code,
-            reason = "only the account flows' upkeep and the test support read the store's own connection"
-        )
-    )]
     db: DatabaseConnection,
     clock: Clock,
     key: CooldownKey,
@@ -244,10 +236,6 @@ enum WhenHeld {
     /// Wait for it.
     Wait,
     /// Leave it (`SKIP LOCKED`).
-    #[cfg_attr(
-        not(any(feature = "flows", feature = "test-support")),
-        expect(dead_code, reason = "only the account flows' upkeep skips held rows")
-    )]
     Skip,
 }
 

@@ -1,4 +1,4 @@
-//! One-time verification tokens and the mail allowances between sends (feature `verification`), in
+//! One-time verification tokens and the mail allowances between sends (feature `accounts`), in
 //! Forge-owned tables: the links and codes of the account flows (activation, password reset), and
 //! the product's own (email change and email codes until K6, its invitations).
 //!
@@ -22,7 +22,7 @@
 //!   lock order, in a transaction of an [`AuthConnection`](crate::AuthConnection), so the
 //!   product's own writes and the token's commit or roll back together. An account subject is built only from a
 //!   transaction that holds the account ([`VerificationSubject::account_of`]), which only the account
-//!   store's locks give (feature `accounts`, which `verification` implies).
+//!   store's locks give (feature `accounts`, which this module is part of).
 //! - Deleting an account deletes both its tokens and its allowance slots in the deleting transaction
 //!   ([`CooldownStore::delete_account_in`], then [`VerificationTokenStore::delete_account_in`]):
 //!   a later account with the same id would inherit what is left.
@@ -34,7 +34,7 @@
 //! over its allowance may answer exactly as a sent one).
 //!
 //! A password reset and an account's activation are not built on these stores by the product:
-//! they are `AccountFlows`' (feature `flows`), which also own the account's writes. The example
+//! they are `AccountFlows`' (feature `accounts`), which also own the account's writes. The example
 //! is a link of the product's own, confirming a product row (an invitation to a team, say).
 //!
 //! ```no_run
@@ -146,11 +146,9 @@
 //! # }
 //! ```
 
-#[cfg(any(feature = "flows", feature = "test-support"))]
 mod cleanup;
 mod cooldown;
 mod error;
-#[cfg(any(feature = "flows", feature = "test-support"))]
 pub(crate) mod expiry;
 #[cfg(feature = "migrations")]
 mod migrations;

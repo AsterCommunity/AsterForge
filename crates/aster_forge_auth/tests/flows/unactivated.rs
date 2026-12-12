@@ -125,6 +125,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         links(),
         links(),
         links(),
+        #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     ));
@@ -167,6 +168,7 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
         links(),
         links(),
         links(),
+        #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
     ));
@@ -452,7 +454,7 @@ pub(super) async fn a_held_account_delays_the_release_without_skipping(backend: 
 
     let ready = ready_on(&removal_db, &world.clock).await;
     let (removing, _worker) = AccountFlows::new(
-        flow_stores(&ready, &removal_db),
+        flow_stores(&ready, &removal_db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),

@@ -1,3 +1,8 @@
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test fixture tables: raw column types on purpose (#713)"
+)]
+
 use std::path::Path;
 
 use aster_forge_db::schema::TableSpec;

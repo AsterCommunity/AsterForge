@@ -26,7 +26,6 @@ use crate::stage::Holder;
 
 mod code;
 pub(crate) mod entity;
-#[cfg(any(feature = "flows", feature = "test-support"))]
 mod expiry;
 mod link;
 mod outcome;
@@ -62,7 +61,7 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
     );
 }
 
-/// The `aster_forge_auth_verification_tokens` table (feature `verification`): one-time
+/// The `aster_forge_auth_verification_tokens` table (feature `accounts`): one-time
 /// links and codes, one per purpose and subject.
 ///
 /// - **Secrets are never stored.** A link's secret is derived under the link key ([`TokenKeys`]) from the

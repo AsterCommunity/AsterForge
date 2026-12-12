@@ -371,7 +371,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
     let holder = connections.pop().expect("holder");
     let ready = ready_on(&confirm_db, &world.clock).await;
     let (confirming, _worker) = AccountFlows::new(
-        flow_stores(&ready, &confirm_db),
+        flow_stores(&ready, &confirm_db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
@@ -428,7 +428,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
     let holder = connections.pop().expect("holder");
     let ready = ready_on(&confirm_db, &world.clock).await;
     let (confirming, _worker) = AccountFlows::new(
-        flow_stores(&ready, &confirm_db),
+        flow_stores(&ready, &confirm_db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
@@ -501,7 +501,7 @@ pub(super) async fn two_confirmations_of_one_link_activate_once(backend: Backend
     for confirm_db in connections {
         let ready = ready_on(&confirm_db, &world.clock).await;
         let (confirming, _worker) = AccountFlows::new(
-            flow_stores(&ready, &confirm_db),
+            flow_stores(&ready, &confirm_db, &world.second_factors),
             world.credentials.clone(),
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),

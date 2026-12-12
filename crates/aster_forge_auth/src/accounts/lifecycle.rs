@@ -26,12 +26,12 @@
 mod audit;
 mod effect;
 mod event;
+#[cfg(feature = "invitations")]
 pub mod invitation;
 mod next;
 mod state;
-#[cfg(all(test, feature = "flows"))]
+#[cfg(test)]
 mod tests;
-#[cfg(feature = "flows")]
 mod write;
 
 pub use audit::{AccountEvent, AdminAction};
@@ -47,5 +47,4 @@ pub use event::{
 pub use next::next;
 pub(crate) use state::restriction;
 pub use state::{AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window};
-#[cfg(feature = "flows")]
 pub(crate) use write::AddressWrite;

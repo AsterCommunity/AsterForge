@@ -8,10 +8,10 @@ session tables, cookies, permissions, audit events, and error presentation. Pers
 accessed through `RefreshSessionStore`, so this crate does not depend on `SeaORM` or a product
 schema.
 
-The `tokens` feature uses Forge HMAC for compact JWT signing and verification.
+The account kernel (feature `accounts`) uses Forge HMAC for compact JWT signing and verification.
 `JwtDomain` selects HS256, HS384, or HS512 at runtime. No feature is on by default: consumers
-name what they use, and consumers that only need password hashing or credential verification
-enable `password` or `credentials` alone. The crate-wide items (ids, `AuthError`, the lock-order witness, the table names) are at the
+name what they use (`password`, `accounts`, `mfa`, `external`, `invitations`, `migrations`), and
+consumers that only need password hashing enable `password` alone. The crate-wide items (ids, `AuthError`, the lock-order witness, the table names) are at the
 root; everything else is public from its domain module (`credentials`, `tokens`, `accounts`, `sessions`, `sign_in`, `mfa`, `verification`, `flows`).
 
 ```
@@ -41,7 +41,7 @@ This checkout targets `0.1.0-beta.1`. Check crates.io for published availability
 
 ```toml
 [dependencies]
-aster_forge_auth = { version = "=0.1.0-beta.1", features = ["tokens"] }
+aster_forge_auth = { version = "=0.1.0-beta.1", features = ["accounts"] }
 # The time source in the example above comes from utils.
 aster_forge_utils = "=0.1.0-beta.1"
 ```
@@ -50,9 +50,12 @@ aster_forge_utils = "=0.1.0-beta.1"
 
 Default features: none.
 
-Available features: `tokens`, `password`, `credentials`, `accounts`, `migrations`, `mfa`,
-`verification`, `flows`, and for tests `test-support`, `database-container-tests` and
-`login-backoff-redis-tests`.
+Available features, by the combinations products choose (#692): `password` (hashing only),
+`accounts` (the account kernel), `mfa`, `external`, `invitations`, `migrations`, and for tests
+`test-support`, `database-container-tests` and `login-backoff-redis-tests`. `mfa`, `external` and
+`invitations` are not additive: they change `AccountHooks` and `FlowMail`, so every crate in a
+build that implements one or matches the other enables the same ones, and a product never enables
+`database-container-tests`.
 
 ## Documentation
 

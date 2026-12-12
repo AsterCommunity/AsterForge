@@ -72,7 +72,7 @@ pub struct PasswordHashRuntime {
 }
 
 /// What [`PasswordHashRuntime::verify_stored_or_dummy`] verified, in its one permit.
-#[cfg(feature = "credentials")]
+#[cfg(feature = "accounts")]
 #[derive(Debug, Clone, Copy)]
 pub(super) enum StoredHashCheck {
     /// The stored hash was verified.
@@ -192,7 +192,7 @@ impl PasswordHashRuntime {
     /// # Errors
     /// Returns an error when the worker is closed or fails, or the dummy hash itself cannot be
     /// verified.
-    #[cfg(feature = "credentials")]
+    #[cfg(feature = "accounts")]
     pub(super) async fn verify_stored_or_dummy(
         &self,
         password: &str,
@@ -220,7 +220,7 @@ impl PasswordHashRuntime {
     }
 
     /// The execution budget, so tests can saturate it and observe which paths queue for a hash.
-    #[cfg(all(test, feature = "credentials"))]
+    #[cfg(all(test, feature = "accounts"))]
     pub(crate) fn budget_for_tests(&self) -> Arc<Semaphore> {
         Arc::clone(&self.semaphore)
     }

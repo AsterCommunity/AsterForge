@@ -173,7 +173,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 inner.write_account_in(&mut held, &planned.effects).await?;
                 let mut mfa = held.advance();
                 let transition = if removing_asked {
-                    let removal = inner.remove_second_factors_in(&mut mfa).await?;
+                    let removal = remove_second_factors_in(&inner.second_factors, &mut mfa).await?;
                     answer_removal(state, &mut event, removal)?;
                     match outcome_of(state, lifecycle::next(state, &mut event))? {
                         // The row written above must be the one decided now.
@@ -308,35 +308,33 @@ impl<H: AccountHooks> Inner<H> {
         }
         Ok(())
     }
+}
 
-    /// Removes the target's second factors, if the product has Forge's: whether any was there.
-    #[cfg(feature = "mfa")]
-    pub(super) async fn remove_second_factors_in(
-        &self,
-        held: &mut Held<'_, Mfa>,
-    ) -> Result<SecondFactorsRemoval, FlowError<H::Error>> {
-        match &self.second_factors {
-            SecondFactors::Mfa(store) => {
-                let removed = store.delete_account_in(held.auth()).await?;
-                Ok(if removed.totp_factor || removed.recovery_codes > 0 {
-                    SecondFactorsRemoval::Removed
-                } else {
-                    SecondFactorsRemoval::NoneFound
-                })
-            }
-            SecondFactors::None(_) => Ok(SecondFactorsRemoval::NoneFound),
+/// Removes the target's second factors, if the product has Forge's: whether any was there.
+/// Without them ([`SecondFactors::None`], always so without feature `mfa`) there is nothing to
+/// remove.
+#[cfg_attr(
+    not(feature = "mfa"),
+    expect(
+        unused_variables,
+        reason = "without feature `mfa` only the arm that removes nothing is left"
+    )
+)]
+pub(super) async fn remove_second_factors_in<E>(
+    second_factors: &SecondFactors,
+    held: &mut Held<'_, Mfa>,
+) -> Result<SecondFactorsRemoval, FlowError<E>> {
+    match second_factors {
+        #[cfg(feature = "mfa")]
+        SecondFactors::Mfa(store) => {
+            let removed = store.delete_account_in(held.auth()).await?;
+            Ok(if removed.totp_factor || removed.recovery_codes > 0 {
+                SecondFactorsRemoval::Removed
+            } else {
+                SecondFactorsRemoval::NoneFound
+            })
         }
-    }
-
-    /// Without feature `mfa` the product has no second factors ([`SecondFactors::None`]): there
-    /// is nothing to remove.
-    #[cfg(not(feature = "mfa"))]
-    pub(super) fn remove_second_factors_in(
-        &self,
-        _held: &mut Held<'_, Mfa>,
-    ) -> impl Future<Output = Result<SecondFactorsRemoval, FlowError<H::Error>>> {
-        let SecondFactors::None(_) = &self.second_factors;
-        std::future::ready(Ok(SecondFactorsRemoval::NoneFound))
+        SecondFactors::None(_) => Ok(SecondFactorsRemoval::NoneFound),
     }
 }
 

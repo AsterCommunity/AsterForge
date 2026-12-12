@@ -1,4 +1,4 @@
-//! The account store's side of an address change (feature `flows`): the pending address of a
+//! The account store's side of an address change (feature `accounts`): the pending address of a
 //! self-service change, and the new address, written under the account's lock. The account flows
 //! decide when (`AccountFlows::request_email_change`, `confirm_email_change`, an administrator's
 //! `AdminChange::Email`).

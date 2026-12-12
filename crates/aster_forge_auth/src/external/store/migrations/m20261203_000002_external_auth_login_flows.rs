@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_external_auth_login_flows` and its index. A later change is a new
 //! entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -37,26 +37,10 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .big_integer()
                 .not_null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::NONCE))
-                .string_len(512)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::PKCE_VERIFIER))
-                .string_len(256)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::REDIRECT_URI))
-                .string_len(2048)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::RETURN_PATH))
-                .string_len(2048)
-                .not_null(),
-        )
+        .col(short_text(names::NONCE, 512).null())
+        .col(short_text(names::PKCE_VERIFIER, 256).null())
+        .col(short_text(names::REDIRECT_URI, 2048).not_null())
+        .col(short_text(names::RETURN_PATH, 2048).not_null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::EXPIRES_AT).not_null())
         .col(timestamp(backend, names::CONSUMED_AT).null())
