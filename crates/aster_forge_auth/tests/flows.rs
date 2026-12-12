@@ -571,96 +571,6 @@ async fn deliver(world: &World, requests: &[(MailFlow, &str)]) {
 
 // --- Backends -----------------------------------------------------------------------------------
 
-async fn contract(backend: Backend) {
-    rows::password_reset_rows(backend).await;
-    rows::activation_rows(backend).await;
-    rows::the_allowance_of_new_links_and_repeats(backend).await;
-    losses::a_failing_request_is_dropped_and_takes_nothing(backend).await;
-    losses::a_panicking_request_is_dropped_and_the_worker_goes_on(backend).await;
-    losses::a_request_retried_once_mails_and_audits_once(backend).await;
-    losses::a_dropped_worker_rolls_its_delivery_back(backend).await;
-    losses::a_failing_audit_rolls_the_mail_back(backend).await;
-    losses::a_mailed_link_writes_its_outbox_and_audit_rows(backend).await;
-    losses::a_declined_audit_still_mails(backend).await;
-    losses::forge_owns_the_key_and_the_recipient(backend).await;
-    losses::a_second_reset_supersedes_the_unsent_first(backend).await;
-    losses::a_delivered_mail_wakes_the_outbox_consumer(backend).await;
-    Box::pin(registration::registration_mails_the_link_after_the_commit(
-        backend,
-    ))
-    .await;
-    Box::pin(registration::a_stopped_worker_still_registers_and_a_resend_mails(backend)).await;
-    Box::pin(registration::an_assumed_registration_mails_and_holds_nothing(backend)).await;
-    Box::pin(registration::an_assumed_registration_signs_in_with_its_first_factor(backend)).await;
-    Box::pin(registration::password_sign_in_off_refuses_every_registration(backend)).await;
-    Box::pin(registration::the_registration_window_follows_the_policy(
-        backend,
-    ))
-    .await;
-    Box::pin(registration::a_taken_address_answers_as_a_free_one(backend)).await;
-    Box::pin(registration::taken_address_notices_have_their_own_allowance(backend)).await;
-    Box::pin(holds::a_hold_answers_as_an_account_would(backend)).await;
-    activation::the_activation_needs_the_password(backend).await;
-    activation::the_activation_clears_the_allowance(backend).await;
-    activation::a_live_link_is_refused_for_a_changed_account(backend).await;
-    activation::password_sign_in_off_activates_without_a_sign_in(backend).await;
-    activation::a_dead_link_checks_no_password(backend).await;
-    activation::an_unparseable_username_cannot_activate(backend).await;
-    reset::a_reset_sets_the_password(backend).await;
-    Box::pin(reset::each_password_change_keeps_its_notice(backend)).await;
-    reset::an_unproven_reset_removes_credentials(backend).await;
-    reset::a_refused_reset_writes_only_its_audit(backend).await;
-    reset::links_issued_before_a_reset_die_with_it(backend).await;
-    reset::password_sign_in_off_refuses_the_reset(backend).await;
-    reset::a_reset_proves_an_account_awaiting_activation(backend).await;
-    Box::pin(admin::a_required_password_change_signs_out_everywhere(
-        backend,
-    ))
-    .await;
-    Box::pin(admin::a_temporary_password_ends_the_reset_links(backend)).await;
-    Box::pin(admin::a_temporary_password_keeps_the_standing(backend)).await;
-    Box::pin(admin::disabling_ends_the_reset_links(backend)).await;
-    Box::pin(admin::activation_by_an_administrator_ends_the_window(
-        backend,
-    ))
-    .await;
-    Box::pin(admin::removing_second_factors_ends_sessions(backend)).await;
-    Box::pin(admin::a_rename_claims_the_name(backend)).await;
-    Box::pin(admin::the_product_decides_and_the_actor_is_audited(backend)).await;
-    Box::pin(admin::an_over_long_temporary_password_is_refused(backend)).await;
-    Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
-    Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
-    Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
-    Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
-    Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
-    Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
-    Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
-    Box::pin(deletion::ids_are_never_reused(backend)).await;
-    Box::pin(password::a_change_keeps_this_session_and_ends_the_rest(
-        backend,
-    ))
-    .await;
-    Box::pin(password::a_restricted_session_goes_on_unrestricted(backend)).await;
-    Box::pin(password::a_refused_change_writes_nothing(backend)).await;
-    Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
-    Box::pin(password_others::a_change_ends_every_other_way_in(backend)).await;
-    Box::pin(password_others::a_stale_session_spends_no_backoff(backend)).await;
-    reset::a_reset_past_the_window_is_refused(backend).await;
-    Box::pin(unactivated::an_unactivated_account_is_removed_after_its_window(backend)).await;
-    Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
-    Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
-    Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
-    Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;
-    Box::pin(unactivated::an_imported_account_is_never_removed(backend)).await;
-    Box::pin(unactivated::a_store_error_ends_the_run(backend)).await;
-    Box::pin(unactivated::the_last_removal_keeps_setup_closed(backend)).await;
-    Box::pin(unactivated::a_name_is_freed_alike_behind_a_backlog(backend)).await;
-    Box::pin(unactivated::a_hold_taken_while_placeholders_go_survives(
-        backend,
-    ))
-    .await;
-}
-
 /// One in-memory `SQLite` database.
 async fn memory_db() -> DatabaseConnection {
     let mut options = sea_orm::ConnectOptions::new("sqlite::memory:");
@@ -711,7 +621,7 @@ async fn connect_refuses_a_ready_without_the_audit_tables() {
 }
 
 /// The address flows' part of the contract: the email change and email codes. Called beside
-/// [`contract`], not from it: one more level of nested polls overflows the test thread's stack
+/// [`contract::cases`], not from it: one more level of nested polls overflows the test thread's stack
 /// on `MySQL` in a debug build.
 async fn email_contract(backend: Backend) {
     Box::pin(email_change::a_change_is_confirmed_in_the_accounts_session(
@@ -751,7 +661,7 @@ async fn email_contract(backend: Backend) {
     .await;
 }
 
-/// The access review's part of the contract (#689). Called beside [`contract`], not from it,
+/// The access review's part of the contract (#689). Called beside [`contract::cases`], not from it,
 /// as [`email_contract`] is: one more level of nested polls overflows the test thread's stack on
 /// `PostgreSQL` in a debug build.
 async fn access_review_contract(backend: Backend) {
@@ -788,7 +698,7 @@ async fn sqlite_stack_budget() {
 async fn sqlite_flows() {
     // First: every later case delivers by draining the worker on shutdown.
     worker::the_worker_drains_on_shutdown().await;
-    contract(Backend::Sqlite).await;
+    contract::cases(Backend::Sqlite).await;
     creation::cases(Backend::Sqlite).await;
     admin::an_administrator_waives_a_password_change(Backend::Sqlite).await;
     admin::a_waiver_with_a_temporary_password_ends_a_due_review(Backend::Sqlite).await;
@@ -809,7 +719,7 @@ async fn sqlite_flows() {
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn postgres_flows() {
-    contract(Backend::Postgres).await;
+    contract::cases(Backend::Postgres).await;
     creation::cases(Backend::Postgres).await;
     email_contract(Backend::Postgres).await;
     access_review_contract(Backend::Postgres).await;
@@ -866,7 +776,7 @@ async fn postgres_flows() {
 #[cfg(feature = "database-container-tests")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mysql_flows() {
-    contract(Backend::MySql).await;
+    contract::cases(Backend::MySql).await;
     creation::cases(Backend::MySql).await;
     email_contract(Backend::MySql).await;
     access_review_contract(Backend::MySql).await;
@@ -924,6 +834,8 @@ mod activation;
 mod admin;
 #[path = "flows/admin_batch.rs"]
 mod admin_batch;
+#[path = "flows/contract.rs"]
+mod contract;
 #[path = "flows/creation.rs"]
 mod creation;
 #[path = "flows/deletion.rs"]
