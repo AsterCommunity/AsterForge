@@ -7,7 +7,7 @@ use crate::stage::Mfa;
 use crate::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes};
 use aster_forge_utils::time::ManualClock;
 
-use super::mail_step::{browser, mails, pending};
+use super::mail_step::{assert_clears_the_browser, browser, mails, pending};
 use super::*;
 use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
@@ -239,11 +239,12 @@ async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
         LinkCompletion::SignInAgain,
         "nor an account awaiting activation's"
     );
-    world
+    let declined = world
         .flows
         .decline_link(&link, browser())
         .await
         .expect("decline");
+    assert_clears_the_browser(&declined.cookies);
     world
         .db
         .execute_sql(&format!(

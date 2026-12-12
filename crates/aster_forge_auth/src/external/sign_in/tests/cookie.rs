@@ -1,4 +1,4 @@
-//! The browser's sign-in cookie (#708): `LoginStart::cookie_max_age`
+//! The browser's sign-in cookie (#708): the cookie's `Max-Age` (`COOKIE_MAX_AGE`)
 //! outlives every step that checks the cookie, each taken at the latest moment it can come.
 
 #![expect(
@@ -18,7 +18,7 @@ use crate::external::testing::SecondsClock;
 const T0: i64 = 1_900_000_000;
 const MICROS: i64 = 1_000_000;
 
-/// The cookie set at the start lives `cookie_max_age`: the callback at the login flow's last
+/// The cookie set at the start lives `COOKIE_MAX_AGE`: the callback at the login flow's last
 /// microsecond, then every ask of the mail step at the pending flow's last microsecond (each keeps
 /// it alive, never past the cap), then the confirmation at its last microsecond all come before
 /// the cookie ends. A lifetime of the login flow alone (the old `expires_at`) ends before the

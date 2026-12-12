@@ -96,7 +96,16 @@ impl std::fmt::Debug for CookieIntent {
 /// Whether an intent sets its cookie, with its value, or clears it.
 #[derive(Clone, PartialEq, Eq)]
 enum Action {
-    Set { value: String },
+    #[cfg_attr(
+        not(any(feature = "mfa", feature = "external")),
+        expect(
+            dead_code,
+            reason = "only the flows that set cookies build these (`mfa`, `external`)"
+        )
+    )]
+    Set {
+        value: String,
+    },
     Clear,
 }
 
@@ -113,6 +122,10 @@ pub struct Answered<T> {
 
 impl<T> Answered<T> {
     /// `answer`, with `cookies`.
+    #[cfg_attr(
+        not(feature = "external"),
+        expect(dead_code, reason = "only the external sign-in answers with cookies")
+    )]
     pub(crate) const fn new(answer: T, cookies: Vec<CookieIntent>) -> Self {
         Self { answer, cookies }
     }
@@ -201,6 +214,13 @@ impl CookieKind {
 
     /// The cookie of this kind named with `suffix` (unique per cookie: a sign-in's id), carrying
     /// `value`.
+    #[cfg_attr(
+        not(any(feature = "mfa", feature = "external")),
+        expect(
+            dead_code,
+            reason = "only the flows that set cookies build these (`mfa`, `external`)"
+        )
+    )]
     pub(crate) fn set(self, suffix: &str, value: &str) -> CookieIntent {
         CookieIntent {
             kind: self,

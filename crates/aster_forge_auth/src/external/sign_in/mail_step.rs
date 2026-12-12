@@ -36,7 +36,7 @@ pub const EXTERNAL_MAIL_STEP: VerificationPurpose = VerificationPurpose::new(Rev
 const STEP_SECS: u32 = 900;
 
 /// The latest a pending flow lives, from the callback that made it: 60 minutes. The browser's
-/// sign-in cookie covers it ([`super::LoginStart::cookie_max_age`]).
+/// sign-in cookie covers it (its `Max-Age`, `COOKIE_MAX_AGE`).
 pub(super) const STEP_CAP_SECS: u32 = 3600;
 
 /// What [`ExternalFlows::request_email_verification`] answered.

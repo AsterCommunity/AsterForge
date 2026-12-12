@@ -90,7 +90,7 @@ async fn send(
 ) -> Option<EmailCodeSend> {
     let found = sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(&token_of(&token)).as_str()],
+            &[pending_header(&token_of(token)).as_str()],
             CookieTransport::Https,
         ))
         .await
@@ -122,7 +122,7 @@ async fn verify(
 ) -> &'static str {
     let Some(found) = sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(&token_of(&token)).as_str()],
+            &[pending_header(&token_of(token)).as_str()],
             CookieTransport::Https,
         ))
         .await

@@ -21,7 +21,7 @@ use aster_forge_external_auth::flow::ExternalAuthProfile;
 const PENDING_FLOW_SECS: u32 = 900;
 
 // A pending flow's first lifetime stays within the cap its extensions keep to, which the
-// browser's cookie covers (`LoginStart::cookie_max_age`).
+// browser's cookie covers (its `Max-Age`, `COOKIE_MAX_AGE`).
 const _: () = assert!(PENDING_FLOW_SECS <= super::mail_step::STEP_CAP_SECS);
 
 /// A pending flow's public token: the mail step or the link page continues with it (K8), in the
@@ -84,7 +84,7 @@ pub enum ExternalRejection {
     /// The sign-in would continue (the link page, the mail step) but its callback was decided
     /// after the login flow's 10 minutes, the exchange with the provider having taken that long:
     /// "start again". Nothing was written. A continued sign-in begins within those 10 minutes, so
-    /// the browser's cookie ([`LoginStart::cookie_max_age`](super::LoginStart::cookie_max_age))
+    /// the browser's cookie (its `Max-Age`, `COOKIE_MAX_AGE`)
     /// covers every step after it.
     LoginExpired,
 }

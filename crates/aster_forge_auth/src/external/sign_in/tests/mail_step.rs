@@ -2,7 +2,7 @@
 //! started the sign-in.
 
 use super::*;
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::{CookieHeaders, CookieIntent, CookieTransport};
 use crate::external::sign_in::{
     MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
 };
@@ -17,6 +17,20 @@ const OTHER_BROWSER: &str = "__Host-aster-forge-external-sign-in-0=other";
 /// The browser that started every sign-in of these tests, with a stray cookie beside it.
 pub(super) fn browser() -> CookieHeaders<'static> {
     CookieHeaders::new(&[BROWSER], CookieTransport::Https)
+}
+
+/// Asserts `cookies` only clear the cookie [`browser`] started the sign-in with.
+pub(super) fn assert_clears_the_browser(cookies: &[CookieIntent]) {
+    let rendered: Vec<_> = cookies
+        .iter()
+        .map(|intent| CookieTransport::Https.render(intent).as_str().to_owned())
+        .collect();
+    assert_eq!(
+        rendered,
+        [
+            "__Host-aster-forge-external-sign-in-1=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure"
+        ]
+    );
 }
 
 /// A sign-in of `subject` reporting the unverified `email`: its pending flow.
@@ -152,11 +166,12 @@ async fn an_address_with_an_account_signs_in_to_link(backend: Backend) {
         ),
         "nothing linked"
     );
-    world
+    let declined = world
         .flows
         .decline_link(&link, browser())
         .await
         .expect("decline");
+    assert_clears_the_browser(&declined.cookies);
     assert!(
         matches!(
             confirm(&world, &secret, &link).await,
@@ -301,11 +316,12 @@ async fn the_confirmation_is_refused(backend: Backend) {
         "the flow untouched"
     );
     set_policy(&world, |policy| policy.registration_open = true);
-    world
+    let declined = world
         .flows
         .decline_link(&link, browser())
         .await
         .expect("decline");
+    assert_clears_the_browser(&declined.cookies);
     assert!(
         matches!(
             confirm(&world, &secret, &link).await,

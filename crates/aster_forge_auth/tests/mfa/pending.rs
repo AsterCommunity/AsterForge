@@ -67,7 +67,7 @@ pub(super) async fn continued(
         db,
         store,
         accounts,
-        (token.id(), &token_of(&token)),
+        (token.id(), &token_of(token)),
         account,
         input,
     )
@@ -138,7 +138,7 @@ async fn gone(store: &Stores, token: &PendingToken) -> bool {
     store
         .sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(&token_of(&token)).as_str()],
+            &[pending_header(&token_of(token)).as_str()],
             CookieTransport::Https,
         ))
         .await
