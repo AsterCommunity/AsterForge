@@ -312,27 +312,57 @@ pub const fn task_worker_shutdown_requested(lease: TaskLease) -> TaskCoreError {
 /// ```
 ///
 /// A lease known only at run time (a setting) is [`Self::from_secs`] with a `NonZeroU32`.
+///
+/// A lease lasts at most one day ([`LeaseTooLong`] otherwise): products lease tasks for seconds,
+/// and the store treats a stored lease further out than the longest one as written outside it
+/// (a sentinel such as 2038 or 2099), so the bound is real.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LeaseTtl(NonZeroU32);
 
+/// The longest lease, in seconds: one day.
+pub(crate) const MAX_LEASE_SECS: u32 = 86_400;
+
+/// A lease longer than one day was asked for ([`LeaseTtl::from_secs`]): a configuration mistake,
+/// refused where the lease is built, at startup.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("a task lease lasts at most {max_secs} seconds (one day)")]
+pub struct LeaseTooLong {
+    /// The longest lease, in seconds.
+    pub max_secs: u32,
+}
+
 impl LeaseTtl {
-    /// A lease of `N` whole seconds, for a constant: a zero lease does not compile (#435).
+    /// A lease of `N` whole seconds, for a constant: a zero lease, or one longer than a day, does
+    /// not compile (#435).
     ///
     /// ```compile_fail,E0080
     /// const NONE: aster_forge_tasks::LeaseTtl = aster_forge_tasks::LeaseTtl::secs::<0>();
     /// ```
+    ///
+    /// ```compile_fail,E0080
+    /// const LONG: aster_forge_tasks::LeaseTtl = aster_forge_tasks::LeaseTtl::secs::<86_401>();
+    /// ```
     #[must_use]
     pub const fn secs<const N: u32>() -> Self {
         const { assert!(N > 0, "a task lease lasts at least one second") };
+        const { assert!(N <= MAX_LEASE_SECS, "a task lease lasts at most one day") };
         // The assertion above refuses `N == 0` at compile time, so `N - 1` never saturates.
         Self(NonZeroU32::MIN.saturating_add(N.saturating_sub(1)))
     }
 
     /// A lease of `secs` whole seconds, for a value known only at run time (a deserialized
     /// `NonZeroU32` setting); a constant lease is [`Self::secs`].
-    #[must_use]
-    pub const fn from_secs(secs: NonZeroU32) -> Self {
-        Self(secs)
+    ///
+    /// # Errors
+    ///
+    /// [`LeaseTooLong`] for more than one day: refuse the configuration at startup.
+    pub const fn from_secs(secs: NonZeroU32) -> std::result::Result<Self, LeaseTooLong> {
+        if secs.get() > MAX_LEASE_SECS {
+            return Err(LeaseTooLong {
+                max_secs: MAX_LEASE_SECS,
+            });
+        }
+        Ok(Self(secs))
     }
 
     /// The lease length.

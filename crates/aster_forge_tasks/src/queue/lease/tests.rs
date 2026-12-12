@@ -91,24 +91,24 @@ fn lease_timing_matches_yggdrasil_and_drive_policy() {
 }
 
 /// The compile-time constructor builds the same lease as the run-time one, at both ends of
-/// the range (#435).
+/// the range (#435); one second past a day is refused at run time.
 #[test]
 fn a_constant_lease_equals_the_run_time_one() {
     const MINUTE: LeaseTtl = LeaseTtl::secs::<60>();
     assert_eq!(MINUTE.as_duration(), Duration::from_mins(1));
+    let secs = |secs: u32| LeaseTtl::from_secs(std::num::NonZeroU32::new(secs).expect("not zero"));
+    assert_eq!(Ok(LeaseTtl::secs::<1>()), secs(1));
+    assert_eq!(Ok(LeaseTtl::secs::<86_400>()), secs(86_400));
+    assert_eq!(secs(86_401), Err(super::LeaseTooLong { max_secs: 86_400 }));
     assert_eq!(
-        LeaseTtl::secs::<1>(),
-        LeaseTtl::from_secs(std::num::NonZeroU32::MIN)
-    );
-    assert_eq!(
-        LeaseTtl::secs::<{ u32::MAX }>(),
-        LeaseTtl::from_secs(std::num::NonZeroU32::MAX)
+        LeaseTtl::from_secs(std::num::NonZeroU32::MAX),
+        Err(super::LeaseTooLong { max_secs: 86_400 })
     );
 }
 
 #[test]
 fn lease_times_saturate_inside_the_stored_range() {
-    let longest = LeaseTtl::from_secs(std::num::NonZeroU32::MAX);
+    let longest = LeaseTtl::secs::<86_400>();
     assert_eq!(
         longest.expires_at(aster_forge_utils::time::LATEST_STORABLE),
         aster_forge_utils::time::LATEST_STORABLE
