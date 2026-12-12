@@ -1330,7 +1330,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O68 | 邀请链接经 Forge 交出（返回值、列表、日志） | 防 | Forge 从不经任何返回值、列表或日志交出链接，只交给 `flow_mail` 去组成邮件（`FlowMail::Invitation`）；`Invitation`、`FoundInvitation` 的 `Debug` 不显示地址；链接随邀请结束（接受时消费，撤销或被新邀请取代时撤销）。邮件在途被截获是 A7，不防 | `an_accepted_invitation_proves_the_address`、`a_new_invitation_supersedes_and_a_revocation_ends` |
 | O69 | 用邀请淹没一个地址 | 防 | 每个地址每分钟 1 封、每天 5 封，不管谁签发；产品提交时，回答 `EmailTaken` 的签发也占一个名额 | `five_invitations_a_day`、`taken_expired_and_allowance` |
 | O70 | 接受已撤销、已被取代、已过期或已被接受的邀请 | 防 | 在邀请行的锁下由邀请生命周期判断（过期按锁之后读的时钟），并在同一个事务里消费链接；结束了就 `InvitationEndedMeanwhile`，连同新账号回滚；同一链接的两个接受只建一个账号，后一个得到 `EmailTaken` | `a_revocation_meanwhile_rolls_the_acceptance_back`、`an_invitation_expiring_while_awaited_is_not_accepted`、`two_acceptances_of_one_link_create_one_account` |
-| O71 | 谁能以哪个操作者签发、撤销、列出邀请（列表暴露受邀地址） | **不防** | 产品路由的职责，同 O67：`Actor::Session` 证明的是存活的会话，不是管理员；`Actor::Offline` 产品代码可以构造。#721/#744 和本 PR 后合并的那个加入 `AdminRequest::Invite` | `an_accepted_invitation_proves_the_address`、`the_product_decides_who_may_invite`（签发问 `AdminRequest::Invite`；撤销只收回访问，不问 hook） |
+| O71 | 谁能以哪个操作者签发、撤销、列出邀请（列表暴露受邀地址） | **不防** | 签发由产品的 `may_administer_in`（`AdminRequest::Invite`）在操作者的锁下决定：拒绝只记 `AdministrationRefused(Invite)` 审计（带地址），不占地址额度。规则本身是产品的。撤销只收回访问，列出什么都不改，两者由产品路由决定，不问 hook。`Actor::Session` 证明的是存活的会话，不是管理员；产品在请求路径上构造 `Actor::Offline` 的误用同 O67 | `the_product_decides_who_may_invite`、`an_accepted_invitation_proves_the_address` |
 
 ### 4. 数据库只读泄漏（A5）
 
