@@ -173,7 +173,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
         match result {
             Ok(Ok(outcome)) => {
                 self.report.stats.add_outcome(outcome);
-                if self.execution_failures.recovered() {
+                if self.execution_failures.recovered() == aster_forge_logging::Recovery::RunEnded {
                     aster_forge_logging::info!("task consumer executions recovered");
                 }
             }
@@ -187,7 +187,7 @@ impl<C: TaskConsumer> ConsumerRuntime<C> {
                     "task consumer execution failed"
                 );
                 let error_kind = self.consumer.error_kind(&error);
-                if self.execution_failures.failed() {
+                if self.execution_failures.failed() == aster_forge_logging::FailureRun::Started {
                     aster_forge_logging::warn!(error_kind, "task consumer execution failed");
                 } else {
                     aster_forge_logging::debug!(error_kind, "task consumer execution failed");

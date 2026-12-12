@@ -2156,6 +2156,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `CredentialLimits` and `CredentialVerifier::with_limits` (no product set other limits; the
   verifier always uses `DEFAULT_MAX_IDENTIFIER_BYTES` and `DEFAULT_MAX_PASSWORD_BYTES`).
 
+- **`FailureEdge` answers with enums (breaking, #687)** — `FailureEdge::failed()` returns
+  `FailureRun::{Started, Continued}` and `FailureEdge::recovered()` returns
+  `Recovery::{RunEnded, Unchanged}`, both re-exported at `aster_forge_logging`'s root, instead of a
+  `bool` whose meaning differed between the two calls. Write `edge.failed() == FailureRun::Started`
+  (or `match`) where `if edge.failed()` stood. `aster_forge_cache`'s fallback circuit reports its
+  opening and closing with the same two enums.
 - **The auth entry points take the request's `ClientAddress` (breaking, `aster_forge_auth`,
   #735)** — `LoginBackoffKey::new(identifier, client)`, `CredentialAttempt::source`,
   `flows::PasswordChangeRequest::source` and `AccountFlows::confirm_activation(.., source, ..)`
