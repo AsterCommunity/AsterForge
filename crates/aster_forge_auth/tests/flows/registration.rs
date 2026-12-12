@@ -21,8 +21,6 @@ pub(super) enum Answer {
     UsernameTaken,
 }
 
-/// Why a test registration failed.
-#[derive(Debug)]
 /// How the product's callback ends a registration's transaction.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Product {
@@ -30,6 +28,8 @@ pub(super) enum Product {
     Fails,
 }
 
+/// Why a test registration failed.
+#[derive(Debug)]
 pub(super) enum NotRegistered {
     Flow(FlowError<HookFailed>),
     ProductFailed,

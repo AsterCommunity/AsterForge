@@ -23,9 +23,9 @@ use aster_forge_db::testing::interleave::{Scenario, ScenarioTask};
 use aster_forge_utils::time::ManualClock;
 
 use crate::credentials::{
-    AttemptBucket, LoginBackoffPolicy, PasswordHashConcurrency, PasswordHashVerification,
-    PasswordWorkError,
+    AttemptBucket, LoginBackoffPolicy, PasswordHashConcurrency, PasswordWorkError,
 };
+use aster_forge_crypto::PasswordHashVerification;
 
 /// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
 pub(super) fn client(value: &str) -> aster_forge_utils::net::ClientAddress {

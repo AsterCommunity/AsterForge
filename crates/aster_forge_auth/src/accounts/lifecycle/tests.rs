@@ -446,7 +446,7 @@ fn transition_invariants(
     // The end matches the state after it.
     match effects.end {
         End::MarkDeleted(name) => {
-            assert_eq!(transition.state, State::Deleted(name), "{}", context())
+            assert_eq!(transition.state, State::Deleted(name), "{}", context());
         }
         End::Remove => assert_eq!(transition.state, State::Absent, "{}", context()),
         End::ReleaseName => assert_eq!(

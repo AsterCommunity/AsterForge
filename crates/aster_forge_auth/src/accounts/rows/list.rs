@@ -136,7 +136,10 @@ fn readable<T>(
 
 /// The row as `T`, or, when it holds a value the store never writes, the account and the column,
 /// with a warning naming both.
-fn read_row<T>(row: Model, read: impl Fn(Model) -> Result<T>) -> Result<T, UnreadableAccount> {
+fn read_row<T>(
+    row: Model,
+    read: impl Fn(Model) -> Result<T>,
+) -> std::result::Result<T, UnreadableAccount> {
     let id = AccountId::new(row.id);
     read(row).map_err(|error| {
         let column = match error {

@@ -21,7 +21,7 @@ use crate::external::sign_in::ExternalFlows;
 use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
 use crate::external::store::{IdentityNamespace, IdentitySubject};
 use crate::external::testing::{Backend, racing_connections};
-use aster_forge_external_auth::flow::EmailVerification;
+use aster_forge_external_auth::flow::EmailVerification::Verified;
 use aster_forge_test::database::TestDatabase;
 
 /// The external flows of `world`'s product on a connection of their own, and its session.
@@ -60,15 +60,8 @@ async fn second_flows(
 /// An account created through the flows: the first-account row is written once, so racing
 /// creations below wait on the keys under test, not on that row.
 async fn first_account(world: &World) {
-    let _created = super::finish(
-        world,
-        &profile(
-            "warm",
-            Some("warm@mail.example"),
-            EmailVerification::Verified,
-        ),
-    )
-    .await;
+    let _created =
+        super::finish(world, &profile("warm", Some("warm@mail.example"), Verified)).await;
     world.product.0.created.lock().expect("created").clear();
 }
 
@@ -86,11 +79,7 @@ pub(super) async fn two_first_callbacks_create_one_account(backend: Backend) {
         Arc::new(tokio::sync::Notify::new()),
     );
     *world.product.0.pause.lock().expect("pause") = Some((reached.clone(), release.clone()));
-    let claims = profile(
-        "race",
-        Some("racer@mail.example"),
-        EmailVerification::Verified,
-    );
+    let claims = profile("race", Some("racer@mail.example"), Verified);
     let mut other_name = claims.clone();
     other_name.preferred_username = Some("racer".to_owned());
     let first_callback = callback(&world, super::PROVIDER).await;
@@ -160,11 +149,7 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
     );
     *world.product.0.pause.lock().expect("pause") = Some((reached.clone(), release.clone()));
     let callback = callback(&world, super::PROVIDER).await;
-    let claims = profile(
-        "twice",
-        Some("fay@mail.example"),
-        EmailVerification::Verified,
-    );
+    let claims = profile("twice", Some("fay@mail.example"), Verified);
     let create = tokio::spawn({
         let (world, claims) = (world.clone(), claims.clone());
         async move {
@@ -273,7 +258,7 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
         Arc::new(tokio::sync::Notify::new()),
         Arc::new(tokio::sync::Notify::new()),
     );
-    let claims = profile("gone", Some("gone@mail.example"), true);
+    let claims = profile("gone", Some("gone@mail.example"), Verified);
     let first_callback = callback(&world, super::PROVIDER).await;
     // The creation's lock: the judgement locks the row first, then the creation again.
     let creation = world

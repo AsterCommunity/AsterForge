@@ -41,9 +41,9 @@ async fn migration_connection(database: &TestDatabase) -> DatabaseConnection {
 }
 
 /// The adoption's two migrations, the first skipped when recorded.
-async fn adopt(db: &DatabaseConnection, import: Import) {
+async fn adopt(db: &DatabaseConnection, recorded: Import) {
     let manager = SchemaManager::new(db);
-    if import == Import::Pending {
+    if recorded == Import::Pending {
         import(Shape::Drive)
             .run(&manager)
             .await
@@ -102,7 +102,7 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
         close(database, db).await;
         schema
     };
-    for (step, import) in STEPS {
+    for (step, recorded) in STEPS {
         let (database, db) = open(backend, Shape::Drive).await;
         if step == "account_reshape.checks_off"
             && db.get_database_backend() != sea_orm::DatabaseBackend::MySql
@@ -126,7 +126,7 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
 
         // Before the import's migration is recorded the old version starts: its users still have
         // their passwords, and it renames one.
-        let old_version_ran = import == Import::Pending;
+        let old_version_ran = recorded == Import::Pending;
         if old_version_ran {
             assert_eq!(
                 scalar::<String>(
@@ -143,7 +143,7 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
             )
             .await;
         }
-        adopt(&migration, import).await;
+        adopt(&migration, recorded).await;
         let expected_name = if old_version_ran { "annie" } else { "anna" };
         assert_eq!(
             outcome(&db).await,
