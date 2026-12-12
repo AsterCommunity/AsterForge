@@ -266,6 +266,7 @@ impl UpkeepSteps {
 
     /// Records the failure of a step that deletes nothing (`doing`: "rechecking the quarantined
     /// tasks"), logged at WARN like a deleting step's.
+    #[cfg(feature = "store")]
     pub(crate) fn failed(
         &mut self,
         doing: &'static str,
