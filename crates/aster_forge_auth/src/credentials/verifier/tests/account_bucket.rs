@@ -191,7 +191,7 @@ async fn a_disabled_backoff_has_no_bucket() {
                 CredentialAttempt {
                     identifier: "alice",
                     password: "wrong",
-                    source: SOURCE.parse().unwrap(),
+                    source: client(SOURCE),
                 },
                 |_: &LoginIdentifier| async { Ok::<Option<Account>, Infallible>(None) },
             )

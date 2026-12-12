@@ -15,6 +15,11 @@ use aster_forge_utils::time::ManualClock;
 use super::*;
 use crate::credentials::{LoginBackoffPolicy, PasswordHashConcurrency};
 
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
+
 const PASSWORD: &str = "canary horse";
 
 #[derive(Debug)]
@@ -69,7 +74,7 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
 async fn every_outcome_is_one_debug_event_without_the_credential() {
     let verifier = verifier().await;
     let hash = hash_password(PASSWORD, &policy()).unwrap();
-    let source: IpAddr = "198.51.100.77".parse().unwrap();
+    let source = client("198.51.100.77");
     let attempt = |identifier, password| CredentialAttempt {
         identifier,
         password,
@@ -167,7 +172,7 @@ async fn a_verified_credential_hides_the_account_and_identifier_in_debug() {
             CredentialAttempt {
                 identifier: "canary@example.com",
                 password: PASSWORD,
-                source: "198.51.100.77".parse().unwrap(),
+                source: client("198.51.100.77"),
             },
             // A derived `Debug` that prints the login and the hash.
             |_| {
@@ -235,7 +240,7 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
         .await
         .unwrap();
     let hash = hash_password(PASSWORD, &policy()).unwrap();
-    let source: IpAddr = "198.51.100.77".parse().unwrap();
+    let source = client("198.51.100.77");
     let attempt = |identifier, password| CredentialAttempt {
         identifier,
         password,

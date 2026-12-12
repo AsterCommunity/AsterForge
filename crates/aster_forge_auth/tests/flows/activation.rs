@@ -1,14 +1,12 @@
 //! The activation itself (§3.2): the link and the password, under the account's lock.
 
-use std::net::IpAddr;
-
 use aster_forge_auth::flows::{Activation, FlowError};
 
 use super::registration::{NotRegistered, PASSWORD, find, register_as, registered};
 use super::*;
 
-fn source() -> IpAddr {
-    "192.0.2.1".parse().expect("address")
+fn source() -> aster_forge_utils::net::ClientAddress {
+    client("192.0.2.1")
 }
 
 /// The link of the last mail to `to`.

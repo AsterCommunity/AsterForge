@@ -2122,6 +2122,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The auth entry points take the request's `ClientAddress` (breaking, `aster_forge_auth`,
+  #735)** — `LoginBackoffKey::new(identifier, client)`, `CredentialAttempt::source`,
+  `flows::PasswordChangeRequest::source` and `AccountFlows::confirm_activation(.., source, ..)`
+  take `aster_forge_utils::net::ClientAddress` instead of `IpAddr`, so only an address the
+  client-address middleware resolved from the trusted proxies reaches the login backoff. Pass the
+  handler's `ReqData<ClientAddress>` / `Extension<ClientAddress>` as it is (was `client.ip()`).
+  `login_backoff_source` is private now (no caller outside the backoff). `AuditLogCreate::ip_address`
+  stays a `String` (a persisted column): products fill it with `client.ip().to_string()`.
+
 - **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
   #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
   `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.

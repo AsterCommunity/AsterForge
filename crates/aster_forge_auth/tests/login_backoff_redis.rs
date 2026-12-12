@@ -154,7 +154,8 @@ async fn outage_attempts(
                 CredentialAttempt {
                     identifier: "alice",
                     password: "a password",
-                    source: std::net::IpAddr::from([198, 51, 100, host]),
+                    source: aster_forge_utils::net::TrustedProxies::default()
+                        .client_address(std::net::IpAddr::from([198, 51, 100, host]), []),
                 },
                 |_| async { Ok::<Option<NoAccount>, std::convert::Infallible>(None) },
             )
