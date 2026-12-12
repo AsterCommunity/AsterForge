@@ -9,18 +9,17 @@
 //! contains the table (`run_product_migrations` with `aster_forge_audit::migrations()` extended, or a
 //! `SchemaPreflight` requiring the store). The entity is crate-private: products use the store.
 
-use std::num::{NonZeroU32, NonZeroUsize};
-use std::time::Duration;
+use std::num::NonZeroUsize;
 
 use aster_forge_db::clock::{Clock, WaitBound};
 use aster_forge_db::lock::StampError;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
-use aster_forge_db::transaction::{self, InTransaction};
+use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DbError, DbHandles};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, Utc};
-use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::DatabaseConnection;
 
 mod batch;
 mod create;
@@ -38,7 +37,7 @@ pub(crate) use batch::create_rows;
 use batch::{MIN_ALLOWED_PACKET, create_rows_in, create_rows_in_chunks, rows_per_statement};
 use create::create_row;
 pub use create::{AuditLogCreate, AuditRecord};
-use entity::{Column, Entity};
+use entity::Entity;
 pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome, AuditLogEntry};
 pub(crate) use export::ExportScan;
 pub use order::{AuditLogCursor, AuditLogOrder, AuditLogSortKey, AuditLogSortValue};

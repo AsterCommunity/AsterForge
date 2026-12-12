@@ -27,6 +27,7 @@ mod key;
 mod take;
 #[cfg(feature = "test-support")]
 mod test_support;
+#[cfg(any(feature = "flows", feature = "test-support"))]
 mod upkeep;
 
 pub use crate::shared::setting::{

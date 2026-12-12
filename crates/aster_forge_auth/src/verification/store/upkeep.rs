@@ -1,6 +1,7 @@
 //! Reads and removals: the pending token for a "code sent" page, revocation, an account's
 //! deletion and the bounded cleanup of expired tokens.
 
+#[cfg(any(feature = "flows", feature = "test-support"))]
 use std::num::NonZeroU32;
 
 use aster_forge_db::clock::WaitBound;
@@ -10,8 +11,13 @@ use sea_orm::{
     QuerySelect as _,
 };
 
+#[cfg(any(feature = "flows", feature = "test-support"))]
 use super::super::cleanup::delete_fenced;
 use super::super::error::Result;
+#[cfg(any(feature = "flows", feature = "test-support"))]
+use super::super::error::VerificationStoreError;
+#[cfg(any(feature = "flows", feature = "test-support"))]
+use super::super::expiry::ExpiredRows;
 use super::super::secret::IssueId;
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
@@ -110,6 +116,11 @@ impl VerificationTokenStore {
             .map_err(database)?;
         Ok(removed.rows_affected)
     }
+}
+
+#[cfg(any(feature = "flows", feature = "test-support"))]
+impl ExpiredRows for VerificationTokenStore {
+    type Error = VerificationStoreError;
 
     /// Deletes up to `limit` tokens that expired by now, oldest first, in batches of at most 256
     /// rows each committed on its own, and returns how many it deleted. A token re-issued between
@@ -122,7 +133,7 @@ impl VerificationTokenStore {
     ///
     /// [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database); batches
     /// deleted before an error stay deleted.
-    pub async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
+    async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
         let now = self
             .clock
             .now_unlocked(WaitBound::RowLocksOf(

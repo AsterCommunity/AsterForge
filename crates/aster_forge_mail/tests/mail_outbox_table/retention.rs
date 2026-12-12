@@ -8,7 +8,10 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_mail::DEFAULT_MAIL_OUTBOX_RETENTION;
+use aster_forge_mail::MailOutboxRetention as _;
+
+/// The retention these tests pass: 90 days, a product's usual setting.
+const DEFAULT_MAIL_OUTBOX_RETENTION: std::time::Duration = std::time::Duration::from_hours(90 * 24);
 
 use super::failures::RefusingSender;
 use super::*;
@@ -65,7 +68,7 @@ async fn sent_rows(
 /// Only finished rows (sent, failed, superseded) that finished strictly before the store's
 /// reading minus the retention are deleted: a pending, processing or retry row stays however
 /// old, and a finished row exactly at the cutoff stays. A mail sent through the dispatcher is
-/// deleted once [`DEFAULT_MAIL_OUTBOX_RETENTION`] has passed since it was sent. A retention
+/// deleted once `DEFAULT_MAIL_OUTBOX_RETENTION` has passed since it was sent. A retention
 /// reaching back before the Unix epoch deletes nothing, and a reading no backend stores is
 /// `Clock`.
 pub(super) async fn retention_deletes_only_finished_rows_past_the_cutoff(backend: Backend) {

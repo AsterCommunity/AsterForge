@@ -146,9 +146,12 @@
 //! # }
 //! ```
 
+#[cfg(any(feature = "flows", feature = "test-support"))]
 mod cleanup;
 mod cooldown;
 mod error;
+#[cfg(any(feature = "flows", feature = "test-support"))]
+pub(crate) mod expiry;
 #[cfg(feature = "migrations")]
 mod migrations;
 mod policy;
@@ -167,6 +170,9 @@ pub use cooldown::{
     CooldownStore, CooldownStoreError, CooldownSubject, MAX_ALLOWANCE_WINDOWS,
 };
 pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreError};
+// The expired-row cleanup the account flows' upkeep runs; tests pass their own budget.
+#[cfg(feature = "test-support")]
+pub use expiry::ExpiredRows;
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
 pub use policy::{CodePolicy, Lifetime};

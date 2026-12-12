@@ -954,7 +954,7 @@ async fn a_supersede_is_traced_without_the_address() {
 /// or before (or past `chrono`'s range) is `None`, so the delete touches nothing.
 #[test]
 fn the_retention_cutoff_stops_at_the_epoch() {
-    use super::retention_cutoff;
+    use super::retention::retention_cutoff;
 
     let now = Utc.with_ymd_and_hms(2027, 1, 15, 8, 0, 0).unwrap();
     assert_eq!(

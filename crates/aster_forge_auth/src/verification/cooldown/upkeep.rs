@@ -11,6 +11,7 @@ use sea_orm::{
     QuerySelect as _,
 };
 
+use super::super::expiry::ExpiredRows;
 use super::error::Result;
 use super::{
     CooldownStore, CooldownStoreError, RowKey, WhenHeld, cooldown, database, delete_rows, key_of,
@@ -23,7 +24,9 @@ const BATCH: u32 = 256;
 /// A candidate: its key, and the `available_at` it was selected with (the fence).
 type Candidate = (String, String, i32, i16, DateTime<Utc>);
 
-impl CooldownStore {
+impl ExpiredRows for CooldownStore {
+    type Error = CooldownStoreError;
+
     /// Deletes up to `limit` slot rows that are free again by now (taken slots whose period
     /// passed, and the free placeholders takes leave), oldest first, in batches of at most 256
     /// rows, each its own transaction, and returns how many it deleted. Run it periodically: the
@@ -41,7 +44,7 @@ impl CooldownStore {
     ///
     /// [`CooldownStoreError::Clock`] and [`CooldownStoreError::Database`]; batches deleted
     /// before an error stay deleted.
-    pub async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
+    async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
         let now = self
             .clock
             .now_unlocked(WaitBound::RowLocksOf(

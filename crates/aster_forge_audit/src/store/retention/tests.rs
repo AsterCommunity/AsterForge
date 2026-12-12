@@ -1,10 +1,5 @@
 //! The retention cutoff.
 
-#![expect(
-    clippy::unwrap_used,
-    clippy::arithmetic_side_effects,
-    reason = "test code: a panic fails the test"
-)]
 use chrono::{TimeZone, Utc};
 
 use super::retention_cutoff;
