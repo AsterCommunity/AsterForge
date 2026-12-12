@@ -29,7 +29,7 @@ pub(super) enum Fate {
 }
 
 /// Every table of every crate.
-pub(super) const TABLES: [(&str, Class); 20] = [
+pub(super) const TABLES: [(&str, Class); 21] = [
     (
         "aster_forge_audit_logs",
         Class::ReferencesAccountAsActor(
@@ -124,6 +124,10 @@ pub(super) const TABLES: [(&str, Class); 20] = [
     (
         "aster_forge_scheduled_tasks",
         Class::NoAccountData("task schedules"),
+    ),
+    (
+        "aster_forge_scheduled_task_events",
+        Class::NoAccountData("a scheduled task's run history (#771)"),
     ),
     (
         "aster_forge_tasks",
