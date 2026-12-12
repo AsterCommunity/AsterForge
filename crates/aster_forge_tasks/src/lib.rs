@@ -103,6 +103,10 @@ pub use scheduled::schedule::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
     ScheduledTaskClaimRequest, ScheduledTaskCompletion,
 };
+pub use scheduled::status::{
+    ScheduledHealth, ScheduledRunEdges, ScheduledRunOutcome, ScheduledRunState,
+    ScheduledRunTransition,
+};
 #[cfg(feature = "test-support")]
 pub use scheduled::store::ScheduledTaskSnapshot;
 #[cfg(feature = "store")]

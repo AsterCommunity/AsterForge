@@ -11,5 +11,6 @@ pub(super) mod key;
 pub(super) mod metadata;
 #[cfg(feature = "runtime")]
 pub(super) mod schedule;
+pub(super) mod status;
 #[cfg(feature = "store")]
 pub(super) mod store;
