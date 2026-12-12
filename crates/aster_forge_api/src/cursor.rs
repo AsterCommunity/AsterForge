@@ -1,7 +1,8 @@
 //! Cursor queries, response shapes, completeness checks and overfetch trimming.
-use crate::{ApiError, ApiSchema, CursorProblem, Result};
+use crate::{ApiError, CursorProblem, Result};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::num::NonZeroU64;
 #[cfg(all(debug_assertions, feature = "openapi"))]
 use utoipa::{IntoParams, ToSchema};
 /// Cursor query for resources ordered by creation time and numeric id.
@@ -30,15 +31,17 @@ pub struct UpdatedAtCursorQuery {
     pub after_id: Option<i64>,
 }
 
-/// Serialized cursor page response.
+/// One page of a cursor listing.
+// This doc comment is the OpenAPI description of every `CursorPage_*` schema, so it stays one
+// API-facing sentence; the store-side contract is on `from_overfetch`.
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(all(debug_assertions, feature = "openapi"), derive(ToSchema))]
-pub struct CursorPage<T: Serialize + ApiSchema, C: Serialize + ApiSchema> {
+pub struct CursorPage<T, C> {
     /// Items in the current page.
     pub items: Vec<T>,
-    /// Total number of items matching the query.
+    /// Total number of items matching the query, whatever the cursor.
     pub total: u64,
-    /// Effective page size.
+    /// Effective page size: the requested size after the server's clamp.
     pub limit: u64,
     /// Cursor that can be sent back to fetch the next page.
     // Inline, whatever `C` is: an envelope renders the page without its generic arguments, and a
@@ -49,13 +52,46 @@ pub struct CursorPage<T: Serialize + ApiSchema, C: Serialize + ApiSchema> {
     pub next_cursor: Option<C>,
 }
 
-impl<T: Serialize + ApiSchema, C: Serialize + ApiSchema> CursorPage<T, C> {
+impl<T, C> CursorPage<T, C> {
     /// Creates a new cursor page.
     pub fn new(items: Vec<T>, total: u64, limit: u64, next_cursor: Option<C>) -> Self {
         Self {
             items,
             total,
             limit,
+            next_cursor,
+        }
+    }
+
+    /// Builds a page from a read that fetched up to `limit + 1` rows: more than `limit` items
+    /// means another page follows, so the items are cut to `limit` and `next_cursor` is
+    /// `cursor_of` the last item kept.
+    ///
+    /// This is how a store builds the page it returns: it reads `total` and the rows in one
+    /// snapshot, so they describe the same committed state. A product maps the items (and the
+    /// cursor, when its API names positions differently) and serializes the result.
+    ///
+    /// `limit` is non-zero because the next position is the last item kept: a page of nothing
+    /// could not say where the next one starts. Total by type: an item count beyond `u64::MAX`
+    /// compares as `u64::MAX`, and a `limit` beyond `usize::MAX` cuts nothing.
+    #[must_use]
+    pub fn from_overfetch(
+        mut items: Vec<T>,
+        total: u64,
+        limit: NonZeroU64,
+        cursor_of: impl FnOnce(&T) -> C,
+    ) -> Self {
+        let item_count = u64::try_from(items.len()).unwrap_or(u64::MAX);
+        let next_cursor = if item_count > limit.get() {
+            items.truncate(usize::try_from(limit.get()).unwrap_or(usize::MAX));
+            items.last().map(cursor_of)
+        } else {
+            None
+        };
+        Self {
+            items,
+            total,
+            limit: limit.get(),
             next_cursor,
         }
     }
@@ -247,49 +283,6 @@ pub fn parse_enabled_priority_id_cursor(
     }
 }
 
-/// Repository page slice returned after fetching one extra row to detect a next page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CursorSlice<T> {
-    /// Items to expose to the caller after overfetch trimming.
-    pub items: Vec<T>,
-    /// Total number of items matching the query.
-    pub total: u64,
-    /// Whether the repository found at least one item beyond the requested limit.
-    pub has_more: bool,
-}
-
-impl<T> CursorSlice<T> {
-    /// Creates an empty slice with a known total count.
-    #[must_use]
-    pub fn empty(total: u64) -> Self {
-        Self {
-            items: Vec::new(),
-            total,
-            has_more: false,
-        }
-    }
-
-    /// Builds a cursor slice from a repository result that fetched up to `limit + 1` rows: more
-    /// than `limit` items means another page exists, and the items are cut to `limit`.
-    ///
-    /// Total by type: the conversions saturate. An item count beyond `u64::MAX` compares as
-    /// `u64::MAX`, and a `limit` beyond `usize::MAX` can never be below the item count, so
-    /// nothing is cut.
-    #[must_use]
-    pub fn from_overfetch(mut items: Vec<T>, total: u64, limit: u64) -> Self {
-        let item_count = u64::try_from(items.len()).unwrap_or(u64::MAX);
-        let has_more = item_count > limit;
-        if has_more {
-            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        }
-        Self {
-            items,
-            total,
-            has_more,
-        }
-    }
-}
-
 #[cfg(all(test, debug_assertions, feature = "openapi"))]
 #[path = "cursor/openapi_tests.rs"]
 mod openapi_tests;
@@ -356,18 +349,20 @@ mod tests {
     }
 
     #[test]
-    fn overfetch_handles_zero_limit_empty_items_and_large_limits_without_truncation() {
-        for (items, limit, expected, has_more) in [
-            (vec![], 0, vec![], false),
-            (vec![1], 0, vec![], true),
-            (vec![1, 2], 2, vec![1, 2], false),
-            (vec![1, 2], 1, vec![1], true),
-            (vec![1, 2], u64::MAX, vec![1, 2], false),
+    fn overfetch_cuts_to_the_limit_and_points_after_the_last_item_kept() {
+        for (items, limit, expected, next) in [
+            (vec![], 1, vec![], None),
+            (vec![1], 1, vec![1], None),
+            (vec![1, 2], 1, vec![1], Some(1)),
+            (vec![1, 2], 2, vec![1, 2], None),
+            (vec![1, 2, 3], 2, vec![1, 2], Some(2)),
+            (vec![1, 2], u64::MAX, vec![1, 2], None),
         ] {
-            let slice = CursorSlice::from_overfetch(items, u64::MAX, limit);
+            let limit = NonZeroU64::new(limit).unwrap();
+            let page = CursorPage::from_overfetch(items, u64::MAX, limit, |last: &i32| *last * 10);
             assert_eq!(
-                (slice.items, slice.total, slice.has_more),
-                (expected, u64::MAX, has_more)
+                (page.items, page.total, page.limit, page.next_cursor),
+                (expected, u64::MAX, limit.get(), next.map(|last| last * 10))
             );
         }
     }
@@ -540,23 +535,5 @@ mod tests {
             error.to_string(),
             "invalid server cursor: requires enabled, priority, and id"
         );
-    }
-
-    #[test]
-    fn cursor_slice_trims_overfetch_and_reports_has_more() {
-        let slice = CursorSlice::from_overfetch(vec![1, 2, 3], 10, 2);
-        assert_eq!(slice.items, vec![1, 2]);
-        assert_eq!(slice.total, 10);
-        assert!(slice.has_more);
-
-        let slice = CursorSlice::from_overfetch(vec![1, 2], 2, 2);
-        assert_eq!(slice.items, vec![1, 2]);
-        assert_eq!(slice.total, 2);
-        assert!(!slice.has_more);
-
-        let slice = CursorSlice::<u8>::empty(7);
-        assert_eq!(slice.items, [] as [u8; 0]);
-        assert_eq!(slice.total, 7);
-        assert!(!slice.has_more);
     }
 }

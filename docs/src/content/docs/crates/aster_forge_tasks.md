@@ -39,8 +39,8 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `openapi`：给 step/status 等类型派生 OpenAPI schema。
 - `runtime`：启用 `TaskConsumer`、`BackgroundTasks` 和 periodic task。
 - `runtime-component`：启用 `BackgroundTaskComponent`（后台任务组和 `TaskConsumer` 作为一个 runtime component，#604、#607），并自动启用 `runtime`。
-- `store`：`aster_forge_scheduled_tasks` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore`（`ForgeStore`）、`ScheduledTaskStoreError`、`DOMAIN`，以及跑在它和 runtime lease 表上的 leased scheduled runtime（`LeasedScheduledRuntimeConfig`），自动启用 `runtime` 和 `aster_forge_runtime/store`。只读写表、不跑 migration 的运行时只开这个。
-- `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
+- `store`：`aster_forge_scheduled_tasks`、`aster_forge_tasks` 和 `aster_forge_task_lanes` 表（RFC 0001，这个 crate 拥有）：`ScheduledTaskDbStore` 与 `TaskStore`（都是 `ForgeStore`）、`ScheduledTaskStoreError`、`TaskStoreError`、`DOMAIN`，以及跑在它和 runtime lease 表上的 leased scheduled runtime（`LeasedScheduledRuntimeConfig`），自动启用 `runtime` 和 `aster_forge_runtime/store`。只读写表、不跑 migration 的运行时只开这个。
+- `migrations`：表的 Forge migration 集合 `migrations()` 和旧表导入 `legacy`（冻结的 `scheduled_tasks` builder 与 `legacy::import(renames)`；产品 `background_tasks` 表的 `legacy::import_tasks`，#695），自动启用 `store`。只开 `store` 时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - `store` 和 `migrations` 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次。
 - `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：`ScheduledTaskDbStore::find(&key)` 返回 `ScheduledTaskSnapshot`（`display_name`、`next_run_at`、行上持有的 `claim`（与 claim 返回的 `ScheduledTaskClaim` 相同，续期后 `claim_expires_at` 前移；完成或释放后为 `None`）、`last_claimed_at`、`last_finished_at`），产品测试据此观察运行时是否执行了任务，不必用 SQL 读表；`TaskWakeup::observe()` 返回 `WakeObserver`，产品测试据此断言自己的代码唤醒了消费者（见下文 ensure_active_task）。它同时启用 `aster_forge_db/test-support`，release profile 构建会被其 build script 拒绝。
 
@@ -53,6 +53,8 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `queue::consumer`：`TaskConsumer`、`TaskConsumerConfig`、`TaskRuntimeStatus`；runner 本身是 crate 私有的，由 `BackgroundTaskComponent::consumer` 运行（`runtime` feature）。
 - `queue::dispatch`：原子 lane claim 契约、dispatch stats；测试用的按轮 drain（`test-support`）。
 - `queue::ensure`：`ensure_active_task(...)`、`TaskLifecycleState`、`LifecycleTaskRecord`、`TaskEnqueueOutcome`、`EnsuredTask`。
+- `queue::lifecycle`：任务生命周期状态机 `TaskState::next`（#695），见下文「Forge 拥有的任务表」。
+- `queue::store`：`aster_forge_tasks` / `aster_forge_task_lanes` 表和 `TaskStore`（feature `store`，#695）。
 - `queue::execution`：claimed task 的完整执行生命周期。
 - `queue::heartbeat`：`TaskHeartbeatStore`、`spawn_task_heartbeat_with_interval`。
 - `queue::lease`：`TaskLease`、`TaskLeaseGuard`、`TaskExecutionContext`。
@@ -67,7 +69,9 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `scheduled::metadata`：`RuntimeTaskDefinition`、`RegisteredRuntimeTaskKind`、`RuntimeTaskName<K>` 和 `runtime_task_registry!`。
 - `scheduled::schedule`：`LeasedScheduledRuntimeConfig`、`ScheduledRuntimeTaskGroup`（feature `store`）。scheduled task 的存储 trait 是 crate 私有的（#640）：唯一的实现是 `ScheduledTaskDbStore`，它的 ensure / claim / renew / release / complete 都是自己的方法。
 - `scheduled::key`：`ScheduledTaskKey`、`ScheduledTaskName`。
-- `scheduled::store`、`scheduled::migrations`：见下文「Scheduled task 表」（feature `store`、`migrations`）。
+- `scheduled::store`：见下文「Scheduled task 表」（feature `store`）。
+
+领域的 migration 集合（`migrations`，feature `migrations`）在 crate 根：三个表的冻结 entry 和旧表导入 `legacy`。
 
 进程里跑任务的部分（`runtime/`）：
 
@@ -81,6 +85,46 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
   其他失败记 WARN，留给下次清理；#640 去掉了从不出错的 `Result` 和遗留的 `_in_root` 后缀）。布局只在这里定义；
   通用的 best-effort 清理（`cleanup_temp_dir`、`cleanup_runtime_temp_root`）直接用 `aster_forge_utils::fs`，
   本 crate 不再转发（#183）。
+
+## Forge 拥有的任务表（#695）
+
+队列表从产品搬进 Forge：`aster_forge_tasks`（每个任务一行）和 `aster_forge_task_lanes`（每个 lane 一行，claim 锁它来串行化集群配额），entry 为 `com.astercosm.forge.tasks/m20261211_000001_tasks`、`m20261211_000002_task_lanes`。这一步（PR 1）只加表、状态机、`TaskStore` 和旧表导入；产品侧的 `TaskKind` / `TaskHandler` / `TaskQueue` 在下一步（PR 2）接上，接上之前现有的产品 trait 不变。
+
+### 生命周期状态机
+
+`TaskState { phase: TaskPhase, token: ProcessingToken, attempts }` 是一个任务被转移读取的全部存储维度；`TaskPhase` 让「只有 `Processing`/`Canceling` 有 lease、只有结束态有完成时间」不可表示为别的组合。唯一的转移函数是纯函数 `TaskState::next(&TaskEvent, now) -> TaskTransition`（`Applied { state, effects }`、`Purged`、`Refused(TaskRefusal)`）。
+
+| Event | From → To | Refused |
+| --- | --- | --- |
+| `Claim { lease_ttl }` | `Pending`/`Retry` 到期 → `Processing`，token + 1；lease 已结束的 `Processing`/`Canceling` → 同一 phase，token + 1（不计 attempt） | `NotDue`、`Leased`、`Finished`、`TokenExhausted` |
+| `Heartbeat`、`Progress` | `Processing` → `Processing`，续 lease | `Canceling` 时 `CancellationRequested`；否则 `Stale` / `Finished` |
+| `Succeed` | `Processing` → `Succeeded` | 同 `Heartbeat` |
+| `Fail { class, max_attempts, retry_delay }` | `Processing` → `Retry`（`Auto` 且 attempts + 1 < max），否则 `Failed`；attempts + 1 | 同 `Heartbeat` |
+| `Release` | `Processing` → `Retry` 立即到期，不计 attempt | 同 `Heartbeat`（release 不会抹掉取消请求） |
+| `AcknowledgeCancel` | `Canceling` → `Canceled` | `Processing` 时 `NotRequested`；否则 `Stale` / `Finished` |
+| `RequestCancel` | `Pending`/`Retry` → `Canceled`；`Processing` → `Canceling` | `AlreadyRequested`、`Finished` |
+| `ManualRetry` | `Failed`（`Manual`）→ `Pending`，attempts 归零 | `NotRetryable`、`NotFailed` |
+| `Purge { finished_before }` | 在边界前结束的任务 → 删除 | `Retained` |
+
+不变量（`queue/lifecycle/tests.rs` 对每个 phase × event 以及从排队任务出发深度 8 的每条序列检查）：过期 token 不改任何东西；结束态只接受 `ManualRetry` 和 `Purge`；`Canceling` 只接受确认和 reclaim，取消请求不会丢；lease 存在当且仅当 `Processing`/`Canceling`；只有 `Claim` 改 token 且恰好 + 1；attempts 只由 `Fail` 增加、只由 `ManualRetry` 归零；`Retry` 只来自自动类且未用完预算；每个 `outcome: Some(_)` 都落在结束态。
+
+### 执行器与存储
+
+`TaskStore`（feature `store`）用 `TaskStore::connect(&ready, instance)` 从 `ForgeReady` 构造（`instance` 是进程的 `RuntimeId`，claim 写进 `claimed_by` 给运维看）。表的文本列都用 #713 的尺寸档 helper：JSON 列和失败消息是 `ddl::large_text`（MySQL 上 `mediumtext`），名字、状态文本、错误码是 `ddl::short_text`。`MySQL` 上 store 要求 `max_allowed_packet` 至少 16 MiB（一次写入最多带三个 4 MiB 的 JSON 值，服务器默认 64 MiB）。唯一的写入路径是执行器：锁任务行（`one_for_update`）→ 锁后读时钟（D1）→ `next` → 按 id 一条 `UPDATE` 写回（purge 是一条 `DELETE`），不回读（#211）。按 id 施加的变更里没有 `Claim`：只有 lane 的 claim 在 lane 锁和配额之内构造 `Claim`，crate 外也调不到执行器（`TaskStore` 文档里有 `compile_fail` 示例）。
+
+每次转移在同一条语句里写本次运行的列：成功写最终进度、steps、saved state 和结果，并清掉之前尝试留下的 `error_code` / `last_error`；失败写 steps（当前 step 标为失败）、错误码和消息（消息按字节截到 65,535，在字符边界截断），清掉进度文本；release 和确认取消清掉进度文本；所有结束 lease 的转移都清掉 `processing_started_at` 和 `last_heartbeat_at`（`claimed_by` 留给运维）；运维重试从头开始一次运行：`progress_current`、`started_at`、进度文本、结果和错误都清空，kind 有 steps 时写回初始 steps。
+
+claim 先锁 lane 行，锁后读时钟，统计该 lane 各 kind 仍持有有效 lease 的任务作为集群配额占用，再按 `(next_run_at, id)` 的 keyset 分页只读候选的 id（翻页在 SQL 里比较上一行的 key 和 id，不解码任何时间、不绑定 id 列表），逐个 `SKIP LOCKED` 加锁、单独解码这一行，再走 `Claim`（claim 和 purge 共用同一个候选遍历）；整个 claim 事务遇到死锁或序列化失败会重跑。lane 行不存在时 claim 不在自己的事务里插入它（`MySQL` 在 `REPEATABLE READ` 下对不存在的键加锁读会拿 gap lock，两个实例的第一次 claim 在同一事务里插入会互相死锁），而是结束事务、用一个独立的短事务确保 lane 行（`ensure_lane`，consumer 启动时也调用），再重跑 claim；空闲轮询只有一次加锁读，不写任何东西。被别的事务持有的行和 lifecycle 拒绝的行跳过且不占名额（每次 claim 或 purge 逐行检查，最多跳过 256 行）。加锁后解码失败的行被**隔离**（quarantine）：在同一事务里只按 id 写它自己的 `quarantined_at` 列（这条 `UPDATE` 不需要别的列能解码），之后 claim 和 purge 的候选都排除它（加锁读时再确认一次标记），所以坏行只花一次加锁和一次写入，不占跳过名额；每次 claim 或 purge 最多隔离 1024 行。对坏行的正确处理只靠隔离，候选查询没有任何"能否解码"的 SQL 条件。解码失败包括：lifecycle 不认识的值（未知 status、attempt 数不在 `0..=i32::MAX`、未知的重试决定、终态行没有 `finished_at`、排队或持有中的行 token 已是 `i64::MAX`、lease 晚于 `updated_at` 加最长 lease），以及驱动读不出来的值（SQLite 上超过 `i32::MAX` 的 int、`'2024-01-01'` 这类时间文本、BLOB 或非 UTF-8 文本、整数列里的 REAL，非严格 `sql_mode` 下写入的 MySQL 零日期，PostgreSQL 的 `infinity` 和超出 chrono 范围的年份），后者由 `aster_forge_db::is_row_decode_failure` 和连接/语句错误区分开。集群配额只统计没被隔离、lease 未过期且不晚于"现在加最长 lease"的任务；lease 更远的行会成为候选、解码失败后被隔离，不会永久占着名额。执行器（`apply`、`apply_in`）和 fence（`fence_in`）遇到这样的行只返回 `CorruptRow`，什么都不写，由下一次遇到它的 claim 或 purge 隔离。规则是：claim 或 purge 遇到一个未标记、解码失败的行就隔离它；标记一直保留到 purge 的重查能解码它为止；修好后又坏掉的行会再次被隔离。purge 在它的事务提交之后对账：先重新解码这个 namespace 最多 256 个被隔离的行（按 id 分批轮转，到末尾回到开头），能解码的清掉标记，运维原地修好的行在下一次 purge（被隔离的行多于一批时是之后几次）后就能被 claim，不用重启；再统计这个 namespace 被隔离的行数（`(namespace, quarantined_at)` 索引）。WARN 只有一条路径：claim 或 purge 隔离了行时记一条（带行数），purge 的统计只对本进程还没报过的行（例如重启前隔离的）记 WARN，降到 0 时记 INFO，各 namespace 互不影响；重查或统计失败只记 WARN，purge 照常返回删除数。**每个 namespace 都要定期跑 purge**，不管保留期多长，否则修好的行不会被放回（PR 2 的队列句柄负责）。已接受的限制：claim 和 purge 都碰不到的坏行（终态但没有 `finished_at`、`next_run_at` 在极远的将来、未知 status）不会被隔离或计数，只在列表的 `undecodable` 里可见。`find` 对坏行返回 `CorruptRow`；列表一条语句读一页，读不出的行进 `undecodable`，不会整页失败；一页最多 `TASK_LIST_LIMIT_CEILING`（1000）条，这只是防溢出的上限，产品用自己更小的 limit（Drive 的 `task_list_max_limit` 设置，范围 1..=1000；Ygg 的 100）。
+
+产品事务里的 fence（`fence_in`）在锁住的任务行上检查 token、`Processing` 和锁后时钟下 lease 未结束；行锁让其他 claim、结果和取消都等到产品事务结束，所以产品写入只在 worker 仍持有任务时提交。
+
+锁顺序：lane 行先于任务行，任务行先于产品事务里碰的产品行。
+
+`TaskStoreError`：`InvalidEntry { field: TaskField, problem: TaskFieldProblem }`（空的 display name；空或超过 191 字符的 dedupe key / target / subject；payload、输出、saved state 或 steps 超过 4 MiB 时为 `TooLarge`，在任何语句之前拒绝；名字、状态文本、错误码和失败消息经 `aster_forge_utils::text::FreeText` 按列截断、NUL 换成 U+FFFD，不拒绝）、`Clock`、`AfterInsert`（行已写入但打时间戳失败，回滚）、`CorruptRow { id, column }`（`column` 为 `None` 时是驱动读不出的值）、`Database`。
+
+### 旧表导入
+
+`legacy::import_tasks(manager, &LegacyTaskTable { table: "background_tasks", namespace, subject })` 在产品 migration 里调用（排在 Forge migration 之后）：一个事务里 `INSERT ... SELECT` 复制所有不在 Forge 表里的任务，保留 id、token、status、attempts、steps、`runtime_json`（→ `state_json`）、结果和时间；`failed` 行的 `failure_can_retry` 变成 `manual` / `never`；只有 `processing`/`canceling` 保留 lease（没有 lease 的立刻可被 reclaim）；结束态缺完成时间时用 `updated_at`；`target` 留空（升级后第一次 ensure 可能多排一个任务）；`subject` 取 `SubjectColumn` 列表里第一个非 `NULL` 的列加前缀（Drive：`team:` 优先于 `user:`；Ygg：`user:`）。定时任务的运行历史（kind `system_runtime`）不导入。核对插入行数，不符就回滚；`PostgreSQL` 上序列推进到最大 id 之后。旧表保留，由产品自己的 migration 把 `creator_user_id` 等归属列复制进它的侧表、把外键改指 `aster_forge_tasks.id`（`ON DELETE CASCADE`）之后再删。某个旧任务的 id 已被另一个 namespace 的任务占用时，在写入任何东西之前以 `LegacyImportError::Conflicts`（key `id`）拒绝。`PostgreSQL` 的序列只会前进：`GREATEST(最大 id + 1, nextval)`，重跑不会把序列拨回到已经发出去的 id。可重复执行：重跑全部计为 `already_present`，旧表删掉后为 `NoLegacyTable`。
 
 ## 产品侧最小模型
 
@@ -264,7 +308,7 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 已删除，没有替代的别名：store 不再需要在等锁之后“刷新”Forge 给的时间，因为 Forge 根本不给。常量 lease
 用 `LeaseTtl::secs::<N>()`（`const fn`，`secs::<0>()` 在编译期失败，#435），例如
 `const LEASE: LeaseTtl = LeaseTtl::secs::<300>();`；只在运行时才知道的值（反序列化得到的 `NonZeroU32` 配置）用
-`LeaseTtl::from_secs(NonZeroU32)`。没有接收 `u32` 并返回 `Option` 的构造函数。
+`LeaseTtl::from_secs(NonZeroU32)`。没有接收 `u32` 并返回 `Option` 的构造函数。lease 最长一天：`secs::<N>()` 超过 86 400 在编译期失败，`from_secs` 超过时返回 `LeaseTooLong`，产品在启动读配置时拒绝；store 据此把晚于 `updated_at` 加一天的 lease（2038、2099 这类哨兵值）视为写在 store 之外的坏行并隔离，集群配额也不计它。
 
 `ScheduledTaskDbStore` 自己读时钟：用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
 
@@ -656,7 +700,7 @@ scheduled runner 不再公开（`run_scheduled_periodic_task`、`ScheduledPeriod
 
 ### Scheduled task 表
 
-源码：`src/scheduled/store.rs`（feature `store`），migration：`aster_forge_tasks::migrations()`（feature `migrations`，源码 `src/scheduled/migrations.rs`）
+源码：`src/scheduled/store.rs`（feature `store`），migration：`aster_forge_tasks::migrations()`（feature `migrations`，源码 `src/migrations.rs`）
 
 `ScheduledTaskDbStore` 是 scheduled task catalog 的数据库 store，用来协调多实例服务里的固定周期任务。表、crate 私有 entity、store、migration 条目和旧表导入都在这个 crate；它不替产品执行任务，也不替代产品自己的 `background_tasks` 表。
 

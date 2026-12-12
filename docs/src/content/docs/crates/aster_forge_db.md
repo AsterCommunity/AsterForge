@@ -322,6 +322,8 @@ Forge 只重试整个事务：`transaction::with_transaction_retrying` / `with_t
 store 自己从数据库的返回推断出的冲突（插入时键被占、随后读不到那一行）没有驱动错误，用
 `DbError::Inferred { kind, what }`：`kind` 按驱动会给的分类填，`what` 是 store 写死的固定文本。
 
+
+`is_row_decode_failure(&sea_orm::DbErr)`（#695）区分“语句执行了、连接正常，但返回行里的某个值读不进它的 Rust 类型”（SQLx `ColumnDecode`/`Decode`，SeaORM `Type`/`TryIntoErr`：SQLite 列里超过 `i32::MAX` 的 int、解析不了的时间文本、PostgreSQL 的 `infinity`）和语句、连接、锁、约束失败。逐行读取的 store 可以据此把这一行当作坏行跳过，而不是整次读取失败（`aster_forge_tasks` 的 claim、purge、`find`、`list` 这样用）。**只用于读**：带 `RETURNING` 的写入返回同样的错误时，写入已经生效，只是返回的行解码失败，不能当作没写处理或重试。
 ### 驱动错误不进文本（#305、#261）
 
 驱动的错误文本会带出连接 URL（含凭据）、SQL 片段和约束拒绝的值（MySQL 的 duplicate entry）。`DbError`
@@ -989,9 +991,11 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
   一直锁到事务结束（PostgreSQL 不锁），都不改变加锁顺序。
 - Forge 里 sea-orm 的批量写（`EntityTrait::delete_many`/`update_many`、`Delete::many`、`Update::many`、sea-query 的
   `Query::delete`/`update`）由 clippy 拦下：`clippy.toml` 里 aster-automation 管理块之外的 Forge 本地
-  `disallowed-methods`，别名、glob 导入和宏里的调用都认得。多行写用 `KeyOrdered`；按完整主键、在调用方已持有的锁下
-  写一行的（或迁移期的写）放进一个具名 helper，加 `#[expect(clippy::disallowed_methods, reason = "…")]` 写明原因；
-  尚未改写的同样带 `expect`，原因写 `pending #543 PR2|PR3: …`（`aster_forge_auth` 在 #543 第二个 PR，其他 crate 在第三个），
+  `disallowed-methods`，别名、glob 导入和宏里的调用都认得。多行写用 `KeyOrdered`。以下三种放进每个 store 一个的具名 helper，
+  加 `#[expect(clippy::disallowed_methods, reason = "…")]` 写明原因：按完整主键（可再加 fence 条件）只写一行、单独执行的
+  一条语句（helper 接收连接或连接池，不接收调用方开着的事务，所以它只锁这一行，没有加锁顺序可言）；在调用方已按文档顺序
+  持有的锁下按完整主键写一行；迁移期的写。语句若跑在已经持有别的锁的事务里，就不算“单独执行”，要按第二种或改用
+  `KeyOrdered`。尚未改写的同样带 `expect`，原因写 `pending #543 PR2|PR3: …`（剩下的在 `aster_forge_auth` 和 `aster_forge_tasks`），
   改写一处就删掉一个 `expect`。裸 SQL 不在 lint 范围内，留给 review。
 - `tests/key_ordered.rs`（测试集 `key-ordered`）在 PostgreSQL 和 MySQL 上钉住：两个写者以相反顺序选中同样的行时
   排队而不死锁、等待中的写者不持有别的行；`SKIP LOCKED` 写者越过被持有的行不等待；`recheck` 在锁下判断。

@@ -19,8 +19,10 @@ pub(super) async fn the_tasks_set_makes_the_store_ready(backend: Backend) {
             .iter()
             .map(aster_forge_db::schema::TableSpec::table)
             .collect::<Vec<_>>(),
-        [TABLE]
+        [TABLE, "aster_forge_tasks", "aster_forge_task_lanes"],
+        "the domain's set declares the scheduled table and the task queue's"
     );
+    aster_forge_tasks::TaskStore::connect(&ready, owner("runtime-a")).expect("the task store too");
     let store = Tasks::connect(&ready, clock);
     store
         .at(at(0, 0))
@@ -34,10 +36,13 @@ pub(super) async fn the_tasks_set_makes_the_store_ready(backend: Backend) {
         )),
     )
     .require::<ScheduledTaskDbStore>()
+    .require::<aster_forge_tasks::TaskStore>()
     .run()
     .await
     .expect("preflight");
     ScheduledTaskDbStore::connect(&preflight, ()).expect("store from the preflight");
+    aster_forge_tasks::TaskStore::connect(&preflight, owner("runtime-a"))
+        .expect("task store from the preflight");
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -185,7 +190,11 @@ pub(super) async fn unknown_tasks_history_is_refused(backend: Backend) {
     };
     assert_eq!(
         unknown.unknown,
-        ["com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks"]
+        [
+            "com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks",
+            "com.astercosm.forge.tasks/m20261211_000001_tasks",
+            "com.astercosm.forge.tasks/m20261211_000002_task_lanes",
+        ]
     );
 
     let future = "com.astercosm.forge.tasks/m20991231_000001_future";

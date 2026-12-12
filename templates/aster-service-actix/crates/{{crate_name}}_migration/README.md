@@ -10,7 +10,7 @@ reverse-DNS domain), and records them as `<domain>/<entry>` in its own history t
 `aster_forge_migrations`:
 
 - `aster_forge_runtime_leases` (`aster_forge_runtime::migrations()`, feature `migrations`)
-- `aster_forge_scheduled_tasks` (`aster_forge_tasks::migrations()`, feature `migrations`)
+- `aster_forge_scheduled_tasks`, `aster_forge_tasks` and `aster_forge_task_lanes` (`aster_forge_tasks::migrations()`, feature `migrations`)
 - `aster_forge_system_config` (`aster_forge_config::system::migrations()`, feature `migrations`)
 - `aster_forge_mail_outbox` (`aster_forge_mail::migrations()`, feature `migrations`)
 - `aster_forge_audit_logs` (`aster_forge_audit::migrations()`, feature `migrations` of
