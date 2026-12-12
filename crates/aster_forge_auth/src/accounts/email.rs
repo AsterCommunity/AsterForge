@@ -36,10 +36,10 @@ impl AccountStore {
         held: &mut H,
         address: Option<&NormalizedEmail>,
     ) -> Result<()> {
-        let id = held.held().id();
+        let (id, at) = (held.held().id(), held.read_at());
         let write = RowWrite::PendingEmail(address.map(NormalizedEmail::as_str));
-        row_write::write(&held.transaction(), id, &write, held.read_at()).await?;
-        held.held_mut().pending_email = address.is_some();
+        row_write::write(&held.transaction(), id, &write, at).await?;
+        write.apply(held.held_mut(), at);
         Ok(())
     }
 

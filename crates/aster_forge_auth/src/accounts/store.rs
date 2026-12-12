@@ -265,15 +265,9 @@ impl AccountStore {
         hash: &PasswordHash,
     ) -> Result<()> {
         let (id, at) = (held.account().id(), held.locked_at());
-        rows::row_write::write(
-            &held.auth().transaction(),
-            id,
-            &rows::row_write::RowWrite::OwnPassword(hash),
-            at,
-        )
-        .await?;
-        let account = held.account_mut();
-        account.password = Password::Set;
+        let row = rows::row_write::RowWrite::OwnPassword(hash);
+        rows::row_write::write(&held.auth().transaction(), id, &row, at).await?;
+        row.apply(held.account_mut(), at);
         Ok(())
     }
 

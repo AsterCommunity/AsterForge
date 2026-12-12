@@ -7,6 +7,7 @@ use super::email_codes::Offered;
 use super::purpose::Plan;
 use super::{EmailCodes, NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
 use crate::Precedes;
+use crate::accounts::lifecycle::Write;
 use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
 use crate::stage::Mfa;
 use aster_forge_db::lock::LockedOne;
@@ -222,7 +223,7 @@ async fn check_email_code<P: SignInPurpose>(
     if matches!(pending.held.account().standing(), EmailStanding::Assumed) {
         offered
             .accounts
-            .write_in(&mut pending.held, &crate::accounts::lifecycle::Write::Prove)
+            .write_in(&mut pending.held, &Write::Prove)
             .await?;
     }
     Ok(SecondFactorOutcome::Accepted)

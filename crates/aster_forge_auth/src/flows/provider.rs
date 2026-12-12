@@ -2,7 +2,7 @@
 //! [`AccountFlows::create_from_provider_in`] and [`AccountFlows::prove_through_provider_in`],
 //! crate-private, so only the kernel, which judged the provider under its lock, calls them.
 
-use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{AccountEvent, Write};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
@@ -85,10 +85,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             }
         };
         if new.evidence == ProviderEvidence::Authoritative {
-            inner
-                .accounts
-                .write_in(&mut held, &crate::accounts::lifecycle::Write::Prove)
-                .await?;
+            inner.accounts.write_in(&mut held, &Write::Prove).await?;
         }
         let account = held.account().clone();
         inner
@@ -129,10 +126,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(());
         }
         let inner = &self.inner;
-        inner
-            .accounts
-            .write_in(held, &crate::accounts::lifecycle::Write::Prove)
-            .await?;
+        inner.accounts.write_in(held, &Write::Prove).await?;
         let account = held.account().clone();
         inner
             .audit_owner_in(

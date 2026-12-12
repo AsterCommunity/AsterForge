@@ -10,14 +10,16 @@ use sea_orm::sea_query::Expr;
 use super::entity::{Column, Entity};
 use crate::AccountId;
 use crate::accounts::error::Result;
+use crate::accounts::lifecycle::Password;
 use crate::accounts::list::StandingKind;
-use crate::accounts::model::AccountStatus;
+use crate::accounts::model::{Account, AccountStatus, EmailStanding};
 use crate::credentials::PasswordHash;
 
 /// What a change by the account flows writes to the account's row, besides `updated_at`.
 pub(in crate::accounts) enum RowWrite<'a> {
-    /// Whether a password change is due.
-    MustChangePassword(bool),
+    /// A password change made due or waived: the password becomes the given one, which differs
+    /// only in whether a change is due.
+    PasswordDue(Password),
     /// A temporary password: its hash and a password change due.
     TemporaryPassword { hash: &'a PasswordHash },
     /// Active or disabled.
@@ -54,8 +56,8 @@ pub(in crate::accounts) async fn write(
         .update(txn, |update| {
             let update = update.col_expr(Column::UpdatedAt, Expr::value(now));
             match write {
-                RowWrite::MustChangePassword(due) => {
-                    update.col_expr(Column::MustChangePassword, Expr::value(*due))
+                RowWrite::PasswordDue(to) => {
+                    update.col_expr(Column::MustChangePassword, Expr::value(to.must_change()))
                 }
                 RowWrite::TemporaryPassword { hash } => update
                     .col_expr(Column::PasswordHash, Expr::value(hash.as_str()))
@@ -120,4 +122,42 @@ pub(in crate::accounts) async fn write(
         })
         .await?;
     Ok(())
+}
+
+impl RowWrite<'_> {
+    /// The held `account` after this write reached its row at `now` (the write's `now`): the
+    /// columns it set, as the account reads them.
+    pub(in crate::accounts) fn apply(&self, account: &mut Account, now: DateTime<Utc>) {
+        match self {
+            Self::PasswordDue(to) => account.password = *to,
+            Self::TemporaryPassword { .. } => account.password = Password::Temporary,
+            Self::Status(status) => account.status = *status,
+            Self::Activate => {
+                account.standing = EmailStanding::Assumed;
+                account.registration_expires_at = None;
+            }
+            Self::Rename(username) => (*username).clone_into(&mut account.username),
+            Self::Prove => {
+                account.standing = EmailStanding::Proven { at: now };
+                account.registration_expires_at = None;
+            }
+            Self::FinishAccessReview => account.access_review_due = false,
+            Self::OwnPassword(_) => account.password = Password::Set,
+            Self::PendingEmail(address) => account.pending_email = address.is_some(),
+            Self::Email {
+                address,
+                proven_at,
+                keep_awaiting,
+            } => {
+                (*address).clone_into(&mut account.email);
+                account.pending_email = false;
+                if !*keep_awaiting {
+                    account.standing = match proven_at {
+                        Some(at) => EmailStanding::Proven { at: *at },
+                        None => EmailStanding::Assumed,
+                    };
+                }
+            }
+        }
+    }
 }

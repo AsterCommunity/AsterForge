@@ -5,9 +5,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
 use super::effect::{AddressStanding, Write};
-use super::state::Password;
 use crate::accounts::held::sealed::HoldsAccount;
-use crate::accounts::model::{Account, EmailStanding};
 use crate::accounts::rows::row_write::{self as rows, RowWrite};
 use crate::accounts::{AccountStore, AccountStoreError, Result};
 
@@ -37,7 +35,7 @@ impl AccountStore {
         let row = match write {
             // The insert gives the lock: it is never a write of a held account.
             Write::Create { .. } => return Err(AccountStoreError::LifecycleMismatch),
-            Write::PasswordDue { to } => RowWrite::MustChangePassword(to.must_change()),
+            Write::PasswordDue { to } => RowWrite::PasswordDue(*to),
             Write::TemporaryPassword(hash) => RowWrite::TemporaryPassword { hash },
             Write::Status(status) => RowWrite::Status(*status),
             Write::Activate => RowWrite::Activate,
@@ -49,21 +47,7 @@ impl AccountStore {
         if write_row(held, &row).await? == AddressWrite::Taken {
             return Ok(AddressWrite::Taken);
         }
-        let account = held.held_mut();
-        match write {
-            Write::Create { .. } => return Err(AccountStoreError::LifecycleMismatch),
-            Write::PasswordDue { to } => account.password = *to,
-            Write::TemporaryPassword(_) => account.password = Password::Temporary,
-            Write::Status(status) => account.status = *status,
-            Write::Activate => {
-                account.standing = EmailStanding::Assumed;
-                account.registration_expires_at = None;
-            }
-            Write::Rename(to) => to.as_str().clone_into(&mut account.username),
-            Write::Email { address, standing } => hold_email(account, address, *standing, at),
-            Write::Prove => prove(account, at),
-            Write::FinishAccessReview => account.access_review_due = false,
-        }
+        row.apply(held.held_mut(), at);
         Ok(AddressWrite::Done)
     }
 
@@ -77,10 +61,11 @@ impl AccountStore {
         standing: AddressStanding,
     ) -> Result<AddressWrite> {
         let at = held.read_at();
-        if write_row(held, &email_row(address, standing, at)).await? == AddressWrite::Taken {
+        let row = email_row(address, standing, at);
+        if write_row(held, &row).await? == AddressWrite::Taken {
             return Ok(AddressWrite::Taken);
         }
-        hold_email(held.held_mut(), address, standing, at);
+        row.apply(held.held_mut(), at);
         Ok(AddressWrite::Done)
     }
 }
@@ -96,28 +81,6 @@ fn email_row(
         proven_at: (standing == AddressStanding::Proven).then_some(at),
         keep_awaiting: standing == AddressStanding::KeepAwaiting,
     }
-}
-
-/// The held account after [`email_row`] was written.
-fn hold_email(
-    account: &mut Account,
-    address: &NormalizedEmail,
-    standing: AddressStanding,
-    at: DateTime<Utc>,
-) {
-    address.as_str().clone_into(&mut account.email);
-    account.pending_email = false;
-    match standing {
-        AddressStanding::Proven => account.standing = EmailStanding::Proven { at },
-        AddressStanding::Assumed => account.standing = EmailStanding::Assumed,
-        AddressStanding::KeepAwaiting => {}
-    }
-}
-
-/// The held account after [`RowWrite::Prove`] was written at `at`.
-fn prove(account: &mut Account, at: DateTime<Utc>) {
-    account.standing = EmailStanding::Proven { at };
-    account.registration_expires_at = None;
 }
 
 /// Writes `row` to the row of the account `held` locks. [`AddressWrite::Taken`] when a unique

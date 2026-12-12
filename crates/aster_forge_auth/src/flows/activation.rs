@@ -1,6 +1,6 @@
 //! The activation of an account awaiting it: [`AccountFlows::confirm_activation`].
 
-use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{AccountEvent, Write};
 use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
@@ -297,9 +297,7 @@ impl<H: AccountHooks> Inner<H> {
         {
             return self.refuse(held, &account, context).await;
         }
-        self.accounts
-            .write_in(&mut held, &crate::accounts::lifecycle::Write::Prove)
-            .await?;
+        self.accounts.write_in(&mut held, &Write::Prove).await?;
         let subject = VerificationSubject::account_of(held.auth())?;
         let cooling = held.advance::<Cooldown>();
         self.cooldowns
