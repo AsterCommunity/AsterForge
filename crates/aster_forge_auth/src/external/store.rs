@@ -37,9 +37,7 @@ mod migrations;
 mod tests;
 
 pub use identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
-pub use identities::{
-    ExternalIdentity, ExternalIdentityStore, IdentityCursor, IdentityPage, MAX_IDENTITY_PAGE,
-};
+pub use identities::{ExternalIdentity, ExternalIdentityStore, IdentityCursor, MAX_IDENTITY_PAGE};
 #[cfg(feature = "migrations")]
 pub use migrations::{legacy, migrations};
 
@@ -145,15 +143,17 @@ fn database(error: sea_orm::DbErr) -> ExternalAuthStoreError {
     ExternalAuthStoreError::Database(DbError::from(error))
 }
 
+/// Whether a stored text may be empty.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Empty {
+    Allowed,
+    Refused,
+}
+
 /// Checks a stored text: at most `max_bytes` bytes and no control character; empty only when
-/// `allow_empty`.
-fn check_text(
-    field: ExternalAuthField,
-    value: &str,
-    max_bytes: usize,
-    allow_empty: bool,
-) -> Result<()> {
-    if value.is_empty() && !allow_empty {
+/// [`Empty::Allowed`].
+fn check_text(field: ExternalAuthField, value: &str, max_bytes: usize, empty: Empty) -> Result<()> {
+    if value.is_empty() && empty == Empty::Refused {
         return Err(invalid(field, ExternalAuthFieldProblem::Empty));
     }
     if value.len() > max_bytes {

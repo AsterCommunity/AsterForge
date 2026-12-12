@@ -3,12 +3,12 @@
 -- and records the released schema, which never changes.
 -- entry com.astercosm.forge.audit/m20261204_000001_audit_logs
 -- current schema
-column action character varying(64) NOT NULL
+column action character varying(64) NOT NULL COLLATE "C"
 column created_at timestamp with time zone NOT NULL
 column details text
 column entity_id bigint
 column entity_name character varying(255)
-column entity_type character varying(64) NOT NULL
+column entity_type character varying(64) NOT NULL COLLATE "C"
 column id bigint NOT NULL IDENTITY d
 column idempotency_key character varying(191) NOT NULL COLLATE "C"
 column ip_address character varying(128)

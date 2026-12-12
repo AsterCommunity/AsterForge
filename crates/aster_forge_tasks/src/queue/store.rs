@@ -273,8 +273,8 @@ impl TaskStore {
     }
 
     /// Logs, after a claim or purge committed, the tasks of `namespace` it quarantined (one WARN
-    /// per claim or purge), and adds them to the namespace's reported count, so the purge's count
-    /// does not report them again.
+    /// per claim or purge), and adds them to the namespace's reported count, so the reconcile's
+    /// count does not report them again.
     fn announce_quarantined(&self, namespace: &ReverseDns, ids: &[i64]) {
         let Some(first) = ids.first() else {
             return;
@@ -287,7 +287,7 @@ impl TaskStore {
             namespace = %namespace,
             tasks = ids.len(),
             first = *first,
-            "quarantined tasks that do not decode; claims skip them until a purge finds them \
+            "quarantined tasks that do not decode; claims skip them until the reconcile finds them \
              decodable again (repair or delete them)"
         );
     }

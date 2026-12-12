@@ -1,16 +1,17 @@
 //! The list reads: many accounts by id, counts, keyset pages of live and of deleted accounts, and
 //! labels for history.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 
-use aster_forge_api::SortOrder;
+use aster_forge_api::{CursorPage, SortOrder};
 use aster_forge_db::bind_limit::items_per_statement;
 use aster_forge_db::sort::{order_by_column, order_by_column_with_id};
+use aster_forge_db::transaction::with_read_snapshot;
 use sea_orm::ExprTrait as _;
 use sea_orm::sea_query::{Expr, IntoColumnRef, LikeExpr, NullOrdering, Order, Query};
 use sea_orm::{
-    ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
-    QueryFilter as _, QueryOrder as _, QuerySelect as _, Select,
+    ColumnTrait as _, Condition, ConnectionTrait, DatabaseConnection, EntityTrait as _,
+    PaginatorTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _, Select,
 };
 
 use super::entity::{Column, Entity, Model};
@@ -19,7 +20,7 @@ use crate::AccountId;
 use crate::accounts::error::{AccountStoreError, Result};
 use crate::accounts::list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
-    AccountScope, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor, DeletedPage,
+    AccountScope, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor, DeletedEntry,
     PAGE_LIMIT_MAX, SearchFields, UnreadableAccount,
 };
 use crate::accounts::model::{Account, DeletedAccount};
@@ -125,37 +126,46 @@ fn readable<T>(
     let mut items = Vec::with_capacity(rows.len());
     let mut unreadable = Vec::new();
     for row in rows {
-        let id = AccountId::new(row.id);
-        match read(row) {
+        match read_row(row, &read) {
             Ok(item) => items.push(item),
-            Err(error) => {
-                let column = match error {
-                    AccountStoreError::CorruptRow { column, .. } => column,
-                    AccountStoreError::SessionVersionExhausted { .. }
-                    | AccountStoreError::GeneratedKeyTaken
-                    | AccountStoreError::CursorOrderMismatch { .. }
-                    | AccountStoreError::Clock(_)
-                    | AccountStoreError::AfterInsert(_)
-                    | AccountStoreError::ClaimLost
-                    | AccountStoreError::LifecycleMismatch
-                    | AccountStoreError::Database(_)
-                    | AccountStoreError::Signing(_) => "row",
-                    #[cfg(feature = "invitations")]
-                    AccountStoreError::CorruptInvitation { .. } => "row",
-                };
-                aster_forge_logging::warn!(
-                    account = id.get(),
-                    column,
-                    "an account row holds a value the store never writes; it is left out of the list"
-                );
-                unreadable.push(UnreadableAccount {
-                    account: id,
-                    column,
-                });
-            }
+            Err(row) => unreadable.push(row),
         }
     }
     (items, unreadable)
+}
+
+/// The row as `T`, or, when it holds a value the store never writes, the account and the column,
+/// with a warning naming both.
+fn read_row<T>(
+    row: Model,
+    read: impl Fn(Model) -> Result<T>,
+) -> std::result::Result<T, UnreadableAccount> {
+    let id = AccountId::new(row.id);
+    read(row).map_err(|error| {
+        let column = match error {
+            AccountStoreError::CorruptRow { column, .. } => column,
+            AccountStoreError::SessionVersionExhausted { .. }
+            | AccountStoreError::GeneratedKeyTaken
+            | AccountStoreError::CursorOrderMismatch { .. }
+            | AccountStoreError::Clock(_)
+            | AccountStoreError::AfterInsert(_)
+            | AccountStoreError::ClaimLost
+            | AccountStoreError::LifecycleMismatch
+            | AccountStoreError::Database(_)
+            | AccountStoreError::Signing(_) => "row",
+            #[cfg(feature = "invitations")]
+            AccountStoreError::CorruptInvitation { .. } => "row",
+        };
+        aster_forge_logging::warn!(
+            account = id.get(),
+            column,
+            "an account row holds a value the store never writes; it is set aside"
+        );
+        UnreadableAccount {
+            account: id,
+            column,
+        }
+    })
 }
 
 /// The live accounts the filter and the scope keep.
@@ -292,14 +302,13 @@ fn cursor_of_row(order: AccountOrder, row: &Model) -> AccountCursor {
     }
 }
 
-/// One page of deleted accounts, newest deletion first, and their total, on `conn`.
+/// One page of deleted accounts, newest deletion first, and their total, read in one snapshot.
 pub(in crate::accounts) async fn page_deleted(
-    conn: &impl ConnectionTrait,
+    db: &DatabaseConnection,
     limit: u64,
     cursor: Option<&DeletedCursor>,
-) -> Result<DeletedPage> {
-    let limit = limit.clamp(1, PAGE_LIMIT_MAX);
-    let total = deleted().count(conn).await?;
+) -> Result<CursorPage<DeletedEntry, DeletedCursor>> {
+    let limit = NonZeroU64::new(limit.clamp(1, PAGE_LIMIT_MAX)).unwrap_or(NonZeroU64::MIN);
     let mut query = deleted();
     if let Some(cursor) = cursor {
         query = query.filter(
@@ -312,28 +321,36 @@ pub(in crate::accounts) async fn page_deleted(
                 ),
         );
     }
-    let mut rows = query
+    let page = query
         .order_by_desc(Column::DeletedAt)
         .order_by_desc(Column::Id)
-        .limit(limit.saturating_add(1))
-        .all(conn)
-        .await?;
-    let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
-    rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
+        .limit(limit.get().saturating_add(1));
+    let (total, rows) = with_read_snapshot(db, async |snapshot| {
+        let total = deleted().count(snapshot).await?;
+        Ok::<_, AccountStoreError>((total, page.all(snapshot).await?))
+    })
+    .await?;
     // From the last row read, readable or not (`deleted()` keeps only rows with a deletion time).
-    let next_cursor = rows.last().filter(|_| has_more).and_then(|last| {
-        Some(DeletedCursor {
-            deleted_at: last.deleted_at?,
+    let page = CursorPage::from_overfetch(rows, total, limit, |last| {
+        last.deleted_at.map(|deleted_at| DeletedCursor {
+            deleted_at,
             id: AccountId::new(last.id),
         })
     });
-    let (items, unreadable) = readable(rows, DeletedAccount::try_from);
-    Ok(DeletedPage {
-        items,
-        unreadable,
-        total,
-        next_cursor,
-    })
+    let entries = page
+        .items
+        .into_iter()
+        .map(|row| match read_row(row, DeletedAccount::try_from) {
+            Ok(account) => DeletedEntry::Account(account),
+            Err(unreadable) => DeletedEntry::Unreadable(unreadable),
+        })
+        .collect();
+    Ok(CursorPage::new(
+        entries,
+        page.total,
+        page.limit,
+        page.next_cursor.flatten(),
+    ))
 }
 
 /// The labels of the accounts among `ids`, live or deleted, in id order.

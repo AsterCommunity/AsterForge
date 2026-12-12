@@ -25,21 +25,6 @@ pub(crate) const ISSUED_AT: &str = "issued_at";
 pub(crate) const EXPIRES_AT: &str = "expires_at";
 /// When it was consumed.
 pub(crate) const CONSUMED_AT: &str = "consumed_at";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    SUBJECT,
-    PURPOSE,
-    KIND,
-    TOKEN_HASH,
-    TARGET,
-    BINDING,
-    ATTEMPTS_LEFT,
-    ISSUE_ID,
-    ISSUED_AT,
-    EXPIRES_AT,
-    CONSUMED_AT,
-];
 /// The primary key (`subject`, `purpose`), named as `SeaORM` names an entity's composite key.
 pub(crate) const PRIMARY_KEY: &str = "pk-aster_forge_auth_verification_tokens";
 /// Resolves a link's hash to at most one token.
@@ -58,10 +43,6 @@ pub(crate) const PERIOD_SECS: &str = "period_secs";
 pub(crate) const SLOT: &str = "slot";
 /// When the slot is free again.
 pub(crate) const AVAILABLE_AT: &str = "available_at";
-/// Every cooldown column, in table order.
-#[cfg(test)]
-pub(crate) const COOLDOWN_COLUMNS: &[&str] =
-    &[SUBJECT_DIGEST, PURPOSE, PERIOD_SECS, SLOT, AVAILABLE_AT];
 /// The cooldown primary key (`subject_digest`, `purpose`, `period_secs`, `slot`), named as
 /// `SeaORM` names an entity's composite key.
 pub(crate) const COOLDOWN_PRIMARY_KEY: &str = "pk-aster_forge_auth_verification_cooldowns";

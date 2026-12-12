@@ -50,7 +50,8 @@ use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
     FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
+    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, ResetCredentials,
+    SecondFactors,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
@@ -162,7 +163,7 @@ struct Record {
     /// `admits_new_address_in` refuses every address.
     refuse_address: std::sync::atomic::AtomicBool,
     /// What `account_recovered_in` was told: the account, and whether its credentials went.
-    recovered: Mutex<Vec<(AccountId, bool)>>,
+    recovered: Mutex<Vec<(AccountId, ResetCredentials)>>,
     /// `may_administer_in` refuses every request.
     refuse_admin: std::sync::atomic::AtomicBool,
     /// `may_administer_in` refuses renames.
@@ -963,6 +964,8 @@ mod rows;
 mod stack;
 #[path = "flows/unactivated.rs"]
 mod unactivated;
+#[path = "flows/upkeep.rs"]
+mod upkeep;
 #[path = "flows/worker.rs"]
 mod worker;
 

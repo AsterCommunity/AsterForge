@@ -2,7 +2,9 @@
 //! sessions and pending sign-ins Forge writes, and the products' profile table.
 
 /// The account table (feature `accounts`), the parent of every foreign key to an account: such a key
-/// references its `id`, `ON DELETE RESTRICT` (account rows are never deleted).
+/// references its `id`, `ON DELETE RESTRICT`. A deleted account's row stays; only an account that
+/// never activated within its registration window is removed, after the product's
+/// `AccountHooks::remove_unactivated_in` cleared what points at it.
 pub const ACCOUNTS_TABLE: &str = "aster_forge_auth_accounts";
 
 /// The session table (feature `accounts`): every session of an account, browser or launcher,

@@ -1,6 +1,7 @@
 //! The errors of the verification token store: typed fields and problems, fixed `Display` texts.
 
 use aster_forge_db::DbError;
+use aster_forge_utils::time::TimestampProblem;
 
 /// The value a [`VerificationStoreError::InvalidEntry`] refers to.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -101,7 +102,7 @@ pub enum VerificationStoreError {
     /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
     /// second); or a token's expiry derived from it would pass that.
     #[error("the clock is outside the range verification tokens can use")]
-    Clock,
+    Clock(#[source] TimestampProblem),
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
     /// classification.
     #[error("the verification token database operation failed")]

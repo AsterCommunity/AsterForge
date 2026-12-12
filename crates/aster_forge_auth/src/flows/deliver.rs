@@ -405,7 +405,6 @@ impl<H: AccountHooks> Inner<H> {
             &token,
             &mail,
             AccountEvent::AddressTakenNoticed,
-            false,
             context,
             Some(progress),
         )
@@ -460,7 +459,7 @@ impl<H: AccountHooks> Inner<H> {
                 cooling.auth(),
                 purpose,
                 &[CooldownSubject::Subject(&subject)],
-                mail.allowance(plan.is_repeat()),
+                mail.allowance(&plan),
             )
             .await?;
         if let AllowanceDecision::UsedUp { .. } = decision {
@@ -488,7 +487,7 @@ impl<H: AccountHooks> Inner<H> {
             repeat,
             key: &key,
         });
-        self.queue_mail_and_audit(&token, &mail, flow.event(), repeat, context, Some(progress))
+        self.queue_mail_and_audit(&token, &mail, flow.event(), context, Some(progress))
             .await?;
         Ok(Some(repeat))
     }
@@ -500,7 +499,6 @@ impl<H: AccountHooks> Inner<H> {
         held: &Held<'_, S>,
         mail: &FlowMail<'_>,
         event: AccountEvent,
-        repeat: bool,
         context: &H::Context,
         progress: Option<&Progress>,
     ) -> Result<(), FlowError<H::Error>> {
@@ -517,7 +515,8 @@ impl<H: AccountHooks> Inner<H> {
                 event,
                 account: AuditedAccount::Live(held.account()),
                 actor: None,
-                repeat,
+                // Only a link is ever mailed again.
+                repeat: matches!(mail, FlowMail::Link(LinkMail { repeat: true, .. })),
                 key: mail.idempotency_key(),
             },
             context,

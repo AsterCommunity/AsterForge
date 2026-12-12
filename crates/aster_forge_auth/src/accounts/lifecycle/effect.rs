@@ -9,7 +9,7 @@ use aster_forge_validation::identity::username::Username;
 
 use super::audit::AccountEvent;
 use super::event::Need;
-use super::state::{Password, State};
+use super::state::{DeletedName, Password, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
 
@@ -168,7 +168,8 @@ pub enum Write<'a> {
     },
     /// The access review is done.
     FinishAccessReview,
-    /// The address proven now: its mailbox confirmed it (an invitation's link).
+    /// The address proven now: its mailbox confirmed it (an activation or invitation link, an
+    /// email code to an assumed address, a provider's verified address).
     Prove,
 }
 
@@ -245,11 +246,8 @@ pub enum End {
     Keep,
     /// The account stays; the registration hold of its name is deleted.
     ReleaseHold,
-    /// Marked deleted: everything but the name cleared, the name kept or released.
-    MarkDeleted {
-        /// Whether the name is released (`~<id>`).
-        release_name: bool,
-    },
+    /// Marked deleted: everything but the name cleared, the name kept or released (`~<id>`).
+    MarkDeleted(DeletedName),
     /// A deleted account's name released.
     ReleaseName,
     /// The row deleted for good (an account that never activated), then its name's hold.

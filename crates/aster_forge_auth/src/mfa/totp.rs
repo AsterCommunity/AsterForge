@@ -73,7 +73,7 @@ impl TotpSecret {
     }
 
     /// The code of `step` (RFC 4226 dynamic truncation, six digits).
-    fn code_at(&self, step: u64) -> Option<Zeroizing<String>> {
+    pub(super) fn code_at(&self, step: u64) -> Option<Zeroizing<String>> {
         let tag = hmac_sign(HmacAlgorithm::Sha1, &self.0, &step.to_be_bytes()).ok()?;
         let digest = tag.as_bytes();
         let (last, _) = digest.split_last()?;
@@ -81,14 +81,6 @@ impl TotpSecret {
         let &[first, second, third, fourth] = digest.get(offset..)?.first_chunk::<4>()?;
         let binary = u32::from_be_bytes([first & 0x7f, second, third, fourth]);
         Some(Zeroizing::new(format!("{:06}", binary % 1_000_000)))
-    }
-
-    /// The code for the step containing `now_unix`: test and fixture support, not a
-    /// verification path.
-    #[cfg(test)]
-    pub(crate) fn code_for_time(&self, now_unix: i64) -> Option<String> {
-        let step = u64::try_from(now_unix.checked_div_euclid(TOTP_STEP_SECONDS)?).ok()?;
-        self.code_at(step).map(|code| code.to_string())
     }
 }
 

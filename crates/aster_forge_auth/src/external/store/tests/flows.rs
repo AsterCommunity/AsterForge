@@ -120,14 +120,21 @@ async fn consumed_origin(
         .expect("live")
 }
 
-/// Creates the pending flow `flow` from `origin`; with `roll_back`, the transaction then rolls
-/// back (returning [`ExternalAuthStoreError::Clock`]).
+/// How a test transaction ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Commit,
+    /// Rolled back, returning [`ExternalAuthStoreError::Clock`].
+    RollBack,
+}
+
+/// Creates the pending flow `flow` from `origin`, then ends the transaction as `then` says.
 async fn insert_pending(
     db: &DatabaseConnection,
     store: &ExternalAuthFlowStore,
     origin: &LoginFlow,
     flow: &FlowHash,
-    roll_back: bool,
+    then: Then,
 ) -> Outcome<PendingFlow> {
     let (namespace, subject) = (
         IdentityNamespace::new("https://github.com").expect("namespace"),
@@ -150,7 +157,7 @@ async fn insert_pending(
                 ttl(PENDING_TTL),
             )
             .await?;
-        if roll_back {
+        if then == Then::RollBack {
             return Err(ExternalAuthStoreError::Clock);
         }
         Ok(created)
@@ -166,7 +173,7 @@ pub(super) async fn pending_flow(
 ) -> (FlowHash, PendingFlow) {
     let origin = consumed_origin(db, store, token).await;
     let flow = FlowHash::of(token);
-    let pending = insert_pending(db, store, &origin, &flow, false).await;
+    let pending = insert_pending(db, store, &origin, &flow, Then::Commit).await;
     (flow, pending.expect("pending flow"))
 }
 
@@ -326,6 +333,7 @@ async fn contract(backend: Backend) {
     pending_expiry_has_microsecond_precision(backend).await;
     pending_flows_expire_and_are_consumed_once(backend).await;
     delete_expired_honours_the_limit(backend).await;
+    the_external_upkeep_deletes_expired_flows(backend).await;
     a_failed_pending_read_keeps_the_login_cleanup(backend).await;
     values_are_refused_before_writing(backend).await;
     an_expiry_past_the_stored_range_fails_after_the_insert(backend).await;
@@ -357,7 +365,7 @@ mod sweep;
 use cleanup::{
     a_failed_pending_read_keeps_the_login_cleanup,
     an_expiry_past_the_stored_range_fails_after_the_insert, delete_expired_honours_the_limit,
-    values_are_refused_before_writing,
+    the_external_upkeep_deletes_expired_flows, values_are_refused_before_writing,
 };
 use login::{
     a_callback_reads_the_clock_after_the_lock, a_consumption_rolls_back_with_the_transaction,

@@ -2,7 +2,7 @@
 //! [`AccountFlows::create_from_provider_in`] and [`AccountFlows::prove_through_provider_in`],
 //! crate-private, so only the kernel, which judged the provider under its lock, calls them.
 
-use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{AccountEvent, Write};
 use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
@@ -86,7 +86,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             }
         };
         if new.evidence == ProviderEvidence::Authoritative {
-            inner.accounts.prove_address_in(&mut held).await?;
+            inner.accounts.write_in(&mut held, &Write::Prove).await?;
         }
         let account = held.account().clone();
         inner
@@ -127,7 +127,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(());
         }
         let inner = &self.inner;
-        inner.accounts.prove_address_in(held).await?;
+        inner.accounts.write_in(held, &Write::Prove).await?;
         let account = held.account().clone();
         inner
             .audit_owner_in(
@@ -210,14 +210,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             key: &key,
         });
         self.inner
-            .queue_mail_and_audit(
-                held,
-                &notice,
-                AccountEvent::IdentityLinked,
-                false,
-                context,
-                None,
-            )
+            .queue_mail_and_audit(held, &notice, AccountEvent::IdentityLinked, context, None)
             .await
     }
 }

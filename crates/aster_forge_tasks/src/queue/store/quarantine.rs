@@ -9,11 +9,12 @@
 //! its own transaction (the `UPDATE` reads no other column, so nothing else needs to decode).
 //! Claims and purges skip a quarantined row, so a bad row costs one lock and one write, never a
 //! slot or a pass-over in every poll. The rule: a row is quarantined when a claim or purge meets
-//! it unflagged and cannot decode it, and stays quarantined until a purge's recheck decodes it; a
-//! row broken again after that is quarantined again. Each purge rechecks a batch of its
-//! namespace's quarantined rows and clears the mark of any that decodes now, so a row an operator
-//! repaired in place is claimed again after the next purge (or a few, for more quarantined rows
-//! than a batch), with no restart. The executor (`apply`, `apply_in`) and the fence (`fence_in`)
+//! it unflagged and cannot decode it, and stays quarantined until a reconcile's recheck decodes it;
+//! a row broken again after that is quarantined again. Each reconcile (`TaskStore::reconcile`, a
+//! step of the upkeep on every pass) rechecks a batch of its namespace's quarantined rows and
+//! clears the mark of any that decodes now, so a row an operator repaired in place is claimed
+//! again after the next reconcile (or a few, for more quarantined rows than a batch), with no
+//! restart. The executor (`apply`, `apply_in`) and the fence (`fence_in`)
 //! only refuse such a row (`CorruptRow`); the next claim or purge that meets it quarantines it.
 //!
 //! The limit: a bad row no claim or purge ever meets (a finished row without a finish time, a
@@ -37,7 +38,7 @@ use super::{Result, database};
 /// Why a row is set aside, as `quarantined_for` stores it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Quarantine {
-    /// The row does not decode: a purge's recheck clears the mark once it does.
+    /// The row does not decode: a reconcile's recheck clears the mark once it does.
     Unreadable,
     /// Finishing the task (its outcome with the kind's `on_finished_in`) failed on every
     /// attempt: it decodes, and only an operator clears the mark.
@@ -73,7 +74,7 @@ impl Quarantine {
     }
 }
 
-/// Quarantined rows one purge rechecks, at most.
+/// Quarantined rows one reconcile rechecks, at most.
 pub(super) const RECHECK_BATCH: u64 = 256;
 
 /// Marks the task `id` quarantined at `now`, by id alone, in `txn` (which holds its row lock).
@@ -106,7 +107,7 @@ pub(super) async fn quarantine(
 /// id order, each under its row lock (`SKIP LOCKED`), and clears the mark of each that decodes
 /// now. Returns how many it cleared and where the next batch starts: after the last id read when
 /// the batch was full, from the first id again when it reached the end (so with fewer than a
-/// batch of quarantined rows, every purge rechecks them all).
+/// batch of quarantined rows, every reconcile rechecks them all).
 ///
 /// # Errors
 ///
