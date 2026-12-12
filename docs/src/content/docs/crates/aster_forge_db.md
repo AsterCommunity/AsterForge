@@ -995,7 +995,7 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
   加 `#[expect(clippy::disallowed_methods, reason = "…")]` 写明原因：按完整主键（可再加 fence 条件）只写一行、单独执行的
   一条语句（helper 接收连接或连接池，不接收调用方开着的事务，所以它只锁这一行，没有加锁顺序可言）；在调用方已按文档顺序
   持有的锁下按完整主键写一行；迁移期的写。语句若跑在已经持有别的锁的事务里，就不算“单独执行”，要按第二种或改用
-  `KeyOrdered`。尚未改写的同样带 `expect`，原因写 `pending #543 PR2|PR3: …`（剩下的在 `aster_forge_auth` 和 `aster_forge_tasks`），
+  `KeyOrdered`。尚未改写的同样带 `expect`，原因写 `pending #543 PR2: …`（剩下的在 `aster_forge_auth`），
   改写一处就删掉一个 `expect`。裸 SQL 不在 lint 范围内，留给 review。
 - `tests/key_ordered.rs`（测试集 `key-ordered`）在 PostgreSQL 和 MySQL 上钉住：两个写者以相反顺序选中同样的行时
   排队而不死锁、等待中的写者不持有别的行；`SKIP LOCKED` 写者越过被持有的行不等待；`recheck` 在锁下判断。
