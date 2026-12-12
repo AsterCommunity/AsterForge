@@ -34,7 +34,8 @@ pub const EMAIL_CHANGE: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-change"));
 
 /// The purpose of the codes mailed as a second factor, and their allowance (the account's, and
-/// the address's).
+/// the address's). Feature `mfa`: email codes are a second factor.
+#[cfg(feature = "mfa")]
 pub const EMAIL_CODE: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.email-code"));
 
