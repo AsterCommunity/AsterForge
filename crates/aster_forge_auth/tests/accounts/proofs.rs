@@ -132,7 +132,7 @@ pub(super) async fn a_refreshed_session_is_as_recent_as_its_sign_in(backend: Bac
 }
 
 /// `find_login_in` is the verifier's lookup: by username or address, live accounts only, and the
-/// accepted credential is the first factor that issues the session.
+/// admitted login is the first factor that issues the session.
 pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
@@ -162,12 +162,12 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
         let CredentialOutcome::Accepted(credential) = attempt(login, "pw").await else {
             panic!("{login} with the right password");
         };
-        assert_eq!(credential.account().account(), &alice);
         let Admission::Admitted(admitted) =
             verifier.admit(credential, &store).await.expect("admit")
         else {
             panic!("{login}: alice may sign in");
         };
+        assert_eq!(admitted.account().account(), &alice);
         let factor = FirstFactor::password(&admitted);
         assert_eq!(
             factor,
