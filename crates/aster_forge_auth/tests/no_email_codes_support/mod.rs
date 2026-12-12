@@ -4,18 +4,19 @@
 //! every other hook refuses (no profile, not admitted, may not), and composing a mail or an audit
 //! entry is unreachable.
 
-use aster_forge_auth::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
+use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::Arc;
 
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{Account, DeletedAccount};
+use aster_forge_auth::AuthTxn;
+use aster_forge_auth::accounts::{Account, AdminActor};
 use aster_forge_auth::credentials::{
     CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
     PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowError, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
+    FlowPolicy, FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
@@ -24,13 +25,13 @@ use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
-use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+use aster_forge_db::transaction::TransactionRef;
 use aster_forge_db_migration::ForgeMigrations;
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
@@ -151,30 +152,11 @@ impl AccountHooks for NoEmailCodes {
         std::future::ready(Ok(false))
     }
 
-    fn may_delete_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-    ) -> impl Future<Output = Result<Permission, Never>> + Send {
-        std::future::ready(Ok(Permission::Refused))
-    }
-
-    fn may_release_name_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<Permission, Never>> + Send {
-        std::future::ready(Ok(Permission::Refused))
-    }
-
     fn may_administer_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-        _change: &AdminChange<'_>,
+        _txn: TransactionRef<'_>,
+        _actor: AdminActor,
+        _request: AdminRequest<'_>,
     ) -> impl Future<Output = Result<Permission, Never>> + Send {
         std::future::ready(Ok(Permission::Refused))
     }

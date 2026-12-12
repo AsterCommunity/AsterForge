@@ -211,7 +211,9 @@ async fn race_on(backend: Backend, shared: Shared) {
                             Created::Held(held) => Made::New(held.account().clone()),
                             Created::UsernameTaken => Made::UsernameTaken,
                             Created::EmailTaken(_) => Made::EmailTaken,
-                            Created::SignInAgain => unreachable!("no actor"),
+                            Created::SignInAgain | Created::Refused => {
+                                unreachable!("no actor, no hook")
+                            }
                         },
                     )
                 })
@@ -299,7 +301,7 @@ pub(super) async fn a_lagging_id_sequence_is_retried(backend: Backend) {
                     Created::Held(held) => Made::New(held.account().clone()),
                     Created::UsernameTaken => Made::UsernameTaken,
                     Created::EmailTaken(_) => Made::EmailTaken,
-                    Created::SignInAgain => unreachable!("no actor"),
+                    Created::SignInAgain | Created::Refused => unreachable!("no actor, no hook"),
                 },
             )
         })

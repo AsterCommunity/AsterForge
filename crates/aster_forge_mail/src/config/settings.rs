@@ -361,13 +361,12 @@ impl FromStr for MailTemplateBody {
 
 /// Whether `text` holds the ASCII byte `byte`, in `const`.
 const fn has_byte(text: &str, byte: u8) -> bool {
-    let bytes = text.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        if bytes[index] == byte {
+    let mut rest = text.as_bytes();
+    while let [first, tail @ ..] = rest {
+        if *first == byte {
             return true;
         }
-        index += 1;
+        rest = tail;
     }
     false
 }
