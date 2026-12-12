@@ -294,7 +294,7 @@ async fn deleted(world: &World, id: i64) -> Option<(String, DateTime<Utc>)> {
                     held.account().username().to_owned(),
                     held.account().deleted_at(),
                 )),
-                DeletedLock::NotDeleted => None,
+                DeletedLock::Live | DeletedLock::Gone => None,
             },
         )
     })

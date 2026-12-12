@@ -40,7 +40,7 @@ pub(crate) async fn a_deletion_that_commits_while_the_purge_waits_is_held(backen
             with_transaction(&AuthConnection::new(&waiter), async |auth| {
                 store.lock_deleted(auth, id).await.map(|lock| match lock {
                     DeletedLock::Held(held) => Some(held.account().id()),
-                    DeletedLock::NotDeleted => None,
+                    DeletedLock::Live | DeletedLock::Gone => None,
                 })
             })
             .await

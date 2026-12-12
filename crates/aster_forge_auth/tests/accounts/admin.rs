@@ -142,7 +142,7 @@ pub(super) async fn a_purge_locks_deleted_accounts_only(backend: Backend) {
                     assert_eq!(held.auth().account(), id, "the witness names the row");
                     Some((held.account().clone(), held.locked_at()))
                 }
-                DeletedLock::NotDeleted => None,
+                DeletedLock::Live | DeletedLock::Gone => None,
             })
         })
         .await

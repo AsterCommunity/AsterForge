@@ -207,7 +207,17 @@ pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId)
     Ok(removed == 1)
 }
 
-/// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked
+/// What [`lock_deleted`] found under the lock.
+pub(crate) enum DeletedRow {
+    /// The account is deleted: what is left of it, and the clock read after the lock.
+    Deleted(DeletedAccount, DateTime<Utc>),
+    /// The account is live.
+    Live,
+    /// No account has the id.
+    Gone,
+}
+
+/// Locks the account `id` and reads the clock after the lock when it is deleted. The row is locked
 /// whatever its state and judged afterwards, so a deletion that commits while the lock waits is
 /// seen on every backend (`PostgreSQL` would skip a row whose old version fails a filter, without
 /// waiting for it).
@@ -215,19 +225,19 @@ pub(crate) async fn lock_deleted(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
-) -> Result<Option<(DeletedAccount, DateTime<Utc>)>> {
+) -> Result<DeletedRow> {
     let LockedOne::Found(row) = Entity::find()
         .filter(Column::Id.eq(id.get()))
         .one_for_update(txn)
         .await?
     else {
-        return Ok(None);
+        return Ok(DeletedRow::Gone);
     };
     if row.deleted_at.is_none() {
-        return Ok(None);
+        return Ok(DeletedRow::Live);
     }
     let now = clock.now(&row).map_err(AccountStoreError::Clock)?;
-    Ok(Some((row.into_row().try_into()?, now)))
+    Ok(DeletedRow::Deleted(row.into_row().try_into()?, now))
 }
 
 /// What [`insert`] did.

@@ -265,8 +265,10 @@ impl<'t, S> AdminHeld<'t, S> {
 pub enum DeletedLock<'t> {
     /// The deleted account, locked.
     Held(DeletedHeld<'t>),
-    /// The id is live or unknown. Nothing was written.
-    NotDeleted,
+    /// The account is live (it stays locked until the transaction ends). Nothing was written.
+    Live,
+    /// No account has the id. Nothing was written.
+    Gone,
 }
 
 /// A deleted account this transaction locked: the only proof a product's purge of its content

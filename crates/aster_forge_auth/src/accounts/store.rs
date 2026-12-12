@@ -108,8 +108,9 @@ impl AccountStore {
         })
     }
 
-    /// Locks a deleted account, for one batch of the product's purge of its content. A live or
-    /// unknown id is [`DeletedLock::NotDeleted`]: a purge never runs for a live account.
+    /// Locks a deleted account, for one batch of the purge of its content. A live account is
+    /// [`DeletedLock::Live`] and an unknown id [`DeletedLock::Gone`]: a purge never runs for a live
+    /// account.
     ///
     /// # Errors
     ///
@@ -125,10 +126,11 @@ impl AccountStore {
     ) -> Result<DeletedLock<'t>> {
         Ok(
             match rows::lock_deleted(&auth.transaction(), &self.clock, id).await? {
-                Some((account, now)) => {
+                rows::DeletedRow::Deleted(account, now) => {
                     DeletedLock::Held(DeletedHeld::new(auth.account_locked(id), account, now))
                 }
-                None => DeletedLock::NotDeleted,
+                rows::DeletedRow::Live => DeletedLock::Live,
+                rows::DeletedRow::Gone => DeletedLock::Gone,
             },
         )
     }
