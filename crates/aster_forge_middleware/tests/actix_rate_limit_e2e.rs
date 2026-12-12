@@ -183,7 +183,10 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
 
     let response = actix_web::test::call_service(
         &app,
-        actix_web::test::TestRequest::get().uri("/").to_request(),
+        actix_web::test::TestRequest::get()
+            .uri("/")
+            .peer_addr("127.0.0.1:1".parse().unwrap())
+            .to_request(),
     )
     .await;
     assert_eq!(response.status(), actix_web::http::StatusCode::OK);
