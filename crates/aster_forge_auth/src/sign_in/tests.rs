@@ -1,6 +1,8 @@
 //! The second-factor tables `NoSecondFactors::connect` looks for are the MFA domain's own, and
 //! either of them refuses it.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::schema::{ForgeStore as _, TableSpec};
 
 use crate::mfa::MfaStore;

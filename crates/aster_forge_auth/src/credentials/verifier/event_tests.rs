@@ -1,6 +1,8 @@
 //! The DEBUG event of every [`CredentialVerifier::verify`] outcome (#294): its classification
 //! fields, never the identifier, the password or the source.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, CacheMetrics, MemoryCache};
