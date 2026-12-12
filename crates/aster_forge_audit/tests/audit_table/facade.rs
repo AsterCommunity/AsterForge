@@ -6,6 +6,8 @@
     reason = "test code: a panic fails the test"
 )]
 
+use std::num::NonZeroU32;
+
 use super::*;
 
 /// Every field at its limit and extreme ids read back unchanged, each row dated with the store
@@ -159,8 +161,8 @@ pub(super) async fn counts_at_their_bounds(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Retention deletes the rows created strictly before the store's reading minus the retention,
-/// in one statement; a retention reaching back before the Unix epoch deletes nothing, and a
+/// Retention deletes the rows created strictly before the store's reading minus the retention;
+/// a retention reaching back before the Unix epoch deletes nothing, and a
 /// reading no backend stores deletes nothing and is `Clock`.
 pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
     use chrono::TimeZone as _;
@@ -182,14 +184,14 @@ pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
     assert!(matches!(
         store
             .at(before_epoch)
-            .delete_expired(std::time::Duration::ZERO)
+            .delete_expired(std::time::Duration::ZERO, NonZeroU32::MAX)
             .await,
         Err(AuditLogStoreError::Clock(_))
     ));
     assert_eq!(
         store
             .at(start + Duration::days(1))
-            .delete_expired(std::time::Duration::MAX)
+            .delete_expired(std::time::Duration::MAX, NonZeroU32::MAX)
             .await
             .expect("delete nothing"),
         0,
@@ -198,8 +200,20 @@ pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
     // Ninety days after `start`, a ninety-day retention reaches back exactly to `start`.
     let retention = std::time::Duration::from_hours(90 * 24);
     let later = store.at(start + Duration::days(90));
-    assert_eq!(later.delete_expired(retention).await.expect("delete"), 1);
-    assert_eq!(later.delete_expired(retention).await.expect("again"), 0);
+    assert_eq!(
+        later
+            .delete_expired(retention, NonZeroU32::MAX)
+            .await
+            .expect("delete"),
+        1
+    );
+    assert_eq!(
+        later
+            .delete_expired(retention, NonZeroU32::MAX)
+            .await
+            .expect("again"),
+        0
+    );
     assert_eq!(
         count_rows(&db, TABLE).await,
         1,
@@ -275,7 +289,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .await
         .expect("zero");
     assert_eq!(zero.items.len(), 1, "a zero limit is one");
-    assert!(zero.has_more());
+    assert!(zero.next_cursor.is_some());
     let many = accepted((0..201).map(|_| (request("bulk"), at(100, 0)))).await;
     store.create_many(many).await.expect("bulk");
     let capped = store
@@ -284,7 +298,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .expect("cap");
     assert_eq!(capped.items.len(), 200, "the limit is capped at 200");
     assert_eq!(capped.total, 211);
-    assert!(capped.has_more());
+    assert!(capped.next_cursor.is_some());
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -432,6 +446,119 @@ pub(super) async fn a_create_is_stamped_after_its_insert(backend: Backend) {
         "read after the insert, not when the create started"
     );
     assert_eq!(stored_entries(&store).await, [entry]);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// Retention deletes at most `limit` rows per call, oldest first by `created_at` (not by id), in
+/// batches of 256 keys: a call over more than one batch deletes them all, a call that deletes
+/// fewer than `limit` has left no expired row, and the rows inside the retention stay.
+pub(super) async fn retention_deletes_in_bounded_batches(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    let start = at(10, 0);
+    // One fresh row, then 300 expired rows (more than one batch) one microsecond apart, inserted
+    // newest first: ids run opposite to `created_at`, so deleting by id would take the newest.
+    let mut rows = vec![(request("login"), start + Duration::days(2))];
+    rows.extend(
+        (0..300_i64)
+            .rev()
+            .map(|offset| (request("login"), start + Duration::microseconds(offset))),
+    );
+    store
+        .create_many(accepted(rows).await)
+        .await
+        .expect("fixtures");
+    let retention = std::time::Duration::from_hours(24);
+    let later = store.at(start + Duration::days(2));
+    let limit = |rows: u32| NonZeroU32::new(rows).expect("non-zero");
+
+    // The limit holds, and the oldest rows go first.
+    assert_eq!(
+        later
+            .delete_expired(retention, limit(10))
+            .await
+            .expect("ten"),
+        10
+    );
+    let oldest = later
+        .count_created_between_with_actions(start, start + Duration::microseconds(10), &["login"])
+        .await
+        .expect("count the oldest");
+    assert_eq!(oldest, 0, "the ten oldest rows went first");
+    // Past one batch: 256 then 34, in one call.
+    assert_eq!(
+        later
+            .delete_expired(retention, limit(1000))
+            .await
+            .expect("the rest"),
+        290
+    );
+    assert_eq!(
+        later
+            .delete_expired(retention, limit(1000))
+            .await
+            .expect("none left"),
+        0
+    );
+    assert_eq!(
+        count_rows(&db, TABLE).await,
+        1,
+        "the row inside the retention stays"
+    );
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A row another transaction holds is skipped, not waited for: the call deletes every other
+/// expired row, including those after it in the order and past the first batch (a full batch
+/// that skipped a row is not the end), and the held row stays for a later tick.
+/// `PostgreSQL` and `MySQL` only: on `SQLite` a held write lock blocks every writer.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn retention_skips_a_held_row(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    let start = at(10, 0);
+    let rows: Vec<_> = (0..300_i64)
+        .map(|offset| (request("login"), start + Duration::microseconds(offset)))
+        .collect();
+    store
+        .create_many(accepted(rows).await)
+        .await
+        .expect("fixtures");
+    let oldest: i64 = db
+        .query_one_raw(Statement::from_string(
+            db.get_database_backend(),
+            format!("SELECT id FROM {TABLE} ORDER BY created_at, id LIMIT 1"),
+        ))
+        .await
+        .expect("read the oldest")
+        .expect("a row")
+        .try_get_by_index(0)
+        .expect("its id");
+    let holder = second_connection(&database).await;
+    let later = store.at(start + Duration::days(2));
+    let retention = std::time::Duration::from_hours(24);
+    let deleted = transaction::with_transaction(&holder, async |txn| {
+        txn.query_one_raw(Statement::from_string(
+            txn.get_database_backend(),
+            format!("SELECT id FROM {TABLE} WHERE id = {oldest} FOR UPDATE"),
+        ))
+        .await?;
+        let deleted = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            later.delete_expired(retention, NonZeroU32::MAX),
+        )
+        .await
+        .expect("the cleanup does not wait for the held row")
+        .expect("delete");
+        Ok::<_, aster_forge_db::DbError>(deleted)
+    })
+    .await
+    .expect("the holder commits");
+    assert_eq!(deleted, 299, "every expired row but the held one");
+    assert_eq!(count_rows(&db, TABLE).await, 1, "the held row stays");
+    holder.close().await.expect("close the holder");
     db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -61,8 +61,8 @@ pub use setting::{ConfigKey, MultilineText, SealedSecret, SettingValue, StringLi
 #[cfg(feature = "store")]
 pub use store::{
     ConfigAudience, DOMAIN, SYSTEM_CONFIG_PAGE_MAX_LIMIT, SYSTEM_CONFIG_VALUE_MAX_BYTES,
-    SeedReport, Seeded, SystemConfigPageRequest, SystemConfigStore, SystemConfigStoreConfig,
-    SystemConfigStoreError, SystemConfigUpsert, ValueRewrite,
+    SeedReport, Seeded, SystemConfigStore, SystemConfigStoreConfig, SystemConfigStoreError,
+    SystemConfigUpsert, ValueRewrite,
 };
 pub use value::{
     ConfigSensitivity, ConfigSource, ConfigValue, ConfigValueType, ConfigVisibility,

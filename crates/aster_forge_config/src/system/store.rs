@@ -1,15 +1,16 @@
 //! Database-backed system configuration store (feature `store`).
 
-use aster_forge_api::CursorSlice;
+use std::num::NonZeroU64;
+
+use aster_forge_api::{CursorPage, IdCursor};
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, Inserted, Locked, LockedOne, StampError};
+use aster_forge_db::lock::{self, Inserted, KeyOrdered, Locked, LockedOne, StampError};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, TimeDelta};
-use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
@@ -39,7 +40,10 @@ use rows::{custom_row, seed_row, system_row};
 pub const DOMAIN: ReverseDns = ReverseDns::new("com.astercosm.forge.config");
 
 /// The most rows one [`SystemConfigStore::list_page`] returns.
-pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: u64 = 100;
+pub const SYSTEM_CONFIG_PAGE_MAX_LIMIT: NonZeroU64 = match NonZeroU64::new(100) {
+    Some(limit) => limit,
+    None => NonZeroU64::MIN,
+};
 
 /// The longest value a config row stores, in bytes: what a `MySQL` `text` holds (`PostgreSQL` and
 /// `SQLite` hold more, and every backend refuses past it alike). A longer value is refused with
@@ -162,15 +166,6 @@ pub struct SystemConfigUpsert {
     pub sensitivity: Option<ConfigSensitivity>,
     /// The actor recorded as the last updater.
     pub updated_by: Option<i64>,
-}
-
-/// One page request of [`SystemConfigStore::list_page`], by ascending id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SystemConfigPageRequest {
-    /// Rows per page, clamped to `1..=`[`SYSTEM_CONFIG_PAGE_MAX_LIMIT`].
-    pub limit: u64,
-    /// The last id of the previous page; `None` for the first page.
-    pub after_id: Option<i64>,
 }
 
 /// What [`SystemConfigStore::ensure_defaults`] did.
@@ -376,32 +371,46 @@ impl SystemConfigStore {
         list_entries(txn).await
     }
 
-    /// One page by ascending id, after `request.after_id`: an `aster_forge_api` cursor slice
-    /// (`items`, `total`, `has_more`), built from one overfetched row.
+    /// One page by ascending id, after `cursor` (`None` for the first page): at most `limit`
+    /// rows, clamped to `1..=`[`SYSTEM_CONFIG_PAGE_MAX_LIMIT`]. Pass the previous page's
+    /// `next_cursor`; it is `None` on the last page.
+    ///
+    /// The total and the page are read in one read-only snapshot
+    /// (`aster_forge_db::transaction::with_read_snapshot`), so they describe the same committed
+    /// state: a row written concurrently is in both or in neither.
     ///
     /// # Errors
     ///
     /// [`SystemConfigStoreError::Database`] when a query fails.
     pub async fn list_page(
         &self,
-        request: SystemConfigPageRequest,
-    ) -> Result<CursorSlice<SystemConfigEntry>> {
-        let limit = request.limit.clamp(1, SYSTEM_CONFIG_PAGE_MAX_LIMIT);
-        let total = Entity::find().count(&self.db).await.map_err(database)?;
-        let mut query = Entity::find();
-        if let Some(after_id) = request.after_id {
-            query = query.filter(Column::Id.gt(after_id));
+        limit: u64,
+        cursor: Option<&IdCursor>,
+    ) -> Result<CursorPage<SystemConfigEntry, IdCursor>> {
+        let limit = NonZeroU64::new(limit).map_or(NonZeroU64::MIN, |limit| {
+            limit.min(SYSTEM_CONFIG_PAGE_MAX_LIMIT)
+        });
+        let mut page = Entity::find().order_by_asc(Column::Id);
+        if let Some(cursor) = cursor {
+            page = page.filter(Column::Id.gt(cursor.id));
         }
-        let items = query
-            .order_by_asc(Column::Id)
-            .limit(limit.saturating_add(1))
-            .all(&self.db)
-            .await
-            .map_err(database)?
-            .into_iter()
-            .map(Model::into_entry)
-            .collect();
-        Ok(CursorSlice::from_overfetch(items, total, limit))
+        let page = page.limit(limit.get().saturating_add(1));
+        transaction::with_read_snapshot(&self.db, async |snapshot| {
+            let total = Entity::find().count(snapshot).await.map_err(database)?;
+            // Test hook: a write committed here must not reach the page read below.
+            aster_forge_db::pause_point!("system_config_page.after_count");
+            let items = page
+                .all(snapshot)
+                .await
+                .map_err(database)?
+                .into_iter()
+                .map(Model::into_entry)
+                .collect();
+            Ok(CursorPage::from_overfetch(items, total, limit, |last| {
+                IdCursor { id: last.id }
+            }))
+        })
+        .await
     }
 
     /// The row with `key`, read through the store's connection outside any transaction. Inside
@@ -599,16 +608,11 @@ impl SystemConfigStore {
         // After the unchanged return: a stored value already over the cap (a legacy row on
         // `PostgreSQL` or `SQLite`) that normalizes to itself is no rewrite and no startup failure.
         check_value_size(key, &value)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one row by id after lock_key_in's lock: confirm, then an exempt helper"
-        )]
-        Entity::update_many()
-            .col_expr(Column::Value, Expr::value(value))
-            .filter(Column::Id.eq(existing.id))
-            .exec(txn)
-            .await
-            .map_err(database)?;
+        // One row by its primary key, under the lock `lock_row` took in this transaction: only
+        // the value changes (`updated_at` and `updated_by` stay `Unchanged`).
+        let mut active: ActiveModel = existing.into();
+        active.value = Set(value);
+        active.update(txn).await.map_err(database)?;
         Ok(ValueRewrite::Rewritten)
     }
 
@@ -643,15 +647,14 @@ impl SystemConfigStore {
                 ),
             ));
         }
-        let (report, deleted_keys) = transaction::with_transaction(&self.db, async |txn| {
+        let report = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, clock, config, seeds).await
         })
         .await?;
         // Logged after the commit: a rolled-back seeding changed nothing.
-        if !deleted_keys.is_empty() {
+        if report.deprecated_deleted > 0 {
             aster_forge_logging::info!(
                 deleted = report.deprecated_deleted,
-                keys = ?deleted_keys,
                 "deleted deprecated system config keys"
             );
         }
@@ -911,32 +914,30 @@ async fn upsert_row(
     Ok(active.update(txn).await.map_err(database)?.into_entry())
 }
 
+/// Deletes the rows of `keys` in `txn`, in primary-key order, and returns how many it deleted.
+async fn delete_retired_keys(
+    txn: &impl InTransaction,
+    keys: &'static [&'static str],
+) -> Result<u64> {
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    KeyOrdered::rows(Entity::find().filter(Column::Key.is_in(keys.iter().copied())))
+        .delete(txn)
+        .await
+        .map_err(database)
+}
+
 async fn ensure_defaults_in(
     txn: &impl InTransaction,
     clock: &Clock,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
-) -> Result<(SeedReport, Vec<&'static str>)> {
-    // One delete per key, so the log names the keys that were stored, not every deprecated key.
+) -> Result<SeedReport> {
+    // The retired keys' rows go through `KeyOrdered` (#543): deleted one primary key at a time,
+    // in key order. A row's key never changes, so there is nothing to recheck under its lock.
     // Keys compare byte for byte, so only the listed spellings are deleted.
-    let mut deprecated_deleted: u64 = 0;
-    let mut deleted_keys = Vec::new();
-    for &key in config.deprecated_keys {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: a deprecated key's row by its unique key, not the primary key"
-        )]
-        let deleted = Entity::delete_many()
-            .filter(Column::Key.eq(key))
-            .exec(txn)
-            .await
-            .map_err(database)?
-            .rows_affected;
-        if deleted > 0 {
-            deprecated_deleted = deprecated_deleted.saturating_add(deleted);
-            deleted_keys.push(key);
-        }
-    }
+    let deprecated_deleted = delete_retired_keys(txn, config.deprecated_keys).await?;
 
     let mut inserted: usize = 0;
     for seed in seeds {
@@ -969,13 +970,10 @@ async fn ensure_defaults_in(
         active.description = Set(definition.description().to_owned());
         active.update(txn).await.map_err(database)?;
     }
-    Ok((
-        SeedReport {
-            inserted,
-            deprecated_deleted,
-        },
-        deleted_keys,
-    ))
+    Ok(SeedReport {
+        inserted,
+        deprecated_deleted,
+    })
 }
 
 fn key_not_found(key: &str) -> SystemConfigStoreError {

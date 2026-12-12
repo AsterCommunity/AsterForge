@@ -53,11 +53,15 @@ disallowed-methods = [
   # a write to several rows locks them in the order its plan visits them, so it can deadlock with
   # the stores' key-ordered locks; on MySQL a predicate over a small table can scan and lock every
   # row (#543). Write them with aster_forge_db::lock::KeyOrdered, one primary key at a time in key
-  # order. A one-row write by the full key under a lock the caller holds, a migration-time write,
-  # and the sites still to convert (#543's second and third PRs) carry an `#[expect]` with their
-  # reason. `allow-invalid`: crates without sea-orm cannot resolve these paths, so an entry that
-  # stopped resolving would be dropped silently; aster_forge_db's `lock::bulk_write_canary` test
-  # calls each path under its own `#[expect]`, which goes unfulfilled (and fails clippy) if it does.
+  # order. Exempt, in a named helper per store with an `#[expect]` and its reason: one statement
+  # writing one row by its full primary key (optionally with a fence) run on its own, on the pool
+  # and not in a caller's transaction, so it locks that row only; one row by its full primary key
+  # under a lock the caller already holds in the documented order; a migration-time write. The
+  # sites still to convert (`pending #543 PR2|PR3`, in aster_forge_auth and aster_forge_tasks)
+  # carry an `#[expect]` with their reason. `allow-invalid`: crates without sea-orm cannot resolve
+  # these paths, so an entry that stopped resolving would be dropped silently; aster_forge_db's
+  # `lock::bulk_write_canary` test calls each path under its own `#[expect]`, which goes
+  # unfulfilled (and fails clippy) if it does.
   { path = "sea_orm::EntityTrait::delete_many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::EntityTrait::update_many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
   { path = "sea_orm::Delete::many", reason = "use aster_forge_db::lock::KeyOrdered (#543)", allow-invalid = true },
