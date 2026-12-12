@@ -135,6 +135,13 @@ impl CooldownSubject<'_> {
 /// `Ok`.
 #[derive(Clone)]
 pub struct CooldownStore {
+    #[cfg_attr(
+        not(any(feature = "flows", feature = "test-support")),
+        expect(
+            dead_code,
+            reason = "only the account flows' upkeep and the test support read the store's own connection"
+        )
+    )]
     db: DatabaseConnection,
     clock: Clock,
     key: CooldownKey,
@@ -237,6 +244,10 @@ enum WhenHeld {
     /// Wait for it.
     Wait,
     /// Leave it (`SKIP LOCKED`).
+    #[cfg_attr(
+        not(any(feature = "flows", feature = "test-support")),
+        expect(dead_code, reason = "only the account flows' upkeep skips held rows")
+    )]
     Skip,
 }
 

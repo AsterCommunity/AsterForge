@@ -26,6 +26,8 @@ use crate::stage::Holder;
 
 mod code;
 pub(crate) mod entity;
+#[cfg(any(feature = "flows", feature = "test-support"))]
+mod expiry;
 mod link;
 mod outcome;
 #[cfg(feature = "test-support")]
