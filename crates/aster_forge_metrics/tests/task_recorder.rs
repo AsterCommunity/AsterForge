@@ -36,6 +36,10 @@ impl MetricsRecorder for Calls {
         self.push(format!("transition {kind} {status}"));
     }
 
+    fn record_task_lease_takeover(&self, kind: &'static str) {
+        self.push(format!("takeover {kind}"));
+    }
+
     fn set_background_tasks_pending(&self, pending: u64) {
         self.push(format!("pending {pending}"));
     }
@@ -60,6 +64,7 @@ fn each_measurement_reaches_its_instrument() {
         kind: KIND,
         status: "retry",
     });
+    metrics.record(TaskMetric::LeaseTakeover { kind: KIND });
     metrics.record(TaskMetric::Backlog {
         pending: 3,
         oldest_age: Duration::from_secs(9),
@@ -71,6 +76,7 @@ fn each_measurement_reaches_its_instrument() {
             "active render -1",
             "finished render ok 1.5",
             "transition render retry",
+            "takeover render",
             "pending 3",
             "oldest 9",
         ]
