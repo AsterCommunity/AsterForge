@@ -97,6 +97,11 @@ pub enum Created<'t> {
     /// The acting administrator's session has ended, its sign-in is not as recent as the
     /// product asked, or it may no longer sign in. Nothing was written.
     SignInAgain,
+    /// The product's `AccountHooks::may_administer_in` refused it (`AdminRequest::Create`):
+    /// audited, nothing else written (the name not claimed). The audit is in the transaction:
+    /// commit it, then answer the refusal (`403`); returning an error from the transaction
+    /// instead rolls the audit back.
+    Refused,
 }
 
 /// A creation whose address a live account has, in the creating transaction, which claimed its
@@ -166,6 +171,29 @@ impl<'t, S> NewlyCreated<'t, S> {
     }
 }
 
+/// Who made an administrative request, once judged (`AccountStore::lock_for_admin`, the account
+/// flows' creation): the product's `AccountHooks::may_administer_in` gets it. The judged id only,
+/// never the proof (`sessions::Actor` is the request's, with its session).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AdminActor {
+    /// A signed-in administrator, whose session was judged under the lock and whose account is
+    /// still locked: read its profile (its role) by this id in the same transaction.
+    Account(AccountId),
+    /// The server's command line: access to the server's database is the authorization.
+    Offline,
+}
+
+impl AdminActor {
+    /// The acting account, `None` for the command line (as `FlowAudit::actor` names it).
+    #[cfg(feature = "flows")]
+    pub(crate) const fn account(self) -> Option<AccountId> {
+        match self {
+            Self::Account(id) => Some(id),
+            Self::Offline => None,
+        }
+    }
+}
+
 /// An administrative lock at stage `S` of the lock order: the target account held (the witness
 /// names it), and the acting account, whose session was judged under its own lock. The accounts
 /// were locked in ascending id order, once if they are the same. Only
@@ -178,11 +206,11 @@ impl<'t, S> NewlyCreated<'t, S> {
 #[must_use = "the accounts stay locked until the transaction ends"]
 pub struct AdminHeld<'t, S = stage::Account> {
     target: Held<'t, S>,
-    actor: Option<AccountId>,
+    actor: AdminActor,
 }
 
 impl<'t> AdminHeld<'t> {
-    pub(crate) const fn new(target: Held<'t>, actor: Option<AccountId>) -> Self {
+    pub(crate) const fn new(target: Held<'t>, actor: AdminActor) -> Self {
         Self { target, actor }
     }
 }
@@ -205,14 +233,6 @@ impl<'t, S> AdminHeld<'t, S> {
         self.target.account()
     }
 
-    /// The acting account, still locked; `None` for
-    /// [`Actor::Offline`](crate::sessions::Actor::Offline). Read its profile (its role) by this id
-    /// in the same transaction.
-    #[must_use]
-    pub const fn actor(&self) -> Option<AccountId> {
-        self.actor
-    }
-
     /// The witness, holding the target, for the stores of this stage and the product's own SQL
     /// (its profile rows, its guards).
     #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
@@ -229,13 +249,13 @@ impl<'t, S> AdminHeld<'t, S> {
     #[cfg(feature = "flows")]
     /// The target's lock and the actor, for the lifecycle's executor, which writes through the
     /// target's lock and audits with the actor.
-    pub(crate) fn into_parts(self) -> (Held<'t, S>, Option<AccountId>) {
+    pub(crate) fn into_parts(self) -> (Held<'t, S>, AdminActor) {
         (self.target, self.actor)
     }
 
     #[cfg(feature = "flows")]
     /// The lock of `target` by `actor`, put back together.
-    pub(crate) const fn from_parts(target: Held<'t, S>, actor: Option<AccountId>) -> Self {
+    pub(crate) const fn from_parts(target: Held<'t, S>, actor: AdminActor) -> Self {
         Self { target, actor }
     }
 }
@@ -318,12 +338,12 @@ impl<'t> DeletedHeld<'t> {
 #[must_use = "the accounts stay locked until the transaction ends"]
 pub struct DeletedAdminHeld<'t> {
     target: DeletedHeld<'t>,
-    actor: Option<AccountId>,
+    actor: AdminActor,
 }
 
 #[cfg(feature = "flows")]
 impl<'t> DeletedAdminHeld<'t> {
-    pub(crate) const fn new(target: DeletedHeld<'t>, actor: Option<AccountId>) -> Self {
+    pub(crate) const fn new(target: DeletedHeld<'t>, actor: AdminActor) -> Self {
         Self { target, actor }
     }
 
@@ -333,9 +353,8 @@ impl<'t> DeletedAdminHeld<'t> {
         self.target.account()
     }
 
-    /// The acting account, still locked; `None` for the server's command line.
-    #[must_use]
-    pub const fn actor(&self) -> Option<AccountId> {
+    /// Who acts: the acting account, still locked, or the command line.
+    pub(crate) const fn actor(&self) -> AdminActor {
         self.actor
     }
 

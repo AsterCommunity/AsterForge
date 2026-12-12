@@ -10,7 +10,7 @@ pub async fn no_failures_are_allowed_and_checks_are_one_read(
 ) {
     let (cache, counts) = counting(cache);
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
     for _ in 0..3 {
         assert_eq!(guard.check(&alice).await, Allowed);
@@ -38,7 +38,7 @@ pub async fn no_failures_are_allowed_and_checks_are_one_read(
 /// previous backoff ended) doubles it exactly, and the cap holds from the eighth on.
 pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START);
-    let backoff_guard = backoff_at(&cache, namespace, &clock);
+    let backoff_guard = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
 
     assert_eq!(backoff_guard.check(&alice).await, Allowed);
@@ -72,7 +72,7 @@ pub async fn threshold_schedule_and_cap(cache: Arc<dyn CacheBackend>, namespace:
 /// second after the attempt is allowed; `retry_after` is never 0 while blocked.
 pub async fn deadline_boundaries_are_exact(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
     for _ in 0..7 {
         guard.record_failure(&alice).await;
@@ -134,7 +134,7 @@ pub async fn blocked_attempts_neither_count_nor_extend(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
     for _ in 0..2 {
         guard.record_failure(&alice).await;
@@ -161,7 +161,7 @@ pub async fn failures_count_for_one_to_two_windows(
 ) {
     let boundary = boundary_after(START);
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
 
     for (identifier, failed_at, third_at, expected) in [
         ("late-kept", boundary - 1, boundary + WINDOW - 1, backoff(2)),
@@ -208,7 +208,7 @@ pub async fn a_window_ending_mid_backoff_keeps_the_deadline_and_the_count(
 ) {
     let boundary = boundary_after(START);
     let clock = clock_at(boundary - 100);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
     for _ in 0..6 {
         guard.record_failure(&alice).await;
@@ -240,7 +240,7 @@ pub async fn success_resets_only_its_own_source(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let owner = key("alice", "198.51.100.7");
     let attacker = key("alice", "203.0.113.9");
 

@@ -142,7 +142,9 @@ pub async fn create(db: &DatabaseConnection, store: &AccountStore, new: NewAccou
             Created::Held(held) => Made::New(held.account().clone()),
             Created::UsernameTaken => Made::UsernameTaken,
             Created::EmailTaken(_) => Made::EmailTaken,
-            Created::SignInAgain => unreachable!("the test support judges no actor"),
+            Created::SignInAgain | Created::Refused => {
+                unreachable!("the test support judges no actor and asks no product")
+            }
         })
     })
     .await

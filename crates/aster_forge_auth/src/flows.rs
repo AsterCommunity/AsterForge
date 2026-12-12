@@ -91,9 +91,9 @@
 //! Administration (§3.7): [`AccountFlows::administer_in`] makes a batch of [`AdminChange`]s (a
 //! product's multi-field update, say) under the administrator's lock
 //! (`AccountStore::lock_for_admin`), in the product's transaction, all or nothing: the product's
-//! [`AccountHooks::may_administer_in`] decides each change first (a refusal is only audited),
-//! every check runs before any write, and Forge then writes the account in a fixed order, moves
-//! the session version once, and ends what the changes end:
+//! [`AccountHooks::may_administer_in`] decides each change first ([`AdminRequest::Change`]; a
+//! refusal is only audited), every check runs before any write, and Forge then writes the account
+//! in a fixed order, moves the session version once, and ends what the changes end:
 //!
 //! | Change | Writes | Ends | Mail |
 //! |---|---|---|---|
@@ -108,7 +108,8 @@
 //!
 //! An administrator, or the server's command line, creates an account with
 //! [`AccountFlows::create_account_in`]: refused while password sign-in is off, the actor judged
-//! under its lock, audited. Who may create accounts is the product's route guard.
+//! under its lock, the product's [`AccountHooks::may_administer_in`] asked
+//! ([`AdminRequest::Create`]), audited.
 //!
 //! ```ignore
 //! let stores = FlowStores::connect(
@@ -251,8 +252,8 @@ pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRe
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
 pub use hooks::{
-    AccountHooks, AddressNotice, AuditedAccount, CodeMail, ExternalStepMail, FlowAudit, FlowMail,
-    LinkMail, MailFlow, MethodNotice, NoticeMail,
+    AccountHooks, AddressNotice, AdminRequest, AuditedAccount, CodeMail, ExternalStepMail,
+    FlowAudit, FlowMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
 };
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{

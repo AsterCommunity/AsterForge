@@ -1,179 +1,46 @@
-//! Trusted-proxy-aware HTTP header adapter. Direct peers come from the connection, never headers.
+//! Axum: the client-address middleware.
+
+use std::net::SocketAddr;
+
 use aster_forge_utils::net::TrustedProxies;
-use axum::extract::{ConnectInfo, Request};
-use http::HeaderMap;
-use std::net::{IpAddr, SocketAddr};
+use axum::{
+    extract::{ConnectInfo, Request, State},
+    middleware::Next,
+    response::{IntoResponse, Response},
+};
 
-/// Resolves a client IP from the trusted proxy list and an explicit direct peer. Invalid forwarded
-/// values fall back to the peer.
+use super::FORWARDED_FOR;
+
+/// Resolves the request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) from its peer
+/// (`ConnectInfo<SocketAddr>`) and the trusted proxies, and stores it in the request's
+/// extensions. Without `ConnectInfo` the request is refused with a 500 and an ERROR.
 ///
-/// Parse the list once at startup ([`TrustedProxies::parse`] or the configuration's
-/// deserialization), which refuses an invalid entry.
-#[must_use]
-pub fn real_ip_from_headers(headers: &HeaderMap, peer: IpAddr, trusted: &TrustedProxies) -> IpAddr {
-    crate::client_ip::real_ip(
-        headers
-            .get_all("x-forwarded-for")
-            .iter()
-            .map(|value| value.to_str().ok()),
-        peer,
-        trusted,
-    )
-}
-
-/// Reads the TCP peer populated by `into_make_service_with_connect_info::<SocketAddr>()`.
-/// UDS or services without connection info return `None`; headers cannot fill this gap.
-#[must_use]
-pub fn direct_peer(request: &Request) -> Option<IpAddr> {
-    request
+/// ```ignore
+/// router.layer(axum::middleware::from_fn_with_state(trusted_proxies, client_address))
+/// ```
+pub async fn client_address(
+    State(trusted): State<TrustedProxies>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    let Some(peer) = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|peer| peer.0.ip())
-}
-
-/// The request's client IP: the direct peer, or behind a trusted proxy the `X-Forwarded-For`
-/// hop; `None` without a peer, whatever the headers say.
-#[must_use]
-pub fn client_ip(request: &Request, trusted: &TrustedProxies) -> Option<IpAddr> {
-    crate::client_ip::client_ip(
-        direct_peer(request),
+    else {
+        aster_forge_logging::error!(
+            "no connection peer: use TCP; on axum use into_make_service_with_connect_info"
+        );
+        return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    };
+    let address = trusted.client_address(
+        peer,
         request
             .headers()
-            .get_all("x-forwarded-for")
+            .get_all(FORWARDED_FOR)
             .iter()
             .map(|value| value.to_str().ok()),
-        trusted,
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        middleware,
-        response::IntoResponse,
-        routing::get,
-    };
-    use http::{HeaderValue, Request as HttpRequest};
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn router_resolves_only_connection_proven_trusted_peers() {
-        let trusted = TrustedProxies::parse(&[
-            "10.0.0.0/8",
-            "192.168.1.1",
-            "2001:db8:ffff::/48",
-            "127.0.0.1",
-        ])
-        .unwrap();
-        let router =
-            Router::new()
-                .route("/", get(|| async { "unused" }))
-                .layer(middleware::from_fn(
-                    move |request: Request, _next: axum::middleware::Next| {
-                        let trusted = trusted.clone();
-                        async move {
-                            client_ip(&request, &trusted)
-                                .map_or_else(|| "none".into(), |ip| ip.to_string())
-                                .into_response()
-                        }
-                    },
-                ));
-        for (peer, forwarded, expected) in [
-            (
-                Some("10.0.0.5:1234"),
-                "203.0.113.10, 198.51.100.2",
-                "198.51.100.2",
-            ),
-            (
-                Some("10.0.0.5:1234"),
-                "203.0.113.10, 10.0.0.9",
-                "203.0.113.10",
-            ),
-            (
-                Some("10.0.0.5:1234"),
-                "203.0.113.10, not-an-ip, 10.0.0.9",
-                "10.0.0.5",
-            ),
-            (Some("10.0.0.5:1234"), "10.0.0.8, 10.0.0.9", "10.0.0.5"),
-            (Some("192.168.1.1:1234"), "203.0.113.10:443", "203.0.113.10"),
-            (
-                Some("[2001:db8:ffff::1]:1234"),
-                "[2001:db8::1]:443",
-                "2001:db8::1",
-            ),
-            (Some("10.0.0.5:1234"), "2001:db8::1", "2001:db8::1"),
-            (Some("198.51.100.2:1234"), "203.0.113.10", "198.51.100.2"),
-            (Some("10.0.0.5:1234"), "not-an-ip", "10.0.0.5"),
-            (Some("10.0.0.5:1234"), "", "10.0.0.5"),
-            (None, "203.0.113.10", "none"),
-        ] {
-            let mut request = HttpRequest::builder()
-                .header("x-forwarded-for", forwarded)
-                .body(Body::empty())
-                .unwrap();
-            if let Some(peer) = peer {
-                request
-                    .extensions_mut()
-                    .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
-            }
-            let response = router.clone().oneshot(request).await.unwrap();
-            assert_eq!(
-                to_bytes(response.into_body(), 4096).await.unwrap().as_ref(),
-                expected.as_bytes()
-            );
-        }
-    }
-
-    #[test]
-    fn opaque_forwarded_header_and_absent_headers_fall_back_to_peer() {
-        let mut headers = HeaderMap::new();
-        let peer: IpAddr = "10.0.0.5".parse().unwrap();
-        let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
-        assert_eq!(real_ip_from_headers(&headers, peer, &trusted), peer);
-        headers.insert("x-forwarded-for", HeaderValue::from_bytes(&[0xff]).unwrap());
-        assert_eq!(real_ip_from_headers(&headers, peer, &trusted), peer);
-    }
-}
-
-#[cfg(test)]
-mod repeated_header_regression {
-    use super::*;
-    #[test]
-    fn trusted_proxy_appended_field_wins_over_spoofed_first_field() {
-        let mut headers = HeaderMap::new();
-        headers.append(
-            "x-forwarded-for"
-                .parse::<http::header::HeaderName>()
-                .unwrap(),
-            "6.6.6.6".parse().unwrap(),
-        );
-        headers.append(
-            "x-forwarded-for"
-                .parse::<http::header::HeaderName>()
-                .unwrap(),
-            "198.51.100.2".parse().unwrap(),
-        );
-        let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
-        assert_eq!(
-            real_ip_from_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
-            "198.51.100.2".parse::<IpAddr>().unwrap()
-        );
-        assert_eq!(
-            real_ip_from_headers(&headers, "192.0.2.1".parse().unwrap(), &trusted),
-            "192.0.2.1".parse::<IpAddr>().unwrap()
-        );
-        headers.append(
-            "x-forwarded-for"
-                .parse::<http::header::HeaderName>()
-                .unwrap(),
-            "invalid".parse().unwrap(),
-        );
-        assert_eq!(
-            real_ip_from_headers(&headers, "10.0.0.1".parse().unwrap(), &trusted),
-            "10.0.0.1".parse::<IpAddr>().unwrap()
-        );
-    }
+    );
+    request.extensions_mut().insert(address);
+    next.run(request).await
 }

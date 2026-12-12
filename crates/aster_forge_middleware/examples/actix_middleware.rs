@@ -9,6 +9,7 @@ use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
     RedisEvictionPolicy, create_cache,
 };
+use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
 use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareError, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
@@ -145,8 +146,6 @@ async fn main() -> io::Result<()> {
             GcraFallback::Local,
             RateLimitMetrics::disabled(),
         ),
-        // A product deserializes this from its configuration; an invalid entry refuses startup.
-        TrustedProxies::default(),
         |rejection, mut response| {
             // The builder already carries `Retry-After`.
             response.json(serde_json::json!({
@@ -185,7 +184,11 @@ async fn main() -> io::Result<()> {
             .wrap(RateLimit::new(&api_limit))
             .wrap(runtime_cors())
             .wrap(default_headers())
-            .wrap(RequestIdMiddleware);
+            .wrap(RequestIdMiddleware)
+            // Outermost: everything inside reads the request's `ClientAddress`. A product
+            // deserializes the trusted proxies from its configuration; an invalid entry refuses
+            // startup.
+            .wrap(ClientAddressMiddleware::new(TrustedProxies::default()));
         #[cfg(feature = "metrics")]
         let app = app
             .app_data(web::Data::<dyn aster_forge_metrics::MetricsRecorder>::from(
@@ -193,7 +196,7 @@ async fn main() -> io::Result<()> {
             ))
             .wrap(aster_forge_middleware::metrics::actix::MetricsMiddleware);
         // No middleware reads `Host` or forwarded headers: the request origin is configuration
-        // (`request_origin`, `RequestSourcePolicy`) and the client IP follows `TrustedProxies`.
+        // (`request_origin`, `RequestSourcePolicy`) and the client address follows `TrustedProxies`.
         app
     })
     .bind(("127.0.0.1", 3000))?

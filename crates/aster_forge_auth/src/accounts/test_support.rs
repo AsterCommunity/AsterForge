@@ -8,9 +8,10 @@ use crate::credentials::{NewPasswordHash, PasswordHash};
 use crate::stage::{NoAccount, Open};
 
 /// Creates `new` in `auth`'s transaction through the store's one writer, as
-/// `AccountFlows::create_account_in` does, without its actor, policy or audit: for tests only.
-/// A product, and its tests, create accounts through the account flows. It judges no actor, so
-/// it never answers [`Created::SignInAgain`]; the account comes back at the last stage of the
+/// `AccountFlows::create_account_in` does, without its actor, policy, hook or audit: for tests
+/// only. A product, and its tests, create accounts through the account flows. It judges no actor
+/// and asks no product, so it never answers [`Created::SignInAgain`] or [`Created::Refused`]; the
+/// account comes back at the last stage of the
 /// lock order, as the flow returns it.
 ///
 /// # Errors

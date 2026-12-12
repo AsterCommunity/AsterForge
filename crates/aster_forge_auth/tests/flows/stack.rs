@@ -22,8 +22,9 @@ const DELETE: usize = 7700;
 /// `release_deleted_name_in`: 6872 bytes reached on 1.95.0 (stable 1.100: 6744; master there:
 /// 6768).
 const RELEASE: usize = 6900;
-/// `create_account_in` (#709): 7528 bytes reached on 1.95.0.
-const CREATE: usize = 7600;
+/// `create_account_in`: 7704 bytes reached on 1.95.0 (#709: 7528; #721 adds the product's
+/// `may_administer_in` and a refusal's audit, below `administer_in`, which asks the same hook).
+const CREATE: usize = 7800;
 /// `finish_access_review` (#689): 3992 bytes reached on 1.95.0 (stable 1.100: 3504; new). It
 /// runs its own transaction, each attempt boxed (as `change_password`), so this is what a
 /// product's handler nests.

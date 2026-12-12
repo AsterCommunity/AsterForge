@@ -16,8 +16,10 @@ mod verifier;
 pub use identifier::{CredentialIdentifier, ExactIdentifier, MAX_EXACT_IDENTIFIER_BYTES};
 #[cfg(feature = "credentials")]
 pub use login_backoff::{
-    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
-    MAX_LOGIN_BACKOFF_DOUBLINGS, login_backoff_source,
+    AttemptBucket, DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY, DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+    DEFAULT_LOGIN_BACKOFF_THRESHOLD, DEFAULT_LOGIN_BACKOFF_WINDOW, LoginBackoff,
+    LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy, MAX_LOGIN_BACKOFF_DOUBLINGS,
+    login_backoff_source,
 };
 #[cfg(feature = "password")]
 pub use password::{
