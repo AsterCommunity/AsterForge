@@ -172,7 +172,7 @@ async fn an_enqueue_rolled_back_leaves_nothing(backend: Backend) {
         .await;
     assert!(result.is_err());
     let listed = store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
         .tasks;

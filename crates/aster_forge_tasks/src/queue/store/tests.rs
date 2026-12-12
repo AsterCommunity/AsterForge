@@ -88,6 +88,11 @@ fn at(secs: i64) -> DateTime<Utc> {
         .expect("timestamp")
 }
 
+/// A page size, for listings.
+fn page(limit: u64) -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(limit).expect("a page size")
+}
+
 /// The runtime instance the tests claim as.
 fn instance() -> RuntimeId {
     RuntimeId::parse("runtime-0123456789abcdef0123456789abcdef").expect("runtime id")

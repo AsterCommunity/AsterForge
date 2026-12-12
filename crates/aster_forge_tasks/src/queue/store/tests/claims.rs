@@ -295,7 +295,7 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
     );
     let page = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 5)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(5))
         .await
         .expect("list");
     assert_eq!(page.tasks.len() + page.undecodable.len(), 5);

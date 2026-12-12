@@ -8,10 +8,11 @@
     )
 )]
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::transaction::{with_read_snapshot, with_transaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{
@@ -30,7 +31,10 @@ use crate::{TaskEvent, TaskLifecycleState};
 /// The ceiling on one [`TaskStore::list`] page: an overflow guard, not a page size. A product
 /// pages with its own smaller limit (`AsterDrive`'s `task_list_max_limit` setting, at most 1000;
 /// `AsterYggdrasil`'s 100), and a larger `limit` is cut to this.
-pub(crate) const TASK_LIST_LIMIT_CEILING: u64 = 1_000;
+pub(crate) const TASK_LIST_LIMIT_CEILING: NonZeroU64 = match NonZeroU64::new(1_000) {
+    Some(ceiling) => ceiling,
+    None => NonZeroU64::MIN,
+};
 
 /// A page of tasks ([`TaskStore::list`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,7 +43,9 @@ pub(crate) struct TaskListing {
     pub(crate) tasks: Vec<StoredTask>,
     /// The tasks of the page that do not decode (written outside the store), newest first.
     pub(crate) undecodable: Vec<UndecodableTask>,
-    /// The `before` of the next page: the last id read, when the page was full.
+    /// How many tasks match the filter, whatever the cursor, read in the page's snapshot.
+    pub(crate) total: u64,
+    /// The `before` of the next page: the last id of this one, when another page follows.
     pub(crate) next_before: Option<i64>,
 }
 
@@ -75,9 +81,11 @@ impl TaskStore {
 
     /// Up to `limit` tasks (at most [`TASK_LIST_LIMIT_CEILING`]) of `namespace` matching
     /// `filter`, newest first, with ids below `before` when it is set
-    /// ([`TaskListing::next_before`] of the previous page), read in one statement. A task that
-    /// does not decode (also one the driver cannot read) is not in [`TaskListing::tasks`]: it is
-    /// reported in [`TaskListing::undecodable`], and the page goes on.
+    /// ([`TaskListing::next_before`] of the previous page), and how many match in all: the count
+    /// and the page are read in one read-only snapshot, so they describe the same committed
+    /// state. A task that does not decode (also one the driver cannot read) is not in
+    /// [`TaskListing::tasks`]: it is reported in [`TaskListing::undecodable`], and the page goes
+    /// on.
     ///
     /// # Errors
     ///
@@ -87,7 +95,7 @@ impl TaskStore {
         namespace: &ReverseDns,
         filter: &TaskListFilter<'_>,
         before: Option<i64>,
-        limit: u64,
+        limit: NonZeroU64,
     ) -> Result<TaskListing> {
         let limit = limit.min(TASK_LIST_LIMIT_CEILING);
         let mut query = Entity::find().filter(Column::Namespace.eq(namespace.as_str()));
@@ -101,20 +109,26 @@ impl TaskStore {
             query =
                 query.filter(Column::Status.is_in(filter.statuses.iter().copied().map(status_str)));
         }
+        let counted = query.clone();
         if let Some(before) = before {
             query = query.filter(Column::Id.lt(before));
         }
-        let rows = query
+        let page = query
             .order_by_desc(Column::Id)
-            .limit(limit)
-            .into_model::<ReadRow>()
-            .all(&self.db)
-            .await
-            .map_err(database)?;
-        let full = u64::try_from(rows.len()).is_ok_and(|read| read == limit);
-        let last = rows.last().map(ReadRow::id);
+            .limit(limit.get().saturating_add(1))
+            .into_model::<ReadRow>();
+        let (total, mut rows) = with_read_snapshot(&self.db, async |snapshot| {
+            let total = counted.count(snapshot).await.map_err(database)?;
+            let rows = page.all(snapshot).await.map_err(database)?;
+            Ok::<_, TaskStoreError>((total, rows))
+        })
+        .await?;
+        let keep = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+        let more = rows.len() > keep;
+        rows.truncate(keep);
         let mut listing = TaskListing {
-            next_before: last.filter(|_| full),
+            total,
+            next_before: rows.last().map(ReadRow::id).filter(|_| more),
             ..TaskListing::default()
         };
         for row in rows {

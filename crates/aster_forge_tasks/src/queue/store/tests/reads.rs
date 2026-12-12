@@ -31,17 +31,22 @@ async fn a_page_is_at_most_the_list_ceiling(backend: Backend) {
     let copies = tasks
         .insert_copies(
             &first.row,
-            usize::try_from(TASK_LIST_LIMIT_CEILING).expect("ceiling"),
+            usize::try_from(TASK_LIST_LIMIT_CEILING.get()).expect("ceiling"),
         )
         .await;
     let page = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, u64::MAX)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(u64::MAX))
         .await
         .expect("list");
     assert_eq!(
         u64::try_from(page.tasks.len()).expect("length"),
-        TASK_LIST_LIMIT_CEILING
+        TASK_LIST_LIMIT_CEILING.get()
+    );
+    assert_eq!(
+        page.total,
+        TASK_LIST_LIMIT_CEILING.get() + 1,
+        "the total counts every match"
     );
     assert_eq!(page.next_before, copies.first().copied());
     tasks.close().await;
@@ -92,7 +97,7 @@ async fn listings_filter_and_page(backend: Backend) {
         let store = &tasks.store;
         async move {
             store
-                .list(&NAMESPACE, &filter, before, limit)
+                .list(&NAMESPACE, &filter, before, page(limit))
                 .await
                 .expect("list")
                 .tasks
@@ -148,7 +153,7 @@ async fn listings_filter_and_page(backend: Backend) {
     );
     let other = tasks
         .store
-        .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
         .tasks;
@@ -213,7 +218,7 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     }
     let listing = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("a page with a corrupt task still lists");
     assert_eq!(
@@ -234,7 +239,7 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     assert_eq!(listing.next_before, None, "the page was not full");
     let first = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 1)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(1))
         .await
         .expect("list");
     assert_eq!(
@@ -244,7 +249,12 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     );
     let second = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), first.next_before, 1)
+        .list(
+            &NAMESPACE,
+            &TaskListFilter::default(),
+            first.next_before,
+            page(1),
+        )
         .await
         .expect("list");
     assert!(second.tasks.is_empty(), "{second:?}");

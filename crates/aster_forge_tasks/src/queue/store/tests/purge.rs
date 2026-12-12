@@ -171,7 +171,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
     assert_eq!(purged, 2, "the limit");
     let left: Vec<i64> = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
         .tasks
@@ -318,7 +318,7 @@ async fn a_finished_task_without_a_finish_time_is_inert(backend: Backend) {
     );
     let listing = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list");
     assert_eq!(

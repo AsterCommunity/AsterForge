@@ -162,7 +162,7 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
     );
     let listing = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("a page with an unreadable task still lists");
     assert!(listing.tasks.is_empty(), "{listing:?}");

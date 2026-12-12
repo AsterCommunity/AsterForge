@@ -58,7 +58,7 @@ async fn an_id_another_namespace_holds_is_a_conflict(backend: Backend) {
             &NAMESPACE,
             &crate::queue::store::query::TaskListFilter::default(),
             None,
-            10,
+            page(10),
         )
         .await
         .expect("list");
