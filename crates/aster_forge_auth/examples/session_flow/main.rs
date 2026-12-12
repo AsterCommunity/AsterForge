@@ -74,13 +74,14 @@ async fn main() -> Result<(), Box<dyn Error>> {
     .await?;
     let no_second = NoSecondFactors::connect(&ready).await?;
     // The account flows, the one way accounts are created.
-    let (flows, hasher) = product::flows(&ready, &db, no_second.clone(), source).await?;
+    let (flows, credentials) = product::flows(&ready, &db, no_second.clone(), source).await?;
 
     // The command line creates the first administrator: it has no sign-in, so `Recency::Any` (a
     // route passes `Actor::Session` and `Recent`). The product writes its profile row in it.
     let username = UsernamePolicy::ASCII_4_TO_16.parse("alice")?;
     let email = NormalizedEmail::parse("alice@example.com")?;
-    let password = hasher.hash_password("correct horse").await?;
+    // The verifier checks the password policy, so no path sets a password it refuses.
+    let password = credentials.hash_new_password("correct horse").await?;
     let request = product::Request;
     let alice = with_transaction(&AuthConnection::new(&db), async |auth| {
         let new = NewAccount {

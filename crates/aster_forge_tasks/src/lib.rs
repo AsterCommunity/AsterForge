@@ -10,13 +10,16 @@
 //!
 //! Features beyond the core:
 //!
-//! - `store` (implies `runtime`): the `aster_forge_scheduled_tasks` table, owned by this crate
-//!   (RFC 0001): `ScheduledTaskDbStore`, a `ForgeStore` built from a `ForgeReady` and the
-//!   database implementation of `ScheduledTaskStore`. Runtime-only consumers enable this alone.
+//! - `store` (implies `runtime`): the `aster_forge_scheduled_tasks` and
+//!   `aster_forge_scheduled_task_events` tables, owned by this crate (RFC 0001):
+//!   `ScheduledTaskDbStore`, a `ForgeStore` built from a `ForgeReady` that claims firings and
+//!   keeps each scheduled task's run status, and the leased group that runs them
+//!   (`LeasedScheduledRuntimeConfig`). Runtime-only consumers enable this alone.
 //! - `migrations` (implies `store`): the domain's Forge migration set `migrations()` and the
 //!   legacy-table import (`legacy`), for the component that runs the migrations.
 //! - `test-support` (implies `store`; `[dev-dependencies]` only): `ScheduledTaskDbStore::find`,
-//!   a catalogued task's state for product tests, and `TaskWakeup::observe`, a `WakeObserver`
+//!   a catalogued task's state for product tests, the scheduled catalog's claim protocol
+//!   (`ScheduledTaskStore`) for tests that drive it step by step, and `TaskWakeup::observe`, a `WakeObserver`
 //!   that tells a product test whether its code woke consumers.
 //!
 //! Neither feature selects a database TLS backend: the product selects it once on
@@ -95,18 +98,24 @@ pub use scheduled::key::{
     SCHEDULED_TASK_ID_MAX_LEN, SCHEDULED_TASK_NAME_MAX_LEN, ScheduledTaskKey, ScheduledTaskName,
     ScheduledTaskNameError,
 };
-pub use scheduled::metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, RuntimeTaskName};
+#[cfg(feature = "runtime")]
+pub use scheduled::schedule::ScheduledTask;
 #[cfg(feature = "store")]
 pub use scheduled::schedule::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
-#[cfg(feature = "runtime")]
+// The catalog's claim protocol is the leased group's; tests drive it directly.
+#[cfg(feature = "test-support")]
 pub use scheduled::schedule::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured, ScheduledTaskStore,
+};
+pub use scheduled::status::{
+    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState,
+    ScheduledRunTransition,
 };
 #[cfg(feature = "test-support")]
 pub use scheduled::store::ScheduledTaskSnapshot;
 #[cfg(feature = "store")]
 pub use scheduled::store::{
-    DOMAIN, ScheduledTaskDbStore, ScheduledTaskField, ScheduledTaskFieldProblem,
-    ScheduledTaskStoreError,
+    DOMAIN, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskField,
+    ScheduledTaskFieldProblem, ScheduledTaskStatus, ScheduledTaskStoreError,
 };

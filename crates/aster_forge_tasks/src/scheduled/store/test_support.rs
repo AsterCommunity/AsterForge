@@ -13,7 +13,8 @@ use sea_orm::EntityTrait;
 
 use super::entity::{Entity, Model};
 use super::{Result, ScheduledTaskDbStore};
-use crate::{ScheduledTaskClaim, ScheduledTaskKey};
+use crate::ScheduledTaskKey;
+use crate::scheduled::schedule::ScheduledTaskClaim;
 
 /// One catalogued scheduled task as [`ScheduledTaskDbStore::find`] reads it (feature
 /// `test-support`).

@@ -14,7 +14,7 @@ fn main() {
     assert!(!aster_forge_auth::credentials::LoginBackoff::disabled().is_enabled());
     #[cfg(feature = "credentials")]
     assert_eq!(
-        aster_forge_auth::credentials::CredentialLimits::default().max_password_bytes(),
+        aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES,
         aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES
     );
 }

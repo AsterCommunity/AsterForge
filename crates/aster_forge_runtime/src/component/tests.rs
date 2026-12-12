@@ -59,8 +59,7 @@ async fn registry_runs_component_startup_and_records_task_descriptors() {
                     Ok(())
                 }
             }
-        })
-        .task("mail-outbox-dispatch", "Mail outbox dispatch");
+        });
 
     let report = registry.startup().await;
 
@@ -75,8 +74,6 @@ async fn registry_runs_component_startup_and_records_task_descriptors() {
         descriptor.startup[0].failure_policy,
         StartupPhaseFailurePolicy::Required
     );
-    assert_eq!(descriptor.tasks[0].task_name, "mail-outbox-dispatch");
-    assert_eq!(descriptor.tasks[0].display_name, "Mail outbox dispatch");
 }
 
 fn register_database_component(registry: &mut RuntimeComponentRegistry) {

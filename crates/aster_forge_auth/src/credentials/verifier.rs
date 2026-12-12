@@ -3,6 +3,9 @@
 use std::future::Future;
 use std::sync::Arc;
 
+#[cfg(feature = "flows")]
+use crate::credentials::PasswordRejected;
+use crate::credentials::{PasswordPolicy, PasswordRuleViolation};
 use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
@@ -117,45 +120,9 @@ impl std::fmt::Debug for CredentialAttempt<'_> {
     }
 }
 
-/// Input size limits of a [`CredentialVerifier`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct CredentialLimits {
-    max_identifier_bytes: InputBytes,
-    max_password_bytes: InputBytes,
-}
-
-impl CredentialLimits {
-    /// Limits for identifiers and passwords.
-    #[must_use]
-    pub const fn new(max_identifier_bytes: InputBytes, max_password_bytes: InputBytes) -> Self {
-        Self {
-            max_identifier_bytes,
-            max_password_bytes,
-        }
-    }
-
-    /// Longest identifier accepted.
-    #[must_use]
-    pub const fn max_identifier_bytes(&self) -> InputBytes {
-        self.max_identifier_bytes
-    }
-
-    /// Longest password accepted.
-    #[must_use]
-    pub const fn max_password_bytes(&self) -> InputBytes {
-        self.max_password_bytes
-    }
-
-    /// Whether `text` is within `limit`. A limit is at most 64 KiB, so it fits `usize`.
-    fn within(text: &str, limit: InputBytes) -> bool {
-        text.len() <= limit.get::<usize>()
-    }
-}
-
-impl Default for CredentialLimits {
-    fn default() -> Self {
-        Self::new(DEFAULT_MAX_IDENTIFIER_BYTES, DEFAULT_MAX_PASSWORD_BYTES)
-    }
+/// Whether `text` is within `limit`. A limit is at most 64 KiB, so it fits `usize`.
+fn within(text: &str, limit: InputBytes) -> bool {
+    text.len() <= limit.get::<usize>()
 }
 
 /// Result of [`CredentialVerifier::verify`].
@@ -355,8 +322,8 @@ impl<E> CredentialError<E> {
 pub struct CredentialVerifier<P> {
     hasher: PasswordHashRuntime,
     backoff: LoginBackoff,
+    password_policy: PasswordPolicy,
     dummy_hash: Arc<str>,
-    limits: CredentialLimits,
     identifiers: P,
 }
 
@@ -365,19 +332,22 @@ impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
         formatter
             .debug_struct("CredentialVerifier")
             .field("backoff", &self.backoff)
-            .field("limits", &self.limits)
             .field("identifiers", &self.identifiers)
             .finish_non_exhaustive()
     }
 }
 
-/// A new password's hash that the verifier made, within the password limit a sign-in checks
+/// A new password's hash that the verifier made after checking the password against the
+/// verifier's [`PasswordPolicy`] (Forge's floor of 8 to 128 printable ASCII characters, then the
+/// product's rule)
 /// (`CredentialVerifier::hash_new_password`, feature `flows`): the only kind of hash an
-/// account's password is set to (a reset, an administrator's temporary password), so no account
-/// gets a password its sign-in would refuse unhashed. `Debug` hides it. Only the account flows
-/// make one; the account lifecycle names it (`accounts`).
+/// account's password is set to (a registration, an administrator's new account or temporary
+/// password, a reset, a change, an accepted invitation), so no path sets a password the policy
+/// refuses. `Debug` hides it. Outside the crate only the verifier makes
+/// one (and, for tests, `accounts::test_support::new_password_hash`); inside it, only the
+/// verifier and test code build one from its field. The account lifecycle names it (`accounts`).
 #[cfg(feature = "accounts")]
-pub struct NewPasswordHash(PasswordHash);
+pub struct NewPasswordHash(pub(crate) PasswordHash);
 
 #[cfg(feature = "accounts")]
 impl NewPasswordHash {
@@ -393,28 +363,44 @@ impl std::fmt::Debug for NewPasswordHash {
     }
 }
 
+/// Why [`CredentialVerifier::hash_new_password`] made no hash.
+#[cfg(feature = "flows")]
+#[derive(Debug, thiserror::Error)]
+pub enum NewPasswordError {
+    /// The verifier's [`PasswordPolicy`] refused it, saying which part. Nothing was hashed.
+    #[error("the new password was rejected")]
+    Rejected(#[source] PasswordRejected),
+    /// The hash workers are closed or failed.
+    #[error("the new password could not be hashed")]
+    Work(#[source] PasswordWorkError),
+}
+
 #[cfg(feature = "flows")]
 impl<P> CredentialVerifier<P> {
-    /// Hashes a new password with the verifier's runtime and policy, outside any lock: `None`
-    /// when it is longer than the password limit, which a sign-in would refuse unhashed too (the
-    /// product checks its own rules, a minimum length say, before). The one way to set an
-    /// account's password: a reset hashes with it, and an administrator's temporary password
-    /// (`AdminChange::TemporaryPassword`) takes its result.
+    /// Checks a new password against the verifier's [`PasswordPolicy`] (Forge's floor, then the
+    /// product's rule) and hashes it, as given,
+    /// with the verifier's runtime, outside any lock: the account then signs in with exactly what
+    /// was typed. The one way to set an account's
+    /// password: a registration, an administrator's new account or temporary password
+    /// (`AdminChange::TemporaryPassword`), a reset, a change and an accepted invitation all take its
+    /// result, so none of them can skip the policy.
     ///
     /// # Errors
     ///
-    /// The [`PasswordWorkError`] when the hash workers are closed or failed.
+    /// [`NewPasswordError::Rejected`] when the policy refuses it; nothing is hashed.
+    /// [`NewPasswordError::Work`] when the hash workers are closed or failed.
     pub async fn hash_new_password(
         &self,
         password: &str,
-    ) -> Result<Option<NewPasswordHash>, PasswordWorkError> {
-        if !CredentialLimits::within(password, self.limits.max_password_bytes) {
-            return Ok(None);
-        }
+    ) -> Result<NewPasswordHash, NewPasswordError> {
+        self.password_policy
+            .check(password)
+            .map_err(NewPasswordError::Rejected)?;
         self.hasher
             .hash_password(password)
             .await
-            .map(|hash| Some(NewPasswordHash(hash)))
+            .map(NewPasswordHash)
+            .map_err(NewPasswordError::Work)
     }
 }
 
@@ -442,8 +428,8 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         Ok(Self {
             hasher,
             backoff,
+            password_policy: PasswordPolicy::FLOOR,
             dummy_hash: Arc::from(dummy_hash.as_str()),
-            limits: CredentialLimits::default(),
             identifiers,
         })
     }
@@ -454,11 +440,25 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         &self.identifiers
     }
 
-    /// Replaces the input limits.
+    /// Adds the product's one password rule on top of Forge's floor (8 to 128 printable ASCII
+    /// characters, always enforced): its complexity requirements, answering a stable code. Set
+    /// it here, once, at startup; a verifier without one checks the floor alone.
     #[must_use]
-    pub const fn with_limits(mut self, limits: CredentialLimits) -> Self {
-        self.limits = limits;
+    pub const fn with_password_rule(
+        mut self,
+        rule: fn(&str) -> Result<(), PasswordRuleViolation>,
+    ) -> Self {
+        self.password_policy = PasswordPolicy::with_rule(rule);
         self
+    }
+
+    /// The rule new passwords meet: Forge's floor and the product's rule. The one way to reach
+    /// it: a request validator checks a new password with it before the flow does (the flow
+    /// checks again, through `hash_new_password`), and a product checks the passwords of its own
+    /// tables (a `WebDAV` account's) with it.
+    #[must_use]
+    pub const fn password_policy(&self) -> &PasswordPolicy {
+        &self.password_policy
     }
 
     /// The login backoff in use, for paths that share its buckets.
@@ -573,7 +573,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         F: Future<Output = Result<Option<A>, E>>,
     {
         let identifier_ok = !attempt.identifier.is_empty()
-            && CredentialLimits::within(attempt.identifier, self.limits.max_identifier_bytes);
+            && within(attempt.identifier, DEFAULT_MAX_IDENTIFIER_BYTES);
         if !identifier_ok {
             return Ok(rejection(CredentialRejectionReason::InvalidInput));
         }
@@ -584,9 +584,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         let Some(identifier) = self
             .identifiers
             .parse_identifier(attempt.identifier)
-            .filter(|identifier| {
-                CredentialLimits::within(identifier.login_key(), self.limits.max_identifier_bytes)
-            })
+            .filter(|identifier| within(identifier.login_key(), DEFAULT_MAX_IDENTIFIER_BYTES))
         else {
             return Ok(rejection(CredentialRejectionReason::MalformedIdentifier));
         };
@@ -607,9 +605,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
             });
         }
 
-        if attempt.password.is_empty()
-            || !CredentialLimits::within(attempt.password, self.limits.max_password_bytes)
-        {
+        if attempt.password.is_empty() || !within(attempt.password, DEFAULT_MAX_PASSWORD_BYTES) {
             return Ok(self
                 .reject(&key, CredentialRejectionReason::InvalidInput)
                 .await);

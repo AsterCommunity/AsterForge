@@ -11,7 +11,13 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.runtime/m20261204_000001_runtime_leases`
   (`aster_forge_runtime::migrations()`, feature `migrations`) — `aster_forge_runtime_leases`.
 - `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks`
-  (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`.
+  (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`,
+  including each task's run status (#695): `consecutive_failures` (`NOT NULL DEFAULT 0`),
+  `failing_since`, `last_error_code`, `last_error`, `last_worked_at` and `last_summary`.
+- `com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events` (the same set) —
+  `aster_forge_scheduled_task_events` (#695): the `worked`, `failed` and `recovered` events of
+  scheduled runs, indexed by (`namespace`, `id`) for listings and (`namespace`, `finished_at`)
+  for retention.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
@@ -80,6 +86,26 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 `system_config` and run the migrations again (#713).
 
 ### Added
+
+- **A scheduled task's run status, kept by Forge (`aster_forge_tasks`, #695)** — a scheduled body
+  returns `ScheduledRunOutcome` (`Idle`, `Worked { summary }`, `Failed { code, text }`; a panic
+  is `Failed { code: "panic" }` with Forge's own text, never the payload), and the completion
+  applies it to the task's catalog row through one explicit state machine,
+  `ScheduledRunState::next(&outcome, finished_at) -> ScheduledRunTransition` (`ScheduledHealth`
+  `Healthy` / `Failing { since, consecutive }`, and up to two `ScheduledRunEvent`s, the one event
+  type the store writes and reads back). Events are written only at
+  the edges and for runs that did work: `failed` when a failure run starts, `recovered` (with its
+  length) when it ends, `worked` per run that did work; an idle healthy run writes nothing. The
+  completion locks the row, checks the claim's fence on what it read and writes the status and
+  events in the same transaction; a completion whose claim moved on writes nothing. Admin pages
+  read `ScheduledTaskDbStore::statuses(&namespace)` (one `ScheduledTaskStatus` per task, with its
+  display name; rows of tasks no longer registered stay listed) and
+  `ScheduledTaskDbStore::events(&namespace, limit, cursor)` (a
+  `CursorPage<ScheduledTaskEvent, IdCursor>`, newest first; paging by id can miss an event a
+  `PostgreSQL` commit lands behind a page already read). The interval is read once per run and
+  kept between one second and a year.
+- **`TaskLaneName::MAINTENANCE` (`aster_forge_tasks`, #695)** — the lane of the queue kinds Forge
+  domains ship (#706); a product declares it with its limits like any of its own lanes.
 
 - **Invitations as a Forge account flow (`aster_forge_auth`, feature `flows`, #683)** — an
   administrator invites an address, Forge mails the link, and accepting it creates the account with
@@ -2190,6 +2216,78 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **The leased scheduled group registers `ScheduledTask`s and keeps their outcomes (breaking,
+  `aster_forge_tasks`, #695)** — `LeasedScheduledRuntimeConfig::new(namespace, lease,
+  lease_store, schedule_store)` and `ScheduledRuntimeTaskGroup` have no type parameters (they had
+  `Name`, `Outcome`, `State`, `PanicFn` and `RecordFn`): the product's state, panic mapping and
+  outcome record hook are gone, since Forge records every run as the task's run status. Tasks are
+  registered with `group.register(ScheduledTask { name, display_name, interval, jitter_cap, run
+  })`, where `interval` (`Fn() -> Duration`, read after every run) and `run` (`Fn() -> Fut`, `Fut`
+  yielding `ScheduledRunOutcome`) capture what they need, so a Forge domain can build a task of
+  its own. `ScheduledRuntimeTaskGroup::scheduled`, `singleton_worker`, `shutdown_token`,
+  `lease_fence` and `state` are removed (no product called the last four). The scheduled path no
+  longer uses `RecordedTaskHooks` (`run_periodic_task` still does). Products drop their
+  `system_runtime` history rows, record function and panic outcome.
+- **The scheduled catalog's claim protocol is crate-private (breaking, `aster_forge_tasks`,
+  #695, #687)** — `ScheduledTaskDbStore`'s `ensure_scheduled_task`, `claim_scheduled_task`,
+  `renew_scheduled_task_claim`, `release_scheduled_task_claim` and `complete_scheduled_task`
+  are now the methods of the `ScheduledTaskStore` trait, which, with `ScheduledTaskCatalogEntry`,
+  `ScheduledTaskClaimRequest`, `ScheduledTaskClaim`, `ScheduledTaskClaimRenewal`,
+  `ScheduledTaskCompletion` and `ScheduledTaskEnsured`, is exported only with `test-support`: the
+  leased group drives it, products never did. Its answers are enums: renew, release and complete
+  return `aster_forge_runtime::FencedWrite` (`Applied` / `Fenced`) instead of `bool`, ensure
+  returns `ScheduledTaskEnsured` (`Added` / `Present`). `ScheduledTaskCompletion` carries the
+  run's `outcome` and `started_at` besides its `finished_at`. Every write of a scheduled task row
+  is one row by its full primary key (#543's one-row exemption; the pending #543 sites of this
+  crate are gone).
+- **No second task catalog (breaking, `aster_forge_tasks`, `aster_forge_runtime`, #695)** —
+  `runtime_task_registry!`, `RuntimeTaskDefinition`, `RegisteredRuntimeTaskKind`,
+  `RuntimeTaskName` and `BackgroundTaskComponent::definitions` are deleted, and so are
+  `aster_forge_runtime::RuntimeTaskDescriptor`, `RuntimeComponentDescriptor::tasks` and
+  `RuntimeComponentBuilder::task`: nothing read the descriptors, and a scheduled task's name and
+  display name live in its `ScheduledTask`. Products keep their presentation codes as product
+  semantics: they map each `ScheduledTaskStatus::name` (and `ScheduledTaskEvent::task_name`) to
+  their i18n code with their own `match` on the `ScheduledTaskName`s they register, and drop the
+  `.definitions(..)` call.
+- **A scheduled task name may have several segments (`aster_forge_tasks`, #695)** —
+  `ScheduledTaskName` accepts reverse-DNS segments joined by `.`
+  (`com.astercosm.forge.audit.upkeep`), so a task a Forge domain builds never collides with a
+  product's one-segment names. `ScheduledTaskNameError`'s messages name the segment rules.
+
+- **The Linux and Windows cloud files adapters take enums, not `bool` (breaking,
+  `aster_forge_cloud_files_linux`, `aster_forge_cloud_files_windows`, #687)**:
+  - Linux: `LinuxMountConfig::with_kernel_threads(threads, LinuxFuseDevice::{Shared,
+    ClonedPerWorker})`, and its `clone_fd()` getter becomes `fuse_device()`.
+    `LinuxWritebackStore::sync` and `LinuxWritableEngine::sync_file` take
+    `LinuxSyncScope::{DataAndMetadata, DataOnly}` where they took `data_only`.
+    `LinuxWritableEngine::rename` and `LinuxRenameRequest::new` take
+    `LinuxRenameMode::{Replace, NoReplace}`, and the `no_replace()` getter becomes `mode()`.
+  - Windows: `set_placeholder_in_sync(path, WindowsInSyncState::{InSync, NotInSync})` and
+    `dehydrate_placeholder(path, range, WindowsDehydrateMode::{Foreground, Background})`.
+  - A product implementing `LinuxWritebackStore` changes the type of `sync`'s second parameter.
+- **A password policy, enforced where Forge hashes a new password (breaking, #736)** —
+  `aster_forge_auth::credentials::PasswordPolicy` is Forge's floor, always enforced: 8 to 128
+  printable ASCII characters (`0x20` to `0x7E`; control characters and anything outside ASCII
+  are refused), then the product's one optional rule, given at startup with
+  `CredentialVerifier::with_password_rule(fn(&str) -> Result<(), PasswordRuleViolation>)` (a
+  stable code the product maps to its message). A refusal is `PasswordRejected::Floor { min, max
+  }` or `PasswordRejected::Rule(PasswordRuleViolation)`. The password is hashed and verified as
+  typed, and sign-in applies no rule: stored passwords set before it (non-ASCII, longer) still
+  sign in. Request validators check with `CredentialVerifier::password_policy()`, the one way to
+  reach the floor and the rule. `CredentialVerifier::hash_new_password(password)` checks it and
+  now returns `Result<NewPasswordHash, NewPasswordError>`, with
+  `NewPasswordError::{Rejected(PasswordRejected), Work(PasswordWorkError)}` (was
+  `Result<Option<NewPasswordHash>, PasswordWorkError>`, `None` over the byte limit; a policy
+  password is at most 128 bytes, well inside the 1024-byte sign-in cap).
+  `NewRegistration::password` and `NewAccount::password` are `&NewPasswordHash` (were
+  `&PasswordHash`), so registration and administrator creation can no longer skip the policy;
+  tests make one with `accounts::test_support::new_password_hash`. `PasswordChange` and
+  `PasswordReset` answer `PasswordRejected(PasswordRejected)` instead of `PasswordTooLong`.
+  Products delete their own byte-counting length checks, pre-check with
+  `verifier.password_policy().check(..)`, and map `PasswordRejected` to their codes. Removed:
+  `CredentialLimits` and `CredentialVerifier::with_limits` (no product set other limits; the
+  verifier always uses `DEFAULT_MAX_IDENTIFIER_BYTES` and `DEFAULT_MAX_PASSWORD_BYTES`).
 
 - **XML options take enums, not `bool` (breaking, `aster_forge_xml`, #687)** — `ParseOptions`'s
   `trim_whitespace: bool` field and setter become `whitespace: Whitespace` and

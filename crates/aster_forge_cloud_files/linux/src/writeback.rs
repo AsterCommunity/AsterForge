@@ -328,11 +328,20 @@ pub trait LinuxWritebackStore: Send + Sync {
     async fn sync(
         &self,
         session: &LinuxWriteSessionId,
-        data_only: bool,
+        scope: LinuxSyncScope,
     ) -> StoreResult<Option<LinuxWriteCommit>>;
 
     /// Releases product-owned mutable session state after all FUSE references are gone.
     async fn close(&self, session: &LinuxWriteSessionId) -> StoreResult<()>;
+}
+
+/// What a flush or fsync must make durable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxSyncScope {
+    /// The data and the metadata: `flush` and `fsync`.
+    DataAndMetadata,
+    /// The data and only the metadata needed to read it back: `fdatasync`.
+    DataOnly,
 }
 
 #[derive(Debug, Clone)]
