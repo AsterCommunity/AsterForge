@@ -77,15 +77,29 @@ pub struct TaskFilter<'a> {
     pub subject: Option<&'a str>,
 }
 
-/// A page of tasks, newest first ([`TaskQueue::list`]).
+/// One task of a page ([`TaskQueue::list`]), in its place in id order.
 #[derive(Clone, Debug)]
-pub struct TaskPage {
-    /// The page: its tasks, the total matching the filter (read in the same snapshot) and the
-    /// cursor of the next page.
-    pub page: CursorPage<TaskView, IdCursor>,
-    /// The ids of the page's tasks that do not decode (written outside Forge): on the page, but
-    /// not in its items.
-    pub undecodable: Vec<i64>,
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a page is almost all tasks: boxing them would allocate per task to shrink the rare \
+              undecodable entry"
+)]
+pub enum TaskEntry {
+    /// A task, read.
+    Task(TaskView),
+    /// A task whose row does not decode (written outside Forge): its id, so the product shows it
+    /// where it stands instead of hiding it.
+    Undecodable(i64),
+}
+
+impl TaskFilter<'_> {
+    fn store_filter(&self) -> TaskListFilter<'_> {
+        TaskListFilter {
+            kind: self.kind.map(TaskKindName::as_str),
+            subject: self.subject,
+            statuses: self.statuses,
+        }
+    }
 }
 
 impl TaskQueue {
@@ -227,7 +241,7 @@ impl TaskQueue {
     /// Up to `limit` tasks matching `filter` (at least one; the store caps the page at 1,000, an
     /// overflow guard below which the product keeps its own limit), newest first, after `cursor`
     /// when it is set, with the total matching the filter read in the same snapshot. A task that
-    /// does not decode is not in the page's items; its id is in [`TaskPage::undecodable`].
+    /// does not decode is on the page in its place, as [`TaskEntry::Undecodable`].
     ///
     /// # Errors
     ///
@@ -237,51 +251,51 @@ impl TaskQueue {
         filter: &TaskFilter<'_>,
         limit: u64,
         cursor: Option<&IdCursor>,
-    ) -> Result<TaskPage, TaskStoreError> {
+    ) -> Result<CursorPage<TaskEntry, IdCursor>, TaskStoreError> {
         let limit = NonZeroU64::new(limit).unwrap_or(NonZeroU64::MIN);
         let listing = self
             .store
             .list(
                 &self.namespace,
-                &TaskListFilter {
-                    kind: filter.kind.map(TaskKindName::as_str),
-                    subject: filter.subject,
-                    statuses: filter.statuses,
-                },
+                &filter.store_filter(),
                 cursor.map(|cursor| cursor.id),
                 limit,
             )
             .await?;
-        Ok(TaskPage {
-            page: CursorPage::new(
-                listing.tasks.into_iter().map(TaskView::new).collect(),
-                listing.total,
-                limit.get(),
-                listing.next_before.map(|id| IdCursor { id }),
-            ),
-            undecodable: listing
-                .undecodable
-                .into_iter()
-                .map(|task| task.id)
-                .collect(),
-        })
+        let entries = listing
+            .entries
+            .into_iter()
+            .map(|entry| match entry {
+                Ok(task) => TaskEntry::Task(TaskView::new(task)),
+                Err(undecodable) => TaskEntry::Undecodable(undecodable.id),
+            })
+            .collect();
+        Ok(CursorPage::new(
+            entries,
+            listing.total,
+            limit.get(),
+            listing.next_before.map(|id| IdCursor { id }),
+        ))
     }
 
-    /// Deletes up to `limit` tasks that finished more than `retention` ago, oldest first, and
-    /// rechecks the namespace's quarantined tasks: the product runs it periodically, whatever its
-    /// retention, since the recheck is what readmits a repaired task. Returns how many it
-    /// deleted.
+    /// Deletes up to `limit` finished tasks matching `filter` (its statuses narrowed to the
+    /// finished ones; all of them when it names none) that finished more than `retention` ago,
+    /// oldest first, and rechecks the namespace's quarantined tasks: the product runs it
+    /// periodically with the default filter, whatever its retention, since the recheck is what
+    /// readmits a repaired task; an operator's cleanup runs it with a narrower one. Returns how
+    /// many it deleted.
     ///
     /// # Errors
     ///
     /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`]; nothing is deleted then.
     pub async fn purge_finished(
         &self,
+        filter: &TaskFilter<'_>,
         retention: Duration,
         limit: u64,
     ) -> Result<u64, TaskStoreError> {
         self.store
-            .purge_finished(&self.namespace, retention, limit)
+            .purge_finished(&self.namespace, &filter.store_filter(), retention, limit)
             .await
     }
 

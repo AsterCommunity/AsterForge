@@ -165,12 +165,12 @@ async fn a_repaired_row_is_cleared_by_the_next_purge(backend: Backend) {
         .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("a page with an unreadable task still lists");
-    assert!(listing.tasks.is_empty(), "{listing:?}");
-    assert_eq!(listing.undecodable.len(), 1);
+    assert!(listing.tasks().is_empty(), "{listing:?}");
+    assert_eq!(listing.undecodable().len(), 1);
     let purge = || async {
         tasks
             .at(at(10))
-            .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
+            .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 10)
             .await
             .expect("purge")
     };
@@ -333,7 +333,7 @@ async fn the_recheck_rotates_past_a_batch(backend: Backend) {
     let purge = || async {
         tasks
             .at(at(10))
-            .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
+            .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 10)
             .await
             .expect("purge")
     };
@@ -366,7 +366,12 @@ async fn a_failed_reconcile_after_the_commit_keeps_the_purge(backend: Backend) {
     let capture = logs.clone();
     let purge = scenario.spawn("purge", async move {
         capture
-            .capture_future(store.purge_finished(&NAMESPACE, Duration::from_secs(1), 10))
+            .capture_future(store.purge_finished(
+                &NAMESPACE,
+                EVERY_TASK,
+                Duration::from_secs(1),
+                10,
+            ))
             .await
     });
     let paused = committed.reached().await.expect("the purge committed");
@@ -437,9 +442,14 @@ async fn a_new_store_reports_quarantined_rows_once(backend: Backend) {
     clock.set(at(10));
     let logs = CapturedLogs::new();
     for _ in 0..2 {
-        logs.capture_future(restarted.purge_finished(&NAMESPACE, Duration::from_secs(1), 10))
-            .await
-            .expect("purge");
+        logs.capture_future(restarted.purge_finished(
+            &NAMESPACE,
+            EVERY_TASK,
+            Duration::from_secs(1),
+            10,
+        ))
+        .await
+        .expect("purge");
     }
     let warnings: Vec<String> = logs
         .events()

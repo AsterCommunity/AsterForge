@@ -62,7 +62,7 @@ async fn an_id_another_namespace_holds_is_a_conflict(backend: Backend) {
         )
         .await
         .expect("list");
-    assert!(mine.tasks.is_empty(), "nothing was written: {mine:?}");
+    assert!(mine.tasks().is_empty(), "nothing was written: {mine:?}");
     tasks.close().await;
 }
 

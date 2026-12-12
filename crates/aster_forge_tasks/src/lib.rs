@@ -65,7 +65,7 @@ pub use queue::execution::{
     TaskPermanentFailure, TaskRetryUpdate, process_claimed_task,
 };
 #[cfg(feature = "store")]
-pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskFilter, TaskPage, TaskQueue};
+pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFilter, TaskQueue};
 pub use queue::heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
 };

@@ -18,7 +18,7 @@ use super::enqueue::claim_one;
 use super::*;
 use crate::queue::store::apply::{FailureWrite, TaskChange};
 use crate::{
-    CancelOutcome, Enqueued, NewTask, RetryOutcome, TaskFilter, TaskKind, TaskKindName,
+    CancelOutcome, Enqueued, NewTask, RetryOutcome, TaskEntry, TaskFilter, TaskKind, TaskKindName,
     TaskLifecycleState, TaskQueue, TaskRetryClass, TaskStepSpec, TaskStepStatus, TaskStoreError,
 };
 
@@ -27,6 +27,18 @@ pub(super) async fn contract(backend: Backend) {
     cancellation_outcomes(backend).await;
     retry_outcomes(backend).await;
     pages_carry_their_total_and_cursor(backend).await;
+    purges_take_the_list_filter(backend).await;
+}
+
+/// A page's tasks by id: `Ok` for a task, `Err` for one that does not decode.
+fn entry_ids(entries: &[TaskEntry]) -> Vec<Result<i64, i64>> {
+    entries
+        .iter()
+        .map(|entry| match entry {
+            TaskEntry::Task(task) => Ok(task.id()),
+            TaskEntry::Undecodable(id) => Err(*id),
+        })
+        .collect()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -295,37 +307,24 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
                 .id,
         );
     }
-    tasks.enqueue(at(0), task("thumbnail")).await;
+    let thumbnail = tasks.enqueue(at(0), task("thumbnail")).await.row.id;
     let all = TaskFilter::default();
     let first = queue.list(&all, 2, None).await.expect("list");
-    assert_eq!(first.page.total, 4);
-    assert_eq!(first.page.items.len(), 2);
-    let next = first.page.next_cursor.clone().expect("a next page");
+    assert_eq!(first.total, 4);
+    assert_eq!(first.items.len(), 2);
+    let next = first.next_cursor.clone().expect("a next page");
     let second = queue.list(&all, 2, Some(&next)).await.expect("list");
-    assert_eq!(
-        second.page.total, 4,
-        "the total does not depend on the cursor"
-    );
-    assert_eq!(second.page.items.len(), 2);
-    assert_eq!(
-        second.page.next_cursor.map(|cursor: IdCursor| cursor.id),
-        None
-    );
+    assert_eq!(second.total, 4, "the total does not depend on the cursor");
+    assert_eq!(second.items.len(), 2);
+    assert_eq!(second.next_cursor.map(|cursor: IdCursor| cursor.id), None);
     let renders = TaskFilter {
         kind: Some(Compress::KIND),
         subject: Some("user:1"),
         statuses: &[TaskLifecycleState::Pending],
     };
     let page = queue.list(&renders, 10, None).await.expect("list");
-    assert_eq!(page.page.total, 2);
-    assert_eq!(
-        page.page
-            .items
-            .iter()
-            .map(crate::TaskView::id)
-            .collect::<Vec<_>>(),
-        [ids[2], ids[0]]
-    );
+    assert_eq!(page.total, 2);
+    assert_eq!(entry_ids(&page.items), [Ok(ids[2]), Ok(ids[0])]);
     tasks
         .db
         .execute_sql(&format!(
@@ -335,13 +334,93 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
         .await
         .expect("corrupt");
     let page = queue.list(&all, 10, None).await.expect("list");
-    assert_eq!(page.undecodable, [ids[1]]);
-    assert_eq!(page.page.items.len(), 3);
-    assert_eq!(page.page.total, 4);
+    assert_eq!(
+        entry_ids(&page.items),
+        [Ok(thumbnail), Ok(ids[2]), Err(ids[1]), Ok(ids[0])],
+        "the undecodable task is listed in its place"
+    );
+    assert_eq!(page.total, 4);
     let error: Result<_, TaskStoreError> = queue.find(ids[1]).await;
     assert!(
         matches!(error, Err(TaskStoreError::CorruptRow { .. })),
         "{error:?}"
     );
+    tasks.close().await;
+}
+
+/// A purge deletes only the finished tasks its filter names: by kind and subject, and by status
+/// among the finished ones; a filter naming only live statuses deletes nothing, and the default
+/// filter deletes every finished task.
+async fn purges_take_the_list_filter(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let queue = queue(&tasks);
+    let mut ids = Vec::new();
+    for (kind, subject) in [
+        ("render", "user:1"),
+        ("render", "user:2"),
+        ("thumbnail", "user:1"),
+    ] {
+        ids.push(
+            tasks
+                .enqueue(
+                    at(0),
+                    super::super::enqueue::NewTaskRow {
+                        subject: Some(subject),
+                        ..task(kind)
+                    },
+                )
+                .await
+                .row
+                .id,
+        );
+    }
+    let live = tasks.enqueue(at(0), task("render")).await.row.id;
+    tasks.at(at(1));
+    for id in &ids {
+        let id = *id;
+        let canceled = with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, id).await)
+            .await
+            .expect("cancel");
+        assert!(
+            matches!(canceled, CancelOutcome::Canceled(_)),
+            "{canceled:?}"
+        );
+    }
+    tasks.at(at(100));
+    let left = async || {
+        let page = queue
+            .list(&TaskFilter::default(), 10, None)
+            .await
+            .expect("list");
+        entry_ids(&page.items)
+    };
+    let purge = async |filter: TaskFilter<'_>| {
+        queue
+            .purge_finished(&filter, Duration::from_secs(1), 10)
+            .await
+            .expect("purge")
+    };
+    let only_live = purge(TaskFilter {
+        statuses: &[TaskLifecycleState::Pending, TaskLifecycleState::Processing],
+        ..TaskFilter::default()
+    })
+    .await;
+    assert_eq!(only_live, 0, "live statuses name no finished task");
+    let succeeded = purge(TaskFilter {
+        statuses: &[TaskLifecycleState::Succeeded],
+        ..TaskFilter::default()
+    })
+    .await;
+    assert_eq!(succeeded, 0, "every finished task was canceled");
+    let renders_of_one = purge(TaskFilter {
+        kind: Some(Compress::KIND),
+        subject: Some("user:1"),
+        statuses: &[TaskLifecycleState::Canceled, TaskLifecycleState::Pending],
+    })
+    .await;
+    assert_eq!(renders_of_one, 1);
+    assert_eq!(left().await, [Ok(live), Ok(ids[2]), Ok(ids[1])]);
+    assert_eq!(purge(TaskFilter::default()).await, 2);
+    assert_eq!(left().await, [Ok(live)], "a live task is never purged");
     tasks.close().await;
 }

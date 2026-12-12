@@ -175,7 +175,7 @@ async fn an_enqueue_rolled_back_leaves_nothing(backend: Backend) {
         .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
-        .tasks;
+        .tasks();
     assert!(listed.is_empty(), "{listed:?}");
     tasks.close().await;
 }

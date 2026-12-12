@@ -40,7 +40,7 @@ async fn a_page_is_at_most_the_list_ceiling(backend: Backend) {
         .await
         .expect("list");
     assert_eq!(
-        u64::try_from(page.tasks.len()).expect("length"),
+        u64::try_from(page.tasks().len()).expect("length"),
         TASK_LIST_LIMIT_CEILING.get()
     );
     assert_eq!(
@@ -100,7 +100,7 @@ async fn listings_filter_and_page(backend: Backend) {
                 .list(&NAMESPACE, &filter, before, page(limit))
                 .await
                 .expect("list")
-                .tasks
+                .tasks()
         }
     };
     assert_eq!(
@@ -156,7 +156,7 @@ async fn listings_filter_and_page(backend: Backend) {
         .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
-        .tasks;
+        .tasks();
     assert!(other.is_empty(), "{other:?}");
     assert_eq!(
         tasks
@@ -223,18 +223,21 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         .expect("a page with a corrupt task still lists");
     assert_eq!(
         listing
-            .tasks
+            .entries
             .iter()
-            .map(|task| task.row.id)
+            .map(|entry| entry
+                .as_ref()
+                .map(|task| task.row.id)
+                .map_err(|broken| *broken))
             .collect::<Vec<_>>(),
-        [healthy.row.id]
-    );
-    assert_eq!(
-        listing.undecodable,
-        [UndecodableTask {
-            id: broken.row.id,
-            column: Some("attempt_count")
-        }]
+        [
+            Ok(healthy.row.id),
+            Err(UndecodableTask {
+                id: broken.row.id,
+                column: Some("attempt_count")
+            })
+        ],
+        "the undecodable task keeps its place, newest first"
     );
     assert_eq!(listing.next_before, None, "the page was not full");
     let first = tasks
@@ -257,9 +260,9 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         )
         .await
         .expect("list");
-    assert!(second.tasks.is_empty(), "{second:?}");
+    assert!(second.tasks().is_empty(), "{second:?}");
     assert_eq!(
-        second.undecodable.len(),
+        second.undecodable().len(),
         1,
         "the corrupt task is on its page"
     );
@@ -276,7 +279,12 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         .expect("repair");
     tasks
         .at(at(70))
-        .purge_finished(&NAMESPACE, std::time::Duration::from_secs(1), 10)
+        .purge_finished(
+            &NAMESPACE,
+            EVERY_TASK,
+            std::time::Duration::from_secs(1),
+            10,
+        )
         .await
         .expect("purge");
     let repaired = tasks

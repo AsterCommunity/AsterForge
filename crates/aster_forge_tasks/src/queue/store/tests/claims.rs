@@ -284,7 +284,7 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
     );
     let purged = tasks
         .at(at(5))
-        .purge_finished(&NAMESPACE, std::time::Duration::ZERO, 10)
+        .purge_finished(&NAMESPACE, EVERY_TASK, std::time::Duration::ZERO, 10)
         .await
         .expect("purge");
     assert_eq!(purged, 0);
@@ -298,7 +298,7 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
         .list(&NAMESPACE, &TaskListFilter::default(), None, page(5))
         .await
         .expect("list");
-    assert_eq!(page.tasks.len() + page.undecodable.len(), 5);
+    assert_eq!(page.tasks().len() + page.undecodable().len(), 5);
     tasks.close().await;
 }
 

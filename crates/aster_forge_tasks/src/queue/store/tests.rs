@@ -35,7 +35,8 @@ use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use super::TaskStore;
 use super::enqueue::NewTaskRow;
 use super::entity::task::{Entity, Model};
-use super::row::StoredTask;
+use super::query::{self, TaskListing};
+use super::row::{StoredTask, UndecodableTask};
 use crate::TaskEnqueueOutcome;
 
 mod claims;
@@ -92,6 +93,35 @@ fn at(secs: i64) -> DateTime<Utc> {
 /// A page size, for listings.
 fn page(limit: u64) -> std::num::NonZeroU64 {
     std::num::NonZeroU64::new(limit).expect("a page size")
+}
+
+/// The filter naming every task (a purge's: every finished one).
+const EVERY_TASK: &query::TaskListFilter<'static> = &query::TaskListFilter {
+    kind: None,
+    subject: None,
+    statuses: &[],
+};
+
+/// A listing's decoded and undecodable tasks, each newest first.
+trait ListingParts {
+    fn tasks(&self) -> Vec<StoredTask>;
+    fn undecodable(&self) -> Vec<UndecodableTask>;
+}
+
+impl ListingParts for TaskListing {
+    fn tasks(&self) -> Vec<StoredTask> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.clone().ok())
+            .collect()
+    }
+
+    fn undecodable(&self) -> Vec<UndecodableTask> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.as_ref().err().copied())
+            .collect()
+    }
 }
 
 /// The runtime instance the tests claim as.

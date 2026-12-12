@@ -31,17 +31,16 @@ pub(crate) const TASK_LIST_LIMIT_CEILING: NonZeroU64 = match NonZeroU64::new(1_0
 /// A page of tasks ([`TaskStore::list`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TaskListing {
-    /// The tasks, newest first.
-    pub(crate) tasks: Vec<StoredTask>,
-    /// The tasks of the page that do not decode (written outside the store), newest first.
-    pub(crate) undecodable: Vec<UndecodableTask>,
+    /// The page's tasks, newest first; a task that does not decode (written outside the store)
+    /// in its place.
+    pub(crate) entries: Vec<std::result::Result<StoredTask, UndecodableTask>>,
     /// How many tasks match the filter, whatever the cursor, read in the page's snapshot.
     pub(crate) total: u64,
     /// The `before` of the next page: the last id of this one, when another page follows.
     pub(crate) next_before: Option<i64>,
 }
 
-/// Which tasks a listing returns.
+/// Which tasks a listing returns or a purge deletes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TaskListFilter<'a> {
     /// Only this kind.
@@ -51,6 +50,38 @@ pub(crate) struct TaskListFilter<'a> {
     /// Only these statuses (all when empty).
     pub(crate) statuses: &'a [TaskLifecycleState],
 }
+
+impl TaskListFilter<'_> {
+    /// The tasks of `namespace` with this filter's kind and subject and, when `statuses` is set,
+    /// one of them (none when it is empty). Without it, a row whose status does not decode
+    /// matches too.
+    fn condition(
+        &self,
+        namespace: &ReverseDns,
+        statuses: Option<&[TaskLifecycleState]>,
+    ) -> Condition {
+        let mut condition = Condition::all().add(Column::Namespace.eq(namespace.as_str()));
+        if let Some(kind) = self.kind {
+            condition = condition.add(Column::Kind.eq(kind));
+        }
+        if let Some(subject) = self.subject {
+            condition = condition.add(Column::Subject.eq(subject));
+        }
+        match statuses {
+            Some(statuses) => {
+                condition.add(Column::Status.is_in(statuses.iter().copied().map(status_str)))
+            }
+            None => condition,
+        }
+    }
+}
+
+/// The statuses a purge deletes.
+const FINISHED: [TaskLifecycleState; 3] = [
+    TaskLifecycleState::Succeeded,
+    TaskLifecycleState::Failed,
+    TaskLifecycleState::Canceled,
+];
 
 impl TaskStore {
     /// The task `id` of `namespace`, as stored now.
@@ -75,9 +106,8 @@ impl TaskStore {
     /// `filter`, newest first, with ids below `before` when it is set
     /// ([`TaskListing::next_before`] of the previous page), and how many match in all: the count
     /// and the page are read in one read-only snapshot, so they describe the same committed
-    /// state. A task that does not decode (also one the driver cannot read) is not in
-    /// [`TaskListing::tasks`]: it is reported in [`TaskListing::undecodable`], and the page goes
-    /// on.
+    /// state. A task that does not decode (also one the driver cannot read) is on the page as
+    /// its [`UndecodableTask`], and the page goes on.
     ///
     /// # Errors
     ///
@@ -90,17 +120,8 @@ impl TaskStore {
         limit: NonZeroU64,
     ) -> Result<TaskListing> {
         let limit = limit.min(TASK_LIST_LIMIT_CEILING);
-        let mut query = Entity::find().filter(Column::Namespace.eq(namespace.as_str()));
-        if let Some(kind) = filter.kind {
-            query = query.filter(Column::Kind.eq(kind));
-        }
-        if let Some(subject) = filter.subject {
-            query = query.filter(Column::Subject.eq(subject));
-        }
-        if !filter.statuses.is_empty() {
-            query =
-                query.filter(Column::Status.is_in(filter.statuses.iter().copied().map(status_str)));
-        }
+        let statuses = (!filter.statuses.is_empty()).then_some(filter.statuses);
+        let mut query = Entity::find().filter(filter.condition(namespace, statuses));
         let counted = query.clone();
         if let Some(before) = before {
             query = query.filter(Column::Id.lt(before));
@@ -118,22 +139,16 @@ impl TaskStore {
         let keep = usize::try_from(limit.get()).unwrap_or(usize::MAX);
         let more = rows.len() > keep;
         rows.truncate(keep);
-        let mut listing = TaskListing {
+        Ok(TaskListing {
             total,
             next_before: rows.last().map(ReadRow::id).filter(|_| more),
-            ..TaskListing::default()
-        };
-        for row in rows {
-            match row.decode() {
-                Ok(task) => listing.tasks.push(task),
-                Err(undecodable) => listing.undecodable.push(undecodable),
-            }
-        }
-        Ok(listing)
+            entries: rows.into_iter().map(ReadRow::decode).collect(),
+        })
     }
 
-    /// Deletes up to `limit` tasks of `namespace` that finished more than `retention` ago,
-    /// oldest first: each through the lifecycle's `Purge`, under its row lock taken with
+    /// Deletes up to `limit` tasks of `namespace` matching `filter` (its statuses narrowed to the
+    /// finished ones; all finished ones when it names none) that finished more than `retention`
+    /// ago, oldest first: each through the lifecycle's `Purge`, under its row lock taken with
     /// `SKIP LOCKED`. Returns how many were deleted. Product rows referencing a task
     /// (`ON DELETE CASCADE`) go with it.
     ///
@@ -160,6 +175,7 @@ impl TaskStore {
     pub(crate) async fn purge_finished(
         &self,
         namespace: &ReverseDns,
+        filter: &TaskListFilter<'_>,
         retention: Duration,
         limit: u64,
     ) -> Result<u64> {
@@ -173,17 +189,18 @@ impl TaskStore {
             .ok()
             .and_then(|retention| now.checked_sub_signed(retention))
             .unwrap_or(DateTime::<Utc>::MIN_UTC);
-        let terminal = [
-            TaskLifecycleState::Succeeded,
-            TaskLifecycleState::Failed,
-            TaskLifecycleState::Canceled,
-        ]
-        .map(status_str);
+        let statuses: Vec<TaskLifecycleState> = if filter.statuses.is_empty() {
+            FINISHED.to_vec()
+        } else {
+            FINISHED
+                .into_iter()
+                .filter(|status| filter.statuses.contains(status))
+                .collect()
+        };
         let (purged, quarantined) = with_transaction(&self.db, async |txn| {
             let mut candidates = Candidates::new(
-                Condition::all()
-                    .add(Column::Namespace.eq(namespace.as_str()))
-                    .add(Column::Status.is_in(terminal))
+                filter
+                    .condition(namespace, Some(&statuses))
                     .add(Column::FinishedAt.lt(finished_before)),
                 Column::FinishedAt,
                 now,
