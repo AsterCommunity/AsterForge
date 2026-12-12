@@ -1,5 +1,10 @@
 //! Login flows: binding, single use, concurrent callbacks, expiry and clock reads.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// A login flow is consumed once, by its own browser, until it expires at `expires_at` exactly.

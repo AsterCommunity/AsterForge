@@ -110,11 +110,13 @@ pub(super) async fn two_first_callbacks_create_one_account(backend: Backend) {
     let first = first
         .await
         .expect("first")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     let second = second
         .await
         .expect("second")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     assert!(matches!(
         first,
         ExternalSignIn::SignedIn {
@@ -190,7 +192,8 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
     let answer = create
         .await
         .expect("create")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     assert!(
         matches!(
             answer,
@@ -293,7 +296,8 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
     let signed_in = sign_in
         .await
         .expect("sign-in")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     assert!(
         matches!(signed_in, ExternalSignIn::SignedIn { .. }),
         "{signed_in:?}"

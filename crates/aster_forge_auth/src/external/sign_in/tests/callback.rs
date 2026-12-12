@@ -1,6 +1,7 @@
 //! The login callback: taken once, and only in the browser that started it.
 
 use super::*;
+use crate::cookies::{CookieHeaders, CookieTransport};
 
 /// A callback is taken once, and only in a browser that started it.
 pub(super) async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
@@ -33,11 +34,15 @@ pub(super) async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
         let flows = world.flows.clone();
         let state = state.clone();
         async move {
-            flows
-                .begin_callback(&state, BrowserProofs::new(proofs))
+            let answered = flows
+                .begin_callback(
+                    &state,
+                    CookieHeaders::new(&[cookie_header(proofs).as_str()], CookieTransport::Https),
+                )
                 .await
-                .expect("callback")
-                .is_some()
+                .expect("callback");
+            // Another browser, or the flow spent and nothing live left: only the latter clears.
+            answered.answer.is_some()
         }
     };
     assert!(!take(&["another browser"]).await);
