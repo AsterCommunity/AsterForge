@@ -5,7 +5,6 @@
 //! deletes the account's tokens and slots. A key read that answers from the snapshot misses the
 //! two new rows, which outlive the account; a current read (the old single `DELETE`) takes them.
 
-use aster_forge_db::ExecuteSql as _;
 use sea_orm::{ConnectionTrait as _, DatabaseBackend, Statement};
 
 use super::registration::{Answer, answer, registered};
@@ -36,22 +35,21 @@ async fn columns(db: &DatabaseConnection, table: &str) -> Vec<String> {
     .collect()
 }
 
-/// `INSERT … SELECT` copying `table`'s activation rows, with `changed` replaced by `value`.
+/// `INSERT … SELECT` copying `table`'s activation rows, each column of `changed` replaced by its
+/// expression.
 async fn copy_activation_rows(
     db: &DatabaseConnection,
     table: &str,
-    changed: &str,
-    value: &str,
+    changed: &[(&str, &str)],
 ) -> String {
     let columns = columns(db, table).await;
     let selected: Vec<String> = columns
         .iter()
         .map(|column| {
-            if column == changed {
-                value.to_owned()
-            } else {
-                column.clone()
-            }
+            changed
+                .iter()
+                .find(|(name, _)| name == column)
+                .map_or_else(|| column.clone(), |(_, value)| (*value).to_owned())
         })
         .collect();
     format!(
@@ -103,8 +101,17 @@ pub(super) async fn a_release_after_its_plain_read_removes_rows_written_meanwhil
         "carol is held: alice's address is taken"
     );
     world.clock.set(at(T0 + 3600));
-    let copy_token = copy_activation_rows(&world.db, TOKENS, "purpose", "'repro.copy'").await;
-    let copy_slot = copy_activation_rows(&world.db, SLOTS, "slot", "slot + 100").await;
+    let copy_token = copy_activation_rows(
+        &world.db,
+        TOKENS,
+        &[
+            ("purpose", "'repro.copy'"),
+            // The hash is unique: the copy's is the original's reversed.
+            ("token_hash", "REVERSE(token_hash)"),
+        ],
+    )
+    .await;
+    let copy_slot = copy_activation_rows(&world.db, SLOTS, &[("slot", "slot + 100")]).await;
     let mut connections = independent_connections(&database, 2).await;
     let removal_db = connections.pop().expect("removal");
     let holder = connections.pop().expect("holder");
