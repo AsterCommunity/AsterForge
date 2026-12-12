@@ -255,7 +255,7 @@ where
     /// Records a success of an operation admitted in circuit `epoch`; only a success from the
     /// current epoch can close the circuit (see [`RedisAvailability::mark_success`]).
     fn mark_redis_success(&self, operation: RedisOperation, epoch: CircuitEpoch) {
-        if self.availability.mark_success(epoch) {
+        if self.availability.mark_success(epoch) == aster_forge_logging::Recovery::RunEnded {
             // Redis is authoritative again: no group entry filled in the fallback during the
             // outage may be served by the next one.
             self.local.clear_groups();
@@ -265,7 +265,8 @@ where
             );
             self.metrics.record(CacheEvent::RedisCircuitClosed);
         }
-        if self.command_errors.of(operation).recovered() {
+        if self.command_errors.of(operation).recovered() == aster_forge_logging::Recovery::RunEnded
+        {
             aster_forge_logging::info!(
                 operation = operation.as_str(),
                 "redis cache command succeeds again"
@@ -276,7 +277,9 @@ where
     fn mark_redis_error(&self, operation: RedisOperation, error: &RedisDriverError) {
         if !error.is_unavailable() {
             // A command error repeats per request: once per run of the operation at WARN (P3).
-            if self.command_errors.of(operation).failed() {
+            if self.command_errors.of(operation).failed()
+                == aster_forge_logging::FailureRun::Started
+            {
                 aster_forge_logging::warn!(
                     operation = operation.as_str(),
                     error = error as &dyn std::error::Error,
@@ -297,6 +300,7 @@ where
         if self
             .availability
             .mark_failure(Instant::now(), REDIS_CACHE_FALLBACK_COOLDOWN)
+            == aster_forge_logging::FailureRun::Started
         {
             self.metrics.record(CacheEvent::RedisCircuitOpened {
                 reason: RedisCircuitReason::Unavailable,
@@ -320,6 +324,7 @@ where
         if self
             .availability
             .mark_failure(Instant::now(), REDIS_CACHE_FALLBACK_COOLDOWN)
+            == aster_forge_logging::FailureRun::Started
         {
             self.metrics.record(CacheEvent::RedisCircuitOpened {
                 reason: RedisCircuitReason::Timeout,
@@ -592,7 +597,7 @@ where
             Err(error) => {
                 // Redis answered: the circuit closes, only GCRA stays on the fallback.
                 self.mark_redis_success(RedisOperation::GcraCheck, epoch);
-                if checks.failing.failed() {
+                if checks.failing.failed() == aster_forge_logging::FailureRun::Started {
                     aster_forge_logging::error!(
                         error = &error as &dyn std::error::Error,
                         "redis failed the deferred GCRA checks; GCRA acquisitions stay on their \

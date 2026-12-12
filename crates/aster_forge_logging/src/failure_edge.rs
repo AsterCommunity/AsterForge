@@ -10,21 +10,23 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// what it returns:
 ///
 /// ```
-/// use aster_forge_logging::{FailureEdge, debug, info, warn};
+/// use aster_forge_logging::{FailureEdge, FailureRun, Recovery, debug, info, warn};
 ///
 /// fn report(edge: &FailureEdge, result: Result<(), std::io::Error>) {
 ///     match result {
-///         Ok(()) => {
-///             if edge.recovered() {
-///                 info!("snapshot export recovered");
-///             }
-///         }
+///         Ok(()) => match edge.recovered() {
+///             Recovery::RunEnded => info!("snapshot export recovered"),
+///             Recovery::Unchanged => {}
+///         },
 ///         Err(error) => {
 ///             let error = &error as &dyn std::error::Error;
-///             if edge.failed() {
-///                 warn!(error, "snapshot export failed; retrying next tick");
-///             } else {
-///                 debug!(error, "snapshot export failed; retrying next tick");
+///             match edge.failed() {
+///                 FailureRun::Started => {
+///                     warn!(error, "snapshot export failed; retrying next tick");
+///                 }
+///                 FailureRun::Continued => {
+///                     debug!(error, "snapshot export failed; retrying next tick");
+///                 }
 ///             }
 ///         }
 ///     }
@@ -37,9 +39,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// report(&edge, Ok(())); // nothing
 /// ```
 ///
-/// The failure and the recovery are reported with two calls returning `bool`, and the caller
-/// writes the macros: an event's level is fixed at its call site, so no method can choose it for
-/// the macros, and a caller may do more than log at the edge (switch to a fallback, set a gauge).
+/// The failure and the recovery are reported with two calls returning [`FailureRun`] and
+/// [`Recovery`], and the caller writes the macros: an event's level is fixed at its call site, so
+/// no method can choose it for the macros, and a caller may do more than log at the edge (switch
+/// to a fallback, set a gauge).
 ///
 /// # Sharing
 ///
@@ -50,9 +53,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// endpoints, get an edge each: with one shared edge, a success of one would end the other's run
 /// and its next failure would warn again.
 ///
-/// Concurrent callers are safe: exactly one [`failed`](Self::failed) returns `true` per run, and
-/// exactly one [`recovered`](Self::recovered) ends it. The edge orders nothing else: it is a log
-/// throttle, not a synchronization point.
+/// Concurrent callers are safe: exactly one [`failed`](Self::failed) returns
+/// [`FailureRun::Started`] per run, and exactly one [`recovered`](Self::recovered) returns
+/// [`Recovery::RunEnded`]. The edge orders nothing else: it is a log throttle, not a
+/// synchronization point.
 #[derive(Debug, Default)]
 pub struct FailureEdge {
     failing: AtomicBool,
@@ -67,19 +71,45 @@ impl FailureEdge {
         }
     }
 
-    /// Records a failure: `true` when it starts a failure run (log at WARN), `false` for a repeat
-    /// (log at DEBUG).
+    /// Records a failure: [`FailureRun::Started`] when it starts a failure run (log at WARN),
+    /// [`FailureRun::Continued`] for a repeat (log at DEBUG).
     #[must_use = "a failure that starts a run is logged at WARN, a repeat at DEBUG"]
-    pub fn failed(&self) -> bool {
-        !self.failing.swap(true, Ordering::Relaxed)
+    pub fn failed(&self) -> FailureRun {
+        if self.failing.swap(true, Ordering::Relaxed) {
+            FailureRun::Continued
+        } else {
+            FailureRun::Started
+        }
     }
 
-    /// Records a success: `true` when it ends a failure run (log the recovery at INFO), `false`
-    /// otherwise (log nothing).
+    /// Records a success: [`Recovery::RunEnded`] when it ends a failure run (log the recovery at
+    /// INFO), [`Recovery::Unchanged`] otherwise (log nothing).
     #[must_use = "a success that ends a run is logged at INFO"]
-    pub fn recovered(&self) -> bool {
-        self.failing.swap(false, Ordering::Relaxed)
+    pub fn recovered(&self) -> Recovery {
+        if self.failing.swap(false, Ordering::Relaxed) {
+            Recovery::RunEnded
+        } else {
+            Recovery::Unchanged
+        }
     }
+}
+
+/// What a failure did to its failure run ([`FailureEdge::failed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FailureRun {
+    /// The failure starts a run: log it at WARN (or switch to a fallback, set a gauge).
+    Started,
+    /// The run was already going: a repeat, logged at DEBUG.
+    Continued,
+}
+
+/// What a success did to the failure run ([`FailureEdge::recovered`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Recovery {
+    /// The success ends a run: log the recovery at INFO.
+    RunEnded,
+    /// No run was going, so nothing changed: log nothing.
+    Unchanged,
 }
 
 #[cfg(test)]

@@ -21,10 +21,10 @@ pub(super) async fn contract(backend: Backend) {
     a_failure_writes_its_steps_and_a_message_cut_to_the_column(backend).await;
     a_release_and_an_acknowledgement_clear_the_run(backend).await;
     a_manual_retry_starts_the_run_over(backend).await;
+    undecodable_steps_stay_on_a_manual_retry(backend).await;
     text_and_json_fit_every_backend(backend).await;
     json_over_the_limit_is_refused_before_a_task_is_queued(backend).await;
     json_over_the_limit_is_refused_before_a_run_writes(backend).await;
-    a_manual_retry_over_the_limit_is_refused(backend).await;
     a_refused_change_takes_no_lock(backend).await;
     a_reclaim_clears_the_last_workers_text(backend).await;
 }
@@ -230,10 +230,31 @@ async fn a_release_and_an_acknowledgement_clear_the_run(backend: Backend) {
 }
 
 /// An operator's retry starts the run over: no progress done, start, text, result or failure,
-/// and the kind's initial steps when it has steps.
+/// and the stored steps start over (same keys and titles, the first one waiting for a worker);
+/// steps that do not decode stay as they were.
 async fn a_manual_retry_starts_the_run_over(backend: Backend) {
+    use crate::{TaskStepInfo, TaskStepSpec, TaskStepStatus, initial_task_steps_from_specs};
+
     let tasks = Tasks::open(backend).await;
     let claimed = running(&tasks).await;
+    let mut steps = initial_task_steps_from_specs(
+        &[
+            TaskStepSpec {
+                key: "copy",
+                title: "Copy",
+            },
+            TaskStepSpec {
+                key: "index",
+                title: "Index",
+            },
+        ],
+        at(1),
+    );
+    for step in &mut steps {
+        step.status = TaskStepStatus::Failed;
+        step.finished_at = Some(at(3));
+    }
+    let failed_steps = serde_json::to_string(&steps).expect("steps");
     write(
         &tasks,
         at(3),
@@ -244,21 +265,12 @@ async fn a_manual_retry_starts_the_run_over(backend: Backend) {
             FailureWrite {
                 code: "corrupt",
                 message: "bad input",
-                steps_json: Some(r#"[{"key":"copy","status":"failed"}]"#),
+                steps_json: Some(&failed_steps),
             },
         ),
     )
     .await;
-    let initial = r#"[{"key":"copy","status":"pending"}]"#;
-    let row = write(
-        &tasks,
-        at(4),
-        claimed.row.id,
-        &TaskChange::ManualRetry {
-            steps_json: Some(initial),
-        },
-    )
-    .await;
+    let row = write(&tasks, at(4), claimed.row.id, &TaskChange::ManualRetry).await;
     assert_eq!(row.status, "pending");
     assert_eq!(row.next_run_at, at(4));
     assert_eq!(row.progress_current, 0);
@@ -271,34 +283,55 @@ async fn a_manual_retry_starts_the_run_over(backend: Backend) {
     assert_eq!(row.result_json, None);
     assert_eq!((row.error_code, row.last_error), (None, None));
     assert_eq!((row.finished_at, row.failure_retry), (None, None));
-    assert_eq!(row.steps_json.as_deref(), Some(initial));
+    let restarted: Vec<TaskStepInfo> =
+        serde_json::from_str(row.steps_json.as_deref().expect("steps")).expect("steps decode");
+    assert_eq!(
+        restarted
+            .iter()
+            .map(|step| (
+                step.key.as_str(),
+                step.title.as_str(),
+                step.status,
+                step.started_at,
+                step.finished_at
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("copy", "Copy", TaskStepStatus::Active, Some(at(4)), None),
+            ("index", "Index", TaskStepStatus::Pending, None, None),
+        ]
+    );
+    assert_eq!(
+        restarted.first().and_then(|step| step.detail.as_deref()),
+        Some("Waiting for worker")
+    );
 
-    // Without initial steps the steps stay as they were.
-    let again = claim_one(&tasks, at(5), "render").await;
-    assert_eq!(again.row.started_at, Some(at(5)), "a new run starts");
+    tasks.close().await;
+}
+
+/// Steps that do not decode as steps (written outside the store) stay as they were on a manual
+/// retry, and the task is queued again.
+async fn undecodable_steps_stay_on_a_manual_retry(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let claimed = running(&tasks).await;
+    let opaque = r#"[{"key":"copy"}]"#;
     write(
         &tasks,
         at(6),
         claimed.row.id,
         &fail(
-            again.state.token,
+            claimed.state.token,
             TaskRetryClass::Manual,
             FailureWrite {
                 code: "corrupt",
                 message: "bad input",
-                steps_json: None,
+                steps_json: Some(opaque),
             },
         ),
     )
     .await;
-    let kept = write(
-        &tasks,
-        at(7),
-        claimed.row.id,
-        &TaskChange::ManualRetry { steps_json: None },
-    )
-    .await;
-    assert_eq!(kept.steps_json.as_deref(), Some(initial));
+    let kept = write(&tasks, at(7), claimed.row.id, &TaskChange::ManualRetry).await;
+    assert_eq!(kept.steps_json.as_deref(), Some(opaque));
     assert!(matches!(
         tasks
             .store
@@ -545,54 +578,6 @@ async fn json_over_the_limit_is_refused_before_a_run_writes(backend: Backend) {
     assert_eq!(
         tasks.row(claimed.row.id).await,
         before,
-        "nothing was written"
-    );
-    tasks.close().await;
-}
-
-/// A manual retry's initial steps over 4 MiB are refused as `TooLarge` before any statement: the
-/// failed task is unchanged.
-async fn a_manual_retry_over_the_limit_is_refused(backend: Backend) {
-    use crate::queue::store::TaskField;
-
-    let tasks = Tasks::open(backend).await;
-    let over = "x".repeat(JSON_LIMIT + 1);
-    tasks.enqueue(at(0), task("render")).await;
-    let claimed = claim_one(&tasks, at(1), "render").await;
-    write(
-        &tasks,
-        at(3),
-        claimed.row.id,
-        &fail(
-            claimed.state.token,
-            TaskRetryClass::Manual,
-            FailureWrite {
-                code: "x",
-                message: "x",
-                steps_json: None,
-            },
-        ),
-    )
-    .await;
-    let failed = tasks.row(claimed.row.id).await;
-    let error = tasks
-        .at(at(4))
-        .apply(
-            &NAMESPACE,
-            claimed.row.id,
-            &TaskChange::ManualRetry {
-                steps_json: Some(&over),
-            },
-        )
-        .await
-        .expect_err("too large");
-    assert!(
-        too_large(&error, TaskField::Steps),
-        "retry steps: {error:?}"
-    );
-    assert_eq!(
-        tasks.row(claimed.row.id).await,
-        failed,
         "nothing was written"
     );
     tasks.close().await;

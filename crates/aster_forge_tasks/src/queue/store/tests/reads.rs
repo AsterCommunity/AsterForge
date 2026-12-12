@@ -9,9 +9,8 @@ use aster_forge_db::ExecuteSql as _;
 
 use super::executor::lane;
 use super::*;
-use crate::TaskLifecycleState;
+use crate::TaskStatus;
 use crate::queue::store::TaskStoreError;
-use crate::queue::store::apply::TaskChange;
 use crate::queue::store::query::TaskListFilter;
 use crate::queue::store::row::UndecodableTask;
 
@@ -31,17 +30,22 @@ async fn a_page_is_at_most_the_list_ceiling(backend: Backend) {
     let copies = tasks
         .insert_copies(
             &first.row,
-            usize::try_from(TASK_LIST_LIMIT_CEILING).expect("ceiling"),
+            usize::try_from(TASK_LIST_LIMIT_CEILING.get()).expect("ceiling"),
         )
         .await;
     let page = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, u64::MAX)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(u64::MAX))
         .await
         .expect("list");
     assert_eq!(
-        u64::try_from(page.tasks.len()).expect("length"),
-        TASK_LIST_LIMIT_CEILING
+        u64::try_from(page.tasks().len()).expect("length"),
+        TASK_LIST_LIMIT_CEILING.get()
+    );
+    assert_eq!(
+        page.total,
+        TASK_LIST_LIMIT_CEILING.get() + 1,
+        "the total counts every match"
     );
     assert_eq!(page.next_before, copies.first().copied());
     tasks.close().await;
@@ -79,7 +83,7 @@ async fn listings_filter_and_page(backend: Backend) {
         .await;
     tasks
         .at(at(1))
-        .apply(&NAMESPACE, b.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, b.row.id)
         .await
         .expect("cancel");
     let ids = |listed: Vec<StoredTask>| {
@@ -92,10 +96,10 @@ async fn listings_filter_and_page(backend: Backend) {
         let store = &tasks.store;
         async move {
             store
-                .list(&NAMESPACE, &filter, before, limit)
+                .list(&NAMESPACE, &filter, before, page(limit))
                 .await
                 .expect("list")
-                .tasks
+                .tasks()
         }
     };
     assert_eq!(
@@ -137,7 +141,7 @@ async fn listings_filter_and_page(backend: Backend) {
     assert_eq!(
         ids(list(
             TaskListFilter {
-                statuses: &[TaskLifecycleState::Canceled],
+                statuses: &[TaskStatus::Canceled],
                 ..TaskListFilter::default()
             },
             None,
@@ -148,10 +152,10 @@ async fn listings_filter_and_page(backend: Backend) {
     );
     let other = tasks
         .store
-        .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&OTHER_NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
-        .tasks;
+        .tasks();
     assert!(other.is_empty(), "{other:?}");
     assert_eq!(
         tasks
@@ -203,7 +207,8 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
             .at(at(poll))
             .claim(&lane(&["render"], 1, Some(1)))
             .await
-            .expect("claim");
+            .expect("claim")
+            .into_tasks();
         let expected: &[i64] = if poll == 5 { &[healthy.row.id] } else { &[] };
         assert_eq!(
             claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
@@ -213,28 +218,31 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     }
     let listing = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("a page with a corrupt task still lists");
     assert_eq!(
         listing
-            .tasks
+            .entries
             .iter()
-            .map(|task| task.row.id)
+            .map(|entry| entry
+                .as_ref()
+                .map(|task| task.row.id)
+                .map_err(|broken| *broken))
             .collect::<Vec<_>>(),
-        [healthy.row.id]
-    );
-    assert_eq!(
-        listing.undecodable,
-        [UndecodableTask {
-            id: broken.row.id,
-            column: Some("attempt_count")
-        }]
+        [
+            Ok(healthy.row.id),
+            Err(UndecodableTask {
+                id: broken.row.id,
+                column: Some("attempt_count")
+            })
+        ],
+        "the undecodable task keeps its place, newest first"
     );
     assert_eq!(listing.next_before, None, "the page was not full");
     let first = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 1)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(1))
         .await
         .expect("list");
     assert_eq!(
@@ -244,12 +252,17 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
     );
     let second = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), first.next_before, 1)
+        .list(
+            &NAMESPACE,
+            &TaskListFilter::default(),
+            first.next_before,
+            page(1),
+        )
         .await
         .expect("list");
-    assert!(second.tasks.is_empty(), "{second:?}");
+    assert!(second.tasks().is_empty(), "{second:?}");
     assert_eq!(
-        second.undecodable.len(),
+        second.undecodable().len(),
         1,
         "the corrupt task is on its page"
     );
@@ -266,14 +279,20 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         .expect("repair");
     tasks
         .at(at(70))
-        .purge_finished(&NAMESPACE, std::time::Duration::from_secs(1), 10)
+        .purge_finished(
+            &NAMESPACE,
+            EVERY_TASK,
+            std::time::Duration::from_secs(1),
+            10,
+        )
         .await
         .expect("purge");
     let repaired = tasks
         .at(at(70))
         .claim(&lane(&["render"], 1, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         repaired.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [broken.row.id]

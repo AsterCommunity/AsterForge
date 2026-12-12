@@ -467,10 +467,11 @@ fn cache_with_fake_redis(
 }
 
 fn open_fallback_circuit<R: RedisClient>(cache: &RedisCacheInner<R>) {
-    assert!(
+    assert_eq!(
         cache
             .availability
-            .mark_failure(Instant::now(), REDIS_CACHE_FALLBACK_COOLDOWN)
+            .mark_failure(Instant::now(), REDIS_CACHE_FALLBACK_COOLDOWN),
+        aster_forge_logging::FailureRun::Started
     );
 }
 
@@ -529,7 +530,7 @@ fn expire_cooldown<R: RedisClient>(cache: &RedisCacheInner<R>) {
     let past = Instant::now()
         .checked_sub(REDIS_CACHE_FALLBACK_COOLDOWN * 2)
         .expect("the monotonic clock is past one cooldown");
-    let _ = cache
+    cache
         .availability
         .mark_failure(past, REDIS_CACHE_FALLBACK_COOLDOWN);
 }

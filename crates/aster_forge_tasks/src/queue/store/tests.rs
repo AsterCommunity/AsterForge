@@ -35,15 +35,19 @@ use sea_orm_migration::{MigrationTrait, MigratorTrait};
 use super::TaskStore;
 use super::enqueue::NewTaskRow;
 use super::entity::task::{Entity, Model};
-use super::row::StoredTask;
-use crate::TaskEnqueueOutcome;
+use super::query::{self, TaskListing};
+use super::row::{StoredTask, UndecodableTask};
+use crate::queue::ensure::TaskEnqueueOutcome;
 
 mod claims;
+mod consumers;
 mod enqueue;
 mod executor;
+mod finish;
 mod import;
 mod purge;
 mod quarantine;
+mod queue_handle;
 #[cfg(feature = "database-container-tests")]
 mod races;
 mod reads;
@@ -86,6 +90,77 @@ fn at(secs: i64) -> DateTime<Utc> {
     Utc.timestamp_opt(1_780_000_000 + secs, 0)
         .single()
         .expect("timestamp")
+}
+
+/// A page size, for listings.
+fn page(limit: u64) -> std::num::NonZeroU64 {
+    std::num::NonZeroU64::new(limit).expect("a page size")
+}
+
+impl TaskStore {
+    /// Cancels the queued task `id` and finishes the cancellation, as the consumer that claims it
+    /// does (without the claim: the queued task's token is the one the request leaves).
+    async fn cancel(
+        &self,
+        namespace: &ReverseDns,
+        id: i64,
+    ) -> Result<super::apply::Applied, super::TaskStoreError> {
+        use super::apply::{Applied, TaskChange};
+        let requested = self
+            .apply(namespace, id, &TaskChange::RequestCancel)
+            .await?;
+        let Applied::Written { task, .. } = requested else {
+            return Ok(requested);
+        };
+        self.apply(
+            namespace,
+            id,
+            &TaskChange::AcknowledgeCancel {
+                token: task.state.token,
+            },
+        )
+        .await
+    }
+}
+
+/// The tasks of a claim, as written.
+trait IntoTasks {
+    fn into_tasks(self) -> Vec<StoredTask>;
+}
+
+impl IntoTasks for Vec<super::claim::Claimed> {
+    fn into_tasks(self) -> Vec<StoredTask> {
+        self.into_iter().map(|claimed| claimed.task).collect()
+    }
+}
+
+/// The filter naming every task (a purge's: every finished one).
+const EVERY_TASK: &query::TaskListFilter<'static> = &query::TaskListFilter {
+    kind: None,
+    subject: None,
+    statuses: &[],
+};
+
+/// A listing's decoded and undecodable tasks, each newest first.
+trait ListingParts {
+    fn tasks(&self) -> Vec<StoredTask>;
+    fn undecodable(&self) -> Vec<UndecodableTask>;
+}
+
+impl ListingParts for TaskListing {
+    fn tasks(&self) -> Vec<StoredTask> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.clone().ok())
+            .collect()
+    }
+
+    fn undecodable(&self) -> Vec<UndecodableTask> {
+        self.entries
+            .iter()
+            .filter_map(|entry| entry.as_ref().err().copied())
+            .collect()
+    }
 }
 
 /// The runtime instance the tests claim as.
@@ -244,6 +319,7 @@ fn task(kind: &str) -> NewTaskRow<'_> {
 async fn contract(backend: Backend) {
     enqueue::contract(backend).await;
     executor::contract(backend).await;
+    finish::contract(backend).await;
     claims::contract(backend).await;
     purge::contract(backend).await;
     reads::contract(backend).await;
@@ -251,6 +327,8 @@ async fn contract(backend: Backend) {
     import::contract(backend).await;
     walk::contract(backend).await;
     quarantine::contract(backend).await;
+    queue_handle::contract(backend).await;
+    consumers::contract(backend).await;
 }
 
 /// One namespace's quarantined count never makes another's log (on its own, so a mutant of the
