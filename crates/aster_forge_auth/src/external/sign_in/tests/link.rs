@@ -8,7 +8,7 @@ use aster_forge_utils::time::ManualClock;
 
 use super::mail_step::{assert_clears_the_browser, browser, mails, pending};
 use super::*;
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::CookieHeaders;
 use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";

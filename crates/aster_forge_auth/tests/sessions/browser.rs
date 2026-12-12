@@ -121,7 +121,9 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
         assert_eq!(
             rendered,
             [
-                format!("{host}aster-forge-access; Max-Age=60; Path=/; HttpOnly; SameSite=Lax{secure}"),
+                format!(
+                    "{host}aster-forge-access; Max-Age=60; Path=/; HttpOnly; SameSite=Lax{secure}"
+                ),
                 format!(
                     "{host}aster-forge-refresh; Max-Age={refresh}; Path=/; HttpOnly; SameSite=Lax{secure}"
                 ),
@@ -133,10 +135,17 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
     let cleared: Vec<String> = browser
         .cleared()
         .iter()
-        .map(|intent| transport(CookieScheme::Https).render(intent).as_str().to_owned())
+        .map(|intent| {
+            transport(CookieScheme::Https)
+                .render(intent)
+                .as_str()
+                .to_owned()
+        })
         .collect();
     assert!(
-        cleared.iter().all(|set| set.contains("=; Max-Age=0; Path=/")),
+        cleared
+            .iter()
+            .all(|set| set.contains("=; Max-Age=0; Path=/")),
         "{cleared:?}"
     );
     close(database, db).await;
@@ -165,15 +174,26 @@ pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend
         auth(request("POST", &headers, Some(OWN), Some(token), None)).await,
         BrowserAuth::Cookie(_)
     ));
-    assert!(matches!(
-        auth(request("POST", &headers, None, Some(token), None)).await,
-        BrowserAuth::Cookie(_)
-    ), "no source header: the token decides");
+    assert!(
+        matches!(
+            auth(request("POST", &headers, None, Some(token), None)).await,
+            BrowserAuth::Cookie(_)
+        ),
+        "no source header: the token decides"
+    );
     for (origin, csrf, refused) in [
         (Some(OWN), None, BrowserRefusal::CsrfMissing),
         (Some(OWN), Some("forged"), BrowserRefusal::CsrfInvalid),
-        (Some("https://attacker.example"), Some(token), BrowserRefusal::UntrustedSource),
-        (Some("not an origin"), Some(token), BrowserRefusal::MalformedSource),
+        (
+            Some("https://attacker.example"),
+            Some(token),
+            BrowserRefusal::UntrustedSource,
+        ),
+        (
+            Some("not an origin"),
+            Some(token),
+            BrowserRefusal::MalformedSource,
+        ),
     ] {
         assert!(
             matches!(
@@ -198,7 +218,10 @@ pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend
     );
     let plain = ["aster-forge-access=whatever"];
     assert!(
-        matches!(auth(request("GET", &plain, None, None, None)).await, BrowserAuth::Anonymous),
+        matches!(
+            auth(request("GET", &plain, None, None, None)).await,
+            BrowserAuth::Anonymous
+        ),
         "over HTTPS only the __Host- cookie counts"
     );
     close(database, db).await;
@@ -219,11 +242,20 @@ pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
         .refresh(&request("POST", &headers, Some(OWN), None, None), LIFETIMES)
         .await
         .expect("refresh");
-    assert!(matches!(forged.answer, BrowserRefresh::Rejected(BrowserRefusal::CsrfMissing)));
-    assert!(forged.cookies.is_empty(), "a forged request touches no cookie");
+    assert!(matches!(
+        forged.answer,
+        BrowserRefresh::Rejected(BrowserRefusal::CsrfMissing)
+    ));
+    assert!(
+        forged.cookies.is_empty(),
+        "a forged request touches no cookie"
+    );
 
     let rotated = browser
-        .refresh(&request("POST", &headers, Some(OWN), Some(token), None), LIFETIMES)
+        .refresh(
+            &request("POST", &headers, Some(OWN), Some(token), None),
+            LIFETIMES,
+        )
         .await
         .expect("refresh");
     assert!(matches!(rotated.answer, BrowserRefresh::Rotated(_)));
@@ -237,10 +269,16 @@ pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
 
     let only_csrf = format!("__Host-aster-forge-csrf={token}");
     let none = browser
-        .refresh(&request("POST", &[only_csrf.as_str()], Some(OWN), Some(token), None), LIFETIMES)
+        .refresh(
+            &request("POST", &[only_csrf.as_str()], Some(OWN), Some(token), None),
+            LIFETIMES,
+        )
         .await
         .expect("refresh");
-    assert!(matches!(none.answer, BrowserRefresh::Refused(RefreshRefusal::Invalid)));
+    assert!(matches!(
+        none.answer,
+        BrowserRefresh::Refused(RefreshRefusal::Invalid)
+    ));
     assert_eq!(none.cookies, browser.cleared());
     close(database, db).await;
 }
@@ -261,10 +299,19 @@ pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backe
     let later = browser_at(&db, T0 + 61, CookieScheme::Https).await;
 
     let forged = later
-        .sign_out(&request("POST", &headers, Some("https://attacker.example"), Some(token), None))
+        .sign_out(&request(
+            "POST",
+            &headers,
+            Some("https://attacker.example"),
+            Some(token),
+            None,
+        ))
         .await
         .expect("sign out");
-    assert_eq!(forged.answer, SignOut::Rejected(BrowserRefusal::UntrustedSource));
+    assert_eq!(
+        forged.answer,
+        SignOut::Rejected(BrowserRefusal::UntrustedSource)
+    );
     assert!(forged.cookies.is_empty());
 
     let signed_out = later

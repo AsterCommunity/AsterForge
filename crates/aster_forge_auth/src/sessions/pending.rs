@@ -28,8 +28,7 @@ pub const PENDING_SIGN_INS_KEPT: usize = 5;
 
 /// The pending sign-in's browser cookie: one per sign-in waiting, living
 /// [`PENDING_SIGN_IN_LIFETIME`], named after the sign-in's id.
-pub(crate) const PENDING_SIGN_IN: CookieKind =
-    CookieKind::new("pending-sign-in", Reach::Server);
+pub(crate) const PENDING_SIGN_IN: CookieKind = CookieKind::new("pending-sign-in", Reach::Server);
 
 /// A sign-in waiting for its second factor (`SignInDecision::SecondFactorNeeded`, feature
 /// `mfa`): its id, for the product's extras row, and the cookie that carries its token

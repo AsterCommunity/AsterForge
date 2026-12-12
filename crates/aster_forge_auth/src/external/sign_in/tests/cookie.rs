@@ -8,7 +8,7 @@
 
 use super::mail_step::{browser, flow_times, mails};
 use super::*;
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::CookieHeaders;
 use crate::external::sign_in::mail_step::STEP_CAP_SECS;
 use crate::external::sign_in::start::{COOKIE_MAX_AGE, LOGIN_FLOW_SECS};
 use crate::external::sign_in::{LinkCompletion, MailStepConfirmation, MailStepRequest};
@@ -195,7 +195,10 @@ pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
             flows
                 .begin_callback(
                     &state,
-                    CookieHeaders::new(&[cookie_header(&proofs).as_str()], crate::cookies::tests::https()),
+                    CookieHeaders::new(
+                        &[cookie_header(&proofs).as_str()],
+                        crate::cookies::tests::https(),
+                    ),
                 )
                 .await
                 .expect("callback")

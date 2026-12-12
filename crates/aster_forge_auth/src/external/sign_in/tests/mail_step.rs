@@ -2,7 +2,7 @@
 //! started the sign-in.
 
 use super::*;
-use crate::cookies::{CookieHeaders, CookieIntent, CookieTransport};
+use crate::cookies::{CookieHeaders, CookieIntent};
 use crate::external::sign_in::{
     MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
 };
@@ -23,7 +23,12 @@ pub(super) fn browser() -> CookieHeaders<'static> {
 pub(super) fn assert_clears_the_browser(cookies: &[CookieIntent]) {
     let rendered: Vec<_> = cookies
         .iter()
-        .map(|intent| crate::cookies::tests::https().render(intent).as_str().to_owned())
+        .map(|intent| {
+            crate::cookies::tests::https()
+                .render(intent)
+                .as_str()
+                .to_owned()
+        })
         .collect();
     assert_eq!(
         rendered,

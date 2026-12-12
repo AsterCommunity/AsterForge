@@ -869,6 +869,9 @@ fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String 
 
 /// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
 fn https() -> CookieTransport {
-    CookieTransport::new(aster_forge_auth::cookies::CookieScheme::Https, "aster-forge")
-        .expect("a token")
+    CookieTransport::new(
+        aster_forge_auth::cookies::CookieScheme::Https,
+        "aster-forge",
+    )
+    .expect("a token")
 }

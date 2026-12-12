@@ -30,7 +30,9 @@ impl Sessions {
         let verifier = &self.tokens().verifier;
         let verified = access
             .and_then(|token| verifier.verify(token, AuthTokenType::Access).ok())
-            .or_else(|| refresh.and_then(|token| verifier.verify(token, AuthTokenType::Refresh).ok()));
+            .or_else(|| {
+                refresh.and_then(|token| verifier.verify(token, AuthTokenType::Refresh).ok())
+            });
         let Some(claims) = verified.map(|verified| verified.into_claims()) else {
             return Ok(false);
         };

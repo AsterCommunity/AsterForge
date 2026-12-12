@@ -146,9 +146,15 @@ fn a_script_readable_kind_is_not_http_only() {
 
 #[test]
 fn a_response_with_cookies_is_not_stored() {
-    let cookies = [KIND.set(Some("a"), "v", FIVE_MINUTES), KIND.clear(Some("b"))];
+    let cookies = [
+        KIND.set(Some("a"), "v", FIVE_MINUTES),
+        KIND.clear(Some("b")),
+    ];
     let headers = https().response_headers(&cookies);
     let names: Vec<&str> = headers.iter().map(|(name, _)| *name).collect();
     assert_eq!(names, ["Set-Cookie", "Set-Cookie", "Cache-Control"]);
-    assert_eq!(headers.last().map(|(_, value)| value.as_str()), Some(NO_STORE));
+    assert_eq!(
+        headers.last().map(|(_, value)| value.as_str()),
+        Some(NO_STORE)
+    );
 }

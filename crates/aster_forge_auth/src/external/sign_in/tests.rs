@@ -44,7 +44,7 @@ use super::{
     AccountCreation, ExternalFlows, ExternalHooks, ExternalRejection, ExternalSignIn,
     ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
 };
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::CookieHeaders;
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
 use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};

@@ -15,11 +15,11 @@
 
 use aster_forge_db::clock::WaitBound;
 
+use crate::SessionId;
 use crate::accounts::{AccountStoreError, Result};
 use crate::cookies::{Answered, CookieHeaders, CookieIntent, CookieKind, CookieTransport, Reach};
 use crate::sessions::{IssuedSession, LiveRequest, Refresh, RefreshRefusal, Sessions};
 use crate::tokens::TokenLifetimes;
-use crate::SessionId;
 
 mod source;
 
@@ -219,7 +219,9 @@ impl BrowserSessions {
             .map_err(AccountStoreError::Clock)?
             .timestamp();
         let left = |expires_at: i64| {
-            std::time::Duration::from_secs(u64::try_from(expires_at.saturating_sub(now)).unwrap_or(0))
+            std::time::Duration::from_secs(
+                u64::try_from(expires_at.saturating_sub(now)).unwrap_or(0),
+            )
         };
         let session = issued.session().clone();
         let tokens = issued.into_tokens();
@@ -276,7 +278,9 @@ impl BrowserSessions {
                     issued.cookies,
                 ))
             }
-            Refresh::Refused(why) => Ok(Answered::new(BrowserRefresh::Refused(why), self.cleared())),
+            Refresh::Refused(why) => {
+                Ok(Answered::new(BrowserRefresh::Refused(why), self.cleared()))
+            }
         }
     }
 
@@ -294,7 +298,10 @@ impl BrowserSessions {
         if (access.is_some() || refresh.is_some())
             && let Err(refused) = self.check_csrf(request, cookies)
         {
-            return Ok(Answered::new(SignOut::Rejected(refused.logged()), Vec::new()));
+            return Ok(Answered::new(
+                SignOut::Rejected(refused.logged()),
+                Vec::new(),
+            ));
         }
         let answer = if self.sessions.revoke_presented(access, refresh).await? {
             SignOut::Revoked
@@ -333,4 +340,3 @@ impl BrowserSessions {
         source::check_token(cookies.one(CSRF), request.csrf_token)
     }
 }
-

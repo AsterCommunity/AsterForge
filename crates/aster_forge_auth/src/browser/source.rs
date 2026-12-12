@@ -83,14 +83,23 @@ pub(crate) fn new_csrf_token() -> String {
 /// The double-submit check: the CSRF cookie and the header the page's script copied it into are
 /// both present and equal, compared in constant time.
 pub(crate) fn check_token(cookie: Option<&str>, header: Option<&str>) -> Result<(), Refused> {
-    let cookie = cookie.ok_or(Refused::new(BrowserRefusal::CsrfMissing, "csrf_cookie_missing"))?;
+    let cookie = cookie.ok_or(Refused::new(
+        BrowserRefusal::CsrfMissing,
+        "csrf_cookie_missing",
+    ))?;
     let header = header
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .ok_or(Refused::new(BrowserRefusal::CsrfMissing, "csrf_header_missing"))?;
+        .ok_or(Refused::new(
+            BrowserRefusal::CsrfMissing,
+            "csrf_header_missing",
+        ))?;
     // Issued token lengths are public. Compare the secret bytes in constant time.
     if !aster_forge_crypto::constant_time_eq(header.as_bytes(), cookie.as_bytes()) {
-        return Err(Refused::new(BrowserRefusal::CsrfInvalid, "csrf_token_invalid"));
+        return Err(Refused::new(
+            BrowserRefusal::CsrfInvalid,
+            "csrf_token_invalid",
+        ));
     }
     Ok(())
 }
@@ -232,14 +241,16 @@ fn ensure_value_len(value: &str, max_len: usize, reason: &'static str) -> Result
 }
 
 fn origin_from_url(url: &str) -> Result<String, Refused> {
-    let (scheme, rest) = url
-        .split_once("://")
-        .ok_or(malformed("referer_invalid"))?;
+    let (scheme, rest) = url.split_once("://").ok_or(malformed("referer_invalid"))?;
     ensure_value_len(scheme, MAX_REQUEST_SCHEME_LEN, "referer_scheme_too_long")?;
     let authority = rest
         .split_once(['/', '?', '#'])
         .map_or(rest, |(authority, _)| authority);
-    ensure_value_len(authority, MAX_REFERER_AUTHORITY_LEN, "referer_authority_too_long")?;
+    ensure_value_len(
+        authority,
+        MAX_REFERER_AUTHORITY_LEN,
+        "referer_authority_too_long",
+    )?;
     normalize_origin(
         &format!("{}://{}", scheme.to_ascii_lowercase(), authority),
         "referer_invalid",

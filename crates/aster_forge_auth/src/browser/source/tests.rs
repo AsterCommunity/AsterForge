@@ -38,7 +38,11 @@ use RequestSourceMode::{OptionalWhenPresent, Required};
 fn the_token_comparison_checks_every_byte_and_the_length() {
     let token = new_csrf_token();
     assert_eq!(token.len(), 43, "256 bits, URL-safe, unpadded");
-    assert!(token.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte)));
+    assert!(
+        token
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+    );
     assert_ne!(token, new_csrf_token());
     assert!(check_token(Some(&token), Some(&token)).is_ok());
     for index in 0..token.len() {
@@ -54,7 +58,11 @@ fn the_token_comparison_checks_every_byte_and_the_length() {
         check_token(Some(&token), Some(&token[..token.len() - 1])).map_err(|r| r.refusal),
         Err(BrowserRefusal::CsrfInvalid)
     );
-    for (cookie, header) in [(None, Some("t")), (Some("t"), None), (Some("t"), Some("  "))] {
+    for (cookie, header) in [
+        (None, Some("t")),
+        (Some("t"), None),
+        (Some("t"), Some("  ")),
+    ] {
         assert_eq!(
             check_token(cookie, header).map_err(|refused| refused.refusal),
             Err(BrowserRefusal::CsrfMissing)
@@ -65,10 +73,18 @@ fn the_token_comparison_checks_every_byte_and_the_length() {
 #[test]
 fn the_own_and_the_trusted_origins_pass() {
     for origin in ["https://forge.example.com", "https://site.example.com"] {
-        assert_eq!(check(Some(origin), None, Some("same-origin"), Required), Ok(()));
+        assert_eq!(
+            check(Some(origin), None, Some("same-origin"), Required),
+            Ok(())
+        );
     }
     assert_eq!(
-        check(None, Some("https://forge.example.com/a/b?c#d"), None, Required),
+        check(
+            None,
+            Some("https://forge.example.com/a/b?c#d"),
+            None,
+            Required
+        ),
         Ok(())
     );
 }
@@ -76,12 +92,22 @@ fn the_own_and_the_trusted_origins_pass() {
 #[test]
 fn an_untrusted_or_missing_source_is_refused() {
     assert_eq!(
-        check(Some("https://attacker.example"), None, None, OptionalWhenPresent),
+        check(
+            Some("https://attacker.example"),
+            None,
+            None,
+            OptionalWhenPresent
+        ),
         Err(BrowserRefusal::UntrustedSource),
         "never the request's own Host when an origin is configured"
     );
     assert_eq!(
-        check(None, Some("https://attacker.example/x"), None, OptionalWhenPresent),
+        check(
+            None,
+            Some("https://attacker.example/x"),
+            None,
+            OptionalWhenPresent
+        ),
         Err(BrowserRefusal::UntrustedSource)
     );
     for fetch in ["cross-site", "none", "Cross-Site"] {
@@ -96,7 +122,10 @@ fn an_untrusted_or_missing_source_is_refused() {
         Err(BrowserRefusal::UntrustedSource),
         "a sibling site must name itself"
     );
-    assert_eq!(check(None, None, None, Required), Err(BrowserRefusal::UntrustedSource));
+    assert_eq!(
+        check(None, None, None, Required),
+        Err(BrowserRefusal::UntrustedSource)
+    );
     assert_eq!(check(None, None, None, OptionalWhenPresent), Ok(()));
 }
 

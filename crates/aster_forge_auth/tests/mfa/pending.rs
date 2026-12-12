@@ -597,10 +597,7 @@ pub(super) async fn the_newest_pending_cookie_is_checked_first(backend: Backend)
     ] {
         let found = store
             .sessions
-            .find_pending(CookieHeaders::new(
-                &[header.as_str()],
-                https(),
-            ))
+            .find_pending(CookieHeaders::new(&[header.as_str()], https()))
             .await
             .expect("lookup")
             .expect("a live sign-in");
