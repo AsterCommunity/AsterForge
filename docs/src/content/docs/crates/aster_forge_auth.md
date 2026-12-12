@@ -690,6 +690,29 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **激活（D1：激活需要密码）**：`confirm_activation(link, password, source, ctx)`。链接无效时不做哈希直接拒绝；密码经产品的 `CredentialVerifier` 校验（一次哈希，带退避，按账号的用户名分桶，和登录一样）；然后在一个事务里锁账号，要求仍在等待激活、状态正常、地址仍是链接上的、会话版本和密码校验时一致，产品的 `lock_profile_in`、`admits_in` 通过，才把地址标记为已证明、清空激活额度、消费链接并记审计。回答是 `Activation::Activated(FirstFactor)`（继续走登录和第二因子）、`LinkNotValid`、`WrongPassword`、`Backoff`；被拒绝的有效链接记 `ActivationRefused`，其他什么都不写；有效链接配错误密码记 `ActivationFailed`（单独一个短事务，锁账号后记录）。验证器的用户名规则解析不了账号存储的用户名时回答 `LinkNotValid` 并记 WARN。需要更强哈希的密码不在这里重新哈希，下一次密码登录时处理。
 - **关闭密码登录时**：没有本地注册（`register_in` 返回 `FlowError::Disabled`，什么都不写），也不能再申请激活邮件（`RequestRefused::Disabled`）。之前寄出的链接仍然要密码才能激活，回答 `ActivatedSignInAnotherWay`（地址已证明，但不发第一因子，用户通过关联的登录方式或在重新开启密码登录后登录）。只用第三方登录的实例通过登录提供方创建账号，由提供方自己的邮件步骤证明地址，不走激活链接。
 
+### 邀请（`flows`，#683）
+
+管理员邀请一个地址，Forge 把链接寄到这个地址，接受邀请时建账号，地址算已证明：链接只经邮件离开 Forge（47 定的方案 A，2026-12-11：没有 `invitation_url`，产品的列表和管理接口里也拿不到链接）。邀请存在账号领域的 `aster_forge_auth_invitations` 表里（条目 `m20261212_000001_invitations`），链接是账号流程的验证 token（crate 私有的目的 `com.astercosm.forge.auth.invitation`，主体 `com.astercosm.forge.auth.invitation#<id>`）。谁能邀请由产品的 `may_administer_in` 决定（`AdminRequest::Invite`，和 `create_account_in` 的 `AdminRequest::Create` 一样）；撤销只收回访问，不问 hook，是产品路由的规则，新账号的 profile 行由产品在接受的事务里写，地址规则由产品在签发和接受之前检查。
+
+- **签发**：`issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue::{Issued(Invitation), EmailTaken, AllowanceUsedUp { retry_after }, SignInAgain, Refused}`，在产品的事务里。依次：锁住 `by` 并按锁下的会话判断；在这个锁下问产品的 `may_administer_in`（`AdminRequest::Invite`），拒绝时回答 `Refused`，只写一条 `AdministrationRefused(Invite)` 审计（`AuditedAccount::NotInvited` 带上地址），不占额度；地址的额度（每分钟 1 封、每天 5 封，用完 `AllowanceUsedUp`，什么都不写；额度行也让同一地址的两次签发互相等待。hook 可能先做普通读，让 MySQL 的快照提前开始；每分钟一封的窗口按锁后读的时钟判断，等过另一个签发的那一个会被拒绝（`AllowanceUsedUp`）。超过一分钟时同一地址可能同时有两条待定邀请，接受时在锁下判断（`EmailTaken`））；读谁有这个地址（任何存活账号，包括停用和待激活的，都是 `EmailTaken`，只留下额度名额：对已有账号的地址签发也算一次）；读出这个地址仍是待定的邀请，逐个按主键锁住，按邀请生命周期撤销（连同链接）；插入新邀请，寿命取策略当时的 `FlowPolicy::with_invitation_lifetime`（默认 7 天），铸链接、寄 `FlowMail::Invitation`。提交后产品唤醒发信。密码登录关闭时 `FlowError::Disabled`（受邀者要设密码），什么都不读。
+- **列表**：`AccountStore::invitation_page(limit, cursor: Option<&DateTimeIdCursor>) -> CursorPage<Invitation, DateTimeIdCursor>`，按签发时间、id 降序，总数和这一页在同一个只读快照里读出，每个邀请按读到时的时钟判断状态（过期的待定邀请显示为 `Expired`）。已接受的邀请不再有地址（账号有它），`issued_by` 是 `Option`（命令行签发为 `None`）。
+- **撤销**：`revoke_invitation_in(auth, &by, id) -> InvitationRevoke::{Revoked, NotPending(Invitation), NotFound, SignInAgain}`，在邀请行的锁下由生命周期决定，撤销链接。
+- **查看和接受**：受邀者的页面先用 `find_invitation(token) -> Option<FoundInvitation>`（事务之外的普通读）显示地址和截止时间，未知、格式不对、过期、已接受、已撤销一律 `None`（链接随邀请一起失效）。接受是 `accept_invitation_in(auth, found, &username, &password, ctx) -> InvitationAcceptance::{Accepted(NewlyCreated), UsernameTaken, EmailTaken}`：密码先用产品的 verifier 哈希（`hash_new_password`）；账号生命周期的 `Event::AcceptInvitation` 决定账号（认领名字、插入，再证明地址），然后在邀请行的锁下由邀请生命周期接受它、消费链接，最后记 `CreatedThroughInvitation` 审计。期间邀请被撤销、接受或过期是 `FlowError::InvitationEndedMeanwhile`（账号已经插入，返回错误让事务回滚）。不受产品的开放注册开关影响：邀请就是为此。产品用返回的见证写自己的 profile 行。
+
+邀请生命周期（`accounts::lifecycle::invitation::next`，纯函数，下表由测试生成，`ASTER_FORGE_UPDATE_INVITATION_TABLE=1` 重写）：
+
+<!-- invitation-table:start -->
+
+| State | Issue | Issue, refused by the product | Issue, allowed | Issue, allowed (Nobody) | Issue, allowed (LiveAccount) | Supersede | Revoke | Accept |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Absent | needs: the product's decision | refused: ProductRefused; audit admin_invited_refused | needs: who has the address | → Pending; Insert, MailLink | refused: EmailTaken | refused: NotPending | refused: NotPending | refused: NotPending |
+| Pending | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | → Revoked; End, RevokeLink | → Revoked; End, RevokeLink | → Accepted; End, ConsumeLink |
+| Expired | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+| Accepted | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+| Revoked | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+
+<!-- invitation-table:end -->
+
 ### 密码重置确认（`flows`）
 
 - **打开页面**：`preview_password_reset(link)` 只读，做和确认一样的检查（链接、账号状态、地址、窗口、密码登录开关），回答 `ResetPreview::KeepsCredentials`（地址已证明）、`RemovesCredentials`（地址未证明：重置会移除 passkey、关联登录、应用密码，第二因子保留，页面在设新密码之前就说明）或 `LinkNotValid`。产品的 `lock_profile_in`、`admits_in` 只在确认时问。
@@ -711,7 +734,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 ### 管理员操作（`flows`）
 
 - **唯一入口**：`AccountFlows::administer_in(held, &[AdminChange], ctx)`，一批变更全有或全无（47，2026-12-10）：产品原来一次请求改多个字段（Drive 和 Ygg 的管理员 PATCH），现在一次调用。`held` 来自 `AccountStore::lock_for_admin`（操作者和目标按 id 顺序加锁，操作者的会话在锁下判断；产品为这批变更选 recency，比如含临时密码时用 `Recent`），在产品自己的事务里执行，由产品提交。同一种变更出现两次，或停用和临时密码同在一批，在做任何事之前就拒绝（`FlowError::ConflictingChanges`，产品的 bug）。先对每项变更问 `may_administer_in`，有一项被拒就整批拒绝；然后按固定顺序（状态、激活、改名、改邮箱、临时密码、是否要求改密码 `PasswordChange`、第二因子、结束会话）在任何写入之前做完所有检查，每项检查读的是前面变更之后的账号（所以同一批里可以先激活再改名），被拒、名字被占用或待激活时什么都不写；最后按这个顺序写入，会话版本只加一次，每项变更各自写通知和审计。返回 `Administered`：锁推进到锁序的最后一段、整批的结果（`AdminOutcome::{Done, NothingToDo, UsernameTaken, AwaitsActivation, Refused}`）、写入了哪些变更（`done()`）、是否写了通知邮件（`mailed()` 为真时，产品在提交之后唤醒发件箱 consumer）。产品自己的列（角色、配额）在同一把锁下写，只在结果不是拒绝时写；Drive 的"不能把最后一个管理员降级"不是 `AdminChange`，也在这里、同一把锁下判断。没有别的公开写入口。
-- **产品的决定**：`may_administer_in(txn, actor, request)`（异步，没有默认实现，#721：一个 hook 代替原来的三个）对管理员的每一种请求问一次：`AdminRequest::{Create { new }, Change { target, change }, Delete { target }, ReleaseName { target }}`，产品用一个 `match` 写一次自己的规则。它在操作者的锁下运行（会话已在锁下判断过；命令行没有锁），变更、删除和释放名字时也在目标的锁下（两者按 id 升序）。`txn` 是 `TransactionRef`，只给产品自己的 SQL：按 id 读操作者和目标的 profile 行（角色），按 id 升序加锁，做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额；账号行只经 `AccountStore` 的普通读（`find_many_in`）读，不加锁。`actor` 是 `AdminActor::{Account(id), Offline}`（服务器命令行是 `Offline`）。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `Permission::Refused`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
+- **产品的决定**：`may_administer_in(txn, actor, request)`（异步，没有默认实现，#721：一个 hook 代替原来的三个）对管理员的每一种请求问一次：`AdminRequest::{Create { new }, Change { target, change }, Delete { target }, ReleaseName { target }, Invite { email }}`，产品用一个 `match` 写一次自己的规则（撤销邀请不问：它只收回访问）。它在操作者的锁下运行（会话已在锁下判断过；命令行没有锁），变更、删除和释放名字时也在目标的锁下（两者按 id 升序）。`txn` 是 `TransactionRef`，只给产品自己的 SQL：按 id 读操作者和目标的 profile 行（角色），按 id 升序加锁，做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额；账号行只经 `AccountStore` 的普通读（`find_many_in`）读，不加锁。`actor` 是 `AdminActor::{Account(id), Offline}`（服务器命令行是 `Offline`）。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `Permission::Refused`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
 - **各项变更**：
   - `PasswordChange(PasswordChangeDue::Required)`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。已经要求改密码时照样写一次、照样结束会话。
   - `PasswordChange(PasswordChangeDue::Waived)`：管理员免除改密码（47，2026-12-12，#720：无条件，是管理员的决定，不是 Forge 的）。要求改密码时清掉标记、会话版本加一，所有会话结束，下一个会话不再受改密码限制（复查到期时仍受复查限制 `ReviewAccess`）；密码本身不动（没有密码的账号仍然没有）。没有要求时 `NothingToDo`，什么都不写。紧跟在 `TemporaryPassword` 之后（同一批或下一批）也照样免除：临时密码继续有效、登录不受改密码限制；复查到期时同一批的临时密码结束复查，于是登录不受任何限制。这是预期行为（47）；不想要的产品在 `may_administer_in` 里看到 `target.access_review_due()` 时拒绝这项免除。审计是自己的 `admin_password_change_waived`，不寄信。产品的 `may_administer_in` 照样能拒绝它（比如只让部分管理员免除）。两者是同一种变更（一批里只能出现一次，`AdminAction` 分成 `RequirePasswordChange` 和 `WaivePasswordChange`）；产品把 PATCH 的 `must_change_password: Option<bool>` 映射成这一个变更。
@@ -855,6 +878,15 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | State | Outcome |
 | --- | --- |
 | Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(must_change_password: true); audit admin_created |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Accept an invitation
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, Proven, Set, email change None, access review Done; write Create(must_change_password: false), Prove; audit created_through_invitation |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -1243,7 +1275,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O13 | TOTP 重放 / 猜码 | 防，有剩余风险 | 单调递增的 `last_used_step`；剩余风险等价于一次猜测，受尝试预算约束 | crate 文档 TOTP 段 |
 | O14 | 重新打开首装 | 防 | first_account 只写一行、永不删除；第一个账号的 `register_in`、`create_account_in`（或其他建号流程）或导入在同一个事务里写入 | #585 |
 | O15 | 会话撤销后仍然可用 | 防 | `Sessions::live` 每次请求都读 session 行 | sessions 测试 |
-| O16 | 注册路径上用户名是否存在 | **不防** | 答案必须交给注册者本人（§1）；登录路径由 O1–O3 保护 | — |
+| O16 | 注册路径和接受邀请时用户名是否存在 | **不防** | 答案必须交给注册者本人（§1）；接受邀请同理：持有有效邀请链接的人可以经 `InvitationAcceptance::UsernameTaken` 试探用户名，和注册一样接受（47，#747）；登录路径由 O1–O3 保护 | `a_taken_name_keeps_the_invitation` |
 | O17 | 数据库容量、连接耗尽这类 DoS | **不防（交给产品限流和部署）** | auth 只保证不会因此泄漏账号信息（O2 的等待语义） | — |
 | O18 | 重置确认：回答与耗时 | 防 | 失效链接、账号已不接受的链接在哈希之前拒绝（测试用超过长度上限的新密码，回答仍是 `LinkNotValid` 而不是 `PasswordTooLong`）；有效链接只在锁外哈希一次；所有拒绝都回答 `LinkNotValid`。差别只有链接持有者（邮箱主人）看得到 | `a_refused_reset_writes_only_its_audit`、`an_unproven_reset_removes_credentials`、`password_sign_in_off_refuses_the_reset`、`a_reset_past_the_window_is_refused` |
 | O19 | 重置确认：注册窗口已过的待激活账号 | 防 | 锁前用未加锁的时钟预检、锁下按锁的时间再判，都拒绝，不等账号锁（同 O9） | `a_reset_past_the_window_is_refused` |
@@ -1293,8 +1325,12 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用；到上限时 token store 读到的时间已过流程的新期限，回答"重新开始"，什么都不写 | `an_extension_stops_at_the_cap`、`the_ask_at_the_cap_starts_again` |
 | O64 | 密码重置后的访问复查期间，用别的途径（密码、passkey、关联登录，即重置以外的任何第一因子）登录，结束复查，或借此结束重置者的会话 | 防 | 复查到期期间只有重置给出的第一因子能登录：生命周期的 `Event::SignIn` 对别的第一因子回答 `AccessReviewInProgress`（`lock_first_factor` 回答 `SignInLock::AccessReviewInProgress`），什么都不写；重置让会话版本加一，之前的会话和待定登录都已结束，所以复查期间重置打开的会话是账号唯一的会话。会话行和待定登录行记 `opened_by_reset`；不是重置开始的待定登录或会话在复查期间出现（只有直接改库）时，`continue_sign_in` 返回 `LifecycleMismatch`，`finish_access_review` 返回 `FlowError::LifecycleMismatch`，都什么都不写、不结束复查（该行到期后清理）。复查只在两处结束：主人在重置打开的会话里 `finish_access_review`（会话版本加一），或管理员设临时密码（`AdminChange::TemporaryPassword`，管理员担保，会话版本加一，审计记管理员）；再次重置也让版本加一，只有新一次重置打开的会话能结束复查；复查结束后别的登录照常 | `no_other_sign_in_while_the_review_is_due`、`a_sign_in_opened_otherwise_stays_so`、`a_provider_sign_in_waits_for_the_review`、`a_second_reset_moves_the_review_to_its_session`、`a_reset_sign_in_waiting_for_its_code_stays_the_resets`、`a_temporary_password_ends_the_review`、生命周期不变量 `review_invariants` |
 | O65 | 从许多来源（IP、IPv6 /64）分布式猜同一账号的密码 | 接受 | 登录失败退避按「提交的标识符 + 来源」计数，不只按标识符：只按标识符计数时，任何人从一个来源输错几次就能把账号主人锁在外面，这里选了防锁死。分布式猜测的缓解：每次尝试排队取一个哈希许可（argon2，全局吞吐上限，不按账号）、产品的每 IP 限流，以及 `CredentialVerifier` 的按账号（标识符）令牌桶（`LoginBackoffPolicy` 的 `AttemptBucket`，#733）。这个桶本身是接受的锁定：许多来源一起可以在攻击持续期间让这个标识符的密码登录一直被拒绝；主人仍有另一个标识符、passkey、外部登录和已打开的会话，桶空时记 `WARN`；跳过尝试桶的可信网段见 #745。不要改回只按标识符计数（47，2026-12-12） | `sources_and_identifiers_are_isolated`、`keys_are_the_canonical_identifier_and_bucket_sources`、`every_source_takes_from_the_identifiers_one_bucket`、`a_backed_off_attempt_takes_nothing_from_the_bucket`、`empty_buckets_warn_at_most_once_a_minute_with_a_count` |
-| O66 | 本地建号不服从密码登录开关（产品把注册建在建号 API 上，密码登录关闭时仍能注册） | 防 | 每个本地建号流程都服从密码登录开关：store 的建号写入 `create_row` 是 crate 私有的，`create_account_in` 和 `register_in` 在密码登录关闭时都在做任何事之前拒绝（`FlowError::Disabled`），什么都不写。两个例外：账号导入（`accounts::import`）不看开关；开关在流程开头、锁外只读一次，建号进行中关掉开关不会让它停下 | `password_sign_in_off_refuses_a_creation`、`password_sign_in_off_refuses_every_registration`；`create_account_in` 文档里钉住 `create_row` 私有的 `compile_fail` 文档测试 |
+| O66 | 本地建号不服从密码登录开关（产品把注册建在建号 API 上，密码登录关闭时仍能注册） | 防 | 每个本地建号流程都服从密码登录开关：store 的建号写入 `create_row` 是 crate 私有的，`create_account_in`、`register_in`、`issue_invitation_in` 和 `accept_invitation_in` 在密码登录关闭时都在做任何事之前拒绝（`FlowError::Disabled`），什么都不写。两个例外：账号导入（`accounts::import`）不看开关；开关在流程开头、锁外只读一次，建号进行中关掉开关不会让它停下 | `password_sign_in_off_refuses_a_creation`、`password_sign_in_off_refuses_every_registration`、`password_sign_in_off_refuses_invitations`；`create_account_in` 文档里钉住 `create_row` 私有的 `compile_fail` 文档测试 |
 | O67 | 产品代码在请求路径上构造 `Actor::Offline`（让一个请求看起来像服务器命令行） | **不防** | 产品的误用：Forge 分不清真的命令行和它。hook 收到的是 `AdminActor::Offline`，没有命令行的产品可以在自己的 `may_administer_in` 规则里拒绝 Offline 建号；把公开注册建在它上面仍然没有激活，`EmailTaken` 会回答 | `the_command_line_creates_an_assumed_account`、`the_product_decides_who_may_create` |
+| O68 | 邀请链接经 Forge 交出（返回值、列表、日志） | 防 | Forge 从不经任何返回值、列表或日志交出链接，只交给 `flow_mail` 去组成邮件（`FlowMail::Invitation`）；`Invitation`、`FoundInvitation` 的 `Debug` 不显示地址；链接随邀请结束（接受时消费，撤销或被新邀请取代时撤销）。邮件在途被截获是 A7，不防 | `an_accepted_invitation_proves_the_address`、`a_new_invitation_supersedes_and_a_revocation_ends` |
+| O69 | 用邀请淹没一个地址 | 防 | 每个地址每分钟 1 封、每天 5 封，不管谁签发；产品提交时，回答 `EmailTaken` 的签发也占一个名额 | `five_invitations_a_day`、`taken_expired_and_allowance` |
+| O70 | 接受已撤销、已被取代、已过期或已被接受的邀请 | 防 | 在邀请行的锁下由邀请生命周期判断（过期按锁之后读的时钟），并在同一个事务里消费链接；结束了就 `InvitationEndedMeanwhile`，连同新账号回滚；同一链接的两个接受只建一个账号，后一个得到 `EmailTaken` | `a_revocation_meanwhile_rolls_the_acceptance_back`、`an_invitation_expiring_while_awaited_is_not_accepted`、`two_acceptances_of_one_link_create_one_account` |
+| O71 | 谁能以哪个操作者签发、撤销、列出邀请（列表暴露受邀地址） | **不防** | 签发由产品的 `may_administer_in`（`AdminRequest::Invite`）在操作者的锁下决定：拒绝只记 `AdministrationRefused(Invite)` 审计（带地址），不占地址额度。规则本身是产品的。撤销只收回访问，列出什么都不改，两者由产品路由决定，不问 hook。`Actor::Session` 证明的是存活的会话，不是管理员；产品在请求路径上构造 `Actor::Offline` 的误用同 O67 | `the_product_decides_who_may_invite`、`an_accepted_invitation_proves_the_address` |
 
 ### 4. 数据库只读泄漏（A5）
 

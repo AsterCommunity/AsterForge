@@ -4,6 +4,8 @@
 const HOLDS: &str = "aster_forge_auth_username_holds";
 /// The table whose one row says an account was created or imported once.
 const FIRST_ACCOUNT: &str = "aster_forge_auth_first_account";
+/// The invitations an administrator issued (#683).
+const INVITATIONS: &str = "aster_forge_auth_invitations";
 
 use super::*;
 
@@ -25,7 +27,8 @@ pub(super) async fn the_accounts_set_makes_the_store_ready(backend: Backend) {
             aster_forge_auth::SESSIONS_TABLE,
             aster_forge_auth::PENDING_SIGN_INS_TABLE,
             HOLDS,
-            FIRST_ACCOUNT
+            FIRST_ACCOUNT,
+            INVITATIONS
         ]
     );
     let store = AccountStore::connect(&ready, ()).expect("store");
@@ -57,7 +60,8 @@ pub(super) async fn without_the_accounts_domain_the_store_names_its_table(backen
             SchemaGap::Table(aster_forge_auth::SESSIONS_TABLE),
             SchemaGap::Table(aster_forge_auth::PENDING_SIGN_INS_TABLE),
             SchemaGap::Table(HOLDS),
-            SchemaGap::Table(FIRST_ACCOUNT)
+            SchemaGap::Table(FIRST_ACCOUNT),
+            SchemaGap::Table(INVITATIONS)
         ]
     );
     assert!(

@@ -22,6 +22,12 @@ pub enum Event<'a> {
         /// The product's `may_administer_in` (`AdminRequest::Create`).
         allowed: Option<Permission>,
     },
+    /// The invitee of an invitation accepts it (`AccountFlows::accept_invitation_in`): a new
+    /// account with the invited address and the password the invitee chose, from
+    /// [`super::State::Absent`] only. Only the mail to the invited address carried the link, so
+    /// opening it proved that mailbox: the address starts proven. The invitation itself has a
+    /// lifecycle of its own ([`super::invitation`]).
+    AcceptInvitation,
     /// A batch of administrative changes (`AccountFlows::administer_in`).
     Administer(AdminBatch<'a>),
     /// An administrator deletes the account (`AccountFlows::delete_account_in`).
