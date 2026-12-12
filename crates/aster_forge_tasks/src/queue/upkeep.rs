@@ -23,7 +23,7 @@ impl TaskQueue {
     ///   events of its scheduled tasks (`schedules`, the product's [`ScheduledTaskDbStore`])
     ///   older than the retention, unless it keeps them forever;
     /// - then, whatever the retention, rechecks the namespace's quarantined tasks, readmitting
-    ///   each that decodes again, and reports their count (the store's reconcile, one query).
+    ///   each that decodes again, and reports their count (the store's reconcile).
     ///
     /// Kept forever (a retention of 0, or one that does not read), a run is the recheck alone.
     /// Task scratch directories stay the product's to clean.
