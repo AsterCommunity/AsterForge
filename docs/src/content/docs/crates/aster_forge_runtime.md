@@ -79,8 +79,8 @@ aster_forge_runtime::run_runtime_lease_supervisor(
 `RuntimeLeaseConfig` 的字段是私有的，只能用 `new(lease_id, owner_id)` 加链式 setter 配置（#640）；`safety_margin` 不设时取 TTL 的 1/5，不再用零值表示默认。`run_runtime_lease_supervisor` 只接受 `RuntimeLeaseDbStore`（feature `store`，见下文“Runtime lease 表”），它从启动时校验过的 `ForgeReady` 构造，缺表缺列在启动时失败，不会降级运行。存储 trait 是 crate 私有的（只给本 crate 测试替身用）：没有产品实现它，需要别的协调后端时再加。`RuntimeLeaseHealth` 是监督者更新、调用方只读的句柄：一次到达 store 的获取（拿到或备用）和保住租约的续约是 available；获取失败、续约失败或丢失、在本地 deadline 被放弃的续约是 unavailable，直到下一次到达 store 的获取。`RuntimeLeaseDbStore` 的获取、续约、释放是它自己的方法（产品自己持有租约时直接调用，比如远程隧道的 owner），语义：
 
 - `try_acquire` 每次成功都返回并持久化严格递增的 `generation`（`RuntimeLeaseAcquire::Acquired { generation }`），包括同一 owner 重新获得；generation 在 release 后保留，不能因删除 row 归零。
-- `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation。
-- `release(&fence, now)` 同样按 fence 匹配，让 lease 不依赖获取方时钟立即可被获取，但保留 generation。对同一 fence 的 release 成功之后，任何 `renew`（包括释放前已发出、释放后才到达 store 的）都返回 `Ok(false)`。
+- `renew(&fence, now, expires_at)` 按 lease id + owner id + generation 匹配，永不改变 generation；返回 `FencedWrite::Applied`（仍持有）或 `FencedWrite::Fenced`（已失去，#687）。
+- `release(&fence, now)` 同样按 fence 匹配，让 lease 不依赖获取方时钟立即可被获取，但保留 generation。对同一 fence 的 release 成功之后，任何 `renew`（包括释放前已发出、释放后才到达 store 的）都返回 `Ok(FencedWrite::Fenced)`。
 - acquire 在 deadline 之后才返回时，supervisor 用本次 fence 做有界的尽力 release，再按 standby 间隔退避，不会让一个持续偏慢的实例一直占着 lease。
 
 ### 保证与边界

@@ -111,7 +111,7 @@ impl Surfaces {
                 CredentialAttempt {
                     identifier,
                     password,
-                    source: SOURCE.parse().unwrap(),
+                    source: client(SOURCE),
                 },
                 |identifier: &ExactIdentifier| {
                     let key = identifier.login_key().to_owned();
@@ -146,7 +146,7 @@ impl Surfaces {
                 CredentialAttempt {
                     identifier,
                     password,
-                    source: SOURCE.parse().unwrap(),
+                    source: client(SOURCE),
                 },
                 |identifier: &LoginIdentifier| {
                     let found = accounts

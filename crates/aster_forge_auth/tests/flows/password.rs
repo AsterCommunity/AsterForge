@@ -11,6 +11,12 @@ use super::admin::{LIFETIMES, administer, find_account, notices, sessions, sign_
 use super::reset::{confirm_reset, reset_link, signs_in};
 use super::*;
 
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client),
+/// for every flow test.
+pub(super) fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
+
 pub(super) const CURRENT: &str = "the current password";
 pub(super) const NEW: &str = "a brand new password";
 
@@ -62,7 +68,7 @@ pub(super) async fn change_by(
                 proof,
                 current,
                 new,
-                source: "192.0.2.1".parse().expect("address"),
+                source: client("192.0.2.1"),
             },
             LIFETIMES,
             &"change",

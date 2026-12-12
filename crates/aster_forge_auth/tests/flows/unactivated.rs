@@ -900,7 +900,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
             aster_forge_auth::credentials::CredentialAttempt {
                 identifier: "alice",
                 password: PASSWORD,
-                source: "192.0.2.1".parse().expect("address"),
+                source: client("192.0.2.1"),
             },
             |identifier: &aster_forge_validation::identity::login::LoginIdentifier| {
                 let identifier = identifier.clone();

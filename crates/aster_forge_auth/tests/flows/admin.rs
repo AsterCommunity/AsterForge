@@ -859,7 +859,7 @@ pub(super) async fn new_passwords_meet_the_policy_and_are_hashed_as_typed(backen
 
 /// The policy guards new passwords only: a stored password longer than the policy's maximum (set
 /// before the policy, or imported) still signs in with exactly what was typed.
-pub(super) async fn a_stored_password_over_the_policy_still_signs_in(backend: Backend) {
+pub(super) async fn a_stored_long_password_still_signs_in(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     let long = "x".repeat(200);

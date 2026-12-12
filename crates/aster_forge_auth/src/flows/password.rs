@@ -1,10 +1,10 @@
 //! Changing your own password (47, 2026-12-10): [`AccountFlows::change_password`].
 
 use crate::accounts::lifecycle::AccountEvent;
-use std::net::IpAddr;
 use std::time::Duration;
 
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_utils::net::ClientAddress;
 
 use super::activation::PasswordCheck;
 use super::deliver::fresh_key;
@@ -74,8 +74,9 @@ pub struct PasswordChangeRequest<'a> {
     pub current: &'a str,
     /// The new password, as submitted; the password policy checks it.
     pub new: &'a str,
-    /// The client address, resolved as for the IP rate limiter.
-    pub source: IpAddr,
+    /// The request's client address (`aster_forge_middleware::client_ip`), for the sign-in
+    /// backoff.
+    pub source: ClientAddress,
 }
 
 impl std::fmt::Debug for PasswordChangeRequest<'_> {

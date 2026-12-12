@@ -80,6 +80,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A retention for the mail outbox: `MailOutboxStore::delete_expired(retention, limit)` (#749)**
+  — finished rows (sent, failed, superseded) were kept forever. The call deletes the ones that
+  finished (`updated_at`) more than `retention` ago, at most `limit` per call (one maintenance
+  tick's budget), through `KeyOrdered` batches of 256 that skip a row another transaction holds,
+  as `AuditLogStore::delete_expired` does. `DEFAULT_MAIL_OUTBOX_RETENTION` is 90 days; products
+  may pass another age. A pending, retry or processing row is never deleted. A row's payload is
+  still cleared the moment it is sent, fails for good or is superseded; the retention bounds how
+  long its metadata (recipient, template code, delivery fields) stays. Products call it from
+  their maintenance task. The auth threat model's §4 now says a link mail's payload holds the
+  link in clear until the mail is sent.
+
 - **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
   could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)
   rather than a failed statement or connection, so a store reading rows one at a time can set
@@ -2139,6 +2150,30 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `CredentialLimits` and `CredentialVerifier::with_limits` (no product set other limits; the
   verifier always uses `DEFAULT_MAX_IDENTIFIER_BYTES` and `DEFAULT_MAX_PASSWORD_BYTES`).
 
+- **The auth entry points take the request's `ClientAddress` (breaking, `aster_forge_auth`,
+  #735)** — `LoginBackoffKey::new(identifier, client)`, `CredentialAttempt::source`,
+  `flows::PasswordChangeRequest::source` and `AccountFlows::confirm_activation(.., source, ..)`
+  take `aster_forge_utils::net::ClientAddress` instead of `IpAddr`, so only an address the
+  client-address middleware resolved from the trusted proxies reaches the login backoff. Pass the
+  handler's `ReqData<ClientAddress>` / `Extension<ClientAddress>` as it is (was `client.ip()`).
+  `login_backoff_source` is private now (no caller outside the backoff). `AuditLogCreate::ip_address`
+  stays a `String` (a persisted column): products fill it with `client.ip().to_string()`.
+
+- **A lease renewal answers with `FencedWrite` (breaking, `aster_forge_runtime`, `aster_forge_tasks`,
+  #687)** — `RuntimeLeaseStore::renew` and `RuntimeLeaseDbStore::renew` return
+  `FencedWrite::{Applied, Fenced}` instead of whether ownership was still held. A store double
+  returns `Ok(FencedWrite::Fenced)` after a release where it returned `Ok(false)`.
+  `aster_forge_tasks::TaskHeartbeatOutcome` loses `From<bool>`: a product heartbeat store names
+  the outcome (`Renewed` or `Lost`).
+
+- **One public Basic credentials parser and challenge (breaking, `aster_forge_middleware`, #738)** —
+  `basic_auth::actix::BasicCredentials::parse(headers)` (exactly one header, a case-insensitive
+  scheme, the 8 KiB header and field caps, no control characters; `username()`, `password()`,
+  `Debug` shows neither) and `basic_auth::actix::basic_challenge(realm)` are public, and metrics
+  auth uses them. The challenge now carries `charset="UTF-8"` (RFC 7617 §2.1), so the metrics
+  scrape's `WWW-Authenticate` is `Basic realm="<realm>", charset="UTF-8"`. `metrics_auth::actix::
+  MetricsRealm` is `basic_auth::actix::BasicRealm`, and `MAX_AUTHORIZATION_HEADER_LEN`,
+  `MAX_USERNAME_LEN` and `MAX_PASSWORD_LEN` move to `basic_auth::actix`.
 - **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
   #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
   `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.
@@ -7439,6 +7474,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   at runtime.
 
 ### Fixed
+
+- **Client address resolution reads IPv4-mapped peers and hops as IPv4 (`aster_forge_utils`,
+  breaking, #748)** — on a dual-stack listener an IPv4 proxy arrives as `::ffff:10.0.0.5`, which
+  did not match a `10.0.0.0/8` entry: its `X-Forwarded-For` chain was ignored and every client
+  behind it resolved to the proxy, sharing one rate-limit bucket and backoff source.
+  `TrustedProxies::client_address` and `contains` now compare the peer and every hop with
+  `IpAddr::to_canonical()`, and `ClientAddress` always holds the canonical form. An entry inside
+  `::ffff:0:0/96` could then never match, so `TrustedProxies::parse` refuses it with the new
+  `TrustedProxyError::Ipv4Mapped { position }`: write it as IPv4. Nothing untrusted gained trust
+  before (the failure was closed).
 
 - **`aster_forge_webdav`: the actix body readers classify a transport overflow like the Axum
   adapter (#688)** — `ensure_empty_body` reported actix's `PayloadError::Overflow` as `ReadFailed`
