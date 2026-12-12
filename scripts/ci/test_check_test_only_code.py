@@ -295,7 +295,6 @@ FROZEN_PENDING = {
     ("crates/aster_forge_auth/src/mfa/totp.rs", "fn TotpSecret::code_for_time"),
     ("crates/aster_forge_auth/src/verification/migrations/names.rs", "const COLUMNS"),
     ("crates/aster_forge_auth/src/verification/migrations/names.rs", "const COOLDOWN_COLUMNS"),
-    ("crates/aster_forge_tasks/src/scheduled/migrations/names.rs", "const COLUMNS"),
 }
 
 
