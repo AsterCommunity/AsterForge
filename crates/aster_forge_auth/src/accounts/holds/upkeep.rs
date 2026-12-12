@@ -1,4 +1,4 @@
-//! The upkeep of the hold table (feature `flows`): the expired holds in the order the removal of
+//! The upkeep of the hold table (feature `accounts`): the expired holds in the order the removal of
 //! unactivated registrations frees names in, their lock and delete, and the deletion of
 //! placeholders.
 

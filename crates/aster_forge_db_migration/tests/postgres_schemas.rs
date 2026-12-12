@@ -6,6 +6,11 @@
 //! "permission denied". `testing::capture_schema` looks in the same schema. A single-schema
 //! database migrates into `public` as before. Needs `database-container-tests`.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test fixture tables: raw column types on purpose (#713)"
+)]
+
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db_migration::testing::capture_schema;

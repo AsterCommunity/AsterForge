@@ -24,10 +24,11 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             Some(Permission::Refused) => refused_by_product(AdminAction::Create),
             Some(Permission::Allowed) => create(new),
         },
-        (State::Absent, Event::AcceptInvitation) => accept_invitation(),
-        (State::Live(_) | State::Deleted(_), Event::Create { .. } | Event::AcceptInvitation) => {
+        (State::Live(_) | State::Deleted(_), Event::Create { .. }) => {
             refused(Reason::AccountExists)
         }
+        #[cfg(feature = "invitations")]
+        (state, Event::AcceptInvitation) => accept_invitation(state),
         (State::Live(live), Event::Administer(batch)) => admin::administer(live, batch),
         (State::Live(_), Event::Delete { name, allowed }) => match *allowed {
             None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
@@ -152,9 +153,14 @@ fn create<'a>(new: &'a NewAccount<'a>) -> Decision<'static, 'a> {
     })
 }
 
-/// An invitation's acceptance: the insert, assumed as every creation inserts, then the address
-/// proven (the invitee opened the link only the mail to it carried), audited.
-fn accept_invitation<'a>() -> Decision<'static, 'a> {
+/// An invitation's acceptance, from no account only: the insert, assumed as every creation
+/// inserts, then the address proven (the invitee opened the link only the mail to it carried),
+/// audited.
+#[cfg(feature = "invitations")]
+fn accept_invitation<'a>(state: State) -> Decision<'static, 'a> {
+    if state != State::Absent {
+        return refused(Reason::AccountExists);
+    }
     Decision::Next(Transition {
         state: State::Live(Live {
             status: AccountStatus::Active,

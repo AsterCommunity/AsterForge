@@ -4,22 +4,27 @@
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::flows::PasswordChange;
-use aster_forge_auth::mfa::{ImportedTotp, MfaSecretKeys, TotpImport, TotpImportSecret};
-use aster_forge_auth::sessions::{
-    BearerIssue, BearerSessions, PendingToken, Refresh, RefreshRefusal, Sessions,
-};
-use aster_forge_auth::sign_in::{
-    ContinuedLock, FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
+use aster_forge_auth::sessions::{BearerIssue, BearerSessions, Refresh, RefreshRefusal, Sessions};
+use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SignInLock};
+#[cfg(feature = "mfa")]
+use aster_forge_auth::{
+    mfa::{ImportedTotp, MfaSecretKeys, TotpImport, TotpImportSecret},
+    sessions::PendingToken,
+    sign_in::{ContinuedLock, SecondFactorInput, SignInDecision},
 };
 
 use aster_forge_auth::tokens::{AuthTokenPair, TokenLifetime};
+#[cfg(feature = "mfa")]
 use sea_orm_migration::SchemaManager;
 
-use super::admin::{LIFETIMES, budget, find_account, mfa, sessions, step};
+use super::admin::{LIFETIMES, complete, find_account, sessions};
+#[cfg(feature = "mfa")]
+use super::admin::{budget, mfa, step};
 use super::password::{CURRENT, NEW, change, change_by, proof, with_password};
 use super::reset::signs_in;
 use super::*;
 
+#[cfg(feature = "mfa")]
 /// Gives `id` an active TOTP factor, as a product's import writes one.
 pub(super) async fn with_totp(world: &World, id: i64) {
     let import = TotpImport::new(
@@ -46,18 +51,12 @@ async fn pair(world: &World, sessions: &Sessions, id: i64) -> AuthTokenPair {
         &find_account(world, id).await,
         PasskeyVerification::UserVerified,
     );
-    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("may sign in");
         };
-        let SignInDecision::Completed(signed_in) =
-            step(world, &store, pending, SecondFactorInput::None, &budget)
-                .await
-                .expect("second factor")
-        else {
-            panic!("both factors");
-        };
+        let signed_in = complete(world, pending).await;
         Ok::<_, AccountStoreError>(sessions.issue_in(signed_in, LIFETIMES).await?.1)
     })
     .await
@@ -71,18 +70,12 @@ async fn bearer(world: &World, sessions: &Sessions, id: i64) -> String {
         &find_account(world, id).await,
         PasskeyVerification::UserVerified,
     );
-    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("may sign in");
         };
-        let SignInDecision::Completed(signed_in) =
-            step(world, &store, pending, SecondFactorInput::None, &budget)
-                .await
-                .expect("second factor")
-        else {
-            panic!("both factors");
-        };
+        let signed_in = complete(world, pending).await;
         let lifetime = TokenLifetime::secs::<86_400>();
         Ok::<_, AccountStoreError>(
             match sessions
@@ -98,6 +91,7 @@ async fn bearer(world: &World, sessions: &Sessions, id: i64) -> String {
     .expect("bearer")
 }
 
+#[cfg(feature = "mfa")]
 /// A sign-in of `id` by a passkey without user verification, waiting for its TOTP code.
 async fn waiting(world: &World, id: i64) -> PendingToken {
     let factor = FirstFactor::passkey(
@@ -121,6 +115,7 @@ async fn waiting(world: &World, id: i64) -> PendingToken {
     .expect("pending")
 }
 
+#[cfg(feature = "mfa")]
 /// Whether the waiting sign-in `token` may still continue.
 async fn continues(world: &World, sessions: &Sessions, token: &PendingToken) -> bool {
     let Some(found) = sessions
@@ -152,12 +147,16 @@ pub(super) async fn a_change_ends_every_other_way_in(backend: Backend) {
     let world = world(db).await;
     seed(&world.db, 35, "proven", "active").await;
     with_password(&world, 35).await;
+    // With second factors, a sign-in waiting for its code is one more way in.
+    #[cfg(feature = "mfa")]
     with_totp(&world, 35).await;
     let sessions = sessions(&world).await;
     let this = pair(&world, &sessions, 35).await;
     let launcher = bearer(&world, &sessions, 35).await;
+    #[cfg(feature = "mfa")]
     let code_asked = waiting(&world, 35).await;
     assert!(sessions.bearer(&launcher).await.expect("bearer").is_some());
+    #[cfg(feature = "mfa")]
     assert!(continues(&world, &sessions, &code_asked).await, "before");
     let (flows, _worker) = world.flows();
     let PasswordChange::Changed(issued) =
@@ -186,6 +185,7 @@ pub(super) async fn a_change_ends_every_other_way_in(backend: Backend) {
         unrevoked, 1,
         "every other row of both kinds is revoked, not only outdated"
     );
+    #[cfg(feature = "mfa")]
     assert!(
         !continues(&world, &sessions, &code_asked).await,
         "the sign-in waiting for its code must start again"

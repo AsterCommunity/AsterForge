@@ -15,6 +15,18 @@ use super::admin::{budget, find_account, mfa, notices, sessions};
 use super::email_change::signed_in;
 use super::*;
 
+/// Every email-code case, boxed where it is built (as a `contract.rs` group).
+pub(super) fn cases(backend: Backend) -> std::pin::Pin<Box<impl Future<Output = ()>>> {
+    Box::pin(async move {
+        Box::pin(a_code_signs_in_and_proves_an_assumed_address(backend)).await;
+        Box::pin(codes_go_only_to_vouched_addresses(backend)).await;
+        Box::pin(a_registration_factor_needs_the_second_factor(backend)).await;
+        Box::pin(the_allowances_and_attempts_hold(backend)).await;
+        Box::pin(a_code_to_a_former_address_is_refused(backend)).await;
+        Box::pin(email_codes_answers_belong_to_their_sign_in(backend)).await;
+    })
+}
+
 /// Email codes are a second factor of `id`, by the product's word.
 fn use_email_codes(world: &World, id: i64) {
     world

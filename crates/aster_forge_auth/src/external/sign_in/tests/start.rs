@@ -105,3 +105,31 @@ pub(super) async fn the_started_cookie_is_forges_and_each_start_names_its_own(ba
     world.db.clone().close().await.expect("close");
     database.cleanup().await;
 }
+
+/// `Debug` of the flows and their stores names the parts and nothing they hold, for hooks without
+/// `Debug` (#708): a product type holding them derives it.
+pub(super) async fn debug_shows_no_state(backend: Backend) {
+    #[derive(Debug)]
+    #[expect(dead_code, reason = "a product type its derived `Debug` reads")]
+    struct Kernel {
+        stores: ExternalStores,
+        flows: ExternalFlows<Product>,
+    }
+    let (database, db) = backend.open().await;
+    let world = world_on(db).await;
+    let kernel = Kernel {
+        stores: world.flows.stores.clone(),
+        flows: world.flows.clone(),
+    };
+    let stores = "ExternalStores { identities: ExternalIdentityStore { .. }, \
+                  flows: ExternalAuthFlowStore { .. } }";
+    assert_eq!(
+        format!("{kernel:?}"),
+        format!(
+            "Kernel {{ stores: {stores}, flows: ExternalFlows {{ stores: {stores}, \
+             accounts: AccountFlows {{ .. }}, .. }} }}"
+        )
+    );
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}

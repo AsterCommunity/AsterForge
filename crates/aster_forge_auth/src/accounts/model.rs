@@ -82,7 +82,6 @@ impl EmailStanding {
 #[derive(Clone, Copy)]
 pub(crate) enum RowStanding {
     /// A registration awaiting activation: its window ends this long after the name's claim.
-    #[cfg(feature = "flows")]
     AwaitingActivation(crate::shared::setting::RegistrationWindow),
     /// Assumed.
     Assumed,
@@ -91,7 +90,6 @@ pub(crate) enum RowStanding {
 impl From<RowStanding> for EmailStanding {
     fn from(standing: RowStanding) -> Self {
         match standing {
-            #[cfg(feature = "flows")]
             RowStanding::AwaitingActivation(_) => Self::AwaitingActivation,
             RowStanding::Assumed => Self::Assumed,
         }
@@ -99,7 +97,7 @@ impl From<RowStanding> for EmailStanding {
 }
 
 /// A new account an administrator or the server's command line creates, assumed
-/// (`AccountFlows::create_account_in`, feature `flows`). A registration goes through
+/// (`AccountFlows::create_account_in`, feature `accounts`). A registration goes through
 /// `AccountFlows::register_in`, which also chooses whether it awaits activation. The store
 /// generates its id and public id. `Debug` hides the address and the hash.
 #[derive(Clone, Copy, Debug)]

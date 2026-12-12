@@ -252,7 +252,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
         let ready = ready_on(conn, &world.clock).await;
         let accounts = AccountStore::connect(&ready, ()).expect("accounts");
         let (flows, _worker) = AccountFlows::new(
-            flow_stores(&ready, conn),
+            flow_stores(&ready, conn, &world.second_factors),
             world.credentials.clone(),
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
