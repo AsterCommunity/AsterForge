@@ -13,6 +13,7 @@ pub(super) mod dispatch;
 pub(super) mod ensure;
 pub(super) mod execution;
 pub(super) mod heartbeat;
+pub(super) mod kind;
 pub(super) mod lease;
 pub(super) mod lifecycle;
 pub(super) mod registry;
