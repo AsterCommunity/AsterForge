@@ -60,11 +60,21 @@ impl PasswordReset {
     }
 }
 
+/// What a password reset did with what gives access without a sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetCredentials {
+    /// Kept: the address was proven.
+    Kept,
+    /// Removed (the address was not proven): the product's
+    /// `AccountHooks::remove_credentials_in` ran.
+    Removed,
+}
+
 /// A completed password reset.
 #[derive(Debug)]
 pub struct ResetDone {
     first_factor: FirstFactor,
-    credentials_removed: bool,
+    credentials: ResetCredentials,
 }
 
 impl ResetDone {
@@ -79,11 +89,10 @@ impl ResetDone {
         self.first_factor
     }
 
-    /// Whether the reset removed what gave access without a sign-in (the address was not
-    /// proven): the product's `AccountHooks::remove_credentials_in` ran.
+    /// Whether the reset kept or removed what gives access without a sign-in.
     #[must_use]
-    pub const fn credentials_removed(&self) -> bool {
-        self.credentials_removed
+    pub const fn credentials(&self) -> ResetCredentials {
+        self.credentials
     }
 }
 
@@ -313,7 +322,11 @@ impl<H: AccountHooks> Inner<H> {
         {
             return self.refuse_reset(held, &account, context).await;
         }
-        let credentials_removed = !account.standing().is_proven();
+        let credentials = if account.standing().is_proven() {
+            ResetCredentials::Kept
+        } else {
+            ResetCredentials::Removed
+        };
         self.accounts
             .reset_password_in(&mut held, hash)
             .await
@@ -352,11 +365,11 @@ impl<H: AccountHooks> Inner<H> {
             .await
             .map_err(FlowError::from)?;
         let identity = token.advance::<Identity>();
-        self.finish_reset_in(identity.auth(), &account, credentials_removed, context)
+        self.finish_reset_in(identity.auth(), &account, credentials, context)
             .await?;
         Ok(Steps::Done(ResetDone {
             first_factor: FirstFactor::after_reset(&account),
-            credentials_removed,
+            credentials,
         }))
     }
 
@@ -367,10 +380,10 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         txn: &AuthTxn<'_, Identity>,
         account: &Account,
-        credentials_removed: bool,
+        credentials: ResetCredentials,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
-        if credentials_removed {
+        if credentials == ResetCredentials::Removed {
             // Forge's credentials of the account first: its external identities.
             #[cfg(feature = "external")]
             crate::external::store::delete_account_identities_in(txn).await?;
@@ -381,7 +394,7 @@ impl<H: AccountHooks> Inner<H> {
         }
         // Every reset: the product's own pending changes go too.
         self.hooks
-            .account_recovered_in(txn.transaction(), account, credentials_removed)
+            .account_recovered_in(txn.transaction(), account, credentials)
             .await
             .map_err(FlowError::Hook)?;
         let key = fresh_key(AccountEvent::PasswordReset.as_str())?;
@@ -403,7 +416,7 @@ impl<H: AccountHooks> Inner<H> {
             context,
         )
         .await?;
-        if credentials_removed {
+        if credentials == ResetCredentials::Removed {
             self.record_event_in(txn, account, AccountEvent::CredentialsRemoved, context)
                 .await?;
         }

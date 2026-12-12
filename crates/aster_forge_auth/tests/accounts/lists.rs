@@ -5,7 +5,7 @@
 use aster_forge_api::SortOrder;
 use aster_forge_auth::accounts::{
     AccountFilter, AccountLabel, AccountOrder, AccountPageQuery, AccountScope, AccountSearch,
-    AccountSortKey, DeletedCursor, StandingKind,
+    AccountSortKey, DeletedCursor, DeletedEntry, StandingKind,
 };
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, QuerySelect as _};
 
@@ -464,15 +464,14 @@ pub(super) async fn deleted_accounts_page_and_label(backend: Backend) {
         pages += 1;
         assert!(pages <= 10, "the cursor moves on: {seen:?}");
         let page = store
-            .page_deleted_in(&db, 1, cursor.as_ref())
+            .page_deleted(1, cursor.as_ref())
             .await
             .expect("deleted page");
         assert_eq!(page.total, 4, "three here and the one `seven` deleted");
-        seen.extend(
-            page.items
-                .iter()
-                .map(aster_forge_auth::accounts::DeletedAccount::id),
-        );
+        seen.extend(page.items.iter().map(|entry| match entry {
+            DeletedEntry::Account(account) => account.id(),
+            DeletedEntry::Unreadable(row) => panic!("every row reads: {row:?}"),
+        }));
         match page.next_cursor {
             Some(next) => cursor = Some(next),
             None => break,

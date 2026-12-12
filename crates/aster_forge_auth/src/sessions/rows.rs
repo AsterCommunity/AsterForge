@@ -40,7 +40,7 @@ pub(super) fn restriction_of(name: &str) -> Option<Restriction> {
 /// review).
 pub(super) const fn restriction_for(account: &Account) -> Restriction {
     crate::accounts::lifecycle::restriction(
-        account.must_change_password(),
+        account.password,
         crate::accounts::lifecycle::AccessReview::of(account),
     )
 }

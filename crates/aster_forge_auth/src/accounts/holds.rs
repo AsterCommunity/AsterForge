@@ -31,6 +31,9 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 use super::error::{AccountStoreError, Result};
 
 mod entity;
+/// The schema test's view of the table (`rows/tests.rs`).
+#[cfg(all(test, feature = "migrations"))]
+pub(super) mod tests;
 pub(super) mod upkeep;
 
 use entity::{Column, Entity, Model};
@@ -38,15 +41,6 @@ use entity::{Column, Entity, Model};
 /// The hold table, for the accounts domain's verified set.
 pub(super) fn tables() -> Vec<TableSpec> {
     vec![TableSpec::of::<Entity>()]
-}
-
-/// The hold table as the migrated schema has it, for the accounts domain's schema test.
-#[cfg(all(test, feature = "migrations"))]
-pub(super) fn entity_table() -> aster_forge_db_migration::testing::EntityTable {
-    use super::migrations::names;
-    aster_forge_db_migration::testing::EntityTable::of::<Entity>()
-        .index(names::HELD_UNTIL_INDEX, &[names::HELD_UNTIL])
-        .binary_key(names::HOLD_USERNAME)
 }
 
 /// What a claim found.

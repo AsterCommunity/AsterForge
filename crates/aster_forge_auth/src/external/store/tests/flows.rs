@@ -120,14 +120,21 @@ async fn consumed_origin(
         .expect("live")
 }
 
-/// Creates the pending flow `flow` from `origin`; with `roll_back`, the transaction then rolls
-/// back (returning [`ExternalAuthStoreError::Clock`]).
+/// How a test transaction ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Then {
+    Commit,
+    /// Rolled back, returning [`ExternalAuthStoreError::Clock`].
+    RollBack,
+}
+
+/// Creates the pending flow `flow` from `origin`, then ends the transaction as `then` says.
 async fn insert_pending(
     db: &DatabaseConnection,
     store: &ExternalAuthFlowStore,
     origin: &LoginFlow,
     flow: &FlowHash,
-    roll_back: bool,
+    then: Then,
 ) -> Outcome<PendingFlow> {
     let (namespace, subject) = (
         IdentityNamespace::new("https://github.com").expect("namespace"),
@@ -150,7 +157,7 @@ async fn insert_pending(
                 ttl(PENDING_TTL),
             )
             .await?;
-        if roll_back {
+        if then == Then::RollBack {
             return Err(ExternalAuthStoreError::Clock);
         }
         Ok(created)
@@ -166,7 +173,7 @@ pub(super) async fn pending_flow(
 ) -> (FlowHash, PendingFlow) {
     let origin = consumed_origin(db, store, token).await;
     let flow = FlowHash::of(token);
-    let pending = insert_pending(db, store, &origin, &flow, false).await;
+    let pending = insert_pending(db, store, &origin, &flow, Then::Commit).await;
     (flow, pending.expect("pending flow"))
 }
 

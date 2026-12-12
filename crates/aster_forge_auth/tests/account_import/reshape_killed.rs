@@ -13,14 +13,22 @@ use super::*;
 
 /// Every pause point of the adoption, in order, and whether it lies in the reshape (the account
 /// import's migration is recorded by then).
-const STEPS: [(&str, bool); 6] = [
-    ("account_import.emptied", false),
-    ("account_import.copied", false),
-    ("account_import.committed", false),
-    ("account_reshape.columns_dropped", true),
-    ("account_reshape.checks_off", true),
-    ("account_reshape.counter_dropped", true),
+const STEPS: [(&str, Import); 6] = [
+    ("account_import.emptied", Import::Pending),
+    ("account_import.copied", Import::Pending),
+    ("account_import.committed", Import::Pending),
+    ("account_reshape.columns_dropped", Import::Recorded),
+    ("account_reshape.checks_off", Import::Recorded),
+    ("account_reshape.counter_dropped", Import::Recorded),
 ];
+
+/// Whether the import's migration was recorded when the kill came (it was, for a kill in the
+/// reshape).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Import {
+    Pending,
+    Recorded,
+}
 
 /// One connection, as a product migration runs on: on `SQLite` with foreign key enforcement
 /// off, as `run_product_migrations` runs it.
@@ -33,9 +41,9 @@ async fn migration_connection(database: &TestDatabase) -> DatabaseConnection {
 }
 
 /// The adoption's two migrations, the first skipped when recorded.
-async fn adopt(db: &DatabaseConnection, import_recorded: bool) {
+async fn adopt(db: &DatabaseConnection, recorded: Import) {
     let manager = SchemaManager::new(db);
-    if !import_recorded {
+    if recorded == Import::Pending {
         import(Shape::Drive)
             .run(&manager)
             .await
@@ -88,13 +96,13 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
         create_children(&db).await;
         seed_family(&db).await;
         let migration = migration_connection(&database).await;
-        adopt(&migration, false).await;
+        adopt(&migration, Import::Pending).await;
         migration.close().await.expect("close");
         let schema = adopted_schema(&db).await;
         close(database, db).await;
         schema
     };
-    for (step, in_reshape) in STEPS {
+    for (step, recorded) in STEPS {
         let (database, db) = open(backend, Shape::Drive).await;
         if step == "account_reshape.checks_off"
             && db.get_database_backend() != sea_orm::DatabaseBackend::MySql
@@ -107,7 +115,7 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
         let migration = migration_connection(&database).await;
 
         let task_db = migration.clone();
-        killed_at(step, async move { adopt(&task_db, false).await }).await;
+        killed_at(step, async move { adopt(&task_db, Import::Pending).await }).await;
         // The killed transaction's rollback goes out with the connection's next statement.
         assert_eq!(
             scalar::<String>(&migration, "SELECT 'flushed'")
@@ -118,7 +126,7 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
 
         // Before the import's migration is recorded the old version starts: its users still have
         // their passwords, and it renames one.
-        let old_version_ran = !in_reshape;
+        let old_version_ran = recorded == Import::Pending;
         if old_version_ran {
             assert_eq!(
                 scalar::<String>(
@@ -135,7 +143,7 @@ pub(super) async fn an_adoption_killed_at_any_step_completes(backend: Backend) {
             )
             .await;
         }
-        adopt(&migration, in_reshape).await;
+        adopt(&migration, recorded).await;
         let expected_name = if old_version_ran { "annie" } else { "anna" };
         assert_eq!(
             outcome(&db).await,

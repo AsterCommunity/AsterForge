@@ -33,6 +33,7 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::{TransactionRef, with_transaction};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_external_auth::flow::EmailVerification::{self, Unverified, Verified};
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::net::TrustedProxies;
@@ -275,7 +276,7 @@ impl AccountHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _account: &Account,
-        _credentials_removed: bool,
+        _credentials: crate::flows::ResetCredentials,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
         Ok(())
@@ -639,15 +640,15 @@ fn cookie_header(values: &[&str]) -> String {
         .join("; ")
 }
 
-fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
+fn profile(
+    subject: &str,
+    email: Option<&str>,
+    verification: EmailVerification,
+) -> ExternalAuthProfile {
     let mut profile =
         ExternalAuthProfile::new("https://idp.example".to_owned(), subject.to_owned());
     profile.email = email.map(str::to_owned);
-    profile.email_verification = if verified {
-        aster_forge_external_auth::flow::EmailVerification::Verified
-    } else {
-        aster_forge_external_auth::flow::EmailVerification::Unverified
-    };
+    profile.email_verification = verification;
     profile.display_name = Some("Alice Example".to_owned());
     profile.preferred_username = Some("alice".to_owned());
     profile
@@ -748,7 +749,7 @@ async fn pending_email_of(world: &World, subject: &str) -> Option<String> {
 async fn a_vouched_address_creates_the_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let signed = finish(&world, &profile("s1", Some("Alice@Mail.example"), true)).await;
+    let signed = finish(&world, &profile("s1", Some("Alice@Mail.example"), Verified)).await;
     assert!(matches!(
         signed,
         ExternalSignIn::SignedIn { how: SignedInHow::Created, ref return_path, .. } if return_path == "/home"
@@ -765,105 +766,17 @@ async fn a_vouched_address_creates_the_account(backend: Backend) {
         [(account.id(), Some("Alice Example".to_owned()))]
     );
     assert!(matches!(
-        finish(&world, &profile("s1", Some("alice@mail.example"), true)).await,
+        finish(&world, &profile("s1", Some("alice@mail.example"), Verified)).await,
         ExternalSignIn::SignedIn {
             how: SignedInHow::Linked,
             ..
         }
     ));
-    let _created = finish(&world, &profile("s2", Some("bob@corp.example"), true)).await;
+    let _created = finish(&world, &profile("s2", Some("bob@corp.example"), Verified)).await;
     assert!(matches!(
         account_by(&world, "bob@corp.example").await.standing(),
         EmailStanding::Proven { .. }
     ));
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// No address, an unverified one, a Microsoft or QQ "verified" one, or creation after mail: the
-/// mail step, which keeps only an address the provider vouches for. An address an account has:
-/// sign in to link. Outside the domain list or
-/// registration closed: refused. Nothing is created or linked in any of these.
-async fn a_new_identity_is_judged(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let world = world_on(db).await;
-    let verify =
-        |signed: &ExternalSignIn| matches!(signed, ExternalSignIn::VerificationRequired { .. });
-    assert!(verify(&finish(&world, &profile("n1", None, false)).await));
-    assert!(verify(
-        &finish(&world, &profile("n2", Some("n2@mail.example"), false)).await
-    ));
-    set_policy(&world, |policy| {
-        policy.kind = ExternalAuthProviderKind::Microsoft;
-    });
-    assert!(verify(
-        &finish(&world, &profile("n3", Some("n3@mail.example"), true)).await
-    ));
-    assert_eq!(
-        pending_email_of(&world, "n3").await,
-        None,
-        "m2: the raw verified flag is never kept"
-    );
-    assert!(verify(
-        &finish(&world, &profile("n3a", Some("n3a@corp.example"), true)).await
-    ));
-    assert_eq!(
-        pending_email_of(&world, "n3a").await,
-        None,
-        "m2: not in an authoritative domain either, without a trusted tenant's member"
-    );
-    set_policy(&world, |policy| policy.kind = ExternalAuthProviderKind::Qq);
-    assert!(verify(
-        &finish(&world, &profile("n3q", Some("n3q@mail.example"), true)).await
-    ));
-    assert_eq!(
-        pending_email_of(&world, "n3q").await,
-        None,
-        "QQ never verifies"
-    );
-    set_policy(&world, |policy| {
-        policy.kind = ExternalAuthProviderKind::Oidc;
-        policy.account_creation = AccountCreation::AfterMailConfirmation;
-    });
-    assert!(verify(
-        &finish(&world, &profile("n4", Some("n4@mail.example"), true)).await
-    ));
-    assert_eq!(
-        pending_email_of(&world, "n4").await.as_deref(),
-        Some("n4@mail.example"),
-        "a vouched address is kept"
-    );
-    set_policy(&world, |policy| {
-        policy.account_creation = AccountCreation::Immediate;
-    });
-    assert!(matches!(
-        finish(&world, &profile("n5", Some("user5@example.com"), true)).await,
-        ExternalSignIn::SignInToLink { .. }
-    ));
-    assert_eq!(links_of(&world, "n5").await, 0, "O46: nothing is linked");
-    set_policy(&world, |policy| {
-        policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
-    });
-    assert!(matches!(
-        finish(&world, &profile("n8", Some("n8@mail.example"), true)).await,
-        ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
-    ));
-    set_policy(&world, |policy| {
-        policy.allowed_domains = None;
-        policy.registration_open = false;
-    });
-    assert!(matches!(
-        finish(&world, &profile("n7", Some("n7@mail.example"), true)).await,
-        ExternalSignIn::Rejected(ExternalRejection::RegistrationClosed)
-    ));
-    assert!(world.product.0.created.lock().expect("created").is_empty());
-    for subject in ["n1", "n2", "n3", "n4", "n5", "n7", "n8"] {
-        assert_eq!(
-            links_of(&world, subject).await,
-            0,
-            "{subject}: nothing linked"
-        );
-    }
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -874,12 +787,12 @@ async fn a_new_identity_is_judged(backend: Backend) {
 async fn a_linked_identity_is_judged(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await;
     let carol = account_by(&world, "carol@mail.example").await;
     assert_eq!(carol.standing(), EmailStanding::Assumed);
     assert!(
         matches!(
-            finish(&world, &profile("l1", None, false)).await,
+            finish(&world, &profile("l1", None, Unverified)).await,
             ExternalSignIn::SignedIn {
                 how: SignedInHow::Linked,
                 ..
@@ -891,11 +804,11 @@ async fn a_linked_identity_is_judged(backend: Backend) {
         policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
     });
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+        finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await,
         ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
     ));
     set_policy(&world, |policy| policy.allowed_domains = None);
-    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await;
     assert_eq!(
         account_by(&world, "carol@mail.example").await.standing(),
         EmailStanding::Assumed,
@@ -904,13 +817,13 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     set_policy(&world, |policy| {
         policy.authoritative_domains = vec!["mail.example".to_owned()];
     });
-    let _signed = finish(&world, &profile("l1", Some("carla@mail.example"), true)).await;
+    let _signed = finish(&world, &profile("l1", Some("carla@mail.example"), Verified)).await;
     assert_eq!(
         account_by(&world, "carol@mail.example").await.standing(),
         EmailStanding::Assumed,
         "O50: an authoritative claim of another address proves nothing"
     );
-    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await;
     assert!(
         matches!(
             account_by(&world, "carol@mail.example").await.standing(),
@@ -924,7 +837,7 @@ async fn a_linked_identity_is_judged(backend: Backend) {
             .flows
             .finish_callback(
                 other,
-                &profile("l1", Some("carol@mail.example"), true),
+                &profile("l1", Some("carol@mail.example"), Verified),
                 &"callback"
             )
             .await
@@ -934,7 +847,7 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     ));
     set_policy(&world, |policy| policy.enabled = false);
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+        finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await,
         ExternalSignIn::Rejected(ExternalRejection::ProviderUnavailable)
     ));
     world.db.close().await.expect("close");
@@ -944,7 +857,7 @@ async fn a_linked_identity_is_judged(backend: Backend) {
 async fn contract(backend: Backend) {
     Box::pin(start::debug_shows_no_state(backend)).await;
     Box::pin(a_vouched_address_creates_the_account(backend)).await;
-    Box::pin(a_new_identity_is_judged(backend)).await;
+    Box::pin(judged::a_new_identity_is_judged(backend)).await;
     Box::pin(a_linked_identity_is_judged(backend)).await;
     Box::pin(judged::a_linked_identity_of_an_unavailable_account_is_refused(backend)).await;
     Box::pin(callback::a_callback_is_taken_once_in_its_browser(backend)).await;

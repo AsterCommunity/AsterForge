@@ -210,14 +210,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             key: &key,
         });
         self.inner
-            .queue_mail_and_audit(
-                held,
-                &notice,
-                AccountEvent::IdentityLinked,
-                false,
-                context,
-                None,
-            )
+            .queue_mail_and_audit(held, &notice, AccountEvent::IdentityLinked, context, None)
             .await
     }
 }

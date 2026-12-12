@@ -27,20 +27,6 @@ pub(crate) mod identities {
     pub(crate) const UPDATED_AT: &str = "updated_at";
     /// Last sign-in column.
     pub(crate) const LAST_LOGIN_AT: &str = "last_login_at";
-    /// Every column, in table order.
-    #[cfg(test)]
-    pub(crate) const COLUMNS: &[&str] = &[
-        ID,
-        ACCOUNT_ID,
-        PROVIDER_ID,
-        IDENTITY_NAMESPACE,
-        SUBJECT,
-        EMAIL_SNAPSHOT,
-        DISPLAY_NAME_SNAPSHOT,
-        CREATED_AT,
-        UPDATED_AT,
-        LAST_LOGIN_AT,
-    ];
     /// Unique index: the identity key.
     pub(crate) const NAMESPACE_SUBJECT_INDEX: &str =
         "idx_aster_forge_external_auth_identities_namespace_subject";
@@ -79,20 +65,6 @@ pub(crate) mod login_flows {
     pub(crate) const EXPIRES_AT: &str = "expires_at";
     /// Consumption time column.
     pub(crate) const CONSUMED_AT: &str = "consumed_at";
-    /// Every column, in table order.
-    #[cfg(test)]
-    pub(crate) const COLUMNS: &[&str] = &[
-        STATE_HASH,
-        BROWSER_BINDING_HASH,
-        PROVIDER_ID,
-        NONCE,
-        PKCE_VERIFIER,
-        REDIRECT_URI,
-        RETURN_PATH,
-        CREATED_AT,
-        EXPIRES_AT,
-        CONSUMED_AT,
-    ];
     /// Index for expiry cleanup.
     pub(crate) const EXPIRES_AT_INDEX: &str =
         "idx_aster_forge_external_auth_login_flows_expires_at";
@@ -126,22 +98,6 @@ pub(crate) mod pending_flows {
     pub(crate) const EXPIRES_AT: &str = "expires_at";
     /// Consumption time column.
     pub(crate) const CONSUMED_AT: &str = "consumed_at";
-    /// Every column, in table order.
-    #[cfg(test)]
-    pub(crate) const COLUMNS: &[&str] = &[
-        FLOW_HASH,
-        BROWSER_BINDING_HASH,
-        PROVIDER_ID,
-        IDENTITY_NAMESPACE,
-        SUBJECT,
-        PROVIDER_EMAIL,
-        DISPLAY_NAME,
-        PREFERRED_USERNAME,
-        RETURN_PATH,
-        CREATED_AT,
-        EXPIRES_AT,
-        CONSUMED_AT,
-    ];
     /// Index for expiry cleanup.
     pub(crate) const EXPIRES_AT_INDEX: &str =
         "idx_aster_forge_external_auth_pending_flows_expires_at";

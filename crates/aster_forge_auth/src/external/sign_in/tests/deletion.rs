@@ -10,8 +10,8 @@ use crate::sessions::{Actor, AdminLock, Recency};
 async fn a_deletion_removes_the_accounts_identities(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _rita = finish(&world, &profile("r1", Some("rita@mail.example"), true)).await;
-    let _sam = finish(&world, &profile("s1", Some("sam@mail.example"), true)).await;
+    let _rita = finish(&world, &profile("r1", Some("rita@mail.example"), Verified)).await;
+    let _sam = finish(&world, &profile("s1", Some("sam@mail.example"), Verified)).await;
     let rita = account_by(&world, "rita@mail.example").await;
     assert_eq!(
         (links_of(&world, "r1").await, links_of(&world, "s1").await),

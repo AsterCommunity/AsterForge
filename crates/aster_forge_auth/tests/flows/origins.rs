@@ -13,7 +13,7 @@ use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 use super::admin::sessions;
 use super::email_change::{pending_of, signed_in};
 use super::product_hooks::{ORIGIN, OTHER_ORIGIN, origin_of};
-use super::registration::{NotRegistered, PASSWORD, register_as};
+use super::registration::{NotRegistered, PASSWORD, Product, register_as};
 use super::worker::profile_locks_reach;
 use super::*;
 use aster_forge_utils::net::Scheme;
@@ -264,7 +264,7 @@ pub(super) async fn no_origin_refuses_every_link_and_writes_nothing() {
     );
     for address in ["alice@example.com", "user1@example.com"] {
         assert!(matches!(
-            register_as(&world, &flows, "alice", address, false).await,
+            register_as(&world, &flows, "alice", address, Product::Commits).await,
             Err(NotRegistered::Flow(FlowError::NoPublicOrigin))
         ));
     }

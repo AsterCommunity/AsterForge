@@ -110,40 +110,6 @@ ALLOWED: dict[tuple[str, str], str] = {
 # (file, site) -> why it is still there and the issue that removes it. Frozen: only shrinks
 # (test_check_test_only_code.py holds the set this table started with).
 PENDING: dict[tuple[str, str], str] = {
-    # aster_forge_auth: the test-only items of the public API audit (#612).
-    ("crates/aster_forge_auth/src/accounts/first_account.rs", "fn entity_table"): (
-        "auth: a migration test's entity table, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/accounts/holds.rs", "fn entity_table"): (
-        "auth: a migration test's entity table, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/credentials/password.rs", "fn PasswordHashRuntime::budget_for_tests"): (
-        "auth: the hashing budget read back by tests; prove it from outside (#612, item 1)"
-    ),
-    ("crates/aster_forge_auth/src/external/store/migrations/names.rs", "const login_flows::COLUMNS"): (
-        "auth: the column list a migration test pins, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/external/store/migrations/names.rs", "const identities::COLUMNS"): (
-        "auth: the column list a migration test pins, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/external/store/migrations/names.rs", "const pending_flows::COLUMNS"): (
-        "auth: the column list a migration test pins, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/mfa/migrations/names.rs", "const RECOVERY_COLUMNS"): (
-        "auth: the column list a migration test pins, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/mfa/migrations/names.rs", "const TOTP_COLUMNS"): (
-        "auth: the column list a migration test pins, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/mfa/totp.rs", "fn TotpSecret::code_for_time"): (
-        "auth: a TOTP code for a chosen time, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/verification/migrations/names.rs", "const COLUMNS"): (
-        "auth: the column list a migration test pins, moves into the test module (#612)"
-    ),
-    ("crates/aster_forge_auth/src/verification/migrations/names.rs", "const COOLDOWN_COLUMNS"): (
-        "auth: the column list a migration test pins, moves into the test module (#612)"
-    ),
 }
 
 

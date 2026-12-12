@@ -46,7 +46,7 @@ async fn create(
     recency: Recency,
     username: &str,
     email: &str,
-    must_change_password: bool,
+    due: PasswordChangeDue,
 ) -> Result<Made, FlowError<HookFailed>> {
     let username = UsernamePolicy::ASCII_4_TO_16
         .parse(username)
@@ -60,7 +60,7 @@ async fn create(
             password: &aster_forge_auth::accounts::test_support::new_password_hash(
                 password.clone(),
             ),
-            must_change_password,
+            must_change_password: due == PasswordChangeDue::Required,
         };
         Ok::<_, FlowError<HookFailed>>(
             match flows
@@ -136,7 +136,7 @@ async fn the_command_line_creates_an_assumed_account(backend: Backend) {
         Recency::Any,
         "carol",
         "carol@example.com",
-        true,
+        PasswordChangeDue::Required,
     )
     .await
     .expect("created") else {
@@ -178,7 +178,7 @@ async fn the_command_line_creates_an_assumed_account(backend: Backend) {
         Recency::Any,
         "dave",
         "dave@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("created") else {
@@ -207,7 +207,7 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
         Recency::Any,
         "carol",
         "carol@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("created") else {
@@ -233,7 +233,7 @@ async fn the_administrator_is_judged_and_audited(backend: Backend) {
         Recency::Any,
         "dave",
         "dave@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("answered");
@@ -286,7 +286,7 @@ async fn the_product_chooses_the_recency_of_the_sign_in(backend: Backend) {
         Recency::Recent,
         "carol",
         "carol@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("created");
@@ -300,7 +300,7 @@ async fn the_product_chooses_the_recency_of_the_sign_in(backend: Backend) {
         Recency::Recent,
         "dave",
         "dave@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("answered");
@@ -318,7 +318,7 @@ async fn the_product_chooses_the_recency_of_the_sign_in(backend: Backend) {
         Recency::Any,
         "dave",
         "dave@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("created");
@@ -349,7 +349,7 @@ async fn the_product_decides_who_may_create(backend: Backend) {
         Recency::Any,
         "carol",
         "carol@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("answered");
@@ -373,7 +373,7 @@ async fn the_product_decides_who_may_create(backend: Backend) {
         Recency::Any,
         "dave",
         "dave@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("answered");
@@ -402,7 +402,7 @@ async fn the_product_decides_who_may_create(backend: Backend) {
         Recency::Any,
         "carol",
         "carol@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("created");
@@ -449,7 +449,7 @@ async fn password_sign_in_off_refuses_a_creation(backend: Backend) {
         Recency::Any,
         "carol",
         "carol@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await;
     assert!(matches!(refused, Err(FlowError::Disabled)), "{refused:?}");
@@ -474,7 +474,7 @@ async fn a_refused_creation_writes_no_account(backend: Backend) {
         Recency::Any,
         "user9",
         "other@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("answered");
@@ -486,7 +486,7 @@ async fn a_refused_creation_writes_no_account(backend: Backend) {
         Recency::Any,
         "carol",
         "user9@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await
     .expect("answered");
@@ -504,7 +504,7 @@ async fn a_refused_creation_writes_no_account(backend: Backend) {
         Recency::Any,
         "dave",
         "dave@example.com",
-        false,
+        PasswordChangeDue::Waived,
     )
     .await;
     assert!(matches!(failed, Err(FlowError::Hook(_))), "{failed:?}");

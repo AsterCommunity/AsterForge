@@ -106,7 +106,10 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
     let codes = enrol!(store, &db, ALICE, |held| store
         .replace_recovery_codes_in(held, RecoveryCodeCount::new::<3>()))
     .expect("codes");
-    exactly_one_winner(&database, &db, &store, codes.codes()[0], true).await;
+    exactly_one_winner(&database, &db, &store, codes.codes()[0], |code| {
+        SecondFactorInput::RecoveryCode(code)
+    })
+    .await;
     assert_eq!(
         store
             .status(ALICE)
@@ -249,11 +252,13 @@ pub(super) async fn a_rolled_back_check_spends_nothing(backend: Backend) {
                 check_in(&store, auth, &first, &budget, input).await?,
                 SecondFactorOutcome::Accepted
             );
-            Err::<(), _>(MfaStoreError::Clock)
+            Err::<(), _>(MfaStoreError::Clock(
+                aster_forge_utils::time::TimestampProblem::AfterYear9999,
+            ))
         })
         .await
         .expect_err("rolled back");
-        assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
+        assert!(matches!(error, MfaStoreError::Clock(_)), "{error:?}");
     }
     assert_eq!(
         verify(&db, &store, ALICE, &budget, &code).await,
@@ -313,11 +318,13 @@ pub(super) async fn auth_transactions_commit_or_roll_back(backend: Backend) {
         .await?;
         assert_eq!(used, SecondFactorOutcome::Accepted);
         // A later failure: the transaction rolls back.
-        Err::<(), _>(MfaStoreError::Clock)
+        Err::<(), _>(MfaStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999,
+        ))
     })
     .await
     .expect_err("the callback failed");
-    assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
+    assert!(matches!(error, MfaStoreError::Clock(_)), "{error:?}");
     assert_eq!(
         use_code(&db, &store, ALICE, &budget, &recovery).await,
         SecondFactorOutcome::Accepted,

@@ -11,7 +11,7 @@ use sea_orm::{
 use super::super::cleanup::delete_fenced;
 use super::super::error::{Result, VerificationStoreError};
 use super::super::expiry::ExpiredRows;
-use super::{VerificationTokenStore, clock_error, database, token};
+use super::{VerificationTokenStore, database, token};
 
 impl ExpiredRows for VerificationTokenStore {
     type Error = VerificationStoreError;
@@ -34,7 +34,7 @@ impl ExpiredRows for VerificationTokenStore {
             .now_unlocked(WaitBound::RowLocksOf(
                 "a token step that locked a token before it expired",
             ))
-            .map_err(clock_error)?;
+            .map_err(VerificationStoreError::Clock)?;
         let deleted = delete_fenced::<token::Entity, (String, String, String)>(
             &self.db,
             limit,
