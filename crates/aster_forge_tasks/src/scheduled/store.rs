@@ -424,17 +424,12 @@ async fn refresh_display_name(
         return Ok(());
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by task id"
-    )]
-    Entity::update_many()
+    update_one(&existing.task_id)
         .col_expr(
             Column::DisplayName,
             Expr::value(entry.display_name.to_string()),
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(existing.task_id))
         .exec(db)
         .await
         .map_err(DbError::from)?;
@@ -455,11 +450,7 @@ async fn claim_due(
         .add(Column::ClaimOwnerId.is_null())
         .add(Column::ClaimExpiresAt.is_null())
         .add(Column::ClaimExpiresAt.lte(now));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by task id, due and claimable"
-    )]
-    let update = Entity::update_many()
+    let update = update_one(&task_id)
         .col_expr(
             Column::ClaimOwnerId,
             Expr::value(Some(request.owner_id.as_str())),
@@ -467,7 +458,6 @@ async fn claim_due(
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::LastClaimedAt, Expr::value(Some(now)))
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(task_id.as_str()))
         .filter(Column::NextRunAt.lte(now))
         .filter(claim_available);
 
@@ -512,14 +502,9 @@ async fn renew_claim(
     let claim_expires_at = claim_expiry(now, renewal.claim_ttl)?;
     // The owner + claim-timestamp predicate matches completion: a firing another
     // runtime reclaimed (new owner or newer last_claimed_at) can never be revived.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by its claim fence"
-    )]
-    let update = Entity::update_many()
+    let update = update_one(&renewal.claim.key.id())
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(renewal.claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(renewal.claim.claimed_at))
         .exec(db)
@@ -534,18 +519,13 @@ async fn release_claim(
     claim: &ScheduledTaskClaim,
     now: DateTime<Utc>,
 ) -> Result<FencedWrite> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by its claim fence"
-    )]
-    let update = Entity::update_many()
+    let update = update_one(&claim.key.id())
         .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))
         .col_expr(
             Column::ClaimExpiresAt,
             Expr::value(Option::<chrono::DateTime<chrono::Utc>>::None),
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(claim.claimed_at))
         .exec(db)
@@ -553,6 +533,21 @@ async fn release_claim(
         .map_err(DbError::from)?;
 
     Ok(fenced(update.rows_affected))
+}
+
+/// The `UPDATE` of the one task row `task_id`, by its full primary key, to which a caller adds its
+/// columns and its fence. Every write of a task row goes through it, under #543's one-row
+/// exemption: an ensure, claim, renewal or release runs it as one statement on the pool, so it
+/// locks that row only; a completion runs it in its own transaction, under the row lock it took
+/// first (`complete::complete_in`). No write of this store touches more than one row.
+pub(super) fn update_one(task_id: &str) -> sea_orm::UpdateMany<Entity> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one statement by the full primary key, on the pool or \
+                  under the row lock the completion holds"
+    )]
+    let update = Entity::update_many();
+    update.filter(Column::TaskId.eq(task_id))
 }
 
 /// A write by the claim's fence: applied when it matched the one row.

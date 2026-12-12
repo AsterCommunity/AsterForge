@@ -11,7 +11,7 @@ use aster_forge_runtime::FencedWrite;
 use aster_forge_utils::text::FreeText;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _, Set};
+use sea_orm::{EntityTrait as _, Set};
 
 use super::entity::{Column, ERROR_CODE_WIDTH, Entity, Model, OPERATOR_TEXT_WIDTH, event};
 use super::{Result, ScheduledTaskStoreError, after, validate_next_run};
@@ -72,19 +72,11 @@ pub(super) async fn complete_in(
     if let ScheduledRunOutcome::Worked { summary } = outcome {
         set.push((Column::LastSummary, Expr::value(Some(text(summary)))));
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "one task row by its primary key, which this transaction's read locked"
-    )]
-    let mut update = Entity::update_many();
+    let mut update = super::update_one(&row.task_id);
     for (column, value) in set {
         update = update.col_expr(column, value);
     }
-    let updated = update
-        .filter(Column::TaskId.eq(row.task_id.as_str()))
-        .exec(txn)
-        .await
-        .map_err(DbError::from)?;
+    let updated = update.exec(txn).await.map_err(DbError::from)?;
     if updated.rows_affected != 1 {
         return Err(ScheduledTaskStoreError::Database(DbError::Inferred {
             kind: DatabaseErrorKind::SerializationFailure,
