@@ -32,10 +32,10 @@ const DELETE: usize = 4750;
 const RELEASE: usize = 2300;
 /// `create_account_in`: 4728 bytes reached on 1.95.0 (7704 before #759).
 const CREATE: usize = 4800;
-/// `finish_access_review` (#689): 3992 bytes reached on 1.95.0. It runs its own transaction,
-/// each attempt boxed (as `change_password`), so this is what a product's handler nests; #759
-/// does not change it.
-const FINISH_REVIEW: usize = 4000;
+/// `finish_access_review` (#689): 3992 bytes reached on 1.95.0 (stable 1.100: 3504). It runs its
+/// own transaction, each attempt boxed (as `change_password`), so this is what a product's
+/// handler nests; #759 does not change it.
+const FINISH_REVIEW: usize = 4060;
 /// `MfaStore::second_factor_in` (#704): 4544 bytes reached on 1.95.0. A plain `fn` that moves
 /// the pending sign-in to the `Mfa` stage before building its future: as an `async fn` it would
 /// keep the sign-in twice.

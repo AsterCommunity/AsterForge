@@ -68,7 +68,7 @@
 //! use aster_forge_auth::flows::{AccountFlows, AccountHooks};
 //!
 //! fn call<H: AccountHooks>(flows: &AccountFlows<H>) {
-//!     let _ = flows.request_password_reset(todo!(), todo!());
+//!     let _ = flows.request_password_reset(todo!(), todo!(), todo!());
 //! }
 //! ```
 //!
@@ -84,7 +84,7 @@
 //! use aster_forge_auth::flows::{AccountFlows, AccountHooks};
 //!
 //! fn call<H: AccountHooks>(flows: &AccountFlows<H>) {
-//!     let _ = flows.request_password_reset(todo!(), todo!());
+//!     let _ = flows.request_password_reset(todo!(), todo!(), todo!());
 //! }
 //! ```
 //!
@@ -100,7 +100,7 @@
 //! use aster_forge_auth::flows::{AccountFlows, AccountHooks};
 //!
 //! fn call<H: AccountHooks>(flows: &AccountFlows<H>) {
-//!     let _ = flows.request_password_reset(todo!(), todo!());
+//!     let _ = flows.request_password_reset(todo!(), todo!(), todo!());
 //! }
 //! ```
 //!
@@ -116,7 +116,7 @@
 //! use aster_forge_auth::flows::{AccountFlows, AccountHooks};
 //!
 //! fn call<H: AccountHooks>(flows: &AccountFlows<H>) {
-//!     let _ = flows.request_password_reset(todo!(), todo!());
+//!     let _ = flows.request_password_reset(todo!(), todo!(), todo!());
 //! }
 //! ```
 

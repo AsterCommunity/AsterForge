@@ -58,6 +58,7 @@ async fn register(
                 password.clone(),
             ),
             standing,
+            request: &REQUEST,
         };
         Ok::<_, FlowError<HookFailed>>(match flows.register_in(auth, new).await? {
             Registration::Created { .. } => Registered::Account,
@@ -162,6 +163,7 @@ pub(super) async fn a_concurrent_create_of_a_held_name_waits(backend: Backend) {
                         password.clone(),
                     ),
                     standing: NewStanding::AwaitingActivation,
+                    request: &REQUEST,
                 };
                 let Registration::AddressTaken(_notice) = flows.register_in(auth, new).await?
                 else {
