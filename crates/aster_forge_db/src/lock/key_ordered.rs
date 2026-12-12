@@ -152,66 +152,77 @@ where
         self.write(txn, Write::Update(set))
     }
 
-    /// Steps 1 to 3.
-    async fn write<S: Fn(UpdateMany<E>) -> UpdateMany<E>>(
+    /// Steps 1 to 3. The key select is built before the future exists, so the future keeps a
+    /// `Statement`, never the `Select` (#759).
+    fn write<S: Fn(UpdateMany<E>) -> UpdateMany<E>>(
         self,
         txn: &impl InTransaction,
         write: Write<S>,
-    ) -> Result<u64, DbErr> {
+    ) -> impl Future<Output = Result<u64, DbErr>> {
         let Self {
             matching,
             when_held,
             recheck,
         } = self;
+        let backend = txn.get_database_backend();
+        let select = matching
+            .select_only()
+            .columns(key_columns::<E>())
+            .build(backend);
+        let skip = matches!(when_held, WhenHeld::Skip) && supports_row_locks(backend);
         let lock = RowLock::new::<E>(LockMode::KeyOrdered);
         let span = lock.span();
-        let backend = txn.get_database_backend();
-        let written = async move {
-            // Each statement is built first and run through the connection's own (boxed) call,
-            // so this future holds a `Statement`, not sea-orm's executor futures and their
-            // copies of the query (#759).
-            let select = matching
-                .select_only()
-                .columns(key_columns::<E>())
-                .build(backend);
-            let mut keys = txn
-                .query_all_raw(select)
-                .await?
-                .iter()
-                .map(|row| Key::<E>::try_get_many_by_index(row).map_err(DbErr::from))
-                .collect::<Result<Vec<_>, _>>()?;
-            keys.sort_unstable();
-            keys.dedup();
-            let skip = matches!(when_held, WhenHeld::Skip)
-                && supports_row_locks(txn.get_database_backend());
-            let mut written = 0;
-            for key in keys {
-                let row = key_condition::<E>(key).add(recheck.clone());
-                if skip
-                    && txn
-                        .query_one_raw(lock_unless_held::<E>(row.clone()).build(backend))
-                        .await?
-                        .is_none()
-                {
-                    continue;
+        async move {
+            let written = async move {
+                // Each row's statements are built from its key, then run through the
+                // connection's own (boxed) call, not sea-orm's executor futures (#759).
+                let mut keys = txn
+                    .query_all_raw(select)
+                    .await?
+                    .iter()
+                    .map(|row| Key::<E>::try_get_many_by_index(row).map_err(DbErr::from))
+                    .collect::<Result<Vec<_>, _>>()?;
+                keys.sort_unstable();
+                keys.dedup();
+                let mut written = 0;
+                for key in keys {
+                    let row = key_condition::<E>(key).add(recheck.clone());
+                    if skip
+                        && txn
+                            .query_one_raw(lock_unless_held::<E>(row.clone()).build(backend))
+                            .await?
+                            .is_none()
+                    {
+                        continue;
+                    }
+                    let statement = match &write {
+                        Write::Delete => backend.build(&delete_row::<E>(row)),
+                        Write::Update(set) => {
+                            let update = update_row(set, row);
+                            // An update that sets nothing writes nothing, as sea-orm's
+                            // `Updater::is_noop` skips it (executor/update.rs:124-126, :208-210).
+                            if update.get_values().is_empty() {
+                                continue;
+                            }
+                            backend.build(&update)
+                        }
+                    };
+                    written = u64::saturating_add(
+                        written,
+                        txn.execute_raw(statement).await?.rows_affected(),
+                    );
                 }
-                let statement = match &write {
-                    Write::Delete => backend.build(&delete_row::<E>(row)),
-                    Write::Update(set) => backend.build(&update_row(set, row)),
-                };
-                written =
-                    u64::saturating_add(written, txn.execute_raw(statement).await?.rows_affected());
+                Ok(written)
             }
-            Ok(written)
+            .instrument(span)
+            .await;
+            lock.end(
+                written,
+                |written| {
+                    if *written == 0 { "absent" } else { "found" }
+                },
+            )
         }
-        .instrument(span)
-        .await;
-        lock.end(
-            written,
-            |written| {
-                if *written == 0 { "absent" } else { "found" }
-            },
-        )
     }
 }
 
