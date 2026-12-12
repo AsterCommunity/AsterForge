@@ -6,7 +6,7 @@ mod support;
 use forge_release::{
     checks::{check_workspace, load_workspace, refresh_lockfile},
     manifest::{ManifestWorkspace, replace_if_unchanged},
-    model::CrateVersion,
+    model::{CrateVersion, RunMode},
     prepare::{discover, prepare, validate_new_version, write_release_manifest},
 };
 use std::fs;
@@ -18,7 +18,7 @@ fn prepare_updates_aliased_inherited_and_target_pins_without_bumping_consumers()
     let root = dir.path();
     let mut manifests = ManifestWorkspace::load(root).unwrap();
     let registry = FakeRegistry::default();
-    let result = prepare(&mut manifests, &["zbase".into()], &registry, false).unwrap();
+    let result = prepare(&mut manifests, &["zbase".into()], &registry, RunMode::Apply).unwrap();
     assert_eq!(result.pin_updates.len(), 2);
     assert_eq!(result.plan.runtime_or_build_impact.len(), 2);
     let text = fs::read_to_string(root.join("aconsumer/Cargo.toml")).unwrap();
@@ -54,7 +54,7 @@ fn dry_run_and_registry_failure_never_write_files() {
         &mut manifests,
         &["zbase".into()],
         &FakeRegistry::default(),
-        true,
+        RunMode::DryRun,
     )
     .unwrap();
     assert_eq!(before, fs::read(root.join("Cargo.toml")).unwrap());
@@ -67,7 +67,7 @@ fn dry_run_and_registry_failure_never_write_files() {
                 fail: true,
                 ..Default::default()
             },
-            false
+            RunMode::Apply
         )
         .is_err()
     );
@@ -192,7 +192,7 @@ fn unconsumed_root_alias_is_checked_and_private_or_existing_roots_are_rejected()
             &mut ManifestWorkspace::load(root).unwrap(),
             &["zbase".into()],
             &registry,
-            false
+            RunMode::Apply
         )
         .is_err()
     );
@@ -264,7 +264,14 @@ fn cargo_manifest_and_dependency_paths_have_the_same_canonical_identity() {
     assert_eq!(plan.runtime_or_build_impact.len(), 2);
 }
 
-fn unversioned_dev_workspace(cycle: bool) -> tempfile::TempDir {
+/// Whether `zsupport` dev-depends back on `aconsumer`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DevEdges {
+    OneWay,
+    Cycle,
+}
+
+fn unversioned_dev_workspace(edges: DevEdges) -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("Cargo.toml"),"[workspace]\nmembers=[\"aconsumer\",\"zsupport\"]\nresolver=\"3\"\n[workspace.dependencies]\n").unwrap();
@@ -274,7 +281,7 @@ fn unversioned_dev_workspace(cycle: bool) -> tempfile::TempDir {
         "[package]\nname=\"aconsumer\"\nversion=\"1.0.0\"\nedition=\"2024\"\n[dev-dependencies]\nzsupport={path=\"../zsupport\"}\n",
     );
     let mut text = "[package]\nname=\"zsupport\"\nversion=\"1.0.0\"\nedition=\"2024\"\n".to_owned();
-    if cycle {
+    if edges == DevEdges::Cycle {
         text.push_str("[dev-dependencies]\naconsumer={path=\"../aconsumer\"}\n");
     }
     support::write_member(root, "zsupport", &text);
@@ -283,7 +290,7 @@ fn unversioned_dev_workspace(cycle: bool) -> tempfile::TempDir {
 
 #[test]
 fn prepare_reload_validate_use_post_edit_dev_dependency_order() {
-    let dir = unversioned_dev_workspace(false);
+    let dir = unversioned_dev_workspace(DevEdges::OneWay);
     let root = dir.path();
     let mut manifests = ManifestWorkspace::load(root).unwrap();
     let roots = ["aconsumer".into(), "zsupport".into()];
@@ -291,7 +298,13 @@ fn prepare_reload_validate_use_post_edit_dev_dependency_order() {
         manifests.workspace.plan(&roots, &[]).unwrap().publish_order[0].name,
         "aconsumer"
     );
-    let result = prepare(&mut manifests, &roots, &FakeRegistry::default(), false).unwrap();
+    let result = prepare(
+        &mut manifests,
+        &roots,
+        &FakeRegistry::default(),
+        RunMode::Apply,
+    )
+    .unwrap();
     assert_eq!(result.plan.publish_order[0].name, "zsupport");
     write_release_manifest(&root.join("release-plan.json"), &result.plan).unwrap();
     let loaded = load_workspace(root).unwrap();
@@ -301,7 +314,7 @@ fn prepare_reload_validate_use_post_edit_dev_dependency_order() {
 
 #[test]
 fn dry_run_plans_new_dev_edges_without_writing_files() {
-    let dir = unversioned_dev_workspace(false);
+    let dir = unversioned_dev_workspace(DevEdges::OneWay);
     let root = dir.path();
     let path = root.join("aconsumer/Cargo.toml");
     let before = fs::read(&path).unwrap();
@@ -309,7 +322,7 @@ fn dry_run_plans_new_dev_edges_without_writing_files() {
         &mut ManifestWorkspace::load(root).unwrap(),
         &["aconsumer".into(), "zsupport".into()],
         &FakeRegistry::default(),
-        true,
+        RunMode::DryRun,
     )
     .unwrap();
     assert_eq!(result.plan.publish_order[0].name, "zsupport");
@@ -319,7 +332,7 @@ fn dry_run_plans_new_dev_edges_without_writing_files() {
 
 #[test]
 fn newly_versioned_dev_cycle_is_rejected_before_writes() {
-    let dir = unversioned_dev_workspace(true);
+    let dir = unversioned_dev_workspace(DevEdges::Cycle);
     let root = dir.path();
     let path = root.join("aconsumer/Cargo.toml");
     let before = fs::read(&path).unwrap();
@@ -327,7 +340,7 @@ fn newly_versioned_dev_cycle_is_rejected_before_writes() {
         &mut ManifestWorkspace::load(root).unwrap(),
         &["aconsumer".into(), "zsupport".into()],
         &FakeRegistry::default(),
-        false,
+        RunMode::Apply,
     )
     .unwrap_err();
     assert!(error.to_string().contains("cycle"));

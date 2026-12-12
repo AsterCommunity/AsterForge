@@ -81,57 +81,34 @@ async fn every_rejection_is_the_same_opaque_outcome() {
     );
 }
 
+/// The byte limits are inclusive: a 1024-byte password is hashed (wrong), 1025 is refused
+/// unhashed; a 513-byte identifier is refused before parsing, 512 bytes reach the parser.
 #[tokio::test]
 async fn input_limits_are_inclusive() {
     let fixture = fixture(16, 2).await;
-    let verifier = fixture.verifier.clone().with_limits(CredentialLimits::new(
-        crate::credentials::InputBytes::new::<5>(),
-        crate::credentials::InputBytes::new::<11>(),
-    ));
-    let run = |identifier: &'static str, password: &'static str| {
-        let verifier = verifier.clone();
-        let accounts = fixture.accounts.clone();
-        async move {
-            verifier
-                .verify(
-                    CredentialAttempt {
-                        identifier,
-                        password,
-                        source: client(SOURCE),
-                    },
-                    |identifier: &LoginIdentifier| {
-                        let found = accounts
-                            .iter()
-                            .find(|(name, _)| *name == identifier.canonical())
-                            .map(|(_, account)| account.clone());
-                        async move { Ok::<_, Infallible>(found) }
-                    },
-                )
-                .await
-                .unwrap()
-        }
-    };
-    assert!(matches!(
-        run("alice", "right horse").await,
-        CredentialOutcome::Accepted(_)
-    ));
+    let longest = "x".repeat(DEFAULT_MAX_PASSWORD_BYTES.get::<usize>());
     assert_eq!(
-        rejected(&run("alice ", "right horse").await),
-        Some(CredentialRejectionReason::InvalidInput),
-        "6 > 5 identifier bytes"
+        rejected(&fixture.verify("alice", &longest).await),
+        Some(CredentialRejectionReason::WrongPassword)
     );
     assert_eq!(
-        rejected(&run("alice", "right horse!").await),
-        Some(CredentialRejectionReason::InvalidInput),
-        "12 > 11 password bytes"
+        rejected(&fixture.verify("alice", &format!("{longest}x")).await),
+        Some(CredentialRejectionReason::InvalidInput)
+    );
+    let identifier = "a".repeat(DEFAULT_MAX_IDENTIFIER_BYTES.get::<usize>());
+    assert_eq!(
+        rejected(&fixture.verify(&identifier, "right horse").await),
+        Some(CredentialRejectionReason::MalformedIdentifier)
+    );
+    assert_eq!(
+        rejected(
+            &fixture
+                .verify(&format!("{identifier}a"), "right horse")
+                .await
+        ),
+        Some(CredentialRejectionReason::InvalidInput)
     );
     assert!(crate::credentials::InputBytes::try_from(0).is_err());
-    assert_eq!(
-        CredentialLimits::default()
-            .max_password_bytes()
-            .get::<u32>(),
-        1024
-    );
 }
 
 /// Saturate the hash budget: every account-dependent path stays queued

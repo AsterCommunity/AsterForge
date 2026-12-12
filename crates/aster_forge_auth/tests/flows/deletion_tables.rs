@@ -29,7 +29,7 @@ pub(super) enum Fate {
 }
 
 /// Every table of every crate.
-pub(super) const TABLES: [(&str, Class); 19] = [
+pub(super) const TABLES: [(&str, Class); 20] = [
     (
         "aster_forge_audit_logs",
         Class::ReferencesAccountAsActor(
@@ -47,6 +47,14 @@ pub(super) const TABLES: [(&str, Class); 19] = [
     (
         "aster_forge_auth_first_account",
         Class::NoAccountData("one row saying an account existed here once"),
+    ),
+    (
+        "aster_forge_auth_invitations",
+        Class::ReferencesAccountAsActor(
+            &["issued_by", "accepted_account_id"],
+            "who invited and which account an acceptance created: history (an accepted \
+             invitation keeps no address, the account has it)",
+        ),
     ),
     (
         "aster_forge_auth_pending_sign_ins",

@@ -17,15 +17,16 @@ use aster_forge_mail::{
     MailSender, SmtpMailSender,
 };
 
-fn settings(port: u16, encryption_enabled: bool) -> impl Fn() -> MailRuntimeSettings {
-    move || MailRuntimeSettings {
+/// STARTTLS settings for a relay on `port`.
+fn settings(port: u16) -> MailRuntimeSettings {
+    MailRuntimeSettings {
         smtp_host: "localhost".to_owned(),
         smtp_port: aster_forge_mail::SmtpPort::try_from(u64::from(port)).expect("a bound port"),
         smtp_username: String::new(),
         smtp_password: String::new(),
         from_address: "ops@example.com".to_owned(),
         from_name: String::new(),
-        encryption_enabled,
+        encryption_enabled: true,
     }
 }
 
@@ -146,10 +147,16 @@ fn self_signed_acceptor() -> tokio_rustls::TlsAcceptor {
 #[tokio::test]
 async fn plaintext_settings_deliver_in_every_build() {
     let (port, transcript) = peer(OnStartTls::Close).await;
-    SmtpMailSender::new(settings(port, false), MailSendTimeout::DEFAULT)
-        .send(message())
-        .await
-        .expect("plaintext delivery");
+    SmtpMailSender::new(
+        move || MailRuntimeSettings {
+            encryption_enabled: false,
+            ..settings(port)
+        },
+        MailSendTimeout::DEFAULT,
+    )
+    .send(message())
+    .await
+    .expect("plaintext delivery");
     let commands = transcript.await.expect("peer");
     assert!(commands[0].starts_with("EHLO"), "{commands:?}");
     assert!(
@@ -174,7 +181,7 @@ async fn settings_requiring_tls_fail_before_connecting_without_a_backend() {
     listener.set_nonblocking(true).expect("nonblocking");
     let port = listener.local_addr().expect("address").port();
     for port in [port, 465] {
-        let error = SmtpMailSender::new(settings(port, true), MailSendTimeout::DEFAULT)
+        let error = SmtpMailSender::new(move || settings(port), MailSendTimeout::DEFAULT)
             .send(message())
             .await
             .expect_err("TLS without a backend");
@@ -210,7 +217,7 @@ async fn settings_requiring_tls_fail_before_connecting_without_a_backend() {
 #[tokio::test]
 async fn starttls_settings_never_fall_back_to_plaintext() {
     let (port, transcript) = peer(OnStartTls::Close).await;
-    let error = SmtpMailSender::new(settings(port, true), MailSendTimeout::DEFAULT)
+    let error = SmtpMailSender::new(move || settings(port), MailSendTimeout::DEFAULT)
         .send(message())
         .await
         .expect_err("the peer speaks no TLS");
@@ -237,7 +244,7 @@ async fn starttls_settings_never_fall_back_to_plaintext() {
 #[tokio::test]
 async fn starttls_settings_refuse_a_server_without_starttls() {
     let (port, transcript) = peer(OnStartTls::NotOffered).await;
-    let error = SmtpMailSender::new(settings(port, true), MailSendTimeout::DEFAULT)
+    let error = SmtpMailSender::new(move || settings(port), MailSendTimeout::DEFAULT)
         .send(message())
         .await
         .expect_err("no STARTTLS offered");
@@ -263,7 +270,7 @@ async fn an_untrusted_certificate_fails_the_handshake() {
     use tokio_rustls::rustls::crypto::CryptoProvider;
     assert!(CryptoProvider::get_default().is_none());
     let (port, transcript) = peer(OnStartTls::SelfSigned).await;
-    let error = SmtpMailSender::new(settings(port, true), MailSendTimeout::DEFAULT)
+    let error = SmtpMailSender::new(move || settings(port), MailSendTimeout::DEFAULT)
         .send(message())
         .await
         .expect_err("an untrusted certificate");

@@ -233,8 +233,8 @@ pub(super) async fn a_restricted_session_goes_on_unrestricted(backend: Backend) 
     database.cleanup().await;
 }
 
-/// Every refusal writes nothing: the same password, a wrong current one, a new one past the
-/// limit, a sign-in that is not recent.
+/// Every refusal writes nothing: the same password, a wrong current one, a new one outside the
+/// password policy (too long or too short), a sign-in that is not recent.
 pub(super) async fn a_refused_change_writes_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -247,7 +247,10 @@ pub(super) async fn a_refused_change_writes_nothing(backend: Backend) {
     for (current, new, expected) in [
         (CURRENT, CURRENT, "same_password"),
         ("not the password", NEW, "wrong_password"),
-        (CURRENT, too_long.as_str(), "password_too_long"),
+        (CURRENT, too_long.as_str(), "password_rejected"),
+        (CURRENT, "short", "password_rejected"),
+        // The policy is checked before the current password: no Argon2, no backoff record.
+        ("not the password", "short", "password_rejected"),
     ] {
         assert_eq!(
             change(&flows, &sessions, &token, current, new)

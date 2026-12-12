@@ -168,6 +168,8 @@ pub enum Write<'a> {
     },
     /// The access review is done.
     FinishAccessReview,
+    /// The address proven now: its mailbox confirmed it (an invitation's link).
+    Prove,
 }
 
 /// The standing a new address gets.

@@ -68,7 +68,14 @@ mod tests {
 
     use super::{ResponseBodyError, extend_body_limited, read_reqwest_body_limited};
 
-    async fn response_with_body(body: &'static [u8], chunked: bool) -> reqwest::Response {
+    /// How the test server frames the body.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Framing {
+        ContentLength,
+        Chunked,
+    }
+
+    async fn response_with_body(body: &'static [u8], framing: Framing) -> reqwest::Response {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0))
@@ -97,7 +104,7 @@ mod tests {
                     break;
                 }
             }
-            if chunked {
+            if framing == Framing::Chunked {
                 socket
                     .write_all(
                         b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
@@ -159,22 +166,27 @@ mod tests {
 
     #[tokio::test]
     async fn reqwest_body_reader_enforces_exact_network_boundary() {
-        let exact = read_reqwest_body_limited(response_with_body(b"1234", false).await, 4)
-            .await
-            .expect("body at exact network limit should be accepted");
+        let exact =
+            read_reqwest_body_limited(response_with_body(b"1234", Framing::ContentLength).await, 4)
+                .await
+                .expect("body at exact network limit should be accepted");
         assert_eq!(exact, b"1234");
 
-        let error = read_reqwest_body_limited(response_with_body(b"12345", true).await, 4)
-            .await
-            .expect_err("body over network limit should be rejected");
+        let error =
+            read_reqwest_body_limited(response_with_body(b"12345", Framing::Chunked).await, 4)
+                .await
+                .expect_err("body over network limit should be rejected");
         assert!(matches!(error, ResponseBodyError::TooLarge { limit: 4 }));
     }
 
     #[tokio::test]
     async fn reqwest_body_reader_rejects_declared_length_over_limit() {
-        let error = read_reqwest_body_limited(response_with_body(b"12345", false).await, 4)
-            .await
-            .expect_err("declared content length over the limit should fail");
+        let error = read_reqwest_body_limited(
+            response_with_body(b"12345", Framing::ContentLength).await,
+            4,
+        )
+        .await
+        .expect_err("declared content length over the limit should fail");
 
         assert!(matches!(error, ResponseBodyError::TooLarge { limit: 4 }));
         assert_eq!(error.to_string(), "the response body exceeds 4 bytes");

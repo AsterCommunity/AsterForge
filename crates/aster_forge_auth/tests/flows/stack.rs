@@ -4,7 +4,9 @@
 //! across their awaits. Measured in the build the contract runs in (debug, the pinned 1.95.0
 //! toolchain CI runs), each bound is the size reached plus a small margin: growth fails here,
 //! loudly. Newer compilers lay these futures out smaller (stable 1.100: 128 bytes less each);
-//! measured there, each flow is at or below what it took before the lifecycle (master).
+//! measured there, each flow is at or below what it took before the lifecycle (master). The
+//! invitation flows' budgets live beside their own tests (`invitations.rs`), which run as tokio
+//! tests of their own.
 
 use aster_forge_auth::accounts::lifecycle::{AdminChange, NameAfterDeletion};
 use aster_forge_auth::accounts::{Created, NewAccount};
@@ -98,7 +100,9 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
         let new = NewAccount {
             username: &username,
             email: &email,
-            password: &password,
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                password.clone(),
+            ),
             must_change_password: false,
         };
         let creation = flows.create_account_in(auth, &Actor::Offline, new, Recency::Any, &"admin");
