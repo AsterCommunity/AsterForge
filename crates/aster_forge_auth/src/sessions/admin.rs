@@ -4,7 +4,7 @@
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 
-use crate::accounts::{Account, AccountStore, AdminHeld, Held, Result};
+use crate::accounts::{Account, AccountStore, AdminActor, AdminHeld, Held, Result};
 #[cfg(feature = "flows")]
 use crate::accounts::{DeletedAdminHeld, DeletedHeld};
 use crate::stage::{NoAccount, Open};
@@ -31,7 +31,7 @@ enum Judged<T> {
     /// `target` is `None` when it is not there; `locked_at` is `None` when neither account was.
     Locked {
         target: Option<T>,
-        actor: Option<AccountId>,
+        actor: AdminActor,
         locked_at: Option<DateTime<Utc>>,
     },
 }
@@ -195,13 +195,13 @@ impl AccountStore {
                 Some(_) => Judged::SignInAgain,
                 None => Judged::Locked {
                     target: None,
-                    actor: None,
+                    actor: AdminActor::Offline,
                     locked_at: None,
                 },
             });
         };
         let actor = match session {
-            None => None,
+            None => AdminActor::Offline,
             Some(session) => {
                 let actor = match &actor_row {
                     Some((actor, _)) => Some(actor),
@@ -216,7 +216,7 @@ impl AccountStore {
                 if !session_holds(txn, actor, session, locked_at, recency).await? {
                     return Ok(Judged::SignInAgain);
                 }
-                Some(actor.id())
+                AdminActor::Account(actor.id())
             }
         };
         Ok(Judged::Locked {
@@ -250,7 +250,7 @@ impl AccountStore {
         recency: Recency,
     ) -> Result<ActorLock> {
         let Actor::Session(proof) = by else {
-            return Ok(ActorLock::Locked(None));
+            return Ok(ActorLock::Locked(AdminActor::Offline));
         };
         let session = proof.proven();
         let txn = auth.transaction();
@@ -261,7 +261,7 @@ impl AccountStore {
         };
         Ok(
             if session_holds(&txn, &actor, session, locked_at, recency).await? {
-                ActorLock::Locked(Some(actor.id()))
+                ActorLock::Locked(AdminActor::Account(actor.id()))
             } else {
                 ActorLock::SignInAgain
             },
@@ -272,8 +272,8 @@ impl AccountStore {
 /// What [`AccountStore::lock_actor_in`] found.
 #[cfg(feature = "flows")]
 pub(crate) enum ActorLock {
-    /// The actor, locked (`None` for [`Actor::Offline`]).
-    Locked(Option<AccountId>),
+    /// The actor, locked ([`AdminActor::Offline`] for [`Actor::Offline`], which locks nothing).
+    Locked(AdminActor),
     /// The actor's session has ended, is not as recent as asked, or the actor may no longer sign
     /// in.
     SignInAgain,
