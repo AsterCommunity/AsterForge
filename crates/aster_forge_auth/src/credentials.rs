@@ -10,7 +10,7 @@ mod login_backoff;
 #[cfg(feature = "password")]
 mod password;
 #[cfg(feature = "credentials")]
-mod password_policy;
+mod policy;
 #[cfg(feature = "credentials")]
 mod verifier;
 
@@ -27,7 +27,7 @@ pub use password::{
     DEFAULT_PASSWORD_HASH_MAX_CONCURRENCY, PasswordHash, PasswordHashRuntime, PasswordWorkError,
 };
 #[cfg(feature = "credentials")]
-pub use password_policy::{PasswordPolicy, PasswordRejected, PasswordRuleViolation};
+pub use policy::{PasswordPolicy, PasswordRejected, PasswordRuleViolation};
 #[cfg(feature = "flows")]
 pub use verifier::NewPasswordError;
 #[cfg(feature = "accounts")]
