@@ -2239,6 +2239,31 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The own password change, the reset, the activation and the delivery decide in the account
+  lifecycle (breaking, `aster_forge_auth`, #676 part 2)** — `accounts::lifecycle::next` decides
+  four more events, and the executor writes what it decides; the flows lose their own checks.
+  The flows' public API and behaviour stay, except that an activation after the account's
+  registration window ended is now refused (47, #676 Q4; the upkeep removes such an account).
+  - New events: `Event::ChangeOwnPassword`, `Event::ConfirmReset` (the reset link it came by,
+    the new password's hash once there is one, the link's address and password sign-in as facts),
+    `Event::ConfirmActivation` (its link, the address and the session version as facts) and
+    `Event::Deliver` with `Delivery { PasswordReset, Activation, AddressTaken }` (whether the
+    account's state takes a queued mail; the allowance, the link and the mail stay the delivery's).
+  - New needs: `Need::Admits` (the product's profile and admission of the mail flow) and
+    `Need::NewPasswordHash` (asked once nothing else refuses the reset, so a dead link still costs
+    no hash). `lifecycle::preview(state, &event)` is the check before the lock: the locked rule,
+    a `Need` counting as passing.
+  - New effects: `Write::Password`, `Write::Reset`, `Allowances::Clear(Purpose)`,
+    `Effects::spend_link` (the link the event came by, spent first at the link stage; one spent
+    meanwhile rolls the transaction back) and `Hook::AccountRecovered(ResetCredentials)`. `Links`
+    names a `Purpose` (`Links::Of(Purpose) | Links::All`, was `PasswordReset | EmailChange | All`).
+    New reasons: `Reason::LinkNotValid`, `Reason::NotEligible`.
+  - `ResetCredentials` moves from `flows` to `accounts::lifecycle` (the lifecycle decides it);
+    `AccountHooks::account_recovered_in` takes it from there. `FoundLink` is `PartialEq + Eq`.
+  - Adoption: products that implement `account_recovered_in` import `ResetCredentials` from
+    `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
+    `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
+
 - **Forge's retention and expiry cleanups are its upkeep's (breaking, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — `AuditLogStore::delete_expired`,
   `MailOutboxStore::delete_expired`, `VerificationTokenStore::delete_expired` and
