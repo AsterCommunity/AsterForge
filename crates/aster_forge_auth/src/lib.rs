@@ -85,3 +85,8 @@ pub mod flows;
 
 #[cfg(feature = "external")]
 pub mod external;
+
+/// Test support shared by the crate's database tests (the backends, the migrated stores, seeded
+/// accounts, hand-set clocks).
+#[cfg(all(test, feature = "accounts", feature = "migrations"))]
+mod testing;

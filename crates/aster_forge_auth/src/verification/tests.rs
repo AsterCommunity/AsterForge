@@ -1,6 +1,6 @@
 //! Example tables for the value types: subjects, link secrets, code inputs, targets, policies,
-//! the code hash and expiry. The store is tested through the public API in
-//! `tests/verification.rs`.
+//! the code hash and expiry (the code parts with feature `mfa`). The store is tested in
+//! `store/tests.rs`.
 
 use aster_forge_db::DbError;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -8,14 +8,17 @@ use chrono::{DateTime, Utc};
 use sea_orm::{ConnectOptions, Database};
 
 use super::error::VerificationStoreError;
-use super::policy::{CodePolicy, Lifetime};
-use super::secret::{
-    CodeHashKey, IssueId, LinkKey, LinkSecret, MALFORMED_CODE, code_input, fresh_code,
-    generate_code,
-};
+#[cfg(feature = "mfa")]
+use super::policy::CodePolicy;
+use super::policy::Lifetime;
+#[cfg(feature = "mfa")]
+use super::secret::{CodeHashKey, MALFORMED_CODE, code_input, fresh_code, generate_code};
+use super::secret::{IssueId, LinkKey, LinkSecret};
 use super::store::expiry;
 use super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
-use super::{CodeAttempts, CodeDigits, TokenTtl, VerificationField, VerificationFieldProblem};
+#[cfg(feature = "mfa")]
+use super::{CodeAttempts, CodeDigits};
+use super::{TokenTtl, VerificationField, VerificationFieldProblem};
 use crate::{AccountId, AuthConnection};
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
@@ -125,7 +128,7 @@ fn link_secrets_parse_exactly_43_canonical_base64url_characters() {
         &VerificationSubject::flow(&[7; 32]),
         &IssueId::generate(),
     );
-    assert_eq!(generated.expose().len(), super::LINK_SECRET_CHARS);
+    assert_eq!(generated.expose().len(), super::secret::LINK_SECRET_CHARS);
     let parsed = LinkSecret::parse(generated.expose()).expect("a generated secret parses");
     assert_eq!(parsed.hash(), generated.hash());
     let valid = "A".repeat(43);
@@ -163,6 +166,7 @@ fn link_hashes_are_sha256_of_the_secret_bytes() {
     assert!(!secret.hash().contains(secret.expose()));
 }
 
+#[cfg(feature = "mfa")]
 #[test]
 fn code_inputs_are_6_to_10_ascii_digits() {
     for accepted in ["123456", "1234567890", "000000"] {
@@ -188,6 +192,7 @@ fn code_inputs_are_6_to_10_ascii_digits() {
     assert!(code_input(std::str::from_utf8(MALFORMED_CODE).expect("ascii")).is_none());
 }
 
+#[cfg(feature = "mfa")]
 #[test]
 fn generated_codes_have_the_policy_digits() {
     let ttl = Lifetime::new(TokenTtl::secs::<600>());
@@ -257,6 +262,7 @@ fn targets_and_bindings_are_1_to_320_bytes_without_nul() {
 /// A code's hash is keyed and binds the purpose and the subject: another key, purpose or
 /// subject gives another hash, and it is not the unkeyed SHA-256 of the code. The derived key's
 /// value is pinned below.
+#[cfg(feature = "mfa")]
 #[test]
 fn code_hashes_are_hmac_over_purpose_subject_and_code() {
     let purpose = VerificationPurpose::new(ReverseDns::new("com.astercosm.drive.email-code"));
@@ -280,6 +286,7 @@ fn code_hashes_are_hmac_over_purpose_subject_and_code() {
 }
 
 /// The derived key is pinned: changing the label or the derivation would orphan every code.
+#[cfg(feature = "mfa")]
 #[test]
 fn the_derived_code_key_is_pinned() {
     let master = aster_forge_crypto::MasterKey::new("k".repeat(16) + &"0123456789abcdef".repeat(2))
@@ -364,6 +371,7 @@ fn every_input_moves_the_link() {
 }
 
 /// A new code equal to the superseded one is drawn again; another code is kept at once.
+#[cfg(feature = "mfa")]
 #[test]
 fn a_code_equal_to_the_superseded_one_is_drawn_again() {
     let key = CodeHashKey::derive(&master('c'));

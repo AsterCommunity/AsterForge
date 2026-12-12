@@ -1,28 +1,18 @@
 //! What the token store hands back: issued links and codes, a found link, a link plan, a
-//! consumed record, a pending token and a code's verdict.
+//! consumed record and a code's verdict.
 
 use chrono::{DateTime, Utc};
+#[cfg(feature = "mfa")]
 use zeroize::Zeroizing;
 
 use super::super::secret::{IssueId, LinkSecret};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 
-/// What kind of token a pending verification is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum VerificationKind {
-    /// A link carrying a [`LinkSecret`].
-    Link,
-    /// A short code.
-    Code,
-}
-
-/// A link to mail: the secret, the issue's fence and its expiry, and whether it is a live link
+/// A link to mail: the secret and its expiry, and whether it is a live link
 /// mailed again ([`VerificationTokenStore::mail_link_in`](super::VerificationTokenStore::mail_link_in)). `Debug` hides the secret.
 #[derive(Debug)]
-pub struct IssuedLink {
+pub(crate) struct IssuedLink {
     pub(super) secret: LinkSecret,
-    pub(super) issue_id: IssueId,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) repeat: bool,
 }
@@ -30,63 +20,52 @@ pub struct IssuedLink {
 impl IssuedLink {
     /// The secret, for the link.
     #[must_use]
-    pub const fn secret(&self) -> &LinkSecret {
+    pub(crate) const fn secret(&self) -> &LinkSecret {
         &self.secret
-    }
-
-    /// The issue's fence, for the mail's idempotency key.
-    #[must_use]
-    pub const fn issue_id(&self) -> &IssueId {
-        &self.issue_id
     }
 
     /// When the link stops verifying. Mailing a link again never moves it later; a shorter
     /// lifetime or an earlier cap moves it earlier.
     #[must_use]
-    pub const fn expires_at(&self) -> DateTime<Utc> {
+    pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
     }
 
     /// Whether this is the live link mailed again (`true`) or a new issue (`false`).
     #[must_use]
-    pub const fn is_repeat(&self) -> bool {
+    pub(crate) const fn is_repeat(&self) -> bool {
         self.repeat
     }
 }
 
-/// An issued code: the digits to send (shown once), the issue's fence and its expiry. `Debug`
-/// hides the code, and it is zeroed on drop.
-pub struct IssuedCode {
+/// An issued code (feature `mfa`): the digits to send (shown once) and its expiry. `Debug` hides
+/// the code, and it is zeroed on drop.
+#[cfg(feature = "mfa")]
+pub(crate) struct IssuedCode {
     pub(super) code: Zeroizing<String>,
-    pub(super) issue_id: IssueId,
     pub(super) expires_at: DateTime<Utc>,
 }
 
+#[cfg(feature = "mfa")]
 impl IssuedCode {
     /// The code's digits.
     #[must_use]
-    pub fn code(&self) -> &str {
+    pub(crate) fn code(&self) -> &str {
         &self.code
-    }
-
-    /// The issue's fence, for the mail's idempotency key.
-    #[must_use]
-    pub const fn issue_id(&self) -> &IssueId {
-        &self.issue_id
     }
 
     /// When the code stops verifying.
     #[must_use]
-    pub const fn expires_at(&self) -> DateTime<Utc> {
+    pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
         self.expires_at
     }
 }
 
+#[cfg(feature = "mfa")]
 impl std::fmt::Debug for IssuedCode {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("IssuedCode")
-            .field("issue_id", &self.issue_id)
             .field("expires_at", &self.expires_at)
             .finish_non_exhaustive()
     }
@@ -97,7 +76,7 @@ impl std::fmt::Debug for IssuedCode {
 /// [`VerificationTokenStore::consume_link_in`](super::VerificationTokenStore::consume_link_in). It fences the issue it found: after a re-issue it
 /// consumes nothing.
 #[derive(Clone, Debug)]
-pub struct FoundLink {
+pub(crate) struct FoundLink {
     pub(super) purpose: VerificationPurpose,
     pub(super) subject: VerificationSubject,
     pub(super) target: Option<VerificationTarget>,
@@ -105,15 +84,9 @@ pub struct FoundLink {
 }
 
 impl FoundLink {
-    /// The link's purpose.
-    #[must_use]
-    pub const fn purpose(&self) -> &VerificationPurpose {
-        &self.purpose
-    }
-
     /// Whom the link is for.
     #[must_use]
-    pub const fn subject(&self) -> &VerificationSubject {
+    pub(crate) const fn subject(&self) -> &VerificationSubject {
         &self.subject
     }
 
@@ -122,7 +95,7 @@ impl FoundLink {
     /// [`VerificationTokenStore::consume_link_in`](super::VerificationTokenStore::consume_link_in)
     /// fences off.
     #[must_use]
-    pub const fn target(&self) -> Option<&VerificationTarget> {
+    pub(crate) const fn target(&self) -> Option<&VerificationTarget> {
         self.target.as_ref()
     }
 }
@@ -134,7 +107,7 @@ impl FoundLink {
 /// mails for, judging again on the locked row.
 #[derive(Debug)]
 #[must_use]
-pub struct LinkPlan {
+pub(crate) struct LinkPlan {
     pub(super) purpose: VerificationPurpose,
     pub(super) subject: VerificationSubject,
     pub(super) target: Option<VerificationTarget>,
@@ -145,14 +118,14 @@ impl LinkPlan {
     /// Whether the live link would be mailed again (a repeat for the allowance); otherwise a new
     /// one would be issued. The mail decides on the locked row ([`IssuedLink::is_repeat`]).
     #[must_use]
-    pub const fn is_repeat(&self) -> bool {
+    pub(crate) const fn is_repeat(&self) -> bool {
         self.repeat
     }
 }
 
 /// A token consumed by its confirmation.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct VerificationRecord {
+pub(crate) struct VerificationRecord {
     pub(super) purpose: VerificationPurpose,
     pub(super) subject: VerificationSubject,
     pub(super) target: Option<VerificationTarget>,
@@ -161,98 +134,20 @@ pub struct VerificationRecord {
     pub(super) expires_at: DateTime<Utc>,
 }
 
+#[cfg(feature = "mfa")]
 impl VerificationRecord {
-    /// The token's purpose.
+    /// What the token carried: the second-factor step checks a code was mailed for its sign-in.
     #[must_use]
-    pub const fn purpose(&self) -> &VerificationPurpose {
-        &self.purpose
-    }
-
-    /// Whom the token was for.
-    #[must_use]
-    pub const fn subject(&self) -> &VerificationSubject {
-        &self.subject
-    }
-
-    /// What the token carried.
-    #[must_use]
-    pub const fn target(&self) -> Option<&VerificationTarget> {
+    pub(crate) const fn target(&self) -> Option<&VerificationTarget> {
         self.target.as_ref()
     }
-
-    /// The consumed issue's fence, for the idempotency key of what the confirmation sends.
-    #[must_use]
-    pub const fn issue_id(&self) -> &IssueId {
-        &self.issue_id
-    }
-
-    /// When the store issued it.
-    #[must_use]
-    pub const fn issued_at(&self) -> DateTime<Utc> {
-        self.issued_at
-    }
-
-    /// When it would have expired.
-    #[must_use]
-    pub const fn expires_at(&self) -> DateTime<Utc> {
-        self.expires_at
-    }
 }
 
-/// A live token of one purpose and subject, without its secret, for a page saying "a code was
-/// sent".
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingVerification {
-    pub(super) kind: VerificationKind,
-    pub(super) target: Option<VerificationTarget>,
-    pub(super) issue_id: IssueId,
-    pub(super) issued_at: DateTime<Utc>,
-    pub(super) expires_at: DateTime<Utc>,
-    pub(super) attempts_left: u8,
-}
-
-impl PendingVerification {
-    /// Link or code.
-    #[must_use]
-    pub const fn kind(&self) -> VerificationKind {
-        self.kind
-    }
-
-    /// What the token carries.
-    #[must_use]
-    pub const fn target(&self) -> Option<&VerificationTarget> {
-        self.target.as_ref()
-    }
-
-    /// The issue's fence.
-    #[must_use]
-    pub const fn issue_id(&self) -> &IssueId {
-        &self.issue_id
-    }
-
-    /// When the store issued it.
-    #[must_use]
-    pub const fn issued_at(&self) -> DateTime<Utc> {
-        self.issued_at
-    }
-
-    /// When it stops verifying.
-    #[must_use]
-    pub const fn expires_at(&self) -> DateTime<Utc> {
-        self.expires_at
-    }
-
-    /// Attempts left (1 for a link).
-    #[must_use]
-    pub const fn attempts_left(&self) -> u8 {
-        self.attempts_left
-    }
-}
-
-/// The answer to a code.
+/// The answer to a code (feature `mfa`).
+#[cfg(feature = "mfa")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[must_use]
-pub enum CodeVerdict {
+pub(crate) enum CodeVerdict {
     /// The code was right and is now spent.
     Accepted(VerificationRecord),
     /// Malformed, wrong, expired, used, superseded, exhausted, or for another purpose or
@@ -261,10 +156,11 @@ pub enum CodeVerdict {
     Rejected,
 }
 
+#[cfg(feature = "mfa")]
 impl CodeVerdict {
     /// A stable `snake_case` name for logs and metrics labels.
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(&self) -> &'static str {
         match self {
             Self::Accepted(_) => "accepted",
             Self::Rejected => "rejected",

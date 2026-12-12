@@ -99,6 +99,11 @@ fn verification_settings_have_their_documented_ranges() {
         (1, DAY, "cooldown period (seconds)")
     );
     assert_eq!(range::<AllowanceCountBounds>(), (1, 16, "allowance count"));
+}
+
+#[cfg(feature = "mfa")]
+#[test]
+fn mfa_settings_have_their_documented_ranges() {
     assert_eq!(
         range::<CodeDigitsBounds>(),
         (6, 10, "verification code digits")
@@ -107,11 +112,6 @@ fn verification_settings_have_their_documented_ranges() {
         range::<CodeAttemptsBounds>(),
         (1, 20, "verification code attempts")
     );
-}
-
-#[cfg(feature = "mfa")]
-#[test]
-fn mfa_settings_have_their_documented_ranges() {
     assert_eq!(
         range::<RecoveryCodeCountBounds>(),
         (1, 32, "recovery code count")

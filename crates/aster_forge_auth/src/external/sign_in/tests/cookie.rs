@@ -12,7 +12,7 @@ use crate::cookies::CookieHeaders;
 use crate::external::sign_in::mail_step::STEP_CAP_SECS;
 use crate::external::sign_in::start::{COOKIE_MAX_AGE, LOGIN_FLOW_SECS};
 use crate::external::sign_in::{LinkCompletion, MailStepConfirmation, MailStepRequest};
-use crate::external::testing::SecondsClock;
+use crate::testing::SecondsClock;
 
 /// When the sign-in starts, in Unix seconds.
 const T0: i64 = 1_900_000_000;

@@ -30,9 +30,7 @@ use super::super::{login_flow, pending_flow};
 use crate::external::store::{
     ExternalAuthField, ExternalAuthStoreError, IdentityNamespace, IdentitySubject, ProviderId,
 };
-use crate::external::testing::{
-    Backend, SecondsClock, independent_connections, racing_connections, stores,
-};
+use crate::testing::{Backend, SecondsClock, independent_connections, racing_connections, stores};
 use aster_forge_db::testing::clock::LockAwareClock;
 use aster_forge_external_auth::ExternalAuthFieldProblem;
 
