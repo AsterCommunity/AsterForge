@@ -79,11 +79,12 @@ impl std::fmt::Display for VerificationFieldProblem {
     }
 }
 
-/// Errors of the [`super::VerificationTokenStore`]. `Display` never shows secrets, codes, targets
-/// or driver text: the sources carry the details.
+/// Errors of the verification token store, which the account flows return as
+/// `FlowError::Tokens`. `Display` never shows secrets, codes, targets or driver text: the sources
+/// carry the details.
 ///
 /// A refused token (unknown, expired, used, superseded, exhausted, or for another purpose or
-/// subject) is never an error: it is `None` or [`super::CodeVerdict::Rejected`].
+/// subject) is never an error: the flow answers it as such.
 #[derive(Debug, thiserror::Error)]
 pub enum VerificationStoreError {
     /// A request value was refused; nothing was written.

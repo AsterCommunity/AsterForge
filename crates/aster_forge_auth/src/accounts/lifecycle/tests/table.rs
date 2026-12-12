@@ -185,7 +185,7 @@ fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
         rows.push((
             title.to_owned(),
             Event::ConfirmReset {
-                link: &inputs.link,
+                link: MailedLink(&inputs.link),
                 password: Some(&inputs.hash),
                 address_matches,
                 password_sign_in,
@@ -223,7 +223,7 @@ fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
         rows.push((
             title.to_owned(),
             Event::ConfirmActivation {
-                link: &inputs.link,
+                link: MailedLink(&inputs.link),
                 address_matches,
                 version_matches,
                 admitted: None,

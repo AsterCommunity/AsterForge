@@ -10,7 +10,8 @@ use super::hooks::{AccountHooks, MailFlow};
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::lifecycle::{
-    self, Decision, Effects, Event, Hook, Live, Need, ResetCredentials, State, Transition,
+    self, Decision, Effects, Event, Hook, Live, MailedLink, Need, ResetCredentials, State,
+    Transition,
 };
 use crate::accounts::{Account, AccountLock};
 
@@ -132,7 +133,7 @@ fn reset_event<'a>(
     password: Option<&'a NewPasswordHash>,
 ) -> Event<'a> {
     Event::ConfirmReset {
-        link: found,
+        link: MailedLink(found),
         password,
         address_matches: found
             .target()

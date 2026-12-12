@@ -1,7 +1,7 @@
 //! The activation of an account awaiting it: [`AccountFlows::confirm_activation`].
 
 use crate::accounts::lifecycle::{
-    self, AccountEvent, Decision, Effects, Event, Live, Need, State, Transition,
+    self, AccountEvent, Decision, Effects, Event, Live, MailedLink, Need, State, Transition,
 };
 use std::time::Duration;
 
@@ -279,7 +279,7 @@ impl<H: AccountHooks> Inner<H> {
         let account = held.account();
         let state = State::Live(Live::of(account, held.locked_at()));
         let mut event = Event::ConfirmActivation {
-            link: found,
+            link: MailedLink(found),
             address_matches: found
                 .target()
                 .is_some_and(|target| target.value() == account.email()),

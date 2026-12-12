@@ -50,7 +50,7 @@ use super::{
 use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
-use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
+use crate::testing::{Backend, NoProduct, lock, seed_accounts};
 use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 

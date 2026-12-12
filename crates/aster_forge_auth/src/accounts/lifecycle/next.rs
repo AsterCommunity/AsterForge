@@ -7,13 +7,12 @@ use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Ho
 use super::effect::{Notice, Purpose, Reason, Refusal, ResetCredentials, Sessions};
 use super::effect::{Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
-use super::event::{Delivery, Event, NameAfterDeletion, Need, SessionOrigin};
+use super::event::{Delivery, Event, MailedLink, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{
     AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window,
 };
 use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::NewPasswordHash;
-use crate::verification::FoundLink;
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a
 /// refusal (and the audits it writes), or the fact it still needs, with the event's slot for the
@@ -407,7 +406,7 @@ enum LinkCheck {
 /// the audit.
 fn confirm_reset<'e, 'a>(
     live: Live,
-    link: &'a FoundLink,
+    link: MailedLink<'a>,
     password: &'e mut Option<&'a NewPasswordHash>,
     link_check: LinkCheck,
     admitted: &'e mut Option<Permission>,
@@ -477,7 +476,7 @@ fn refused_reset<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
 /// audited.
 fn confirm_activation<'e, 'a>(
     live: Live,
-    link: &'a FoundLink,
+    link: MailedLink<'a>,
     link_check: LinkCheck,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {

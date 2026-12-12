@@ -15,7 +15,7 @@ use super::policy::purpose;
 
 use crate::accounts::lifecycle::{
     AccountEvent, AdminAction, Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links,
-    Live, Notice, Purpose, Refusal, Sessions, State, Transition,
+    Live, MailedLink, Notice, Purpose, Refusal, Sessions, State, Transition,
 };
 use crate::accounts::{
     AccountStore, AddressWrite, AdminActor, DeletedAccount, DeletedAdminHeld, Held, NewAccount,
@@ -357,7 +357,7 @@ impl<H: AccountHooks> Inner<H> {
                 }
             }
             let token: Held<'t, Token> = cooldown.advance();
-            if let Some(found) = effects.spend_link
+            if let Some(MailedLink(found)) = effects.spend_link
                 && self
                     .tokens
                     .consume_link_in(token.auth(), found.clone())

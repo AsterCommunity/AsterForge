@@ -41,7 +41,7 @@ pub use effect::{
 };
 pub use event::{
     AddressCheck, AdminBatch, AdminChange, Ask, Delivery, Event, ExpiredRegistration, Holder,
-    NameAfterDeletion, NameClaim, Need, OtherWaysIn, PasswordChangeDue, Permission,
+    MailedLink, NameAfterDeletion, NameClaim, Need, OtherWaysIn, PasswordChangeDue, Permission,
     SecondFactorsRemoval, SessionOrigin,
 };
 pub use next::{next, preview};

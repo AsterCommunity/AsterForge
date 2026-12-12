@@ -204,7 +204,7 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
     for address_matches in [false, true] {
         for password_sign_in in [false, true] {
             events.push(Event::ConfirmReset {
-                link: &inputs.link,
+                link: MailedLink(&inputs.link),
                 password: Some(&inputs.hash),
                 address_matches,
                 password_sign_in,
@@ -215,7 +215,7 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
     for address_matches in [false, true] {
         for version_matches in [false, true] {
             events.push(Event::ConfirmActivation {
-                link: &inputs.link,
+                link: MailedLink(&inputs.link),
                 address_matches,
                 version_matches,
                 admitted: None,
@@ -399,9 +399,9 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
 }
 
 /// The link `event` came by: a reset's or an activation's.
-fn link_event<'a>(event: &Event<'a>) -> Option<&'a FoundLink> {
+fn link_event<'a>(event: &Event<'a>) -> Option<MailedLink<'a>> {
     match event {
-        Event::ConfirmReset { link, .. } | Event::ConfirmActivation { link, .. } => Some(link),
+        Event::ConfirmReset { link, .. } | Event::ConfirmActivation { link, .. } => Some(*link),
         _ => None,
     }
 }
@@ -484,7 +484,7 @@ async fn a_dead_link_refuses_before_any_hash() {
         for address_matches in [false, true] {
             for password_sign_in in [false, true] {
                 let mut event = Event::ConfirmReset {
-                    link: &inputs.link,
+                    link: MailedLink(&inputs.link),
                     password: None,
                     address_matches,
                     password_sign_in,

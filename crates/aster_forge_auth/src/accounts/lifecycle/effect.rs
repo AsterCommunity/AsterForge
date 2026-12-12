@@ -8,11 +8,10 @@ use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
 use super::audit::AccountEvent;
-use super::event::Need;
+use super::event::{MailedLink, Need};
 use super::state::{DeletedName, Password, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
-use crate::verification::FoundLink;
 
 /// A decision of [`super::next`] on an event it borrows for `'e` (a [`Need`] holds the slot
 /// of its answer), whose changes live for `'a`.
@@ -114,7 +113,7 @@ pub struct Effects<'a> {
     pub allowances: Allowances,
     /// The link the event came by is spent: first at the link stage, so one spent meanwhile
     /// rolls everything back.
-    pub spend_link: Option<&'a FoundLink>,
+    pub spend_link: Option<MailedLink<'a>>,
     /// Links and codes of the account end, in order, after the spent one.
     pub links: Vec<Links>,
     /// The product's hooks, in order.

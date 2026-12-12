@@ -2244,7 +2244,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   four more events, and the executor writes what it decides; the flows lose their own checks.
   The flows' public API and behaviour stay, except that an activation after the account's
   registration window ended is now refused (47, #676 Q4; the upkeep removes such an account).
-  - New events: `Event::ChangeOwnPassword`, `Event::ConfirmReset` (the reset link it came by,
+  - New events: `Event::ChangeOwnPassword`, `Event::ConfirmReset` (the `MailedLink` it came by,
     the new password's hash once there is one, the link's address and password sign-in as facts),
     `Event::ConfirmActivation` (its link, the address and the session version as facts) and
     `Event::Deliver` with `Delivery { PasswordReset, Activation, AddressTaken }` (whether the
@@ -2259,7 +2259,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     names a `Purpose` (`Links::Of(Purpose) | Links::All`, was `PasswordReset | EmailChange | All`).
     New reasons: `Reason::LinkNotValid`, `Reason::NotEligible`.
   - `ResetCredentials` moves from `flows` to `accounts::lifecycle` (the lifecycle decides it);
-    `AccountHooks::account_recovered_in` takes it from there. `FoundLink` is `PartialEq + Eq`.
+    `AccountHooks::account_recovered_in` takes it from there. The link a reset or an activation
+    came by is an opaque `lifecycle::MailedLink` (the verification store's `FoundLink` is
+    crate-private, #792).
   - Adoption: products that implement `account_recovered_in` import `ResetCredentials` from
     `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
     `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
@@ -2281,6 +2283,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   transaction, holding `SQLite`'s writer lock throughout); a failure keeps the batches committed
   before it.
 
+- **The verification token store is crate-private: one way in, through the flows (breaking,
+  `aster_forge_auth`, #612)**: `VerificationTokenStore`, its issue, mail, find, consume, revoke
+  and delete methods, its results (`IssuedLink`, `IssuedCode`, `FoundLink`, `LinkPlan`,
+  `VerificationRecord`, `PendingVerification`, `CodeVerdict`, `VerificationKind`), `LinkSecret`,
+  `IssueId` and `LINK_SECRET_CHARS` leave the public API. The account flows and external sign-in
+  issue, mail and consume every link and code; a product sets their policy (`CodePolicy`,
+  `Lifetime`, `TokenTtl`) and keys (`TokenKeys`), and `VerificationStoreError` stays as
+  `FlowError::Tokens`. The test-support read `VerificationTokenStore::list` and
+  `VerificationTokenSnapshot` are removed (`test-support` keeps `CooldownStore::slots`), and the
+  docs example that built links on the store directly is gone. Codes are account-subject only
+  and build with `mfa` only (the email codes are their one use): the general
+  `issue_code_in`/`consume_code_in`, `find_pending` and `PendingVerification` are removed, and
+  `accounts` or `external` alone build links only. Product adoption: none; neither AsterDrive
+  nor AsterYggdrasil calls the store.
 - **auth's public surface: test-only items out of production files, pages as `CursorPage`, enums for
   bool parameters (breaking, `aster_forge_auth`, #612, #728, #687)**:
   - Pages: `ExternalIdentityStore::list_for_account` returns

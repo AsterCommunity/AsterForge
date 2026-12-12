@@ -43,7 +43,7 @@ pub enum Event<'a> {
     /// the policy's are the flow's; the product's admission is asked ([`Need::Admits`]).
     ConfirmReset {
         /// The reset link it came by, spent by the reset.
-        link: &'a FoundLink,
+        link: MailedLink<'a>,
         /// The new password, which met the policy, once hashed ([`Need::NewPasswordHash`]: a
         /// link the account no longer takes is refused before any hash).
         password: Option<&'a NewPasswordHash>,
@@ -60,7 +60,7 @@ pub enum Event<'a> {
     /// flow's; the product's admission is asked ([`Need::Admits`]).
     ConfirmActivation {
         /// The activation link it came by, spent by the activation.
-        link: &'a FoundLink,
+        link: MailedLink<'a>,
         /// Whether the link's address is the account's now.
         address_matches: bool,
         /// Whether the account's session version is the one the password passed at.
@@ -129,6 +129,12 @@ pub enum SessionOrigin {
     /// The first factor of a password reset.
     PasswordReset,
 }
+
+/// The mailed link an event came by (a reset's, an activation's), as the account flows found it
+/// before the lock. Opaque: only the flows find one, and the executor spends it
+/// ([`super::Effects::spend_link`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MailedLink<'a>(pub(crate) &'a FoundLink);
 
 /// What a delivery mails ([`Event::Deliver`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

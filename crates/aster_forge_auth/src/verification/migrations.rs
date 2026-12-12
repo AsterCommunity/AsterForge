@@ -5,8 +5,8 @@
 //! Products that use verification tokens or cooldowns extend [`migrations()`] into their
 //! `ForgeMigrations`; `run_product_migrations` records the entries as
 //! `com.astercosm.forge.auth/<entry>` and verifies both tables before it returns the
-//! `ForgeReady` the [`super::VerificationTokenStore`] and the [`super::CooldownStore`] are
-//! connected from.
+//! `ForgeReady` the account flows' token store and the [`super::CooldownStore`] are connected
+//! from.
 //!
 //! Entries are history: each one is a frozen module (`m<date>_<seq>_<table>`, the sequence
 //! counting from `000001` within the domain). A schema change is an entity change plus a new
@@ -25,7 +25,6 @@ pub(crate) mod names;
 /// ```ignore
 /// let forge = ForgeMigrations::new().extend(aster_forge_auth::verification::migrations());
 /// let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
-/// let tokens = VerificationTokenStore::connect(&ready, TokenKeys::derive(&master_key))?;
 /// let cooldowns = CooldownStore::connect(&ready, CooldownKey::derive(&master_key))?;
 /// ```
 #[must_use]
