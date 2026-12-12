@@ -16,8 +16,7 @@ use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 use super::*;
 use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::{
-    CredentialVerifier, LoginBackoff, NewPasswordHash, PasswordHash, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, NewPasswordHash, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use crate::tokens::Restriction;
 
@@ -66,7 +65,7 @@ struct Inputs {
     username: Username,
     address: NormalizedEmail,
     /// A new account's password.
-    password: PasswordHash,
+    password: crate::credentials::NewPasswordHash,
 }
 
 async fn inputs() -> Inputs {
@@ -108,7 +107,9 @@ async fn inputs() -> Inputs {
         .unwrap(),
         Arc::new(SystemClock),
     );
-    let password = hasher.hash_password("a new one").await.expect("hashed");
+    let password = crate::credentials::NewPasswordHash(
+        hasher.hash_password("a new one").await.expect("hashed"),
+    );
     let verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)
         .await
         .expect("verifier");
@@ -116,8 +117,7 @@ async fn inputs() -> Inputs {
         hash: verifier
             .hash_new_password("a temporary one")
             .await
-            .expect("hashed")
-            .expect("within the limit"),
+            .expect("hashed"),
         username: UsernamePolicy::ASCII_4_TO_16
             .parse("renamed")
             .expect("a username"),

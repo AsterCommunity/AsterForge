@@ -13,7 +13,7 @@ use super::queue::Target;
 use crate::AuthTxn;
 use crate::accounts::lifecycle::Live;
 use crate::accounts::{AccountStore, CreatedRow, NewRow, NewlyCreated, RowStanding};
-use crate::credentials::PasswordHash;
+use crate::credentials::NewPasswordHash;
 use crate::sign_in::FirstFactor;
 use crate::stage::{NoAccount, Open};
 
@@ -42,8 +42,9 @@ pub struct NewRegistration<'a> {
     pub username: &'a Username,
     /// The address, unique among live accounts.
     pub email: &'a NormalizedEmail,
-    /// The hash of the password the registrant chose.
-    pub password: &'a PasswordHash,
+    /// The password the registrant chose, checked and hashed by
+    /// [`CredentialVerifier::hash_new_password`](crate::credentials::CredentialVerifier::hash_new_password).
+    pub password: &'a NewPasswordHash,
     /// Whether the account waits for activation.
     pub standing: NewStanding,
 }
@@ -161,7 +162,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let row = NewRow {
             username: new.username,
             email: new.email,
-            password: Some(new.password),
+            password: Some(new.password.hash()),
             standing,
             must_change_password: false,
         };

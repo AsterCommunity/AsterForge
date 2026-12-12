@@ -55,8 +55,7 @@ async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
         .credentials
         .hash_new_password(PASSWORD)
         .await
-        .expect("hash")
-        .expect("within the limit");
+        .expect("hash");
     let username = UsernamePolicy::ASCII_4_TO_16
         .parse("pia_new")
         .expect("username");
@@ -130,7 +129,6 @@ async fn two_acceptances_of_one_link_create_one_account(backend: Backend) {
             .hash_new_password(PASSWORD)
             .await
             .expect("hash")
-            .expect("within the limit")
     };
     let (hash, second_hash) = (new_hash().await, new_hash().await);
     let found = |flows: &AccountFlows<Hooks>| {
@@ -241,8 +239,7 @@ async fn an_invitation_expiring_while_awaited_is_not_accepted(backend: Backend) 
         .credentials
         .hash_new_password(PASSWORD)
         .await
-        .expect("hash")
-        .expect("within the limit");
+        .expect("hash");
     let mut task = tokio::spawn(async move {
         let username = UsernamePolicy::ASCII_4_TO_16
             .parse("wes_new")

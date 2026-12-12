@@ -329,7 +329,7 @@ async fn mysql_schema_equals_entities() {
 fn new_account<'a>(
     username: &'a Username,
     email: &'a NormalizedEmail,
-    password: &'a crate::credentials::PasswordHash,
+    password: &'a crate::credentials::NewPasswordHash,
 ) -> NewAccount<'a> {
     NewAccount {
         username,
@@ -346,7 +346,7 @@ async fn migrated_with_hash(
 ) -> (
     sea_orm::DatabaseConnection,
     aster_forge_db::clock::Clock,
-    crate::credentials::PasswordHash,
+    crate::credentials::NewPasswordHash,
 ) {
     let db = database.connect().await;
     let clock = aster_forge_db::clock::Clock::new(std::sync::Arc::new(
@@ -371,7 +371,7 @@ async fn migrated_with_hash(
     .hash_password("pw")
     .await
     .expect("hash");
-    (db, clock, password)
+    (db, clock, crate::credentials::NewPasswordHash(password))
 }
 
 /// A public id that is already taken is replaced once, through `insert`'s id source: a taken id
