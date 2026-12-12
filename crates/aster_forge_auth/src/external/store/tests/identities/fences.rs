@@ -1,5 +1,10 @@
 //! The provider and found-identity fences, lock waits and interleavings of links and sign-ins, and rollback.
 
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
+
 use super::*;
 
 /// The provider fence: an identity signs in only through the provider it was linked through; a

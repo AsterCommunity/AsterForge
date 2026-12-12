@@ -89,7 +89,7 @@ pub(super) async fn delete_expired(
         .map_err(AccountStoreError::Clock)?;
     let sessions = delete_ended::<session::Entity>(db, now, limit).await?;
     let pending = delete_ended::<pending::Entity>(db, now, limit).await?;
-    Ok(sessions + pending)
+    Ok(sessions.saturating_add(pending))
 }
 
 /// Deletes up to `limit` ended rows of `E` in id order, in batches.
@@ -124,7 +124,7 @@ async fn delete_ended<E: Ended>(
         }
         let last = usize::try_from(batch).is_ok_and(|batch| candidates.len() < batch);
         let removed = delete_batch::<E>(db, now, candidates).await?;
-        deleted += removed;
+        deleted = deleted.saturating_add(removed);
         if last || removed == 0 {
             break;
         }

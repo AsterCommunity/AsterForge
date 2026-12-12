@@ -33,9 +33,16 @@ pub(super) async fn advance<H: HoldsAccount>(
         let account = held.held_mut();
         (account.id(), account.session_version())
     };
-    let exhausted = || AccountStoreError::SessionVersionExhausted { account };
-    let next = current.next().map_err(|_| exhausted())?;
-    let stored = i64::try_from(next.value()).map_err(|_| exhausted())?;
+    // Either failure means the same thing: the version has no successor the column can hold.
+    let (next, stored) = current
+        .next()
+        .ok()
+        .and_then(|next| {
+            i64::try_from(next.value())
+                .ok()
+                .map(|stored| (next, stored))
+        })
+        .ok_or(AccountStoreError::SessionVersionExhausted { account })?;
     crate::accounts::rows::set_session_version(
         &held.transaction(),
         account,

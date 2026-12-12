@@ -259,7 +259,7 @@ fn judge(
         && row.rotated_at.is_some_and(|rotated| {
             // A wall-clock difference can be negative (this instance's clock behind the one that
             // rotated, or stepped back): it saturates to zero, inside the window.
-            (now - rotated).max(TimeDelta::zero()) <= grace
+            now.signed_duration_since(rotated).max(TimeDelta::zero()) <= grace
         });
     if within_grace {
         Step::Again

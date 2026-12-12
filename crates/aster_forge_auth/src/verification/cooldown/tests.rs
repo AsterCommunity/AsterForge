@@ -252,7 +252,8 @@ fn errors_display_fixed_texts() {
         "the cooldown subject's account is not the one the transaction locked"
     );
     assert_eq!(
-        CooldownStoreError::Clock.to_string(),
+        CooldownStoreError::Clock(aster_forge_utils::time::TimestampProblem::AfterYear9999)
+            .to_string(),
         "the clock is outside the range cooldowns can use"
     );
 }

@@ -132,6 +132,11 @@ impl AccountImport {
             }
         }
         let pending = Pending { users, moved };
+        #[expect(
+            clippy::wildcard_enum_match_arm,
+            reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend \
+                      sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+        )]
         match db.get_database_backend() {
             DatabaseBackend::Postgres => postgres::reshape(db, &pending).await?,
             DatabaseBackend::MySql => mysql::reshape(db, &pending).await?,
