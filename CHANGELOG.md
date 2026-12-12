@@ -80,6 +80,17 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A retention for the mail outbox: `MailOutboxStore::delete_expired(retention, limit)` (#749)**
+  — finished rows (sent, failed, superseded) were kept forever. The call deletes the ones that
+  finished (`updated_at`) more than `retention` ago, at most `limit` per call (one maintenance
+  tick's budget), through `KeyOrdered` batches of 256 that skip a row another transaction holds,
+  as `AuditLogStore::delete_expired` does. `DEFAULT_MAIL_OUTBOX_RETENTION` is 90 days; products
+  may pass another age. A pending, retry or processing row is never deleted. A row's payload is
+  still cleared the moment it is sent, fails for good or is superseded; the retention bounds how
+  long its metadata (recipient, template code, delivery fields) stays. Products call it from
+  their maintenance task. The auth threat model's §4 now says a link mail's payload holds the
+  link in clear until the mail is sent.
+
 - **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
   could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)
   rather than a failed statement or connection, so a store reading rows one at a time can set

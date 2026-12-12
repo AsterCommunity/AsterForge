@@ -77,8 +77,9 @@ pub use outbox::MailOutboxDelivery;
 pub use outbox::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use outbox::store::{
-    DOMAIN, MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreate, MailOutboxCreateOutcome,
-    MailOutboxEntry, MailOutboxField, MailOutboxStore, MailOutboxStoreError, MailSupersede,
+    DEFAULT_MAIL_OUTBOX_RETENTION, DOMAIN, MAIL_OUTBOX_PAYLOAD_MAX_BYTES, MailOutboxCreate,
+    MailOutboxCreateOutcome, MailOutboxEntry, MailOutboxField, MailOutboxStore,
+    MailOutboxStoreError, MailSupersede,
 };
 // The dispatcher: it runs only as its component, so it exists with `runtime-component` (#605).
 #[cfg(feature = "runtime-component")]

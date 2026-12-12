@@ -155,7 +155,7 @@ aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", featu
 aster_forge_mail = { git = "https://github.com/AsterCommunity/AsterForge", features = ["store"] }
 ```
 
-- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailSupersede`、`MailOutboxCreateOutcome`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
+- `store`：`MailOutboxStore`（`ForgeStore`）、`MailOutboxEntry`、`MailOutboxCreate`、`MailSupersede`、`MailOutboxCreateOutcome`、`DEFAULT_MAIL_OUTBOX_RETENTION`、`DOMAIN`。`MailTemplateCode`、`MailOutboxStatus`、`StoredMailPayload` 的 SeaORM 映射只在这个 feature 下存在，供 crate 私有 entity 使用。读出的 `template_code` 也按 `MailTemplateCode` 的规则校验：表外写入的非法值让列出失败（`Database` 错误），不会以未校验的 code 进入投递。
 - `migrations`（隐含 `store`）：`migrations()` 和 `legacy`（冻结的旧 `mail_outbox` builder 与 `legacy::import()`，返回 `aster_forge_db_migration::legacy::LegacyImport`）。只开 `store` 的运行时依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`。
 - 两个 feature 都不选数据库 TLS 后端：产品在 `aster_forge_db` 上选一次（`rustls` 或 `native-tls`）。旧的 `persistence` feature 已删除。
 - `test-support`（隐含 `store`，仅测试用，只在 `[dev-dependencies]` 里开；`database-container-tests` 隐含它）：产品测试检查 outbox 的读取 `MailOutboxStore::find` / `find_latest`（见下）和测试 sender 用的 `SmtpFailure::refused`。
@@ -239,6 +239,7 @@ let outbox = aster_forge_mail::MailOutboxStore::connect(&ready, instance)?;
   - "只留最新一封"只在调用方串行化同一收件人的入队时严格成立，账号流程在账号锁下入队就是这样；两个并发入队各自提交前看不到对方时，两封都可能留下。MySQL（可重复读）上还要求这把锁在事务的第一条普通读之前拿：取代是用一致性读找未发出的行，快照在事务第一条普通读时就定了，等锁期间别的事务提交的那封不会被看到。账号流程先锁账号再读任何东西；PostgreSQL 和 SQLite 没有这个条件。
   - 取代的行数在 DEBUG 记一条（新行的 id 和数量），不含地址。
 - `count_active()`：统计 pending/retry row（不含 superseded）。
+- `delete_expired(retention, limit)`：保留期（#749）。删除已结束（sent、failed、superseded）且结束时间（`updated_at`，最后一次标记写入）早于 store 时钟读数减 `retention` 的行，按 id 从小到大，返回删除的行数；pending、retry、processing 行不论多旧都不删。payload 在行结束时就已清空，保留期只限定剩下的元数据（收件人、template code、投递信息）留多久。默认保留期是 `DEFAULT_MAIL_OUTBOX_RETENTION`（90 天），产品可以传别的值。`limit` 是一次维护 tick 的预算：产品在维护任务里每个 tick 调一次，超出预算的积压留给之后的 tick。删除经 `KeyOrdered`（#543）分批进行，每批最多 256 行、一个事务：先读出 id，再按 id 顺序逐行删除，跳过别的事务持有的行（`SKIP LOCKED`，留给下一个 tick）；某批读到的行少于所要（没有剩下的）、某批一行都没删（另一个清理持有它们）或预算用完时结束。PostgreSQL 和 MySQL 上从不等待产品事务、从不锁范围；SQLite 上每批以 `BEGIN IMMEDIATE` 开始，像其他写入一样等写锁，不会跳过任何行。保留期往前越过 Unix epoch 时什么都不删。
 - 测试读取（feature `test-support`）：生产代码只经过意图 API 读 outbox，产品测试需要检查流程入队了什么、dispatch 之后行变成什么样，不必再用 SQL 读表。两者都经 store 的连接、在事务外读，返回和其他路径相同的 `MailOutboxEntry`：
   - `find(id)`：这一行的当前状态（`status`、`attempt_count`、`last_error`，sent/failed 之后 `payload_json` 是 `StoredMailPayload::CLEARED_JSON`），没有这一行是 `None`。
   - `find_latest(&[MailTemplateCode])`：这些 code 里最近入队的一行（id 最大），不按状态过滤；没有匹配或传空切片是 `None`。测试从它取刚入队的验证链接或邀请；自己检查 `status` / `payload_json`，这样已经发出（payload 已清空）的邮件不会被误当成更早的 pending 行。
