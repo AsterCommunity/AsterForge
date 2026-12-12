@@ -86,3 +86,16 @@ fn a_found_cookie_is_cleared_by_its_name() {
         "__Host-aster-forge-test-kind-a=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; Secure"
     );
 }
+
+#[test]
+fn only_a_suffix_forge_could_write_is_read() {
+    // A hostile name never reaches a clearing `Set-Cookie`: anything but `[0-9a-z]` is skipped.
+    let headers = [
+        "__Host-aster-forge-test-kind-ok1=a; __Host-aster-forge-test-kind-X=b; \
+         __Host-aster-forge-test-kind-a\r\nb=c; __Host-aster-forge-test-kind-a,b=d; \
+         __Host-aster-forge-test-kind-=e",
+    ];
+    let found = CookieHeaders::new(&headers, CookieTransport::Https).of(KIND);
+    let values: Vec<&str> = found.iter().map(FoundCookie::value).collect();
+    assert_eq!(values, ["a"]);
+}

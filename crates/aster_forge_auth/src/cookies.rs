@@ -147,28 +147,34 @@ impl<'a> CookieHeaders<'a> {
     }
 
     /// The cookies of `kind` the request carries, the last [`MAX_COOKIES_CHECKED`] of them, in
-    /// order.
+    /// order. Only a suffix Forge could have written (`[0-9a-z]`) counts, so a clearing
+    /// `Set-Cookie` never echoes anything else back.
     pub(crate) fn of(self, kind: CookieKind) -> Vec<FoundCookie<'a>> {
         let prefix = self.transport.prefix();
         let mut found: Vec<FoundCookie<'a>> = self
             .values
             .iter()
-            .flat_map(|header| header.split(';'))
+            .rev()
+            .flat_map(|header| header.rsplit(';'))
             .filter_map(|pair| pair.trim().split_once('='))
             .filter_map(|(name, value)| {
                 let suffix = name
                     .strip_prefix(prefix)?
                     .strip_prefix(kind.base)?
                     .strip_prefix('-')?;
-                (!suffix.is_empty()).then_some(FoundCookie {
+                let forge_written = !suffix.is_empty()
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase());
+                forge_written.then_some(FoundCookie {
                     kind,
                     suffix,
                     value,
                 })
             })
+            .take(MAX_COOKIES_CHECKED)
             .collect();
-        let older = found.len().saturating_sub(MAX_COOKIES_CHECKED);
-        found.drain(..older);
+        found.reverse();
         found
     }
 }

@@ -40,10 +40,16 @@ pub(super) const EXTERNAL_SIGN_IN: CookieKind = CookieKind::new("external-sign-i
 /// A started sign-in: send the browser to `authorization_url`, with the cookie
 /// [`ExternalFlows::start_login`] answered with ([`Answered::cookies`]), which only this browser
 /// carries back.
-#[derive(Debug)]
 pub struct LoginStart {
-    /// Where to send the browser.
+    /// Where to send the browser. It carries the state, the nonce and the PKCE challenge: never
+    /// log it (`Debug` leaves it out).
     pub authorization_url: String,
+}
+
+impl std::fmt::Debug for LoginStart {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("LoginStart").finish_non_exhaustive()
+    }
 }
 
 /// The external sign-in cookies a request carried, the last eight in the request's order: one per
