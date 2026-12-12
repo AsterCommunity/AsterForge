@@ -27,7 +27,7 @@ fn trusted() -> TrustedProxies {
 }
 
 /// The axum middleware's configuration: [`trusted`], in front of a listener speaking `scheme`.
-fn axum_config(scheme: Scheme) -> crate::client_ip::axum::ClientAddressConfig {
+fn client_address_config(scheme: Scheme) -> crate::client_ip::axum::ClientAddressConfig {
     crate::client_ip::axum::ClientAddressConfig::new(trusted(), scheme)
 }
 
@@ -173,7 +173,7 @@ async fn the_client_address_resolves_alike() {
             |Extension(client): Extension<ClientAddress>| async move { client.ip().to_string() },
         )
         .layer(middleware::from_fn_with_state(
-            axum_config(Scheme::Http),
+            client_address_config(Scheme::Http),
             crate::client_ip::axum::client_address,
         ));
     for (parts, expected) in cases {
@@ -317,7 +317,7 @@ async fn the_request_origin_resolves_alike() {
     let axum = Router::new()
         .fallback(move |Extension(origin): Extension<RequestOrigin>| async move { pick(&origin) })
         .layer(middleware::from_fn_with_state(
-            axum_config(Scheme::Http),
+            client_address_config(Scheme::Http),
             crate::client_ip::axum::client_address,
         ));
     for (parts, expected) in cases {
@@ -372,7 +372,7 @@ async fn the_listeners_scheme_names_the_origin_alike() {
             move |Extension(origin): Extension<RequestOrigin>| async move { axum_pick(&origin) },
         )
         .layer(middleware::from_fn_with_state(
-            axum_config(Scheme::Https),
+            client_address_config(Scheme::Https),
             crate::client_ip::axum::client_address,
         ));
     let parts = Parts {
@@ -414,7 +414,7 @@ async fn a_non_ascii_forwarded_field_falls_back_to_the_peer_alike() {
             |Extension(client): Extension<ClientAddress>| async move { client.ip().to_string() },
         )
         .layer(middleware::from_fn_with_state(
-            axum_config(Scheme::Http),
+            client_address_config(Scheme::Http),
             crate::client_ip::axum::client_address,
         ));
     let raw = actix_web::http::header::HeaderValue::from_bytes(b"203.0.113.10, \xff").unwrap();
@@ -777,7 +777,7 @@ async fn ip_rate_limits_key_and_reject_alike() {
             crate::rate_limit::axum::ip_rate_limit,
         ))
         .layer(middleware::from_fn_with_state(
-            axum_config(Scheme::Http),
+            client_address_config(Scheme::Http),
             crate::client_ip::axum::client_address,
         ));
     for (parts, expected) in [
