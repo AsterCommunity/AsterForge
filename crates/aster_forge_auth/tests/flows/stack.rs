@@ -98,10 +98,7 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     .expect("released");
     // Before the creation: it seeds account 2, which the creation would otherwise take.
     let finish = finish_review_size(&world, &flows).await;
-    let (second_factor, no_second_factors) = (
-        second_factor_size(&world, &flows).await,
-        no_second_factors_size().await,
-    );
+    second_factor_budgets(&world, &flows).await;
     let (username, email) = (
         UsernamePolicy::ASCII_4_TO_16
             .parse("carol")
@@ -132,14 +129,10 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
             && delete <= DELETE
             && release <= RELEASE
             && create <= CREATE
-            && finish <= FINISH_REVIEW
-            && second_factor <= SECOND_FACTOR
-            && no_second_factors <= NO_SECOND_FACTORS,
+            && finish <= FINISH_REVIEW,
         "administer_in {administer} bytes (budget {ADMINISTER}), delete_account_in {delete} \
          ({DELETE}), release_deleted_name_in {release} ({RELEASE}), create_account_in {create} \
-         ({CREATE}), finish_access_review {finish} ({FINISH_REVIEW}), second_factor_in \
-         {second_factor} ({SECOND_FACTOR}), NoSecondFactors::sign_in {no_second_factors} \
-         ({NO_SECOND_FACTORS})"
+         ({CREATE}), finish_access_review {finish} ({FINISH_REVIEW})"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -164,6 +157,17 @@ async fn finish_review_size(world: &World, flows: &AccountFlows<Hooks>) -> usize
         AccessReviewFinish::NothingToDo
     ));
     size
+}
+
+/// The second-factor steps' futures fit their budgets (#704: built as plain `fn`s for it).
+async fn second_factor_budgets(world: &World, flows: &AccountFlows<Hooks>) {
+    let second_factor = second_factor_size(world, flows).await;
+    let no_second_factors = no_second_factors_size().await;
+    assert!(
+        second_factor <= SECOND_FACTOR && no_second_factors <= NO_SECOND_FACTORS,
+        "second_factor_in {second_factor} bytes (budget {SECOND_FACTOR}), \
+         NoSecondFactors::sign_in {no_second_factors} ({NO_SECOND_FACTORS})"
+    );
 }
 
 /// The size of `second_factor_in`'s future for account 2's pending sign-in, as
