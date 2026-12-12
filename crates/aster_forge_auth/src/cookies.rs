@@ -99,10 +99,6 @@ pub struct Answered<T> {
 
 impl<T> Answered<T> {
     /// `answer`, with `cookies`.
-    #[cfg_attr(
-        not(feature = "external"),
-        expect(dead_code, reason = "only the external sign-in answers with cookies")
-    )]
     pub(crate) const fn new(answer: T, cookies: Vec<CookieIntent>) -> Self {
         Self { answer, cookies }
     }
