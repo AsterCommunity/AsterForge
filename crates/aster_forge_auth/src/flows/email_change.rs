@@ -368,7 +368,7 @@ impl<H: AccountHooks> Inner<H> {
         }
         if !self
             .hooks
-            .admits_new_address_in(held.held().auth(), &account, address)
+            .admits_new_address_in(held.held().auth().transaction(), &account, address)
             .await
             .map_err(FlowError::Hook)?
         {
@@ -553,7 +553,7 @@ impl<H: AccountHooks> Inner<H> {
         let admitted = match &address {
             Some(address) => self
                 .hooks
-                .admits_new_address_in(held.auth(), &account, address)
+                .admits_new_address_in(held.auth().transaction(), &account, address)
                 .await
                 .map_err(FlowError::Hook)?,
             None => false,

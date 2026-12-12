@@ -278,7 +278,7 @@ impl<H: AccountHooks> Inner<H> {
         }
         let Some(profile) = self
             .hooks
-            .lock_profile_in(held.auth(), &account)
+            .lock_profile_in(held.auth().transaction(), &account)
             .await
             .map_err(FlowError::Hook)?
         else {
@@ -286,7 +286,12 @@ impl<H: AccountHooks> Inner<H> {
         };
         if !self
             .hooks
-            .admits_in(held.auth(), &account, &profile, MailFlow::Activation)
+            .admits_in(
+                held.auth().transaction(),
+                &account,
+                &profile,
+                MailFlow::Activation,
+            )
             .await
             .map_err(FlowError::Hook)?
         {

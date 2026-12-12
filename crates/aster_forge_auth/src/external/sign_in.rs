@@ -17,6 +17,8 @@
 
 use crate::accounts::AccountStoreError;
 use crate::flows::{AccountFlows, AccountHooks, FlowError};
+use crate::stage::{Identity, Provider};
+use crate::{AuthTxn, Precedes};
 use aster_forge_db::DbError;
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::TransactionRef;
@@ -59,6 +61,16 @@ pub trait ExternalHooks: AccountHooks {
         txn: TransactionRef<'_>,
         provider: ProviderId,
     ) -> impl Future<Output = Result<Option<ProviderPolicy>, Self::Error>> + Send;
+
+    /// Deletes the product's provider row `provider` in `txn`, for
+    /// [`ExternalFlows::delete_provider_in`], at the `Provider` stage: the delete takes the row
+    /// exclusively, after the sign-ins holding it shared ([`Self::lock_provider_in`]), and Forge
+    /// deletes the provider's identities right after it. `false` when there was no such row.
+    fn delete_provider_row_in(
+        &self,
+        txn: TransactionRef<'_>,
+        provider: ProviderId,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
 
 /// The external sign-in's own stores: linked identities and the login and pending flows. The
@@ -144,6 +156,37 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             accounts,
             retry: RetryConfig::deadlock(),
         }
+    }
+
+    /// Deletes the product's provider `provider` and every identity linked through it, in the
+    /// product's transaction, taken as the product holds it: the product's row first
+    /// ([`ExternalHooks::delete_provider_row_in`]), then the identities, the order a sign-in
+    /// through the provider takes them. A sign-in that held the row finished first and its
+    /// identity goes too; a later one finds the provider gone. So no identity survives to bind
+    /// its subject to an old account through a provider created again with the same id. Answers
+    /// whether the product had the row; the identities go either way.
+    ///
+    /// # Errors
+    ///
+    /// [`ExternalFlowError::Hook`] and [`ExternalFlowError::Store`]; return them from the
+    /// callback.
+    pub async fn delete_provider_in<S: Precedes<Provider>, A>(
+        &self,
+        auth: AuthTxn<'_, S, A>,
+        provider: ProviderId,
+    ) -> Result<bool, ExternalFlowError<H::Error>> {
+        let auth = auth.advance::<Provider>();
+        let found = self
+            .accounts
+            .hooks()
+            .delete_provider_row_in(auth.transaction(), provider)
+            .await
+            .map_err(ExternalFlowError::Hook)?;
+        self.stores
+            .identities
+            .delete_for_provider_in(&auth.advance::<Identity>(), provider)
+            .await?;
+        Ok(found)
     }
 }
 

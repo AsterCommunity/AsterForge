@@ -242,8 +242,8 @@ pub(super) async fn the_factor_tables_reference_accounts(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = ready_store(&db, TestClock::at(T0)).await;
     adopt_fixed(&db, &store, ALICE).await;
-    let _codes = in_txn!(store, &db, ALICE, |auth| store
-        .replace_recovery_codes_in(auth, RecoveryCodeCount::new::<1>()))
+    let _codes = enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<1>()))
     .expect("codes");
     let unknown = 999;
     let at = "'2026-01-01 00:00:00'";
