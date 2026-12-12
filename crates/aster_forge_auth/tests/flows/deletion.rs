@@ -10,8 +10,6 @@ use aster_forge_auth::flows::{AccountDeletion, FlowError, NameRelease, PasswordR
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::RecoveryCodeCount;
 use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock, Recency};
-#[cfg(feature = "mfa")]
-use aster_forge_auth::stage::Mfa;
 
 use super::activation::last_link;
 #[cfg(feature = "mfa")]
@@ -145,10 +143,7 @@ async fn second_factor_rows(world: &World, id: i64) {
         with_transaction(&AuthConnection::new(&world.db), async |auth| {
             let held = hold(&accounts, auth, AccountId::new(id)).await;
             store
-                .replace_recovery_codes_in(
-                    held.advance::<Mfa>().auth(),
-                    RecoveryCodeCount::new::<2>(),
-                )
+                .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>())
                 .await
                 .map(|_| ())
         })

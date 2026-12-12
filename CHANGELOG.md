@@ -2587,6 +2587,32 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
 
+- **Product code never names a lock stage (breaking, #704)** — every `AccountHooks` hook that
+  gets the transaction takes `TransactionRef<'_>` instead of `&AuthTxn<'_, AccountStage>` /
+  `Identity` / `Flow` (the hooks run only the product's SQL, under the locks their docs name).
+  The entries a product calls take the witness as the product holds it and move the lock order
+  on themselves: `NoSecondFactors::sign_in`, `MfaStore::second_factor_in` and
+  `AccountFlows::email_codes_in` take the pending sign-in as `lock_first_factor` or
+  `continue_sign_in` returns it (the first two are plain `fn`s returning `impl Future`, bounded in
+  `tests/flows/stack.rs`); `MfaStore::stage_totp_in`, `confirm_totp_in` and
+  `replace_recovery_codes_in` take the account's `Held` (as `lock_session(..).into_held()` gives
+  it); `confirm_totp_in` returns the `Held<'_, Mfa>` with its outcome so `replace_recovery_codes_in`
+  follows in the same transaction (`Precedes` now holds for each stage itself), the other two
+  return only their answer; `ExternalIdentityStore::unlink_in` takes the `Held` by value.
+  `PendingSignIn::auth()` is available at every stage. `advance` stays public for Forge's stores
+  and their tests; no product calls it. **External identities:** Forge deletes an account's
+  identities itself, before `remove_credentials_in`, in the deletion, the unproven reset and an
+  administrator's `TemporaryPassword(_, OtherWaysIn::Remove)`
+  (feature `external`); `ExternalIdentityStore::delete_account_in` is removed, and with
+  `external` `FlowStores::connect` refuses a ready without the identity table. A provider is
+  deleted through the new `ExternalFlows::delete_provider_in(auth, provider)`, which calls the
+  new hook `ExternalHooks::delete_provider_row_in(txn, provider)` first, then deletes the
+  identities (a sign-in through the provider meanwhile can't leave one behind);
+  `delete_for_provider_in` is crate-private. Product adoption: drop every `advance::<…>()` and
+  `stage::` import, write the hooks with `TransactionRef`, drop the identity deletion from
+  `remove_credentials_in`, implement `delete_provider_row_in`, and delete providers through
+  `delete_provider_in`.
+
 - **One administrator hook (breaking, #721)** — `AccountHooks::may_delete_in` and
   `may_release_name_in` are removed; `may_administer_in(txn: TransactionRef<'_>, actor:
   AdminActor, request: AdminRequest<'_>)` decides every administrator's request, so a product

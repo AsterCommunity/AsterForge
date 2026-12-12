@@ -14,13 +14,20 @@ use aster_forge_auth::flows::{AccessReviewFinish, AccountDeletion, FlowError, Na
 use aster_forge_auth::sessions::{AccessReviewProof, Actor, AdminLock, DeletedAdminLock, Recency};
 
 use super::admin::{LIFETIMES, sessions, sign_in};
+#[cfg(feature = "mfa")]
+use super::admin::{budget, find_account, mfa};
+use aster_forge_auth::accounts::AccountStore;
+use aster_forge_auth::sign_in::{
+    FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput, SignInLock,
+};
 
 use super::*;
 
 /// `administer_in`: 4992 bytes reached on 1.95.0 (7864 before #759).
 const ADMINISTER: usize = 5050;
-/// `delete_account_in`: 4688 bytes reached on 1.95.0 (7664 before #759).
-const DELETE: usize = 4700;
+/// `delete_account_in`: 4688 bytes reached on 1.95.0 (7664 before #759), 16 more with feature
+/// `external` (the account's identities deleted with its credentials, #704).
+const DELETE: usize = 4750;
 /// `release_deleted_name_in`: 2272 bytes reached on 1.95.0 (6872 before #759).
 const RELEASE: usize = 2300;
 /// `create_account_in`: 4728 bytes reached on 1.95.0 (7704 before #759).
@@ -29,6 +36,13 @@ const CREATE: usize = 4800;
 /// each attempt boxed (as `change_password`), so this is what a product's handler nests; #759
 /// does not change it.
 const FINISH_REVIEW: usize = 4000;
+/// `MfaStore::second_factor_in` (#704): 4544 bytes reached on 1.95.0. A plain `fn` that moves
+/// the pending sign-in to the `Mfa` stage before building its future: as an `async fn` it would
+/// keep the sign-in twice.
+#[cfg(feature = "mfa")]
+const SECOND_FACTOR: usize = 4600;
+/// `NoSecondFactors::sign_in` (#704): 560 bytes reached on 1.95.0, built as `second_factor_in` is.
+const NO_SECOND_FACTORS: usize = 600;
 
 pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     let (database, db) = Backend::Sqlite.open().await;
@@ -87,6 +101,7 @@ pub(super) async fn the_flow_futures_fit_the_stack_budget() {
     .expect("released");
     // Before the creation: it seeds account 2, which the creation would otherwise take.
     let finish = finish_review_size(&world, &flows).await;
+    second_factor_budgets(&world, &flows).await;
     let (username, email) = (
         UsernamePolicy::ASCII_4_TO_16
             .parse("carol")
@@ -144,5 +159,88 @@ async fn finish_review_size(world: &World, flows: &AccountFlows<Hooks>) -> usize
         finish.await.expect("finish"),
         AccessReviewFinish::NothingToDo
     ));
+    size
+}
+
+/// The second-factor steps' futures fit their budgets (#704: built as plain `fn`s for it):
+/// `NoSecondFactors::sign_in` always, `second_factor_in` with feature `mfa`.
+#[cfg_attr(
+    not(feature = "mfa"),
+    expect(
+        unused_variables,
+        reason = "only second_factor_in's size needs the world"
+    )
+)]
+async fn second_factor_budgets(world: &World, flows: &AccountFlows<Hooks>) {
+    let no_second_factors = no_second_factors_size().await;
+    assert!(
+        no_second_factors <= NO_SECOND_FACTORS,
+        "NoSecondFactors::sign_in {no_second_factors} bytes (budget {NO_SECOND_FACTORS})"
+    );
+    #[cfg(feature = "mfa")]
+    {
+        let second_factor = second_factor_size(world, flows).await;
+        assert!(
+            second_factor <= SECOND_FACTOR,
+            "second_factor_in {second_factor} bytes (budget {SECOND_FACTOR})"
+        );
+    }
+}
+
+/// The size of `second_factor_in`'s future for account 2's pending sign-in, as
+/// `lock_first_factor` returns it. Measured, not run: the dropped sign-in completes nothing.
+#[cfg(feature = "mfa")]
+async fn second_factor_size(world: &World, flows: &AccountFlows<Hooks>) -> usize {
+    let factor = FirstFactor::passkey(
+        &find_account(world, 2).await,
+        PasskeyVerification::UserVerified,
+    );
+    let (store, budget) = (mfa(world), budget(world).await);
+    let accounts = world.accounts.clone();
+    with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
+            panic!("account 2 may sign in");
+        };
+        let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
+        let step = store.second_factor_in(pending, SecondFactorInput::None, &budget, &email_codes);
+        Ok::<_, aster_forge_auth::accounts::AccountStoreError>(std::mem::size_of_val(&step))
+    })
+    .await
+    .expect("measured")
+}
+
+/// The size of `NoSecondFactors::sign_in`'s future, on a database without the second-factor
+/// tables (the only one it connects to). Measured, not run.
+async fn no_second_factors_size() -> usize {
+    let db = memory_db().await;
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new().extend(aster_forge_auth::accounts::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(Arc::new(aster_forge_utils::time::SystemClock)),
+    )
+    .await
+    .expect("migrate");
+    seed(&db, 1, "proven", "active").await;
+    let accounts = AccountStore::connect(&ready, ()).expect("accounts");
+    let steps = NoSecondFactors::connect(&ready)
+        .await
+        .expect("no second factors");
+    let account = accounts
+        .find_in(&db, AccountId::new(1))
+        .await
+        .expect("find")
+        .expect("seeded");
+    let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
+    let size = with_transaction(&AuthConnection::new(&db), async |auth| {
+        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
+            panic!("account 1 may sign in");
+        };
+        let step = steps.sign_in(pending, SecondFactorInput::None);
+        Ok::<_, aster_forge_auth::accounts::AccountStoreError>(std::mem::size_of_val(&step))
+    })
+    .await
+    .expect("measured");
+    db.close().await.expect("close");
     size
 }

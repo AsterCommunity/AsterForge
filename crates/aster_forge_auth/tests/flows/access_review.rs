@@ -19,7 +19,6 @@ use aster_forge_auth::{
     sessions::PendingToken,
     sign_in::ContinuedLock,
     sign_in::{SecondFactorInput, SignInDecision},
-    stage::Mfa,
 };
 use aster_forge_validation::identity::login::LoginIdentifier;
 
@@ -819,7 +818,7 @@ async fn sign_in_by_with_code(
         let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
         let SignInDecision::Completed(signed_in) = store
             .second_factor_in(
-                pending.advance::<Mfa>(),
+                pending,
                 SecondFactorInput::Totp(&code),
                 &budget,
                 &email_codes,

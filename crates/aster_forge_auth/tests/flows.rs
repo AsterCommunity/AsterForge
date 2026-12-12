@@ -52,14 +52,13 @@ use aster_forge_auth::flows::{
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
-use aster_forge_auth::stage::Account as AccountStage;
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, CooldownStore,
     CooldownSubject, Lifetime, TokenKeys, TokenTtl, VerificationSubject,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::verification::{CodeAttempts, CodeDigits, CodePolicy};
-use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection, AuthTxn};
+use aster_forge_auth::{ACCOUNTS_TABLE, AccountId, AccountPublicId, AuthConnection};
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
 use aster_forge_crypto::{
@@ -363,6 +362,9 @@ async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeRea
     // which refuses a database with the MFA tables).
     #[cfg(feature = "mfa")]
     let migrations = migrations.extend(aster_forge_auth::mfa::migrations());
+    // The flows' executors delete the account's external identities with feature `external`.
+    #[cfg(feature = "external")]
+    let migrations = migrations.extend(aster_forge_auth::external::store::migrations());
     run_product_migrations::<NoProduct>(
         db,
         migrations,
@@ -649,6 +651,48 @@ async fn connect_refuses_a_ready_without_the_audit_tables() {
         panic!("a ready without the audit tables is refused");
     };
     assert_eq!(refused.domain(), &aster_forge_audit::DOMAIN);
+}
+
+/// With feature `external` the flows delete an account's external identities (a deletion, an
+/// unproven reset, a temporary password that removes the other ways in), so a ready without the
+/// external auth tables is refused at startup, naming that domain.
+#[cfg(feature = "external")]
+#[tokio::test]
+async fn connect_refuses_a_ready_without_the_external_identities() {
+    let clock = Arc::new(ManualClock::new(at(T0)));
+    let db = memory_db().await;
+    let ready = run_product_migrations::<NoProduct>(
+        &db,
+        ForgeMigrations::new()
+            .extend(aster_forge_auth::accounts::migrations())
+            .extend(aster_forge_auth::verification::migrations())
+            .extend(aster_forge_mail::migrations())
+            .extend(aster_forge_audit::migrations()),
+        &lock(),
+        aster_forge_db::clock::Clock::new(clock.clone() as Arc<dyn TimeSource>),
+    )
+    .await
+    .expect("migrate");
+    let audit = aster_forge_audit::AuditLogStore::connect(
+        &ready,
+        aster_forge_db::DbHandles::single(db.clone()),
+    )
+    .expect("audit store");
+    let Err(refused) = FlowStores::connect(
+        &ready,
+        TokenKeys::derive(&master()),
+        CooldownKey::derive(&master()),
+        aster_forge_utils::id::RuntimeId::generate(),
+        &audit,
+        SecondFactors::None(
+            aster_forge_auth::sign_in::NoSecondFactors::connect(&ready)
+                .await
+                .expect("no second factors"),
+        ),
+    ) else {
+        panic!("a ready without the external auth tables is refused");
+    };
+    assert_eq!(refused.domain(), &aster_forge_auth::external::store::DOMAIN);
 }
 
 /// The address flows' part of the contract: the email change and email codes. Called beside

@@ -263,6 +263,52 @@ pub(super) async fn an_unproven_reset_removes_credentials(backend: Backend) {
     database.cleanup().await;
 }
 
+/// With feature `external`, an unproven account's reset removes its external identities too,
+/// Forge's part of its credentials, before the product's hook (O27's reset path; the deletion's
+/// is `external::sign_in::tests::deletion`); another account's identity stays.
+#[cfg(feature = "external")]
+pub(super) async fn an_unproven_reset_removes_the_external_identities(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 2, "unchecked", "active").await;
+    seed(&world.db, 3, "proven", "active").await;
+    for (account, subject) in [(2, "s2"), (3, "s3")] {
+        world
+            .db
+            .execute_sql(&format!(
+                "INSERT INTO aster_forge_external_auth_identities \
+                 (account_id, provider_id, identity_namespace, subject, created_at, updated_at) \
+                 VALUES ({account}, 1, 'https://idp.example', '{subject}', \
+                 '2026-01-01 00:00:00', '2026-01-01 00:00:00')"
+            ))
+            .await
+            .expect("identity");
+    }
+    let identities = async |account: i64| {
+        let sql = format!(
+            "SELECT COUNT(*) FROM aster_forge_external_auth_identities WHERE account_id = {account}"
+        );
+        world
+            .db
+            .query_one_raw(Statement::from_string(world.db.get_database_backend(), sql))
+            .await
+            .expect("count")
+            .expect("a row")
+            .try_get_by_index::<i64>(0)
+            .expect("count")
+    };
+    let link = reset_link(&world, "user2@example.com").await;
+    let (flows, _worker) = world.flows();
+    let PasswordReset::Reset(done) = confirm_reset(&flows, &link, NEW_PASSWORD).await else {
+        panic!("a live link resets");
+    };
+    assert!(done.credentials_removed(), "the account was unproven");
+    assert_eq!(identities(2).await, 0, "its identity is gone");
+    assert_eq!(identities(3).await, 1, "another account's stays");
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// The registrant's kept link (review-623 M1): an email change to an address the registrant
 /// owns, requested before the owner resets and kept unused, is dead after the reset, so it can't
 /// move the address and take the account back with a reset of its own. Every other link and code

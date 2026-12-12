@@ -16,14 +16,14 @@ use crate::flows::{
     MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
-use crate::stage::{Account as AccountStage, Flow, Identity};
+use crate::stage::Flow;
 use crate::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, Lifetime, TokenKeys,
     TokenTtl,
 };
 #[cfg(feature = "mfa")]
 use crate::verification::{CodeAttempts, CodeDigits, CodePolicy};
-use crate::{AccountId, AuthConnection, AuthTxn};
+use crate::{AccountId, AuthConnection};
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::{
@@ -51,6 +51,7 @@ use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
 mod cookie;
+mod deletion;
 mod judged;
 mod link;
 mod mail_step;
@@ -59,6 +60,9 @@ mod race;
 
 /// The provider the scenarios sign in through.
 const PROVIDER: ProviderId = ProviderId::new(1);
+
+/// A hook's pause: it tells the first and waits for the second.
+type Pause = (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
 
 /// What the test product's hooks say and saw.
 #[derive(Default)]
@@ -69,7 +73,13 @@ struct State {
     /// The mails the flows composed: their kind, recipient, link and pending id.
     mails: Mutex<Vec<Sent>>,
     /// While set, the first `account_created_in` tells `reached` and waits for `release`.
-    pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    pause: Mutex<Option<Pause>>,
+    /// The provider rows are the `product_providers` table (`PostgreSQL`, `MySQL`): locked shared
+    /// by `lock_provider_in` and deleted by `delete_provider_row_in`.
+    provider_table: std::sync::atomic::AtomicBool,
+    /// While set, the `lock_provider_in` call with this number (`provider_locks` after it counts
+    /// itself) tells `reached` once it holds the row and waits for `release`.
+    provider_pause: Mutex<Option<(usize, Pause)>>,
 }
 
 /// A mail as the test product composed it.
@@ -113,7 +123,7 @@ impl AccountHooks for Product {
 
     async fn lock_profile_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<Option<()>, Failed> {
         held_across_an_await().await;
@@ -122,7 +132,7 @@ impl AccountHooks for Product {
 
     async fn admits_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _profile: &(),
         _flow: MailFlow,
@@ -183,7 +193,7 @@ impl AccountHooks for Product {
 
     async fn remove_unactivated_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<ExpiredRegistration, Failed> {
         held_across_an_await().await;
@@ -192,7 +202,7 @@ impl AccountHooks for Product {
 
     async fn remove_credentials_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
@@ -201,7 +211,7 @@ impl AccountHooks for Product {
 
     async fn account_deleted_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
@@ -210,7 +220,7 @@ impl AccountHooks for Product {
 
     async fn admits_new_address_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _address: &NormalizedEmail,
     ) -> Result<bool, Failed> {
@@ -220,7 +230,7 @@ impl AccountHooks for Product {
 
     async fn account_created_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         account: &Account,
         display_name: Option<&str>,
         _context: &&'static str,
@@ -240,7 +250,7 @@ impl AccountHooks for Product {
 
     async fn account_recovered_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _credentials_removed: bool,
     ) -> Result<(), Failed> {
@@ -251,7 +261,7 @@ impl AccountHooks for Product {
     #[cfg(feature = "mfa")]
     async fn email_code_factor_in(
         &self,
-        _txn: &AuthTxn<'_, Flow>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> Result<bool, Failed> {
         held_across_an_await().await;
@@ -262,10 +272,14 @@ impl AccountHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _actor: AdminActor,
-        _request: AdminRequest<'_>,
+        request: AdminRequest<'_>,
     ) -> Result<Permission, Failed> {
         held_across_an_await().await;
-        Ok(Permission::Refused)
+        // Deletions only: the deletion test (O27) deletes an account the provider created.
+        Ok(match request {
+            AdminRequest::Delete { .. } => Permission::Allowed,
+            _ => Permission::Refused,
+        })
     }
 
     fn is_retryable(&self, _error: &Failed) -> bool {
@@ -278,12 +292,54 @@ impl ExternalHooks for Product {
     /// row is the state).
     async fn lock_provider_in(
         &self,
-        _txn: TransactionRef<'_>,
-        _provider: ProviderId,
+        txn: TransactionRef<'_>,
+        provider: ProviderId,
     ) -> Result<Option<ProviderPolicy>, Failed> {
         held_across_an_await().await;
-        self.0.provider_locks.fetch_add(1, Ordering::SeqCst);
+        let call = self.0.provider_locks.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.0.provider_table.load(Ordering::SeqCst) {
+            let sql = format!(
+                "SELECT id FROM product_providers WHERE id = {} FOR SHARE",
+                provider.get()
+            );
+            let row = txn
+                .query_one_raw(Statement::from_string(txn.get_database_backend(), sql))
+                .await
+                .map_err(|_error| Failed)?;
+            if row.is_none() {
+                return Ok(None);
+            }
+            let pause = {
+                let mut slot = self.0.provider_pause.lock().expect("pause");
+                if slot.as_ref().is_some_and(|(at, _)| *at == call) {
+                    slot.take()
+                } else {
+                    None
+                }
+            };
+            if let Some((_, (reached, release))) = pause {
+                reached.notify_one();
+                release.notified().await;
+            }
+        }
         Ok(self.0.policy.lock().expect("policy").clone())
+    }
+
+    async fn delete_provider_row_in(
+        &self,
+        txn: TransactionRef<'_>,
+        provider: ProviderId,
+    ) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        if !self.0.provider_table.load(Ordering::SeqCst) {
+            return Ok(true);
+        }
+        let sql = format!(
+            "DELETE FROM product_providers WHERE id = {}",
+            provider.get()
+        );
+        let deleted = txn.execute_sql(&sql).await.map_err(|_error| Failed)?;
+        Ok(deleted.rows_affected() == 1)
     }
 }
 
@@ -906,6 +962,7 @@ async fn contract(backend: Backend) {
     Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;
     Box::pin(mail_step::contract(backend)).await;
     Box::pin(link::contract(backend)).await;
+    Box::pin(deletion::contract(backend)).await;
     Box::pin(cookie::the_cookie_outlives_every_step_that_checks_it(
         backend,
     ))
@@ -928,6 +985,10 @@ async fn postgres_sign_in() {
     ))
     .await;
     Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::Postgres)).await;
+    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -936,4 +997,8 @@ async fn mysql_sign_in() {
     contract(Backend::MySql).await;
     Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
     Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::MySql)).await;
+    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
+        Backend::MySql,
+    ))
+    .await;
 }
