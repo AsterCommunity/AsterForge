@@ -127,6 +127,13 @@ fn deletion_and_password(backend: Backend) -> Pin<Box<impl Future<Output = ()>>>
         Box::pin(password::a_change_after_sessions_ended_is_refused(backend)).await;
         Box::pin(password_others::a_change_ends_every_other_way_in(backend)).await;
         Box::pin(password_others::a_stale_session_spends_no_backoff(backend)).await;
+        // Credentials removed by a reset, with feature `external` (in this group: room on the
+        // stack, see the module doc).
+        #[cfg(feature = "external")]
+        Box::pin(reset::an_unproven_reset_removes_the_external_identities(
+            backend,
+        ))
+        .await;
     })
 }
 

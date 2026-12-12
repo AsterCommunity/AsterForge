@@ -18,7 +18,6 @@ use aster_forge_auth::sessions::{
 use aster_forge_auth::sign_in::{
     FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
 };
-use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::{
     JwtDomain, JwtKey, JwtLeeway, JwtVerifier, Restriction, TokenLifetime, TokenLifetimes,
 };
@@ -80,10 +79,9 @@ pub(super) async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
     budget: &SecondFactorBudget,
 ) -> Result<SignInDecision<'t, P>, aster_forge_auth::mfa::MfaStoreError> {
     let (flows, _worker) = world.flows();
-    let pending = pending.advance::<aster_forge_auth::stage::Flow>();
     let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
     store
-        .second_factor_in(pending.advance::<Mfa>(), input, budget, &email_codes)
+        .second_factor_in(pending, input, budget, &email_codes)
         .await
 }
 
@@ -595,9 +593,8 @@ pub(super) async fn removing_second_factors_ends_sessions(backend: Backend) {
     let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let held = hold(&accounts, auth, AccountId::new(6)).await;
-        let mfa = held.advance::<Mfa>();
         store
-            .replace_recovery_codes_in(mfa.auth(), RecoveryCodeCount::new::<2>())
+            .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>())
             .await
             .map(|_| ())
     })

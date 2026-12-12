@@ -294,7 +294,7 @@ impl<H: AccountHooks> Inner<H> {
         }
         let Some(profile) = self
             .hooks
-            .lock_profile_in(held.auth(), &account)
+            .lock_profile_in(held.auth().transaction(), &account)
             .await
             .map_err(FlowError::Hook)?
         else {
@@ -302,7 +302,12 @@ impl<H: AccountHooks> Inner<H> {
         };
         if !self
             .hooks
-            .admits_in(held.auth(), &account, &profile, MailFlow::PasswordReset)
+            .admits_in(
+                held.auth().transaction(),
+                &account,
+                &profile,
+                MailFlow::PasswordReset,
+            )
             .await
             .map_err(FlowError::Hook)?
         {
@@ -366,14 +371,17 @@ impl<H: AccountHooks> Inner<H> {
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         if credentials_removed {
+            // Forge's credentials of the account first: its external identities.
+            #[cfg(feature = "external")]
+            crate::external::store::delete_account_identities_in(txn).await?;
             self.hooks
-                .remove_credentials_in(txn, account)
+                .remove_credentials_in(txn.transaction(), account)
                 .await
                 .map_err(FlowError::Hook)?;
         }
         // Every reset: the product's own pending changes go too.
         self.hooks
-            .account_recovered_in(txn, account, credentials_removed)
+            .account_recovered_in(txn.transaction(), account, credentials_removed)
             .await
             .map_err(FlowError::Hook)?;
         let key = fresh_key(AccountEvent::PasswordReset.as_str())?;

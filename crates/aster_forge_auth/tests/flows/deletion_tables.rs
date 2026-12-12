@@ -22,14 +22,15 @@ pub(super) enum Class {
 pub(super) enum Fate {
     /// Forge deletes them, in the deletion's transaction (checked by the deletion test).
     DeletedByForge,
-    /// The product's `remove_credentials_in` deletes them, through this call.
-    DeletedByProductHook(&'static str),
+    /// Forge deletes them in the same step with an optional feature, through this call (checked
+    /// by that feature's test).
+    DeletedByForgeWithFeature(&'static str),
     /// The row stays, for the reason given.
     Kept(&'static str),
 }
 
 /// Every table of every crate.
-pub(super) const TABLES: [(&str, Class); 20] = [
+pub(super) const TABLES: [(&str, Class); 21] = [
     (
         "aster_forge_audit_logs",
         Class::ReferencesAccountAsActor(
@@ -93,7 +94,10 @@ pub(super) const TABLES: [(&str, Class); 20] = [
         "aster_forge_external_auth_identities",
         Class::AccountOwned(
             &["account_id"],
-            Fate::DeletedByProductHook("ExternalIdentityStore::delete_account_in"),
+            Fate::DeletedByForgeWithFeature(
+                "external::store::delete_account_identities_in, feature `external`: \
+                 external::sign_in::tests::deletion",
+            ),
         ),
     ),
     (
@@ -124,6 +128,10 @@ pub(super) const TABLES: [(&str, Class); 20] = [
     (
         "aster_forge_scheduled_tasks",
         Class::NoAccountData("task schedules"),
+    ),
+    (
+        "aster_forge_scheduled_task_events",
+        Class::NoAccountData("a scheduled task's run history (#771)"),
     ),
     (
         "aster_forge_tasks",
@@ -209,7 +217,10 @@ fn every_table_is_classified() {
         // Every classification says why.
         let (columns, why) = match class {
             Class::AccountOwned(columns, Fate::DeletedByForge) => (columns, "Forge deletes them"),
-            Class::AccountOwned(columns, Fate::DeletedByProductHook(call) | Fate::Kept(call))
+            Class::AccountOwned(
+                columns,
+                Fate::DeletedByForgeWithFeature(call) | Fate::Kept(call),
+            )
             | Class::ReferencesAccountAsActor(columns, call) => (columns, call),
             Class::NoAccountData(why) => (&[][..], why),
         };

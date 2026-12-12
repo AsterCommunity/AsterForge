@@ -320,7 +320,9 @@ impl FlowStores {
     /// # Errors
     ///
     /// [`StoreNotReady`] when `ready` lacks a store's tables, the audit tables included: extend
-    /// the account, verification, mail and audit migration sets.
+    /// the account, verification, mail and audit migration sets. With feature `external`, the
+    /// external identity table too (`external::store::migrations`): a deletion and an unproven
+    /// reset delete the account's identities.
     pub fn connect(
         ready: &ForgeReady,
         token_keys: TokenKeys,
@@ -329,14 +331,18 @@ impl FlowStores {
         audit: &AuditLogStore,
         second_factors: SecondFactors,
     ) -> Result<Self, StoreNotReady> {
-        Ok(Self {
+        let stores = Self {
             accounts: AccountStore::connect(ready, ())?,
             tokens: VerificationTokenStore::connect(ready, token_keys)?,
             cooldowns: CooldownStore::connect(ready, cooldown_key)?,
             outbox: MailOutboxStore::connect(ready, instance)?,
             audit: AuditLogStore::connect(ready, audit.handles().clone())?,
             second_factors,
-        })
+        };
+        // Checked, not kept: the executors delete identities in the flows' own transactions.
+        #[cfg(feature = "external")]
+        crate::external::store::ExternalIdentityStore::connect(ready, ())?;
+        Ok(stores)
     }
 }
 

@@ -47,7 +47,7 @@ async fn issue_bearer(
             SignInLock::Refused => panic!("the account may sign in"),
         };
         let signed_in = no_second
-            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+            .sign_in(pending, SecondFactorInput::None)
             .await?
             .expect("signed in");
         Ok(

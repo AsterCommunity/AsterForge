@@ -2,6 +2,8 @@
 //! included, a failure the cache cannot count is DEBUG, an attempt bucket without decisions is
 //! edge-triggered, and empty buckets warn at most once a minute with a count.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
