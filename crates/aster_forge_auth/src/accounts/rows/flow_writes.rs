@@ -108,7 +108,7 @@ pub(in crate::accounts) async fn delete_sessions(
     )
     .delete(txn)
     .await?;
-    Ok(sessions + pending)
+    Ok(sessions.saturating_add(pending))
 }
 
 /// Whether a live account other than `id` has `address`, by a locking read (shared).

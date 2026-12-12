@@ -131,7 +131,17 @@ fn readable<T>(
             Err(error) => {
                 let column = match error {
                     AccountStoreError::CorruptRow { column, .. } => column,
-                    _ => "row",
+                    AccountStoreError::SessionVersionExhausted { .. }
+                    | AccountStoreError::GeneratedKeyTaken
+                    | AccountStoreError::CursorOrderMismatch { .. }
+                    | AccountStoreError::Clock(_)
+                    | AccountStoreError::AfterInsert(_)
+                    | AccountStoreError::ClaimLost
+                    | AccountStoreError::LifecycleMismatch
+                    | AccountStoreError::Database(_)
+                    | AccountStoreError::Signing(_) => "row",
+                    #[cfg(feature = "invitations")]
+                    AccountStoreError::CorruptInvitation { .. } => "row",
                 };
                 aster_forge_logging::warn!(
                     account = id.get(),

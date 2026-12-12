@@ -147,7 +147,21 @@ impl From<AccountImportError> for DbErr {
             AccountImportError::Database(
                 DbError::Driver(driver) | DbError::CommitOutcomeUnknown(driver),
             ) => driver.into_driver(),
-            other => Self::Migration(other.report()),
+            other @ (AccountImportError::InvalidName { .. }
+            | AccountImportError::SourceShape { .. }
+            | AccountImportError::TableMissing { .. }
+            | AccountImportError::TargetMissing
+            | AccountImportError::Referenced { .. }
+            | AccountImportError::ProfilesTableExists { .. }
+            | AccountImportError::ReshapeUnsupported { .. }
+            | AccountImportError::MissingAccounts { .. }
+            | AccountImportError::SequenceInUse { .. }
+            | AccountImportError::ForeignKeysOn
+            | AccountImportError::TriggersOnUsers { .. }
+            | AccountImportError::Refused(_)
+            | AccountImportError::Database(
+                DbError::PastDeadline { .. } | DbError::Inferred { .. },
+            )) => Self::Migration(other.report()),
         }
     }
 }
@@ -161,7 +175,18 @@ impl AccountImportError {
         let report = RefusalReport::new(error_summary(self));
         match self {
             Self::Refused(found) => report.list("  ", &found.refused),
-            _ => report,
+            Self::InvalidName { .. }
+            | Self::SourceShape { .. }
+            | Self::TableMissing { .. }
+            | Self::TargetMissing
+            | Self::Referenced { .. }
+            | Self::ProfilesTableExists { .. }
+            | Self::ReshapeUnsupported { .. }
+            | Self::MissingAccounts { .. }
+            | Self::SequenceInUse { .. }
+            | Self::ForeignKeysOn
+            | Self::TriggersOnUsers { .. }
+            | Self::Database(_) => report,
         }
         .into_string()
     }

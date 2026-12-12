@@ -10,7 +10,7 @@ use std::cell::Cell;
 use http::Uri;
 use url::{SyntaxViolation, Url};
 
-use crate::{Result, UtilsError, net::is_loopback_host};
+use crate::{Result, UtilsError};
 
 mod credentialed;
 
@@ -174,15 +174,6 @@ pub fn has_http_scheme(url: &Url) -> bool {
 /// [`Url::parse`].
 pub fn parse_url(value: &str, field: &'static str) -> Result<Url> {
     Url::parse(value).map_err(|error| invalid(field, UrlProblem::NotAbsolute(error.into())))
-}
-
-/// Returns whether `url` is HTTPS or an HTTP loopback URL.
-///
-/// This is useful for development-friendly security checks where plain HTTP is accepted only for
-/// localhost and loopback IP addresses.
-pub fn is_https_or_loopback_http(url: &Url) -> bool {
-    url.scheme() == "https"
-        || (url.scheme() == "http" && url.host_str().is_some_and(is_loopback_host))
 }
 
 /// Parses an absolute base URL and injects raw credentials through [`Url`] setters.
@@ -543,8 +534,8 @@ mod tests {
     use super::UrlProblem;
     use super::{
         HttpBaseUrlOptions, OriginWildcard, PublicSiteOrigins, has_http_scheme,
-        is_https_or_loopback_http, normalize_http_base_url, normalize_origin, parse_url,
-        public_site_origin_for_request, url_with_credentials,
+        normalize_http_base_url, normalize_origin, parse_url, public_site_origin_for_request,
+        url_with_credentials,
     };
     use crate::UtilsError;
     use percent_encoding::percent_decode_str;
@@ -896,7 +887,7 @@ mod tests {
     }
 
     #[test]
-    fn url_scheme_predicates_match_http_and_loopback_rules() {
+    fn the_http_scheme_predicate_takes_http_and_https() {
         let https = parse_url("https://example.com/callback", "callback").unwrap();
         let http_loopback = parse_url("http://127.0.0.1/callback", "callback").unwrap();
         let http_public = parse_url("http://example.com/callback", "callback").unwrap();
@@ -905,8 +896,6 @@ mod tests {
         assert!(has_http_scheme(&https));
         assert!(has_http_scheme(&http_loopback));
         assert!(!has_http_scheme(&ftp));
-        assert!(is_https_or_loopback_http(&https));
-        assert!(is_https_or_loopback_http(&http_loopback));
-        assert!(!is_https_or_loopback_http(&http_public));
+        assert!(has_http_scheme(&http_public));
     }
 }

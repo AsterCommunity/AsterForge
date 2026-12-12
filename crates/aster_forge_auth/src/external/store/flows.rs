@@ -77,6 +77,8 @@ pub(crate) struct NewLoginFlow<'a> {
 /// accessors and cannot build the `origin` [`ExternalAuthFlowStore::insert_pending_in`] takes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct LoginFlow {
+    /// When it stopped waiting for its callback (the callback came before).
+    expires_at: DateTime<Utc>,
     binding: BrowserBinding,
     provider: ProviderId,
     nonce: Option<String>,
@@ -88,6 +90,17 @@ pub(crate) struct LoginFlow {
 impl LoginFlow {
     pub(crate) const fn provider(&self) -> ProviderId {
         self.provider
+    }
+
+    /// When the login flow stopped waiting for its callback: a pending flow begins before it, or
+    /// not at all (`finish_callback`), so the browser's cookie covers its whole life.
+    pub(crate) const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+
+    /// The binding of the browser that started it.
+    pub(crate) const fn binding(&self) -> &BrowserBinding {
+        &self.binding
     }
 
     pub(crate) fn nonce(&self) -> Option<&str> {
@@ -352,6 +365,7 @@ impl ExternalAuthFlowStore {
             "consumed",
         );
         Ok(Some(LoginFlow {
+            expires_at: row.expires_at,
             binding: BrowserBinding::stored(row.browser_binding_hash),
             provider: ProviderId::new(row.provider_id),
             nonce: row.nonce,
@@ -513,6 +527,84 @@ impl ExternalAuthFlowStore {
             .await
             .map_err(database)?;
         Ok(row.map(pending))
+    }
+
+    /// Whether a callback of `state` that took nothing may clear the browser's cookie bound to
+    /// `binding`: the login flow is this browser's, and no flow on the binding is live any more
+    /// ([`Self::cookie_spent`]). A consumed login flow whose callback left a pending flow (the
+    /// link page, the mail step) shares its binding, so its cookie stays while that runs: a
+    /// replayed callback URL clears nothing it still needs.
+    ///
+    /// # Errors
+    ///
+    /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
+    pub(crate) async fn login_cookie_spent(
+        &self,
+        state: &StateHash,
+        binding: &BrowserBinding,
+    ) -> Result<bool> {
+        let stored = login_flow::Entity::find()
+            .filter(login_flow::Column::StateHash.eq(state.as_str()))
+            .filter(login_flow::Column::BrowserBindingHash.eq(binding.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        if stored.is_none() {
+            return Ok(false);
+        }
+        self.cookie_spent(binding).await
+    }
+
+    /// Whether a step of the pending flow `flow` that wrote nothing may clear the browser's cookie
+    /// bound to `binding`: the flow is this browser's, and no flow on the binding is live any more
+    /// ([`Self::cookie_spent`]).
+    ///
+    /// # Errors
+    ///
+    /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
+    pub(crate) async fn pending_cookie_spent(
+        &self,
+        flow: &FlowHash,
+        binding: &BrowserBinding,
+    ) -> Result<bool> {
+        let stored = pending_flow::Entity::find()
+            .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
+            .filter(pending_flow::Column::BrowserBindingHash.eq(binding.as_str()))
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        if stored.is_none() {
+            return Ok(false);
+        }
+        self.cookie_spent(binding).await
+    }
+
+    /// Whether nothing live is bound to `binding` any more: no login flow and no pending flow on
+    /// it is unconsumed and unexpired, read without a lock. A cookie is of use exactly while one
+    /// is: the login flow until its callback, then the pending flow the callback left.
+    async fn cookie_spent(&self, binding: &BrowserBinding) -> Result<bool> {
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(|_| ExternalAuthStoreError::Clock)?;
+        let live_login = login_flow::Entity::find()
+            .filter(login_flow::Column::BrowserBindingHash.eq(binding.as_str()))
+            .filter(login_flow::Column::ConsumedAt.is_null())
+            .filter(login_flow::Column::ExpiresAt.gt(now))
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        if live_login.is_some() {
+            return Ok(false);
+        }
+        let live_pending = pending_flow::Entity::find()
+            .filter(pending_flow::Column::BrowserBindingHash.eq(binding.as_str()))
+            .filter(pending_flow::Column::ConsumedAt.is_null())
+            .filter(pending_flow::Column::ExpiresAt.gt(now))
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        Ok(live_pending.is_none())
     }
 
     /// Consumes the live pending flow `flow` of the browser `binding` and returns it as it was. `None` for an unknown, consumed or expired flow and for another

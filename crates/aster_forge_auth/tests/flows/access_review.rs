@@ -676,7 +676,10 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     make_review_due(&world, 49).await;
 
     let found = sessions
-        .find_pending(waiting.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&waiting).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")
         .expect("the pending sign-in");
@@ -684,7 +687,7 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     let continued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
         Ok::<_, AccountStoreError>(match accounts.continue_sign_in(auth, &found).await? {
             ContinuedLock::Pending(_) => "pending",
-            ContinuedLock::SignInAgain => "sign_in_again",
+            ContinuedLock::SignInAgain(_) => "sign_in_again",
         })
     })
     .await;
@@ -694,7 +697,10 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     );
     assert!(
         sessions
-            .find_pending(waiting.token())
+            .find_pending(CookieHeaders::new(
+                &[pending_header(&waiting).as_str()],
+                CookieTransport::Https
+            ))
             .await
             .expect("lookup")
             .is_some(),
@@ -804,7 +810,10 @@ async fn sign_in_by_with_code(
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
     let token = Box::pin(start_pending(world, factor)).await;
     let found = sessions
-        .find_pending(token.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")
         .expect("the pending sign-in");
@@ -828,7 +837,21 @@ async fn sign_in_by_with_code(
         else {
             panic!("the code completes it");
         };
-        Ok::<_, AccountStoreError>(sessions.issue_in(signed_in, LIFETIMES).await?.1)
+        // Signed in: the sign-in's cookie cleared, by the name it was found with.
+        let cleared: Vec<String> = signed_in
+            .cookies
+            .iter()
+            .map(|intent| CookieTransport::Https.render(intent).as_str().to_owned())
+            .collect();
+        assert_eq!(
+            cleared,
+            [format!(
+                "__Host-aster-forge-pending-sign-in-{}=; Max-Age=0; Path=/; HttpOnly; \
+                 SameSite=Lax; Secure",
+                token.id()
+            )]
+        );
+        Ok::<_, AccountStoreError>(sessions.issue_in(signed_in.answer, LIFETIMES).await?.1)
     })
     .await
     .expect("issue")

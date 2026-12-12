@@ -6,6 +6,7 @@ use crate::accounts::lifecycle::{
     self, Decision, Effects, Event, Live, Reason, SessionOrigin, State,
 };
 use crate::accounts::{AccountStore, AccountStoreError, Held, Result};
+use crate::cookies::CookieIntent;
 use crate::sessions::proof::sealed::Proven as _;
 use crate::sessions::{PendingLookup, SessionProof, live_row};
 use crate::stage::{self, NoAccount, Open};
@@ -39,8 +40,9 @@ pub enum ContinuedLock<'t> {
     /// `Flow` stage, with its row locked.
     Pending(PendingSignIn<'t, stage::Flow, Continued>),
     /// The token is unknown or used, the sign-in expired, the account's sessions were ended since
-    /// the first factor passed, or it may no longer sign in: sign in again. Nothing was written.
-    SignInAgain,
+    /// the first factor passed, or it may no longer sign in: sign in again, with the clearing of
+    /// the sign-in's cookie (put it on the response).
+    SignInAgain(CookieIntent),
 }
 
 /// Why a sign-in started `origin`'s way does not go on for the account `held` locks (`None`: it
@@ -173,18 +175,18 @@ impl AccountStore {
         found: &PendingLookup,
     ) -> Result<ContinuedLock<'t>> {
         let Some(held) = self.hold(auth, found.account).await? else {
-            return Ok(ContinuedLock::SignInAgain);
+            return Ok(ContinuedLock::SignInAgain(found.clear.clone()));
         };
         let held = held.advance::<stage::Flow>();
         let txn = held.auth().transaction();
         let aster_forge_db::lock::LockedOne::Found(row) =
             crate::sessions::pending::lock(&txn, &found.id).await?
         else {
-            return Ok(ContinuedLock::SignInAgain);
+            return Ok(ContinuedLock::SignInAgain(found.clear.clone()));
         };
         let row = row.into_row();
         if row.token_hash != found.token_hash || row.account_id != held.account().id().get() {
-            return Ok(ContinuedLock::SignInAgain);
+            return Ok(ContinuedLock::SignInAgain(found.clear.clone()));
         }
         let account = held.account();
         let current = account.may_sign_in()
@@ -193,7 +195,7 @@ impl AccountStore {
         if !current {
             // It can never complete: gone now, with the product's extras, not at its expiry.
             crate::sessions::pending::delete(&txn, &row.id).await?;
-            return Ok(ContinuedLock::SignInAgain);
+            return Ok(ContinuedLock::SignInAgain(found.clear.clone()));
         }
         let origin = if row.opened_by_reset {
             SessionOrigin::PasswordReset
@@ -205,7 +207,7 @@ impl AccountStore {
                 Reason::MayNotSignIn => {
                     // It can never complete: gone now, as above.
                     crate::sessions::pending::delete(&txn, &row.id).await?;
-                    Ok(ContinuedLock::SignInAgain)
+                    Ok(ContinuedLock::SignInAgain(found.clear.clone()))
                 }
                 // A pending row the reset did not start while the review is due. None exists: a
                 // first factor other than the reset's is refused then, and the reset moved the
@@ -230,7 +232,7 @@ impl AccountStore {
         }
         Ok(ContinuedLock::Pending(PendingSignIn::new(
             held,
-            Continued::new(row.id, origin),
+            Continued::new(row.id, origin, found.clear.clone()),
         )))
     }
 
