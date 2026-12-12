@@ -76,7 +76,7 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
         assert_eq!(
             world
                 .flows
-                .request_email_verification(&link, browser(), "kim@mail.example", &"ask")
+                .request_email_verification(&link, browser(), "kim@mail.example", &REQUEST, &"ask")
                 .await
                 .expect("ask")
                 .answer,

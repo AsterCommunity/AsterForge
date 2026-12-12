@@ -4,13 +4,14 @@ use actix_web::{
     Error, HttpMessage,
     dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
 };
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
 use futures::future::{Either, Ready, err, ok};
 
-use super::FORWARDED_FOR;
+use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, last_field};
 
-/// Resolves each request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) from its
-/// peer and `trusted`, and stores it in the request's extensions; a request without a peer (a
+/// Resolves each request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) and
+/// [`RequestOrigin`](aster_forge_utils::url::RequestOrigin) from its peer, scheme, `Host` and
+/// `trusted`, and stores them in the request's extensions; a request without a peer (a
 /// Unix socket) is refused with a 500 and an ERROR. `trusted` is validated when it is parsed
 /// ([`TrustedProxies::parse`] or the configuration's deserialization).
 ///
@@ -72,14 +73,38 @@ where
                 "no connection peer",
             )));
         };
+        let headers = request.headers();
         let address = self.trusted.client_address(
             peer.ip(),
-            request
-                .headers()
+            headers
                 .get_all(FORWARDED_FOR)
                 .map(|value| value.to_str().ok()),
         );
+        let field = |name| last_field(headers.get_all(name).map(|value| value.to_str().ok()));
+        // The connection's own scheme and host, never `ConnectionInfo` (which reads forwarded
+        // headers from any client).
+        // The listener's scheme: actix marks the app config secure when the server terminates
+        // TLS itself (`bind_rustls` and the like).
+        let origin = self.trusted.request_origin(
+            peer.ip(),
+            OriginFields {
+                scheme: if request.app_config().secure() {
+                    Scheme::Https
+                } else {
+                    Scheme::Http
+                },
+                host: field("host").or_else(|| {
+                    request
+                        .uri()
+                        .authority()
+                        .map(actix_web::http::uri::Authority::as_str)
+                }),
+                forwarded_proto: field(FORWARDED_PROTO),
+                forwarded_host: field(FORWARDED_HOST),
+            },
+        );
         request.extensions_mut().insert(address);
+        request.extensions_mut().insert(origin);
         Either::Left(self.service.call(request))
     }
 }

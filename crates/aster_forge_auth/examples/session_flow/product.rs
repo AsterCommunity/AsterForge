@@ -19,7 +19,7 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::verification::{
@@ -270,9 +270,11 @@ fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
     Ok(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        mail()?,
-        mail()?,
-        mail()?,
+        MailPolicies {
+            password_reset: mail()?,
+            activation: mail()?,
+            email_change: mail()?,
+        },
         #[cfg(feature = "mfa")]
         EmailCodePolicy::new(
             CodePolicy::new(
@@ -283,5 +285,8 @@ fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
             allowance()?,
         ),
         allowance()?,
+        // The product's public site origins (its `public_site_url` setting): a mailed link points
+        // at the one the request names, else the first.
+        r#"["https://accounts.example.com"]"#.parse()?,
     ))
 }

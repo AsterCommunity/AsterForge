@@ -124,16 +124,19 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     let (resending, worker) = world.flows_with(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        links(),
-        links(),
-        links(),
+        MailPolicies {
+            password_reset: links(),
+            activation: links(),
+            email_change: links(),
+        },
         #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        super::product_hooks::origins(),
     ));
     let running = start(worker);
     resending
-        .request_activation("alice", "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     running.drain().await;
     let resent = world
@@ -167,16 +170,19 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     let (resending, worker) = world.flows_with(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        links(),
-        links(),
-        links(),
+        MailPolicies {
+            password_reset: links(),
+            activation: links(),
+            email_change: links(),
+        },
         #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        super::product_hooks::origins(),
     ));
     let running = start(worker);
     resending
-        .request_activation("alice", "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     running.drain().await;
     assert_eq!(
@@ -873,7 +879,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
     let (resending, worker) = world.flows();
     let running = start(worker);
     resending
-        .request_activation("alice", "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await
@@ -881,7 +887,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
     let (resetting, worker) = world.flows();
     let running = start(worker);
     resetting
-        .request_password_reset("alice@example.com", "request")
+        .request_password_reset("alice@example.com", &REQUEST, "request")
         .expect("queued");
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await

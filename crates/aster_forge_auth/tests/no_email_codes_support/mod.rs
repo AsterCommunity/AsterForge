@@ -14,7 +14,7 @@ use aster_forge_auth::credentials::{
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
-    FlowPolicy, FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
@@ -290,9 +290,11 @@ fn policy() -> FlowPolicy {
     FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        mail(),
-        mail(),
-        mail(),
+        MailPolicies {
+            password_reset: mail(),
+            activation: mail(),
+            email_change: mail(),
+        },
         EmailCodePolicy::new(
             CodePolicy::new(
                 CodeDigits::new::<6>(),
@@ -302,5 +304,6 @@ fn policy() -> FlowPolicy {
             allowance(),
         ),
         allowance(),
+        r#"["https://accounts.example.test"]"#.parse().expect("origins"),
     )
 }
