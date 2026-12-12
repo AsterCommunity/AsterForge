@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, PaginatorTrait as _,
-    QueryFilter as _,
+    QueryFilter as _, UpdateMany,
 };
 
 use super::SessionCredential;
@@ -140,6 +140,19 @@ pub(super) async fn lock<'t>(
     Ok(session::Entity::find_by_id(id.as_str().to_owned())
         .one_for_update(txn)
         .await?)
+}
+
+/// The `UPDATE` of the session row `id`, by its full primary key, to which a caller adds its
+/// columns and any fence. #543's one-row exemption: every caller runs it in its auth transaction
+/// on a row [`lock`] locked, after the account's lock, so it locks no other row and keeps the
+/// documented order.
+pub(crate) fn update_locked(id: &str) -> UpdateMany<session::Entity> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one session row by its full primary key, under the row lock `rows::lock` took after the account's lock"
+    )]
+    let update = session::Entity::update_many();
+    update.filter(Column::Id.eq(id))
 }
 
 /// Which of an account's live sessions [`revoke_live`] ends.

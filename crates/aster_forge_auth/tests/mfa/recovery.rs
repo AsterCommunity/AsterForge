@@ -119,6 +119,55 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
     database.cleanup().await;
 }
 
+/// A replacement of one account's recovery codes, its transaction still open, holds nothing of
+/// another account's: on `PostgreSQL` and `MySQL`, with short lock waits, the other account's
+/// first replacement doesn't wait for it. The old codes go by primary key in key order (#543),
+/// so on `MySQL` no scan of the account index locks the gap the other account's codes go into.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_replacement_holds_no_other_accounts_codes(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    enrol!(store, &db, ALICE, |held| store
+        .replace_recovery_codes_in(held, RecoveryCodeCount::new::<4>()))
+    .expect("alice's first codes");
+    let mut connections = independent_connections(&database, 2).await;
+    let contender = connections.pop().expect("contender");
+    let holder = connections.pop().expect("holder");
+    aster_forge_db::testing::lock_wait::short_lock_waits(&contender)
+        .await
+        .expect("short lock waits");
+    let (replaced, replaced_rx) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let alices = async {
+        enrol!(store, &holder, ALICE, |held| async {
+            let codes = store
+                .replace_recovery_codes_in(held, RecoveryCodeCount::new::<4>())
+                .await?;
+            replaced.send(()).expect("the contender waits for it");
+            released.await.expect("released");
+            Ok::<_, MfaStoreError>(codes)
+        })
+    };
+    let bobs = async {
+        replaced_rx.await.expect("alice replaced her codes");
+        // Decide with alice's transaction open, assert after it ended: a panic with it open would
+        // leave its locks to the test database's teardown.
+        let bobs = enrol!(store, &contender, BOB, |held| store
+            .replace_recovery_codes_in(held, RecoveryCodeCount::new::<4>()));
+        release.send(()).expect("alice's transaction waits");
+        bobs
+    };
+    let (alices, bobs) = tokio::join!(alices, bobs);
+    alices.expect("alice's replacement commits");
+    bobs.expect("bob's replacement doesn't wait for alice's open one");
+    assert_eq!(recovery_rows(&db, ALICE).await.len(), 4, "alice's new set");
+    assert_eq!(recovery_rows(&db, BOB).await.len(), 4, "bob's set");
+    contender.close().await.expect("close");
+    holder.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// Deleting an account's factors removes its rows only.
 pub(super) async fn deleting_an_account_removes_its_factors_only(backend: Backend) {
     let (database, db) = backend.open().await;

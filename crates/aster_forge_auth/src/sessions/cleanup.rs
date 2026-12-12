@@ -5,11 +5,12 @@ use std::collections::BTreeSet;
 use std::num::NonZeroU32;
 
 use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::transaction::with_transaction;
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, QueryFilter as _,
-    QueryOrder as _, QuerySelect as _,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, PrimaryKeyTrait,
+    QueryFilter as _, QueryOrder as _, QuerySelect as _,
 };
 
 use super::entity as session;
@@ -20,12 +21,12 @@ use crate::accounts::{AccountStoreError, Result};
 const BATCH: u32 = 256;
 
 /// A table of rows that belong to an account and end for good: what the cleanup deletes.
-trait Ended: EntityTrait {
+trait Ended: EntityTrait<PrimaryKey: PrimaryKeyTrait<ValueType = String>> {
     /// The table, for the log.
     const TABLE: &'static str;
     /// Which table, for its pause points.
     const KIND: Table;
-    /// The primary key, a string.
+    /// The primary key, a string ([`KeyOrdered`] sorts by it).
     fn id() -> Self::Column;
     /// The account the row belongs to.
     fn account() -> Self::Column;
@@ -162,33 +163,18 @@ async fn delete_batch<E: Ended>(
         if ids.is_empty() {
             return Ok(0);
         }
-        // Only the candidates still there: another cleanup may have deleted some since they were
-        // read, and a delete of a missing key takes a gap lock on `MySQL`. Nothing else deletes
-        // them while their accounts are held.
-        let present: Vec<String> = E::find()
-            .select_only()
-            .column(E::id())
-            .filter(E::id().is_in(ids))
-            .into_tuple()
-            .all(txn)
-            .await?;
-        if present.is_empty() {
-            return Ok(0);
-        }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let removed = E::delete_many()
-            .filter(E::id().is_in(present))
-            .filter(E::ended(now))
-            .exec(txn)
+        // Only the candidates still there, by key in key order (#543): another cleanup may have
+        // deleted some since they were read, and a delete of a missing key takes a gap lock on
+        // `MySQL`. Nothing else deletes them while their accounts are held.
+        let removed = KeyOrdered::rows(E::find().filter(E::id().is_in(ids)))
+            .recheck(E::ended(now))
+            .delete(txn)
             .await?;
         match E::KIND {
             Table::Sessions => aster_forge_db::pause_point!("sessions_cleanup.deleted"),
             Table::Pending => aster_forge_db::pause_point!("pending_cleanup.deleted"),
         }
-        Ok(removed.rows_affected)
+        Ok(removed)
     })
     .await
 }

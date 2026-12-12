@@ -82,6 +82,7 @@ async fn on_a_server(backend: Backend) {
     a_cleanup_batch_holds_no_other_accounts_sessions(backend).await;
     concurrent_rotations_get_one_token(backend).await;
     another_accounts_token_is_never_locked(backend).await;
+    the_cap_holds_no_other_accounts_sessions(backend).await;
 }
 
 // Boxed: in a debug build these futures are larger than a test thread's 2 MiB stack holds once
@@ -111,7 +112,10 @@ use bearer::{
     the_cap_revokes_the_oldest_bearer_sessions,
 };
 #[cfg(feature = "database-container-tests")]
-use bearer::{another_accounts_token_is_never_locked, concurrent_rotations_get_one_token};
+use bearer::{
+    another_accounts_token_is_never_locked, concurrent_rotations_get_one_token,
+    the_cap_holds_no_other_accounts_sessions,
+};
 use count::the_count_is_what_live_accepts;
 #[cfg(feature = "test-support")]
 use store::a_refresh_during_the_cleanup_survives_clock_skew;

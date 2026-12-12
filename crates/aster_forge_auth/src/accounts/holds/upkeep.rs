@@ -97,12 +97,12 @@ pub(in crate::accounts) async fn delete(txn: &impl InTransaction, username: &str
     Ok(())
 }
 
-/// Deletes the hold on `username` (its full primary key), which `txn` holds locked: the one-row
-/// delete of #543's exemption. Returns how many rows it deleted (0 or 1).
+/// Deletes the hold on `username`, its full primary key, which `txn` holds locked: #543's one-row
+/// exemption. Returns how many rows it deleted (0 or 1).
 async fn delete_locked(txn: &impl InTransaction, username: &str) -> Result<u64> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "one hold by its full primary key (the username), under the row lock this transaction already holds (a release's lock_expired, or the placeholder sweep's SKIP LOCKED lock); #543 exemption"
+        reason = "#543 one-row exemption: one hold by its full primary key (the username), under the row lock the transaction already holds (a release's `lock_expired`, or the placeholder sweep's SKIP LOCKED lock)"
     )]
     let deleted = Entity::delete_many()
         .filter(Column::Username.eq(username))
