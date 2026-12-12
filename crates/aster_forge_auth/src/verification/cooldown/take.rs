@@ -99,16 +99,7 @@ impl CooldownStore {
                 .ok_or(TimestampProblem::AfterYear9999)
                 .and_then(storable)
                 .map_err(CooldownStoreError::Clock)?;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-            )]
-            cooldown::Entity::update_many()
-                .col_expr(cooldown::Column::AvailableAt, Expr::value(free_again))
-                .filter(slot_row(purpose, window.key))
-                .exec(db)
-                .await
-                .map_err(database)?;
+            hold_slot(db, purpose, window.key, free_again).await?;
         }
         aster_forge_logging::debug!(
             purpose = purpose.as_str(),
@@ -238,4 +229,27 @@ fn longest_wait(windows: &[WindowState<'_>], now: DateTime<Utc>) -> Option<Durat
         })
         .max()
         .map(Duration::from_secs)
+}
+
+/// Holds the slot `key` of `purpose`, by its full primary key, until `free_again`. #543's
+/// one-row exemption: [`CooldownStore::try_take_in`] runs it on a slot `lock_slots` locked, in
+/// the call's key order, so it locks no other row.
+async fn hold_slot(
+    db: &impl InTransaction,
+    purpose: &VerificationPurpose,
+    key: SlotKey<'_>,
+    free_again: DateTime<Utc>,
+) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one cooldown slot by its full primary key, under the row lock `lock_slots` took in key order"
+    )]
+    let update = cooldown::Entity::update_many();
+    update
+        .col_expr(cooldown::Column::AvailableAt, Expr::value(free_again))
+        .filter(slot_row(purpose, key))
+        .exec(db)
+        .await
+        .map_err(database)?;
+    Ok(())
 }

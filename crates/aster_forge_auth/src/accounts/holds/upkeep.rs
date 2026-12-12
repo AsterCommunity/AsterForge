@@ -5,7 +5,7 @@
 use std::num::NonZeroU32;
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{KeyOrdered, LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::{InTransaction, with_transaction};
 use chrono::{DateTime, Utc};
 use sea_orm::{
@@ -91,13 +91,15 @@ pub(in crate::accounts) async fn lock_expired(
     Ok(held_until == hold.held_until && held_until <= now)
 }
 
-/// Deletes the hold on `username`, which this transaction locked.
+/// Deletes the hold on `username`, its full primary key, which this transaction locked
+/// ([`lock_expired`]): #543's one-row exemption.
 pub(in crate::accounts) async fn delete(txn: &impl InTransaction, username: &str) -> Result<()> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "pending #543 PR2: auth store, #585: one hold by its username (the key) under the lock this transaction took"
+        reason = "#543 one-row exemption: one hold by its full primary key (the username), under the row lock `lock_expired` took in this transaction"
     )]
-    Entity::delete_many()
+    let delete = Entity::delete_many();
+    delete
         .filter(Column::Username.eq(username))
         .exec(txn)
         .await?;
@@ -110,7 +112,7 @@ pub(in crate::accounts) async fn delete(txn: &impl InTransaction, username: &str
 ///
 /// A batch reads its candidates without a lock, then, in its transaction, locks those no one
 /// holds in key order (one primary-key lookup each, `SKIP LOCKED`), and deletes by primary key
-/// those still placeholders. So it waits for no registration, and a name held meanwhile keeps its
+/// those still placeholders ([`KeyOrdered`], #543). So it waits for no registration, and a name held meanwhile keeps its
 /// hold. On `MySQL` (repeatable read) the lookup of a candidate deleted since the read takes a gap
 /// lock until the batch commits, which a claim of a name in that gap waits for: briefly, as the
 /// batch locks nothing else. Deleting a placeholder frees no name, so nothing is judged by time.
@@ -122,10 +124,9 @@ pub(in crate::accounts) async fn delete_placeholders(
     let mut left = limit.get();
     while left > 0 {
         let batch = left.min(BATCH);
-        let candidates: Vec<(String, DateTime<Utc>)> = Entity::find()
+        let candidates: Vec<String> = Entity::find()
             .select_only()
             .column(Column::Username)
-            .column(Column::HeldUntil)
             .filter(Column::HeldUntil.eq(DateTime::UNIX_EPOCH))
             .order_by_asc(Column::Username)
             .limit(u64::from(batch))
@@ -150,44 +151,22 @@ pub(in crate::accounts) async fn delete_placeholders(
     Ok(deleted)
 }
 
-/// Locks the candidates no one holds, in key order, and deletes those still as selected, in one
+/// Locks the candidates no one holds, in key order, and deletes those still placeholders, in one
 /// transaction.
-async fn delete_batch(
-    db: &DatabaseConnection,
-    mut candidates: Vec<(String, DateTime<Utc>)>,
-) -> Result<u64> {
+async fn delete_batch(db: &DatabaseConnection, candidates: Vec<String>) -> Result<u64> {
     if candidates.is_empty() {
         return Ok(0);
     }
-    candidates.sort_unstable();
     with_transaction(db, async |txn| -> Result<u64> {
-        let mut removed = 0;
-        for (username, selected) in &candidates {
-            // Still as selected: a hold since the select moved `held_until` forward, never back
-            // to the selected value.
-            let LockedOne::Found(row) = Entity::find()
-                .filter(Column::Username.eq(username.as_str()))
-                .one_for_update_skip_locked(txn)
-                .await?
-            else {
-                continue;
-            };
-            let Model { held_until, .. } = row.into_row();
-            if held_until != *selected {
-                continue;
-            }
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR2: auth store, moved by #585: an expired hold by its username after its SKIP LOCKED lock"
-            )]
-            let deleted = Entity::delete_many()
-                .filter(Column::Username.eq(username.as_str()))
-                .exec(txn)
-                .await?
-                .rows_affected;
-            removed += deleted;
-        }
-        Ok(removed)
+        // Still a placeholder: a hold since the select moved `held_until` forward, never back to
+        // the epoch.
+        Ok(
+            KeyOrdered::rows(Entity::find().filter(Column::Username.is_in(candidates)))
+                .skip_locked()
+                .recheck(Condition::all().add(Column::HeldUntil.eq(DateTime::UNIX_EPOCH)))
+                .delete(txn)
+                .await?,
+        )
     })
     .await
 }
