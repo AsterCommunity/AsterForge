@@ -166,10 +166,14 @@ impl AccountHooks for NoEmailCodes {
 /// `migrations` with the tables the account flows' stores need beside the MFA domain: the
 /// verification tokens and allowances, the mail outbox and the audit log.
 pub fn with_flow_tables(migrations: ForgeMigrations) -> ForgeMigrations {
-    migrations
+    let migrations = migrations
         .extend(aster_forge_auth::verification::migrations())
         .extend(aster_forge_mail::migrations())
-        .extend(aster_forge_audit::migrations())
+        .extend(aster_forge_audit::migrations());
+    // The flows' executors delete the account's external identities with feature `external`.
+    #[cfg(feature = "external")]
+    let migrations = migrations.extend(aster_forge_auth::external::store::migrations());
+    migrations
 }
 
 /// The test product's account flows over `ready` (migrated [`with_flow_tables`] on `db`), with

@@ -53,11 +53,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     let ready = run_product_migrations::<Product>(
         &db,
         // The account flows write links, allowances, mail and audit rows too.
-        ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::verification::migrations())
-            .extend(aster_forge_mail::migrations())
-            .extend(aster_forge_audit::migrations()),
+        flow_migrations(),
         &MigrationLockOptions::new("session-flow-example"),
         aster_forge_db::clock::Clock::new(source.clone()),
     )
@@ -158,4 +154,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     db.close().await?;
     database.cleanup().await;
     Ok(())
+}
+
+/// The account flows' tables: accounts, links and allowances, mail and audit rows, and with
+/// feature `external` the external identities the flows delete with an account.
+fn flow_migrations() -> ForgeMigrations {
+    let migrations = ForgeMigrations::new()
+        .extend(aster_forge_auth::accounts::migrations())
+        .extend(aster_forge_auth::verification::migrations())
+        .extend(aster_forge_mail::migrations())
+        .extend(aster_forge_audit::migrations());
+    #[cfg(feature = "external")]
+    let migrations = migrations.extend(aster_forge_auth::external::store::migrations());
+    migrations
 }

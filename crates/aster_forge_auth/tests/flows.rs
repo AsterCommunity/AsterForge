@@ -376,14 +376,18 @@ fn master() -> MasterKey {
 
 /// The product's startup on `db`, its stores reading `clock` (a rerun finds nothing to migrate).
 async fn ready_on(db: &DatabaseConnection, clock: &Arc<ManualClock>) -> ForgeReady {
+    let migrations = ForgeMigrations::new()
+        .extend(aster_forge_auth::accounts::migrations())
+        .extend(aster_forge_auth::verification::migrations())
+        .extend(aster_forge_auth::mfa::migrations())
+        .extend(aster_forge_mail::migrations())
+        .extend(aster_forge_audit::migrations());
+    // The flows' executors delete the account's external identities with feature `external`.
+    #[cfg(feature = "external")]
+    let migrations = migrations.extend(aster_forge_auth::external::store::migrations());
     run_product_migrations::<NoProduct>(
         db,
-        ForgeMigrations::new()
-            .extend(aster_forge_auth::accounts::migrations())
-            .extend(aster_forge_auth::verification::migrations())
-            .extend(aster_forge_auth::mfa::migrations())
-            .extend(aster_forge_mail::migrations())
-            .extend(aster_forge_audit::migrations()),
+        migrations,
         &lock(),
         aster_forge_db::clock::Clock::new(clock.clone() as Arc<dyn TimeSource>),
     )
