@@ -500,8 +500,8 @@ pub(super) async fn an_unstarted_claim_is_released(backend: Backend) {
 }
 
 /// A claim the runner never started, released after another dispatcher took the row over, writes
-/// nothing: its fence no longer holds (#543 writes the release through `KeyOrdered`, rechecking
-/// the fence under the row's lock), so the takeover keeps its claim.
+/// nothing: its fence no longer holds (the release is one statement fenced on the row's id and
+/// claim version, like the marks), so the takeover keeps its claim.
 pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::new(instant());
