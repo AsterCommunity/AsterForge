@@ -352,7 +352,7 @@ fn exact_keys_are_the_namespace_and_the_value_as_given() {
     let exact = |namespace: ReverseDns, value: &str| {
         LoginBackoffKey::new(
             &ExactIdentifier::new(namespace, value).unwrap(),
-            ip("198.51.100.7"),
+            client("198.51.100.7"),
         )
     };
     assert_eq!(

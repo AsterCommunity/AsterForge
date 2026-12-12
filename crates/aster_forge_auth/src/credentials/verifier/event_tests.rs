@@ -1,7 +1,6 @@
 //! The DEBUG event of every [`CredentialVerifier::verify`] outcome (#294): its classification
 //! fields, never the identifier, the password or the source.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, CacheMetrics, MemoryCache};

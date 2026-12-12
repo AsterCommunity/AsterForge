@@ -5,7 +5,6 @@
 //! window-long epoch of that clock: during their own epoch and the next one.
 
 use aster_forge_utils::reverse_dns::ReverseDns;
-use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -38,10 +37,6 @@ pub fn seconds_of(clock: &ManualClock) -> i64 {
 /// `seconds` since the Unix epoch.
 fn at(seconds: i64) -> DateTime<Utc> {
     DateTime::from_timestamp(seconds, 0).expect("in range")
-}
-
-fn ip(value: &str) -> IpAddr {
-    value.parse().unwrap()
 }
 
 fn key(identifier: &str, source: &str) -> LoginBackoffKey {

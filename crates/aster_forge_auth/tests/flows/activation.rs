@@ -389,12 +389,7 @@ pub(super) async fn a_session_version_moved_meanwhile_refuses(backend: Backend) 
         .expect("bump");
     let mut task = tokio::spawn(async move {
         confirming
-            .confirm_activation(
-                &link,
-                PASSWORD,
-                "192.0.2.1".parse().expect("address"),
-                &"confirm",
-            )
+            .confirm_activation(&link, PASSWORD, source(), &"confirm")
             .await
             .expect("confirm")
     });
@@ -458,12 +453,7 @@ pub(super) async fn a_link_spent_meanwhile_rolls_back(backend: Backend) {
         .expect("spend the link");
     let mut task = tokio::spawn(async move {
         confirming
-            .confirm_activation(
-                &link,
-                PASSWORD,
-                "192.0.2.1".parse().expect("address"),
-                &"confirm",
-            )
+            .confirm_activation(&link, PASSWORD, source(), &"confirm")
             .await
             .expect("confirm")
     });
