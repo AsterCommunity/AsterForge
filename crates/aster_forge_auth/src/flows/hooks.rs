@@ -644,8 +644,10 @@ pub trait AccountHooks: Send + Sync + 'static {
         account: &Account,
     ) -> impl Future<Output = Result<ExpiredRegistration, Self::Error>> + Send;
 
-    /// Removes what gives access to `account` without a sign-in, when a password reset of an
-    /// unproven account completes, in its transaction, after every Forge lock of it (the last
+    /// Removes what gives access to `account` without a sign-in, when its credentials go (a
+    /// password reset of an unproven account, the account's deletion, or an administrator's
+    /// temporary password with `OtherWaysIn::Remove`), in that transaction, after every Forge
+    /// lock of it (the last
     /// stage of Forge's lock order): sessions of the product's own kinds (Drive: WOPI sessions,
     /// upload links; Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords. Not its second
     /// factors, which stay. Also any change of the account the product keeps pending in its own

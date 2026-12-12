@@ -797,7 +797,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - provider 栅栏：身份只能经由关联它的 provider 登录。同 issuer 的第二个 provider 配置不能冒用它。
 - 所有写操作都接收 `AuthTxn` 加锁顺序见证（流程在 `Flow` 阶段，身份在 `Identity` 阶段），先锁行再读时钟。新建流程时先插入行（拿到键上的锁，等完挡住插入的锁），再读时钟写入创建与到期时间，等锁不会吃掉流程的有效期。插入之后的失败是 `AfterInsert(StampError)`（时钟读数不可存、到期时间超出 `LATEST_STORABLE` 即 9999-12-31T23:59:59.499999，或更新时间失败）：行已经写入，调用方的事务必须回滚（事务边界遇到 `Err` 会回滚）；若仍被提交，这行的时间停在 epoch，已经过期。`InvalidEntry` 和插入本身的 `Database` 错误保证什么都没写；`Clock` 只来自加锁读之后的读数，那一步什么都没写。时钟是 store 构造时从 `ForgeReady` 得到的 `Clock`（#286），只能凭锁见证读（`Locked` 行、`Inserted::stamp`），方法不接收时钟参数；读数和由它推出的到期时间都经过共享校验，存储的时间精确到微秒，与 Forge 其他表一致。
 - `ExternalStores::delete_expired_flows(limit)`（产品定期调用）先删过期的登录流程并提交，再用这一批剩下的额度读待关联流程；读待关联表失败时返回错误，但已删除的登录流程不会恢复。
-- 没有指向产品账号表和 provider 表的外键。账号的凭据被删时（删除、未证明账号的重置），Forge 在同一步里、产品的 `remove_credentials_in` 之前自己删掉它的外部身份（待定流程不指向任何账号，没有要删的）；产品删除 provider 只经 `ExternalFlows::delete_provider_in(auth, provider)`：它先调产品的 `ExternalHooks::delete_provider_row_in`（`Provider` 阶段排他删 provider 行，等持共享锁的登录做完），再删经它关联的身份，顺序和登录一样（行，然后身份），所以并发登录关联的身份也一起删掉，不会留下来让同 id 重建的 provider 把旧账号登进去。替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
+- 没有指向产品账号表和 provider 表的外键。账号的凭据被删时（删除、未证明账号的重置、管理员带 `OtherWaysIn::Remove` 的临时密码），Forge 在同一步里、产品的 `remove_credentials_in` 之前自己删掉它的外部身份（待定流程不指向任何账号，没有要删的）；产品删除 provider 只经 `ExternalFlows::delete_provider_in(auth, provider)`：它先调产品的 `ExternalHooks::delete_provider_row_in`（`Provider` 阶段排他删 provider 行，等持共享锁的登录做完），再删经它关联的身份，顺序和登录一样（行，然后身份），所以并发登录关联的身份也一起删掉，不会留下来让同 id 重建的 provider 把旧账号登进去。替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
 - 产品通过 `list_for_account(account, limit, cursor) -> IdentityPage { items, total, next_cursor }`（按关联时间和 id 的游标分页，`limit` 取 1 到 `MAX_IDENTITY_PAGE`（100），`total` 是这个账号的全部身份数，和这一页在同一个只读快照里读出，不随游标变化）、`find` 和 `unlink_in` 实现"已关联账号"页面。至少保留一种登录方式由产品自己判断。
 
 接入：
@@ -810,7 +810,7 @@ let forge = ForgeMigrations::new()
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let identities = ExternalIdentityStore::connect(&ready, ())?;
 
-// 账号的外部身份由 Forge 删（删除、未证明账号的重置），`remove_credentials_in` 只删产品自己的凭据：
+// 账号的外部身份由 Forge 删（删除、未证明账号的重置、带 `OtherWaysIn::Remove` 的临时密码），`remove_credentials_in` 只删产品自己的凭据：
 async fn remove_credentials_in(&self, txn: TransactionRef<'_>, account: &Account) -> Result<(), Error> {
     delete_passkeys(&txn, account.id()).await
 }

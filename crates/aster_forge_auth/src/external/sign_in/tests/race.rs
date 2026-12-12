@@ -229,7 +229,8 @@ pub(super) async fn an_identity_linked_meanwhile_signs_in_through_the_link(backe
 /// that creates the account and links the identity (its second lock of the row, after the
 /// judgement's): the deletion (`delete_provider_in`, on its own connection) waits for it, then
 /// deletes the row and the identity it linked, so none survives to sign in through a provider
-/// created again with the same id. With the identities deleted first, that one would stay.
+/// created again with the same id. With the identities deleted first, that one would stay on
+/// `PostgreSQL` (the mutant's check); `MySQL` deadlocks instead.
 pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = Arc::new(world_on(db).await);

@@ -2481,7 +2481,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   return only their answer; `ExternalIdentityStore::unlink_in` takes the `Held` by value.
   `PendingSignIn::auth()` is available at every stage. `advance` stays public for Forge's stores
   and their tests; no product calls it. **External identities:** Forge deletes an account's
-  identities itself, before `remove_credentials_in`, in the deletion and the unproven reset
+  identities itself, before `remove_credentials_in`, in the deletion, the unproven reset and an
+  administrator's `TemporaryPassword(_, OtherWaysIn::Remove)`
   (feature `external`); `ExternalIdentityStore::delete_account_in` is removed, and with
   `external` `FlowStores::connect` refuses a ready without the identity table. A provider is
   deleted through the new `ExternalFlows::delete_provider_in(auth, provider)`, which calls the

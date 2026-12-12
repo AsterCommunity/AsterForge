@@ -136,7 +136,8 @@ pub struct IdentityPage {
 /// Linking and signing in happen only through this crate's sign-in kernel.
 ///
 /// There are no foreign keys to the product's accounts or providers: when an account's
-/// credentials go (a deletion, an unproven reset), Forge deletes its identities in that step,
+/// credentials go (a deletion, an unproven reset, an administrator's temporary password with
+/// `OtherWaysIn::Remove`), Forge deletes its identities in that step,
 /// before the product's `AccountHooks::remove_credentials_in`; a provider's when the product
 /// deletes it through `ExternalFlows::delete_provider_in`, after its own provider row, in that
 /// transaction, as its foreign-key cascades did. Login and pending
@@ -335,7 +336,8 @@ impl ExternalIdentityStore {
 }
 
 /// Deletes every identity of the account `txn` holds, at the identity stage: Forge's part of an
-/// account's credentials, which the account deletion and an unproven reset remove before the
+/// account's credentials, which the account deletion, an unproven reset and an administrator's
+/// temporary password with `OtherWaysIn::Remove` remove before the
 /// product's `AccountHooks::remove_credentials_in` (O27). Pending sign-ins name no account:
 /// nothing of them is the account's.
 pub(crate) async fn delete_account_identities_in(
