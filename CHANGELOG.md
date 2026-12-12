@@ -2229,17 +2229,24 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   entry), always after the source and token checks, and clears the cookies on a refusal.
   `sign_out` revokes the session the access cookie names or, the access token expired, the one the
   refresh cookie names (#732), and clears the cookies; `check_source` covers unsafe requests no
-  session authenticates (a sign-in form). `CookieTransport` becomes `CookieTransport::new(
-  &public_origins, prefix)`: HTTPS (`__Host-`, `Secure`) only when every configured public origin
-  is `https`, plain HTTP when any is `http` or none is configured yet; decided from the public URL
-  browsers use, never the listener's `aster_forge_utils::net::Scheme` (behind a TLS-terminating
-  proxy the listener is HTTP and the cookies must still be `Secure`). Every Forge cookie (the
-  external sign-in's and the pending sign-in's too) is named with the product's prefix, since
-  cookies do not isolate by port;
+  session authenticates (a sign-in form). `CookieTransport` is built for each request,
+  `CookieTransport::for_request(&request_origin, &public_origins, CookiePrefix::new(prefix)?)`,
+  and the request reads and sets every Forge cookie with it: `__Host-` and `Secure` when the
+  request came over HTTPS (its `RequestOrigin`, a trusted proxy's `X-Forwarded-Proto` behind a
+  TLS-terminating proxy), plain when over HTTP, on a fresh install too; one install served over an
+  HTTPS and a LAN HTTP origin gives each request its own. It is not the listener's
+  `aster_forge_utils::net::Scheme`. Every Forge cookie (the external sign-in's and the pending
+  sign-in's too) is named with the product's prefix, since cookies do not isolate by port; the
+  source check trusts the configured public origins, or on a fresh install the request's own origin
+  (the new `RequestOrigin::is`, `RequestOrigin::scheme` and `PublicSiteOrigins::contains` in
+  `aster_forge_utils`), and `BrowserSessions::new(sessions, public_origins)` replaces the policy
+  struct;
   `response_headers` adds `Cache-Control: no-store` (`NO_STORE`) to every response carrying them.
   Over plain HTTP the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are
-  the same. `aster_forge_middleware::csrf` and its Actix and Axum adapters are removed: the source
-  check (`OwnOrigin`, `RequestSourceMode`) moved into `aster_forge_auth::browser`, and products
+  the same. The CORS middleware's same-origin pass reads the client-address middleware's
+  `RequestOrigin` from the request's extensions; `RuntimeCorsConfig::request_origin` is removed.
+  `aster_forge_middleware::csrf` and its Actix and Axum adapters are removed: the source
+  check (`RequestSourceMode`) moved into `aster_forge_auth::browser` (`OwnOrigin` is gone), and products
   call `BrowserSessions` instead of `ensure_double_submit_token`, `ensure_request_source_allowed`
   or `CsrfConfig`. **Users sign in once after the upgrade**: the old cookie names and the refresh
   cookie's old path (`Path=/` now, which `__Host-` requires) are simply ignored.

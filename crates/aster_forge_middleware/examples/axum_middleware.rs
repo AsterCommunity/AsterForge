@@ -55,8 +55,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     })
     .allowed_methods(["GET", "POST", "OPTIONS"])
     .allowed_headers(["content-type", "x-csrf-token"])
-    .exposed_headers(["x-request-id"])
-    .request_origin(|_| Ok(Some("http://127.0.0.1:3000".into())));
+    // A same-origin request passes: the client-address middleware's `RequestOrigin`.
+    .exposed_headers(["x-request-id"]);
     // The process's one time source, built once: the same `Arc` goes to
     // `aster_forge_db::clock::Clock::new` and to every type that reads time (#443).
     let source: std::sync::Arc<dyn aster_forge_utils::time::TimeSource> =

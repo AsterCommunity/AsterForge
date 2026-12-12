@@ -10,7 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use actix_web::{
-    Error, HttpResponse,
+    Error, HttpMessage as _, HttpResponse,
     body::{EitherBody, MessageBody},
     dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready},
     http::{
@@ -20,6 +20,8 @@ use actix_web::{
 };
 use futures::future::{LocalBoxFuture, Ready, ok};
 
+use aster_forge_utils::url::RequestOrigin;
+
 use crate::cors::{CorsDecision, CorsSettings};
 use crate::cors::{CorsMiddlewareError, CorsMiddlewareErrorKind, CorsRejection, RuntimeCorsPolicy};
 
@@ -27,7 +29,6 @@ type PolicyResolver = dyn Fn(&ServiceRequest) -> Result<Arc<RuntimeCorsPolicy>, 
 type ExemptPathPredicate = dyn Fn(&str) -> bool;
 type ErrorMapper = dyn Fn(CorsMiddlewareError) -> Error;
 type RejectionResponse = dyn Fn(CorsRejection) -> HttpResponse;
-type OriginResolver = dyn Fn(&ServiceRequest) -> Result<Option<String>, Error>;
 
 /// Runtime CORS middleware configuration.
 pub struct RuntimeCorsConfig {
@@ -35,7 +36,6 @@ pub struct RuntimeCorsConfig {
     policy: Rc<PolicyResolver>,
     exempt_path: Rc<ExemptPathPredicate>,
     map_error: Rc<ErrorMapper>,
-    request_origin: Rc<OriginResolver>,
     rejection_response: Rc<RejectionResponse>,
 }
 
@@ -57,22 +57,8 @@ impl RuntimeCorsConfig {
             policy: Rc::new(policy),
             exempt_path: Rc::new(exempt_path),
             map_error: Rc::new(map_error),
-            request_origin: Rc::new(|_| Ok(None)),
             rejection_response: Rc::new(|_| HttpResponse::Forbidden().finish()),
         }
-    }
-
-    /// Provides the product-trusted origin of the request (its configured public origin, as
-    /// `scheme://host`), which lets a same-origin request through without a policy match, like
-    /// the Axum adapter. The default `None` disables that bypass: the connection's `Host` and
-    /// forwarded headers are never trusted (#615).
-    #[must_use]
-    pub fn request_origin<R>(mut self, resolver: R) -> Self
-    where
-        R: Fn(&ServiceRequest) -> Result<Option<String>, Error> + 'static,
-    {
-        self.request_origin = Rc::new(resolver);
-        self
     }
 
     /// Overrides the default empty 403 for policy denials, without invoking the handler.
@@ -131,7 +117,6 @@ impl Clone for RuntimeCorsConfig {
             policy: Rc::clone(&self.policy),
             exempt_path: Rc::clone(&self.exempt_path),
             map_error: Rc::clone(&self.map_error),
-            request_origin: Rc::clone(&self.request_origin),
             rejection_response: Rc::clone(&self.rejection_response),
         }
     }
@@ -202,13 +187,15 @@ where
             if !policy.enforces_requests() {
                 return Ok(svc.call(req).await?.map_into_left_body());
             }
-            let request_origin = (config.request_origin)(&req)?;
+            // The client-address middleware's origin of the request: a same-origin request
+            // passes without a policy match. Without that middleware, no bypass.
+            let request_origin = req.extensions().get::<RequestOrigin>().cloned();
             let headers = to_http_headers(req.headers(), CorsMiddlewareErrorKind::InvalidRequest)
                 .map_err(|error| (config.map_error)(error))?;
             let decision = crate::cors::evaluate(
                 req.method().as_str(),
                 &headers,
-                request_origin.as_deref(),
+                request_origin.as_ref(),
                 &policy,
                 &config.settings,
             )

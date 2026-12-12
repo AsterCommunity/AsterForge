@@ -18,14 +18,41 @@ fn origins(list: &[&str]) -> PublicSiteOrigins {
     json.parse().expect("origins")
 }
 
+/// The origin of a request over `scheme` with the `Host` header `host`, as the client-address
+/// middleware resolves it with no trusted proxy.
+pub(crate) fn request_origin(scheme: net::Scheme, host: Option<&str>) -> RequestOrigin {
+    net::TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        net::OriginFields {
+            scheme,
+            host,
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    )
+}
+
+/// The tests' prefix.
+fn prefix() -> CookiePrefix {
+    CookiePrefix::new("aster-forge").expect("a token")
+}
+
 /// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
 pub(crate) fn https() -> CookieTransport {
-    CookieTransport::new(&origins(&["https://forge.example.com"]), "aster-forge").expect("a token")
+    CookieTransport::for_request(
+        &request_origin(net::Scheme::Https, Some("forge.example.com")),
+        &PublicSiteOrigins::default(),
+        prefix(),
+    )
 }
 
 /// As [`https`], over plain HTTP.
 pub(crate) fn plain_http() -> CookieTransport {
-    CookieTransport::new(&origins(&["http://forge.example.com"]), "aster-forge").expect("a token")
+    CookieTransport::for_request(
+        &request_origin(net::Scheme::Http, Some("forge.example.com")),
+        &PublicSiteOrigins::default(),
+        prefix(),
+    )
 }
 
 #[test]
@@ -126,7 +153,11 @@ fn only_a_suffix_forge_could_write_is_read() {
 
 #[test]
 fn a_product_prefix_names_its_cookies_and_reads_only_them() {
-    let ygg = CookieTransport::new(&origins(&["https://ygg.example.com"]), "ygg").expect("a token");
+    let ygg = CookieTransport::for_request(
+        &request_origin(net::Scheme::Https, Some("ygg.example.com")),
+        &PublicSiteOrigins::default(),
+        CookiePrefix::new("ygg").expect("a token"),
+    );
     assert_eq!(
         ygg.render(&KIND.set(None, "v", FIVE_MINUTES)).as_str(),
         "__Host-ygg-test-kind=v; Max-Age=300; Path=/; HttpOnly; SameSite=Lax; Secure"
@@ -136,7 +167,7 @@ fn a_product_prefix_names_its_cookies_and_reads_only_them() {
     assert_eq!(CookieHeaders::new(&headers, ygg).one(KIND), Some("ygg"));
     for prefix in ["", "a b", "a;b", "a=b", "ä"] {
         assert_eq!(
-            CookieTransport::new(&origins(&["https://ygg.example.com"]), prefix),
+            CookiePrefix::new(prefix),
             Err(CookiePrefixError),
             "{prefix:?}"
         );
@@ -172,23 +203,61 @@ fn a_response_with_cookies_is_not_stored() {
 }
 
 #[test]
-fn the_transport_is_https_only_when_every_public_origin_is() {
-    let secure = |list: &[&str]| {
-        CookieTransport::new(&origins(list), "p")
-            .expect("a token")
+fn each_request_gets_the_attributes_of_the_origin_it_came_in_on() {
+    let secure = |request: RequestOrigin, configured: &PublicSiteOrigins| {
+        CookieTransport::for_request(&request, configured, prefix())
             .render(&KIND.set(None, "v", FIVE_MINUTES))
             .as_str()
-            .ends_with("; Secure")
+            .to_owned()
     };
-    assert!(secure(&["https://a.example"]));
-    assert!(secure(&["https://a.example", "https://b.example"]));
-    assert!(
-        !secure(&["https://a.example", "http://192.168.1.10:8080"]),
-        "a Secure cookie is never sent to the plain-HTTP origin"
+    // One install, an HTTPS and a LAN HTTP origin: each request its own attributes.
+    let both = origins(&["https://drive.example.com", "http://192.168.1.10:8080"]);
+    assert_eq!(
+        secure(request_origin(net::Scheme::Https, Some("drive.example.com")), &both),
+        "__Host-aster-forge-test-kind=v; Max-Age=300; Path=/; HttpOnly; SameSite=Lax; Secure"
     );
-    assert!(!secure(&["http://lan.box"]));
-    assert!(
-        !secure(&[]),
-        "nothing configured yet: sign-in works either way"
+    assert_eq!(
+        secure(request_origin(net::Scheme::Http, Some("192.168.1.10:8080")), &both),
+        "aster-forge-test-kind=v; Max-Age=300; Path=/; HttpOnly; SameSite=Lax"
+    );
+    // A fresh install: the request's own scheme, never refused.
+    let none = PublicSiteOrigins::default();
+    assert!(secure(request_origin(net::Scheme::Https, Some("a.example")), &none).ends_with("Secure"));
+    assert!(!secure(request_origin(net::Scheme::Http, Some("a.example")), &none).ends_with("Secure"));
+    // Behind a TLS-terminating proxy: the listener is HTTP, the browser's scheme is HTTPS.
+    let proxied = net::TrustedProxies::parse(&["10.0.0.0/8"]).expect("proxies").request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2)),
+        net::OriginFields {
+            scheme: net::Scheme::Http,
+            host: Some("internal:8080"),
+            forwarded_proto: Some("https"),
+            forwarded_host: Some("drive.example.com"),
+        },
+    );
+    assert!(secure(proxied, &both).ends_with("Secure"));
+    // No `Host`: the first configured origin's scheme, plain with none.
+    assert!(secure(request_origin(net::Scheme::Http, None), &both).ends_with("Secure"));
+    assert!(!secure(request_origin(net::Scheme::Https, None), &none).ends_with("Secure"));
+}
+
+#[test]
+fn a_cookie_set_on_one_origin_is_read_back_there_only() {
+    let https_request = || request_origin(net::Scheme::Https, Some("drive.example.com"));
+    let none = PublicSiteOrigins::default();
+    let set = CookieTransport::for_request(&https_request(), &none, prefix())
+        .render(&KIND.set(None, "v", FIVE_MINUTES));
+    let pair = set.as_str().split_once(';').map(|(pair, _)| pair).expect("a pair");
+    let headers = [pair];
+    let next = CookieTransport::for_request(&https_request(), &none, prefix());
+    assert_eq!(CookieHeaders::new(&headers, next).one(KIND), Some("v"));
+    let plain = CookieTransport::for_request(
+        &request_origin(net::Scheme::Http, Some("drive.example.com")),
+        &none,
+        prefix(),
+    );
+    assert_eq!(
+        CookieHeaders::new(&headers, plain).one(KIND),
+        None,
+        "the plain-HTTP origin's cookie is another cookie"
     );
 }

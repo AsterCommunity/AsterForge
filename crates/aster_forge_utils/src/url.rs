@@ -470,6 +470,30 @@ impl RequestOrigin {
                 .map(|origin| without_default_port(&origin).to_owned()),
         )
     }
+    /// Whether `origin` (normalized, as an `Origin` header normalizes) is this request's own:
+    /// default ports compare equal to none. A request with no origin is nobody's. A comparison
+    /// only, so the request's origin never becomes part of a URL (`aster_forge_auth`'s source
+    /// check, the CORS same-origin pass).
+    #[must_use]
+    pub fn is(&self, origin: &str) -> bool {
+        self.0.as_deref() == Some(without_default_port(origin))
+    }
+
+    /// The scheme the request came in on (the listener's, or a trusted proxy's
+    /// `X-Forwarded-Proto`); `None` for a request with no origin (no `Host`), or a scheme other
+    /// than `http` and `https`. What `aster_forge_auth`'s cookie transport decides a request's
+    /// cookie attributes by.
+    #[must_use]
+    pub fn scheme(&self) -> Option<crate::net::Scheme> {
+        let origin = self.0.as_deref()?;
+        if origin.starts_with("https://") {
+            Some(crate::net::Scheme::Https)
+        } else if origin.starts_with("http://") {
+            Some(crate::net::Scheme::Http)
+        } else {
+            None
+        }
+    }
 }
 
 /// `origin` without `:443` (`https`) or `:80` (`http`), as a URL's origin serializes.
@@ -544,6 +568,17 @@ impl PublicSiteOrigins {
     /// assert_eq!(PublicSiteOrigins::default().for_request(&request(Scheme::Https, "a.test")), None);
     /// # Ok::<(), aster_forge_utils::UtilsError>(())
     /// ```
+    /// Whether `origin` (normalized, as an `Origin` header normalizes) is one of these; default
+    /// ports compare equal to none. `aster_forge_auth`'s source check trusts exactly these once
+    /// any is configured.
+    #[must_use]
+    pub fn contains(&self, origin: &str) -> bool {
+        let origin = without_default_port(origin);
+        self.0
+            .iter()
+            .any(|configured| without_default_port(configured) == origin)
+    }
+
     #[must_use]
     pub fn for_request(&self, request: &RequestOrigin) -> Option<PublicOrigin> {
         self.0
@@ -994,5 +1029,32 @@ mod tests {
         assert!(has_http_scheme(&http_loopback));
         assert!(!has_http_scheme(&ftp));
         assert!(has_http_scheme(&http_public));
+    }
+
+    #[test]
+    fn a_request_origin_compares_and_names_its_scheme_only() {
+        let origin = RequestOrigin::of("https", "Forge.Example.com:443");
+        assert!(origin.is("https://forge.example.com"));
+        assert!(origin.is("https://forge.example.com:443"), "default ports equal none");
+        assert!(!origin.is("http://forge.example.com"));
+        assert!(!origin.is("https://forge.example.com:8443"));
+        assert_eq!(origin.scheme(), Some(crate::net::Scheme::Https));
+        assert_eq!(
+            RequestOrigin::of("http", "lan.box:8080").scheme(),
+            Some(crate::net::Scheme::Http)
+        );
+        assert!(!RequestOrigin::NONE.is("https://forge.example.com"));
+        assert_eq!(RequestOrigin::NONE.scheme(), None);
+    }
+
+    #[test]
+    fn the_configured_origins_contain_an_origin_by_its_default_port_too() {
+        let origins: PublicSiteOrigins =
+            r#"["https://forge.example.com", "http://lan.example.com:80"]"#.parse().unwrap();
+        assert!(origins.contains("https://forge.example.com"));
+        assert!(origins.contains("https://forge.example.com:443"));
+        assert!(origins.contains("http://lan.example.com"));
+        assert!(!origins.contains("http://forge.example.com"));
+        assert!(!PublicSiteOrigins::default().contains("https://forge.example.com"));
     }
 }

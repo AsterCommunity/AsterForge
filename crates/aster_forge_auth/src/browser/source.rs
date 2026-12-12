@@ -4,11 +4,12 @@
 
 use rand::RngExt as _;
 
+use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
+
 use super::BrowserRefusal;
 
 const MAX_REQUEST_SCHEME_LEN: usize = 16;
-const MAX_REQUEST_HOST_LEN: usize = 512;
-const MAX_REFERER_AUTHORITY_LEN: usize = MAX_REQUEST_HOST_LEN + 16;
+const MAX_REFERER_AUTHORITY_LEN: usize = 512 + 16;
 const MAX_SOURCE_HEADER_LEN: usize = 2048;
 const MAX_SEC_FETCH_SITE_LEN: usize = 64;
 
@@ -20,29 +21,6 @@ pub enum RequestSourceMode {
     OptionalWhenPresent,
     /// The request must name a trusted source: a sign-in form, a step of the external sign-in.
     Required,
-}
-
-/// The service's own origin, which a request's `Origin` or `Referer` may name.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum OwnOrigin {
-    /// The product's configured public origin: the scheme and host browsers use (`https` behind
-    /// a TLS-terminating proxy). Use it once the product has one; then the request's `Host` is
-    /// not trusted.
-    Configured {
-        /// The scheme browsers use to reach the service.
-        scheme: String,
-        /// The host and port browsers use to reach the service.
-        host: String,
-    },
-    /// The host the request arrived with: its `Host` header (the URI authority over HTTP/2),
-    /// never `Forwarded` or `X-Forwarded-*`. For a product without a configured public origin
-    /// yet (a fresh install, before the admin sets the public URL): an `Origin` or `Referer`
-    /// whose host and port equal it, over `http` or `https`, is the service's own.
-    ///
-    /// This is sound against CSRF: a cross-site page cannot set `Host`, and the forwarded headers
-    /// it could name are never read. Behind a proxy that rewrites `Host`, it refuses (configure
-    /// the public origin); it never lets a foreign origin through.
-    RequestHost,
 }
 
 /// A refused check: the product's answer, and a fixed reason for the DEBUG log (never a header
@@ -104,33 +82,25 @@ pub(crate) fn check_token(cookie: Option<&str>, header: Option<&str>) -> Result<
     Ok(())
 }
 
-/// Checks a request's `Origin`, `Referer` and `Sec-Fetch-Site` values (`None` when absent) against
-/// the service's own origin and the further trusted ones; `request_host` is the host the request
-/// arrived with (its `Host` header, or the URI authority).
+/// Checks a request's `Origin`, `Referer` and `Sec-Fetch-Site` values (`None` when absent): the
+/// source must be one of the configured public origins, or, none configured yet (a fresh
+/// install), the request's own origin (`request`, resolved by the client-address middleware from
+/// the connection or a trusted proxy, never from a header a page can set).
 pub(crate) fn check_source(
     headers: SourceHeaders<'_>,
-    own_origin: &OwnOrigin,
-    trusted_origins: &[String],
-    request_host: Option<&str>,
+    request: &RequestOrigin,
+    public_origins: &PublicSiteOrigins,
     mode: RequestSourceMode,
 ) -> Result<(), Refused> {
-    let trusted = match own_origin {
-        OwnOrigin::Configured { scheme, host } => Some((request_origin(scheme, host)?, None)),
-        OwnOrigin::RequestHost => match request_host {
-            Some(host) => Some((
-                request_origin("https", host)?,
-                Some(request_origin("http", host)?),
-            )),
-            // No host to compare: only the trusted origins are.
-            None => None,
-        },
+    let configured = !public_origins.as_slice().is_empty();
+    let trusted = |origin: &str| {
+        if configured {
+            public_origins.contains(origin)
+        } else {
+            request.is(origin)
+        }
     };
-    let (own, other_scheme) = trusted.unwrap_or_default();
-    let mut trusted_origins = std::borrow::Cow::Borrowed(trusted_origins);
-    if let Some(other) = other_scheme {
-        trusted_origins.to_mut().push(other);
-    }
-    check_headers(headers, &own, &trusted_origins, mode)
+    check_headers(headers, &trusted, mode)
 }
 
 /// A request's source headers, as it carries them.
@@ -143,8 +113,7 @@ pub(crate) struct SourceHeaders<'a> {
 
 fn check_headers(
     headers: SourceHeaders<'_>,
-    request_origin: &str,
-    trusted_origins: &[String],
+    trusted: &dyn Fn(&str) -> bool,
     mode: RequestSourceMode,
 ) -> Result<(), Refused> {
     let fetch_site = source_header_value(
@@ -166,7 +135,7 @@ fn check_headers(
             .map(|value| normalize_origin(value, "origin_invalid"))
             .transpose()?
     {
-        if origin_is_trusted(&origin, request_origin, trusted_origins) {
+        if trusted(&origin) {
             return Ok(());
         }
         return Err(untrusted("origin_untrusted"));
@@ -174,7 +143,7 @@ fn check_headers(
 
     if let Some(referer) = trimmed_header_value(headers.referer) {
         let referer_origin = origin_from_url(referer)?;
-        if origin_is_trusted(&referer_origin, request_origin, trusted_origins) {
+        if trusted(&referer_origin) {
             return Ok(());
         }
         return Err(untrusted("referer_untrusted"));
@@ -198,23 +167,12 @@ const fn malformed(reason: &'static str) -> Refused {
     Refused::new(BrowserRefusal::MalformedSource, reason)
 }
 
-/// A bounded, normalized origin from product-trusted scheme and host values.
-fn request_origin(scheme: &str, host: &str) -> Result<String, Refused> {
-    ensure_value_len(scheme, MAX_REQUEST_SCHEME_LEN, "request_scheme_too_long")?;
-    ensure_value_len(host, MAX_REQUEST_HOST_LEN, "request_host_too_long")?;
-    normalize_origin(&format!("{scheme}://{host}"), "request_host_invalid")
-}
-
 fn normalize_origin(origin: &str, reason: &'static str) -> Result<String, Refused> {
     aster_forge_utils::url::normalize_origin(
         origin,
         aster_forge_utils::url::OriginWildcard::Refused,
     )
     .map_err(|_error| malformed(reason))
-}
-
-fn origin_is_trusted(origin: &str, request_origin: &str, trusted_origins: &[String]) -> bool {
-    origin == request_origin || trusted_origins.iter().any(|allowed| allowed == origin)
 }
 
 fn source_header_value<'a>(

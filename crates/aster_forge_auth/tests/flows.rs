@@ -981,6 +981,19 @@ fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String 
 /// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
 #[cfg(feature = "mfa")]
 fn https() -> CookieTransport {
-    let origins = r#"["https://forge.example.com"]"#.parse().expect("origins");
-    CookieTransport::new(&origins, "aster-forge").expect("a token")
+    use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
+    let origin = TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        OriginFields {
+            scheme: Scheme::Https,
+            host: Some("forge.example.com"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    );
+    CookieTransport::for_request(
+        &origin,
+        &aster_forge_utils::url::PublicSiteOrigins::default(),
+        aster_forge_auth::cookies::CookiePrefix::new("aster-forge").expect("a token"),
+    )
 }

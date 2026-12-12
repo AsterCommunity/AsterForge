@@ -59,8 +59,7 @@ fn runtime_cors() -> RuntimeCors {
             |path| path == "/health",
             |error| cors_error(&error),
         )
-        // The service's own origin, from configuration: same-origin requests pass.
-        .request_origin(|_| Ok(Some("http://127.0.0.1:3000".to_owned())))
+        // A same-origin request passes: the client-address middleware's `RequestOrigin`.
         .rejection_response(|_| {
             HttpResponse::Forbidden().json(serde_json::json!({"code": "example.cors_denied"}))
         })

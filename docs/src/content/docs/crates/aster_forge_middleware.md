@@ -91,7 +91,7 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 - Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → client address → request ID → security headers → CORS → IP limit → handler。短路响应仍经过外层 request ID、安全头和 metrics。
 - 需要从 extensions 读取产品状态或 recorder 时，把 `Extension(...)` 放在相应 middleware 外层。metrics 从 `SharedMetricsRecorder` extension 读取 recorder；缺失或 disabled 时透传。使用 `Router::layer` 可以同时统计 fallback 请求；matched pattern 优先，未知路径使用低基数标签。
 - `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` + credentials 会反射具体 origin，不发送 `*`。
-- `RuntimeCorsConfig::request_origin(...)` 默认返回 `None`，关闭 same-origin bypass。产品返回自己的 origin 后才启用 bypass：配置了公开地址时返回它；还没配置时（新装、管理员还没在设置里填公开地址）返回请求到达时的 `Host`，见下面的写法。`Forwarded`、`X-Forwarded-*` 从不读。Actix 与 Axum 相同（#615 后续）：Actix 不再读 `connection_info()`。
+- 同源放行只看 `ClientAddressMiddleware` 放进请求扩展的 `RequestOrigin`：Axum 把 client address 层放在 CORS 外层（`.layer` 后加的先执行），没装时没有同源放行。
 - CORS policy/request-origin 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CORS 校验错误交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - `client_ip::axum::client_address` 从 `ConnectInfo<SocketAddr>` 读 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。IP 限流按它存下的 `ClientAddress` 计数（见下文 Client address），没装这个中间件时 IP 限流回 500。
 - `IpRateLimitConfig::new(enforcement: RateLimitEnforcement, &gcra_limiter, tier: RateLimitTier, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也不读地址或 key。
@@ -511,23 +511,6 @@ fn runtime_cors() -> RuntimeCors {
                 }
             },
         )
-        // 服务自己的 origin：配置了公开地址就用它；还没配置（新装）时，取与请求到达时的
-        // `Host` 相同 host 的 `Origin`（http 或 https）。从不读 Forwarded / X-Forwarded-*（#615 后续）。
-        .request_origin(|req: &ServiceRequest| {
-            let state = req
-                .app_data::<web::Data<AppState>>()
-                .ok_or_else(|| AsterError::internal_error("AppState not found"))?;
-            if let Some(origin) = state.runtime_config().public_origin() {
-                return Ok(Some(origin));
-            }
-            let header = |name| req.headers().get(name).and_then(|value| value.to_str().ok());
-            Ok(header(header::ORIGIN).filter(|origin| {
-                header(header::HOST).is_some_and(|host| {
-                    origin.strip_prefix("https://").or_else(|| origin.strip_prefix("http://"))
-                        == Some(host)
-                })
-            }).map(str::to_owned))
-        })
         .allowed_methods(["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
         .allowed_headers(["authorization", "content-type", "x-csrf-token", "x-request-id"])
         .exposed_headers(["content-length", "etag", "x-request-id"])
@@ -535,6 +518,8 @@ fn runtime_cors() -> RuntimeCors {
     )
 }
 ```
+
+同源请求不经策略直接放行：同源与否只看最外层 `ClientAddressMiddleware` 放进请求扩展的 `RequestOrigin`（连接的 scheme 和 `Host`，可信代理的 `X-Forwarded-Proto` / `X-Forwarded-Host`），CORS 自己不读 `Host` 或转发头；没装这个中间件时没有同源放行。原来的 `request_origin` resolver 已删除（#734）。
 
 `additional_origin_schemes` 不按 scheme 放行请求。即使配置了 `chrome-extension`，策略中仍然
 必须列出完整的 `chrome-extension://<extension-id>`，其他扩展 ID 会继续被拒绝。通用

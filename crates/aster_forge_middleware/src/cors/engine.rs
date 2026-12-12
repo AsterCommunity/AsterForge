@@ -20,7 +20,7 @@ pub(crate) enum CorsDecision {
 pub(crate) fn evaluate(
     method: &str,
     headers: &HeaderMap,
-    request_origin: Option<&str>,
+    request_origin: Option<&aster_forge_utils::url::RequestOrigin>,
     policy: &RuntimeCorsPolicy,
     config: &CorsSettings,
 ) -> Result<CorsDecision, CorsMiddlewareError> {
@@ -57,7 +57,7 @@ pub(crate) fn evaluate(
             "invalid Origin header",
         )
     })?;
-    if request_origin == Some(origin.as_str()) {
+    if request_origin.is_some_and(|request| request.is(&origin)) {
         return Ok(CorsDecision::Pass);
     }
     if !policy.allows_origin(&origin) {

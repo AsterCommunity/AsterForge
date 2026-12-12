@@ -21,6 +21,19 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+/// The origin the client-address middleware resolves for the tests' requests: `http://api.test`.
+fn api_origin() -> aster_forge_utils::url::RequestOrigin {
+    aster_forge_utils::net::TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Http,
+            host: Some("api.test"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    )
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Outcome {
     Handler,
@@ -151,7 +164,7 @@ fn cases() -> Vec<Case> {
     cases
 }
 
-/// Same-origin is the product-trusted origin only (`request_origin`), never the request's own
+/// Same-origin is the client-address middleware's origin only (`RequestOrigin`), never the request's own
 /// `Host` or `X-Forwarded-Host`: the same on both stacks (#615 follow-up).
 fn same_origin_cases(actual: Case) -> [Case; 2] {
     [
@@ -360,7 +373,6 @@ async fn axum_wire(case: Case) -> Wire {
             (status, format!("{:?}", error.kind())).into_response()
         },
     )
-    .request_origin(|_| Ok(Some("http://api.test".into())))
     .allowed_methods(["GET", "POST"])
     .allowed_headers(["content-type"]);
     if case.custom {
@@ -382,7 +394,10 @@ async fn axum_wire(case: Case) -> Wire {
             handlers.handlers.fetch_add(1, Ordering::SeqCst);
             async { StatusCode::FORBIDDEN }
         }))
-        .layer(middleware::from_fn_with_state(config.clone(), runtime_cors));
+        .layer(middleware::from_fn_with_state(config.clone(), runtime_cors))
+        // The client-address middleware's origin of the request: the same on both stacks,
+        // never the request's `Host` header read by CORS itself (#615).
+        .layer(axum::Extension(api_origin()));
     let mut request = http::Request::builder()
         .method(case.method)
         .uri(case.path)
@@ -432,8 +447,6 @@ async fn actix_wire(case: Case) -> Wire {
             }
         },
     )
-    // The same product-trusted origin as the Axum stack: never the request's Host (#615).
-    .request_origin(|_| Ok(Some("http://api.test".into())))
     .allowed_methods(["GET", "POST"])
     .allowed_headers(["content-type"]);
     if case.custom {
@@ -471,7 +484,10 @@ async fn actix_wire(case: Case) -> Wire {
             request = request.insert_header((name, value));
         }
     }
-    let response = match test::try_call_service(&app, request.to_request()).await {
+    let request = request.to_request();
+    // The client-address middleware's origin of the request, as on the Axum stack.
+    actix_web::HttpMessage::extensions_mut(&request).insert(api_origin());
+    let response = match test::try_call_service(&app, request).await {
         Ok(response) => response.map_into_boxed_body().into_parts().1,
         Err(error) => error.error_response(),
     };

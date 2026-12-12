@@ -12,30 +12,30 @@
 //! it. Over plain HTTP, the operator's choice (a LAN install),
 //! it is neither: browsers drop `Secure` cookies over plain HTTP, and `__Host-` requires `Secure`,
 //! so a sibling subdomain can plant one. Every name starts with the product's own prefix
-//! ([`CookieTransport::new`]): cookies do not isolate by port, so two products on one host keep
+//! ([`CookiePrefix`]): cookies do not isolate by port, so two products on one host keep
 //! apart only by name.
 
 use std::time::Duration;
 
-use aster_forge_utils::url::PublicSiteOrigins;
+use aster_forge_utils::net;
+use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 
-/// The product's cookie transport: whether the URLs browsers use are HTTPS, and the prefix its
-/// cookie names start with. The one answer for every cookie Forge's flows set ([`Self::render`])
-/// and read ([`CookieHeaders::new`]).
+/// A request's cookie transport: whether the browser came over HTTPS, and the prefix the
+/// product's cookie names start with. Built for each request ([`Self::for_request`]) and used for
+/// everything that request reads ([`CookieHeaders::new`]) and sets ([`Self::render`],
+/// [`Self::response_headers`]): the browser sends the next request to the same origin, so a cookie
+/// set under one transport is read back under the same one.
 ///
-/// It is decided from the product's configured public origins, never from the listener: behind a
-/// TLS-terminating proxy (the common deployment) the process listens on plain HTTP
+/// It follows the origin the browser used, never the listener alone: behind a TLS-terminating
+/// proxy (the common deployment) the process listens on plain HTTP
 /// (`aster_forge_utils::net::Scheme::Http`, the listener's own TLS state, which the
 /// client-address middleware needs) while browsers reach it over HTTPS, and its cookies must be
-/// `Secure` and `__Host-`. The two answer different questions, so both exist; deriving this one
-/// from the listener would drop both attributes on every proxied HTTPS install.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CookieTransport {
-    scheme: Scheme,
-    prefix: &'static str,
-}
-
-/// Whether browsers reach the product over HTTPS on every configured origin.
+/// `Secure` and `__Host-`. The request's [`RequestOrigin`] carries the browser's scheme (a
+/// trusted proxy's `X-Forwarded-Proto`); the listener's scheme is only its fallback. Cookies are
+/// scoped per host, and a host's `__Host-` and unprefixed names are two cookies, so each origin
+/// gets its own attributes: one install served at `https://drive.example.com` and
+/// `http://192.168.1.10` sets `Secure` cookies on the first and plain ones on the second.
+/// Whether the request's browser came over HTTPS.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Scheme {
     /// Cookies are `Secure` and carry the `__Host-` prefix.
@@ -46,40 +46,58 @@ enum Scheme {
     PlainHttp,
 }
 
-/// [`CookieTransport::new`] refused the prefix: the product does not start.
+/// The product's cookie name prefix (`ygg`, `drive`), checked once at startup: cookies do not
+/// isolate by port, so two products on one host keep apart only by name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CookiePrefix(&'static str);
+
+/// [`CookiePrefix::new`] refused the prefix: the product does not start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("a cookie name prefix must be a non-empty RFC 6265 token")]
 pub struct CookiePrefixError;
 
-impl CookieTransport {
-    /// The transport of a product whose browsers use `public_origins`, its cookies named
-    /// `[__Host-]<prefix>-<kind>[-<suffix>]` (`prefix` is the product's: `ygg`, `drive`).
-    ///
-    /// HTTPS only when every configured origin is `https`: a cookie must work on each of them,
-    /// and a `Secure` one is never sent over a plain `http` origin. No origin configured yet (a
-    /// fresh install, before the admin sets the public URL) is plain HTTP too, so sign-in works
-    /// whichever way the browser came; configuring an `https` origin restores both attributes.
-    /// Built from the current setting: build it again when the public origins change.
+impl CookiePrefix {
+    /// `prefix`, checked.
     ///
     /// # Errors
     ///
     /// [`CookiePrefixError`] when `prefix` is empty or not an RFC 6265 token (a control
-    /// character, a space, or one of `()<>@,;:\"/[]?={}`).
-    pub fn new(
-        public_origins: &PublicSiteOrigins,
-        prefix: &'static str,
-    ) -> Result<Self, CookiePrefixError> {
+    /// character, a space, or one of `()<>@,;:\\"/[]?={}`).
+    pub fn new(prefix: &'static str) -> Result<Self, CookiePrefixError> {
         if prefix.is_empty() || !prefix.bytes().all(is_token_byte) {
             return Err(CookiePrefixError);
         }
-        let origins = public_origins.as_slice();
-        let scheme =
-            if !origins.is_empty() && origins.iter().all(|origin| origin.starts_with("https://")) {
-                Scheme::Https
-            } else {
-                Scheme::PlainHttp
-            };
-        Ok(Self { scheme, prefix })
+        Ok(Self(prefix))
+    }
+}
+
+impl CookieTransport {
+    /// The transport of a request that came in on `request` (the client-address middleware's
+    /// [`RequestOrigin`]), its cookies named `[__Host-]<prefix>-<kind>[-<suffix>]`.
+    ///
+    /// HTTPS when the request's scheme is `https`, plain HTTP when it is `http`: a configured
+    /// public origin ([`PublicSiteOrigins::for_request`]) matches only the identical origin, so
+    /// the request's own scheme decides, configured or not, and nothing is refused on a fresh
+    /// install or over plain HTTP (the operator's choice). A request that names no origin (no
+    /// `Host`) takes the first configured origin's scheme, plain HTTP with none.
+    #[must_use]
+    pub fn for_request(
+        request: &RequestOrigin,
+        public_origins: &PublicSiteOrigins,
+        prefix: CookiePrefix,
+    ) -> Self {
+        let scheme = match request.scheme() {
+            Some(net::Scheme::Https) => Scheme::Https,
+            Some(net::Scheme::Http) => Scheme::PlainHttp,
+            None => match public_origins.for_request(request) {
+                Some(origin) if origin.as_str().starts_with("https://") => Scheme::Https,
+                Some(_) | None => Scheme::PlainHttp,
+            },
+        };
+        Self {
+            scheme,
+            prefix: prefix.0,
+        }
     }
 
     /// The `Set-Cookie` header of `intent`, with every attribute Forge sets: the one assembler.

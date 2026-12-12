@@ -283,7 +283,8 @@ async fn additional_scheme_requires_an_exact_full_origin_match() {
 }
 
 #[tokio::test]
-async fn same_origin_bypass_requires_a_product_trusted_origin_resolver() {
+async fn same_origin_bypass_needs_the_client_address_origin() {
+    // Without the client-address middleware, CORS reads no origin of its own: never `Host`.
     let response = send(
         app(listed()),
         request("GET", "https://evil.example.com")
@@ -292,8 +293,17 @@ async fn same_origin_bypass_requires_a_product_trusted_origin_resolver() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let origin = aster_forge_utils::net::TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Https,
+            host: Some("api.example.com"),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    );
     let response = send(
-        app(listed().request_origin(|_| Ok(Some("https://api.example.com".into())))),
+        app(listed()).layer(axum::Extension(origin)),
         request("GET", "https://api.example.com"),
     )
     .await;
@@ -395,16 +405,6 @@ async fn product_policy_resolver_errors_are_returned_unchanged() {
     let response = send(app(config), request("GET", "https://panel.example.com")).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body(response).await, "policy unavailable");
-}
-
-#[tokio::test]
-async fn product_origin_resolver_failure_is_returned_unchanged() {
-    let config = listed().request_origin(|_| {
-        Err((StatusCode::SERVICE_UNAVAILABLE, "origin unavailable").into_response())
-    });
-    let response = send(app(config), request("GET", "https://panel.example.com")).await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body(response).await, "origin unavailable");
 }
 
 #[tokio::test]

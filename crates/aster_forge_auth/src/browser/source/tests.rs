@@ -6,27 +6,31 @@
     reason = "test code: a panic fails the test"
 )]
 
-use super::*;
+use aster_forge_utils::net::Scheme;
 
-/// The configured origin `https://forge.example.com`, with `https://site.example.com` trusted.
+use super::*;
+use crate::cookies::tests::request_origin;
+
+/// The configured origins `https://forge.example.com` and `https://site.example.com`; the
+/// request came in on `https://attacker.example`, which only they decide against.
 fn check(
     origin: Option<&str>,
     referer: Option<&str>,
     sec_fetch_site: Option<&str>,
     mode: RequestSourceMode,
 ) -> Result<(), BrowserRefusal> {
+    let configured: PublicSiteOrigins =
+        r#"["https://forge.example.com", "https://site.example.com"]"#
+            .parse()
+            .expect("origins");
     check_source(
         SourceHeaders {
             origin,
             referer,
             sec_fetch_site,
         },
-        &OwnOrigin::Configured {
-            scheme: "https".to_owned(),
-            host: "forge.example.com".to_owned(),
-        },
-        &["https://site.example.com".to_owned()],
-        Some("attacker.example"),
+        &request_origin(Scheme::Https, Some("attacker.example")),
+        &configured,
         mode,
     )
     .map_err(|refused| refused.refusal)
@@ -99,7 +103,7 @@ fn an_untrusted_or_missing_source_is_refused() {
             OptionalWhenPresent
         ),
         Err(BrowserRefusal::UntrustedSource),
-        "never the request's own Host when an origin is configured"
+        "never the request's own origin once origins are configured"
     );
     assert_eq!(
         check(
@@ -148,32 +152,36 @@ fn a_malformed_or_oversized_source_is_refused() {
 }
 
 #[test]
-fn the_arrival_host_is_trusted_over_both_schemes_without_a_configured_origin() {
-    let check = |origin: &str, host: Option<&str>| {
+fn a_fresh_install_trusts_the_request_s_own_origin_only() {
+    let check = |origin: &str, request: RequestOrigin| {
         check_source(
             SourceHeaders {
                 origin: Some(origin),
                 referer: None,
                 sec_fetch_site: None,
             },
-            &OwnOrigin::RequestHost,
-            &[],
-            host,
+            &request,
+            &PublicSiteOrigins::default(),
             Required,
         )
         .map_err(|refused| refused.refusal)
     };
-    assert_eq!(check("http://lan.box:8080", Some("lan.box:8080")), Ok(()));
-    assert_eq!(check("https://lan.box:8080", Some("lan.box:8080")), Ok(()));
+    let lan = || request_origin(Scheme::Http, Some("lan.box:8080"));
+    assert_eq!(check("http://lan.box:8080", lan()), Ok(()));
     assert_eq!(
-        check("http://lan.box:8081", Some("lan.box:8080")),
+        check("https://lan.box:8080", lan()),
+        Err(BrowserRefusal::UntrustedSource),
+        "another scheme is another origin"
+    );
+    assert_eq!(
+        check("http://lan.box:8081", lan()),
         Err(BrowserRefusal::UntrustedSource),
         "another port is another origin"
     );
     assert_eq!(
-        check("http://lan.box:8080", None),
+        check("http://lan.box:8080", request_origin(Scheme::Http, None)),
         Err(BrowserRefusal::UntrustedSource),
-        "no host: only the trusted origins"
+        "a request that names no origin trusts none"
     );
 }
 

@@ -2,11 +2,15 @@
 //! transports, the checks of a cookie-authenticated request, a refresh from the cookie only, and a
 //! sign-out that revokes the session with an expired access token (#732).
 
+use std::sync::LazyLock;
+
 use aster_forge_auth::browser::{
-    BrowserAuth, BrowserRefresh, BrowserRefusal, BrowserRequest, BrowserSessionPolicy,
-    BrowserSessions, OwnOrigin, SignOut,
+    BrowserAuth, BrowserRefresh, BrowserRefusal, BrowserRequest, BrowserSessions, SignOut,
+    csrf_cookie_name,
 };
-use aster_forge_auth::cookies::{CookieIntent, CookieTransport};
+use aster_forge_auth::cookies::{CookieIntent, CookiePrefix, CookieTransport};
+use aster_forge_utils::net::{OriginFields, TrustedProxies};
+use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 use aster_forge_auth::sessions::{Refresh, RefreshRefusal};
 
 use super::*;
@@ -21,30 +25,43 @@ enum Scheme {
     PlainHttp,
 }
 
-/// The transport of a product whose one public origin is reached over `scheme`.
-fn transport(scheme: Scheme) -> CookieTransport {
-    let origins = match scheme {
-        Scheme::Https => r#"["https://forge.example.com"]"#,
-        Scheme::PlainHttp => r#"["http://forge.example.com"]"#,
-    }
-    .parse()
-    .expect("origins");
-    CookieTransport::new(&origins, "aster-forge").expect("a token")
-}
-
-/// The browser transport over `scheme`, on the session store at `now`.
-async fn browser_at(db: &DatabaseConnection, now: i64, scheme: Scheme) -> BrowserSessions {
-    BrowserSessions::new(
-        sessions_at(db, now).await,
-        BrowserSessionPolicy {
-            transport: transport(scheme),
-            own_origin: OwnOrigin::Configured {
-                scheme: "https".to_owned(),
-                host: "forge.example.com".to_owned(),
+/// The origin of a request to `forge.example.com` over `scheme`, as the client-address middleware
+/// resolves it.
+fn origin_over(scheme: Scheme) -> RequestOrigin {
+    TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        OriginFields {
+            scheme: match scheme {
+                Scheme::Https => aster_forge_utils::net::Scheme::Https,
+                Scheme::PlainHttp => aster_forge_utils::net::Scheme::Http,
             },
-            trusted_origins: Vec::new(),
+            host: Some("forge.example.com"),
+            forwarded_proto: None,
+            forwarded_host: None,
         },
     )
+}
+
+/// The HTTPS request's origin, which every request of these tests comes in on.
+static HTTPS_ORIGIN: LazyLock<RequestOrigin> = LazyLock::new(|| origin_over(Scheme::Https));
+
+/// The cookie transport of a request over `scheme`.
+fn transport(scheme: Scheme) -> CookieTransport {
+    CookieTransport::for_request(
+        &origin_over(scheme),
+        &configured(),
+        CookiePrefix::new("aster-forge").expect("a token"),
+    )
+}
+
+/// The product's public origins.
+fn configured() -> PublicSiteOrigins {
+    r#"["https://forge.example.com"]"#.parse().expect("origins")
+}
+
+/// The browser transport on the session store at `now`.
+async fn browser_at(db: &DatabaseConnection, now: i64) -> BrowserSessions {
+    BrowserSessions::new(sessions_at(db, now).await, configured())
 }
 
 /// A browser session of `account` issued at `now`: its cookies as the browser receives them.
@@ -100,7 +117,8 @@ fn request<'a>(
     BrowserRequest {
         method,
         cookie_headers: cookies,
-        host: Some("forge.example.com"),
+        request_origin: &HTTPS_ORIGIN,
+        transport: transport(Scheme::Https),
         origin,
         referer: None,
         sec_fetch_site: None,
@@ -115,7 +133,7 @@ fn request<'a>(
 pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let browser = browser_at(&db, T0, Scheme::Https).await;
+    let browser = browser_at(&db, T0).await;
     let cookies = browser_session(&db, &browser, &alice, T0).await;
     let refresh = LIFETIMES.refresh.get::<i64>();
     for (scheme, host, secure) in [
@@ -145,7 +163,8 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
             ]
         );
     }
-    assert_eq!(browser.csrf_cookie_name(), "__Host-aster-forge-csrf");
+    assert_eq!(csrf_cookie_name(transport(Scheme::Https)), "__Host-aster-forge-csrf");
+    assert_eq!(csrf_cookie_name(transport(Scheme::PlainHttp)), "aster-forge-csrf");
     let cleared: Vec<String> = browser
         .cleared()
         .iter()
@@ -165,7 +184,7 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
 pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let browser = browser_at(&db, T0, Scheme::Https).await;
+    let browser = browser_at(&db, T0).await;
     let cookies = browser_session(&db, &browser, &alice, T0).await;
     let header = cookie_header(Scheme::Https, &cookies);
     let token = value_of(&header, "__Host-aster-forge-csrf");
@@ -241,7 +260,7 @@ pub(super) async fn a_cookie_request_needs_its_source_and_token(backend: Backend
 pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let browser = browser_at(&db, T0, Scheme::Https).await;
+    let browser = browser_at(&db, T0).await;
     let cookies = browser_session(&db, &browser, &alice, T0).await;
     let header = cookie_header(Scheme::Https, &cookies);
     let token = value_of(&header, "__Host-aster-forge-csrf");
@@ -298,14 +317,14 @@ pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
 pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let browser = browser_at(&db, T0, Scheme::Https).await;
+    let browser = browser_at(&db, T0).await;
     let cookies = browser_session(&db, &browser, &alice, T0).await;
     let header = cookie_header(Scheme::Https, &cookies);
     let token = value_of(&header, "__Host-aster-forge-csrf");
     let refresh_token = value_of(&header, "__Host-aster-forge-refresh");
     let headers = [header.as_str()];
     // The access token expired; the refresh token lives.
-    let later = browser_at(&db, T0 + 61, Scheme::Https).await;
+    let later = browser_at(&db, T0 + 61).await;
 
     let forged = later
         .sign_out(&request(
