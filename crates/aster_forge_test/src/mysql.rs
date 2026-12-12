@@ -8,6 +8,12 @@
 //! behind are dropped by the server, off the test's path, when a later process starts the
 //! container (#484).
 
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use crate::database::connect_with_retry;
 use crate::state::{ContainerLease, ContainerStateLock, SharedContainerEndpoint, TestResource};
 use crate::suite::TestContainerSuite;

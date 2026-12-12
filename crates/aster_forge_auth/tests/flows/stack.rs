@@ -1,12 +1,12 @@
 //! The stack budget of the flows' futures: the flows contract runs in the 2 MiB test stack, and a
-//! product's request handler nests these futures in its own. Most of each is the audit log's and
-//! the outbox's row writes (about 6.5 KiB, outside this crate); the flows add what they keep
-//! across their awaits. Measured in the build the contract runs in (debug, the pinned 1.95.0
-//! toolchain CI runs), each bound is the size reached plus a small margin: growth fails here,
-//! loudly. Newer compilers lay these futures out smaller (stable 1.100: 128 bytes less each);
-//! measured there, each flow is at or below what it took before the lifecycle (master). The
-//! invitation flows' budgets live beside their own tests (`invitations.rs`), which run as tokio
-//! tests of their own.
+//! product's request handler nests these futures in its own. Since #759 the shared lock
+//! primitives of `aster_forge_db::lock` build their statements before their futures exist and
+//! run them through the connection's own call, so the audit log's and the outbox's row writes
+//! take about 1.9 KiB each (6.5 KiB before); the largest awaits are now auth's own reads and
+//! writes, which still go through sea-orm's executor futures (#759's second part). Measured in the
+//! build the contract runs in (debug, the pinned 1.95.0 toolchain CI runs), each bound is the size
+//! reached plus a small margin: growth fails here, loudly. The invitation flows' budgets live
+//! beside their own tests (`invitations.rs`), which run as tokio tests of their own.
 
 use aster_forge_auth::accounts::lifecycle::{AdminChange, NameAfterDeletion};
 use aster_forge_auth::accounts::{Created, NewAccount};
@@ -17,19 +17,17 @@ use super::admin::{LIFETIMES, sessions, sign_in};
 
 use super::*;
 
-/// `administer_in`: 7864 bytes reached on 1.95.0 (stable 1.100: 7736; master there: 7800).
-const ADMINISTER: usize = 7900;
-/// `delete_account_in`: 7664 bytes reached on 1.95.0 (stable 1.100: 7536; master there: 7976).
-const DELETE: usize = 7700;
-/// `release_deleted_name_in`: 6872 bytes reached on 1.95.0 (stable 1.100: 6744; master there:
-/// 6768).
-const RELEASE: usize = 6900;
-/// `create_account_in`: 7704 bytes reached on 1.95.0 (#709: 7528; #721 adds the product's
-/// `may_administer_in` and a refusal's audit, below `administer_in`, which asks the same hook).
-const CREATE: usize = 7800;
-/// `finish_access_review` (#689): 3992 bytes reached on 1.95.0 (stable 1.100: 3504; new). It
-/// runs its own transaction, each attempt boxed (as `change_password`), so this is what a
-/// product's handler nests.
+/// `administer_in`: 4992 bytes reached on 1.95.0 (7864 before #759).
+const ADMINISTER: usize = 5050;
+/// `delete_account_in`: 4688 bytes reached on 1.95.0 (7664 before #759).
+const DELETE: usize = 4700;
+/// `release_deleted_name_in`: 2272 bytes reached on 1.95.0 (6872 before #759).
+const RELEASE: usize = 2300;
+/// `create_account_in`: 4728 bytes reached on 1.95.0 (7704 before #759).
+const CREATE: usize = 4800;
+/// `finish_access_review` (#689): 3992 bytes reached on 1.95.0. It runs its own transaction,
+/// each attempt boxed (as `change_password`), so this is what a product's handler nests; #759
+/// does not change it.
 const FINISH_REVIEW: usize = 4000;
 
 pub(super) async fn the_flow_futures_fit_the_stack_budget() {

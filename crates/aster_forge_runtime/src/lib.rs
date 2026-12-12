@@ -55,7 +55,7 @@ pub use buffered::{
 pub use component::{
     Registration, RuntimeComponentBuilder, RuntimeComponentBundle, RuntimeComponentDescriptor,
     RuntimeComponentGraphError, RuntimeComponentKind, RuntimeComponentRegistry,
-    RuntimeShutdownDescriptor, RuntimeStartupDescriptor, RuntimeTaskDescriptor,
+    RuntimeShutdownDescriptor, RuntimeStartupDescriptor,
 };
 #[cfg(feature = "db")]
 pub use database::{

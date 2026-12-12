@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use aster_forge_runtime::{
     AsterRuntime, AsterRuntimeError, RuntimeComponentKind, RuntimeComponentRegistry,
-    RuntimeServiceComponent, RuntimeTaskDescriptor, StartupPhaseFailurePolicy,
+    RuntimeServiceComponent, StartupPhaseFailurePolicy,
 };
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinHandle;
@@ -18,36 +18,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{BACKGROUND_TASKS_SHUTDOWN_PHASE, BackgroundTaskComponent};
 use crate::{
-    BACKGROUND_TASKS_COMPONENT, BackgroundTasks, RuntimeTaskDefinition, TaskConsumer,
-    TaskConsumerConfig, TaskDispatchOutcome, TaskWakeup,
+    BACKGROUND_TASKS_COMPONENT, BackgroundTasks, TaskConsumer, TaskConsumerConfig,
+    TaskDispatchOutcome, TaskWakeup,
 };
-
-const TEST_DEFINITIONS: &[RuntimeTaskDefinition<TestRuntimeTask, TestPresentationCode>] = &[
-    RuntimeTaskDefinition {
-        kind: TestRuntimeTask::Cleanup,
-        wire_value: "cleanup",
-        display_name: "Cleanup",
-        presentation_code: TestPresentationCode::Cleanup,
-    },
-    RuntimeTaskDefinition {
-        kind: TestRuntimeTask::Dispatch,
-        wire_value: "dispatch",
-        display_name: "Dispatch",
-        presentation_code: TestPresentationCode::Dispatch,
-    },
-];
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TestRuntimeTask {
-    Cleanup,
-    Dispatch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TestPresentationCode {
-    Cleanup,
-    Dispatch,
-}
 
 /// An injected store failure (never returned by these tests' consumers).
 #[derive(Debug, thiserror::Error)]
@@ -208,11 +181,9 @@ fn graph(components: impl FnOnce(&mut RuntimeComponentRegistry)) -> RuntimeCompo
 }
 
 #[test]
-fn the_component_registers_its_definitions_kind_and_shutdown_phase() {
+fn the_component_registers_its_kind_and_shutdown_phase() {
     let registry = graph(|registry| {
-        registry.register_bundle(
-            BackgroundTaskComponent::new(BACKGROUND_TASKS_COMPONENT).definitions(TEST_DEFINITIONS),
-        );
+        registry.register_bundle(BackgroundTaskComponent::new(BACKGROUND_TASKS_COMPONENT));
     });
 
     let descriptor = registry.descriptor(BACKGROUND_TASKS_COMPONENT).unwrap();
@@ -226,53 +197,24 @@ fn the_component_registers_its_definitions_kind_and_shutdown_phase() {
         [BACKGROUND_TASKS_SHUTDOWN_PHASE]
     );
     assert!(descriptor.startup.is_empty(), "{:?}", descriptor.startup);
-    assert_eq!(
-        descriptor
-            .tasks
-            .iter()
-            .map(|task| (task.task_name, task.display_name))
-            .collect::<Vec<_>>(),
-        [("cleanup", "Cleanup"), ("dispatch", "Dispatch")]
-    );
 }
 
+/// Each group is its own component, under its own name.
 #[test]
-fn named_groups_register_only_the_definitions_they_mount() {
+fn named_groups_are_components_of_their_own() {
     let registry = graph(|registry| {
         registry
-            .register_bundle(
-                BackgroundTaskComponent::new("consumer").definitions(
-                    TEST_DEFINITIONS
-                        .iter()
-                        .filter(|task| task.kind == TestRuntimeTask::Dispatch),
-                ),
-            )
-            .register_bundle(
-                BackgroundTaskComponent::new("scheduler").definitions(
-                    TEST_DEFINITIONS
-                        .iter()
-                        .filter(|task| task.kind == TestRuntimeTask::Cleanup),
-                ),
-            )
-            .register_bundle(BackgroundTaskComponent::new("maintenance"));
+            .register_bundle(BackgroundTaskComponent::new("consumer"))
+            .register_bundle(BackgroundTaskComponent::new("scheduler"));
     });
     registry.validate().unwrap();
     assert!(registry.descriptor(BACKGROUND_TASKS_COMPONENT).is_none());
-    let task_names = |name| {
-        registry
-            .descriptor(name)
-            .unwrap()
-            .tasks
-            .iter()
-            .map(|task| task.task_name)
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(task_names("consumer"), ["dispatch"]);
-    assert_eq!(task_names("scheduler"), ["cleanup"]);
-    assert_eq!(
-        registry.descriptor("maintenance").unwrap().tasks,
-        Vec::<RuntimeTaskDescriptor>::new()
-    );
+    for name in ["consumer", "scheduler"] {
+        assert_eq!(
+            registry.descriptor(name).unwrap().kind,
+            RuntimeComponentKind::Tasks
+        );
+    }
 }
 
 /// #604: when the service stops, the consumer stops claiming at once, its running task finishes

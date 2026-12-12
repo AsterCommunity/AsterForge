@@ -4,6 +4,7 @@
 -- entry com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000001_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000002_task_lanes
+-- entry com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events
 -- current schema
 table def "lane" "varchar" ( 64 ) NOT NULL
 table def "namespace" "varchar" ( 128 ) NOT NULL

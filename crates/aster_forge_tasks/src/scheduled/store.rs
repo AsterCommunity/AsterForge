@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::{Clock, WaitBound};
+use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
+use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_runtime::FencedWrite;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, TimestampProblem};
 use chrono::{DateTime, Utc};
@@ -13,17 +16,19 @@ use sea_orm::{
     sea_query::Expr,
 };
 
-use crate::scheduled::schedule::ScheduledTaskStore;
-use crate::{
+use crate::scheduled::schedule::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured, ScheduledTaskStore,
 };
 
+mod complete;
 pub(crate) mod entity;
+mod reads;
 #[cfg(feature = "test-support")]
 mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
+pub use reads::{ScheduledTaskEvent, ScheduledTaskStatus};
 #[cfg(feature = "test-support")]
 pub use test_support::ScheduledTaskSnapshot;
 
@@ -125,11 +130,18 @@ impl ScheduledTaskStoreError {
     const fn invalid(field: ScheduledTaskField, problem: ScheduledTaskFieldProblem) -> Self {
         Self::InvalidEntry { field, problem }
     }
+
+    /// Whether the completion's transaction rolled back for a deadlock or a serialization
+    /// failure, which a new transaction may not meet.
+    fn is_retryable(&self) -> bool {
+        matches!(self, Self::Database(error) if error.is_retryable())
+    }
 }
 
 type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 
-/// SeaORM-backed scheduled task store over `aster_forge_scheduled_tasks`.
+/// SeaORM-backed scheduled task store over `aster_forge_scheduled_tasks` and
+/// `aster_forge_scheduled_task_events`.
 ///
 /// Built once at startup with [`ForgeStore::connect`] from the `ForgeReady` that
 /// `aster_forge_db_migration::run_product_migrations` (with `aster_forge_tasks::migrations()`
@@ -157,14 +169,15 @@ type Result<T> = std::result::Result<T, ScheduledTaskStoreError>;
 /// due-work claims across service instances. The table `aster_forge_scheduled_tasks` belongs to
 /// this crate's domain ([`DOMAIN`]): its entity is crate-private, its migration entries are
 /// `crate::migrations()` (feature `migrations`), and products reach it only through
-/// [`ScheduledTaskDbStore`], built from a verified `ForgeReady`. Product crates still own task
-/// names, intervals, execution bodies, and outcome records.
+/// [`ScheduledTaskDbStore`], built from a verified `ForgeReady`. Product crates own task names,
+/// intervals and execution bodies; the store keeps each task's run status and its events
+/// ([`Self::statuses`], [`Self::events`]).
 ///
 /// The store reads its clock (the one set on the `ForgeReady` it was connected from) once per
-/// call, before the call's statements. Every write is one autocommitted statement that takes no
-/// lock first, so no lock witness precedes the reading: it is [`Clock::now_unlocked`] with
-/// [`WaitBound::RowLocksOf`] the other single-statement writes of the same row, which hold its
-/// lock only for their own statement.
+/// call. An ensure, claim, renewal or release is one autocommitted statement that takes no lock
+/// first, so no lock witness precedes the reading: it is [`Clock::now_unlocked`] with
+/// [`WaitBound::RowLocksOf`] the other writes of the same row (single statements, and a
+/// completion's short transaction). A completion reads it after it locked the task's row.
 #[derive(Clone, Debug)]
 pub struct ScheduledTaskDbStore {
     db: DatabaseConnection,
@@ -176,7 +189,10 @@ impl ForgeStore for ScheduledTaskDbStore {
     type Config = ();
 
     fn tables() -> Vec<TableSpec> {
-        vec![TableSpec::of::<Entity>()]
+        vec![
+            TableSpec::of::<Entity>(),
+            TableSpec::of::<entity::event::Entity>(),
+        ]
     }
 
     fn assemble(proof: Verified<Self>, (): ()) -> Self {
@@ -196,36 +212,45 @@ impl ScheduledTaskStore for ScheduledTaskDbStore {
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> std::result::Result<bool, Self::Error> {
-        Self::ensure_scheduled_task(self, entry).await
+    ) -> Result<ScheduledTaskEnsured> {
+        validate_catalog_entry(entry)?;
+        ensure_task(&self.db, entry, self.reading()?).await
     }
 
     async fn claim_scheduled_task(
         &self,
         request: ScheduledTaskClaimRequest<'_>,
-    ) -> std::result::Result<Option<ScheduledTaskClaim>, Self::Error> {
-        Self::claim_scheduled_task(self, request).await
+    ) -> Result<Option<ScheduledTaskClaim>> {
+        validate_claim_request(request)?;
+        claim_due(&self.db, request, self.reading()?).await
     }
 
     async fn renew_scheduled_task_claim(
         &self,
         renewal: ScheduledTaskClaimRenewal<'_>,
-    ) -> std::result::Result<bool, Self::Error> {
-        Self::renew_scheduled_task_claim(self, renewal).await
+    ) -> Result<FencedWrite> {
+        validate_renewal(&renewal)?;
+        renew_claim(&self.db, renewal, self.reading()?).await
     }
 
     async fn release_scheduled_task_claim(
         &self,
         claim: &ScheduledTaskClaim,
-    ) -> std::result::Result<bool, Self::Error> {
-        Self::release_scheduled_task_claim(self, claim).await
+    ) -> Result<FencedWrite> {
+        release_claim(&self.db, claim, self.reading()?).await
     }
 
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,
-    ) -> std::result::Result<bool, Self::Error> {
-        Self::complete_scheduled_task(self, completion).await
+    ) -> Result<FencedWrite> {
+        with_transaction_retrying(
+            &self.db,
+            &RetryConfig::deadlock(),
+            |Attempt { txn, .. }| Box::pin(complete::complete_in(txn, &self.clock, &completion)),
+            ScheduledTaskStoreError::is_retryable,
+        )
+        .await
     }
 }
 
@@ -235,82 +260,10 @@ impl ScheduledTaskDbStore {
     fn reading(&self) -> Result<DateTime<Utc>> {
         self.clock
             .now_unlocked(WaitBound::RowLocksOf(
-                "a single-statement ensure, claim, renewal, release or completion of the same task",
+                "a single-statement ensure, claim, renewal or release of the same task, or a \
+                 completion's transaction on its row",
             ))
             .map_err(ScheduledTaskStoreError::Clock)
-    }
-
-    /// Ensures one product scheduled task is present in the catalog, with the entry's display
-    /// name; returns whether this call added it. A task the catalog does not hold yet is due at
-    /// once: its first due time is the store's reading.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for an invalid entry, a clock reading or a database
-    /// failure.
-    pub async fn ensure_scheduled_task(
-        &self,
-        entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<bool> {
-        validate_catalog_entry(entry)?;
-        ensure_task(&self.db, entry, self.reading()?).await
-    }
-
-    /// Attempts to claim one due scheduled task firing. `None` when the task is not due, another
-    /// runtime holds a fresh claim, or the catalog does not hold the task.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for an invalid request, a clock reading or a database
-    /// failure.
-    pub async fn claim_scheduled_task(
-        &self,
-        request: ScheduledTaskClaimRequest<'_>,
-    ) -> Result<Option<ScheduledTaskClaim>> {
-        validate_claim_request(request)?;
-        claim_due(&self.db, request, self.reading()?).await
-    }
-
-    /// Renews an owned claim while the task body is still running. `Ok(false)` when the claim
-    /// is no longer this owner's.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for an invalid renewal, a clock reading or a database
-    /// failure.
-    pub async fn renew_scheduled_task_claim(
-        &self,
-        renewal: ScheduledTaskClaimRenewal<'_>,
-    ) -> Result<bool> {
-        validate_renewal(&renewal)?;
-        renew_claim(&self.db, renewal, self.reading()?).await
-    }
-
-    /// Releases an owned claim whose task body never started.
-    ///
-    /// Clears the claim under the completion ownership predicate (task id,
-    /// owner id, claim timestamp) and keeps `next_run_at`, so the same firing
-    /// is immediately claimable again; a claim another runtime took over is
-    /// left alone. Returns whether the claim was released.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for a clock reading or a database failure.
-    pub async fn release_scheduled_task_claim(&self, claim: &ScheduledTaskClaim) -> Result<bool> {
-        release_claim(&self.db, claim, self.reading()?).await
-    }
-
-    /// Completes a claimed firing: `updated_at` is the store's reading and the next due
-    /// timestamp is that reading plus the completion's interval.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ScheduledTaskStoreError`] for a clock reading or a database failure.
-    pub async fn complete_scheduled_task(
-        &self,
-        completion: ScheduledTaskCompletion,
-    ) -> Result<bool> {
-        complete_claim(&self.db, completion, self.reading()?).await
     }
 }
 
@@ -327,11 +280,11 @@ async fn ensure_task(
     db: &DatabaseConnection,
     entry: ScheduledTaskCatalogEntry<'_>,
     now: DateTime<Utc>,
-) -> Result<bool> {
+) -> Result<ScheduledTaskEnsured> {
     let task_id = entry.key.id();
     if let Some(existing) = find_task(db, &task_id).await? {
         refresh_display_name(db, existing, entry, now).await?;
-        return Ok(false);
+        return Ok(ScheduledTaskEnsured::Present);
     }
     // Test hook: no row was read, and the insert has not run.
     aster_forge_db::pause_point!("scheduled_task_ensure.before_insert");
@@ -345,6 +298,12 @@ async fn ensure_task(
         claim_expires_at: Set(None),
         last_claimed_at: Set(None),
         last_finished_at: Set(None),
+        consecutive_failures: Set(0),
+        failing_since: Set(None),
+        last_error_code: Set(None),
+        last_error: Set(None),
+        last_worked_at: Set(None),
+        last_summary: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
     })
@@ -356,12 +315,12 @@ async fn ensure_task(
             // Test hook: the row is written (autocommitted). Nothing after this point may touch
             // the database, or its failure would report a catalogued task as failed.
             aster_forge_db::pause_point!("scheduled_task_ensure.after_insert");
-            Ok(true)
+            Ok(ScheduledTaskEnsured::Added)
         }
         Err(insert_error) => match find_task(db, &task_id).await? {
             Some(existing) => {
                 refresh_display_name(db, existing, entry, now).await?;
-                Ok(false)
+                Ok(ScheduledTaskEnsured::Present)
             }
             None => Err(DbError::from(insert_error).into()),
         },
@@ -385,17 +344,12 @@ async fn refresh_display_name(
         return Ok(());
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by task id"
-    )]
-    Entity::update_many()
+    update_one(&existing.task_id)
         .col_expr(
             Column::DisplayName,
             Expr::value(entry.display_name.to_string()),
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(existing.task_id))
         .exec(db)
         .await
         .map_err(DbError::from)?;
@@ -416,11 +370,7 @@ async fn claim_due(
         .add(Column::ClaimOwnerId.is_null())
         .add(Column::ClaimExpiresAt.is_null())
         .add(Column::ClaimExpiresAt.lte(now));
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by task id, due and claimable"
-    )]
-    let update = Entity::update_many()
+    let update = update_one(&task_id)
         .col_expr(
             Column::ClaimOwnerId,
             Expr::value(Some(request.owner_id.as_str())),
@@ -428,7 +378,6 @@ async fn claim_due(
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::LastClaimedAt, Expr::value(Some(now)))
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(task_id.as_str()))
         .filter(Column::NextRunAt.lte(now))
         .filter(claim_available);
 
@@ -469,88 +418,65 @@ async fn renew_claim(
     db: &DatabaseConnection,
     renewal: ScheduledTaskClaimRenewal<'_>,
     now: DateTime<Utc>,
-) -> Result<bool> {
+) -> Result<FencedWrite> {
     let claim_expires_at = claim_expiry(now, renewal.claim_ttl)?;
     // The owner + claim-timestamp predicate matches completion: a firing another
     // runtime reclaimed (new owner or newer last_claimed_at) can never be revived.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by its claim fence"
-    )]
-    let update = Entity::update_many()
+    let update = update_one(&renewal.claim.key.id())
         .col_expr(Column::ClaimExpiresAt, Expr::value(Some(claim_expires_at)))
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(renewal.claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(renewal.claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(renewal.claim.claimed_at))
         .exec(db)
         .await
         .map_err(DbError::from)?;
 
-    Ok(update.rows_affected == 1)
+    Ok(fenced(update.rows_affected))
 }
 
 async fn release_claim(
     db: &DatabaseConnection,
     claim: &ScheduledTaskClaim,
     now: DateTime<Utc>,
-) -> Result<bool> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by its claim fence"
-    )]
-    let update = Entity::update_many()
+) -> Result<FencedWrite> {
+    let update = update_one(&claim.key.id())
         .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))
         .col_expr(
             Column::ClaimExpiresAt,
             Expr::value(Option::<chrono::DateTime<chrono::Utc>>::None),
         )
         .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(claim.key.id()))
         .filter(Column::ClaimOwnerId.eq(claim.owner_id.as_str()))
         .filter(Column::LastClaimedAt.eq(claim.claimed_at))
         .exec(db)
         .await
         .map_err(DbError::from)?;
 
-    Ok(update.rows_affected == 1)
+    Ok(fenced(update.rows_affected))
 }
 
-/// The completion is dated `now`, the store's reading, not the runner's `finished_at`: the outcome
-/// hook runs between the two, and the row's `updated_at` and next due time must not lag by it.
-/// `last_finished_at` keeps the runner's measurement.
-async fn complete_claim(
-    db: &DatabaseConnection,
-    completion: ScheduledTaskCompletion,
-    now: DateTime<Utc>,
-) -> Result<bool> {
-    let next_run_at =
-        after(now, completion.interval).ok_or(ScheduledTaskStoreError::NextRunOverflow)?;
-    validate_next_run(&completion.claim, next_run_at)?;
+/// The `UPDATE` of the one task row `task_id`, by its full primary key, to which a caller adds its
+/// columns and its fence. Every write of a task row goes through it, under #543's one-row
+/// exemption: an ensure, claim, renewal or release runs it as one statement on the pool, so it
+/// locks that row only; a completion runs it in its own transaction, under the row lock it took
+/// first (`complete::complete_in`). No write of this store touches more than one row.
+pub(super) fn update_one(task_id: &str) -> sea_orm::UpdateMany<Entity> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "pending #543 PR3: one task row by its claim fence"
+        reason = "#543 one-row exemption: one statement by the full primary key, on the pool or \
+                  under the row lock the completion holds"
     )]
-    let update = Entity::update_many()
-        .col_expr(Column::NextRunAt, Expr::value(next_run_at))
-        .col_expr(Column::ClaimOwnerId, Expr::value(Option::<String>::None))
-        .col_expr(
-            Column::ClaimExpiresAt,
-            Expr::value(Option::<chrono::DateTime<chrono::Utc>>::None),
-        )
-        .col_expr(
-            Column::LastFinishedAt,
-            Expr::value(Some(completion.finished_at)),
-        )
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::TaskId.eq(completion.claim.key.id()))
-        .filter(Column::ClaimOwnerId.eq(completion.claim.owner_id.as_str()))
-        .filter(Column::LastClaimedAt.eq(completion.claim.claimed_at))
-        .exec(db)
-        .await
-        .map_err(DbError::from)?;
+    let update = Entity::update_many();
+    update.filter(Column::TaskId.eq(task_id))
+}
 
-    Ok(update.rows_affected == 1)
+/// A write by the claim's fence: applied when it matched the one row.
+const fn fenced(rows_affected: u64) -> FencedWrite {
+    if rows_affected == 1 {
+        FencedWrite::Applied
+    } else {
+        FencedWrite::Fenced
+    }
 }
 
 fn is_claim_fresh(model: &Model, now: chrono::DateTime<chrono::Utc>) -> bool {
