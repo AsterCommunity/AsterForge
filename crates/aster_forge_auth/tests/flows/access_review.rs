@@ -678,7 +678,7 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     let found = sessions
         .find_pending(CookieHeaders::new(
             &[pending_header(&waiting).as_str()],
-            CookieTransport::Https,
+            https(),
         ))
         .await
         .expect("lookup")
@@ -699,7 +699,7 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
         sessions
             .find_pending(CookieHeaders::new(
                 &[pending_header(&waiting).as_str()],
-                CookieTransport::Https
+                https()
             ))
             .await
             .expect("lookup")
@@ -812,7 +812,7 @@ async fn sign_in_by_with_code(
     let found = sessions
         .find_pending(CookieHeaders::new(
             &[pending_header(&token).as_str()],
-            CookieTransport::Https,
+            https(),
         ))
         .await
         .expect("lookup")
@@ -841,7 +841,7 @@ async fn sign_in_by_with_code(
         let cleared: Vec<String> = signed_in
             .cookies
             .iter()
-            .map(|intent| CookieTransport::Https.render(intent).as_str().to_owned())
+            .map(|intent| https().render(intent).as_str().to_owned())
             .collect();
         assert_eq!(
             cleared,

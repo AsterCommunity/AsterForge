@@ -57,6 +57,7 @@ pub(crate) mod pending;
 pub(crate) mod proof;
 mod refresh;
 mod rows;
+mod sign_out;
 mod signed_in;
 mod version;
 
@@ -633,7 +634,7 @@ impl Sessions {
         &self.db
     }
 
-    const fn clock(&self) -> &Clock {
+    pub(crate) const fn clock(&self) -> &Clock {
         &self.clock
     }
 }

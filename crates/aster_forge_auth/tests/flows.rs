@@ -953,10 +953,17 @@ mod worker;
 /// and valued as Forge set it.
 #[cfg(feature = "mfa")]
 fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
+    let set = https().render(&pending.cookie());
     set.as_str()
         .split(';')
         .next()
         .unwrap_or_default()
         .to_owned()
+}
+
+/// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
+#[cfg(feature = "mfa")]
+fn https() -> CookieTransport {
+    CookieTransport::new(aster_forge_auth::cookies::CookieScheme::Https, "aster-forge")
+        .expect("a token")
 }

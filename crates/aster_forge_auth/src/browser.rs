@@ -1,0 +1,329 @@
+//! A browser's session transport (#734): the access, refresh and CSRF cookies of a browser
+//! session, the CSRF and source checks of every cookie-authenticated unsafe request, and sign-out
+//! from the cookies as the browser holds them (#732). The product builds one [`BrowserSessions`]
+//! at startup and hands it each request's headers as they are ([`BrowserRequest`]); Forge decides
+//! which credential the request carries, refuses a forged one, and answers with the cookies to set
+//! or clear ([`Answered`]), which the product copies onto its response with
+//! [`CookieTransport::response_headers`] (with `Cache-Control: no-store`).
+//!
+//! The cookies are `<prefix>-access`, `<prefix>-refresh` (both `HttpOnly`) and `<prefix>-csrf`
+//! (read by the page's script, which sends it back in [`CSRF_HEADER`]), named with the product's
+//! prefix and, over HTTPS, the `__Host-` prefix ([`crate::cookies`]); each lives the lifetime its
+//! token was issued with. A request with the access cookie and an unsafe method passes only from a
+//! trusted source ([`RequestSourceMode::OptionalWhenPresent`]) with the double-submit token; a
+//! request with `Authorization: Bearer` passes without (a page cannot make a browser send it).
+
+use aster_forge_db::clock::WaitBound;
+
+use crate::accounts::{AccountStoreError, Result};
+use crate::cookies::{Answered, CookieHeaders, CookieIntent, CookieKind, CookieTransport, Reach};
+use crate::sessions::{IssuedSession, LiveRequest, Refresh, RefreshRefusal, Sessions};
+use crate::tokens::TokenLifetimes;
+use crate::SessionId;
+
+mod source;
+
+pub use source::{OwnOrigin, RequestSourceMode};
+use source::{Refused, SourceHeaders};
+
+/// The request header the page's script sends the CSRF cookie's value back in.
+pub const CSRF_HEADER: &str = "X-CSRF-Token";
+
+/// The session's access token.
+const ACCESS: CookieKind = CookieKind::new("access", Reach::Server);
+/// The session's refresh token.
+const REFRESH: CookieKind = CookieKind::new("refresh", Reach::Server);
+/// The double-submit token, which the page's script reads.
+const CSRF: CookieKind = CookieKind::new("csrf", Reach::Script);
+
+/// How the product's browsers reach it, set once at startup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BrowserSessionPolicy {
+    /// The scheme and the product's cookie name prefix.
+    pub transport: CookieTransport,
+    /// The service's own origin.
+    pub own_origin: OwnOrigin,
+    /// Further trusted origins, already normalized (the public site, a separate frontend).
+    pub trusted_origins: Vec<String>,
+}
+
+/// A request's headers as it carries them (`None` when absent; a value that is not UTF-8 as
+/// `"\u{fffd}"`, which never validates). Only `Host` and the URI authority name where it arrived;
+/// `Forwarded` and `X-Forwarded-*` are never read.
+#[derive(Clone, Copy, Debug)]
+pub struct BrowserRequest<'a> {
+    /// The method (`GET`, `POST`, …).
+    pub method: &'a str,
+    /// Every `Cookie` header value, in order.
+    pub cookie_headers: &'a [&'a str],
+    /// The `Host` header, else the URI authority.
+    pub host: Option<&'a str>,
+    /// The `Origin` header.
+    pub origin: Option<&'a str>,
+    /// The `Referer` header.
+    pub referer: Option<&'a str>,
+    /// The `Sec-Fetch-Site` header.
+    pub sec_fetch_site: Option<&'a str>,
+    /// The [`CSRF_HEADER`] header.
+    pub csrf_token: Option<&'a str>,
+    /// The `Authorization` header.
+    pub authorization: Option<&'a str>,
+}
+
+impl BrowserRequest<'_> {
+    fn source(&self) -> SourceHeaders<'_> {
+        SourceHeaders {
+            origin: self.origin,
+            referer: self.referer,
+            sec_fetch_site: self.sec_fetch_site,
+        }
+    }
+}
+
+/// Why a browser request was refused: answer `403`. The DEBUG log names the exact check, never a
+/// header value or a token.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserRefusal {
+    /// The CSRF cookie or header is missing.
+    CsrfMissing,
+    /// The CSRF header does not match the cookie.
+    CsrfInvalid,
+    /// The request names an untrusted source, or none where one is required.
+    UntrustedSource,
+    /// A source header is malformed or too long.
+    MalformedSource,
+}
+
+/// Which credential a request carries ([`BrowserSessions::authenticate`]).
+#[derive(Debug)]
+pub enum BrowserAuth {
+    /// The access cookie, of a live session.
+    Cookie(LiveRequest),
+    /// `Authorization: Bearer`, an access token of a live session.
+    Bearer(LiveRequest),
+    /// No live credential: none, an expired or revoked one (the client refreshes).
+    Anonymous,
+    /// The access cookie on an unsafe request from an untrusted source or without the CSRF token.
+    Refused(BrowserRefusal),
+}
+
+/// What [`BrowserSessions::refresh`] did.
+#[derive(Debug)]
+pub enum BrowserRefresh {
+    /// The session's new pair, in the answer's cookies.
+    Rotated(SessionId),
+    /// Refused: the session's cookies are cleared, and the client signs in again.
+    Refused(RefreshRefusal),
+    /// A forged request: nothing changed, no cookie is touched.
+    Rejected(BrowserRefusal),
+}
+
+/// What [`BrowserSessions::sign_out`] did. Every answer but a rejection clears the session's
+/// cookies.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SignOut {
+    /// The session the cookies name was live, and is revoked: its refresh token is refused from
+    /// now on.
+    Revoked,
+    /// The cookies named no live session (none, already revoked, expired).
+    NothingLive,
+    /// A forged request: nothing revoked, no cookie is touched.
+    Rejected(BrowserRefusal),
+}
+
+/// The product's browser session transport, built once at startup over its [`Sessions`].
+#[derive(Clone, Debug)]
+pub struct BrowserSessions {
+    sessions: Sessions,
+    policy: BrowserSessionPolicy,
+}
+
+impl BrowserSessions {
+    /// The transport of `sessions` for browsers reaching the product as `policy` says.
+    #[must_use]
+    pub const fn new(sessions: Sessions, policy: BrowserSessionPolicy) -> Self {
+        Self { sessions, policy }
+    }
+
+    /// The name of the CSRF cookie, for the page's script, which reads it and sends its value
+    /// back in [`CSRF_HEADER`].
+    #[must_use]
+    pub fn csrf_cookie_name(&self) -> String {
+        self.policy.transport.stem(CSRF)
+    }
+
+    /// The credential `request` carries. The access cookie wins over `Authorization: Bearer`; with
+    /// the cookie, an unsafe method must come from a trusted source with the double-submit token.
+    /// A live session reads its row and account (two primary-key reads, [`Sessions::live`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Sessions::live`].
+    pub async fn authenticate(&self, request: &BrowserRequest<'_>) -> Result<BrowserAuth> {
+        let cookies = self.cookies_of(request);
+        if let Some(access) = cookies.one(ACCESS) {
+            if source::is_unsafe(request.method)
+                && let Err(refused) = self.check_csrf(request, cookies)
+            {
+                return Ok(BrowserAuth::Refused(refused.logged()));
+            }
+            return Ok(match self.sessions.live(access).await? {
+                Some(live) => BrowserAuth::Cookie(live),
+                None => BrowserAuth::Anonymous,
+            });
+        }
+        let bearer = request
+            .authorization
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|token| !token.is_empty());
+        Ok(match bearer {
+            Some(token) => match self.sessions.live(token).await? {
+                Some(live) => BrowserAuth::Bearer(live),
+                None => BrowserAuth::Anonymous,
+            },
+            None => BrowserAuth::Anonymous,
+        })
+    }
+
+    /// Whether `request` comes from a trusted source, for an unsafe request no session
+    /// authenticates (a sign-in form: [`RequestSourceMode::Required`]).
+    ///
+    /// # Errors
+    ///
+    /// The [`BrowserRefusal`]: answer `403`.
+    pub fn check_source(
+        &self,
+        request: &BrowserRequest<'_>,
+        mode: RequestSourceMode,
+    ) -> std::result::Result<(), BrowserRefusal> {
+        self.source_of(request, mode).map_err(Refused::logged)
+    }
+
+    /// The cookies of the session `issued` (a sign-in, a password change, a refresh): its access
+    /// and refresh tokens and a fresh CSRF token, each living until its token expires.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Clock`].
+    pub fn issue(&self, issued: IssuedSession) -> Result<Answered<SessionId>> {
+        let now = self
+            .sessions
+            .clock()
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(AccountStoreError::Clock)?
+            .timestamp();
+        let left = |expires_at: i64| {
+            std::time::Duration::from_secs(u64::try_from(expires_at.saturating_sub(now)).unwrap_or(0))
+        };
+        let session = issued.session().clone();
+        let tokens = issued.into_tokens();
+        let refresh_left = left(tokens.refresh_expires_at);
+        Ok(Answered::new(
+            session,
+            vec![
+                ACCESS.set(None, &tokens.access_token, left(tokens.access_expires_at)),
+                REFRESH.set(None, &tokens.refresh_token, refresh_left),
+                CSRF.set(None, &source::new_csrf_token(), refresh_left),
+            ],
+        ))
+    }
+
+    /// The intents that clear the session's three cookies: the current session revoked, or the
+    /// account deleted.
+    #[must_use]
+    pub fn cleared(&self) -> Vec<CookieIntent> {
+        vec![ACCESS.clear(None), REFRESH.clear(None), CSRF.clear(None)]
+    }
+
+    /// Rotates the session of the refresh cookie `request` carries (never a token in a body),
+    /// after the source and double-submit checks: a new pair living `lifetimes`
+    /// ([`Sessions::refresh`]).
+    ///
+    /// # Errors
+    ///
+    /// As [`Sessions::refresh`].
+    pub async fn refresh(
+        &self,
+        request: &BrowserRequest<'_>,
+        lifetimes: TokenLifetimes,
+    ) -> Result<Answered<BrowserRefresh>> {
+        let cookies = self.cookies_of(request);
+        if let Err(refused) = self.check_csrf(request, cookies) {
+            return Ok(Answered::new(
+                BrowserRefresh::Rejected(refused.logged()),
+                Vec::new(),
+            ));
+        }
+        let Some(token) = cookies.one(REFRESH) else {
+            return Ok(Answered::new(
+                BrowserRefresh::Refused(RefreshRefusal::Invalid),
+                self.cleared(),
+            ));
+        };
+        match self.sessions.refresh(token, lifetimes).await? {
+            Refresh::Rotated(issued) => {
+                let issued = self.issue(issued)?;
+                Ok(Answered::new(
+                    BrowserRefresh::Rotated(issued.answer),
+                    issued.cookies,
+                ))
+            }
+            Refresh::Refused(why) => Ok(Answered::new(BrowserRefresh::Refused(why), self.cleared())),
+        }
+    }
+
+    /// Signs the browser out: revokes the session its access cookie names, or, the access token
+    /// expired, the one its refresh cookie names (#732), and clears the three cookies. With a
+    /// session cookie the request passes the source and double-submit checks first.
+    ///
+    /// # Errors
+    ///
+    /// [`AccountStoreError::Clock`] and [`AccountStoreError::Database`]: nothing was revoked, and
+    /// the cookies stay (answer the error; the client retries).
+    pub async fn sign_out(&self, request: &BrowserRequest<'_>) -> Result<Answered<SignOut>> {
+        let cookies = self.cookies_of(request);
+        let (access, refresh) = (cookies.one(ACCESS), cookies.one(REFRESH));
+        if (access.is_some() || refresh.is_some())
+            && let Err(refused) = self.check_csrf(request, cookies)
+        {
+            return Ok(Answered::new(SignOut::Rejected(refused.logged()), Vec::new()));
+        }
+        let answer = if self.sessions.revoke_presented(access, refresh).await? {
+            SignOut::Revoked
+        } else {
+            SignOut::NothingLive
+        };
+        Ok(Answered::new(answer, self.cleared()))
+    }
+
+    fn cookies_of<'a>(&self, request: &BrowserRequest<'a>) -> CookieHeaders<'a> {
+        CookieHeaders::new(request.cookie_headers, self.policy.transport)
+    }
+
+    fn source_of(
+        &self,
+        request: &BrowserRequest<'_>,
+        mode: RequestSourceMode,
+    ) -> std::result::Result<(), Refused> {
+        source::check_source(
+            request.source(),
+            &self.policy.own_origin,
+            &self.policy.trusted_origins,
+            request.host,
+            mode,
+        )
+    }
+
+    /// The checks of a cookie-authenticated unsafe request: a trusted source, then the
+    /// double-submit token.
+    fn check_csrf(
+        &self,
+        request: &BrowserRequest<'_>,
+        cookies: CookieHeaders<'_>,
+    ) -> std::result::Result<(), Refused> {
+        self.source_of(request, RequestSourceMode::OptionalWhenPresent)?;
+        source::check_token(cookies.one(CSRF), request.csrf_token)
+    }
+}
+

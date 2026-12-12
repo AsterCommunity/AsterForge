@@ -849,7 +849,7 @@ use totp_import::{
 
 /// The pending sign-in token `cookie` carries, as the browser keeps it.
 fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
+    let set = https().render(&pending.cookie());
     let pair = set.as_str().split(';').next().unwrap_or_default();
     pair.split_once('=')
         .map(|(_, token)| token.to_owned())
@@ -859,10 +859,16 @@ fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
 /// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
 /// and valued as Forge set it.
 fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
+    let set = https().render(&pending.cookie());
     set.as_str()
         .split(';')
         .next()
         .unwrap_or_default()
         .to_owned()
+}
+
+/// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
+fn https() -> CookieTransport {
+    CookieTransport::new(aster_forge_auth::cookies::CookieScheme::Https, "aster-forge")
+        .expect("a token")
 }

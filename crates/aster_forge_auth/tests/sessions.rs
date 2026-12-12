@@ -65,6 +65,10 @@ async fn contract(backend: Backend) {
     a_refresh_during_the_cleanup_survives_clock_skew(backend).await;
     extras_go_with_their_session(backend).await;
     the_count_is_what_live_accepts(backend).await;
+    browser::the_session_cookies_are_forges_on_both_transports(backend).await;
+    browser::a_cookie_request_needs_its_source_and_token(backend).await;
+    browser::a_refresh_reads_only_the_cookie(backend).await;
+    browser::sign_out_revokes_with_an_expired_access_token(backend).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -100,6 +104,8 @@ async fn mysql_sessions() {
 
 #[path = "sessions/bearer.rs"]
 mod bearer;
+#[path = "sessions/browser.rs"]
+mod browser;
 #[path = "sessions/count.rs"]
 mod count;
 #[path = "sessions/store.rs"]

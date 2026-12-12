@@ -12,7 +12,6 @@ title: "aster_forge_middleware"
 
 - 给每个请求生成并在服务内部传播 request id。
 - 注入基础安全响应头。
-- 提供 CSRF token 和 request source 校验 helper。
 - 为 Actix 和 Axum 提供同一套动态 CORS 校验与响应头机制。
 - 提供可信代理真实 IP 提取和通用 keyed rate limiter：内存 cache 上按进程限流（governor），Redis cache 上用 cache 的 GCRA 做全部署共享限流（#190）。
 - 可选记录 Actix/Axum HTTP 请求指标。
@@ -46,7 +45,6 @@ aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge",
 
 | 能力 | 核心（模块根） | Actix 适配 | Axum 适配 |
 | --- | --- | --- | --- |
-| CSRF | `csrf`：token、常量时间比较、来源校验、错误分类 | `csrf::actix`：request/cookie helpers | `csrf::axum`：helpers、`CsrfConfig` + `csrf` |
 | Runtime CORS | `cors`：policy、错误类型、同一份校验/响应头引擎 | `cors::actix`：`RuntimeCors` + `RuntimeCorsConfig` | `cors::axum`：`RuntimeCorsConfig` + `runtime_cors` |
 | Client IP | `client_ip`（解析规则在 `aster_forge_utils::net`：IP/CIDR 与 forwarded 解析） | `client_ip::actix` | `client_ip::axum`：HTTP headers、ConnectInfo |
 | Rate limit | `rate_limit`：限流档位（`RateLimitTier`）、按 cache 选模式、governor quota、normalized string keys、retry metadata、决策指标 | `rate_limit::actix`：rate-limit config/extractor/middleware | `rate_limit::axum`：IP/string middleware |
@@ -55,7 +53,7 @@ aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge",
 | HTTP metrics | `aster_forge_metrics`：recorder | `metrics::actix::MetricsMiddleware` | `metrics::axum::metrics` |
 | 抓取端点 Basic auth | `aster_forge_metrics::MetricsBasicAuthConfig` + `aster_forge_auth::credentials::PasswordHashRuntime` | `metrics_auth::actix::{MetricsBasicAuth, MetricsBasicAuthMiddleware}` | 无 |
 
-CSRF 校验、CORS policy 和 keyed limiter 在各模块根上，两种适配共用。Actix 的 `CsrfTokenNames` 只适配 HTTP 0.2 header 类型，保留 `header_name()` 的原有返回类型；共享核心与 Axum 使用 HTTP 1 header 类型。两种 adapter 共用同一份名称校验规则。
+CORS policy 和 keyed limiter 在各模块根上，两种适配共用。
 
 ## Axum 接入
 
@@ -77,7 +75,7 @@ let app: Router = Router::new()
     .layer(middleware::from_fn(request_id));
 ```
 
-完整、可编译的 [Axum 中间件示例](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_middleware/examples/axum_middleware.rs) 同时安装 CSRF、动态 CORS、IP 限流、安全头和 request ID：
+完整、可编译的 [Axum 中间件示例](https://github.com/AsterCommunity/AsterForge/blob/master/crates/aster_forge_middleware/examples/axum_middleware.rs) 同时安装动态 CORS、IP 限流、安全头和 request ID：
 
 ```bash
 cargo run -p aster_forge_middleware --example axum_middleware --no-default-features --features axum
@@ -90,12 +88,11 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 安装与错误边界：
 
 - `from_fn_with_state(config, handler)` 的 `State` 是该中间件的配置，独立于产品 Router 的 `State<AppState>`。resolver 可以捕获 `Arc<AppState>`，按请求读取最新 snapshot。
-- Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → client address → request ID → security headers → CORS → IP limit → 选定路由的 CSRF → handler。CORS preflight 在 CSRF 之前处理；短路响应仍经过外层 request ID、安全头和 metrics。
+- Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → client address → request ID → security headers → CORS → IP limit → handler。短路响应仍经过外层 request ID、安全头和 metrics。
 - 需要从 extensions 读取产品状态或 recorder 时，把 `Extension(...)` 放在相应 middleware 外层。metrics 从 `SharedMetricsRecorder` extension 读取 recorder；缺失或 disabled 时透传。使用 `Router::layer` 可以同时统计 fallback 请求；matched pattern 优先，未知路径使用低基数标签。
-- `CsrfConfig::new(names, protect, source, map_error)` 的 predicate 表达产品的 cookie-authenticated 路由范围；安全方法总是跳过。source resolver 返回 `RequestSourcePolicy { own_origin, public_site_origins, mode }`（见下文 CSRF 一节的 `OwnOrigin`）。校验先检查来源，再做 double-submit。
 - `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` + credentials 会反射具体 origin，不发送 `*`。
 - `RuntimeCorsConfig::request_origin(...)` 默认返回 `None`，关闭 same-origin bypass。产品返回自己的 origin 后才启用 bypass：配置了公开地址时返回它；还没配置时（新装、管理员还没在设置里填公开地址）返回请求到达时的 `Host`，见下面的写法。`Forwarded`、`X-Forwarded-*` 从不读。Actix 与 Axum 相同（#615 后续）：Actix 不再读 `connection_info()`。
-- CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
+- CORS policy/request-origin 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CORS 校验错误交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
 - `client_ip::axum::client_address` 从 `ConnectInfo<SocketAddr>` 读 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。IP 限流按它存下的 `ClientAddress` 计数（见下文 Client address），没装这个中间件时 IP 限流回 500。
 - `IpRateLimitConfig::new(enforcement: RateLimitEnforcement, &gcra_limiter, tier: RateLimitTier, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也不读地址或 key。
 - 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读传给 `GcraLimiter::new` 的时间来源。
@@ -145,9 +142,9 @@ cargo run -p aster_forge_middleware --example actix_middleware
 cargo check -p aster_forge_middleware --example actix_middleware --features metrics
 ```
 
-Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客户端地址（`ClientAddressMiddleware`，可信代理只在这里解析）→ 可选 metrics → request ID → security headers → CORS → Rate Limit → API scope CSRF → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
+Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客户端地址（`ClientAddressMiddleware`，可信代理只在这里解析）→ 可选 metrics → request ID → security headers → CORS → Rate Limit → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
 
-没有中间件读取代理头：请求源来自产品（CORS 的 `request_origin`、CSRF 的 `RequestSourcePolicy`），客户端地址只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 解析一次，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
+没有中间件读取代理头：请求源来自产品（CORS 的 `request_origin`），客户端地址只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 解析一次，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
 
 ## Rate Limit
 
@@ -541,84 +538,13 @@ fn runtime_cors() -> RuntimeCors {
 
 `additional_origin_schemes` 不按 scheme 放行请求。即使配置了 `chrome-extension`，策略中仍然
 必须列出完整的 `chrome-extension://<extension-id>`，其他扩展 ID 会继续被拒绝。通用
-HTTP(S) origin、public site URL 和 CSRF 来源解析不受这个 CORS 专用扩展点影响。
+HTTP(S) origin 和 public site URL 解析不受这个 CORS 专用扩展点影响。
 
 不要把产品 auth、admin 权限、用户实体、config key 或错误码写进 Forge。不同产品可以用同一套 CORS 机械层，但通过不同的 policy resolver 和 header 列表表达自己的业务需求。
 
 ## CSRF
 
-模块：`csrf`（框架无关）与 `csrf::actix`（Actix request adapter）；Axum 见上文。
-
-主要 API：
-
-- `build_csrf_token()`
-- `CsrfTokenNames::new(cookie_name, header_name)`、`CsrfTokenNames::default()`（`aster_csrf` / `X-CSRF-Token`）
-- `is_unsafe_method(method)`：接受任何 `AsRef<str>` 的方法类型，Actix（`http` 0.2）和 Axum（`http` 1）直接传 `req.method()`
-- `csrf::actix::ensure_double_submit_token(&HttpRequest, &CsrfTokenNames)`
-- `csrf::actix::ensure_request_source_allowed(&HttpRequest, &RequestSourcePolicy)`
-- `RequestSourcePolicy { own_origin, public_site_origins, mode }`：两端共用的来源检查。`own_origin: OwnOrigin` 是服务自己的 origin：
-  - `OwnOrigin::Configured { scheme, host }`：产品配置的公开地址（TLS 终止在代理时 scheme 写 `https`）。有了就用它，这时请求的 `Host` 不被信任。
-  - `OwnOrigin::RequestHost`：请求到达时的 `Host` 头（HTTP/2 下是 URI authority），从不读 `Forwarded`、`X-Forwarded-*`。用在产品还没有公开地址的时候（新装后、管理员在设置页填公开地址之前）：`Origin`/`Referer` 的 host 和端口与它相同即为本站（`http`、`https` 都算）。这对 CSRF 是安全的：跨站页面设不了 `Host`，它能写的转发头不会被读；代理改写 `Host` 时只会误拒，不会放过外站。信任 `Host` 的危险在于拿它生成 URL（Drive#870），不在于这个比较。没有 `Host` 时只信任 `public_site_origins`。
-  - 两个 adapter 的实现相同，parity 测试覆盖两种模式。Actix 原来经 `connection_info()` 读转发头，已改掉（#615 后续）。
-- `csrf::axum::ensure_double_submit_token(&HeaderMap, &CsrfTokenNames)`、`csrf::axum::ensure_request_source_allowed(&Request<B>, &RequestSourcePolicy)`（要整个请求：`RequestHost` 读 `Host` 和 URI authority）
-
-每个操作只有一个入口（#615）：`ServiceRequest` 的调用方传 `req.request()`；默认名传 `&CsrfTokenNames::default()`。原来的 `_with_names` / `ensure_service_*` 变体、`default_csrf_token_names()`、`csrf::actix::CsrfTokenNames` 和 `csrf::actix::is_unsafe_method` 已删除，`CsrfTokenNames` 只有核心一份。核心里的 `ensure_token_values`、`ensure_headers_allowed`、`request_origin` 改为 crate 内部：产品只经 adapter 入口调用。
-
-主要类型：
-
-- `CsrfTokenNames`
-- `RequestSourceMode`
-- `CsrfError`
-- `CsrfErrorKind`
-
-Forge 只做产品无关的 CSRF 机制：
-
-- URL-safe 32-byte random token。
-- cookie 与 header 的 double-submit 校验（常量时间比较，避免 token 值的时序侧信道）。默认名是 `aster_csrf` 和 `X-CSRF-Token`（`CsrfTokenNames::default()`），产品可以传入 `CsrfTokenNames` 使用自己的 cookie/header 名。
-- `Origin` / `Referer` / `Sec-Fetch-Site` 来源校验。
-- 请求 source header 长度上限和 origin 规范化。
-
-产品侧负责把 `CsrfErrorKind` 映射到自己的错误码、HTTP response 和审计字段。`CsrfError::message()` 和 `CorsMiddlewareError::message()` 返回固定的 `&'static str`，不含 header 值、token 或配置的名字；超长的 source header 另由 `CsrfError::max_bytes()` 给出上限（#307）。例如 Drive 可以映射到 `ApiErrorCode::AuthCsrfCookieMissing`，Yggdrasil 可以映射到自己的 `AsterError::auth_csrf_missing()`。
-
-推荐接入方式：
-
-```rust
-use std::sync::OnceLock;
-
-use actix_web::HttpRequest;
-use aster_forge_middleware::csrf::actix::ensure_double_submit_token;
-use aster_forge_middleware::csrf::{CsrfError, CsrfTokenNames};
-
-static CSRF_NAMES: OnceLock<CsrfTokenNames> = OnceLock::new();
-
-fn init_csrf_names() -> Result<(), CsrfError> {
-    let names = CsrfTokenNames::new("aster_yggdrasil_csrf", "X-Aster-Yggdrasil-CSRF")?;
-    let _ = CSRF_NAMES.set(names);
-    Ok(())
-}
-
-fn csrf_names() -> &'static CsrfTokenNames {
-    CSRF_NAMES.get_or_init(CsrfTokenNames::default)
-}
-
-fn ensure_token(req: &HttpRequest) -> Result<(), CsrfError> {
-    ensure_double_submit_token(req, csrf_names())
-}
-
-fn csrf_header_for_cors() -> &'static str {
-    csrf_names().header_name_str()
-}
-```
-
-接入注意点：
-
-- `public_site_origins` 由产品 runtime config 提供。
-- CSRF helper 不知道产品登录态；middleware 应该只在 cookie-authenticated unsafe method 上调用。
-- `RequestSourceMode::Required` 适合强制要求可信 `Origin`/`Referer` 的写操作。
-- `OptionalWhenPresent` 适合兼容旧客户端，但仍会拒绝明确不可信的来源。
-- 同一个浏览器 origin 上部署多个 Aster 服务时，不要共享默认 CSRF cookie/header 名；每个产品应该在启动时初始化自己的 `CsrfTokenNames`。
-- CSRF token names 不适合运行时热切。改名会让浏览器已有 cookie、前端发送的 header 和后端校验出现短时间不一致，应该通过静态配置或环境变量设置，并在重启后生效。
-- 自定义 header 名必须同步加入产品的 CORS preflight allow-list。Forge 提供 `CsrfTokenNames::header_name_str()`，就是为了让产品在构造 `Access-Control-Allow-Headers` 时复用同一份名字。
+CSRF 不在这个 crate 里：浏览器会话的 cookie、来源校验和 double-submit token 由 `aster_forge_auth::browser::BrowserSessions` 拥有（#734），中间件的 `csrf` 模块和它的 Actix/Axum adapter 已删除。
 
 ## Request ID
 
@@ -658,7 +584,6 @@ app.wrap(RequestIdMiddleware)
 | `shared rate limit store gave no decision; the tier refuses requests` | WARN，重复 DEBUG | `rate_limit_tier`、`fallback`、`error`；`Refuse` 档位遇到宕机或任一档位遇到命令错误 |
 | `rate limit tier decides on the shared store again` | INFO | `rate_limit_tier`；故障后共享存储第一次重新决定 |
 | `CORS refused the request` | DEBUG | `reason`（`CorsRejection::as_str`：`origin_not_allowed`、`method_not_allowed`、`headers_not_allowed`） |
-| `CSRF refused the request` | DEBUG | `reason`（`CsrfErrorKind::as_str`），由两端 adapter 背后的同一份核心检查记录 |
 | `client address resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
 | `no connection peer: use TCP; on axum use into_make_service_with_connect_info` | ERROR | 无；请求回 500（`client_ip` 中间件） |
 | `the IP rate limit has no client address: …` | ERROR | 无；请求回 500（IP 限流外层没装 `client_ip` 中间件） |
@@ -697,7 +622,6 @@ app.wrap(default_headers())
 - 无 request id 请求会生成 request id。
 - 客户端传入的 request id 会被新的 UUID v4 替换，extension 与响应头一致。
 - CORS preflight allow/deny、普通跨源 allow/deny、same-origin bypass、`Vary` 头；默认和自定义拒绝 factory、三种拒绝原因、解析/构造错误分类、产品响应保留与遗留 CORS 允许头清理。
-- CSRF safe/unsafe 方法、cookie/header 缺失/空/不匹配、自定义名称、来源 header 优先级和长度边界。
 - metrics enabled 时成功和错误响应都会记录。
 - metrics disabled 或缺失 recorder 时不影响请求。
 - 抓取端点 Basic auth：产品接线下错误凭据 401、正确凭据 200 且 content-type 不变、未配置时直通；Forge 已覆盖解析边界、Busy fail-closed 与 no-store，产品只需证明自己的配置与挂载。

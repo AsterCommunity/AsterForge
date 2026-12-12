@@ -9,9 +9,6 @@ use aster_forge_middleware::cors::axum::{RuntimeCorsConfig, runtime_cors};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
 };
-use aster_forge_middleware::csrf::axum::{CsrfConfig, csrf};
-use aster_forge_middleware::csrf::{CsrfTokenNames, RequestSourceMode};
-use aster_forge_middleware::csrf::{OwnOrigin, RequestSourcePolicy};
 use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit};
 use aster_forge_middleware::rate_limit::{RateLimitMetrics, RateLimitTier};
 use aster_forge_middleware::request_id::axum::request_id;
@@ -26,20 +23,8 @@ use std::{
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let source = RequestSourcePolicy {
-        own_origin: OwnOrigin::Configured {
-            scheme: "http".into(),
-            host: "127.0.0.1:3000".into(),
-        },
-        public_site_origins: vec!["http://localhost:5173".into()],
-        mode: RequestSourceMode::Required,
-    };
-    let csrf_config = CsrfConfig::new(
-        CsrfTokenNames::new("example_csrf", "X-Example-CSRF")?,
-        |_| true,
-        move |_| Ok(source.clone()),
-        |error| (StatusCode::FORBIDDEN, format!("CSRF: {:?}", error.kind())).into_response(),
-    );
+    // A cookie-authenticated product checks CSRF with `aster_forge_auth::browser::BrowserSessions`
+    // (#734): the session transport owns its cookies, the source check and the double-submit token.
     let cors_config = RuntimeCorsConfig::new(
         |_| {
             Ok(std::sync::Arc::new(RuntimeCorsPolicy {
@@ -66,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into_response()
     })
     .allowed_methods(["GET", "POST", "OPTIONS"])
-    .allowed_headers(["content-type", "x-example-csrf"])
+    .allowed_headers(["content-type", "x-csrf-token"])
     .exposed_headers(["x-request-id"])
     .request_origin(|_| Ok(Some("http://127.0.0.1:3000".into())));
     // The process's one time source, built once: the same `Arc` goes to
@@ -88,7 +73,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "/api/demo",
             get(|| async { "ok" }).post(|| async { "updated" }),
         )
-        .route_layer(middleware::from_fn_with_state(csrf_config, csrf))
         .route("/health", get(|| async { "healthy" }))
         .layer(middleware::from_fn_with_state(ip_config, ip_rate_limit))
         .layer(middleware::from_fn_with_state(cors_config, runtime_cors))

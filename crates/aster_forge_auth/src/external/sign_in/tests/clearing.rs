@@ -16,7 +16,7 @@ use crate::external::testing::SecondsClock;
 fn other_browser() -> CookieHeaders<'static> {
     CookieHeaders::new(
         &["__Host-aster-forge-external-sign-in-0=other"],
-        CookieTransport::Https,
+        crate::cookies::tests::https(),
     )
 }
 

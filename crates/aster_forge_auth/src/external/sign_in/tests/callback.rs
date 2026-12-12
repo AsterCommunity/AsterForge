@@ -37,7 +37,7 @@ pub(super) async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
             let answered = flows
                 .begin_callback(
                     &state,
-                    CookieHeaders::new(&[cookie_header(proofs).as_str()], CookieTransport::Https),
+                    CookieHeaders::new(&[cookie_header(proofs).as_str()], crate::cookies::tests::https()),
                 )
                 .await
                 .expect("callback");

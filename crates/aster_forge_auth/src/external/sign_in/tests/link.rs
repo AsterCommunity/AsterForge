@@ -179,7 +179,7 @@ async fn the_link_is_refused(backend: Backend) {
                 &link,
                 CookieHeaders::new(
                     &["__Host-aster-forge-external-sign-in-0=other"],
-                    CookieTransport::Https
+                    crate::cookies::tests::https()
                 ),
                 &"link"
             )

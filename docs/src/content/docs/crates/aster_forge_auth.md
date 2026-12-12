@@ -8,7 +8,7 @@ title: "aster_forge_auth"
 
 账号内核（`accounts`）另外提供按「提交的标识符 + 客户端来源」计数的登录失败退避，以及所有本地密码路径共用的验证入口（见下文）。
 
-账号、租户、权限、MFA/step-up、数据库实体/migration、事务、会话与 token 缓存、审计和最终 HTTP 错误由产品拥有。Forge 自己的 cookie（外部登录的浏览器绑定、待定登录，#729）由 Forge 决定名字、值、寿命和属性，产品只按 `CookieTransport` 渲染成 `Set-Cookie` 头、把请求原样的 `Cookie` 头交给 Forge；会话的 cookie 和 CSRF 目前仍是产品的（#734 起由 Forge 拥有）。它不是 OAuth/OIDC Authorization Server，也不属于上游认证客户端 `external_auth` 或加密原语 `crypto`。
+账号、租户、权限、MFA/step-up、数据库实体/migration、事务、会话与 token 缓存、审计和最终 HTTP 错误由产品拥有。Forge 的 cookie（外部登录的浏览器绑定、待定登录，#729；浏览器会话的 access、refresh 和 CSRF，#734）由 Forge 决定名字、值、寿命和属性，CSRF 和来源校验也由 Forge 执行（`browser::BrowserSessions`）；产品只按 `CookieTransport` 写出响应头（含 `Cache-Control: no-store`）、把请求原样的头交给 Forge，再把类型化的拒绝映射成自己的 HTTP 错误。它不是 OAuth/OIDC Authorization Server，也不属于上游认证客户端 `external_auth` 或加密原语 `crypto`。
 
 ## 适用场景
 
@@ -149,6 +149,20 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 - **清理**：`sessions.delete_expired(limit)` 分批删除已结束（已吊销或已过期）的行。每批先不加锁读出候选，再在事务里用 `SKIP LOCKED` 逐个按主键锁住候选所属、没人持有的账号（按整个主键查一行只加记录锁，不管优化器怎么看表的大小），再读一次哪些候选还在（另一个清理可能已经删了，MySQL 上删不存在的键会加间隙锁），只按主键删这些，删除时再判断一次已结束。它和其他路径一样先锁账号再锁会话行，从不等待，也不锁活着的行或范围：别的账号的登录和 refresh 不会等它，被持有的账号留到下一次清理。删除时的再判断让清理实例时钟走快时，也不会删掉另一个实例刚刷新的会话。
 - **产品的附加信息表**：按 `sid` 的外键必须 `ON DELETE CASCADE`，附加信息随会话一起删除；`RESTRICT` 会让每次清理都失败。`Sessions::connect(&ready, tokens)` 启动时读数据库目录，任何指向会话表的外键不是 `CASCADE` 就拒绝启动（`SessionsConnectError::ExtrasNotCascading`，写出表、约束和删除动作），产品不需要登记表名，也不会忘。
 - **升级**：账号导入把每个账号的 `session_version` 加一，所以升级前签发的每个 token（包括只检查版本的，比如 WOPI token）都在升级时失效；版本已经是最大值的行在判定时被拒，修复方式是 `ResetSessionVersion`。
+
+### 浏览器会话传输（`browser`，#734）
+
+产品启动时建一个 `BrowserSessions::new(sessions, BrowserSessionPolicy { transport, own_origin, trusted_origins })`。`transport` 是 `CookieTransport::new(CookieScheme::{Https, PlainHttp}, prefix)`：`prefix` 是产品自己的 cookie 名前缀（`ygg`、`drive`），启动时校验（非空的 RFC 6265 token），因为 cookie 不按端口隔离，同一主机上的两个产品只能靠名字分开；外部登录和待定登录的 cookie 也带这个前缀。每个请求把原样的头交给 Forge（`BrowserRequest { method, cookie_headers, host, origin, referer, sec_fetch_site, csrf_token, authorization }`，`host` 是 `Host` 头或 URI authority，从不读 `Forwarded`/`X-Forwarded-*`）：
+
+- **认证**：`authenticate(&request) -> BrowserAuth::{Cookie(LiveRequest), Bearer(LiveRequest), Anonymous, Refused(BrowserRefusal)}`。access cookie 优先于 `Authorization: Bearer`（cookie 死了也不退回 Bearer）；带 cookie 的不安全方法（GET/HEAD/OPTIONS/TRACE 以外）先做来源校验（`RequestSourceMode::OptionalWhenPresent`：有 `Origin`/`Referer`/`Sec-Fetch-Site` 就必须可信），再做 double-submit（CSRF cookie 等于 `X-CSRF-Token` 头，常量时间比较）。`BrowserRefusal::{CsrfMissing, CsrfInvalid, UntrustedSource, MalformedSource}` 答 403；DEBUG 日志只记具体检查名，不记头的值或 token。Bearer 不查 CSRF（页面不能让浏览器带它）。
+- **没有会话的写请求**（登录表单、外部登录的步骤）：`check_source(&request, RequestSourceMode::Required)`。
+- **签发**：`issue(IssuedSession) -> Answered<SessionId>`：`<prefix>-access`、`<prefix>-refresh`（`HttpOnly`）和 `<prefix>-csrf`（页面脚本可读，`csrf_cookie_name()` 给出完整名字），`Path=/`、`SameSite=Lax`，HTTPS 下加 `__Host-` 和 `Secure`；寿命是各自 token 剩下的时间（access 到 access 过期，refresh 和 csrf 到 refresh 过期）；每次签发和刷新换新的 CSRF token。登录、改密码、刷新都经它。
+- **刷新**：`refresh(&request, lifetimes) -> Answered<BrowserRefresh::{Rotated(SessionId), Refused(RefreshRefusal), Rejected(BrowserRefusal)}>`：只读 refresh cookie（不收请求体里的 token），总是先做来源和 double-submit 校验；伪造的请求不动任何 cookie，拒绝时清掉三个 cookie。
+- **登出**（#732）：`sign_out(&request) -> Answered<SignOut::{Revoked, NothingLive, Rejected(BrowserRefusal)}>`：带会话 cookie 时先校验；按 access token 找会话，access 过期了就按 refresh token（各自验签、在各自的有效期内），锁账号后吊销那一行，之后它的 refresh token 被拒；无论找没找到都清三个 cookie。写库失败返回错误，cookie 保留，客户端重试。
+- **吊销当前会话、删除账号**：`cleared()` 给出清三个 cookie 的 intent。
+- **写响应**：`transport.response_headers(&answered.cookies)` 给出每个 `Set-Cookie` 再加 `Cache-Control: no-store`（RFC 9111 允许共享缓存存带 `Set-Cookie` 的响应）；把凭据放在响应体里的回答（launcher 的 bearer JSON）由产品自己设 `NO_STORE`。
+- **纯 HTTP**（`CookieScheme::PlainHttp`，由部署方选择，比如局域网安装）：cookie 名不带 `__Host-`、不带 `Secure`，`HttpOnly`、`SameSite` 和全部 CSRF 校验不变；失去的是 `__Host-` 防兄弟子域种 cookie 的保证。
+- **升级**：cookie 名（带前缀和 `__Host-`）和 refresh 的 `Path`（`/api/v1/auth` 变成 `/`，`__Host-` 要求 `Path=/`）都变了，旧 cookie 被忽略，升级后每个用户重新登录一次。
 
 ## 授权与错误边界
 
@@ -1429,7 +1443,7 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 上执行，每个
 | 原模块 | Forge 机制 | 产品保留责任 | 行为测试 |
 | --- | --- | --- | --- |
 | Drive JWT encode/decode | `SessionTokens`（签发）/ `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
-| Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
+| Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理）和 `browser::BrowserSessions`（cookie、CSRF、来源校验、`no-store`、登出，#734） | 每个会话的附加信息表（按 `sid`）、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
 | Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、429 渲染（来源由 Forge 的客户端地址中间件解析，`ClientAddress`，#735）、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
 

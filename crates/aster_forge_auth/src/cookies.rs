@@ -1,57 +1,143 @@
-//! The browser cookies of Forge's flows (#729): Forge decides which cookie to set or clear and
-//! answers with a [`CookieIntent`]; the product renders it with its one [`CookieTransport`]
-//! ([`CookieTransport::render`]) and copies the [`SetCookie`] onto its response. To read, the
-//! product hands Forge the request's raw `Cookie` headers ([`CookieHeaders`]). The name, the
-//! `__Host-` prefix, the attributes, the lifetime, which cookies a step checks and when one is
-//! cleared are Forge's: a threat-model row that depends on them holds whatever the product's web
-//! framework.
+//! The browser cookies of Forge's flows (#729, #734): Forge decides which cookie to set or clear
+//! and answers with a [`CookieIntent`]; the product renders it with its one [`CookieTransport`]
+//! ([`CookieTransport::render`], or [`CookieTransport::response_headers`] for a whole response)
+//! and copies the headers onto its response. To read, the product hands Forge the request's raw
+//! `Cookie` headers ([`CookieHeaders`]). The name, the `__Host-` prefix, the attributes, the
+//! lifetime, which cookies a step checks and when one is cleared are Forge's: a threat-model row
+//! that depends on them holds whatever the product's web framework.
 //!
-//! Every cookie here is `HttpOnly`, `SameSite=Lax` and `Path=/`; over [`CookieTransport::Https`]
-//! it is `Secure` and named with the `__Host-` prefix, so no subdomain or other path can set it.
-//! Each kind of cookie (the external sign-in's browser proof, the pending second-factor sign-in)
-//! has a name base of its own, and each cookie of a kind a suffix of its own, so a browser keeps
-//! one cookie per sign-in it started.
+//! Every cookie here is `SameSite=Lax` and `Path=/`, and `HttpOnly` except the session's CSRF
+//! token, which the page's script reads to send it back as a header. Over
+//! [`CookieScheme::Https`] it is `Secure` and named with the `__Host-` prefix, so no subdomain or
+//! other path can set it. Over [`CookieScheme::PlainHttp`], the operator's choice (a LAN install),
+//! it is neither: browsers drop `Secure` cookies over plain HTTP, and `__Host-` requires `Secure`,
+//! so a sibling subdomain can plant one. Every name starts with the product's own prefix
+//! ([`CookieTransport::new`]): cookies do not isolate by port, so two products on one host keep
+//! apart only by name.
 
 use std::time::Duration;
 
-/// How the product is reached, chosen once at startup from its public URL: the one answer to
-/// "is this HTTPS" for every cookie Forge's flows set ([`Self::render`]) and read
-/// ([`CookieHeaders::new`]).
+/// How browsers reach the product, chosen once at startup from its public URL.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CookieTransport {
+pub enum CookieScheme {
     /// Over HTTPS: cookies are `Secure` and carry the `__Host-` prefix.
     Https,
     /// Plain HTTP, the operator's choice (a LAN install, say): cookies are neither `Secure` nor
-    /// `__Host-`, so the prefix's guarantees are lost: a subdomain or another path could set
-    /// them, and they travel in clear.
+    /// `__Host-`, so the prefix's guarantees are lost: a sibling subdomain or another path could
+    /// set them, and they travel in clear.
     PlainHttp,
 }
 
+/// The product's cookie transport, chosen once at startup: how browsers reach it, and the
+/// prefix its cookie names start with. The one answer for every cookie Forge's flows set
+/// ([`Self::render`]) and read ([`CookieHeaders::new`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CookieTransport {
+    scheme: CookieScheme,
+    prefix: &'static str,
+}
+
+/// [`CookieTransport::new`] refused the prefix: the product does not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("a cookie name prefix must be a non-empty RFC 6265 token")]
+pub struct CookiePrefixError;
+
 impl CookieTransport {
+    /// The transport of a product reached over `scheme`, its cookies named
+    /// `[__Host-]<prefix>-<kind>[-<suffix>]` (`prefix` is the product's: `ygg`, `drive`).
+    ///
+    /// # Errors
+    ///
+    /// [`CookiePrefixError`] when `prefix` is empty or not an RFC 6265 token (a control
+    /// character, a space, or one of `()<>@,;:\"/[]?={}`).
+    pub fn new(scheme: CookieScheme, prefix: &'static str) -> Result<Self, CookiePrefixError> {
+        if prefix.is_empty() || !prefix.bytes().all(is_token_byte) {
+            return Err(CookiePrefixError);
+        }
+        Ok(Self { scheme, prefix })
+    }
+
     /// The `Set-Cookie` header of `intent`, with every attribute Forge sets: the one assembler.
     #[must_use]
     pub fn render(self, intent: &CookieIntent) -> SetCookie {
-        let name = intent.kind.name(self, &intent.suffix);
-        let secure = match self {
-            Self::Https => "; Secure",
-            Self::PlainHttp => "",
-        };
+        let name = self.name(intent.kind, intent.suffix.as_deref());
         let (value, max_age) = match &intent.action {
-            Action::Set { value } => (value.as_str(), intent.kind.max_age.as_secs()),
+            Action::Set { value, max_age } => (value.as_str(), max_age.as_secs()),
             Action::Clear => ("", 0),
         };
+        let http_only = match intent.kind.reach {
+            Reach::Server => "; HttpOnly",
+            Reach::Script => "",
+        };
+        let secure = match self.scheme {
+            CookieScheme::Https => "; Secure",
+            CookieScheme::PlainHttp => "",
+        };
         SetCookie(format!(
-            "{name}={value}; Max-Age={max_age}; Path=/; HttpOnly; SameSite=Lax{secure}"
+            "{name}={value}; Max-Age={max_age}; Path=/{http_only}; SameSite=Lax{secure}"
         ))
     }
 
-    /// The prefix of every cookie name.
-    const fn prefix(self) -> &'static str {
-        match self {
-            Self::Https => "__Host-aster-forge-",
-            Self::PlainHttp => "aster-forge-",
+    /// The headers of a response that carries `cookies`: a `Set-Cookie` per intent, then
+    /// `Cache-Control: no-store` ([`NO_STORE`]), which every response carrying credentials needs
+    /// (RFC 9111 lets a shared cache store a `Set-Cookie` response). Append each, in order.
+    #[must_use]
+    pub fn response_headers(self, cookies: &[CookieIntent]) -> Vec<(&'static str, String)> {
+        cookies
+            .iter()
+            .map(|intent| ("Set-Cookie", self.render(intent).0))
+            .chain(std::iter::once(("Cache-Control", NO_STORE.to_owned())))
+            .collect()
+    }
+
+    /// The name of a cookie of `kind`, with `suffix` for a kind of one cookie per flow.
+    fn name(self, kind: CookieKind, suffix: Option<&str>) -> String {
+        let host = match self.scheme {
+            CookieScheme::Https => "__Host-",
+            CookieScheme::PlainHttp => "",
+        };
+        match suffix {
+            Some(suffix) => format!("{host}{}-{}-{suffix}", self.prefix, kind.base),
+            None => format!("{host}{}-{}", self.prefix, kind.base),
         }
     }
+
+    /// The start every name of `kind` shares, and the whole name of a kind without suffixes:
+    /// `[__Host-]<prefix>-<base>`.
+    pub(crate) fn stem(self, kind: CookieKind) -> String {
+        self.name(kind, None)
+    }
+}
+
+/// The `Cache-Control` value of every response that carries credentials: in cookies
+/// ([`CookieTransport::response_headers`] adds it) or in a body (a bearer token in JSON, which
+/// the product sets it on itself).
+pub const NO_STORE: &str = "no-store";
+
+/// Whether `byte` may appear in an RFC 6265 cookie name (a token): visible ASCII but the
+/// separators.
+const fn is_token_byte(byte: u8) -> bool {
+    byte > 0x20
+        && byte < 0x7f
+        && !matches!(
+            byte,
+            b'(' | b')'
+                | b'<'
+                | b'>'
+                | b'@'
+                | b','
+                | b';'
+                | b':'
+                | b'\\'
+                | b'"'
+                | b'/'
+                | b'['
+                | b']'
+                | b'?'
+                | b'='
+                | b'{'
+                | b'}'
+        )
 }
 
 /// A cookie a flow sets or clears: render it with [`CookieTransport::render`] and copy the header
@@ -59,7 +145,7 @@ impl CookieTransport {
 #[derive(Clone, PartialEq, Eq)]
 pub struct CookieIntent {
     kind: CookieKind,
-    suffix: String,
+    suffix: Option<String>,
     action: Action,
 }
 
@@ -79,15 +165,16 @@ impl std::fmt::Debug for CookieIntent {
     }
 }
 
-/// Whether an intent sets its cookie, with its value, or clears it.
+/// Whether an intent sets its cookie, with its value and lifetime, or clears it.
 #[derive(Clone, PartialEq, Eq)]
 enum Action {
-    Set { value: String },
+    Set { value: String, max_age: Duration },
     Clear,
 }
 
-/// A flow's answer and the cookies it sets or clears with it: render each with the product's
-/// [`CookieTransport`] and copy them onto the response, whatever the answer.
+/// A flow's answer and the cookies it sets or clears with it: render them with the product's
+/// [`CookieTransport`] ([`CookieTransport::response_headers`]) and copy them onto the response,
+/// whatever the answer.
 #[derive(Debug)]
 #[must_use = "the cookies go onto the response"]
 pub struct Answered<T> {
@@ -125,10 +212,10 @@ impl std::fmt::Debug for SetCookie {
 
 /// The request's raw `Cookie` header values, exactly as the request carries them and in its
 /// order (one value per header line; a browser sends one), read under the product's
-/// [`CookieTransport`]: over HTTPS only `__Host-` cookies count. Forge picks its own cookies of a
-/// kind from them and checks the **last** eight: browsers send older cookies
-/// first (RFC 6265 §5.4), so the newest sign-in is always checked, however many older ones the
-/// browser still keeps. Reordering the values breaks that.
+/// [`CookieTransport`]: only cookies with its scheme's prefix and the product's own name prefix
+/// count. Forge picks its own cookies of a kind from them and checks the **last** eight: browsers
+/// send older cookies first (RFC 6265 §5.4), so the newest sign-in is always checked, however many
+/// older ones the browser still keeps. Reordering the values breaks that.
 #[derive(Clone, Copy, Debug)]
 pub struct CookieHeaders<'a> {
     values: &'a [&'a str],
@@ -142,22 +229,24 @@ impl<'a> CookieHeaders<'a> {
         Self { values, transport }
     }
 
-    /// The cookies of `kind` the request carries, the last [`MAX_COOKIES_CHECKED`] of them, in
-    /// order. Only a suffix Forge could have written (`[0-9a-z]`) counts, so a clearing
-    /// `Set-Cookie` never echoes anything else back.
-    pub(crate) fn of(self, kind: CookieKind) -> Vec<FoundCookie<'a>> {
-        let prefix = self.transport.prefix();
-        let mut found: Vec<FoundCookie<'a>> = self
-            .values
+    /// Every `name=value` pair of the request, newest first.
+    fn pairs(self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        self.values
             .iter()
             .rev()
             .flat_map(|header| header.rsplit(';'))
             .filter_map(|pair| pair.trim().split_once('='))
+    }
+
+    /// The cookies of `kind` the request carries, the last [`MAX_COOKIES_CHECKED`] of them, in
+    /// order. Only a suffix Forge could have written (`[0-9a-z]`) counts, so a clearing
+    /// `Set-Cookie` never echoes anything else back.
+    pub(crate) fn of(self, kind: CookieKind) -> Vec<FoundCookie<'a>> {
+        let stem = self.transport.stem(kind);
+        let mut found: Vec<FoundCookie<'a>> = self
+            .pairs()
             .filter_map(|(name, value)| {
-                let suffix = name
-                    .strip_prefix(prefix)?
-                    .strip_prefix(kind.base)?
-                    .strip_prefix('-')?;
+                let suffix = name.strip_prefix(stem.as_str())?.strip_prefix('-')?;
                 let forge_written = !suffix.is_empty()
                     && suffix
                         .bytes()
@@ -173,45 +262,62 @@ impl<'a> CookieHeaders<'a> {
         found.reverse();
         found
     }
+
+    /// The value of the one cookie of `kind` (a kind without suffixes), the newest when the
+    /// request carries it twice.
+    pub(crate) fn one(self, kind: CookieKind) -> Option<&'a str> {
+        let name = self.transport.stem(kind);
+        self.pairs()
+            .find(|(found, _)| *found == name)
+            .map(|(_, value)| value)
+    }
 }
 
 /// The most cookies of one kind a step checks: the last ones of the request.
 pub(crate) const MAX_COOKIES_CHECKED: usize = 8;
 
-/// A kind of cookie: its name base and lifetime. Each domain defines its kinds next to the
+/// Who may read a kind of cookie in the browser.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// The server only: `HttpOnly`.
+    Server,
+    /// The page's script too: the session's CSRF token, which it sends back as a header.
+    Script,
+}
+
+/// A kind of cookie: its name base and who may read it. Each domain defines its kinds next to the
 /// mechanism they serve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CookieKind {
     base: &'static str,
-    max_age: Duration,
+    reach: Reach,
 }
 
 impl CookieKind {
-    pub(crate) const fn new(base: &'static str, max_age: Duration) -> Self {
-        Self { base, max_age }
+    pub(crate) const fn new(base: &'static str, reach: Reach) -> Self {
+        Self { base, reach }
     }
 
-    /// The cookie of this kind named with `suffix` (unique per cookie: a sign-in's id), carrying
-    /// `value`.
-    #[cfg_attr(
-        not(any(test, feature = "mfa", feature = "external")),
-        expect(
-            dead_code,
-            reason = "only the flows that set cookies build these (`mfa`, `external`)"
-        )
-    )]
-    pub(crate) fn set(self, suffix: &str, value: &str) -> CookieIntent {
+    /// The cookie of this kind carrying `value` for `max_age`: named with `suffix` for a kind of
+    /// one cookie per flow (a sign-in's id), else the kind's one cookie.
+    pub(crate) fn set(self, suffix: Option<&str>, value: &str, max_age: Duration) -> CookieIntent {
         CookieIntent {
             kind: self,
-            suffix: suffix.to_owned(),
+            suffix: suffix.map(str::to_owned),
             action: Action::Set {
                 value: value.to_owned(),
+                max_age,
             },
         }
     }
 
-    fn name(self, transport: CookieTransport, suffix: &str) -> String {
-        format!("{}{}-{suffix}", transport.prefix(), self.base)
+    /// The intent that removes this kind's cookie named with `suffix` from the browser.
+    pub(crate) fn clear(self, suffix: Option<&str>) -> CookieIntent {
+        CookieIntent {
+            kind: self,
+            suffix: suffix.map(str::to_owned),
+            action: Action::Clear,
+        }
     }
 }
 
@@ -231,13 +337,9 @@ impl FoundCookie<'_> {
 
     /// The intent that removes it from the browser.
     pub(crate) fn clear(&self) -> CookieIntent {
-        CookieIntent {
-            kind: self.kind,
-            suffix: self.suffix.to_owned(),
-            action: Action::Clear,
-        }
+        self.kind.clear(Some(self.suffix))
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

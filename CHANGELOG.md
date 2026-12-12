@@ -2217,6 +2217,29 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Forge owns the browser session's transport (breaking, `aster_forge_auth`,
+  `aster_forge_middleware`, #734, #732)** — `aster_forge_auth::browser::BrowserSessions` sets and
+  reads a browser session's `<prefix>-access`, `<prefix>-refresh` (`HttpOnly`) and `<prefix>-csrf`
+  (readable by the page) cookies, each living its token's remaining lifetime, a fresh CSRF token
+  with every pair. `authenticate(&BrowserRequest)` answers `BrowserAuth::{Cookie, Bearer,
+  Anonymous, Refused(BrowserRefusal)}`: the access cookie wins over `Authorization: Bearer`, and
+  with the cookie an unsafe method passes only from a trusted source with the double-submit token
+  (`BrowserRefusal::{CsrfMissing, CsrfInvalid, UntrustedSource, MalformedSource}`, answer `403`).
+  `refresh` reads the refresh cookie only (a refresh token in a request body is no longer an
+  entry), always after the source and token checks, and clears the cookies on a refusal.
+  `sign_out` revokes the session the access cookie names or, the access token expired, the one the
+  refresh cookie names (#732), and clears the cookies; `check_source` covers unsafe requests no
+  session authenticates (a sign-in form). `CookieTransport` becomes `CookieTransport::new(
+  CookieScheme::{Https, PlainHttp}, prefix)`: every Forge cookie (the external sign-in's and the
+  pending sign-in's too) is named with the product's prefix, since cookies do not isolate by port;
+  `response_headers` adds `Cache-Control: no-store` (`NO_STORE`) to every response carrying them.
+  Over `PlainHttp` the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are
+  the same. `aster_forge_middleware::csrf` and its Actix and Axum adapters are removed: the source
+  check (`OwnOrigin`, `RequestSourceMode`) moved into `aster_forge_auth::browser`, and products
+  call `BrowserSessions` instead of `ensure_double_submit_token`, `ensure_request_source_allowed`
+  or `CsrfConfig`. **Users sign in once after the upgrade**: the old cookie names and the refresh
+  cookie's old path (`Path=/` now, which `__Host-` requires) are simply ignored.
+
 - **Provider URLs may be plain `http` (breaking, `aster_forge_external_auth`, `aster_forge_utils`,
   #729)** — whether a deployment runs over `http` is the operator's choice (a self-hosted provider
   on a LAN), so a provider's issuer, endpoints and icon URL take `http` or `https` on any host;

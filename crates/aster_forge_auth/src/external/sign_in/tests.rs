@@ -591,7 +591,7 @@ async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
             state,
             CookieHeaders::new(
                 &[cookie_header(&["other", "browser"]).as_str()],
-                CookieTransport::Https,
+                crate::cookies::tests::https(),
             ),
         )
         .await

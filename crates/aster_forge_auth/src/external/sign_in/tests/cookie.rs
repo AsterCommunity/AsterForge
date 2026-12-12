@@ -195,7 +195,7 @@ pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
             flows
                 .begin_callback(
                     &state,
-                    CookieHeaders::new(&[cookie_header(&proofs).as_str()], CookieTransport::Https),
+                    CookieHeaders::new(&[cookie_header(&proofs).as_str()], crate::cookies::tests::https()),
                 )
                 .await
                 .expect("callback")

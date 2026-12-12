@@ -16,14 +16,14 @@ const OTHER_BROWSER: &str = "__Host-aster-forge-external-sign-in-0=other";
 
 /// The browser that started every sign-in of these tests, with a stray cookie beside it.
 pub(super) fn browser() -> CookieHeaders<'static> {
-    CookieHeaders::new(&[BROWSER], CookieTransport::Https)
+    CookieHeaders::new(&[BROWSER], crate::cookies::tests::https())
 }
 
 /// Asserts `cookies` only clear the cookie [`browser`] started the sign-in with.
 pub(super) fn assert_clears_the_browser(cookies: &[CookieIntent]) {
     let rendered: Vec<_> = cookies
         .iter()
-        .map(|intent| CookieTransport::Https.render(intent).as_str().to_owned())
+        .map(|intent| crate::cookies::tests::https().render(intent).as_str().to_owned())
         .collect();
     assert_eq!(
         rendered,
@@ -220,7 +220,7 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
             .flows
             .request_email_verification(
                 &link,
-                CookieHeaders::new(&[OTHER_BROWSER], CookieTransport::Https),
+                CookieHeaders::new(&[OTHER_BROWSER], crate::cookies::tests::https()),
                 "fay@mail.example",
                 &"ask"
             )
@@ -305,7 +305,7 @@ async fn the_confirmation_is_refused(backend: Backend) {
             .confirm_email_verification(
                 &secret,
                 &link,
-                CookieHeaders::new(&[OTHER_BROWSER], CookieTransport::Https),
+                CookieHeaders::new(&[OTHER_BROWSER], crate::cookies::tests::https()),
                 &"c"
             )
             .await
