@@ -114,9 +114,10 @@ async fn a_retry_of_a_task_not_set_aside_is_refused(backend: Backend) {
     assert_eq!(tasks.row(retrying).await.status, "retry");
     let canceling = enqueue(&tasks, &queue, Script::Return(1)).await;
     tasks.at(at(2));
-    with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, canceling).await)
+    let requested = with_transaction(&tasks.db, async |txn| queue.cancel_in(txn, canceling).await)
         .await
         .expect("cancel");
+    assert!(matches!(requested, CancelOutcome::Requested(_)));
     for id in [retrying, canceling] {
         let before = tasks.row(id).await;
         let retried = with_transaction(&tasks.db, async |txn| queue.retry_in(txn, id).await)
