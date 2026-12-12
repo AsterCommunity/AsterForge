@@ -235,6 +235,39 @@ impl TaskStore {
         Ok(purged)
     }
 
+    /// How many of `namespace`'s tasks are queued (pending or due for a retry, not set aside),
+    /// and how long the oldest of them has been queued, read for the consumers' metrics.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`].
+    pub(crate) async fn backlog(&self, namespace: &ReverseDns) -> Result<(u64, Duration)> {
+        let queued = Entity::find()
+            .filter(Column::Namespace.eq(namespace.as_str()))
+            .filter(Column::Status.is_in([
+                status_str(TaskLifecycleState::Pending),
+                status_str(TaskLifecycleState::Retry),
+            ]))
+            .filter(Column::QuarantinedAt.is_null());
+        let pending = queued.clone().count(&self.db).await.map_err(database)?;
+        let oldest: Option<DateTime<Utc>> = queued
+            .select_only()
+            .column(Column::CreatedAt)
+            .order_by_asc(Column::CreatedAt)
+            .into_tuple()
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(TaskStoreError::Clock)?;
+        let age = oldest
+            .and_then(|oldest| now.signed_duration_since(oldest).to_std().ok())
+            .unwrap_or_default();
+        Ok((pending, age))
+    }
+
     /// Rechecks a batch of `namespace`'s quarantined tasks, then counts and reports them.
     async fn reconcile(&self, namespace: &ReverseDns) -> Result<()> {
         let after = self.with_report(namespace, |report| report.recheck_after);

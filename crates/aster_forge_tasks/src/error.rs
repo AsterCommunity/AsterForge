@@ -74,6 +74,26 @@ pub enum TaskCoreError {
         /// The configured lease, in seconds.
         lease_ttl_secs: u64,
     },
+    /// A handler's lane was not added to the queue's consumers.
+    #[error("the {kind} task handler runs on lane {lane}, which the consumers do not declare")]
+    LaneUndeclared {
+        /// The handler's kind.
+        kind: &'static str,
+        /// Its lane.
+        lane: &'static str,
+    },
+    /// Two handlers were added for one kind.
+    #[error("two task handlers were added for kind {kind}")]
+    KindRegisteredTwice {
+        /// The kind.
+        kind: &'static str,
+    },
+    /// A lane was added that no handler runs on.
+    #[error("no task handler runs on lane {lane}")]
+    LaneUnused {
+        /// The lane.
+        lane: &'static str,
+    },
     /// The consumer's drain and cancellation timeouts add up to more than `max_hours`.
     #[error("the task consumer's shutdown budget exceeds {max_hours} hours")]
     ShutdownBudgetTooLong {

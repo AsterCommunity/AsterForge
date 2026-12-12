@@ -33,9 +33,9 @@ use crate::{EnsuredTask, TaskEnqueueOutcome, TaskLifecycleState, TaskRefusal, Ta
 /// latency, never correctness: the table is the queue, and every consumer polls it.
 #[derive(Clone, Debug)]
 pub struct TaskQueue {
-    store: TaskStore,
-    namespace: ReverseDns,
-    wakeup: TaskWakeup,
+    pub(super) store: TaskStore,
+    pub(super) namespace: ReverseDns,
+    pub(super) wakeup: TaskWakeup,
 }
 
 /// What [`TaskQueue::enqueue_in`] did.

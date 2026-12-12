@@ -157,6 +157,18 @@ impl TaskStoreError {
     pub(crate) fn is_retryable(&self) -> bool {
         matches!(self, Self::Database(error) if error.is_retryable())
     }
+
+    /// The stable name logged as a consumer's `error_kind`.
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidEntry { .. } => "invalid_entry",
+            Self::Clock(_) => "clock",
+            Self::AfterInsert(_) => "after_insert",
+            Self::CorruptRow { .. } => "corrupt_row",
+            Self::Json { .. } => "json",
+            Self::Database(_) => "database",
+        }
+    }
 }
 
 type Result<T> = std::result::Result<T, TaskStoreError>;
@@ -206,7 +218,7 @@ fn reading(id: i64) -> impl FnOnce(sea_orm::DbErr) -> TaskStoreError {
 /// ```
 #[derive(Clone, Debug)]
 pub struct TaskStore {
-    db: DatabaseConnection,
+    pub(crate) db: DatabaseConnection,
     /// Read after the row or lane lock each write takes (D1).
     clock: Clock,
     /// This process's runtime instance, written to `claimed_by` by every claim.

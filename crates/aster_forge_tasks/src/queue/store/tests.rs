@@ -40,6 +40,7 @@ use super::row::{StoredTask, UndecodableTask};
 use crate::TaskEnqueueOutcome;
 
 mod claims;
+mod consumers;
 mod enqueue;
 mod executor;
 mod finish;
@@ -316,6 +317,7 @@ async fn contract(backend: Backend) {
     walk::contract(backend).await;
     quarantine::contract(backend).await;
     queue_handle::contract(backend).await;
+    consumers::contract(backend).await;
 }
 
 /// One namespace's quarantined count never makes another's log (on its own, so a mutant of the

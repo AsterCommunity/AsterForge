@@ -9,15 +9,22 @@
 
 #[cfg(feature = "runtime")]
 pub(super) mod consumer;
+#[cfg(feature = "store")]
+pub(super) mod context;
 pub(super) mod dispatch;
 pub(super) mod ensure;
 pub(super) mod execution;
 #[cfg(feature = "store")]
 pub(super) mod handle;
+#[cfg(feature = "store")]
+pub(super) mod handler;
 pub(super) mod heartbeat;
 pub(super) mod kind;
+#[cfg(feature = "store")]
+pub(super) mod lane;
 pub(super) mod lease;
 pub(super) mod lifecycle;
+pub(super) mod metrics;
 #[cfg(feature = "store")]
 pub(super) mod new_task;
 pub(super) mod registry;

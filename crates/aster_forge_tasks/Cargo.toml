@@ -65,10 +65,11 @@ openapi = ["dep:utoipa"]
 # The runners read the product's `aster_forge_db::clock::Clock` (#404).
 runtime = ["dep:aster_forge_config", "dep:aster_forge_db", "dep:aster_forge_runtime", "dep:uuid"]
 runtime-component = ["runtime"]
-# The `aster_forge_scheduled_tasks` table: `ScheduledTaskDbStore` (a `ForgeStore`), and the
-# leased scheduled group over it and the runtime lease table (`LeasedScheduledRuntimeConfig`).
-# Runtime-only consumers enable this alone.
-store = ["runtime", "dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm", "aster_forge_runtime/store"]
+# The task queue's tables and the product API over them (`TaskQueue`, its handlers and its
+# lane consumers, mounted on a `BackgroundTaskComponent`); the `aster_forge_scheduled_tasks`
+# table: `ScheduledTaskDbStore` (a `ForgeStore`), and the leased scheduled group over it and the
+# runtime lease table (`LeasedScheduledRuntimeConfig`). Runtime-only consumers enable this alone.
+store = ["runtime-component", "dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm", "aster_forge_runtime/store"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]

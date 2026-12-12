@@ -4,14 +4,6 @@
 //! [`TaskEvent::Claim`], under the lane's lock and within its quota, and writes it through
 //! [`write_transition`]. Nothing that applies a change by id can claim a task.
 
-#![cfg_attr(
-    not(all(test, feature = "migrations")),
-    expect(
-        dead_code,
-        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
-    )
-)]
-
 use std::num::NonZeroU32;
 use std::time::Duration;
 

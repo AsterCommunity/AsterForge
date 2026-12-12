@@ -48,6 +48,8 @@ pub use error::{Result, TaskCodecStep, TaskCoreError};
 pub use migrations::{legacy, migrations};
 #[cfg(feature = "runtime")]
 pub use queue::consumer::{TaskConsumer, TaskConsumerConfig, TaskRuntimeStatus};
+#[cfg(feature = "store")]
+pub use queue::context::{TaskContext, TaskProgress};
 #[cfg(feature = "test-support")]
 pub use queue::dispatch::drain_dispatcher;
 pub use queue::dispatch::{
@@ -66,15 +68,20 @@ pub use queue::execution::{
 };
 #[cfg(feature = "store")]
 pub use queue::handle::{CancelOutcome, Enqueued, RetryOutcome, TaskEntry, TaskFilter, TaskQueue};
+#[cfg(feature = "store")]
+pub use queue::handler::{TaskEnd, TaskFailure, TaskHandler, TaskRun, TaskStop};
 pub use queue::heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
 };
 pub use queue::kind::{TaskKind, TaskKindName, TaskLaneName};
+#[cfg(feature = "store")]
+pub use queue::lane::{LaneLimits, PollIntervals, TaskConsumers, TaskLaneSettings, TaskRunConfig};
 pub use queue::lease::{LeaseTooLong, LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
 pub use queue::lifecycle::{
     ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
     TaskOutcome, TaskPhase, TaskQuarantine, TaskRefusal, TaskState, TaskTransition,
 };
+pub use queue::metrics::{TaskMetric, TaskMetricsRecorder};
 #[cfg(feature = "store")]
 pub use queue::new_task::NewTask;
 pub use queue::registry::TaskRecord;
