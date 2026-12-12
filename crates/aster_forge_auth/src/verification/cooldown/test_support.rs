@@ -25,7 +25,7 @@ pub struct AllowanceSlotSnapshot {
 impl CooldownStore {
     /// The slots of `purpose` and `subject` a take has used, by period and slot number, whether
     /// or not they are free again by now. A free placeholder a take left (`available_at` at the
-    /// Unix epoch) is not listed, nor a row [`Self::delete_expired`] removed. Reads through the
+    /// Unix epoch) is not listed, nor a row `delete_expired` removed. Reads through the
     /// store's connection, outside any transaction.
     ///
     /// # Errors
