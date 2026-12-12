@@ -839,6 +839,12 @@ async fn postgres_flows() {
     .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::Postgres))
         .await;
+    Box::pin(
+        read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile(
+            Backend::Postgres,
+        ),
+    )
+    .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(
         Backend::Postgres,
     ))
@@ -895,6 +901,12 @@ async fn mysql_flows() {
     ))
     .await;
     Box::pin(unactivated::a_held_account_delays_the_release_without_skipping(Backend::MySql)).await;
+    Box::pin(
+        read_committed::a_release_after_its_plain_read_removes_rows_written_meanwhile(
+            Backend::MySql,
+        ),
+    )
+    .await;
     Box::pin(unactivated::the_upkeep_skips_a_claimed_name(Backend::MySql)).await;
     Box::pin(unactivated::a_release_waits_no_longer_than_the_deadline(
         Backend::MySql,
@@ -958,6 +970,9 @@ use product_hooks::REQUEST;
 #[cfg(feature = "database-container-tests")]
 #[path = "flows/races.rs"]
 mod races;
+#[cfg(feature = "database-container-tests")]
+#[path = "flows/read_committed.rs"]
+mod read_committed;
 #[path = "flows/registration.rs"]
 mod registration;
 #[path = "flows/reset.rs"]
