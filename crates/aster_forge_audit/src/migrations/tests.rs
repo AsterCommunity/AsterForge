@@ -3,6 +3,7 @@
 //! store and the startup contract are tested through the public API in `tests/audit_table.rs`.
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
+use aster_forge_db_migration::ddl::binary_key_type;
 use aster_forge_db_migration::testing::{
     EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
 };
@@ -78,6 +79,27 @@ fn admission_limits_are_the_column_definitions() {
                 }
                 Some(ColumnType::String(StringLen::N(length))) => {
                     strings.push((name, usize::try_from(*length).expect("a small length")));
+                }
+                // The compared columns are binary keys: a custom type on `MySQL` and `PostgreSQL`,
+                // which must be the binary key of the admission limit.
+                Some(custom @ ColumnType::Custom(_)) if name == names::IDEMPOTENCY_KEY => {
+                    let limit = aster_forge_utils::idempotency_key::IdempotencyKey::MAX_BYTES;
+                    let length = <u32 as std::convert::TryFrom<usize>>::try_from(limit)
+                        .expect("a small limit");
+                    assert_eq!(custom, &binary_key_type(backend, length), "{backend:?}");
+                }
+                Some(custom @ ColumnType::Custom(_)) => {
+                    // Other custom types (`MySQL`'s `datetime(6)` timestamps) are not strings.
+                    if let Some((_, limit)) = limits.iter().find(|(column, _)| *column == name) {
+                        let length = <u32 as std::convert::TryFrom<usize>>::try_from(*limit)
+                            .expect("a small limit");
+                        assert_eq!(
+                            custom,
+                            &binary_key_type(backend, length),
+                            "{backend:?} {name}: the binary key of its limit"
+                        );
+                        strings.push((name, *limit));
+                    }
                 }
                 Some(ColumnType::String(_)) => {
                     panic!("{backend:?} {name}: a string without a length")
