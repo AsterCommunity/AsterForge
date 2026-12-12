@@ -9,7 +9,7 @@ use aster_forge_utils::time::ManualClock;
 use super::mail_step::{assert_clears_the_browser, browser, mails, pending};
 use super::*;
 use crate::cookies::CookieHeaders;
-use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
+use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink, ReportedAddress};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
@@ -116,9 +116,12 @@ async fn a_recent_session_links(backend: Backend) {
         .await
         .expect("describe")
         .expect("live");
-    assert_eq!(shown.email.as_deref(), Some("user4@example.com"));
+    assert_eq!(
+        shown.email,
+        ReportedAddress::NoOtherAccount("user4@example.com".to_owned()),
+        "its own address"
+    );
     assert_eq!(shown.external_account, "alice");
-    assert!(!shown.address_has_another_account, "its own address");
     assert_eq!(complete(&world, &by, &link).await, LinkCompletion::Linked);
     assert_eq!(
         world
@@ -161,14 +164,15 @@ async fn the_link_is_refused(backend: Backend) {
         LinkCompletion::SignInAgain
     );
     let by = session_of(&world, &owner, 0).await;
-    assert!(
+    assert_eq!(
         world
             .flows
             .describe_link(&by, &link, browser())
             .await
             .expect("describe")
             .expect("live")
-            .address_has_another_account,
+            .email,
+        ReportedAddress::AnotherAccount("user6@example.com".to_owned()),
         "the page says so"
     );
     assert_eq!(

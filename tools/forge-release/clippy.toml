@@ -7,3 +7,7 @@
 # `disallowed-methods` block (SeaORM entry points and system clock reads) and the
 # `disallowed-types` ban on `anyhow::Error` and `eyre::Report` (#307). As a binary, the tool may
 # use anyhow. The MSRV comes from `rust-version` in Cargo.toml, so nothing needs to be set here.
+#
+# The one root setting it keeps: no `bool` parameter (#687), which the lint below in Cargo.toml
+# turns on, since the tool doesn't inherit the workspace's pedantic lints.
+max-fn-params-bools = 0
