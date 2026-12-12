@@ -294,8 +294,8 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
 let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-let backoff = LoginBackoff::new(cache.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
-let limiter = GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?;
+let limiter = GcraLimiter::new(cache.clone(), cfg.rate_limit.redis_eviction, time_source.clone()).await?;
+let backoff = LoginBackoff::new(cache, limiter.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
 let verifier = JwtVerifier::new(key, jwt_policy, JwtLeeway::secs::<0>(), time_source);
 let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's key and domain
 ```

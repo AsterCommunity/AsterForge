@@ -526,7 +526,10 @@ async fn register(store: &AccountStore, db: &DatabaseConnection, name: &str) -> 
         .await?;
         Ok::<_, AccountStoreError>(match created {
             Created::Held(held) => held.account().clone(),
-            Created::UsernameTaken | Created::EmailTaken(_) | Created::SignInAgain => {
+            Created::UsernameTaken
+            | Created::EmailTaken(_)
+            | Created::SignInAgain
+            | Created::Refused => {
                 panic!("registration refused")
             }
         })

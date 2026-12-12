@@ -700,8 +700,9 @@ pub(super) async fn a_rename_claims_the_name(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The product decides every change under the lock, and is told who acts: a session's account,
-/// or `None` from the command line. A refusal writes only its audit, naming the actor.
+/// The product decides every change under the lock, and is told who acts: a session's account
+/// (its own, when it acts on itself), or `AdminActor::Offline` from the command line. A refusal
+/// writes only its audit, naming the actor.
 pub(super) async fn the_product_decides_and_the_actor_is_audited(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -744,12 +745,29 @@ pub(super) async fn the_product_decides_and_the_actor_is_audited(backend: Backen
             .0,
         AdminOutcome::Done
     );
+    // On its own account: told its own id (one account, locked once). Last: it ends the proof.
+    let own = AdminChange::EndSessions;
+    let by = Actor::Session(&proof);
+    assert_eq!(
+        administer_as(&world, &flows, &by, 9, own).await.0,
+        AdminOutcome::Done
+    );
     assert_eq!(
         *world.hooks.0.admin_asked.lock().expect("asked"),
         [
-            (Some(AccountId::new(9)), AdminAction::EndSessions),
-            (Some(AccountId::new(9)), AdminAction::EndSessions),
-            (None, AdminAction::EndSessions),
+            (
+                AdminActor::Account(AccountId::new(9)),
+                AdminAction::EndSessions
+            ),
+            (
+                AdminActor::Account(AccountId::new(9)),
+                AdminAction::EndSessions
+            ),
+            (AdminActor::Offline, AdminAction::EndSessions),
+            (
+                AdminActor::Account(AccountId::new(9)),
+                AdminAction::EndSessions
+            ),
         ]
     );
     let audits = world.audits().await;
@@ -772,6 +790,7 @@ pub(super) async fn the_product_decides_and_the_actor_is_audited(backend: Backen
             ),
             (AccountEvent::Administered(AdminAction::EndSessions), 9),
             (AccountEvent::Administered(AdminAction::EndSessions), 10),
+            (AccountEvent::Administered(AdminAction::EndSessions), 9),
         ],
         "the actor, or the account itself from the command line"
     );
