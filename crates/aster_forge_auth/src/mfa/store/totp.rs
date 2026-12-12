@@ -101,12 +101,12 @@ impl MfaStore {
     /// [`MfaStoreError::InvalidEntry`] for an empty label, one with a colon or one over
     /// [`MAX_TOTP_LABEL_BYTES`], checked before anything is read; [`MfaStoreError::Clock`],
     /// [`MfaStoreError::Sealing`] and [`MfaStoreError::Database`].
-    pub async fn stage_totp_in<'t, S: Precedes<Mfa>>(
+    pub async fn stage_totp_in<S: Precedes<Mfa>>(
         &self,
-        held: Held<'t, S>,
+        held: Held<'_, S>,
         issuer: &str,
         account_label: &str,
-    ) -> Result<(Held<'t, Mfa>, TotpEnrollment)> {
+    ) -> Result<TotpEnrollment> {
         check_label(MfaField::Issuer, issuer)?;
         check_label(MfaField::AccountLabel, account_label)?;
         let held = held.advance::<Mfa>();
@@ -141,7 +141,7 @@ impl MfaStore {
             provisioning_uri: provisioning_uri(&secret, issuer, account_label),
             expires_at,
         };
-        Ok((held, enrollment))
+        Ok(enrollment)
     }
 
     /// Confirms the staged secret with a code from the authenticator: on
@@ -149,6 +149,10 @@ impl MfaStore {
     /// one) and the confirming step its last accepted step. A missing or expired staged secret
     /// (expired exactly [`TOTP_ENROLLMENT_TTL`] after staging) is
     /// [`SecondFactorOutcome::Rejected`].
+    ///
+    /// The account's lock comes back with the outcome, at the `Mfa` stage: after an accepted code
+    /// the product replaces the recovery codes in the same transaction
+    /// ([`Self::replace_recovery_codes_in`] takes it).
     ///
     /// # Errors
     ///

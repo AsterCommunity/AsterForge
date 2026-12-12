@@ -69,9 +69,11 @@ use stage::{
     Account, AccountHeld, Cooldown, Flow, Identity, Mfa, NoAccount, Open, Provider, Token,
 };
 
-/// `Self` comes before `Next` in the lock order, so a transaction at `Self` may advance to
-/// `Next`. Implemented exactly for the forward pairs; sealed. ([`Account`] is entered only
-/// through the locks of `accounts::AccountStore`, feature `accounts`.)
+/// `Self` comes before `Next` in the lock order, or is `Next`, so a transaction at `Self` may
+/// advance to `Next`. Implemented exactly for the forward pairs and each stage itself (an entry
+/// that moves to its own stage also takes a transaction already there: TOTP's confirmation, then
+/// the recovery codes, in one transaction); sealed. ([`Account`] is entered only through the
+/// locks of `accounts::AccountStore`, feature `accounts`, from `Open`.)
 pub trait Precedes<Next>: sealed::Stage {}
 
 mod sealed {
@@ -105,6 +107,7 @@ mod sealed {
     impl Stage for super::Identity {}
 }
 
+impl<S: sealed::Stage> Precedes<S> for S {}
 impl Precedes<Flow> for Open {}
 impl Precedes<Cooldown> for Open {}
 impl Precedes<Token> for Open {}

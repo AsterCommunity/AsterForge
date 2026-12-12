@@ -38,11 +38,11 @@ impl MfaStore {
     ///
     /// [`MfaStoreError::Clock`] and
     /// [`MfaStoreError::Database`].
-    pub async fn replace_recovery_codes_in<'t, S: Precedes<Mfa>>(
+    pub async fn replace_recovery_codes_in<S: Precedes<Mfa>>(
         &self,
-        held: Held<'t, S>,
+        held: Held<'_, S>,
         count: RecoveryCodeCount,
-    ) -> Result<(Held<'t, Mfa>, RecoveryCodes)> {
+    ) -> Result<RecoveryCodes> {
         let held = held.advance::<Mfa>();
         let txn = held.auth();
         let account = txn.account();
@@ -71,7 +71,7 @@ impl MfaStore {
         .exec(db)
         .await
         .map_err(database)?;
-        Ok((held, codes))
+        Ok(codes)
     }
 
     /// Consumes one of the account's recovery codes. One attempt of `budget` is taken first.

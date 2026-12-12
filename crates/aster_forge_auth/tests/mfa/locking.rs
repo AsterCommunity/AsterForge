@@ -74,8 +74,10 @@ pub(super) async fn confirmation_reads_the_clock_after_the_lock_wait(backend: Ba
     let mut confirmation = tokio::spawn({
         let (store, waiter) = (waiting, waiter.clone());
         async move {
-            enrol!(store, &waiter, ALICE, |held| store
-                .confirm_totp_in(held, &budget, &code))
+            enrol!(store, &waiter, ALICE, |held| async {
+                let (_held, outcome) = store.confirm_totp_in(held, &budget, &code).await?;
+                Ok::<_, MfaStoreError>(outcome)
+            })
         }
     });
     tokio::select! {
