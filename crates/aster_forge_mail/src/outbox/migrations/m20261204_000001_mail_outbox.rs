@@ -88,10 +88,12 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .to_owned()
 }
 
-/// The `last_error` column: `text`, which the retry policy's 1,024-byte cut fits on every backend.
+/// The `last_error` column: `text`. What fills it is always one of the outbox's own short, fixed
+/// messages (a `MailDeliveryError`'s `Display`, or the dispatcher's claim-release note), never
+/// server or product text, so it stays far inside `text` on every backend.
 #[expect(
     clippy::disallowed_methods,
-    reason = "last_error stays `text`: the retry policy cuts it through FreeText to at most DEFAULT_ERROR_MAX_LEN (1,024) bytes, which `text` holds on every backend (#713)"
+    reason = "last_error stays `text`: it only ever holds the outbox's own short fixed messages (MailDeliveryError's Display, the claim-release note), never server or product text (#713)"
 )]
 fn last_error_column() -> ColumnDef {
     ColumnDef::new(Alias::new(names::LAST_ERROR))
