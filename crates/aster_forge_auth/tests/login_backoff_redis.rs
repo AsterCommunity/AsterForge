@@ -171,7 +171,7 @@ async fn outage_attempts(
     answers
 }
 
-/// `Refuse` (Forge's default): while Redis is down every attempt is refused, for one refill
+/// `Refuse` (the strict choice): while Redis is down every attempt is refused, for one refill
 /// interval, before any lookup or hash.
 #[tokio::test]
 async fn under_refuse_a_redis_outage_refuses_every_attempt() {

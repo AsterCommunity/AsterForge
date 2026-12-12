@@ -203,3 +203,29 @@ async fn empty_buckets_warn_at_most_once_a_minute_with_a_count() {
         "{text}"
     );
 }
+
+/// A clock stepped back (it ran an hour fast, then was corrected) does not silence the WARN for
+/// that hour: a next-WARN time more than a minute ahead is a step, and the WARN comes at once.
+#[tokio::test]
+async fn a_clock_stepped_back_does_not_silence_the_warn() {
+    let clock = ManualClock::new(in_range() + chrono::TimeDelta::hours(1));
+    let backoff = backoff_on(&ManualClock::new(in_range()), &clock).await;
+    let canary = identifier("canary");
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        for _ in 0..2 {
+            assert_eq!(backoff.take_account_attempt(&canary).await, None);
+        }
+        assert_eq!(backoff.take_account_attempt(&canary).await, Some(10));
+        clock.set(in_range());
+        assert_eq!(backoff.take_account_attempt(&canary).await, Some(10));
+    })
+    .await;
+
+    let warns = logs
+        .events()
+        .iter()
+        .filter(|event| event.level == Level::Warn)
+        .count();
+    assert_eq!(warns, 2, "{}", logs.text());
+}

@@ -597,8 +597,10 @@ impl LoginBackoff {
             .ok()
             .and_then(|seconds| u64::try_from(seconds).ok());
         let due = report.next_warn_at.load(Ordering::Relaxed);
+        // A next-WARN time more than one interval ahead means the clock stepped back (it ran
+        // fast, then was corrected): warn now instead of staying silent until it catches up.
         let warn_now = now.is_some_and(|now| {
-            now >= due
+            (now >= due || due > now.saturating_add(EMPTY_BUCKET_WARN_INTERVAL_SECS))
                 && report
                     .next_warn_at
                     .compare_exchange(

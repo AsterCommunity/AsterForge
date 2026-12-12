@@ -328,7 +328,8 @@ impl<E> CredentialError<E> {
 /// 2. The [`LoginBackoff`] bucket of the parsed identifier and source is
 ///    checked, and again after the hash; an attempt it admits then takes one
 ///    attempt from the identifier's attempt bucket, shared by every source
-///    (the policy's `account_limit`, see [`LoginBackoff`]).
+///    (the policy's [`AttemptBucket`](crate::credentials::AttemptBucket), see
+///    [`LoginBackoff`]).
 ///    A refused attempt does no lookup and no hash (or never learns the
 ///    hash's result) and is not recorded.
 /// 3. The product's lookup runs, and the password is verified against the

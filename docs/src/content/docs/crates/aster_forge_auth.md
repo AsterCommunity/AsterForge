@@ -213,7 +213,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 代价由账号主人承担，这是接受的（47，2026-12-12）：许多来源一起（或一个来源按补充速率、又不进入自己的退避），可以在攻击持续期间让这个标识符的密码登录一直被拒绝，每次被拒最多等一个补充间隔。主人仍然可以用另一个标识符（用户名或邮箱）、passkey、外部登录和已经打开的会话进来。跳过尝试桶的可信网段见 #745。
 
-Redis 不可用时由 `AttemptBucket::fallback` 决定，产品选，Forge 不给默认值：`GcraFallback::Local`（两个产品的选择，可用性优先）按各实例的本地桶决定，故障期间猜测预算乘以实例数；`GcraFallback::Refuse`（严格）在故障期间拒绝所有密码登录，直到 Redis 恢复。缓存给不出决定（`Refuse` 下的故障、桶表满、时钟超出 GCRA 范围、Redis 命令错误）时拒绝一个补充间隔，第一次记 `WARN`、之后 `DEBUG`、恢复时 `INFO`（`FailureEdge`）。`LoginBackoff::disabled()` 不取桶。只有 `verify` 取桶，没有给产品单独调用的入口。
+Redis 不可用时由 `AttemptBucket::fallback` 决定，产品选，Forge 不给默认值：`GcraFallback::Local`（两个产品的选择，可用性优先）按各实例的本地桶决定，故障期间猜测预算乘以实例数；`GcraFallback::Refuse`（严格）在故障期间拒绝所有密码登录，直到 Redis 恢复。缓存给不出决定时拒绝一个补充间隔：`Refuse` 下的故障、时钟超出 GCRA 范围、Redis 命令错误第一次记 `WARN`、之后 `DEBUG`、恢复时 `INFO`（`FailureEdge`）；memory 桶表满由缓存自己记录和计数。`LoginBackoff::disabled()` 不取桶。只有 `verify` 取桶，没有给产品单独调用的入口。
 
 **存储与并发**：状态经 `aster_forge_cache` 存放，Redis 下多实例共享。每个桶至多 4 个 key、通常 3 个：每个存活 epoch 一个计数器（`CacheBackend::increment` 原子加一，TTL 为两个窗口，只在创建时设置），加一个保存退避截止时间的 key（TTL 为退避时长）。`check` 只读截止时间这一个 key。`record_failure` 做一次 increment、读取前一和下一 epoch 的计数器（下一 epoch 让时钟偏慢的实例或跨边界回拨的时钟也能数到“未来”写入的失败），触发退避时再写一次截止时间。并发失败全部被精确计数（每次 increment 看到不同的值）。截止时间是普通写入：同一来源的并发失败竞争时，留下的是最后写入的那个（可能是较短的退避），但计数是精确的，下一次失败按正确的级别继续升级；这类竞争需要多个尝试都在任何一个被记录前通过 `check`，是检查与记录分离的固有竞争，由标识符的尝试桶和 IP 限流兜底。`record_success` 一次 `delete_many` 删除三个计数器和截止时间。策略校验把阈值限制在 `MAX_LOGIN_BACKOFF_THRESHOLD`（16）以内、上限相对初始延迟最多翻倍 `MAX_LOGIN_BACKOFF_DOUBLINGS`（16）次、窗口和最大延迟不超过 30 天。
 
