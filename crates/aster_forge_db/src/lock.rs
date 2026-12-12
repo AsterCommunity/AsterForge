@@ -96,7 +96,8 @@ use std::marker::PhantomData;
 use aster_forge_logging::Instrument as _;
 use sea_orm::sea_query::{Expr, LockBehavior, LockType};
 use sea_orm::{
-    Condition, DatabaseBackend, DbErr, EntityTrait, QueryFilter as _, QuerySelect, Select,
+    Condition, ConnectionTrait, DatabaseBackend, DbErr, EntityTrait, FromQueryResult as _,
+    QueryFilter as _, QuerySelect, QueryTrait as _, Select, Statement,
 };
 
 use crate::transaction::InTransaction;
@@ -483,23 +484,31 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
-        let query = for_update_on(self, txn.get_database_backend());
+        let backend = txn.get_database_backend();
+        let query = for_update_on(self, backend);
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
-        async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
-            .instrument(span)
+        async move {
+            lock.end(
+                read_one::<E>(txn, query.limit(1).build(backend))
+                    .await
+                    .map(LockedOne::of),
+                LockedOne::outcome,
+            )
+        }
+        .instrument(span)
     }
 
     fn all_for_update<T: InTransaction>(
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
-        let query = for_update_on(self, txn.get_database_backend());
+        let backend = txn.get_database_backend();
+        let query = for_update_on(self, backend);
         let lock = RowLock::new::<E>(LockMode::ForUpdate);
         let span = lock.span();
         async move {
-            let rows = query
-                .all(txn)
+            let rows = read_all::<E>(txn, query.build(backend))
                 .await
                 .map(|rows| rows.into_iter().map(Locked::new).collect());
             lock.end(
@@ -516,23 +525,31 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<LockedOne<'_, E::Model>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::SkipLocked);
+        let backend = txn.get_database_backend();
+        let query = lock_clause(self, backend, Clause::SkipLocked);
         let lock = RowLock::new::<E>(LockMode::SkipLocked);
         let span = lock.span();
-        async move { lock.end(query.one(txn).await.map(LockedOne::of), LockedOne::outcome) }
-            .instrument(span)
+        async move {
+            lock.end(
+                read_one::<E>(txn, query.limit(1).build(backend))
+                    .await
+                    .map(LockedOne::of),
+                LockedOne::outcome,
+            )
+        }
+        .instrument(span)
     }
 
     fn all_for_update_skip_locked<T: InTransaction>(
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::SkipLocked);
+        let backend = txn.get_database_backend();
+        let query = lock_clause(self, backend, Clause::SkipLocked);
         let lock = RowLock::new::<E>(LockMode::SkipLocked);
         let span = lock.span();
         async move {
-            let rows = query
-                .all(txn)
+            let rows = read_all::<E>(txn, query.build(backend))
                 .await
                 .map(|rows| rows.into_iter().map(Locked::new).collect());
             lock.end(
@@ -549,12 +566,15 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Option<Shared<'_, E::Model>>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::Shared);
+        let backend = txn.get_database_backend();
+        let query = lock_clause(self, backend, Clause::Shared);
         let lock = RowLock::new::<E>(LockMode::ForShare);
         let span = lock.span();
         async move {
             lock.end(
-                query.one(txn).await.map(|row| row.map(Shared::new)),
+                read_one::<E>(txn, query.limit(1).build(backend))
+                    .await
+                    .map(|row| row.map(Shared::new)),
                 |row| {
                     if row.is_some() { "found" } else { "absent" }
                 },
@@ -567,12 +587,12 @@ impl<E: EntityTrait> LockingSelect<E> for Select<E> {
         self,
         txn: &T,
     ) -> impl Future<Output = Result<Vec<Shared<'_, E::Model>>, DbErr>> + Send {
-        let query = lock_clause(self, txn.get_database_backend(), Clause::Shared);
+        let backend = txn.get_database_backend();
+        let query = lock_clause(self, backend, Clause::Shared);
         let lock = RowLock::new::<E>(LockMode::ForShare);
         let span = lock.span();
         async move {
-            let rows = query
-                .all(txn)
+            let rows = read_all::<E>(txn, query.build(backend))
                 .await
                 .map(|rows| rows.into_iter().map(Shared::new).collect());
             lock.end(
@@ -627,6 +647,31 @@ pub async fn touch_one_for_update<E: EntityTrait>(
     }
     .instrument(span)
     .await
+}
+
+/// The first row `statement` reads, through the connection's own (boxed) call: the caller's
+/// future holds the built `Statement`, not sea-orm's selector futures and their copies of the
+/// query (#759).
+async fn read_one<E: EntityTrait>(
+    txn: &impl ConnectionTrait,
+    statement: Statement,
+) -> Result<Option<E::Model>, DbErr> {
+    txn.query_one_raw(statement)
+        .await?
+        .map(|row| E::Model::from_query_result(&row, ""))
+        .transpose()
+}
+
+/// Every row `statement` reads, as [`read_one`] reads one.
+async fn read_all<E: EntityTrait>(
+    txn: &impl ConnectionTrait,
+    statement: Statement,
+) -> Result<Vec<E::Model>, DbErr> {
+    txn.query_all_raw(statement)
+        .await?
+        .iter()
+        .map(|row| E::Model::from_query_result(row, ""))
+        .collect()
 }
 
 /// Whether the backend takes row locks with `SELECT ... FOR UPDATE`.

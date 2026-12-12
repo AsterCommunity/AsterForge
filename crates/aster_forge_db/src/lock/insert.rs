@@ -2,11 +2,12 @@
 
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, TimeDelta, Utc};
-use sea_orm::sea_query::{Expr, OnConflict};
+use sea_orm::sea_query::{Expr, OnConflict, Query};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait as _, Condition, DatabaseBackend, DbErr, EntityTrait,
-    IntoActiveModel, Iterable as _, ModelTrait, PrimaryKeyToColumn, PrimaryKeyTrait,
-    QueryFilter as _, sea_query::IntoValueTuple as _,
+    ActiveModelTrait, ColumnTrait as _, Condition, ConnectionTrait as _, DatabaseBackend, DbErr,
+    EntityTrait, IntoActiveModel, Iterable as _, ModelTrait, PrimaryKeyToColumn, PrimaryKeyTrait,
+    QueryFilter as _, QueryTrait as _, TryFromU64 as _, TryGetableMany as _,
+    sea_query::FromValueTuple as _, sea_query::IntoValueTuple as _,
 };
 
 use super::{LockMode, Locked, LockedOne, LockingSelect as _, RowLock};
@@ -90,32 +91,85 @@ where
     let lock = RowLock::new::<A::Entity>(LockMode::Insert);
     let span = lock.span();
     async move {
-        let insert = A::Entity::insert(row);
+        // The statement is built first and run through the connection's own (boxed) call, so
+        // this future holds a `Statement`, not sea-orm's insert executor futures and their
+        // copies of the query (#759). The statement and the key are sea-orm 2.0.4's own:
+        // `Insert::one` (query/insert.rs:98-101) takes the given key unless the key is
+        // generated, `Insert::exec` (executor/insert.rs:201-211) adds `returning_pk` (:602-610)
+        // where the backend supports `RETURNING`, and `exec_insert` (:435-486) reads the key.
+        let backend = txn.get_database_backend();
         let generated =
             <<A::Entity as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::auto_increment();
+        let given = if generated {
+            None
+        } else {
+            row.get_primary_key_value()
+        };
+        let mut insert = A::Entity::insert(row);
         #[expect(
             clippy::wildcard_enum_match_arm,
             reason = "`DatabaseBackend` is `#[non_exhaustive]`: PostgreSQL and SQLite take the standard `ON CONFLICT DO NOTHING`, as a backend sea-orm adds later does"
         )]
-        let on_conflict = match txn.get_database_backend() {
-            DatabaseBackend::MySql if generated => Some(
-                OnConflict::new()
-                    .do_nothing_on(<A::Entity as EntityTrait>::PrimaryKey::iter())
-                    .to_owned(),
-            ),
-            DatabaseBackend::MySql => None,
-            _ => Some(OnConflict::new().do_nothing().to_owned()),
-        };
-        let inserted = match on_conflict {
-            Some(on_conflict) => insert.on_conflict(on_conflict).exec(txn).await,
-            None => insert.exec(txn).await,
+        match backend {
+            DatabaseBackend::MySql if generated => {
+                insert = insert.on_conflict(
+                    OnConflict::new()
+                        .do_nothing_on(<A::Entity as EntityTrait>::PrimaryKey::iter())
+                        .to_owned(),
+                );
+            }
+            DatabaseBackend::MySql => {}
+            _ => insert = insert.on_conflict(OnConflict::new().do_nothing().to_owned()),
+        }
+        let mut query = insert.into_query();
+        let returning = txn.support_returning();
+        if returning {
+            query.returning(Query::returning().exprs(
+                <A::Entity as EntityTrait>::PrimaryKey::iter().map(|key| {
+                    let column = key.into_column();
+                    column.select_as(column.into_returning_expr(backend))
+                }),
+            ));
+        }
+        let statement = backend.build(&query);
+        let inserted: Result<Option<Key<A::Entity>>, DbErr> = if returning {
+            match txn.query_all_raw(statement).await {
+                // `exec_insert`: the last row returned, its key columns read by name; none
+                // returned is `RecordNotInserted`, a taken key.
+                Ok(mut rows) => match rows.pop() {
+                    Some(row) => {
+                        let columns: Vec<String> = <A::Entity as EntityTrait>::PrimaryKey::iter()
+                            .map(|key| sea_orm::Iden::to_string(&key))
+                            .collect();
+                        Key::<A::Entity>::try_get_many(&row, "", &columns)
+                            .map(Some)
+                            .map_err(|_| DbErr::UnpackInsertId)
+                    }
+                    None => Ok(None),
+                },
+                Err(error) => Err(error),
+            }
+        } else {
+            match txn.execute_raw(statement).await {
+                Ok(result) if result.rows_affected() == 0 => Ok(None),
+                Ok(result) => match given {
+                    Some(key) => Ok(Some(Key::<A::Entity>::from_value_tuple(key))),
+                    // `ON DUPLICATE KEY UPDATE id = id` on a taken key reports no new id.
+                    None if backend == DatabaseBackend::MySql && result.last_insert_id() == 0 => {
+                        Ok(None)
+                    }
+                    None => Key::<A::Entity>::try_from_u64(result.last_insert_id())
+                        .map(Some)
+                        .map_err(|_| DbErr::UnpackInsertId),
+                },
+                Err(error) => Err(error),
+            }
         };
         let inserted = match inserted {
-            Ok(result) => Ok(Some(Inserted {
-                key: result.last_insert_id,
+            Ok(key) => Ok(key.map(|key| Inserted {
+                key,
                 txn: lend(txn),
             })),
-            Err(DbErr::RecordNotInserted) => Ok(None),
             Err(error)
                 if database_error_kind(&error) == Some(DatabaseErrorKind::UniqueConstraint) =>
             {
@@ -177,12 +231,14 @@ impl<E: EntityTrait> Inserted<'_, E> {
         for (key, value) in E::PrimaryKey::iter().zip(self.key.into_value_tuple()) {
             row = row.add(key.into_column().eq(value));
         }
-        let updated = update
-            .filter(row)
-            .exec(&self.txn)
+        // Built first and run through the connection's own (boxed) call (#759).
+        let statement = update.filter(row).build(self.txn.get_database_backend());
+        let updated = self
+            .txn
+            .execute_raw(statement)
             .await
             .map_err(|error| StampError::Database(DbError::from(error)))?;
-        if updated.rows_affected == 1 {
+        if updated.rows_affected() == 1 {
             Ok(values)
         } else {
             Err(StampError::RowGone)
