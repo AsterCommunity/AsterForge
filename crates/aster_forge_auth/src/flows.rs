@@ -1,4 +1,4 @@
-//! The account flows that mail (feature `flows`): a password reset, registration's
+//! The account flows that mail (feature `accounts`): a password reset, registration's
 //! activation mail (or the notice to the owner of a taken address) and the activation mail asked
 //! for again, answered at once and delivered by a worker; the activation itself, and the reset's
 //! confirmation.
@@ -110,7 +110,7 @@
 //! [`AccountFlows::create_account_in`]: refused while password sign-in is off, the actor judged
 //! under its lock, the product's [`AccountHooks::may_administer_in`] asked
 //! ([`AdminRequest::Create`]), audited. Issuing an invitation asks it too
-//! ([`AdminRequest::Invite`]).
+//! (`AdminRequest::Invite`, feature `invitations`).
 //!
 //! ```ignore
 //! let stores = FlowStores::connect(
@@ -231,6 +231,7 @@ mod email_codes;
 mod error;
 mod execute;
 mod hooks;
+#[cfg(feature = "invitations")]
 mod invitation;
 mod password;
 mod policy;
@@ -253,17 +254,25 @@ pub use email_change::{EmailChangeCancel, EmailChangeConfirmation, EmailChangeRe
 #[cfg(feature = "mfa")]
 pub use email_codes::EmailCodeSend;
 pub use error::{FlowError, RequestRefused};
+#[cfg(feature = "mfa")]
+pub use hooks::CodeMail;
+#[cfg(feature = "invitations")]
+pub use hooks::InvitationMail;
 pub use hooks::{
-    AccountHooks, AddressNotice, AdminRequest, AuditedAccount, CodeMail, ExternalStepMail,
-    FlowAudit, FlowMail, InvitationMail, LinkMail, MailFlow, MethodNotice, NoticeMail,
+    AccountHooks, AddressNotice, AdminRequest, AuditedAccount, FlowAudit, FlowMail, LinkMail,
+    MailFlow, NoticeMail,
 };
+#[cfg(feature = "external")]
+pub use hooks::{ExternalStepMail, MethodNotice};
+#[cfg(feature = "invitations")]
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
-    EMAIL_CHANGE, EMAIL_CODE, EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET,
-    PasswordSignIn,
+    EMAIL_CHANGE, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
+#[cfg(feature = "mfa")]
+pub use policy::{EMAIL_CODE, EmailCodePolicy};
 #[cfg(feature = "external")]
 pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
 pub use queue::DEFERRED_QUEUE_CAPACITY;

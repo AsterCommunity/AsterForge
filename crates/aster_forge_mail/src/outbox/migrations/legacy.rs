@@ -24,6 +24,11 @@
 //! products' shipped migrations, together with `aster_forge_db_migration::legacy`; remove when
 //! every product has squashed its migration history into a baseline (#399).
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "frozen legacy DDL: these builders reproduce the products' released tables byte for byte, raw column types included (#713)"
+)]
+
 use aster_forge_db_migration::legacy::{DerivedColumn, DerivedValue, LegacyImport};
 use sea_orm_migration::sea_orm::sea_query::{
     Alias, ColumnDef, Index, IndexCreateStatement, Table, TableCreateStatement, TableDropStatement,

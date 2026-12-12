@@ -4,6 +4,11 @@
 //! Forge table nobody declared is still refused. `PostgreSQL` and `MySQL` need
 //! `database-container-tests`.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test fixture tables: raw column types on purpose (#713)"
+)]
+
 use aster_forge_db::schema::TableSpec;
 
 use aster_forge_db_migration::testing::{EntityTable, assert_schema_equals_entities};

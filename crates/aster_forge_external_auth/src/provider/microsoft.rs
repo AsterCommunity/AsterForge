@@ -340,7 +340,7 @@ fn member_with_verified_domain(payload: &serde_json::Value, issuer: &str) -> boo
 }
 
 /// The tenant a Microsoft provider's policy trusts for its authoritative domains
-/// (`sign_in::ProviderPolicy::trusted_tenant`, feature `flows`): `tenant`, a tenant ID, when
+/// (`aster_forge_auth::external::sign_in::ProviderPolicy::trusted_tenant`, feature `external`): `tenant`, a tenant ID, when
 /// `provider` is a Microsoft provider configured with that one tenant. A sign-in counts as
 /// authoritative through it only when the verified token was issued by that tenant to one of its
 /// members whose domain it verified ([`ExternalAuthProfile::tenant`],

@@ -107,7 +107,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **`TaskLaneName::MAINTENANCE` (`aster_forge_tasks`, #695)** — the lane of the queue kinds Forge
   domains ship (#706); a product declares it with its limits like any of its own lanes.
 
-- **Invitations as a Forge account flow (`aster_forge_auth`, feature `flows`, #683)** — an
+- **Invitations as a Forge account flow (`aster_forge_auth`, feature `invitations`, #683)** — an
   administrator invites an address, Forge mails the link, and accepting it creates the account with
   the address proven: the mail is the only way the link leaves Forge (47's option A: no invitation
   URL). `AccountFlows::issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue`,
@@ -127,7 +127,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   address through `AuditedAccount::NotInvited`), and spends no allowance slot. Revoking asks
   nothing: it only takes access away, so the product's route guard decides. Breaking for
   products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`, `AdminRequest::Invite`,
-  `AdminAction::Invite` (`AdminAction::ALL` has 14), `AuditedAccount::NotInvited`,
+  `AdminAction::Invite` (`AdminAction::ALL` lists 14 with feature `invitations`, 13 without), `AuditedAccount::NotInvited`,
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
   `AccountStoreError::CorruptInvitation`.
 
@@ -2216,6 +2216,38 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **`aster_forge_auth`'s features are the combinations a product chooses (breaking, #692,
+  #696)** — `tokens`, `credentials`, `verification` and `flows` merge into `accounts` (the account
+  kernel): no product builds one of them alone. The features are now `password` (hashing only:
+  `aster_forge_middleware`'s `metrics-auth`), `accounts` (AsterYggdrasil, AsterDrive at adoption),
+  `mfa` (AsterDrive), `external` (AsterYggdrasil), the new `invitations` (AsterDrive), `migrations`
+  (a product's migration crate) and the test features. A product implements only what its
+  features call: `AccountHooks::account_created_in` needs `external`; `FlowMail::SecondFactorRemoved`
+  and `EmailCode` (with `CodeMail`) need `mfa`; `ExternalMailStep` and `SignInMethodAdded` (with
+  `ExternalStepMail`, `MethodNotice`) and `AccountEvent::CreatedThroughProvider`,
+  `ProvenThroughProvider` and `IdentityLinked` need `external`; the invitation flow, `FlowMail::Invitation`,
+  `AdminRequest::Invite`, `AdminAction::Invite`, `AuditedAccount::NotInvited`,
+  `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`,
+  `AccountStoreError::CorruptInvitation`, `FlowPolicy::with_invitation_lifetime` and their audits
+  need `invitations` (the invitation table stays in the accounts domain either way, one schema
+  per domain); `EmailCodePolicy`, `EMAIL_CODE`, `AccountEvent::EmailCodeSent` and
+  `FlowPolicy::new`'s `email_codes` parameter need `mfa`.
+  `AdminAction::ALL` is a slice. `mfa`, `external` and `invitations` are not additive: every
+  crate in a build that implements `AccountHooks` or matches `FlowMail` enables the same ones, and
+  a product never enables `database-container-tests`. The crate's 17 test sets are 10. Product
+  adoption: replace `tokens`, `credentials`, `verification` and `flows` with `accounts` in
+  `features` (a migration crate: the server's features plus `migrations`); add `invitations` if
+  the product issues invitations; drop `email_codes` from `FlowPolicy::new` without `mfa`; delete
+  the mail, request and audit-event arms of features it doesn't enable.
+- **Clippy refuses sea-query's raw column type builders in Forge (#713)** — `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}` and sea-orm-migration's `schema` shorthands that call them (`string`, `text`, `char`, `json`, `json_binary` with their `_len`/`_null`/`_uniq` forms) are Forge-local `disallowed-methods` entries, with a canary test in `aster_forge_db_migration` (`raw_column_canary`) that fails clippy if an entry stops resolving. A column's type comes from an `aster_forge_db_migration::ddl` helper.
+  - The unreleased Forge entries that used `string_len` (audit, mail, config, tasks' scheduled tasks, auth's verification tokens and external sign-in tables) now use `ddl::short_text`. Their DDL is unchanged: the schema snapshots are identical on all three backends.
+  - Three columns keep `text` under an `#[expect]` that names the cap holding them within it:
+    - audit `details` (`AUDIT_LOG_DETAILS_MAX_BYTES`, 65,535);
+    - mail `last_error` (only the outbox's own short fixed messages: `MailDeliveryError`'s `Display` and the claim-release note);
+    - config `value` (`SYSTEM_CONFIG_VALUE_MAX_BYTES`, 65,535).
+  - The frozen legacy builders and the test fixtures carry file-level expects.
+  - Products receive the same rule through aster-automation's contract (aster-automation#44, b305fe902f26d761896a41bc0d3e288517020d95), gated on `aster_forge_db_migration` `0.1.0-beta.1`. Their shipped migrations are tracked in AsterDrive#874 and AsterYggdrasil#185.
 
 - **The leased scheduled group registers `ScheduledTask`s and keeps their outcomes (breaking,
   `aster_forge_tasks`, #695)** — `LeasedScheduledRuntimeConfig::new(namespace, lease,

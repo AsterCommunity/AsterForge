@@ -1,4 +1,4 @@
-//! The account store's side of an administrative change (feature `flows`): the writes of the
+//! The account store's side of an administrative change (feature `accounts`): the writes of the
 //! target's row, under the administrator's lock. The account flows (`AccountFlows::administer_in`)
 //! decide which change runs; these keep the held account current.
 

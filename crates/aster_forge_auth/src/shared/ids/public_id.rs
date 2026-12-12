@@ -89,14 +89,14 @@ impl fmt::Display for AccountPublicId {
     }
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl serde::Serialize for AccountPublicId {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.collect_str(self)
     }
 }
 
-#[cfg(feature = "tokens")]
+#[cfg(feature = "accounts")]
 impl<'de> serde::Deserialize<'de> for AccountPublicId {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;

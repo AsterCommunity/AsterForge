@@ -94,7 +94,7 @@ impl CooldownSubject<'_> {
     }
 }
 
-/// The `aster_forge_auth_verification_cooldowns` table (feature `verification`):
+/// The `aster_forge_auth_verification_cooldowns` table (feature `accounts`):
 /// how often something is sent per purpose and subject (an address, an account, a flow, or a
 /// requester and an address), as an [`Allowance`] of windows whose takes are stored slots.
 ///

@@ -99,7 +99,7 @@ aster_forge_xml = { git = "https://github.com/AsterCommunity/AsterForge", packag
 
 按需开启 feature：
 
-- 本地 JWT：`aster_forge_auth` 没有默认 feature，产品启用 `tokens`，通过 `JwtDomain::with_algorithm` 选择算法。见 [auth 的 Cargo features](/crates/aster_forge_auth/#cargo-与-features)。
+- 本地 JWT：`aster_forge_auth` 没有默认 feature，产品启用账号内核 `accounts`（JWT 在里面），通过 `JwtDomain::with_algorithm` 选择算法。见 [auth 的 Cargo features](/crates/aster_forge_auth/#cargo-与-features)。
 - cache 后端：`aster_forge_cache` 默认只启用 `memory`；需要 Redis 时显式启用 `redis`，需要 runtime health 组件时显式启用 `runtime-component`。
 - config 同步：`aster_forge_config` 的 `redis-pubsub`。
 - task runtime：只用 retry、dedupe、steps、spec 时不需要 feature；需要 worker、scheduled task 或 runtime component 时启用 `aster_forge_tasks` 的 `runtime-component`。
@@ -112,7 +112,7 @@ Feature 边界要保持显式。默认 feature 只应该带最小可用内核，
 
 | crate | 默认 feature | 常见显式 feature | 说明 |
 | --- | --- | --- | --- |
-| `aster_forge_auth` | 无 | `tokens`, `password`, `credentials`, `accounts`, `migrations`, `mfa`, `verification`, `flows` | feature 按领域划分，公开路径是同名模块（`aster_forge_auth::tokens::JwtVerifier` 等）。 |
+| `aster_forge_auth` | 无 | `password`, `accounts`, `mfa`, `external`, `invitations`, `migrations` | feature 按产品选择的组合划分（#692），公开路径是领域模块（`aster_forge_auth::tokens::JwtVerifier` 等）。 |
 | `aster_forge_middleware` | `actix` | `metrics`、`axum` | 共享 HTTP middleware；框架适配位于显式 `actix` / `axum` 模块。 |
 | `aster_forge_observability` | `actix` | `prometheus`、`axum` | 显式注入的 exposition resource/Router；未编译 Prometheus 时无端点 API。 |
 | `aster_forge_audit` | 无 | `store`, `migrations` | lifecycle 默认不依赖 DB；`store` 是 audit log 表的 store 和 buffered writer，`migrations` 是它的迁移集合（给跑迁移的 crate）。`audit_logs -> mail_outbox` 这类 shutdown 顺序由构造函数参数显式传入。 |
