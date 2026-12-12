@@ -280,7 +280,8 @@ fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
             allowance()?,
         ),
         allowance()?,
-        // The origin every mailed link points at: the product's configured public site.
-        aster_forge_utils::url::PublicOrigin::parse("https://accounts.example.com")?,
+        // The product's public site origins (its `public_site_url` setting): a mailed link points
+        // at the one the request names, else the first.
+        r#"["https://accounts.example.com"]"#.parse()?,
     ))
 }

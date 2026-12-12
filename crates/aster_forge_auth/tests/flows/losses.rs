@@ -108,7 +108,7 @@ pub(super) async fn a_dropped_worker_rolls_its_delivery_back(backend: Backend) {
     let (flows, worker) = world.flows();
     let running = start(worker);
     flows
-        .request_password_reset("user1@example.com", "request")
+        .request_password_reset("user1@example.com", REQUEST, "request")
         .expect("queued");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while world.hooks.0.admissions_entered.load(Ordering::SeqCst) == 0 {
@@ -122,7 +122,7 @@ pub(super) async fn a_dropped_worker_rolls_its_delivery_back(backend: Backend) {
     assert!(running.task.await.expect_err("aborted").is_cancelled());
     gate.add_permits(10);
     assert_eq!(
-        flows.request_password_reset("user1@example.com", "request"),
+        flows.request_password_reset("user1@example.com", REQUEST, "request"),
         Err(RequestRefused::WorkerStopped),
         "refused once the worker is gone"
     );
@@ -316,7 +316,7 @@ pub(super) async fn a_delivery_past_the_deadline_is_rolled_back() {
         async move { logs.capture_future(run).await }
     });
     flows
-        .request_password_reset("user1@example.com", "request")
+        .request_password_reset("user1@example.com", REQUEST, "request")
         .expect("queued");
     Running { stop, task }.drain().await;
     let dropped: Vec<_> = logs

@@ -27,7 +27,7 @@ pub(super) fn mails(world: &World) -> Vec<Sent> {
 async fn ask(world: &World, link: &PendingLink, email: &str) -> MailStepRequest {
     world
         .flows
-        .request_email_verification(link, browser(), email, &"ask")
+        .request_email_verification(link, browser(), email, REQUEST, &"ask")
         .await
         .expect("ask")
 }
@@ -174,6 +174,7 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
                 &link,
                 BrowserProofs::new(&["other"]),
                 "fay@mail.example",
+                REQUEST,
                 &"ask"
             )
             .await

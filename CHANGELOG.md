@@ -2191,21 +2191,36 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
-- **Forge builds the URLs of mailed links (breaking, `aster_forge_auth`, `aster_forge_utils`,
-  #737)** — `LinkMail`, `ExternalStepMail` and `InvitationMail` lose `link()` (and
-  `ExternalStepMail::pending()`) and gain `url(page: LinkPage) -> String`: the policy's public
-  origin, the product's page path, and the secret in the fragment (`#token=…`, plus `&pending=…`
-  for the external mail step), so the secret leaves Forge only there, never in a query, a path or
-  a `Referer`. `FlowPolicy::new` takes a required `aster_forge_utils::url::PublicOrigin` (new, built
-  only by `PublicOrigin::parse`, the normalized `scheme://authority`): there is no policy, and no
-  mail flow, without one; it is replaced with the policy at runtime. `flows::LinkPage::new(path)`
-  (const, checked: one leading `/`, visible ASCII, no `?` or `#`) is the product's page. The three
-  link flows' `MailPolicy`s are passed as one `flows::MailPolicies { password_reset, activation,
-  email_change }` (were three positional arguments of the same type, which could be swapped).
-  `flows::LINK_PAGE_REFERRER_POLICY` is the header a landing page sends; the page reads the
-  fragment with script and submits it with `POST`. Products drop their own URL building and the
-  relative-path fallback without a configured origin.
-
+- **Forge builds the URLs of mailed links, on the origin the request named (breaking,
+  `aster_forge_auth`, `aster_forge_utils`, #737)**:
+  - `LinkMail`, `ExternalStepMail` and `InvitationMail` lose `link()` (and
+    `ExternalStepMail::pending()`) and gain `url(page: LinkPage) -> String`: the public origin
+    fixed at the request, the product's page path, and the secret in the fragment (`#token=…`,
+    plus `&pending=…` for the external mail step), never in a query, a path or a `Referer`. The
+    URL carries the secret: it goes into the mail's payload, never into a log.
+  - `FlowPolicy::new` takes the product's `aster_forge_utils::url::PublicSiteOrigins` (its
+    `public_site_url` setting, maybe empty on a fresh install) as its last argument. Every call
+    that mails a link takes the request's `aster_forge_utils::url::RequestOrigin::new(scheme,
+    host)`: `request_password_reset`, `request_activation`, `NewRegistration::request`,
+    `request_email_change`, `resend_email_change`, `issue_invitation_in` and the external sign-in's
+    `request_email_verification`. Forge picks the configured origin it names, else the first, fixes
+    it at the request (a later `set_policy` leaves a queued mail as it was), and refuses the call
+    with `RequestRefused::NoPublicOrigin` / `FlowError::NoPublicOrigin`, writing nothing, while
+    none is configured. Products answer that as their "public site URL required", and refuse to
+    save a configuration that turns on a link mail with no origin.
+  - `aster_forge_utils::url`: `PublicSiteOrigins::for_request(RequestOrigin) -> Option<PublicOrigin>`
+    replaces `public_site_origin_for_request`; `PublicOrigin` (new) is the chosen origin. Plain
+    `http://` origins are accepted (the operator's deployment, a LAN install say; the landing
+    page's `POST` then carries the token in cleartext).
+  - `flows::LinkPage::new(path)` is the product's page, declared as a `const` (checked: one leading
+    `/`, RFC 3986 path characters only, no `?`, `#` or `%`). `flows::LINK_PAGE_REFERRER_POLICY` is
+    the header a landing page sends; the page reads the fragment with script and submits it with
+    `POST`.
+  - The three link flows' `MailPolicy`s are passed as one `flows::MailPolicies { password_reset,
+    activation, email_change }` (were three positional arguments of the same type, which could be
+    swapped).
+  - Products drop their own link URL building (`public_app_url_or_path` and its relative-path
+    fallback).
 
 - **The Linux and Windows cloud files adapters take enums, not `bool` (breaking,
   `aster_forge_cloud_files_linux`, `aster_forge_cloud_files_windows`, #687)**:

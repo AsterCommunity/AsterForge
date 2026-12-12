@@ -15,6 +15,7 @@
 use std::future::Future;
 
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::Username;
@@ -181,8 +182,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// [`FlowError::Disabled`] while password sign-in is off (an invitee sets a password), before
-    /// anything is read; a store's, the hook's or the outbox's error. Return it, so the
-    /// transaction rolls back.
+    /// anything is read; [`FlowError::NoPublicOrigin`] while no public origin is configured (the
+    /// link points at the one `request` names, else the first), before anything is read; a
+    /// store's, the hook's or the outbox's error. Return it, so the transaction rolls back.
     #[expect(
         clippy::manual_async_fn,
         reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
@@ -192,6 +194,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         auth: AuthTxn<'t, Open, NoAccount>,
         by: &'f Actor<'f>,
         email: &'f NormalizedEmail,
+        request: RequestOrigin<'f>,
         context: &'f H::Context,
     ) -> impl Future<Output = Result<InvitationIssue, FlowError<H::Error>>> + Send + 'f {
         async move {
@@ -200,6 +203,9 @@ impl<H: AccountHooks> AccountFlows<H> {
             if policy.password_sign_in() == PasswordSignIn::Disabled {
                 return Err(FlowError::Disabled);
             }
+            let origin = policy
+                .link_origin(request)
+                .ok_or(FlowError::NoPublicOrigin)?;
             let actor = match inner
                 .accounts
                 .lock_actor_in(&auth, by, Recency::Any)
@@ -284,6 +290,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 email,
                 issued_by,
                 ttl: policy.invitation_lifetime(),
+                origin: &origin,
             };
             Ok(InvitationIssue::Issued(
                 self.apply_in(&token, new, &issue, Some(context)).await?,
@@ -606,6 +613,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         invitation: &Invitation,
         email: &NormalizedEmail,
         ttl: TokenTtl,
+        origin: &PublicOrigin,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         let inner = &self.inner;
@@ -616,10 +624,9 @@ impl<H: AccountHooks> AccountFlows<H> {
         let lifetime = Lifetime::new(ttl).not_after(invitation.expires_at());
         let link = inner.tokens.mail_link_in(token, plan, lifetime).await?;
         let key = fresh_key("invitation")?;
-        let policy = inner.policy();
         let mail = FlowMail::Invitation(InvitationMail {
             to: email.as_str(),
-            origin: policy.origin(),
+            origin,
             link: link.secret(),
             expires_at: link.expires_at(),
             key: &key,
@@ -649,6 +656,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         email,
                         issued_by,
                         ttl,
+                        origin,
                     },
                 ) => {
                     let inserted = inner
@@ -665,6 +673,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         email,
                         issued_by,
                         ttl,
+                        origin,
                     }
                 }
                 (
@@ -673,6 +682,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         email,
                         issued_by,
                         ttl,
+                        origin,
                     },
                 ) => {
                     let (Some(invitation), Some(context)) = (&written, context) else {
@@ -681,11 +691,13 @@ impl<H: AccountHooks> AccountFlows<H> {
                     // Boxed: the mail's future is the executor's largest part, and an acceptance or
                     // a revocation, which never mails, would otherwise carry it on the stack of
                     // the product's handler (the budgets in `tests/flows/invitations.rs`).
-                    Box::pin(self.mail_link_in(token, invitation, email, ttl, context)).await?;
+                    Box::pin(self.mail_link_in(token, invitation, email, ttl, origin, context))
+                        .await?;
                     Target::New {
                         email,
                         issued_by,
                         ttl,
+                        origin,
                     }
                 }
                 (Effect::End, Target::Locked { locked, accepted }) => {
@@ -739,6 +751,8 @@ enum Target<'a> {
         email: &'a NormalizedEmail,
         issued_by: Option<AccountId>,
         ttl: TokenTtl,
+        /// The public origin its link points at, fixed at the request.
+        origin: &'a PublicOrigin,
     },
     /// A locked invitation, accepted by an account with the link found for it, or revoked.
     Locked {

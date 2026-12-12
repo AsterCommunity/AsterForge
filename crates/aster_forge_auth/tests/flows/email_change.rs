@@ -35,7 +35,7 @@ pub(super) async fn request(
     address: &str,
 ) -> EmailChangeRequest {
     flows
-        .request_email_change(proof, address, &"change")
+        .request_email_change(proof, address, REQUEST, &"change")
         .await
         .expect("request")
 }
@@ -308,7 +308,7 @@ pub(super) async fn a_held_owner_row_does_not_delay_a_request(backend: Backend) 
     held.notified().await;
     let answered = tokio::time::timeout(
         std::time::Duration::from_secs(3),
-        flows.request_email_change(&proof, "user60@example.com", &"change"),
+        flows.request_email_change(&proof, "user60@example.com", REQUEST, &"change"),
     )
     .await;
     release.notify_one();
@@ -427,7 +427,7 @@ pub(super) async fn only_the_accounts_session_confirms(backend: Backend) {
     );
     assert_eq!(
         flows
-            .resend_email_change(&owner, &"resend")
+            .resend_email_change(&owner, REQUEST, &"resend")
             .await
             .expect("resend"),
         EmailChangeRequest::NothingPending
@@ -456,7 +456,7 @@ pub(super) fn generous_policy() -> FlowPolicy {
         },
         email_codes(),
         allowance(&[(10, 3600)]),
-        super::product_hooks::origin(),
+        super::product_hooks::origins(),
     )
 }
 

@@ -22,6 +22,11 @@ pub enum RequestRefused {
     /// The address or identifier does not parse; nothing was queued.
     #[error("the request is malformed")]
     Malformed,
+    /// No public site origin is configured, so no link can be mailed (a fresh install, before
+    /// its setup writes one). Answer it as the product's "public site URL required". Nothing was
+    /// queued.
+    #[error("no public site origin is configured")]
+    NoPublicOrigin,
     /// No [`super::DeferredMailWorker`] runs: the product never started it, or it ended (it is
     /// draining for a shutdown, say). Nothing was queued.
     #[error("the deferred mail worker is not running")]
@@ -36,7 +41,7 @@ pub enum RequestRefused {
 ///
 /// | Call | Variants |
 /// |---|---|
-/// | `register_in` | `Disabled`, `Accounts` |
+/// | `register_in` | `Disabled`, `NoPublicOrigin`, `Accounts` |
 /// | `create_account_in` | `Disabled`, `Accounts`, `Audit`, `DeliveryKey`, `KeyTaken`, `Hook` |
 /// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
 /// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
@@ -101,6 +106,11 @@ pub enum FlowError<E> {
     /// registration or creation then.
     #[error("the flow is switched off")]
     Disabled,
+    /// A call that mails a link (a registration awaiting activation, an email change, an
+    /// invitation, the external mail step) while no public site origin is configured. Answer it
+    /// as the product's "public site URL required". Nothing was written.
+    #[error("no public site origin is configured")]
+    NoPublicOrigin,
 }
 
 impl<E> FlowError<E> {
@@ -129,6 +139,7 @@ impl<E> FlowError<E> {
             | Self::KeyTaken
             | Self::PasswordWork(_)
             | Self::Disabled
+            | Self::NoPublicOrigin
             | Self::ConflictingChanges
             | Self::AddressTakenMeanwhile
             | Self::InvitationEndedMeanwhile

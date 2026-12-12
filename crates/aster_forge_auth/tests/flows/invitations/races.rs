@@ -298,7 +298,7 @@ async fn an_issue_waiting_for_another_finds_the_minute_taken(backend: Backend) {
         async move {
             with_transaction(&AuthConnection::new(&first_db), async |auth| {
                 let issued = first
-                    .issue_invitation_in(auth, &Actor::Offline, &email, &"invite")
+                    .issue_invitation_in(auth, &Actor::Offline, &email, REQUEST, &"invite")
                     .await?;
                 reached.notify_one();
                 release.notified().await;
@@ -312,7 +312,7 @@ async fn an_issue_waiting_for_another_finds_the_minute_taken(backend: Backend) {
     let mut waiting = tokio::spawn(async move {
         with_transaction(&AuthConnection::new(&second_db), async |auth| {
             second
-                .issue_invitation_in(auth, &Actor::Offline, &email, &"invite")
+                .issue_invitation_in(auth, &Actor::Offline, &email, REQUEST, &"invite")
                 .await
         })
         .await

@@ -32,6 +32,10 @@ use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::time::{SystemClock, TimeSource};
+use aster_forge_utils::url::RequestOrigin;
+
+/// The origin of the test requests: the configured one.
+const REQUEST: RequestOrigin<'static> = RequestOrigin::new("https", "accounts.example.test");
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
@@ -354,8 +358,7 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
             allowance(),
         ),
         allowance(),
-        aster_forge_utils::url::PublicOrigin::parse("https://accounts.example.test")
-            .expect("origin"),
+        r#"["https://accounts.example.test"]"#.parse().expect("origins"),
     )
 }
 

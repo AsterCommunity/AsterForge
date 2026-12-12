@@ -438,37 +438,39 @@ pub fn normalize_public_site_origin(origin: &str) -> Result<String> {
     })
 }
 
-/// The product's one public origin, `scheme://authority` as [`normalize_public_site_origin`]
-/// accepts it: the origin a mailed link points at (`aster_forge_auth`'s link mails build their URL
-/// on it). Built only by [`PublicOrigin::parse`].
+/// One configured public origin, `scheme://authority` (normalized, no trailing slash), chosen
+/// for a request by [`PublicSiteOrigins::for_request`], its only constructor: the origin a mailed
+/// link points at (`aster_forge_auth`'s link mails build their URL on it).
 ///
-/// ```
-/// use aster_forge_utils::url::PublicOrigin;
-///
-/// let origin = PublicOrigin::parse(" HTTPS://Drive.Example.com/ ")?;
-/// assert_eq!(origin.as_str(), "https://drive.example.com");
-/// assert!(PublicOrigin::parse("https://drive.example.com/app").is_err());
-/// assert!(PublicOrigin::parse("").is_err());
-/// # Ok::<(), aster_forge_utils::UtilsError>(())
-/// ```
+/// A plain `http://` origin is accepted: it is the operator's deployment (a LAN install, say).
+/// The link's landing page then submits the token over cleartext HTTP, a risk the deployment
+/// owns.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PublicOrigin(String);
 
 impl PublicOrigin {
-    /// The origin `origin` names, normalized.
-    ///
-    /// # Errors
-    ///
-    /// The error of [`normalize_public_site_origin`]: empty, a wildcard, not HTTP(S), or with a
-    /// path, query, fragment or userinfo.
-    pub fn parse(origin: &str) -> Result<Self> {
-        normalize_public_site_origin(origin).map(Self)
-    }
-
     /// The origin, `scheme://authority` without a trailing slash.
     #[must_use]
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+/// The scheme and `Host` a request came in on, as the server read them: untrusted input. Only
+/// [`PublicSiteOrigins::for_request`] reads it, to pick the configured origin it names; it never
+/// becomes part of a URL itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RequestOrigin<'a> {
+    scheme: &'a str,
+    host: &'a str,
+}
+
+impl<'a> RequestOrigin<'a> {
+    /// The request's `scheme` (`https`) and `host` (`drive.example.com:8443`), as the HTTP
+    /// framework resolved them (forwarded headers included, when it trusts them).
+    #[must_use]
+    pub const fn new(scheme: &'a str, host: &'a str) -> Self {
+        Self { scheme, host }
     }
 }
 
@@ -504,6 +506,36 @@ impl PublicSiteOrigins {
     pub fn into_vec(self) -> Vec<String> {
         self.0
     }
+
+    /// The configured origin `request` names, else the first one; `None` when none is
+    /// configured. A `Host` that names no configured origin is never echoed: the answer is
+    /// always one of these origins.
+    ///
+    /// ```
+    /// use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
+    ///
+    /// let origins: PublicSiteOrigins =
+    ///     r#"["https://drive.example.com", "http://192.168.1.10:8080"]"#.parse()?;
+    /// let lan = origins.for_request(RequestOrigin::new("http", "192.168.1.10:8080"));
+    /// assert_eq!(lan.as_ref().map(|origin| origin.as_str()), Some("http://192.168.1.10:8080"));
+    /// let forged = origins.for_request(RequestOrigin::new("https", "evil.example"));
+    /// assert_eq!(forged.as_ref().map(|origin| origin.as_str()), Some("https://drive.example.com"));
+    /// assert_eq!(PublicSiteOrigins::default().for_request(RequestOrigin::new("https", "a.test")), None);
+    /// # Ok::<(), aster_forge_utils::UtilsError>(())
+    /// ```
+    #[must_use]
+    pub fn for_request(&self, request: RequestOrigin<'_>) -> Option<PublicOrigin> {
+        let named = normalize_origin(
+            &format!("{}://{}", request.scheme, request.host),
+            OriginWildcard::Refused,
+        )
+        .ok();
+        self.0
+            .iter()
+            .find(|origin| named.as_ref() == Some(*origin))
+            .or_else(|| self.0.first())
+            .map(|origin| PublicOrigin(origin.clone()))
+    }
 }
 
 impl std::str::FromStr for PublicSiteOrigins {
@@ -537,29 +569,6 @@ impl std::fmt::Display for PublicSiteOrigins {
     }
 }
 
-/// Selects the configured public-site origin that matches the current request, falling back to the
-/// first configured origin.
-#[must_use]
-pub fn public_site_origin_for_request(
-    origins: &[String],
-    scheme: &str,
-    host: &str,
-) -> Option<String> {
-    if origins.is_empty() {
-        return None;
-    }
-
-    let request_origin =
-        normalize_origin(&format!("{scheme}://{host}"), OriginWildcard::Refused).ok();
-    if let Some(request_origin) = request_origin
-        && origins.iter().any(|origin| origin == &request_origin)
-    {
-        return Some(request_origin);
-    }
-
-    origins.first().cloned()
-}
-
 /// Joins an origin and an application path.
 #[must_use]
 pub fn join_origin_and_path(base: &str, path: &str) -> String {
@@ -576,9 +585,9 @@ pub fn join_origin_and_path(base: &str, path: &str) -> String {
 mod tests {
     use super::UrlProblem;
     use super::{
-        HttpBaseUrlOptions, OriginWildcard, PublicSiteOrigins, has_http_scheme,
+        HttpBaseUrlOptions, OriginWildcard, PublicSiteOrigins, RequestOrigin, has_http_scheme,
         is_https_or_loopback_http, normalize_http_base_url, normalize_origin, parse_url,
-        public_site_origin_for_request, url_with_credentials,
+        url_with_credentials,
     };
     use crate::UtilsError;
     use percent_encoding::percent_decode_str;
@@ -913,18 +922,31 @@ mod tests {
     }
 
     #[test]
-    fn public_site_origin_for_request_prefers_matching_origin() {
-        let origins = vec![
-            "https://forge.example.com".to_string(),
-            "https://panel.example.com".to_string(),
-        ];
+    fn for_request_picks_the_named_origin_else_the_first() {
+        let origins: PublicSiteOrigins =
+            r#"["https://forge.example.com", "https://panel.example.com"]"#
+                .parse()
+                .unwrap();
+        let pick = |scheme, host| {
+            origins
+                .for_request(RequestOrigin::new(scheme, host))
+                .map(|origin| origin.as_str().to_owned())
+        };
 
         assert_eq!(
-            public_site_origin_for_request(&origins, "https", "panel.example.com").as_deref(),
+            pick("https", "Panel.Example.com").as_deref(),
             Some("https://panel.example.com")
         );
         assert_eq!(
-            public_site_origin_for_request(&origins, "https", "evil.example.com").as_deref(),
+            pick("https", "evil.example.com").as_deref(),
+            Some("https://forge.example.com")
+        );
+        assert_eq!(
+            pick("http", "panel.example.com").as_deref(),
+            Some("https://forge.example.com")
+        );
+        assert_eq!(
+            pick("https", "not a host").as_deref(),
             Some("https://forge.example.com")
         );
     }

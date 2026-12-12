@@ -1,7 +1,7 @@
 //! How long links live and how often they are mailed: [`FlowPolicy`].
 
 use aster_forge_utils::reverse_dns::ReverseDns;
-use aster_forge_utils::url::PublicOrigin;
+use aster_forge_utils::url::{PublicOrigin, PublicSiteOrigins, RequestOrigin};
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
@@ -129,7 +129,8 @@ pub enum PasswordSignIn {
 }
 
 /// The account flows' policy: whether password sign-in is on, the mail of each flow, how a
-/// submitted identifier is parsed, and how long a registration waits for its activation. Change
+/// submitted identifier is parsed, how long a registration waits for its activation, and the
+/// public origins mailed links point at. Change
 /// it at run time with [`super::AccountFlows::set_policy`]: every part applies from the next
 /// request (a registration, a delivery) on, while what was stored when a link was issued or an
 /// account registered (the link's expiry, [`registration_expires_at`]) stays as it was.
@@ -149,7 +150,7 @@ pub struct FlowPolicy {
     delivery_deadline: DeliveryDeadline,
     registration_window: RegistrationWindow,
     invitation_lifetime: TokenTtl,
-    origin: PublicOrigin,
+    origins: PublicSiteOrigins,
 }
 
 /// The delivery deadline of a [`FlowPolicy`] that does not set one: 10 seconds.
@@ -164,8 +165,11 @@ pub const DEFAULT_REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::
 impl FlowPolicy {
     /// A policy of these parts. `address_taken_notices` is how often
     /// the owner of an address is told someone tried to register with it (the design's "one an
-    /// hour, three a day"). `origin` is the public origin every mailed link points at
-    /// (`LinkMail::url`): the flows mail links, so there is no policy, and no flow, without one.
+    /// hour, three a day"). `origins` are the product's public site origins (its
+    /// `public_site_url` setting), maybe none yet (a fresh install, before its setup writes them):
+    /// a request that mails a link takes the one its [`RequestOrigin`] names, else the first, and
+    /// is refused while there is none. The product refuses to save a configuration that turns on
+    /// a link mail with no origin.
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,
@@ -173,7 +177,7 @@ impl FlowPolicy {
         mails: MailPolicies,
         email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
-        origin: PublicOrigin,
+        origins: PublicSiteOrigins,
     ) -> Self {
         Self {
             usernames,
@@ -184,13 +188,14 @@ impl FlowPolicy {
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
             registration_window: DEFAULT_REGISTRATION_WINDOW,
             invitation_lifetime: DEFAULT_INVITATION_LIFETIME,
-            origin,
+            origins,
         }
     }
 
-    /// The public origin of the links this policy's mails carry.
-    pub(super) const fn origin(&self) -> &PublicOrigin {
-        &self.origin
+    /// The origin the links mailed for `request` point at, fixed at the request: `None` while no
+    /// origin is configured.
+    pub(super) fn link_origin(&self, request: RequestOrigin<'_>) -> Option<PublicOrigin> {
+        self.origins.for_request(request)
     }
 
     /// This policy with another registration window ([`DEFAULT_REGISTRATION_WINDOW`]

@@ -11,6 +11,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
+use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use rand::RngExt as _;
@@ -341,8 +342,15 @@ impl<H: AccountHooks> Inner<H> {
         }
         let mailed = match policy.mail(flow) {
             Some(mail) => {
-                self.mail_link_in(held, flow, mail, &request.context, progress)
-                    .await?
+                self.mail_link_in(
+                    held,
+                    flow,
+                    mail,
+                    &request.origin,
+                    &request.context,
+                    progress,
+                )
+                .await?
             }
             None => {
                 self.notice_in(held, policy, &request.context, progress)
@@ -432,6 +440,7 @@ impl<H: AccountHooks> Inner<H> {
         held: Held<'_>,
         flow: MailFlow,
         mail: &MailPolicy,
+        origin: &PublicOrigin,
         context: &H::Context,
         progress: &Progress,
     ) -> Result<Option<bool>, FlowError<H::Error>> {
@@ -469,12 +478,11 @@ impl<H: AccountHooks> Inner<H> {
             .await?;
         let repeat = link.is_repeat();
         let key = fresh_key(flow.as_str())?;
-        let policy = self.policy();
         let mail = FlowMail::Link(LinkMail {
             flow,
             account: &account,
             to: account.email(),
-            origin: policy.origin(),
+            origin,
             link: link.secret(),
             expires_at: link.expires_at(),
             repeat,

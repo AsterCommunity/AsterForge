@@ -1,6 +1,7 @@
 //! Registration: [`AccountFlows::register_in`], the one way a registration creates its account,
 //! and the one mail it queues after the commit, the same for a free address and a taken one.
 
+use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::Username;
@@ -47,6 +48,9 @@ pub struct NewRegistration<'a> {
     pub password: &'a NewPasswordHash,
     /// Whether the account waits for activation.
     pub standing: NewStanding,
+    /// The request's origin: the activation mail of an account awaiting activation, or the
+    /// notice of a taken address, points at the public origin it names (else the first).
+    pub request: RequestOrigin<'a>,
 }
 
 /// What [`AccountFlows::register_in`] did.
@@ -102,6 +106,7 @@ pub enum AfterRegistration {
 pub struct RegistrationMail {
     flow: MailFlow,
     target: Target,
+    origin: PublicOrigin,
 }
 
 impl std::fmt::Debug for RegistrationMail {
@@ -140,6 +145,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// [`FlowError::Disabled`] while password sign-in is off, before anything is written: there
     /// is no local registration then (activating takes the password, D1).
+    /// [`FlowError::NoPublicOrigin`] for a registration awaiting activation while no public
+    /// origin is configured, whether the address is free or taken, before anything is written.
     /// [`FlowError::Accounts`] when the claim, the insert or the hold failed. Return it, so the
     /// transaction rolls back.
     ///
@@ -153,11 +160,17 @@ impl<H: AccountHooks> AccountFlows<H> {
         if policy.password_sign_in() == PasswordSignIn::Disabled {
             return Err(FlowError::Disabled);
         }
-        let standing = match new.standing {
-            NewStanding::AwaitingActivation => {
-                RowStanding::AwaitingActivation(policy.registration_window())
-            }
-            NewStanding::Assumed => RowStanding::Assumed,
+        // Refused alike whether the address is free or taken, before anything is written.
+        let (standing, origin) = match new.standing {
+            NewStanding::AwaitingActivation => (
+                RowStanding::AwaitingActivation(policy.registration_window()),
+                Some(
+                    policy
+                        .link_origin(new.request)
+                        .ok_or(FlowError::NoPublicOrigin)?,
+                ),
+            ),
+            NewStanding::Assumed => (RowStanding::Assumed, None),
         };
         let row = NewRow {
             username: new.username,
@@ -169,13 +182,18 @@ impl<H: AccountHooks> AccountFlows<H> {
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {
                 let account = created.account();
-                let then = if Live::of(account, created.locked_at()).registration_pending() {
-                    AfterRegistration::Activation(RegistrationMail {
-                        flow: MailFlow::Activation,
-                        target: Target::Account(account.id()),
-                    })
-                } else {
-                    AfterRegistration::SignIn(FirstFactor::after_registration(account))
+                // Pending only when it awaits activation, which took an origin above.
+                let then = match origin {
+                    Some(origin)
+                        if Live::of(account, created.locked_at()).registration_pending() =>
+                    {
+                        AfterRegistration::Activation(RegistrationMail {
+                            flow: MailFlow::Activation,
+                            target: Target::Account(account.id()),
+                            origin,
+                        })
+                    }
+                    _ => AfterRegistration::SignIn(FirstFactor::after_registration(account)),
                 };
                 Registration::Created { created, then }
             }
@@ -183,16 +201,17 @@ impl<H: AccountHooks> AccountFlows<H> {
             CreatedRow::EmailTaken {
                 taken,
                 registration_ends,
-            } => match registration_ends {
+            } => match (registration_ends, origin) {
                 // Awaiting activation: the name is held until the account's window would end.
-                Some(until) => {
+                (Some(until), Some(origin)) => {
                     AccountStore::hold_in(&taken, new.username.as_str(), until).await?;
                     Registration::AddressTaken(RegistrationMail {
                         flow: MailFlow::AddressTaken,
                         target: Target::Login(LoginIdentifier::Email(new.email.clone())),
+                        origin,
                     })
                 }
-                None => Registration::EmailTaken,
+                _ => Registration::EmailTaken,
             },
         })
     }
@@ -204,7 +223,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// activation mail again", and the owner of a taken address is not told.
     pub fn queue_registration_mail(&self, mail: RegistrationMail, context: H::Context) {
         let flow = mail.flow;
-        if !self.enqueue(flow, mail.target, context) {
+        if !self.enqueue(flow, mail.target, mail.origin, context) {
             aster_forge_logging::debug!(flow = flow.as_str(), "registration mail lost");
         }
     }

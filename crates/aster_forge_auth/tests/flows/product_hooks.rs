@@ -3,17 +3,26 @@
 
 use super::*;
 use aster_forge_auth::flows::LinkPage;
-use aster_forge_utils::url::PublicOrigin;
+use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 
 /// The test product's link page.
 pub(super) const LINK_PAGE: LinkPage = LinkPage::new("/link");
 
-/// The test product's public origin.
-const ORIGIN: &str = "https://accounts.example.test";
+/// The test product's first public origin, the one [`REQUEST`] names.
+pub(super) const ORIGIN: &str = "https://accounts.example.test";
 
-/// The policy's public origin.
-pub(super) fn origin() -> PublicOrigin {
-    PublicOrigin::parse(ORIGIN).expect("origin")
+/// The test product's second public origin.
+pub(super) const OTHER_ORIGIN: &str = "https://other.example.test";
+
+/// The origin of the test requests: the first configured one.
+pub(super) const REQUEST: RequestOrigin<'static> =
+    RequestOrigin::new("https", "accounts.example.test");
+
+/// The policy's public origins: [`ORIGIN`], then [`OTHER_ORIGIN`].
+pub(super) fn origins() -> PublicSiteOrigins {
+    format!(r#"["{ORIGIN}", "{OTHER_ORIGIN}"]"#)
+        .parse()
+        .expect("origins")
 }
 
 /// The secret of a link mail's payload, after checking that its URL is the origin, the page and

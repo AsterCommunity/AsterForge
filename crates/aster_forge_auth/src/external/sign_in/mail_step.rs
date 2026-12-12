@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use crate::flows::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
+use crate::flows::{ExternalStep, FlowError, ProviderAccount, ProviderCreated, ProviderEvidence};
 use crate::sign_in::FirstFactor;
 use crate::stage::{Cooldown, Flow, Identity, NoAccount, Open, Provider, Token};
 use crate::verification::{
@@ -16,6 +16,7 @@ use crate::{AuthConnection, AuthTxn};
 use aster_forge_crypto::Sha256Hasher;
 use aster_forge_db::transaction::{Attempt, with_transaction, with_transaction_retrying};
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
@@ -166,16 +167,24 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     /// naming the provider and the external account). Not audited: nobody is signed in; one INFO
     /// event names the provider and the outcome, never the address.
     ///
+    /// The link points at the public origin `request` names, else the first.
+    ///
     /// # Errors
     ///
-    /// A store's or a hook's error.
+    /// `FlowError::NoPublicOrigin` (in [`ExternalFlowError::Flow`]) while no public origin is
+    /// configured, before anything is read; a store's or a hook's error.
     pub async fn request_email_verification(
         &self,
         link: &PendingLink,
         browser: BrowserProofs<'_>,
         email: &str,
+        request: RequestOrigin<'_>,
         context: &H::Context,
     ) -> Result<MailStepRequest, ExternalFlowError<H::Error>> {
+        let origin = self
+            .accounts
+            .link_origin(request)
+            .ok_or(FlowError::<H::Error>::NoPublicOrigin)?;
         let Ok(address) = NormalizedEmail::parse(email) else {
             return Ok(MailStepRequest::InvalidAddress);
         };
@@ -183,7 +192,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let asked = with_transaction_retrying(
             &AuthConnection::new(self.accounts.db()),
             &self.retry,
-            |Attempt { txn, .. }| Box::pin(self.ask_in(txn, link, browser, &address, context)),
+            |Attempt { txn, .. }| {
+                Box::pin(self.ask_in(txn, link, browser, &address, &origin, context))
+            },
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
                 _ => false,
@@ -217,6 +228,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         link: &PendingLink,
         browser: BrowserProofs<'_>,
         address: &NormalizedEmail,
+        origin: &PublicOrigin,
         context: &H::Context,
     ) -> Result<(bool, crate::external::store::ProviderId), Abort<H::Error>> {
         let auth = auth.advance::<Flow>();
@@ -284,6 +296,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         if let Some(mailed) = &mailed {
             let step = ExternalStep {
                 to: address,
+                origin,
                 link: mailed.secret(),
                 expires_at: mailed.expires_at(),
                 provider: &policy.display_name,

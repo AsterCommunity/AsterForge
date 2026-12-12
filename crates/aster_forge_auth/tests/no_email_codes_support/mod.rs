@@ -297,7 +297,6 @@ fn policy() -> FlowPolicy {
             allowance(),
         ),
         allowance(),
-        aster_forge_utils::url::PublicOrigin::parse("https://accounts.example.test")
-            .expect("origin"),
+        r#"["https://accounts.example.test"]"#.parse().expect("origins"),
     )
 }

@@ -210,6 +210,8 @@ impl InvitationMail<'_> {
 
     /// The link's URL to `page` (see [`LinkPage`]): the invitee's page gives the fragment's
     /// `token` back to [`AccountFlows::find_invitation`](super::AccountFlows::find_invitation).
+    /// The URL carries the link's secret: it goes into the mail's payload and nowhere else, and
+    /// is never logged.
     #[must_use]
     pub fn url(&self, page: LinkPage) -> String {
         link_url(self.origin, page, self.link, None)
@@ -254,6 +256,8 @@ impl ExternalStepMail<'_> {
     /// The link's URL to `page` (see [`LinkPage`]): `#token=…&pending=…`, the pending sign-in's
     /// public id beside the secret, so the page continues that sign-in in the browser that
     /// started it.
+    /// The URL carries the link's secret: it goes into the mail's payload and nowhere else, and
+    /// is never logged.
     #[must_use]
     pub fn url(&self, page: LinkPage) -> String {
         link_url(self.origin, page, self.link, Some(self.pending))
@@ -387,7 +391,10 @@ impl LinkMail<'_> {
     }
 
     /// The link's URL to `page`, the product's page for [`Self::flow`] (see [`LinkPage`]):
-    /// the policy's public origin, the page, and the secret in the fragment.
+    /// the public origin fixed at the request (the one it named, else the policy's first), the
+    /// page, and the secret in the fragment.
+    /// The URL carries the link's secret: it goes into the mail's payload and nowhere else, and
+    /// is never logged.
     #[must_use]
     pub fn url(&self, page: LinkPage) -> String {
         link_url(self.origin, page, self.link, None)

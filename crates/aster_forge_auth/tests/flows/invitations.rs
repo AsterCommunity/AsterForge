@@ -40,7 +40,7 @@ async fn issue(
     let email = NormalizedEmail::parse(email).expect("address");
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         flows
-            .issue_invitation_in(auth, &Actor::Offline, &email, &"invite")
+            .issue_invitation_in(auth, &Actor::Offline, &email, REQUEST, &"invite")
             .await
     })
     .await
@@ -555,7 +555,7 @@ async fn the_invitation_futures_fit_the_stack_budget() {
     let (flows, _worker) = world.flows();
     let email = NormalizedEmail::parse("sam@example.com").expect("address");
     let issue = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, &"invite");
+        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, REQUEST, &"invite");
         let size = std::mem::size_of_val(&issue);
         let InvitationIssue::Issued(_) = issue.await? else {
             panic!("issued");

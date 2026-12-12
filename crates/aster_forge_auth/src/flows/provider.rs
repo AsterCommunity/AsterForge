@@ -3,6 +3,7 @@
 //! crate-private, so only the kernel, which judged the provider under its lock, calls them.
 
 use crate::accounts::lifecycle::AccountEvent;
+use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
@@ -139,6 +140,8 @@ impl<H: AccountHooks> AccountFlows<H> {
 pub(crate) struct ExternalStep<'a> {
     /// The address it goes to and confirms.
     pub(crate) to: &'a NormalizedEmail,
+    /// The public origin its URL points at, fixed at the request.
+    pub(crate) origin: &'a PublicOrigin,
     /// The link's secret.
     pub(crate) link: &'a LinkSecret,
     /// When it stops working.
@@ -167,10 +170,9 @@ impl<H: AccountHooks> AccountFlows<H> {
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         let key = fresh_key("external_mail_step")?;
-        let policy = self.inner.policy();
         let mail = FlowMail::ExternalMailStep(ExternalStepMail {
             to: step.to.as_str(),
-            origin: policy.origin(),
+            origin: step.origin,
             link: step.link,
             expires_at: step.expires_at,
             provider: step.provider,
