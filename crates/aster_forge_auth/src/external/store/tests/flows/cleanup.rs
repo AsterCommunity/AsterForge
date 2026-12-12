@@ -230,3 +230,57 @@ pub(super) async fn an_expiry_past_the_stored_range_fails_after_the_insert(backe
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+aster_forge_config::define_config_registry! {
+    static REGISTRY: ConfigRegistry<Product> = [Upkeep];
+}
+
+aster_forge_config::define_config_group! {
+    group Upkeep: ConfigGroup<Product>;
+    const INTERVAL: aster_forge_tasks::UpkeepInterval = (
+        "upkeep_interval_secs",
+        aster_forge_tasks::UpkeepInterval::secs::<3600>
+    );
+}
+
+/// The external sign-in's upkeep (#706) runs the expired-flow deletion: an expired login flow
+/// goes, a live one stays, and the run reports what it deleted, then nothing.
+pub(super) async fn the_external_upkeep_deletes_expired_flows(backend: Backend) {
+    use aster_forge_tasks::{ScheduledRunOutcome, UpkeepSettings};
+
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let (_, store) = stores(&db, clock.clone()).await;
+    let (state, binding) = (StateHash::of("old"), browser());
+    start(&db, &store, new_login(&state, &binding))
+        .await
+        .expect("old login");
+    clock.set(T0 + i64::from(PENDING_TTL));
+    let (state, binding) = (StateHash::of("live"), browser());
+    start(&db, &store, new_login(&state, &binding))
+        .await
+        .expect("live login");
+
+    let ready = crate::external::testing::migrate(&db, clock.clone())
+        .await
+        .expect("migrate");
+    let external =
+        crate::external::sign_in::ExternalStores::connect(&ready).expect("external stores");
+    let config: Arc<aster_forge_config::system::SyncRuntimeConfig<Product>> =
+        aster_forge_config::system::SyncRuntimeConfig::load_at_startup(Vec::new()).into_config();
+    let upkeep = external.upkeep(&UpkeepSettings::new(config, &INTERVAL));
+    assert_eq!(
+        upkeep.name.as_str(),
+        "com.astercosm.forge.auth.external.upkeep"
+    );
+    assert_eq!(
+        (upkeep.run)().await,
+        ScheduledRunOutcome::Worked {
+            summary: "deleted 1 expired external sign-in flows".to_owned()
+        }
+    );
+    assert_eq!(count(&db, LOGIN_TABLE).await, 1, "the live login stays");
+    assert_eq!((upkeep.run)().await, ScheduledRunOutcome::Idle);
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
