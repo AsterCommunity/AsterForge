@@ -63,8 +63,8 @@ pub(super) fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .not_null()
                 .default(0),
         )
-        .col(short_text(names::ACTION, 64).not_null())
-        .col(short_text(names::ENTITY_TYPE, 64).not_null())
+        .col(binary_key(backend, names::ACTION, 64).not_null())
+        .col(binary_key(backend, names::ENTITY_TYPE, 64).not_null())
         .col(
             ColumnDef::new(Alias::new(names::ENTITY_ID))
                 .big_integer()

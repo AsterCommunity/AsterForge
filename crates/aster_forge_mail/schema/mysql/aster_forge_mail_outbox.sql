@@ -22,7 +22,7 @@ item `processing_started_at` datetime(6) DEFAULT NULL
 item `request_digest` binary(32) NOT NULL
 item `sent_at` datetime(6) DEFAULT NULL
 item `state_version` bigint NOT NULL DEFAULT '0'
-item `status` varchar(16) NOT NULL
+item `status` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `supersede_key` binary(32) DEFAULT NULL
 item `template_code` varchar(64) NOT NULL
 item `to_address` varchar(255) NOT NULL
