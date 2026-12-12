@@ -40,6 +40,10 @@ impl AccountStore {
                 row(held, RowWrite::TemporaryPassword { hash }).await?;
                 held.held_mut().password = Password::Temporary;
             }
+            Write::Password(hash) => {
+                row(held, RowWrite::OwnPassword(hash)).await?;
+                held.held_mut().password = Password::Set;
+            }
             Write::Status(status) => {
                 row(held, RowWrite::Status(*status)).await?;
                 held.held_mut().status = *status;

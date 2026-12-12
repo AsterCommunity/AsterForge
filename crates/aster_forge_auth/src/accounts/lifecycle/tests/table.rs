@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 
 use super::super::*;
 use crate::accounts::NewAccount;
+use crate::credentials::NewPasswordHash;
 
 const START: &str = "<!-- lifecycle-table:start -->";
 const END: &str = "<!-- lifecycle-table:end -->";
@@ -16,7 +17,11 @@ const UPDATE: &str = "ASTER_FORGE_UPDATE_LIFECYCLE_TABLE";
 ///
 /// The page is found from `CARGO_MANIFEST_DIR` in the workspace (`../../docs/...`): this test runs
 /// in the repository, not from a packaged crate, which ships no docs.
-pub(super) fn check(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) {
+pub(super) fn check(
+    changes: &[AdminChange<'_>],
+    creations: &[NewAccount<'_>],
+    password: &NewPasswordHash,
+) {
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../docs/src/content/docs/crates/aster_forge_auth.md"
@@ -29,7 +34,7 @@ pub(super) fn check(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) {
     let (Some(start), Some(end)) = (page.find(START), page.find(END)) else {
         panic!("{} has no {START} … {END} section", path.display());
     };
-    let rendered = render(changes, creations);
+    let rendered = render(changes, creations, password);
     let current = &page[start + START.len()..end];
     if std::env::var(UPDATE).is_ok_and(|value| value == "1") {
         let updated = format!("{}{START}{rendered}{}", &page[..start], &page[end..]);
@@ -100,7 +105,11 @@ impl Answers {
 type Row<'a> = (String, Event<'a>, Answers);
 
 /// The events of the table, each with its answers and its title.
-fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -> Vec<Row<'a>> {
+fn events<'a>(
+    changes: &'a [AdminChange<'a>],
+    creations: &'a [NewAccount<'a>],
+    password: &'a NewPasswordHash,
+) -> Vec<Row<'a>> {
     let mut events: Vec<Row<'a>> = creations
         .iter()
         .map(|new| {
@@ -128,6 +137,11 @@ fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -
             Answers::refused(),
         ));
     }
+    events.push((
+        "Change own password".to_owned(),
+        Event::ChangeOwnPassword { password },
+        Answers::default(),
+    ));
     events.extend(administered(changes));
     events.extend(upkeep());
     events
@@ -328,9 +342,13 @@ fn describe(change: &AdminChange<'_>) -> String {
 }
 
 /// The whole table: one section per event.
-fn render(changes: &[AdminChange<'_>], creations: &[NewAccount<'_>]) -> String {
+fn render(
+    changes: &[AdminChange<'_>],
+    creations: &[NewAccount<'_>],
+    password: &NewPasswordHash,
+) -> String {
     let mut out = String::from("\n");
-    for (title, event, answers) in events(changes, creations) {
+    for (title, event, answers) in events(changes, creations, password) {
         let mut groups: BTreeMap<String, Vec<State>> = BTreeMap::new();
         for state in super::states() {
             groups
@@ -416,6 +434,7 @@ fn write_name(write: &Write<'_>) -> String {
             must_change_password,
         } => format!("Create(must_change_password: {must_change_password})"),
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
+        Write::Password(_) => "Password".to_owned(),
         Write::Rename(_) => "Rename".to_owned(),
         Write::Email { standing, .. } => format!("Email({standing:?})"),
         other => format!("{other:?}"),

@@ -4,13 +4,14 @@ mod admin;
 
 use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
-use super::effect::{Reason, Refusal, Sessions, Transition, Write};
+use super::effect::{Notice, Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Event, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{
     AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window,
 };
 use crate::accounts::{AccountStatus, NewAccount};
+use crate::credentials::NewPasswordHash;
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a
 /// refusal (and the audits it writes), or the fact it still needs, with the event's slot for the
@@ -30,6 +31,9 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         #[cfg(feature = "invitations")]
         (state, Event::AcceptInvitation) => accept_invitation(state),
         (State::Live(live), Event::Administer(batch)) => admin::administer(live, batch),
+        (State::Live(live), Event::ChangeOwnPassword { password }) => {
+            change_own_password(live, password)
+        }
         (State::Live(_), Event::Delete { name, allowed }) => match *allowed {
             None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
             Some(Permission::Refused) => refused_by_product(AdminAction::Delete),
@@ -72,32 +76,7 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             remove_unactivated(state, *holder, remove)
         }
         (State::Live(live), Event::FinishAccessReview { session }) => {
-            if !live.may_sign_in() {
-                // No session of the account is live: none to carry over.
-                refused(Reason::MayNotSignIn)
-            } else if live.access_review == AccessReview::Done {
-                refused(Reason::NothingToDo)
-            } else if *session != SessionOrigin::PasswordReset {
-                // While the review is due no sign-in but the reset's opens a session
-                // (`Event::SignIn`), and the reset ended every earlier one: a session opened
-                // another way is the sign-in's rule broken, and it finishes nothing.
-                refused(Reason::AccessReviewInProgress)
-            } else {
-                Decision::Next(Transition {
-                    state: State::Live(Live {
-                        access_review: AccessReview::Done,
-                        ..live
-                    }),
-                    effects: Effects {
-                        writes: vec![Write::FinishAccessReview],
-                        // The review session goes on unrestricted (unless a password change is
-                        // due); every other session, restricted to the review, ends.
-                        sessions: Some(Sessions::CarryOver),
-                        audits: vec![Audit::of(AccountEvent::AccessReviewFinished)],
-                        ..Effects::default()
-                    },
-                })
-            }
+            finish_access_review(live, *session)
         }
         (State::Live(live), Event::SignIn { origin }) => {
             if !live.may_sign_in() {
@@ -119,6 +98,7 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (
             State::Absent | State::Deleted(_),
             Event::Administer(_)
+            | Event::ChangeOwnPassword { .. }
             | Event::Delete { .. }
             | Event::FinishAccessReview { .. }
             | Event::SignIn { .. },
@@ -249,5 +229,62 @@ fn refused_by_product<'e, 'a>(action: AdminAction) -> Decision<'e, 'a> {
     Decision::Refused(Refusal {
         reason: Reason::ProductRefused,
         audits: vec![Audit::of(AccountEvent::AdministrationRefused(action))],
+    })
+}
+
+/// The end of a due access review, in the session the password reset opened: it goes on, every
+/// other session ends.
+fn finish_access_review<'e, 'a>(live: Live, session: SessionOrigin) -> Decision<'e, 'a> {
+    if !live.may_sign_in() {
+        // No session of the account is live: none to carry over.
+        refused(Reason::MayNotSignIn)
+    } else if live.access_review == AccessReview::Done {
+        refused(Reason::NothingToDo)
+    } else if session != SessionOrigin::PasswordReset {
+        // While the review is due no sign-in but the reset's opens a session
+        // (`Event::SignIn`), and the reset ended every earlier one: a session opened
+        // another way is the sign-in's rule broken, and it finishes nothing.
+        refused(Reason::AccessReviewInProgress)
+    } else {
+        Decision::Next(Transition {
+            state: State::Live(Live {
+                access_review: AccessReview::Done,
+                ..live
+            }),
+            effects: Effects {
+                writes: vec![Write::FinishAccessReview],
+                // The review session goes on unrestricted (unless a password change is
+                // due); every other session, restricted to the review, ends.
+                sessions: Some(Sessions::CarryOver),
+                audits: vec![Audit::of(AccountEvent::AccessReviewFinished)],
+                ..Effects::default()
+            },
+        })
+    }
+}
+
+/// The owner's own password change, in a live session of theirs: the password set (a due change
+/// is done); every other session and pending sign-in ends while this one goes on; the reset
+/// links end; "your password changed" is mailed with the audit. A due access review stays due
+/// (47, #676 Q1): only the reset's session finishes it.
+fn change_own_password(live: Live, password: &NewPasswordHash) -> Decision<'static, '_> {
+    if !live.may_sign_in() {
+        return refused(Reason::MayNotSignIn);
+    }
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            password: Password::Set,
+            ..live
+        }),
+        effects: Effects {
+            writes: vec![Write::Password(password.hash())],
+            sessions: Some(Sessions::CarryOver),
+            links: vec![Links::PasswordReset],
+            audits: vec![Audit {
+                event: AccountEvent::PasswordChanged,
+                notice: Some(Notice::PasswordChanged),
+            }],
+            ..Effects::default()
+        },
     })
 }

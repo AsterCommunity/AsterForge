@@ -923,6 +923,18 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
 
+#### Change own password
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, None / Temporary / NoneMustChange | → password Set; write Password; sessions CarryOver; links [PasswordReset]; audit password_changed with notice PasswordChanged |
+| live: Active, Unchecked / Assumed / Proven, Set | state unchanged; write Password; sessions CarryOver; links [PasswordReset]; audit password_changed with notice PasswordChanged |
+| live: Disabled | refused: MayNotSignIn |
+
 #### Administer: PasswordChange(Required)
 
 | State | Outcome |

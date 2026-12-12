@@ -174,9 +174,10 @@ fn batches<'a>(changes: &'a [AdminChange<'a>]) -> Vec<Vec<AdminChange<'a>>> {
     batches
 }
 
-/// Every event without a batch, each fact unknown.
-fn events<'a>() -> Vec<Event<'a>> {
+/// Every event without a batch or a creation, each fact unknown.
+fn events(password: &NewPasswordHash) -> Vec<Event<'_>> {
     let mut events = vec![
+        Event::ChangeOwnPassword { password },
         Event::FinishAccessReview {
             session: SessionOrigin::PasswordReset,
         },
@@ -306,12 +307,13 @@ fn decide<'a>(
 fn every(
     changes: &[AdminChange<'_>],
     creations: &[NewAccount<'_>],
+    password: &NewPasswordHash,
     mut visit: impl FnMut(State, &Event<'_>, &Decision<'_, '_>),
 ) -> usize {
     let batches = batches(changes);
     let mut count = 0;
     for state in states() {
-        let events = events()
+        let events = events(password)
             .into_iter()
             .chain(
                 creations
@@ -342,7 +344,8 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
         Event::RemoveUnactivated { .. }
         | Event::FinishAccessReview { .. }
-        | Event::SignIn { .. } => Vec::new(),
+        | Event::SignIn { .. }
+        | Event::ChangeOwnPassword { .. } => Vec::new(),
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => Vec::new(),
     }
@@ -368,30 +371,35 @@ async fn invariants_hold_for_every_state_and_event() {
     let inputs = inputs().await;
     let changes = changes(&inputs);
     let creations = creations(&inputs);
-    let count = every(&changes, &creations, |state, event, decision| {
-        let context = || format!("{state:?} / {event:?}");
-        match decision {
-            Decision::Refused(refusal) => {
-                // A refusal mails nothing, and audits only refusals of the batch's own
-                // changes, at most one each; nothing it audits was written.
-                let actions = actions_of(event);
-                let mut seen = Vec::new();
-                for audit in &refusal.audits {
-                    let AccountEvent::AdministrationRefused(action) = audit.event else {
-                        panic!("a refusal audits only refusals: {}", context());
-                    };
-                    assert!(actions.contains(&action), "{}", context());
-                    assert!(!seen.contains(&action), "{}", context());
-                    seen.push(action);
-                    assert_eq!(audit.notice, None, "{}", context());
+    let count = every(
+        &changes,
+        &creations,
+        &inputs.hash,
+        |state, event, decision| {
+            let context = || format!("{state:?} / {event:?}");
+            match decision {
+                Decision::Refused(refusal) => {
+                    // A refusal mails nothing, and audits only refusals of the batch's own
+                    // changes, at most one each; nothing it audits was written.
+                    let actions = actions_of(event);
+                    let mut seen = Vec::new();
+                    for audit in &refusal.audits {
+                        let AccountEvent::AdministrationRefused(action) = audit.event else {
+                            panic!("a refusal audits only refusals: {}", context());
+                        };
+                        assert!(actions.contains(&action), "{}", context());
+                        assert!(!seen.contains(&action), "{}", context());
+                        seen.push(action);
+                        assert_eq!(audit.notice, None, "{}", context());
+                    }
                 }
+                Decision::Next(transition) => {
+                    transition_invariants(state, event, transition, &context);
+                }
+                Decision::Need(_) => panic!("answered: {}", context()),
             }
-            Decision::Next(transition) => {
-                transition_invariants(state, event, transition, &context);
-            }
-            Decision::Need(_) => panic!("answered: {}", context()),
-        }
-    });
+        },
+    );
     assert!(count > 500_000, "the space is explored: {count}");
 }
 
@@ -423,15 +431,15 @@ fn transition_invariants(
         );
     }
     // Only an event the owner makes in a session carries that session over: the end of the
-    // access review in the session the reset opened; and it always does, so its other sessions,
-    // restricted to it, end. No other session finishes the review.
+    // access review in the session the reset opened, and the owner's own new password; and it
+    // always does, so its other sessions end. No other session finishes the review.
     assert_eq!(
         effects.sessions == Some(Sessions::CarryOver),
         matches!(
             event,
             Event::FinishAccessReview {
                 session: SessionOrigin::PasswordReset
-            }
+            } | Event::ChangeOwnPassword { .. }
         ),
         "{}",
         context()
@@ -470,15 +478,9 @@ fn transition_invariants(
     };
     let changes = batch_of(event);
     let wrote = |pick: fn(&Write<'_>) -> bool| effects.writes.iter().any(pick);
-    // Every new password ends the reset links.
-    if wrote(|write| matches!(write, Write::TemporaryPassword(_))) {
-        assert!(
-            effects.links.contains(&Links::PasswordReset),
-            "{}",
-            context()
-        );
-    }
-    // A stricter restriction, a disabled account or a new password: every session ends.
+    password_invariants(effects, context);
+    // A stricter restriction, a disabled account or an administrator's new password: every
+    // session ends.
     let stricter = restriction_rank(after.restriction()) > restriction_rank(before.restriction());
     let disabled =
         before.status == AccountStatus::Active && after.status == AccountStatus::Disabled;
@@ -516,6 +518,32 @@ fn transition_invariants(
     batch_invariants(event, effects, context);
     review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// Every new password, the owner's or an administrator's, ends the reset links, and the owner
+/// hears of it once.
+fn password_invariants(effects: &Effects<'_>, context: &dyn Fn() -> String) {
+    if effects
+        .writes
+        .iter()
+        .any(|write| matches!(write, Write::TemporaryPassword(_) | Write::Password(_)))
+    {
+        assert!(
+            effects.links.contains(&Links::PasswordReset),
+            "{}",
+            context()
+        );
+        assert_eq!(
+            effects
+                .audits
+                .iter()
+                .filter(|audit| audit.notice == Some(Notice::PasswordChanged))
+                .count(),
+            1,
+            "{}",
+            context()
+        );
+    }
 }
 
 /// How an access review ends (47, #689): only the reset's session finishing it, or an
@@ -747,6 +775,7 @@ fn writes_invariants(
                 };
                 assert_eq!(after.password, expected, "{}", context());
             }
+            Write::Password(_) => assert_eq!(after.password, Password::Set, "{}", context()),
             Write::Status(status) => assert_eq!(after.status, status, "{}", context()),
             Write::Activate => assert_eq!(after.standing, Standing::Assumed, "{}", context()),
             Write::Email { standing, .. } => {
@@ -781,7 +810,7 @@ fn the_table_in_the_docs_is_the_code_s() {
         .build()
         .expect("runtime");
     let inputs = runtime.block_on(inputs());
-    table::check(&changes(&inputs), &creations(&inputs));
+    table::check(&changes(&inputs), &creations(&inputs), &inputs.hash);
 }
 
 /// A batch is applied in one order whatever order the product gave: the status first, then the

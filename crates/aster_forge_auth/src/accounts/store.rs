@@ -271,27 +271,6 @@ impl AccountStore {
         Ok(())
     }
 
-    /// Sets the password the held account chose for itself (the account flows' password change),
-    /// with no change due: the hash only, in its transaction. The session version and the links
-    /// are the flow's.
-    pub(crate) async fn change_own_password_in<S>(
-        &self,
-        held: &mut Held<'_, S>,
-        hash: &PasswordHash,
-    ) -> Result<()> {
-        let (id, at) = (held.account().id(), held.locked_at());
-        rows::row_write::write(
-            &held.auth().transaction(),
-            id,
-            &rows::row_write::RowWrite::OwnPassword(hash),
-            at,
-        )
-        .await?;
-        let account = held.account_mut();
-        account.password = Password::Set;
-        Ok(())
-    }
-
     /// Stores a stronger hash of the password that just passed
     /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)), in one
     /// statement outside any transaction. It returns `false` and writes nothing when the hash is

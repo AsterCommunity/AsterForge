@@ -153,6 +153,8 @@ pub enum Write<'a> {
     },
     /// A temporary password: set, a change due.
     TemporaryPassword(&'a PasswordHash),
+    /// The owner's own new password: set, no change due.
+    Password(&'a PasswordHash),
     /// Active or disabled.
     Status(AccountStatus),
     /// Assumed, out of its registration window.

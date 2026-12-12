@@ -1,23 +1,21 @@
 //! Changing your own password (47, 2026-12-10): [`AccountFlows::change_password`].
 
-use crate::accounts::lifecycle::AccountEvent;
 use std::time::Duration;
 
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_utils::net::ClientAddress;
 
 use super::activation::PasswordCheck;
-use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
-use super::policy::PASSWORD_RESET;
+use super::execute::Executed;
+use super::hooks::AccountHooks;
 use super::{AccountFlows, Inner};
 
+use crate::accounts::lifecycle::{self, Decision, Event, Live, State};
 use crate::credentials::{NewPasswordError, NewPasswordHash, PasswordRejected};
 use crate::sessions::{IssuedSession, PasswordChangeProof, Recency, SessionLock, Sessions};
-use crate::stage::{NoAccount, Open, Token};
+use crate::stage::{NoAccount, Open};
 use crate::tokens::TokenLifetimes;
-use crate::verification::VerificationSubject;
 use crate::{AuthConnection, AuthTxn};
 
 /// The answer to [`AccountFlows::change_password`].
@@ -103,16 +101,18 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// Then one transaction under the account's lock (`lock_session` with `Recency::Recent`: the
     /// session is live, still at the version its proof names, and its sign-in recent, else
     /// [`PasswordChange::SignInAgain`]: a change, a reset or a sign-out everywhere since the
-    /// proof refuses it):
+    /// proof refuses it), which carries out the lifecycle's
+    /// [`Event::ChangeOwnPassword`]:
     ///
     /// - the password is set and no change is due;
     /// - the session version moves: every other session of both kinds ends, and every first
     ///   factor waiting for its second; this session is carried over to the new version with a
     ///   new pair ([`PasswordChange::Changed`]);
     /// - the outstanding reset links end (by purpose; an email change's link stays);
-    /// - the "password changed" notice is queued ([`FlowMail::PasswordChanged`]) and the change
-    ///   audited ([`AccountEvent::PasswordChanged`]; the owner acted, so no administrator is
-    ///   named).
+    /// - the "password changed" notice is queued
+    ///   ([`FlowMail::PasswordChanged`](super::FlowMail::PasswordChanged)) and the change audited
+    ///   ([`AccountEvent::PasswordChanged`](crate::accounts::lifecycle::AccountEvent::PasswordChanged);
+    ///   the owner acted, so no administrator is named).
     ///
     /// Second factors and passkeys stay. After the commit the outbox consumer is woken.
     ///
@@ -242,43 +242,30 @@ impl<H: AccountHooks> Inner<H> {
             new,
             lifetimes,
         } = checked;
-        let SessionLock::Held(mut held) = self
+        let SessionLock::Held(held) = self
             .accounts
             .lock_session(auth, proof, Recency::Recent)
             .await?
         else {
             return Ok(None);
         };
-        self.accounts
-            .change_own_password_in(held.held_mut(), new.hash())
-            .await?;
-        let issued = sessions.carry_over_in(&mut held, lifetimes).await?;
-        let token = held.into_held().advance::<Token>();
-        let subject = VerificationSubject::account_of(token.auth())?;
-        self.tokens
-            .revoke_in(token.auth(), &PASSWORD_RESET, &subject)
-            .await?;
-        let account = token.account().clone();
-        let key = fresh_key(AccountEvent::PasswordChanged.as_str())?;
-        let notice = NoticeMail {
-            account: &account,
-            key: &key,
+        let state = State::Live(Live::of(held.held().account(), held.held().locked_at()));
+        let mut event = Event::ChangeOwnPassword { password: new };
+        let transition = match lifecycle::next(state, &mut event) {
+            Decision::Next(transition) => transition,
+            // `lock_session` found the session live, so the account may sign in: a refusal is the
+            // lock's and the lifecycle's rules apart.
+            Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         };
-        self.queue_mail_in(token.auth(), &FlowMail::PasswordChanged(notice), context)
+        let (issued, executed) = self
+            .execute_session_in(held, sessions, lifetimes, transition, context)
             .await?;
-        self.audit_in(
-            token.auth(),
-            &FlowAudit {
-                event: AccountEvent::PasswordChanged,
-                account: AuditedAccount::Live(&account),
-                // The owner acted: no administrator.
-                actor: None,
-                repeat: false,
-                key: &key,
-            },
-            context,
-        )
-        .await?;
+        match executed {
+            Executed::Kept { .. } => {}
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone => {
+                return Err(FlowError::LifecycleMismatch);
+            }
+        }
         Ok(Some(issued))
     }
 }
