@@ -1,6 +1,6 @@
 //! Frozen: creates `aster_forge_audit_logs` and its indexes. A later change is a new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -63,42 +63,30 @@ pub(super) fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .not_null()
                 .default(0),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::ACTION))
-                .string_len(64)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::ENTITY_TYPE))
-                .string_len(64)
-                .not_null(),
-        )
+        .col(short_text(names::ACTION, 64).not_null())
+        .col(short_text(names::ENTITY_TYPE, 64).not_null())
         .col(
             ColumnDef::new(Alias::new(names::ENTITY_ID))
                 .big_integer()
                 .null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::ENTITY_NAME))
-                .string_len(255)
-                .null(),
-        )
-        .col(ColumnDef::new(Alias::new(names::DETAILS)).text().null())
-        .col(
-            ColumnDef::new(Alias::new(names::IP_ADDRESS))
-                .string_len(128)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::USER_AGENT))
-                .string_len(512)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::TRUNCATED))
-                .string_len(255)
-                .null(),
-        )
+        .col(short_text(names::ENTITY_NAME, 255).null())
+        .col(details_column())
+        .col(short_text(names::IP_ADDRESS, 128).null())
+        .col(short_text(names::USER_AGENT, 512).null())
+        .col(short_text(names::TRUNCATED, 255).null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
+        .to_owned()
+}
+
+/// The `details` column: `text` by decision, which the store's 65,535-byte budget fits on every backend.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "audit details stay `text`: the store cuts them to AUDIT_LOG_DETAILS_MAX_BYTES (65,535), which `text` holds on MySQL (#713)"
+)]
+fn details_column() -> ColumnDef {
+    ColumnDef::new(Alias::new(names::DETAILS))
+        .text()
+        .null()
         .to_owned()
 }

@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_external_auth_pending_flows` and its index. A later change is a
 //! new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -37,36 +37,12 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .big_integer()
                 .not_null(),
         )
-        .col(
-            ColumnDef::new(Alias::new(names::IDENTITY_NAMESPACE))
-                .string_len(512)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::SUBJECT))
-                .string_len(255)
-                .not_null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::PROVIDER_EMAIL))
-                .string_len(255)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::DISPLAY_NAME))
-                .string_len(255)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::PREFERRED_USERNAME))
-                .string_len(255)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::RETURN_PATH))
-                .string_len(2048)
-                .not_null(),
-        )
+        .col(short_text(names::IDENTITY_NAMESPACE, 512).not_null())
+        .col(short_text(names::SUBJECT, 255).not_null())
+        .col(short_text(names::PROVIDER_EMAIL, 255).null())
+        .col(short_text(names::DISPLAY_NAME, 255).null())
+        .col(short_text(names::PREFERRED_USERNAME, 255).null())
+        .col(short_text(names::RETURN_PATH, 2048).not_null())
         .col(timestamp(backend, names::CREATED_AT).not_null())
         .col(timestamp(backend, names::EXPIRES_AT).not_null())
         .col(timestamp(backend, names::CONSUMED_AT).null())
