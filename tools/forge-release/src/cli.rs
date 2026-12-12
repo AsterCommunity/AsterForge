@@ -3,6 +3,7 @@
 use crate::{
     checks::{check_workspace, load_workspace, refresh_lockfile, repository_root},
     manifest::ManifestWorkspace,
+    model::RunMode,
     output::{print_plan, print_prepare, print_publish, print_release_issues},
     prepare::{discover, prepare, write_release_manifest},
     publish::{CargoPublisher, publish_release, read_manifest, validate_manifest},
@@ -147,8 +148,13 @@ pub fn run() -> Result<()> {
                 }
                 return Ok(());
             }
-            let result = prepare(&mut manifests, &names, &registry, dry_run)?;
-            if !dry_run {
+            let mode = if dry_run {
+                RunMode::DryRun
+            } else {
+                RunMode::Apply
+            };
+            let result = prepare(&mut manifests, &names, &registry, mode)?;
+            if mode == RunMode::Apply {
                 refresh_lockfile(&root).context(
                     "dependency edits are present; fix Cargo resolution and rerun prepare",
                 )?;
@@ -181,8 +187,12 @@ pub fn run() -> Result<()> {
             let manifest = read_manifest(&root.join("release-plan.json"))?;
             let registry = CratesIoRegistry::new("https://crates.io/api/v1/crates")?;
             let mut publisher = CargoPublisher::new(&root);
-            let outcomes =
-                publish_release(&workspace, &manifest, &registry, &mut publisher, !dry_run)?;
+            let mode = if dry_run {
+                RunMode::DryRun
+            } else {
+                RunMode::Apply
+            };
+            let outcomes = publish_release(&workspace, &manifest, &registry, &mut publisher, mode)?;
             match format {
                 OutputFormat::Json => println!("{}", serde_json::to_string_pretty(&outcomes)?),
                 OutputFormat::Text => print_publish(&outcomes),

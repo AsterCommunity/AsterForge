@@ -261,8 +261,8 @@ async fn check() {
     assert!(matches!(output.status, Err(ProcessFailure::Spawn(_))));
     assert!(!output.started);
 
-    check_tree_shutdown(false).await;
-    check_tree_shutdown(true).await;
+    check_tree_shutdown(Shutdown::Cancelled).await;
+    check_tree_shutdown(Shutdown::TimedOut).await;
     check_orphan_exit().await;
     check_dropped_future().await;
 }
@@ -389,15 +389,21 @@ async fn check_dropped_future() {
     wait_until_dead(pid).await;
 }
 
-async fn check_tree_shutdown(timeout: bool) {
+/// What ends a run whose process tree is still alive.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shutdown {
+    Cancelled,
+    TimedOut,
+}
+
+async fn check_tree_shutdown(shutdown: Shutdown) {
     let token = CancellationToken::new();
     let (ready, received) = tokio::sync::oneshot::channel();
     let state = Mutex::new((Vec::new(), Some(ready)));
     let mut tree = spec("tree");
-    tree.timeout = if timeout {
-        Duration::from_secs(3)
-    } else {
-        Duration::from_secs(30)
+    tree.timeout = match shutdown {
+        Shutdown::TimedOut => Duration::from_secs(3),
+        Shutdown::Cancelled => Duration::from_secs(30),
     };
     let running = run(tree, &token, |stream, bytes| {
         if stream != ProcessStream::Stdout {
@@ -412,13 +418,13 @@ async fn check_tree_shutdown(timeout: bool) {
         ready = tokio::time::timeout(Duration::from_secs(10), received) => ready.expect("tree fixture did not become ready").expect("tree readiness sender was dropped"),
     };
     assert!(process_alive(pid));
-    if !timeout {
+    if shutdown == Shutdown::Cancelled {
         token.cancel();
     }
     let output = running.await;
     assert!(
-        matches!(output.status, Err(ProcessFailure::Cancelled) if !timeout)
-            || matches!(output.status, Err(ProcessFailure::TimedOut) if timeout)
+        matches!(output.status, Err(ProcessFailure::Cancelled) if shutdown == Shutdown::Cancelled)
+            || matches!(output.status, Err(ProcessFailure::TimedOut) if shutdown == Shutdown::TimedOut)
     );
     assert!(output.started);
     assert!(

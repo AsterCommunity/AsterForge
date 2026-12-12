@@ -2167,6 +2167,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **XML options take enums, not `bool` (breaking, `aster_forge_xml`, #687)** — `ParseOptions`'s
+  `trim_whitespace: bool` field and setter become `whitespace: Whitespace` and
+  `ParseOptions::whitespace(Whitespace::{Kept, Trimmed})` (default `Kept`), and `XmlWriteOptions`'s
+  `write_document_declaration: bool` becomes `document_declaration: DocumentDeclaration` with
+  `XmlWriteOptions::document_declaration(DocumentDeclaration::{Omitted, Written})` (default
+  `Omitted`). Both enums are at the crate root. Write `.whitespace(Whitespace::Trimmed)` where
+  `.trim_whitespace(true)` stood and `.document_declaration(DocumentDeclaration::Written)` where
+  `.write_document_declaration(true)` stood.
 - **The product-implemented task traits are gone (breaking, `aster_forge_tasks`, #695)** —
   replaced by the API above, with no shims: `ClaimedTaskExecutionStore`,
   `ClaimedTaskExecutionConfig`, `process_claimed_task`, `run_claimed_task_batch_with_store`,

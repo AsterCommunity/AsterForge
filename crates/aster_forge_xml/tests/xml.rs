@@ -5,7 +5,7 @@
 use std::io::{self, Cursor, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, NodeRef, OwnedDocument, ParseOptions, XmlError, XmlSafetyError,
+    BorrowedDocument, NodeRef, OwnedDocument, ParseOptions, Whitespace, XmlError, XmlSafetyError,
     XmlSafetyPolicy, XmlSyntaxProblem, is_valid_xml_local_name, validate_xml_input,
     xml_root_local_name,
 };
@@ -421,7 +421,7 @@ fn trim_whitespace_is_explicit_and_source_backed_when_possible() {
     let input = b"<root>  before <child/> after  </root>";
     let document = BorrowedDocument::parse_with_options(
         input.as_slice(),
-        &ParseOptions::new().trim_whitespace(true),
+        &ParseOptions::new().whitespace(Whitespace::Trimmed),
     )
     .expect("trimmed document");
     let nodes: Vec<_> = document.root().children().collect();
@@ -440,7 +440,7 @@ fn trim_whitespace_counts_original_decoded_text_against_the_limit() {
     };
     let options = ParseOptions::new()
         .safety_policy(policy)
-        .trim_whitespace(true);
+        .whitespace(Whitespace::Trimmed);
 
     assert_eq!(
         validate_xml_input(input, policy),

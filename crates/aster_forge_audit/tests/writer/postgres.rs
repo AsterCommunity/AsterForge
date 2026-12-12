@@ -33,8 +33,8 @@ async fn postgres_audit_writer_contract() {
         match case {
             "persistence" => persistence_contract(&db).await,
             "failure" => invalid_batch_contract(&db).await,
-            "runtime" => runtime_contract(db.clone(), false).await,
-            "runtime_failure" => runtime_contract(db.clone(), true).await,
+            "runtime" => runtime_contract(db.clone(), Drain::Succeeds).await,
+            "runtime_failure" => runtime_contract(db.clone(), Drain::Fails).await,
             "runtime_service_panic" => panic_cleanup_contract(db.clone(), "service").await,
             "runtime_cancel_panic" => cancellation_panic_cleanup_contract(db.clone()).await,
             "constraint" => postgres_constraint_failure(&db).await,

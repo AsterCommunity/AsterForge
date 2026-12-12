@@ -95,9 +95,10 @@ impl fmt::Debug for MailRuntimeSettings {
             .field("smtp_host", smtp_host)
             .field("smtp_port", &smtp_port.get::<u16>())
             .field("smtp_username", smtp_username)
+            // Whether a password is configured is useful to see, the password is not.
             .field(
                 "smtp_password",
-                &Redacted::presence(!smtp_password.trim().is_empty()),
+                &(!smtp_password.trim().is_empty()).then_some(Redacted),
             )
             .field("from_address", from_address)
             .field("from_name", from_name)

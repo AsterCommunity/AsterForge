@@ -2,7 +2,8 @@
 use std::io::{self, Write};
 
 use aster_forge_xml::{
-    BorrowedDocument, XmlError, XmlSafetyError, XmlStreamWriter, XmlWriteAttribute, XmlWriteOptions,
+    BorrowedDocument, DocumentDeclaration, XmlError, XmlSafetyError, XmlStreamWriter,
+    XmlWriteAttribute, XmlWriteOptions,
 };
 
 fn finish(writer: XmlStreamWriter<Vec<u8>>) -> Vec<u8> {
@@ -108,7 +109,7 @@ fn escapes_attribute_and_text_values_once() {
 
 #[test]
 fn writes_declaration_cdata_comment_processing_instruction_and_empty_root() {
-    let options = XmlWriteOptions::new().write_document_declaration(true);
+    let options = XmlWriteOptions::new().document_declaration(DocumentDeclaration::Written);
     let mut writer = XmlStreamWriter::with_options(Vec::new(), options).expect("writer");
     writer.comment("before").expect("comment");
     writer
