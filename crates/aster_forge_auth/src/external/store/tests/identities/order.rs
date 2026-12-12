@@ -11,18 +11,20 @@ use aster_forge_db::testing::lock_wait::short_lock_waits;
 
 use super::*;
 
-/// Deleting alice's identities (`a1`, `a2`) and GitHub's (`a1`, `b1`) share `a1`, the lowest id.
-/// While a holder has it, both deletes wait for it, and neither holds another row: `a2` and `b1`
-/// lock at once from a third transaction. Once the holder is gone both finish, without a
-/// deadlock, and only carol's identity is left. `PostgreSQL` and `MySQL` only: on `SQLite` a held
-/// write lock blocks every writer.
+/// Deleting alice's identities (`a2`, then `a1`) and GitHub's (`b1`, then `a1`) share `a1`, the
+/// highest id. While a holder has it, each delete takes its own lower row and then waits for
+/// `a1`, and neither holds a row it does not delete: carol's `c1`, between them in key order,
+/// locks at once from a third transaction (a statement that scanned the table, as `MySQL` does
+/// for a predicate over a small table, would hold it). Once the holder is gone both finish,
+/// without a deadlock, and only carol's identity is left. `PostgreSQL` and `MySQL` only: on
+/// `SQLite` a held write lock blocks every writer.
 pub(super) async fn identity_deletes_queue_in_key_order(backend: Backend) {
     let (database, db) = backend.open().await;
     let (store, _) = stores(&db, SecondsClock::at(T0)).await;
+    linked(&db, &store, ALICE, MIRROR, (ISSUER, "a2")).await;
+    linked(&db, &store, BOB, GITHUB, (ISSUER, "b1")).await;
+    let carols = linked(&db, &store, CAROL, MIRROR, (ISSUER, "c1")).await;
     let shared = linked(&db, &store, ALICE, GITHUB, (ISSUER, "a1")).await;
-    let alices = linked(&db, &store, ALICE, MIRROR, (ISSUER, "a2")).await;
-    let bobs = linked(&db, &store, BOB, GITHUB, (ISSUER, "b1")).await;
-    linked(&db, &store, CAROL, MIRROR, (ISSUER, "c1")).await;
     let accounts = accounts_of(&db).await;
     let mut connections = independent_connections(&database, 4).await;
     let (holder_db, account_db, provider_db, probe_db) = (
@@ -88,18 +90,18 @@ pub(super) async fn identity_deletes_queue_in_key_order(backend: Backend) {
     )
     .await;
 
-    // Neither waiting delete holds the row only it deletes.
+    // Neither waiting delete holds a row it does not delete.
     short_lock_waits(&probe_db).await.expect("short lock waits");
     with_transaction(&probe_db, async |txn| {
         txn.execute_sql(&format!(
-            "SELECT id FROM {TABLE} WHERE id IN ({}, {}) FOR UPDATE",
-            alices.id, bobs.id
+            "SELECT id FROM {TABLE} WHERE id = {} FOR UPDATE",
+            carols.id
         ))
         .await
         .map_err(aster_forge_db::DbError::from)
     })
     .await
-    .expect("a2 and b1 are free while both deletes wait");
+    .expect("c1 is free while both deletes wait");
 
     aster_forge_db::transaction::rollback(holding)
         .await
