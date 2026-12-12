@@ -340,6 +340,8 @@ async fn contract(backend: Backend) {
     counts_at_their_bounds(backend).await;
     retention_deletes_strictly_older_rows(backend).await;
     retention_deletes_in_bounded_batches(backend).await;
+    #[cfg(feature = "tasks")]
+    upkeep::the_audit_upkeep_deletes_rows_past_the_retention(backend).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
         retention_skips_a_held_row(backend).await;
@@ -473,6 +475,9 @@ mod limits;
 mod pages;
 #[path = "audit_table/startup.rs"]
 mod startup;
+#[cfg(feature = "tasks")]
+#[path = "audit_table/upkeep.rs"]
+mod upkeep;
 
 use adoption::{
     adoption_moves_rows_and_ids, adoption_on_a_fresh_install, adoption_refuses_a_taken_legacy_key,
