@@ -2270,6 +2270,49 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
     `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
 
+- **Forge owns the browser session's transport (breaking, `aster_forge_auth`,
+  `aster_forge_middleware`, #734, #732)** — `aster_forge_auth::browser::BrowserSessions` sets and
+  reads a browser session's `<prefix>-access`, `<prefix>-refresh` (`HttpOnly`) and `<prefix>-csrf`
+  (readable by the page) cookies, each living its token's remaining lifetime, a fresh CSRF token
+  with every pair. `authenticate(&BrowserRequest)` answers `BrowserAuth::{Cookie, Bearer,
+  Anonymous, Refused(BrowserRefusal)}`: the access cookie wins over `Authorization: Bearer`, and
+  with the cookie an unsafe method passes only from a trusted source with the double-submit token
+  (`BrowserRefusal::{CsrfMissing, CsrfInvalid, UntrustedSource, MalformedSource}`, answer `403`).
+  `refresh` reads the refresh cookie only (a refresh token in a request body is no longer an
+  entry), always after the source and token checks, and clears the cookies on a refusal.
+  `sign_out` revokes the session the access cookie names or, the access token expired, the one the
+  refresh cookie names (#732), and clears the cookies; `check_source` covers unsafe requests no
+  session authenticates (a sign-in form). `CookieTransport` is built for each request,
+  `CookieTransport::for_request(&request_origin, &public_origins, CookiePrefix::new(prefix)?)`,
+  and the request reads and sets every Forge cookie with it, decided by host: a request at a
+  configured public origin's host takes that origin's scheme (`PublicSiteOrigins::scheme_for`), so
+  an `https` origin keeps `__Host-` and `Secure` even behind a TLS-terminating proxy outside the
+  trusted list; any other request (a fresh install's too) takes its own scheme (its
+  `RequestOrigin`, a trusted proxy's `X-Forwarded-Proto`); one install served over an HTTPS and a
+  LAN HTTP origin gives each request its own. It is not the listener's
+  `aster_forge_utils::net::Scheme`. Every Forge cookie (the external sign-in's and the pending
+  sign-in's too) is named with the product's prefix, since cookies do not isolate by port; the
+  source check trusts the configured public origins, or on a fresh install the request's own origin
+  (the new `RequestOrigin::is`, `RequestOrigin::scheme`, `PublicSiteOrigins::contains` and
+  `PublicSiteOrigins::scheme_for` in
+  `aster_forge_utils`), and `BrowserSessions::new(sessions, public_origins, prefix)` replaces the
+  policy struct: `BrowserRequest` carries the request's `RequestOrigin`, and the product renders
+  the answers with `BrowserSessions::transport(&request)` (the CSRF cookie's name for the page:
+  `BrowserSessions::csrf_cookie_name(&request)`). A `RequestOrigin` keeps the
+  connection's (or trusted proxy's) scheme when the `Host` is missing or unparsable;
+  `response_headers` adds `Cache-Control: no-store` (`NO_STORE`) to every response carrying them.
+  Over plain HTTP the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are
+  the same. The CORS middleware's same-origin pass is the new
+  `RuntimeCorsPolicy::public_origins` (the product's public origins setting; with none configured
+  the policy decides every request), never the request's `Host`: a DNS-rebinding page sends a
+  matching `Origin` and `Host`. `RuntimeCorsConfig::request_origin` is removed; every
+  `RuntimeCorsPolicy` literal gains the field.
+  `aster_forge_middleware::csrf` and its Actix and Axum adapters are removed: the source
+  check (`RequestSourceMode`) moved into `aster_forge_auth::browser` (`OwnOrigin` is gone), and products
+  call `BrowserSessions` instead of `ensure_double_submit_token`, `ensure_request_source_allowed`
+  or `CsrfConfig`. **Users sign in once after the upgrade**: the old cookie names and the refresh
+  cookie's old path (`Path=/` now, which `__Host-` requires) are simply ignored.
+
 - **Forge's retention and expiry cleanups are its upkeep's (breaking, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — `AuditLogStore::delete_expired`,
   `MailOutboxStore::delete_expired`, `VerificationTokenStore::delete_expired` and

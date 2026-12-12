@@ -78,6 +78,7 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
                     ]),
                     allow_credentials: false,
                     max_age_secs: 60,
+                    public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
                 }))
             },
             |_| false,
@@ -165,6 +166,7 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
                 ]),
                 allow_credentials: false,
                 max_age_secs: 60,
+                public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
             }))
         },
         |_| false,

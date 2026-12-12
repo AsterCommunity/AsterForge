@@ -1,7 +1,7 @@
 //! The login callback: taken once, and only in the browser that started it.
 
 use super::*;
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::CookieHeaders;
 
 /// A callback is taken once, and only in a browser that started it.
 pub(super) async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
@@ -37,7 +37,10 @@ pub(super) async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
             let answered = flows
                 .begin_callback(
                     &state,
-                    CookieHeaders::new(&[cookie_header(proofs).as_str()], CookieTransport::Https),
+                    CookieHeaders::new(
+                        &[cookie_header(proofs).as_str()],
+                        crate::cookies::tests::https(),
+                    ),
                 )
                 .await
                 .expect("callback");

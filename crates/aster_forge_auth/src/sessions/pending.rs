@@ -15,7 +15,7 @@ use sea_orm::{ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter a
 use sea_orm::{QueryOrder as _, QuerySelect as _, Set};
 
 use crate::accounts::entity::pending_sign_in as entity;
-use crate::cookies::{CookieHeaders, CookieIntent, CookieKind};
+use crate::cookies::{CookieHeaders, CookieIntent, CookieKind, Reach};
 
 /// How long a sign-in waits for its second factor after the first passed.
 pub const PENDING_SIGN_IN_LIFETIME: Duration = Duration::from_mins(5);
@@ -28,8 +28,7 @@ pub const PENDING_SIGN_INS_KEPT: usize = 5;
 
 /// The pending sign-in's browser cookie: one per sign-in waiting, living
 /// [`PENDING_SIGN_IN_LIFETIME`], named after the sign-in's id.
-pub(crate) const PENDING_SIGN_IN: CookieKind =
-    CookieKind::new("pending-sign-in", PENDING_SIGN_IN_LIFETIME);
+pub(crate) const PENDING_SIGN_IN: CookieKind = CookieKind::new("pending-sign-in", Reach::Server);
 
 /// A sign-in waiting for its second factor (`SignInDecision::SecondFactorNeeded`, feature
 /// `mfa`): its id, for the product's extras row, and the cookie that carries its token
@@ -57,7 +56,7 @@ impl PendingToken {
     /// ([`Sessions::find_pending`](super::Sessions::find_pending)).
     #[must_use]
     pub fn cookie(&self) -> CookieIntent {
-        PENDING_SIGN_IN.set(&self.id, &self.token)
+        PENDING_SIGN_IN.set(Some(&self.id), &self.token, PENDING_SIGN_IN_LIFETIME)
     }
 }
 

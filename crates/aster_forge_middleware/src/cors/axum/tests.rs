@@ -19,6 +19,7 @@ fn policy(origins: CorsAllowedOrigins) -> RuntimeCorsPolicy {
         allowed_origins: origins,
         allow_credentials: false,
         max_age_secs: 600,
+        public_origins: aster_forge_utils::url::PublicSiteOrigins::default(),
     }
 }
 fn config(policy: RuntimeCorsPolicy) -> RuntimeCorsConfig {
@@ -282,19 +283,33 @@ async fn additional_scheme_requires_an_exact_full_origin_match() {
     );
 }
 
-#[tokio::test]
-async fn same_origin_bypass_requires_a_product_trusted_origin_resolver() {
-    let response = send(
-        app(listed()),
-        request("GET", "https://evil.example.com")
-            .header("host", "evil.example.com")
-            .header("x-forwarded-proto", "https"),
+/// The origin the client-address middleware resolves for a request to `host` over HTTP.
+fn origin_of(host: &str) -> aster_forge_utils::url::RequestOrigin {
+    aster_forge_utils::net::TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        aster_forge_utils::net::OriginFields {
+            scheme: aster_forge_utils::net::Scheme::Http,
+            host: Some(host),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
     )
-    .await;
-    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn same_origin_bypass_is_the_configured_public_origins_only() {
+    let with_site = || {
+        config(RuntimeCorsPolicy {
+            public_origins: r#"["http://api.example.com"]"#.parse().unwrap(),
+            ..policy(CorsAllowedOrigins::List(vec![
+                "https://panel.example.com".into(),
+            ]))
+        })
+    };
+    // A configured public origin passes without a policy match, and gets no CORS headers.
     let response = send(
-        app(listed().request_origin(|_| Ok(Some("https://api.example.com".into())))),
-        request("GET", "https://api.example.com"),
+        app(with_site()),
+        request("GET", "http://api.example.com").header("host", "api.example.com"),
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -303,6 +318,25 @@ async fn same_origin_bypass_requires_a_product_trusted_origin_resolver() {
             .headers()
             .contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN)
     );
+    // DNS rebinding: the attacker's page sends a matching `Origin` and `Host`, and the
+    // client-address middleware resolves that same origin. Neither counts.
+    let rebinding = "http://rebind.attacker:8080";
+    let response = send(
+        app(with_site()).layer(axum::Extension(origin_of("rebind.attacker:8080"))),
+        request("GET", rebinding)
+            .header("host", "rebind.attacker:8080")
+            .header("x-forwarded-host", "rebind.attacker:8080"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    // No public origin configured: the bypass is off and the policy decides, the request's own
+    // origin included.
+    let response = send(
+        app(listed()).layer(axum::Extension(origin_of("api.example.com"))),
+        request("GET", "http://api.example.com").header("host", "api.example.com"),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
 }
 
 #[tokio::test]
@@ -395,16 +429,6 @@ async fn product_policy_resolver_errors_are_returned_unchanged() {
     let response = send(app(config), request("GET", "https://panel.example.com")).await;
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body(response).await, "policy unavailable");
-}
-
-#[tokio::test]
-async fn product_origin_resolver_failure_is_returned_unchanged() {
-    let config = listed().request_origin(|_| {
-        Err((StatusCode::SERVICE_UNAVAILABLE, "origin unavailable").into_response())
-    });
-    let response = send(app(config), request("GET", "https://panel.example.com")).await;
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body(response).await, "origin unavailable");
 }
 
 #[tokio::test]
