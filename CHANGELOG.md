@@ -155,8 +155,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   requests cancellation and retries in the product's transaction (`cancel_in`, `retry_in`),
   finds and lists tasks (`CursorPage<TaskEntry, IdCursor>`, newest first, the total read in the
   page's snapshot, an undecodable row in its place), purges finished tasks by the same
-  `TaskFilter`, and wakes its consumers after the product's commit (`wake`; a missed wake costs
-  one poll interval). `TaskQueue::consumers(TaskRunConfig, impl TaskLaneSettings)` builds one
+  `TaskFilter`, and wakes its consumers after the product's commit (`wake`, this process's
+  consumers only; a missed wake costs latency up to the idle poll interval, never correctness).
+  Transitions Forge commits itself (a requeue, a release) wake them through the lifecycle's
+  `TaskNotify`. `TaskQueue::consumers(TaskRunConfig, impl TaskLaneSettings)` builds one
   consumer per lane on the consumer runner, reading the lane's limits and poll intervals on each
   poll, and refuses wiring mistakes. A running handler holds `TaskContext` (`ensure_active`,
   `stop_requested`, `sleep_or_stop`, `progress`, `save_state`, `rename`, `fence_in`,
@@ -166,8 +168,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   requeues the task after the retry delay, and once the attempts are spent sets it aside
   (`quarantined_at`, `quarantined_for = 'finish'`), never running the hook again. A
   cancellation, of a queued task too, is finished by a consumer: a queued task's request is
-  `Canceling`, claimable at once. Tasks run at least once. `TaskMetricsRecorder` receives
-  handler, transition and backlog measurements; `aster_forge_metrics::TaskQueueMetrics`
+  `Canceling`, claimable at once, and one consumer per queue finishes cancellations outside every
+  lane's quota (a paused or full lane does not keep a task `Canceling`). A heartbeat renews the
+  lease until the handler returns, whatever stop it was told, so no second worker runs a task
+  beside a handler that has not stopped. The finishing transaction runs again after a deadlock,
+  a serialization failure or a hook error the kind classifies as automatic, before anything
+  counts; a panic in `on_finished_in` counts as a failed finish (code `panic`). An operator's
+  retry readmits a task set aside (`TaskEvent::Readmit`: the mark lifted, attempts reset). Tasks
+  run at least once. `TaskMetricsRecorder` receives
+  handler, transition, lease takeover and backlog measurements; `aster_forge_metrics::TaskQueueMetrics`
   (feature `tasks`) records them on the `aster.task.*` instruments.
 - **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
   `aster_forge_utils`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
@@ -2169,7 +2178,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `ErasedBackgroundTaskSpec`, `TaskSpecAdapter`, `TaskProcessFuture`, `decode_payload_as`,
   `decode_result_as`, `serialize_payload`, `serialize_result`, `TaskLease`, `TaskLeaseGuard`,
   `TaskExecutionContext`, `drain_dispatcher` (tests use `TaskConsumers::run_due`),
-  `task_token_temp_dir`, `prepare_task_temp_dir`, `cleanup_task_temp_dir_for_lease`,
+  `task_token_temp_dir`, `prepare_task_temp_dir`, `cleanup_task_temp_dir_for_lease` (`task_temp_dir` and
+  `cleanup_task_temp_dir_for_task` take a `&Path`),
   `TaskCodecStep` and the `TaskCoreError` variants only they returned. `TaskLifecycleState` is
   `TaskStatus`. A cancellation of a queued task is no longer finished in the request's
   transaction: `CancelOutcome::Canceled` is gone, and the consumer finishes it. A manual retry
