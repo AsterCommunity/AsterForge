@@ -19,9 +19,13 @@ use aster_forge_crypto::{
 };
 
 use super::*;
+use aster_forge_db::testing::interleave::{Scenario, ScenarioTask};
 use aster_forge_utils::time::ManualClock;
 
-use crate::credentials::{AttemptBucket, LoginBackoffPolicy, PasswordHashConcurrency};
+use crate::credentials::{
+    AttemptBucket, LoginBackoffPolicy, PasswordHashConcurrency, PasswordHashVerification,
+    PasswordWorkError,
+};
 
 /// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
 pub(super) fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
@@ -76,31 +80,43 @@ impl CredentialAccount for Account {
 /// queue). A machine slower than that can only make a path that takes no permit count 1, a
 /// failure to look into; it never makes a second queueing pass unseen.
 async fn permits<T>(hasher: &PasswordHashRuntime, job: impl Future<Output = T>) -> (T, usize) {
-    let budget = hasher.budget_for_tests();
-    assert_eq!(budget.available_permits(), 1, "a budget of one permit");
-    let held = Arc::clone(&budget).acquire_owned().await.unwrap();
+    let scenario = Scenario::new();
+    let acquired = scenario.arm(PERMIT_ACQUIRED).unwrap();
+    // The budget, full: a job parked with the permit.
+    let holder = hold(&scenario, hasher);
+    let held = acquired.reached().await.unwrap();
     let mut job = std::pin::pin!(job);
     if let Ok(output) = tokio::time::timeout(Duration::from_millis(200), &mut job).await {
-        drop(held);
+        held.release();
+        let _ = holder.join().await;
         return (output, 0);
     }
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
-    let behind = tokio::spawn({
-        let budget = Arc::clone(&budget);
-        async move {
-            let _kept = budget.acquire_owned().await.unwrap();
-            let _ = released.await;
-        }
-    });
-    // The waiter queues behind the job (the semaphore is first in, first out).
+    // The waiter queues behind the job (the semaphore is first in, first out); parked once it
+    // has the permit, it keeps it.
+    let behind = hold(&scenario, hasher);
     tokio::time::sleep(Duration::from_millis(50)).await;
-    drop(held);
+    held.release();
     let output = tokio::time::timeout(Duration::from_secs(10), job)
         .await
         .expect("the job queued for the budget a second time");
-    let _ = release.send(());
-    behind.await.unwrap();
+    acquired.reached().await.unwrap().release();
+    let _ = (holder.join().await, behind.join().await);
     (output, 1)
+}
+
+/// The pause point right after the hash budget's permit is acquired.
+const PERMIT_ACQUIRED: &str = "password_hash.permit_acquired";
+
+/// A job of `hasher`'s in `scenario`, which takes the permit and stops at [`PERMIT_ACQUIRED`]
+/// (its verification then fails: the hash is no hash).
+fn hold(
+    scenario: &Scenario,
+    hasher: &PasswordHashRuntime,
+) -> ScenarioTask<Result<PasswordHashVerification, PasswordWorkError>> {
+    let hasher = hasher.clone();
+    scenario.spawn("holder", async move {
+        hasher.verify_password("password", "no hash").await
+    })
 }
 
 struct Fixture {

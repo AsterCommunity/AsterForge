@@ -11,8 +11,10 @@ async fn rejections_back_off_and_backed_off_attempts_do_no_work_and_are_not_reco
             assert!(rejected(&fixture.verify(identifier, "wrong").await).is_some());
         }
         let lookups = fixture.lookups();
-        let budget = fixture.verifier.hasher.budget_for_tests();
-        let permit = Arc::clone(&budget).acquire_owned().await.unwrap();
+        let scenario = Scenario::new();
+        let acquired = scenario.arm(PERMIT_ACQUIRED).unwrap();
+        let holder = hold(&scenario, &fixture.verifier.hasher);
+        let held = acquired.reached().await.unwrap();
         for _ in 0..3 {
             // Even the right password: nothing is looked up or hashed (the
             // budget is held), and the deadline is not extended.
@@ -23,7 +25,8 @@ async fn rejections_back_off_and_backed_off_attempts_do_no_work_and_are_not_reco
                 }
             ));
         }
-        drop(permit);
+        held.release();
+        let _ = holder.join().await;
         assert_eq!(fixture.lookups(), lookups);
     }
     // Other sources and identifiers are unaffected.
@@ -272,8 +275,10 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
             .await
             .unwrap();
         let fixture = Arc::new(fixture);
-        let budget = fixture.verifier.hasher.budget_for_tests();
-        let permit = Arc::clone(&budget).acquire_owned().await.unwrap();
+        let scenario = Scenario::new();
+        let acquired = scenario.arm(PERMIT_ACQUIRED).unwrap();
+        let holder = hold(&scenario, &fixture.verifier.hasher);
+        let held = acquired.reached().await.unwrap();
 
         let queued = tokio::spawn({
             let fixture = Arc::clone(&fixture);
@@ -284,7 +289,8 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
         for _ in 0..3 {
             let _ = fixture.verifier.backoff().record_failure(&key).await;
         }
-        drop(permit);
+        held.release();
+        let _ = holder.join().await;
         assert!(
             matches!(
                 queued.await.unwrap(),
