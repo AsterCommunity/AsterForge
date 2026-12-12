@@ -2133,6 +2133,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **A lease renewal answers with `FencedWrite` (breaking, `aster_forge_runtime`, `aster_forge_tasks`,
+  #687)** — `RuntimeLeaseStore::renew` and `RuntimeLeaseDbStore::renew` return
+  `FencedWrite::{Applied, Fenced}` instead of whether ownership was still held. A store double
+  returns `Ok(FencedWrite::Fenced)` after a release where it returned `Ok(false)`.
+  `aster_forge_tasks::TaskHeartbeatOutcome` loses `From<bool>`: a product heartbeat store names
+  the outcome (`Renewed` or `Lost`).
+
 - **One public Basic credentials parser and challenge (breaking, `aster_forge_middleware`, #738)** —
   `basic_auth::actix::BasicCredentials::parse(headers)` (exactly one header, a case-insensitive
   scheme, the 8 KiB header and field caps, no control characters; `username()`, `password()`,

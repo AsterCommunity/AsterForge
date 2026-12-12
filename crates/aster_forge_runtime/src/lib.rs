@@ -80,9 +80,9 @@ pub use lease::store::{
 #[cfg(feature = "store")]
 pub use lease::supervisor::run_runtime_lease_supervisor;
 pub use lease::supervisor::{
-    DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL, DEFAULT_RUNTIME_LEASE_TTL, RuntimeLeaseAcquire,
-    RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence, RuntimeLeaseHealth,
-    RuntimeLeaseOwner, runtime_lease_expires_at,
+    DEFAULT_RUNTIME_LEASE_RETRY_INTERVAL, DEFAULT_RUNTIME_LEASE_TTL, FencedWrite,
+    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
+    RuntimeLeaseHealth, RuntimeLeaseOwner, runtime_lease_expires_at,
 };
 pub use lifecycle::{
     AsterRuntime, AsterRuntimeBuilder, AsterRuntimeComponent, AsterRuntimeError,
