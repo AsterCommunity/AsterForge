@@ -7,6 +7,10 @@ license = "MIT OR Apache-2.0"
 description = "Repository-local Forge release preparation and publication"
 publish = false
 
+[lints.clippy]
+# A `bool` parameter becomes an enum (#687); `max-fn-params-bools = 0` in clippy.toml.
+fn_params_excessive_bools = "warn"
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

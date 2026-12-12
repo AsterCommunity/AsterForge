@@ -2270,6 +2270,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `issue_code_in`/`consume_code_in`, `find_pending` and `PendingVerification` are removed, and
   `accounts` or `external` alone build links only. Product adoption: none; neither AsterDrive
   nor AsterYggdrasil calls the store.
+- **Bool returns and fields with domain meaning become enums (breaking, `aster_forge_auth`, #687)**:
+  - `AccountStore::rehash` returns `accounts::Rehash::{Stored, Stale}` (was `bool`). `Stale` is
+    what `false` meant: nothing written, because the hash is no longer the one the login was read
+    with (the password changed or was removed, the account was deleted), or the login had none.
+  - `LinkDescription.email` is `external::sign_in::ReportedAddress::{None, NoOtherAccount(String),
+    AnotherAccount(String)}`, replacing `email: Option<String>` with `address_has_another_account:
+    bool`, whose "no address but another account" could not happen. An address that doesn't parse
+    is `NoOtherAccount`: no account can have it.
+  - `tools/forge-release` (outside the workspace) refuses `bool` parameters too:
+    `max-fn-params-bools = 0` in its `clippy.toml` and `fn_params_excessive_bools = "warn"` in its
+    `Cargo.toml`.
+  - Product adoption: a `rehash` caller matches `Rehash` (or ignores it); the link page matches
+    `ReportedAddress` where it read the two fields.
 - **auth's public surface: test-only items out of production files, pages as `CursorPage`, enums for
   bool parameters (breaking, `aster_forge_auth`, #612, #728, #687)**:
   - Pages: `ExternalIdentityStore::list_for_account` returns
