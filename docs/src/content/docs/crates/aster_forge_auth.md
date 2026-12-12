@@ -1110,7 +1110,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| any live | → Deleted(Reserved); sessions Delete; second factors removed; allowances cleared; links [All]; hooks [RemoveCredentials, AccountDeleted]; audit admin_deleted; end MarkDeleted { release_name: false } |
+| any live | → Deleted(Reserved); sessions Delete; second factors removed; allowances cleared; links [All]; hooks [RemoveCredentials, AccountDeleted]; audit admin_deleted; end MarkDeleted(Reserved) |
 
 #### Delete, the name released
 
@@ -1119,7 +1119,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| any live | → Deleted(Released); sessions Delete; second factors removed; allowances cleared; links [All]; hooks [RemoveCredentials, AccountDeleted]; audit admin_deleted; end MarkDeleted { release_name: true } |
+| any live | → Deleted(Released); sessions Delete; second factors removed; allowances cleared; links [All]; hooks [RemoveCredentials, AccountDeleted]; audit admin_deleted; end MarkDeleted(Released) |
 
 #### Delete, declined by the product
 

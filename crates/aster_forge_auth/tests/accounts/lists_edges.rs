@@ -130,6 +130,20 @@ async fn deleted_and_labels_set_aside(
         ),
         "{entries:?}"
     );
+    // And within one page.
+    let whole = store
+        .page_deleted(2, None)
+        .await
+        .expect("both deleted rows in one page");
+    assert!(
+        matches!(
+            whole.items.as_slice(),
+            [DeletedEntry::Unreadable(row), DeletedEntry::Account(account)]
+                if *row == broken && account.id() == accounts[0].id()
+        ),
+        "{:?}",
+        whole.items
+    );
 
     execute(
         db,
