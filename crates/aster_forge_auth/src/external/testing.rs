@@ -4,6 +4,11 @@
 //! `database-container-tests`), the migrated stores, the accounts identities belong to, and
 //! hand-set clocks.
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::sync::Arc;
 
 use crate::accounts::{AccountLock, AccountStore, Held};

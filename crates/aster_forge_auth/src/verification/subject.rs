@@ -75,7 +75,7 @@ impl VerificationSubject {
     /// A Forge flow (an external sign-in's pending flow), by the SHA-256 digest of its token.
     #[must_use]
     pub fn flow(digest: &[u8; 32]) -> Self {
-        let mut subject = String::with_capacity(FLOW_PREFIX.len() + 64);
+        let mut subject = String::with_capacity(FLOW_PREFIX.len().saturating_add(64));
         subject.push_str(FLOW_PREFIX);
         subject.push_str(&aster_forge_crypto::bytes_to_hex(digest));
         Self(subject)

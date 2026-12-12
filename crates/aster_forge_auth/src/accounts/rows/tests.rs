@@ -2,6 +2,8 @@
 //! backend (schema equals entity). These need the private entity, so they live beside it; the
 //! store and the startup contract are tested through the public API in `tests/accounts.rs`.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use aster_forge_db::schema::{ForgeStore, TableSpec};
 
 use aster_forge_db_migration::testing::{
