@@ -342,7 +342,8 @@ impl<P: std::fmt::Debug> std::fmt::Debug for CredentialVerifier<P> {
 /// product's rule)
 /// (`CredentialVerifier::hash_new_password`, feature `flows`): the only kind of hash an
 /// account's password is set to (a registration, an administrator's new account or temporary
-/// password, a reset, a change), so no path sets a password the policy refuses. `Debug` hides it. Outside the crate only the verifier makes
+/// password, a reset, a change, an accepted invitation), so no path sets a password the policy
+/// refuses. `Debug` hides it. Outside the crate only the verifier makes
 /// one (and, for tests, `accounts::test_support::new_password_hash`); inside it, only the
 /// verifier and test code build one from its field. The account lifecycle names it (`accounts`).
 #[cfg(feature = "accounts")]
@@ -381,7 +382,7 @@ impl<P> CredentialVerifier<P> {
     /// with the verifier's runtime, outside any lock: the account then signs in with exactly what
     /// was typed. The one way to set an account's
     /// password: a registration, an administrator's new account or temporary password
-    /// (`AdminChange::TemporaryPassword`), a reset and a change all take its
+    /// (`AdminChange::TemporaryPassword`), a reset, a change and an accepted invitation all take its
     /// result, so none of them can skip the policy.
     ///
     /// # Errors

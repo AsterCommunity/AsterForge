@@ -30,6 +30,9 @@ pub enum AdminAction {
     Delete,
     /// The release of a deleted account's name (`AccountFlows::release_deleted_name_in`).
     ReleaseName,
+    /// An invitation's issue (`AccountFlows::issue_invitation_in`). Only its refusal is audited:
+    /// the issue itself is the invitation's row.
+    Invite,
 }
 
 impl AdminAction {
@@ -50,6 +53,7 @@ impl AdminAction {
             Self::Email => "admin_email_changed",
             Self::Delete => "admin_deleted",
             Self::ReleaseName => "admin_name_released",
+            Self::Invite => "admin_invited",
         }
     }
 
@@ -70,11 +74,12 @@ impl AdminAction {
             Self::Email => "admin_email_changed_refused",
             Self::Delete => "admin_deleted_refused",
             Self::ReleaseName => "admin_name_released_refused",
+            Self::Invite => "admin_invited_refused",
         }
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Create,
         Self::RequirePasswordChange,
         Self::WaivePasswordChange,
@@ -88,6 +93,7 @@ impl AdminAction {
         Self::Email,
         Self::Delete,
         Self::ReleaseName,
+        Self::Invite,
     ];
 }
 
@@ -150,6 +156,9 @@ pub enum AccountEvent {
     /// An external provider's identity was linked to the account, on the link page after a recent
     /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail.
     IdentityLinked,
+    /// An invitation was accepted (`AccountFlows::accept_invitation_in`): the account was
+    /// created with the invited address, proven by the mailbox the invitation went to.
+    CreatedThroughInvitation,
     /// A sign-in's email code was mailed
     /// (`AccountFlows::send_email_code_in`).
     EmailCodeSent,
@@ -190,6 +199,7 @@ impl AccountEvent {
             Self::CreatedThroughProvider => "created_through_provider",
             Self::ProvenThroughProvider => "proven_through_provider",
             Self::IdentityLinked => "identity_linked",
+            Self::CreatedThroughInvitation => "created_through_invitation",
             Self::Administered(action) => action.as_str(),
             Self::AdministrationRefused(action) => action.refused_as_str(),
         }

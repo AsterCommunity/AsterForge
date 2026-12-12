@@ -87,6 +87,11 @@ pub enum FlowMail<'a> {
     /// A notice that an external provider's identity was linked to the account: a new way to sign
     /// in ("if this wasn't you, …"). No link.
     SignInMethodAdded(MethodNotice<'a>),
+    /// An invitation's link, to the invited address
+    /// ([`AccountFlows::issue_invitation_in`](super::AccountFlows::issue_invitation_in)): no
+    /// account yet. The mail is the only way the link leaves Forge, which is why accepting the
+    /// invitation proves the address.
+    Invitation(InvitationMail<'a>),
 }
 
 impl FlowMail<'_> {
@@ -103,6 +108,7 @@ impl FlowMail<'_> {
             Self::EmailCode(mail) => mail.account.email(),
             Self::SignInMethodAdded(notice) => notice.account.email(),
             Self::ExternalMailStep(mail) => mail.to,
+            Self::Invitation(mail) => mail.to,
         }
     }
 
@@ -119,6 +125,7 @@ impl FlowMail<'_> {
             Self::EmailCode(mail) => mail.key,
             Self::SignInMethodAdded(notice) => notice.key,
             Self::ExternalMailStep(mail) => mail.key,
+            Self::Invitation(mail) => mail.key,
         }
     }
 
@@ -133,7 +140,9 @@ impl FlowMail<'_> {
             | Self::AddressTaken(_)
             | Self::AddressInUse(_)
             | Self::EmailCode(_)
-            | Self::ExternalMailStep(_) => MailSupersede::Unsent,
+            | Self::ExternalMailStep(_)
+            // A newer invitation to the address revoked the older one with its link.
+            | Self::Invitation(_) => MailSupersede::Unsent,
             Self::PasswordChanged(_)
             | Self::SecondFactorRemoved(_)
             | Self::EmailChanged(_)
@@ -178,6 +187,44 @@ impl AddressNotice<'_> {
     #[must_use]
     pub const fn to(&self) -> &str {
         self.to
+    }
+}
+
+/// An invitation's link, for [`FlowMail::Invitation`]. `Debug` hides the link and the address.
+pub struct InvitationMail<'a> {
+    pub(super) to: &'a str,
+    pub(super) link: &'a LinkSecret,
+    pub(super) expires_at: DateTime<Utc>,
+    pub(super) key: &'a IdempotencyKey,
+}
+
+impl InvitationMail<'_> {
+    /// The invited address the link goes to.
+    #[must_use]
+    pub const fn to(&self) -> &str {
+        self.to
+    }
+
+    /// The secret for the link's URL: the invitee's page gives it back to
+    /// [`AccountFlows::find_invitation`](super::AccountFlows::find_invitation).
+    #[must_use]
+    pub const fn link(&self) -> &LinkSecret {
+        self.link
+    }
+
+    /// When the invitation ends, for the mail to name.
+    #[must_use]
+    pub const fn expires_at(&self) -> DateTime<Utc> {
+        self.expires_at
+    }
+}
+
+impl std::fmt::Debug for InvitationMail<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InvitationMail")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
     }
 }
 
@@ -377,8 +424,9 @@ impl FlowAudit<'_> {
     }
 
     /// The account, as read under its lock: live for every event but the release of a deleted
-    /// account's name and a refused creation (the account it would have made). A deletion's audit
-    /// names the account as it was before it.
+    /// account's name, a refused creation (the account it would have made) and a refused
+    /// invitation (the address it would have invited). A deletion's audit names the account as it
+    /// was before it.
     #[must_use]
     pub const fn account(&self) -> AuditedAccount<'_> {
         self.account
@@ -420,16 +468,20 @@ pub enum AuditedAccount<'a> {
     /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Create`): it has no id; name
     /// it by its username.
     NotCreated(&'a NewAccount<'a>),
+    /// The address a refused invitation would have invited
+    /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Invite`): no account has it;
+    /// name it by the address.
+    NotInvited(&'a NormalizedEmail),
 }
 
 impl AuditedAccount<'_> {
-    /// The internal id; `None` for [`Self::NotCreated`].
+    /// The internal id; `None` for [`Self::NotCreated`] and [`Self::NotInvited`].
     #[must_use]
     pub const fn id(&self) -> Option<AccountId> {
         match self {
             Self::Live(account) => Some(account.id()),
             Self::Deleted(account) => Some(account.id()),
-            Self::NotCreated(_) => None,
+            Self::NotCreated(_) | Self::NotInvited(_) => None,
         }
     }
 }
@@ -472,6 +524,12 @@ pub enum AdminRequest<'a> {
     ReleaseName {
         /// The deleted account, as locked.
         target: &'a DeletedAccount,
+    },
+    /// Invite `email` (`AccountFlows::issue_invitation_in`). Revoking an invitation asks nothing:
+    /// it only takes access away, so the product's route guard is enough.
+    Invite {
+        /// The address to invite.
+        email: &'a NormalizedEmail,
     },
 }
 
@@ -687,7 +745,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// ([`AccountEvent::AdministrationRefused`]), nothing else written. A batch asks once for
     /// each change, before any write, so `target` is the account as locked, not as the batch's
     /// earlier changes leave it, and one refusal refuses the batch (each refused change audited).
-    /// A creation asks before its name is claimed.
+    /// A creation asks before its name is claimed, an invitation before its address's allowance.
     ///
     /// An [`AdminChange::TemporaryPassword`] also ends the access review a password reset made
     /// due: a product that lets only some administrators vouch for an account under review

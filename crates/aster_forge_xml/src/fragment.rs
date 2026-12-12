@@ -14,7 +14,7 @@ use crate::{
 
 mod builder;
 
-pub(crate) use builder::FragmentBuilder;
+pub(crate) use builder::{FragmentBuilder, OuterBindings};
 
 /// One validated XML element, kept as text that does not depend on the document it came from.
 ///
@@ -26,7 +26,7 @@ pub(crate) use builder::FragmentBuilder;
 /// Every constructor gives the same form:
 ///
 /// - All character data is kept, white space included, also from a document parsed with
-///   [`ParseOptions::trim_whitespace`](crate::ParseOptions::trim_whitespace). CDATA sections are
+///   [`ParseOptions::whitespace`](crate::ParseOptions::whitespace). CDATA sections are
 ///   kept byte for byte.
 /// - Comments and processing instructions are dropped.
 /// - The root declares each namespace that the element uses and an ancestor declared, and
@@ -78,7 +78,7 @@ impl XmlFragment {
     ) -> Result<Self, XmlError> {
         policy.validate()?;
         let outer = |name: &str| element.outer_namespace(name);
-        let mut builder = FragmentBuilder::new(policy, true);
+        let mut builder = FragmentBuilder::new(policy, OuterBindings::InScope);
         let mut reader = Reader::from_reader(element.raw_xml());
         configure_reader(reader.config_mut());
         loop {

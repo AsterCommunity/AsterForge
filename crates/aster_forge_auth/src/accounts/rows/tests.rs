@@ -20,10 +20,11 @@ use crate::AccountPublicId;
 use crate::accounts::ACCOUNTS_DOMAIN;
 use crate::accounts::migrations::{
     m20261208_000001_accounts, m20261209_000001_sessions, m20261209_000002_pending_sign_ins,
-    m20261209_000003_username_holds, m20261210_000002_first_account, migrations, names,
+    m20261209_000003_username_holds, m20261210_000002_first_account, m20261212_000001_invitations,
+    migrations, names,
 };
 use crate::accounts::{AccountStore, AccountStoreError, NewAccount};
-use crate::accounts::{first_account, holds};
+use crate::accounts::{first_account, holds, invitations};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
@@ -67,6 +68,22 @@ fn the_entity_uses_the_migration_names() {
         [names::FIRST_ACCOUNT_ID, names::FIRST_ACCOUNT_CREATED_AT],
         "in table order"
     );
+    let invitations = &invitations::tables()[0];
+    assert_eq!(invitations.table(), names::INVITATIONS_TABLE);
+    assert_eq!(
+        invitations.columns(),
+        [
+            names::INVITATION_ID,
+            names::INVITATION_EMAIL,
+            names::INVITATION_STATUS,
+            names::INVITATION_ISSUED_BY,
+            names::INVITATION_ACCEPTED_ACCOUNT_ID,
+            names::INVITATION_ISSUED_AT,
+            names::INVITATION_EXPIRES_AT,
+            names::INVITATION_ENDED_AT,
+        ],
+        "in table order"
+    );
 }
 
 /// The set is the accounts domain's, its own beside the auth domain, declares exactly the store's
@@ -94,7 +111,8 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
             names::SESSIONS_TABLE,
             names::PENDING_TABLE,
             names::HOLD_TABLE,
-            names::FIRST_ACCOUNT_TABLE
+            names::FIRST_ACCOUNT_TABLE,
+            names::INVITATIONS_TABLE
         ]
     );
     assert_eq!(
@@ -134,6 +152,14 @@ fn the_set_is_the_accounts_domain_with_its_entry() {
         m20261210_000002_first_account::ENTRY.table(),
         names::FIRST_ACCOUNT_TABLE
     );
+    assert_eq!(
+        m20261212_000001_invitations::ENTRY.name(),
+        "m20261212_000001_invitations"
+    );
+    assert_eq!(
+        m20261212_000001_invitations::ENTRY.table(),
+        names::INVITATIONS_TABLE
+    );
 }
 
 #[test]
@@ -141,6 +167,7 @@ fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261208_000001_accounts::ENTRY);
     assert_forge_identifiers(&m20261209_000003_username_holds::ENTRY);
     assert_forge_identifiers(&m20261210_000002_first_account::ENTRY);
+    assert_forge_identifiers(&m20261212_000001_invitations::ENTRY);
     assert_forge_identifiers(&m20261209_000001_sessions::ENTRY);
     assert_forge_identifiers(&m20261209_000002_pending_sign_ins::ENTRY);
 }
@@ -253,6 +280,7 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
             pending_table(),
             holds::entity_table(),
             first_account::entity_table(),
+            invitations::tests::entity_table(),
         ],
     )
     .await;

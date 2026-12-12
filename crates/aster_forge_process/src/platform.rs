@@ -39,9 +39,9 @@ impl ProcessTree {
         backend::wait_direct(&mut *self.child).await
     }
 
-    /// Reap the immediate child as needed and confirm containment is empty.
-    pub(crate) async fn wait_tree(&mut self, direct_exited: bool) -> io::Result<()> {
-        backend::wait_tree(&mut *self.child, self.identity, direct_exited).await
+    /// Confirm containment is empty, once the immediate child is reaped ([`Self::wait_direct`]).
+    pub(crate) async fn wait_tree(&mut self) -> io::Result<()> {
+        backend::wait_tree(&mut *self.child, self.identity).await
     }
 }
 
