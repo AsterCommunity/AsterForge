@@ -147,7 +147,9 @@ pub enum CredentialOutcome<A, I> {
 }
 
 /// An account whose password matched, not yet admitted: opaque to the product, whose checks run
-/// in its [`LoginStore`]. [`CredentialVerifier::admit`] is the only way to the account.
+/// in its [`LoginStore`]. [`CredentialVerifier::admit`] is the only way to the account. `Debug`
+/// hides the account, the login identifier and the password: the product's account type may
+/// print its login and password hash.
 ///
 /// A product that skips the admission has no account to use:
 ///
@@ -155,9 +157,7 @@ pub enum CredentialOutcome<A, I> {
 /// fn peek<A, I>(accepted: &aster_forge_auth::credentials::VerifiedCredential<A, I>) -> &A {
 ///     accepted.account()
 /// }
-/// ``` `Debug` hides the account, the
-/// login identifier and the password: the product's account type may print its login and
-/// password hash.
+/// ```
 pub struct VerifiedCredential<A, I> {
     account: A,
     identifier: I,
