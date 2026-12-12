@@ -310,6 +310,8 @@ use fences::{
 };
 
 mod keys;
+#[cfg(feature = "database-container-tests")]
+mod order;
 use keys::{identity_keys_are_exact, key_lengths_are_limited};
 
 mod pages;
@@ -329,6 +331,8 @@ async fn contract(backend: Backend) {
     a_sign_in_waits_for_an_unlink(backend).await;
     if backend != Backend::Sqlite {
         a_sign_in_reads_the_clock_after_the_lock(backend).await;
+        #[cfg(feature = "database-container-tests")]
+        order::identity_deletes_queue_in_key_order(backend).await;
     }
     concurrent_links_of_one_identity(backend).await;
     a_waiting_link_reads_the_winner(backend).await;

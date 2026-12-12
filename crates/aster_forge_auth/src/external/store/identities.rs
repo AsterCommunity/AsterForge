@@ -5,13 +5,14 @@ use crate::accounts::Held;
 use crate::stage::Identity;
 use crate::{AccountId, AuthTxn, Precedes};
 use aster_forge_db::clock::Clock;
+use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
-use aster_forge_db::transaction::with_read_snapshot;
+use aster_forge_db::transaction::{InTransaction, with_read_snapshot};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, PaginatorTrait as _,
-    QueryFilter as _, QueryOrder as _, QuerySelect as _,
+    QueryFilter as _, QueryOrder as _, QuerySelect as _, UpdateMany,
 };
 
 use super::identifiers::{IdentityId, IdentityNamespace, IdentitySubject, ProviderId};
@@ -294,18 +295,8 @@ impl ExternalIdentityStore {
     ) -> Result<bool> {
         let held = held.advance::<Identity>();
         let txn = held.auth();
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one identity by id and account"
-        )]
-        let removed = identity::Entity::delete_many()
-            .filter(identity::Column::Id.eq(identity.get()))
-            .filter(identity::Column::AccountId.eq(txn.account().get()))
-            .exec(&txn.transaction())
-            .await
-            .map_err(database)?;
+        let unlinked = delete_linked(&txn.transaction(), identity, txn.account()).await?;
         aster_forge_db::pause_point!("external_auth_identities.unlink.deleted");
-        let unlinked = removed.rows_affected == 1;
         aster_forge_logging::debug!(
             identity_id = identity.get(),
             account_id = txn.account().get(),
@@ -322,16 +313,12 @@ impl ExternalIdentityStore {
         txn: &AuthTxn<'_, Identity, H>,
         provider: ProviderId,
     ) -> Result<u64> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: several rows: a provider's identities"
-        )]
-        let removed = identity::Entity::delete_many()
-            .filter(identity::Column::ProviderId.eq(provider.get()))
-            .exec(&txn.transaction())
-            .await
-            .map_err(database)?;
-        Ok(removed.rows_affected)
+        KeyOrdered::rows(
+            identity::Entity::find().filter(identity::Column::ProviderId.eq(provider.get())),
+        )
+        .delete(&txn.transaction())
+        .await
+        .map_err(database)
     }
 }
 
@@ -343,14 +330,50 @@ impl ExternalIdentityStore {
 pub(crate) async fn delete_account_identities_in(
     txn: &AuthTxn<'_, Identity>,
 ) -> std::result::Result<u64, aster_forge_db::DbError> {
+    KeyOrdered::rows(
+        identity::Entity::find().filter(identity::Column::AccountId.eq(txn.account().get())),
+    )
+    .delete(&txn.transaction())
+    .await
+    .map_err(aster_forge_db::DbError::from)
+}
+
+/// Deletes the identity `identity` if it is linked to `account`, at the identity stage under the
+/// account lock the caller holds; whether it did.
+async fn delete_linked(
+    db: &impl InTransaction,
+    identity: IdentityId,
+    account: AccountId,
+) -> Result<bool> {
     #[expect(
         clippy::disallowed_methods,
-        reason = "pending #543 PR3: several rows: an account's identities"
+        reason = "#543 one-row exemption: one identity by its full primary key, fenced on its account, under the account lock the caller holds"
     )]
     let removed = identity::Entity::delete_many()
-        .filter(identity::Column::AccountId.eq(txn.account().get()))
-        .exec(&txn.transaction())
+        .filter(identity::Column::Id.eq(identity.get()))
+        .filter(identity::Column::AccountId.eq(account.get()))
+        .exec(db)
         .await
-        .map_err(aster_forge_db::DbError::from)?;
-    Ok(removed.rows_affected)
+        .map_err(database)?;
+    Ok(removed.rows_affected == 1)
+}
+
+/// Writes the identity `identity` with what `set` adds, under the lock the caller took on its
+/// row ([`link`]'s sign-in).
+async fn update_locked(
+    db: &impl InTransaction,
+    identity: IdentityId,
+    set: impl FnOnce(UpdateMany<identity::Entity>) -> UpdateMany<identity::Entity>,
+) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one identity by its full primary key, under the row lock the caller holds"
+    )]
+    let update = identity::Entity::update_many();
+    set(update)
+        .filter(identity::Column::Id.eq(identity.get()))
+        .exec(db)
+        .await
+        .map_err(database)?;
+    Ok(())
 }
