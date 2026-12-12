@@ -10,7 +10,7 @@ use crate::external::sign_in::start::LOGIN_FLOW_SECS;
 use crate::external::sign_in::{
     LinkCompletion, MailStepConfirmation, MailStepRequest, NotLinked, PendingLink,
 };
-use crate::external::testing::SecondsClock;
+use crate::testing::SecondsClock;
 
 /// Another browser: only a cookie of its own (`other`).
 fn other_browser() -> CookieHeaders<'static> {

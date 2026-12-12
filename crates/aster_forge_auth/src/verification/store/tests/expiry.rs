@@ -3,7 +3,8 @@
 use super::*;
 
 /// An account subject needs the transaction to hold that account: another account or none is
-/// refused before anything is written. Flow subjects work without an account.
+/// refused before anything is written. Flow subjects work without an account. (Codes are an
+/// account's only: their entries take an `AccountHeld` transaction.)
 pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -22,15 +23,6 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
         matches!(error, VerificationStoreError::AccountNotHeld),
         "{error:?}"
     );
-    let error = anonymous!(&db, |token| store.issue_code_in(
-        &token,
-        &EMAIL_CODE,
-        &alice,
-        None,
-        policy(5)
-    ))
-    .expect_err("no account");
-    assert!(matches!(error, VerificationStoreError::AccountNotHeld));
     assert_eq!(row_count(&db).await, 0, "nothing written");
 
     let link = issue_link(&db, &store, ALICE, &RESET, None).await;
@@ -42,17 +34,10 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
     let error =
         anonymous!(&db, |token| store.consume_link_in(&token, found)).expect_err("no account");
     assert!(matches!(error, VerificationStoreError::AccountNotHeld));
-    for refused in [
-        anonymous!(&db, |token| store.revoke_in(&token, &RESET, &alice)).map(|_| ()),
-        anonymous!(&db, |token| store
-            .consume_code_in(&token, &RESET, &alice, "123456"))
-        .map(|_| ()),
-    ] {
-        assert!(matches!(
-            refused,
-            Err(VerificationStoreError::AccountNotHeld)
-        ));
-    }
+    assert!(matches!(
+        anonymous!(&db, |token| store.revoke_in(&token, &RESET, &alice)),
+        Err(VerificationStoreError::AccountNotHeld)
+    ));
     assert!(
         confirm_link(&db, &store, &RESET, link.secret().expose())
             .await
@@ -60,24 +45,6 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
         "the refusals left the link live"
     );
 
-    // An anonymous flow: issue and consume a code with no account.
-    let flow = VerificationSubject::flow(&[9; 32]);
-    let code = anonymous!(&db, |token| store.issue_code_in(
-        &token,
-        &EMAIL_CODE,
-        &flow,
-        None,
-        policy(3)
-    ))
-    .expect("issue");
-    let verdict = anonymous!(&db, |token| store.consume_code_in(
-        &token,
-        &EMAIL_CODE,
-        &flow,
-        code.code()
-    ))
-    .expect("consume");
-    assert!(matches!(verdict, CodeVerdict::Accepted(_)));
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -116,20 +83,23 @@ pub(super) async fn tokens_expire_exactly_at_expires_at(backend: Backend) {
             .is_some()
     );
 
-    clock.set(T0);
-    let code = issue_code(&db, &store, ALICE, 5).await;
-    clock.set(T0 + 600);
-    assert_eq!(
-        consume_code(&db, &store, ALICE, code.code()).await,
-        CodeVerdict::Rejected
-    );
-    clock.set(T0);
-    let code = issue_code(&db, &store, ALICE, 5).await;
-    clock.set(T0 + 599);
-    assert!(matches!(
-        consume_code(&db, &store, ALICE, code.code()).await,
-        CodeVerdict::Accepted(_)
-    ));
+    #[cfg(feature = "mfa")]
+    {
+        clock.set(T0);
+        let code = issue_code(&db, &store, ALICE, 5).await;
+        clock.set(T0 + 600);
+        assert_eq!(
+            consume_code(&db, &store, ALICE, code.code()).await,
+            CodeVerdict::Rejected
+        );
+        clock.set(T0);
+        let code = issue_code(&db, &store, ALICE, 5).await;
+        clock.set(T0 + 599);
+        assert!(matches!(
+            consume_code(&db, &store, ALICE, code.code()).await,
+            CodeVerdict::Accepted(_)
+        ));
+    }
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -199,19 +169,23 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
             .await
             .is_none()
     );
-    let code = as_account!(&db, ALICE, |subject, token| store.issue_code_in(
-        token,
-        &EMAIL_CODE,
-        &subject,
-        None,
-        CodePolicy::new(
-            CodeDigits::new::<6>(),
-            CodeAttempts::new::<5>(),
-            ttl(600).not_after(at(T0 + 150)),
-        )
-    ))
-    .expect("issue");
-    assert_eq!(code.expires_at(), at(T0 + 150));
+    #[cfg(feature = "mfa")]
+    {
+        let code = as_account!(&db, ALICE, |subject, token| store.reissue_code_in(
+            token,
+            &EMAIL_CODE,
+            &subject,
+            &code_target(),
+            CodePolicy::new(
+                CodeDigits::new::<6>(),
+                CodeAttempts::new::<5>(),
+                ttl(600).not_after(at(T0 + 150)),
+            )
+        ))
+        .expect("issue")
+        .expect("attempts left");
+        assert_eq!(code.expires_at(), at(T0 + 150));
+    }
 
     let rows = row_count(&db).await;
     let error = as_account!(&db, BOB, |subject, token| mail_link(
@@ -241,6 +215,7 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
 
 /// `max - 1` misses then the right code is accepted; `max` misses exhaust it; a malformed code
 /// spends one attempt; a rolled-back miss spends nothing.
+#[cfg(feature = "mfa")]
 pub(super) async fn codes_count_attempts(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -295,7 +270,7 @@ pub(super) async fn codes_count_attempts(backend: Backend) {
         let held = held.advance::<Token>();
         let token = held.auth();
         let verdict = store
-            .consume_code_in(token, &EMAIL_CODE, &subject, &wrong(code.code()))
+            .consume_account_code_in(token, &EMAIL_CODE, &subject, &wrong(code.code()))
             .await?;
         assert_eq!(verdict, CodeVerdict::Rejected);
         Err::<(), _>(VerificationStoreError::Clock(

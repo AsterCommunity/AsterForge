@@ -72,26 +72,27 @@ pub(super) async fn links_are_single_use_and_never_stored(backend: Backend) {
     assert_eq!(format!("{:?}", issued.secret()), "LinkSecret(..)");
     assert!(!format!("{issued:?}").contains(&secret));
 
-    let pending = store
-        .find_pending(&EMAIL_CHANGE, &account_subject(&db, ALICE).await)
+    let pending = live_row(&store, &EMAIL_CHANGE, &account_subject(&db, ALICE).await)
         .await
-        .expect("pending")
         .expect("a live link");
-    assert_eq!(pending.kind(), VerificationKind::Link);
-    assert_eq!(pending.issue_id(), issued.issue_id());
-    assert_eq!(pending.attempts_left(), 1);
-    assert_eq!(pending.target(), Some(&target));
+    assert_eq!(pending.kind, LINK);
+    assert_eq!(pending.token_hash, issued.secret().hash());
+    assert_eq!(pending.attempts_left, 1);
+    assert_eq!(
+        VerificationTarget::stored(pending.target, pending.binding),
+        Some(target.clone())
+    );
 
     clock.advance(5);
     let record = confirm_link(&db, &store, &EMAIL_CHANGE, &secret)
         .await
         .expect("consumed");
-    assert_eq!(record.purpose(), &EMAIL_CHANGE);
-    assert_eq!(record.subject().account(), Some(ALICE));
-    assert_eq!(record.target(), Some(&target));
-    assert_eq!(record.issue_id(), issued.issue_id());
-    assert_eq!(record.issued_at(), at(T0));
-    assert_eq!(record.expires_at(), at(T0 + 600));
+    assert_eq!(record.purpose, EMAIL_CHANGE);
+    assert_eq!(record.subject.account(), Some(ALICE));
+    assert_eq!(record.target.as_ref(), Some(&target));
+    assert_eq!(secret_of(&store, &record), secret, "the issue mailed");
+    assert_eq!(record.issued_at, at(T0));
+    assert_eq!(record.expires_at, at(T0 + 600));
     assert!(
         confirm_link(&db, &store, &EMAIL_CHANGE, &secret)
             .await
@@ -99,10 +100,8 @@ pub(super) async fn links_are_single_use_and_never_stored(backend: Backend) {
         "used once"
     );
     assert!(
-        store
-            .find_pending(&EMAIL_CHANGE, record.subject())
+        live_row(&store, &EMAIL_CHANGE, &record.subject)
             .await
-            .expect("pending")
             .is_none()
     );
     db.close().await.expect("close");
@@ -111,6 +110,7 @@ pub(super) async fn links_are_single_use_and_never_stored(backend: Backend) {
 
 /// A code is stored keyed and bound (never its digits or their plain SHA-256), and is accepted
 /// once.
+#[cfg(feature = "mfa")]
 pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -120,18 +120,14 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
     assert_eq!(code.len(), 6);
     assert_eq!(
         format!("{issued:?}"),
-        format!(
-            "IssuedCode {{ issue_id: {:?}, expires_at: {:?}, .. }}",
-            issued.issue_id(),
-            issued.expires_at()
-        ),
-        "Debug shows the fence and the expiry only"
+        format!("IssuedCode {{ expires_at: {:?}, .. }}", issued.expires_at()),
+        "Debug shows the expiry only"
     );
     let alice = account_subject(&db, ALICE).await;
     let expected = aster_forge_crypto::bytes_to_hex(
         aster_forge_crypto::hmac_sign(
             aster_forge_crypto::HmacAlgorithm::Sha256,
-            &master('k').derive_subkey(aster_forge_auth::verification::CODE_HASH_KEY_LABEL)[..],
+            &master('k').derive_subkey(crate::verification::CODE_HASH_KEY_LABEL)[..],
             format!("code\n{}\n{}\n{code}", EMAIL_CODE.as_str(), alice.as_str()).as_bytes(),
         )
         .expect("hmac")
@@ -149,7 +145,7 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
     let CodeVerdict::Accepted(record) = consume_code(&db, &store, ALICE, &code).await else {
         panic!("the right code is accepted");
     };
-    assert_eq!(record.issue_id(), issued.issue_id());
+    assert_eq!(record.expires_at, issued.expires_at());
     assert_eq!(
         consume_code(&db, &store, ALICE, &code).await,
         CodeVerdict::Rejected,
@@ -177,7 +173,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
     // More than half of the first link's lifetime has gone: a new link supersedes it.
     clock.advance(301);
     let second = issue_link(&db, &store, ALICE, &RESET, None).await;
-    assert_ne!(first.issue_id(), second.issue_id());
+    assert_ne!(first.secret().expose(), second.secret().expose());
     assert!(!second.is_repeat(), "a new issue");
     assert!(
         store
@@ -198,56 +194,59 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
             .is_some()
     );
 
-    let first_code = issue_code(&db, &store, ALICE, 5).await;
-    let second_code = issue_code(&db, &store, ALICE, 5).await;
-    assert_ne!(
-        second_code.code(),
-        first_code.code(),
-        "a new code never repeats the superseded one"
-    );
-    assert_eq!(
-        consume_code(&db, &store, ALICE, first_code.code()).await,
-        CodeVerdict::Rejected,
-        "the old code stopped verifying"
-    );
-    assert!(matches!(
-        consume_code(&db, &store, ALICE, second_code.code()).await,
-        CodeVerdict::Accepted(_)
-    ));
+    #[cfg(feature = "mfa")]
+    {
+        let first_code = issue_code(&db, &store, ALICE, 5).await;
+        let second_code = issue_code(&db, &store, ALICE, 5).await;
+        assert_ne!(
+            second_code.code(),
+            first_code.code(),
+            "a new code never repeats the superseded one"
+        );
+        assert_eq!(
+            consume_code(&db, &store, ALICE, first_code.code()).await,
+            CodeVerdict::Rejected,
+            "the old code stopped verifying"
+        );
+        assert!(matches!(
+            consume_code(&db, &store, ALICE, second_code.code()).await,
+            CodeVerdict::Accepted(_)
+        ));
 
-    // A link and a code of one purpose and subject replace each other.
-    let link = as_account!(&db, ALICE, |subject, token| mail_link(
-        &store,
-        token,
-        &EMAIL_CODE,
-        &subject,
-        None,
-        ttl(600)
-    ))
-    .expect("link");
-    let code = issue_code(&db, &store, ALICE, 5).await;
-    assert!(
-        store
-            .find_link(&EMAIL_CODE, link.secret())
-            .await
-            .expect("find")
-            .is_none(),
-        "a code replaced the link"
-    );
-    as_account!(&db, ALICE, |subject, token| mail_link(
-        &store,
-        token,
-        &EMAIL_CODE,
-        &subject,
-        None,
-        ttl(600)
-    ))
-    .expect("link");
-    assert_eq!(
-        consume_code(&db, &store, ALICE, code.code()).await,
-        CodeVerdict::Rejected,
-        "a link replaced the code"
-    );
+        // A link and a code of one purpose and subject replace each other.
+        let link = as_account!(&db, ALICE, |subject, token| mail_link(
+            &store,
+            token,
+            &EMAIL_CODE,
+            &subject,
+            None,
+            ttl(600)
+        ))
+        .expect("link");
+        let code = issue_code(&db, &store, ALICE, 5).await;
+        assert!(
+            store
+                .find_link(&EMAIL_CODE, link.secret())
+                .await
+                .expect("find")
+                .is_none(),
+            "a code replaced the link"
+        );
+        as_account!(&db, ALICE, |subject, token| mail_link(
+            &store,
+            token,
+            &EMAIL_CODE,
+            &subject,
+            None,
+            ttl(600)
+        ))
+        .expect("link");
+        assert_eq!(
+            consume_code(&db, &store, ALICE, code.code()).await,
+            CodeVerdict::Rejected,
+            "a link replaced the code"
+        );
+    }
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -269,7 +268,7 @@ pub(super) async fn a_consumed_token_is_issued_again(backend: Backend) {
     let record = confirm_link(&db, &store, &RESET, again.secret().expose())
         .await
         .expect("the new link works");
-    assert_eq!(record.issued_at(), at(T0 + 1));
+    assert_eq!(record.issued_at, at(T0 + 1));
     db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -289,27 +288,26 @@ pub(super) async fn purpose_and_subject_bind_tokens(backend: Backend) {
             .is_none(),
         "another purpose"
     );
-    let code = issue_code(&db, &store, ALICE, 1).await;
-    assert_eq!(
-        consume_code(&db, &store, BOB, code.code()).await,
-        CodeVerdict::Rejected,
-        "another subject"
-    );
-    let other_purpose = as_account!(&db, ALICE, |subject, token| store.consume_code_in(
-        token,
-        &RESET,
-        &subject,
-        code.code()
-    ))
-    .expect("consume");
-    assert_eq!(other_purpose, CodeVerdict::Rejected, "another purpose");
-    assert!(
-        matches!(
-            consume_code(&db, &store, ALICE, code.code()).await,
-            CodeVerdict::Accepted(_)
-        ),
-        "the single attempt was not spent by the other subject or purpose"
-    );
+    #[cfg(feature = "mfa")]
+    {
+        let code = issue_code(&db, &store, ALICE, 1).await;
+        assert_eq!(
+            consume_code(&db, &store, BOB, code.code()).await,
+            CodeVerdict::Rejected,
+            "another subject"
+        );
+        let other_purpose = as_account!(&db, ALICE, |subject, token| store
+            .consume_account_code_in(token, &RESET, &subject, code.code()))
+        .expect("consume");
+        assert_eq!(other_purpose, CodeVerdict::Rejected, "another purpose");
+        assert!(
+            matches!(
+                consume_code(&db, &store, ALICE, code.code()).await,
+                CodeVerdict::Accepted(_)
+            ),
+            "the single attempt was not spent by the other subject or purpose"
+        );
+    }
     db.close().await.expect("close");
     database.cleanup().await;
 }

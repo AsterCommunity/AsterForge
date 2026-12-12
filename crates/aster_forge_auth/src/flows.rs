@@ -9,8 +9,8 @@
 //!   every accepted request alike ("if the account exists, a mail is on its way").
 //! - **The worker decides, in one transaction per request.** [`DeferredMailWorker::run`] looks
 //!   the account up, locks it, checks its state, asks the product ([`AccountHooks`]) for its
-//!   profile and admission, takes the flow's allowance (a new link or the live one again, as
-//!   `VerificationTokenStore::plan_link_in` says), and writes the mail to the outbox and the
+//!   profile and admission, takes the flow's allowance (for a new link or for the live one
+//!   mailed again), and writes the mail to the outbox and the
 //!   entry to the audit log, both composed by the product: all of it, or none, within
 //!   the policy's [`DeliveryDeadline`].
 //! - **What can be lost, and what that costs.** A request refused because the queue was full

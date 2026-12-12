@@ -2,32 +2,46 @@
 
 use super::*;
 
-/// One racing consumer, on its own connection: a link (from its own find) or a code.
+/// What a racing consumer consumes.
+#[derive(Clone)]
+enum Racing {
+    /// A link, from its own find.
+    Link(LinkSecret),
+    /// An account's code.
+    #[cfg(feature = "mfa")]
+    Code(String),
+}
+
+/// One racing consumer, on its own connection.
 async fn race_consume(
     db: DatabaseConnection,
     store: VerificationTokenStore,
-    secret: Option<LinkSecret>,
-    code: String,
+    racing: Racing,
 ) -> Outcome<bool> {
-    let found = match &secret {
-        Some(secret) => store.find_link(&RESET, secret).await?,
-        None => None,
+    let found = match &racing {
+        Racing::Link(secret) => store.find_link(&RESET, secret).await?,
+        #[cfg(feature = "mfa")]
+        Racing::Code(_) => None,
     };
     let accounts = accounts_of(&db).await;
     let won = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let held = hold(&accounts, auth, ALICE).await;
-        let subject = VerificationSubject::account_of(held.auth())?;
-        let held = held.advance::<Token>();
+        let held = hold(&accounts, auth, ALICE).await.advance::<Token>();
         let token = held.auth();
-        match found {
-            Some(found) => Ok(store.consume_link_in(token, found).await?.is_some()),
-            None if secret.is_some() => Ok(false),
-            None => Ok(matches!(
-                store
-                    .consume_code_in(token, &EMAIL_CODE, &subject, &code)
-                    .await?,
-                CodeVerdict::Accepted(_)
-            )),
+        match racing {
+            Racing::Link(_) => Ok(match found {
+                Some(found) => store.consume_link_in(token, found).await?.is_some(),
+                None => false,
+            }),
+            #[cfg(feature = "mfa")]
+            Racing::Code(code) => {
+                let subject = VerificationSubject::account_of(token)?;
+                Ok(matches!(
+                    store
+                        .consume_account_code_in(token, &EMAIL_CODE, &subject, &code)
+                        .await?,
+                    CodeVerdict::Accepted(_)
+                ))
+            }
         }
     })
     .await;
@@ -42,22 +56,23 @@ pub(super) async fn concurrent_consumers_have_one_winner(backend: Backend) {
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let link = issue_link(&db, &store, ALICE, &RESET, None).await;
-    let code = issue_code(&db, &store, ALICE, 20).await;
-    for secret in [Some(link.secret().clone()), None] {
+    #[cfg(feature = "mfa")]
+    let code = Racing::Code(issue_code(&db, &store, ALICE, 20).await.code().to_owned());
+    let races = [
+        Racing::Link(link.secret().clone()),
+        #[cfg(feature = "mfa")]
+        code,
+    ];
+    for racing in races {
         let barrier = Arc::new(tokio::sync::Barrier::new(8));
         let tasks: Vec<_> = independent_connections(&database, 8)
             .await
             .into_iter()
             .map(|db| {
-                let (store, barrier, secret, code) = (
-                    store.clone(),
-                    barrier.clone(),
-                    secret.clone(),
-                    code.code().to_owned(),
-                );
+                let (store, barrier, racing) = (store.clone(), barrier.clone(), racing.clone());
                 tokio::spawn(async move {
                     barrier.wait().await;
-                    race_consume(db, store, secret, code).await
+                    race_consume(db, store, racing).await
                 })
             })
             .collect();
@@ -104,9 +119,13 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
     for task in tasks {
         issued.push(task.await.expect("task").expect("every issue completes"));
     }
-    let first = issued.first().expect("eight").issue_id().clone();
+    let first = issued.first().expect("eight").secret().expose().to_owned();
     for link in &issued {
-        assert_eq!(link.issue_id(), &first, "every mail is the one live link");
+        assert_eq!(
+            link.secret().expose(),
+            first,
+            "every mail is the one live link"
+        );
         assert!(
             store
                 .find_link(&RESET, link.secret())
@@ -197,7 +216,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
     let record = confirm_link(&db, &store, &RESET, issued.secret().expose())
         .await
         .expect("the issue is live");
-    assert_eq!(record.issued_at(), at(T0 + 7));
+    assert_eq!(record.issued_at, at(T0 + 7));
     holder.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
@@ -261,8 +280,8 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
         .expect("consumer")
         .expect("consume")
         .expect("the consumer consumed the issue it found");
-    assert_eq!(record.target(), Some(&old));
-    assert_eq!(record.issue_id(), first.issue_id());
+    assert_eq!(record.target.as_ref(), Some(&old));
+    assert_eq!(secret_of(&store, &record), first.secret().expose());
     let second = issuer
         .await
         .expect("task")
@@ -271,7 +290,7 @@ pub(super) async fn a_consumer_holds_the_row_against_a_re_issue(backend: Backend
     let record = confirm_link(&db, &store, &EMAIL_CHANGE, second.secret().expose())
         .await
         .expect("the re-issue is live");
-    assert_eq!(record.target(), Some(&new));
+    assert_eq!(record.target.as_ref(), Some(&new));
     db.close().await.expect("close");
     database.cleanup().await;
 }

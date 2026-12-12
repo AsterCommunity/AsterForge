@@ -4,12 +4,14 @@
 use aster_forge_auth::credentials::{
     CredentialAttempt, CredentialOutcome, DEFAULT_MAX_PASSWORD_BYTES,
 };
-use aster_forge_auth::flows::{PasswordReset, ResetPreview};
-use aster_forge_auth::verification::{
-    VerificationPurpose, VerificationTarget, VerificationTokenStore,
+use aster_forge_auth::flows::{
+    EmailChangeConfirmation, EmailChangeRequest, PasswordReset, ResetPreview,
 };
 use aster_forge_validation::identity::login::LoginIdentifier;
 
+use super::activation::last_link;
+use super::admin::sessions;
+use super::email_change::{change_links, confirm, request, signed_in};
 use super::registration::{find, registered};
 use super::*;
 
@@ -322,52 +324,36 @@ pub(super) async fn an_unproven_reset_removes_the_external_identities(backend: B
 /// move the address and take the account back with a reset of its own. Every other link and code
 /// of the account goes with the reset, a proven account's too.
 pub(super) async fn links_issued_before_a_reset_die_with_it(backend: Backend) {
-    const EMAIL_CHANGE: VerificationPurpose = VerificationPurpose::new(
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.product.email-change"),
-    );
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    let tokens = VerificationTokenStore::connect(&world.ready, TokenKeys::derive(&master()))
-        .expect("tokens");
+    let sessions = sessions(&world).await;
     for (id, standing) in [(8, "unchecked"), (9, "proven")] {
         seed(&world.db, id, standing, "active").await;
-        let accounts = world.accounts.clone();
-        let kept = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-            let held = hold(&accounts, auth, AccountId::new(id)).await;
-            let subject = VerificationSubject::account_of(held.auth())?;
-            let target = VerificationTarget::new("attacker@example.com")?;
-            let plan = tokens
-                .plan_link_in(held.auth(), &EMAIL_CHANGE, &subject, Some(&target))
-                .await?;
-            let token = held.advance::<aster_forge_auth::stage::Token>();
-            tokens
-                .mail_link_in(token.auth(), plan, Lifetime::new(TokenTtl::secs::<3600>()))
-                .await
-        })
-        .await
-        .expect("the registrant's email change");
-        let secret = kept.secret().clone();
-        assert!(
-            tokens
-                .find_link(&EMAIL_CHANGE, &secret)
-                .await
-                .expect("find")
-                .is_some(),
-            "{standing}: kept, live"
-        );
-        let link = reset_link(&world, &format!("user{id}@example.com")).await;
+        let proof = signed_in(&world, &sessions, id).await;
+        let attacker = format!("attacker{id}@example.com");
         let (flows, _worker) = world.flows();
+        assert_eq!(
+            request(&flows, &proof, &attacker).await,
+            EmailChangeRequest::Sent,
+            "{standing}: the registrant's email change"
+        );
+        let kept = last_link(&world, &attacker).await;
+        assert_eq!(change_links(&world, id).await, 1, "{standing}: kept, live");
+        let link = reset_link(&world, &format!("user{id}@example.com")).await;
         assert!(matches!(
             confirm_reset(&flows, &link, NEW_PASSWORD).await,
             PasswordReset::Reset(_)
         ));
-        assert!(
-            tokens
-                .find_link(&EMAIL_CHANGE, &secret)
-                .await
-                .expect("find")
-                .is_none(),
+        assert_eq!(
+            change_links(&world, id).await,
+            0,
             "{standing}: the kept link died with the reset"
+        );
+        let proof = signed_in(&world, &sessions, id).await;
+        assert_eq!(
+            confirm(&flows, &kept, &proof).await,
+            EmailChangeConfirmation::LinkNotValid,
+            "{standing}: the kept link moves nothing"
         );
     }
     world.db.close().await.expect("close");

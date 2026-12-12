@@ -2256,6 +2256,20 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   transaction, holding `SQLite`'s writer lock throughout); a failure keeps the batches committed
   before it.
 
+- **The verification token store is crate-private: one way in, through the flows (breaking,
+  `aster_forge_auth`, #612)**: `VerificationTokenStore`, its issue, mail, find, consume, revoke
+  and delete methods, its results (`IssuedLink`, `IssuedCode`, `FoundLink`, `LinkPlan`,
+  `VerificationRecord`, `PendingVerification`, `CodeVerdict`, `VerificationKind`), `LinkSecret`,
+  `IssueId` and `LINK_SECRET_CHARS` leave the public API. The account flows and external sign-in
+  issue, mail and consume every link and code; a product sets their policy (`CodePolicy`,
+  `Lifetime`, `TokenTtl`) and keys (`TokenKeys`), and `VerificationStoreError` stays as
+  `FlowError::Tokens`. The test-support read `VerificationTokenStore::list` and
+  `VerificationTokenSnapshot` are removed (`test-support` keeps `CooldownStore::slots`), and the
+  docs example that built links on the store directly is gone. Codes are account-subject only
+  and build with `mfa` only (the email codes are their one use): the general
+  `issue_code_in`/`consume_code_in`, `find_pending` and `PendingVerification` are removed, and
+  `accounts` or `external` alone build links only. Product adoption: none; neither AsterDrive
+  nor AsterYggdrasil calls the store.
 - **auth's public surface: test-only items out of production files, pages as `CursorPage`, enums for
   bool parameters (breaking, `aster_forge_auth`, #612, #728, #687)**:
   - Pages: `ExternalIdentityStore::list_for_account` returns

@@ -7,18 +7,23 @@ use data_encoding::BASE64URL_NOPAD;
 use rand::RngExt as _;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "mfa")]
 use super::policy::CodePolicy;
 use super::subject::{VerificationPurpose, VerificationSubject};
+#[cfg(feature = "mfa")]
 use aster_forge_utils::setting::Bounds as _;
 
+#[cfg(feature = "mfa")]
 use crate::shared::setting::CodeDigitsBounds;
 
+#[cfg(feature = "mfa")]
 /// The fewest digits of a code, for reading entered codes.
 #[expect(
     clippy::cast_possible_truncation,
     reason = "CodeDigits is at most 10: it fits usize"
 )]
 const MIN_CODE_DIGITS: usize = CodeDigitsBounds::MIN as usize;
+#[cfg(feature = "mfa")]
 /// The most digits of a code, for reading entered codes.
 #[expect(
     clippy::cast_possible_truncation,
@@ -29,7 +34,7 @@ const MAX_CODE_DIGITS: usize = CodeDigitsBounds::MAX as usize;
 /// Bytes of a link secret: one HMAC-SHA-256 tag.
 const LINK_SECRET_BYTES: usize = 32;
 /// Characters of a link secret: 32 bytes as unpadded base64url.
-pub const LINK_SECRET_CHARS: usize = 43;
+pub(crate) const LINK_SECRET_CHARS: usize = 43;
 
 /// The HKDF label the link key is derived with ([`TokenKeys::derive`]); versioned, so another derivation is a new label.
 pub const LINK_KEY_LABEL: &str = "aster-forge/verification-link/v1";
@@ -44,7 +49,7 @@ pub const CODE_HASH_KEY_LABEL: &str = "aster-forge/verification-code-hash/v1";
 /// the same secret, which is how a link is mailed again; a new issue has a new id and so a new
 /// secret. `Debug` hides it, and it is zeroed on drop.
 #[derive(Clone)]
-pub struct LinkSecret {
+pub(crate) struct LinkSecret {
     bytes: Zeroizing<[u8; LINK_SECRET_BYTES]>,
     encoded: Zeroizing<String>,
 }
@@ -74,7 +79,7 @@ impl LinkSecret {
     /// The secret from a link: exactly [`LINK_SECRET_CHARS`] base64url characters in canonical
     /// form, else `None` (malformed: no token can match it).
     #[must_use]
-    pub fn parse(input: &str) -> Option<Self> {
+    pub(crate) fn parse(input: &str) -> Option<Self> {
         if input.len() != LINK_SECRET_CHARS {
             return None;
         }
@@ -92,7 +97,7 @@ impl LinkSecret {
 
     /// The secret, to put into the link.
     #[must_use]
-    pub fn expose(&self) -> &str {
+    pub(crate) fn expose(&self) -> &str {
         &self.encoded
     }
 
@@ -108,16 +113,18 @@ impl std::fmt::Debug for LinkSecret {
     }
 }
 
-/// The key codes are hashed with (HMAC-SHA-256). Codes are short: an unkeyed hash of one falls to
+/// The key codes are hashed with (HMAC-SHA-256; feature `mfa`, the email codes). Codes are short: an unkeyed hash of one falls to
 /// enumeration from a copy of the table, a keyed one not without the key.
 ///
 /// [`Self::derive`] takes it from the product's master key, the only way to build one, so every
 /// instance derives the same key and there is no extra secret to manage. Changing it (rotating
 /// the master key) invalidates outstanding codes only, which live minutes. `Debug` hides
 /// it, and it is zeroed on drop ([`HmacSha256Key`]).
+#[cfg(feature = "mfa")]
 #[derive(Clone)]
 pub(crate) struct CodeHashKey(HmacSha256Key);
 
+#[cfg(feature = "mfa")]
 impl CodeHashKey {
     /// The key derived from `master`: HKDF-SHA256 with the fixed label [`CODE_HASH_KEY_LABEL`].
     /// Every instance of the product derives the same key.
@@ -145,6 +152,7 @@ impl CodeHashKey {
     }
 }
 
+#[cfg(feature = "mfa")]
 impl std::fmt::Debug for CodeHashKey {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str("CodeHashKey(..)")
@@ -178,13 +186,15 @@ impl std::fmt::Debug for LinkKey {
     }
 }
 
-/// The two keys of a [`super::VerificationTokenStore`]: codes are hashed with the
-/// code key, links derived with the link key. Both are derived from the master key, the only
-/// way to build them.
+/// The two keys of the verification tokens, which the account flows are built with: codes are
+/// hashed with the code key, links derived with the link key. Both are derived from the master
+/// key, the only way to build them.
 #[derive(Clone, Debug)]
 pub struct TokenKeys {
-    code: CodeHashKey,
-    link: LinkKey,
+    /// Hashes codes; only the email codes (feature `mfa`) have any.
+    #[cfg(feature = "mfa")]
+    pub(super) code: CodeHashKey,
+    pub(super) link: LinkKey,
 }
 
 impl TokenKeys {
@@ -193,16 +203,14 @@ impl TokenKeys {
     #[must_use]
     pub fn derive(master: &MasterKey) -> Self {
         Self {
+            #[cfg(feature = "mfa")]
             code: CodeHashKey::derive(master),
             link: LinkKey::derive(master),
         }
     }
-
-    pub(super) fn into_parts(self) -> (CodeHashKey, LinkKey) {
-        (self.code, self.link)
-    }
 }
 
+#[cfg(feature = "mfa")]
 /// A code of `policy`'s digits, uniformly random. Zeroed on drop.
 pub(super) fn generate_code(policy: CodePolicy) -> Zeroizing<String> {
     let mut rng = rand::rng();
@@ -213,6 +221,7 @@ pub(super) fn generate_code(policy: CodePolicy) -> Zeroizing<String> {
     code
 }
 
+#[cfg(feature = "mfa")]
 /// A code from `generate` whose hash (by `hash`) is not `previous`, the superseded code's hash:
 /// drawn again while it is.
 pub(super) fn fresh_code(
@@ -231,6 +240,7 @@ pub(super) fn fresh_code(
     }
 }
 
+#[cfg(feature = "mfa")]
 /// The code as entered, if it can be a code at all: [`MIN_CODE_DIGITS`] to [`MAX_CODE_DIGITS`]
 /// ASCII digits. A malformed input is hashed as this fixed-size dummy instead, so it costs the
 /// same and never matches.
@@ -240,6 +250,7 @@ pub(super) fn code_input(input: &str) -> Option<&[u8]> {
     .then_some(input.as_bytes())
 }
 
+#[cfg(feature = "mfa")]
 /// The bytes hashed for a malformed code: never a code (not digits).
 pub(super) const MALFORMED_CODE: &[u8; MAX_CODE_DIGITS] = b"xxxxxxxxxx";
 
@@ -247,7 +258,7 @@ pub(super) const MALFORMED_CODE: &[u8; MAX_CODE_DIGITS] = b"xxxxxxxxxx";
 /// again (superseding) gives a new one, so a token found before a re-issue is never consumed
 /// after it. Products use it to key what they send for the issue (a mail's idempotency key).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct IssueId(String);
+pub(crate) struct IssueId(String);
 
 impl IssueId {
     pub(super) fn generate() -> Self {
@@ -263,7 +274,7 @@ impl IssueId {
 
     /// The 32 lowercase hex characters.
     #[must_use]
-    pub fn as_str(&self) -> &str {
+    pub(crate) fn as_str(&self) -> &str {
         &self.0
     }
 }

@@ -1,5 +1,5 @@
 //! The `SeaORM` entity of `aster_forge_auth_verification_tokens`: current state, crate-private.
-//! Products use [`super::VerificationTokenStore`]; the migration entry carries the frozen DDL.
+//! Only [`super::VerificationTokenStore`] reads it; the migration entry carries the frozen DDL.
 
 use sea_orm::entity::prelude::*;
 
