@@ -1,3 +1,5 @@
+use aster_forge_logging::{FailureRun, Recovery};
+
 use super::*;
 
 #[test]
@@ -6,7 +8,10 @@ fn redis_availability_skips_until_cooldown_expires() {
     let now = Instant::now();
 
     assert!(availability.admit(now).is_ok());
-    assert!(availability.mark_failure(now, Duration::from_secs(5)));
+    assert_eq!(
+        availability.mark_failure(now, Duration::from_secs(5)),
+        FailureRun::Started
+    );
     assert_eq!(
         availability.admit(now + Duration::from_secs(2)).err(),
         Some(Duration::from_secs(3))
@@ -19,12 +24,15 @@ fn redis_availability_reports_recovery_once() {
     let availability = RedisAvailability::default();
     let now = Instant::now();
 
-    assert!(availability.mark_failure(now, Duration::from_secs(5)));
+    assert_eq!(
+        availability.mark_failure(now, Duration::from_secs(5)),
+        FailureRun::Started
+    );
     let epoch = availability
         .admit(now + Duration::from_secs(5))
         .expect("the cooldown has passed: a probe is admitted");
-    assert!(availability.mark_success(epoch));
-    assert!(!availability.mark_success(epoch));
+    assert_eq!(availability.mark_success(epoch), Recovery::RunEnded);
+    assert_eq!(availability.mark_success(epoch), Recovery::Unchanged);
 }
 
 #[test]
@@ -32,8 +40,14 @@ fn redis_availability_repeated_failures_only_report_transition_once() {
     let availability = RedisAvailability::default();
     let now = Instant::now();
 
-    assert!(availability.mark_failure(now, Duration::from_secs(5)));
-    assert!(!availability.mark_failure(now + Duration::from_secs(1), Duration::from_secs(5)));
+    assert_eq!(
+        availability.mark_failure(now, Duration::from_secs(5)),
+        FailureRun::Started
+    );
+    assert_eq!(
+        availability.mark_failure(now + Duration::from_secs(1), Duration::from_secs(5)),
+        FailureRun::Continued
+    );
 }
 
 /// An outage opens the circuit once however many operations fail, and its recovery closes
@@ -93,9 +107,13 @@ fn a_stale_success_cannot_close_a_newer_opening() {
     let availability = RedisAvailability::default();
     let now = Instant::now();
     let before = availability.admit(now).unwrap();
-    assert!(availability.mark_failure(now, Duration::from_secs(5)));
-    assert!(
-        !availability.mark_success(before),
+    assert_eq!(
+        availability.mark_failure(now, Duration::from_secs(5)),
+        FailureRun::Started
+    );
+    assert_eq!(
+        availability.mark_success(before),
+        Recovery::Unchanged,
         "stale: sent before the outage"
     );
     assert_eq!(
@@ -105,13 +123,16 @@ fn a_stale_success_cannot_close_a_newer_opening() {
     );
     // A probe after the cooldown, then a reopening while it is in flight: stale too.
     let probe = availability.admit(now + Duration::from_secs(6)).unwrap();
-    assert!(!availability.mark_failure(now + Duration::from_secs(6), Duration::from_secs(5)));
-    assert!(!availability.mark_success(probe));
+    assert_eq!(
+        availability.mark_failure(now + Duration::from_secs(6), Duration::from_secs(5)),
+        FailureRun::Continued
+    );
+    assert_eq!(availability.mark_success(probe), Recovery::Unchanged);
     assert!(availability.admit(now + Duration::from_secs(7)).is_err());
     // The next probe is current and closes it, once.
     let current = availability.admit(now + Duration::from_secs(12)).unwrap();
-    assert!(availability.mark_success(current));
-    assert!(!availability.mark_success(current));
+    assert_eq!(availability.mark_success(current), Recovery::RunEnded);
+    assert_eq!(availability.mark_success(current), Recovery::Unchanged);
     assert!(availability.admit(now + Duration::from_secs(12)).is_ok());
 }
 

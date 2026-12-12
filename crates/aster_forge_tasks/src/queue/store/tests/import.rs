@@ -35,7 +35,7 @@ async fn an_id_another_namespace_holds_is_a_conflict(backend: Backend) {
     })
     .await
     .expect("enqueue");
-    let crate::TaskEnqueueOutcome::Inserted(other) = other else {
+    let crate::queue::ensure::TaskEnqueueOutcome::Inserted(other) = other else {
         panic!("{other:?}")
     };
     let manager = SchemaManager::new(&tasks.db);
@@ -58,11 +58,11 @@ async fn an_id_another_namespace_holds_is_a_conflict(backend: Backend) {
             &NAMESPACE,
             &crate::queue::store::query::TaskListFilter::default(),
             None,
-            10,
+            page(10),
         )
         .await
         .expect("list");
-    assert!(mine.tasks.is_empty(), "nothing was written: {mine:?}");
+    assert!(mine.tasks().is_empty(), "nothing was written: {mine:?}");
     tasks.close().await;
 }
 
@@ -444,7 +444,8 @@ async fn tasks_keep_their_ids_states_and_history(backend: Backend) {
         .at(at(0))
         .claim(&lane(&["archive"], 10, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     let mut ids: Vec<i64> = claimed.iter().map(|task| task.row.id).collect();
     ids.sort_unstable();
     assert_eq!(ids, [5, 7, 12]);

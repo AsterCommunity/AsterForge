@@ -434,7 +434,7 @@ mod store {
             if !present && buckets.make_room(now, self.capacity.get()) == Room::AllLive {
                 // The edge moves under the bucket lock, in the order the map changed; the log
                 // and the metrics come after it is released.
-                let starts_run = self.full.failed();
+                let starts_run = self.full.failed() == aster_forge_logging::FailureRun::Started;
                 drop(buckets);
                 if starts_run {
                     aster_forge_logging::warn!(
@@ -457,7 +457,8 @@ mod store {
                 });
             }
             buckets.insert(key, new_tat);
-            let ends_run = !present && self.full.recovered();
+            let ends_run =
+                !present && self.full.recovered() == aster_forge_logging::Recovery::RunEnded;
             drop(buckets);
             if ends_run {
                 aster_forge_logging::info!(

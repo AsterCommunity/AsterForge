@@ -66,7 +66,8 @@ own migrations. Its entries (see the crate docs for the table shapes):
   task with its lifecycle columns, the product's namespace, kind, byte-wise `target`,
   `dedupe_key` (unique per namespace) and `subject`, and indexes for due claims, lease
   takeovers, ensure lookups, subject listings and retention; and `aster_forge_task_lanes`, one
-  row per declared lane, which a claim locks to serialize the lane's cluster quota. Products
+  row per declared lane, which a claim locks to serialize the lane's cluster quota. A row set aside
+  carries why in `quarantined_for` (`unreadable` or `finish`). Products
   import their `background_tasks` rows with `aster_forge_tasks::legacy::import_tasks`, keeping
   ids; the scheduled-run history (`system_runtime`) is not imported.
 
@@ -169,6 +170,39 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   ownership columns to `subject` (`SubjectColumn`); it refuses ids another namespace holds
   (`LegacyImportError::Conflicts`), never moves the `PostgreSQL` sequence back, and leaves the
   legacy table for the product's migration to drop after it copied its own columns.
+
+- **Products implement task kinds, not the task store (`aster_forge_tasks`, feature `store`,
+  #695)** — a kind is `TaskKind` (its wire name, steps, payload and output) and `TaskHandler`
+  (its lane; `run`, with `failure`, `max_attempts` and `on_finished_in` defaulted), on a value
+  holding the product's state. `TaskQueue` (one per namespace) queues in the product's
+  transaction (`enqueue_in`, `NewTask<K>`), ensures one live task per target (`ensure`),
+  requests cancellation and retries in the product's transaction (`cancel_in`, `retry_in`),
+  finds and lists tasks (`CursorPage<TaskEntry, IdCursor>`, newest first, the total read in the
+  page's snapshot, an undecodable row in its place), purges finished tasks by the same
+  `TaskFilter`, and wakes its consumers after the product's commit (`wake`, this process's
+  consumers only; a missed wake costs latency up to the idle poll interval, never correctness).
+  Transitions Forge commits itself (a requeue, a release) wake them through the lifecycle's
+  `TaskNotify`. `TaskQueue::consumers(TaskRunConfig, impl TaskLaneSettings)` builds one
+  consumer per lane on the consumer runner, reading the lane's limits and poll intervals on each
+  poll, and refuses wiring mistakes. A running handler holds `TaskContext` (`ensure_active`,
+  `stop_requested`, `sleep_or_stop`, `progress`, `save_state`, `rename`, `fence_in`,
+  `temp_dir`) and stops on `TaskStop` (`LeaseLost`, `RenewalTimedOut`, `Unconfirmed`,
+  `Shutdown`, `CancellationRequested`, `InvalidState`). An outcome and the kind's
+  `on_finished_in` commit in one transaction; a hook error rolls it back, counts one attempt and
+  requeues the task after the retry delay, and once the attempts are spent sets it aside
+  (`quarantined_at`, `quarantined_for = 'finish'`), never running the hook again. A
+  cancellation, of a queued task too, is finished by a consumer: a queued task's request is
+  `Canceling`, claimable at once, and one consumer per queue finishes cancellations outside every
+  lane's quota (a paused or full lane does not keep a task `Canceling`). A heartbeat renews the
+  lease until the handler returns, whatever stop it was told, so no second worker runs a task
+  beside a handler that has not stopped. The finishing transaction runs again after a deadlock,
+  a serialization failure or a hook error the kind classifies as automatic, before anything
+  counts; a panic in `on_finished_in` counts as a failed finish (code `panic`). An operator's
+  retry readmits a task set aside (`TaskState::set_aside`, decided by `TaskEvent::ManualRetry`:
+  the mark lifted, attempts reset). Tasks
+  run at least once. `TaskMetricsRecorder` receives
+  handler, transition, lease takeover and backlog measurements; `aster_forge_metrics::TaskQueueMetrics`
+  (feature `tasks`) records them on the `aster.task.*` instruments.
 - **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
   `aster_forge_utils`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
   `ddl::large_text(backend, column)` / `ddl::large_text_type(backend)` (`mediumtext` on `MySQL`,
@@ -2157,6 +2191,33 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The product-implemented task traits are gone (breaking, `aster_forge_tasks`, #695)** —
+  replaced by the API above, with no shims: `ClaimedTaskExecutionStore`,
+  `ClaimedTaskExecutionConfig`, `process_claimed_task`, `run_claimed_task_batch_with_store`,
+  `ExecutableTaskRecord`, `TaskPermanentFailure`, `TaskRetryUpdate`, `TaskClaimStore`,
+  `TaskClaimRequest`, `TaskClaimCandidate`, `ClaimedTask`, `ClaimableTaskRecord`,
+  `claim_due_for_lane`, `task_claim_candidates`, `available_lane_capacity`,
+  `claim_limit_to_u64`, `TaskLaneConfig`, `DispatchLane`, `TaskHeartbeatStore`,
+  `TaskHeartbeatOutcome`, `spawn_task_heartbeat_with_interval`, `TaskRecord`, `task_registry!`,
+  `LifecycleTaskRecord`, `TaskEnqueueOutcome`, `ensure_active_task`, `BackgroundTaskSpec`,
+  `ErasedBackgroundTaskSpec`, `TaskSpecAdapter`, `TaskProcessFuture`, `decode_payload_as`,
+  `decode_result_as`, `serialize_payload`, `serialize_result`, `TaskLease`, `TaskLeaseGuard`,
+  `TaskExecutionContext`, `drain_dispatcher` (tests use `TaskConsumers::run_due`),
+  `task_token_temp_dir`, `prepare_task_temp_dir`, `cleanup_task_temp_dir_for_lease` (`task_temp_dir` and
+  `cleanup_task_temp_dir_for_task` take a `&Path`),
+  `TaskCodecStep` and the `TaskCoreError` variants only they returned. `TaskLifecycleState` is
+  `TaskStatus`. A cancellation of a queued task is no longer finished in the request's
+  transaction: `CancelOutcome::Canceled` is gone, and the consumer finishes it. A manual retry
+  restarts the stored steps under the task's row lock. The `store` feature implies
+  `runtime-component`. `TaskConsumer::name` borrows from the consumer (`fn name(&self) -> &str`),
+  so a consumer can own its name; an implementation returning a `&'static str` still compiles.
+
+- **`FailureEdge` answers with enums (breaking, #687)** — `FailureEdge::failed()` returns
+  `FailureRun::{Started, Continued}` and `FailureEdge::recovered()` returns
+  `Recovery::{RunEnded, Unchanged}`, both re-exported at `aster_forge_logging`'s root, instead of a
+  `bool` whose meaning differed between the two calls. Write `edge.failed() == FailureRun::Started`
+  (or `match`) where `if edge.failed()` stood. `aster_forge_cache`'s fallback circuit reports its
+  opening and closing with the same two enums.
 - **The auth entry points take the request's `ClientAddress` (breaking, `aster_forge_auth`,
   #735)** — `LoginBackoffKey::new(identifier, client)`, `CredentialAttempt::source`,
   `flows::PasswordChangeRequest::source` and `AccountFlows::confirm_activation(.., source, ..)`
@@ -2166,12 +2227,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `login_backoff_source` is private now (no caller outside the backoff). `AuditLogCreate::ip_address`
   stays a `String` (a persisted column): products fill it with `client.ip().to_string()`.
 
-- **A lease renewal answers with `FencedWrite` (breaking, `aster_forge_runtime`, `aster_forge_tasks`,
-  #687)** — `RuntimeLeaseStore::renew` and `RuntimeLeaseDbStore::renew` return
+- **A lease renewal answers with `FencedWrite` (breaking, `aster_forge_runtime`, #687)** — `RuntimeLeaseStore::renew` and `RuntimeLeaseDbStore::renew` return
   `FencedWrite::{Applied, Fenced}` instead of whether ownership was still held. A store double
-  returns `Ok(FencedWrite::Fenced)` after a release where it returned `Ok(false)`.
-  `aster_forge_tasks::TaskHeartbeatOutcome` loses `From<bool>`: a product heartbeat store names
-  the outcome (`Renewed` or `Lost`).
+  returns `Ok(FencedWrite::Fenced)` after a release where it returned `Ok(false)`. (The task
+  heartbeat store this also changed is gone with the product task traits, #695.)
 
 - **One public Basic credentials parser and challenge (breaking, `aster_forge_middleware`, #738)** —
   `basic_auth::actix::BasicCredentials::parse(headers)` (exactly one header, a case-insensitive

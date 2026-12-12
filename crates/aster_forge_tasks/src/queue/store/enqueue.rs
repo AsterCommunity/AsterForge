@@ -1,14 +1,6 @@
 //! Enqueueing: a new task in the caller's transaction, once per dedupe key, and the ensure of
 //! one live task per target.
 
-#![cfg_attr(
-    not(all(test, feature = "migrations")),
-    expect(
-        dead_code,
-        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
-    )
-)]
-
 use aster_forge_db::is_row_decode_failure;
 use aster_forge_db::lock::{LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::{InTransaction, with_transaction};
@@ -25,8 +17,9 @@ use super::{
     Result, TaskField, TaskFieldProblem, TaskStore, TaskStoreError, check_json, database,
     operator_text,
 };
+use crate::queue::ensure::TaskEnqueueOutcome;
 use crate::queue::ensure::decide_ensured_task;
-use crate::{EnsuredTask, LifecycleTaskRecord, TaskEnqueueOutcome, TaskLifecycleState, TaskState};
+use crate::{EnsuredTask, TaskState, TaskStatus};
 
 /// A task to queue, as the queue handle encodes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +75,7 @@ impl NewTaskRow<'_> {
             id: 0,
             namespace: namespace.as_str().to_owned(),
             kind: self.kind.to_owned(),
-            status: status_str(TaskLifecycleState::Pending).to_owned(),
+            status: status_str(TaskStatus::Pending).to_owned(),
             display_name: operator_text(self.display_name, DISPLAY_NAME_WIDTH),
             target: self.target.map(str::to_owned),
             dedupe_key: self.dedupe_key.map(str::to_owned),
@@ -109,6 +102,7 @@ impl NewTaskRow<'_> {
             created_at: UNSTAMPED,
             updated_at: UNSTAMPED,
             quarantined_at: None,
+            quarantined_for: None,
         }
     }
 }
@@ -172,7 +166,7 @@ impl TaskStore {
     }
 
     /// At most one live task per target: the latest task of `task.kind` for `task.target`
-    /// decides, as [`crate::ensure_active_task`]'s state contract says (active: that task;
+    /// decides, as [`TaskQueue::ensure`](crate::TaskQueue::ensure)'s contract says (active: that task;
     /// failed: that task, nothing queued; none, succeeded or canceled: a new task), in one
     /// transaction. Two first ensures racing can both queue (the contract's accepted redundant
     /// task); a dedupe key makes one of them `AlreadyActive`.
@@ -191,11 +185,10 @@ impl TaskStore {
         };
         task.validate()?;
         with_transaction(&self.db, async |txn| {
-            decide_ensured_task(
-                || latest(txn, namespace, task.kind, target),
-                || self.enqueue_in(txn, namespace, task.clone()),
-                || (),
-            )
+            let latest = latest(txn, namespace, task.kind, target).await?;
+            decide_ensured_task(latest, async || {
+                self.enqueue_in(txn, namespace, task.clone()).await
+            })
             .await
         })
         .await
@@ -268,10 +261,4 @@ async fn held_by(
     Ok(TaskEnqueueOutcome::Deduplicated(StoredTask::decode(
         holder,
     )?))
-}
-
-impl LifecycleTaskRecord for StoredTask {
-    fn lifecycle_state(&self) -> TaskLifecycleState {
-        self.state.phase.status()
-    }
 }

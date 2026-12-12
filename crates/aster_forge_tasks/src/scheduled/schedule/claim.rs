@@ -122,7 +122,7 @@ fn log_tick_failure(
     operation: &'static str,
     error: &(dyn std::error::Error + 'static),
 ) {
-    if tick_failures.failed() {
+    if tick_failures.failed() == aster_forge_logging::FailureRun::Started {
         aster_forge_logging::warn!(
             operation,
             error,
@@ -139,7 +139,7 @@ fn log_tick_failure(
 
 /// Logs the end of a scheduled task's failure run at INFO, once.
 fn log_tick_recovery(tick_failures: &FailureEdge) {
-    if tick_failures.recovered() {
+    if tick_failures.recovered() == aster_forge_logging::Recovery::RunEnded {
         aster_forge_logging::info!("scheduled task store calls recovered");
     }
 }
