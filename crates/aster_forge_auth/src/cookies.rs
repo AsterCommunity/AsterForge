@@ -81,25 +81,23 @@ impl CookieTransport {
     /// The transport of a request that came in on `request` (the client-address middleware's
     /// [`RequestOrigin`]), its cookies named `[__Host-]<prefix>-<kind>[-<suffix>]`.
     ///
-    /// HTTPS when the request's scheme is `https`, plain HTTP when it is `http`: a configured
-    /// public origin ([`PublicSiteOrigins::for_request`]) matches only the identical origin, so
-    /// the request's own scheme decides, configured or not, and nothing is refused on a fresh
-    /// install or over plain HTTP (the operator's choice). The scheme is the connection's (or a
-    /// trusted proxy's) even when the `Host` is missing or unparsable; only a forwarded scheme
-    /// other than `http` and `https` takes the first configured origin's, plain HTTP with none.
+    /// Decided by host: a request at the host (and port) of a configured public origin
+    /// ([`PublicSiteOrigins::scheme_for`]) gets that origin's scheme, so an `https` origin keeps
+    /// `Secure` and `__Host-` even when a proxy outside the trusted list terminated TLS and the
+    /// request reads as `http` (a real plain-HTTP visit to that host then gets cookies its browser
+    /// drops, so the misconfiguration shows instead of hiding). An unmatched request, or any on a
+    /// fresh install, takes its own scheme (the connection's, or a trusted proxy's, even with a
+    /// missing or unparsable `Host`), and nothing is refused over plain HTTP (the operator's
+    /// choice); a forwarded scheme other than `http` and `https` is plain HTTP.
     #[must_use]
     pub fn for_request(
         request: &RequestOrigin,
         public_origins: &PublicSiteOrigins,
         prefix: CookiePrefix,
     ) -> Self {
-        let scheme = match request.scheme() {
+        let scheme = match public_origins.scheme_for(request).or(request.scheme()) {
             Some(net::Scheme::Https) => Scheme::Https,
-            Some(net::Scheme::Http) => Scheme::PlainHttp,
-            None => match public_origins.for_request(request) {
-                Some(origin) if origin.as_str().starts_with("https://") => Scheme::Https,
-                Some(_) | None => Scheme::PlainHttp,
-            },
+            Some(net::Scheme::Http) | None => Scheme::PlainHttp,
         };
         Self {
             scheme,

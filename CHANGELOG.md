@@ -2253,18 +2253,21 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   refresh cookie names (#732), and clears the cookies; `check_source` covers unsafe requests no
   session authenticates (a sign-in form). `CookieTransport` is built for each request,
   `CookieTransport::for_request(&request_origin, &public_origins, CookiePrefix::new(prefix)?)`,
-  and the request reads and sets every Forge cookie with it: `__Host-` and `Secure` when the
-  request came over HTTPS (its `RequestOrigin`, a trusted proxy's `X-Forwarded-Proto` behind a
-  TLS-terminating proxy), plain when over HTTP, on a fresh install too; one install served over an
-  HTTPS and a LAN HTTP origin gives each request its own. It is not the listener's
+  and the request reads and sets every Forge cookie with it, decided by host: a request at a
+  configured public origin's host takes that origin's scheme (`PublicSiteOrigins::scheme_for`), so
+  an `https` origin keeps `__Host-` and `Secure` even behind a TLS-terminating proxy outside the
+  trusted list; any other request (a fresh install's too) takes its own scheme (its
+  `RequestOrigin`, a trusted proxy's `X-Forwarded-Proto`); one install served over an HTTPS and a
+  LAN HTTP origin gives each request its own. It is not the listener's
   `aster_forge_utils::net::Scheme`. Every Forge cookie (the external sign-in's and the pending
   sign-in's too) is named with the product's prefix, since cookies do not isolate by port; the
   source check trusts the configured public origins, or on a fresh install the request's own origin
-  (the new `RequestOrigin::is`, `RequestOrigin::scheme` and `PublicSiteOrigins::contains` in
+  (the new `RequestOrigin::is`, `RequestOrigin::scheme`, `PublicSiteOrigins::contains` and
+  `PublicSiteOrigins::scheme_for` in
   `aster_forge_utils`), and `BrowserSessions::new(sessions, public_origins, prefix)` replaces the
   policy struct: `BrowserRequest` carries the request's `RequestOrigin`, and the product renders
-  the answers with `BrowserSessions::transport(&request_origin)` (the CSRF cookie's name for the
-  page: `BrowserSessions::csrf_cookie_name(&request_origin)`). A `RequestOrigin` keeps the
+  the answers with `BrowserSessions::transport(&request)` (the CSRF cookie's name for the page:
+  `BrowserSessions::csrf_cookie_name(&request)`). A `RequestOrigin` keeps the
   connection's (or trusted proxy's) scheme when the `Host` is missing or unparsable;
   `response_headers` adds `Cache-Control: no-store` (`NO_STORE`) to every response carrying them.
   Over plain HTTP the names carry no `__Host-` and the cookies no `Secure`; the CSRF checks are

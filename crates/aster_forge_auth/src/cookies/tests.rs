@@ -258,20 +258,86 @@ fn each_request_gets_the_attributes_of_the_origin_it_came_in_on() {
             "{host:?}"
         );
     }
-    // A trusted proxy's unknown scheme: the first configured origin's, plain with none.
+    // A trusted proxy's unknown scheme at an unconfigured host: plain.
     let unknown = net::TrustedProxies::parse(&["10.0.0.0/8"])
         .expect("proxies")
         .request_origin(
             std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2)),
             net::OriginFields {
                 scheme: net::Scheme::Http,
-                host: Some("drive.example.com"),
+                host: Some("other.example"),
                 forwarded_proto: Some("wss"),
                 forwarded_host: None,
             },
         );
-    assert!(secure(unknown.clone(), &both).ends_with("Secure"));
-    assert!(!secure(unknown, &none).ends_with("Secure"));
+    assert!(!secure(unknown, &both).ends_with("Secure"));
+}
+
+#[test]
+fn a_configured_host_keeps_its_scheme_whatever_the_request_reads_as() {
+    let secure = |request: RequestOrigin, configured: &PublicSiteOrigins| {
+        CookieTransport::for_request(&request, configured, prefix())
+            .render(&KIND.set(None, "v", FIVE_MINUTES))
+            .as_str()
+            .to_owned()
+    };
+    let site = origins(&["https://drive.example.com"]);
+    // TLS ended at a proxy outside the trusted list: its `X-Forwarded-Proto` is ignored and the
+    // request reads as `http`, but its host is the configured `https` origin's.
+    let untrusted_proxy = net::TrustedProxies::default().request_origin(
+        std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 2)),
+        net::OriginFields {
+            scheme: net::Scheme::Http,
+            host: Some("drive.example.com"),
+            forwarded_proto: Some("https"),
+            forwarded_host: None,
+        },
+    );
+    assert_eq!(
+        secure(untrusted_proxy, &site),
+        "__Host-aster-forge-test-kind=v; Max-Age=300; Path=/; HttpOnly; SameSite=Lax; Secure"
+    );
+    // A real plain-HTTP visit to that host gets the same cookies, which its browser drops: the
+    // misconfiguration shows as a failed sign-in instead of cookies that silently lose `Secure`.
+    assert!(
+        secure(
+            request_origin(net::Scheme::Http, Some("drive.example.com")),
+            &site
+        )
+        .starts_with("__Host-")
+    );
+    // The port is part of the host: another port is another origin, which takes its own scheme.
+    assert!(
+        !secure(
+            request_origin(net::Scheme::Http, Some("drive.example.com:8080")),
+            &site
+        )
+        .ends_with("Secure")
+    );
+    // An unmatched request takes its own scheme.
+    assert!(
+        !secure(
+            request_origin(net::Scheme::Http, Some("192.168.1.10:8080")),
+            &site
+        )
+        .ends_with("Secure")
+    );
+    // A host configured with both schemes: the request's own origin decides.
+    let both = origins(&["https://drive.example.com", "http://drive.example.com"]);
+    assert!(
+        !secure(
+            request_origin(net::Scheme::Http, Some("drive.example.com")),
+            &both
+        )
+        .ends_with("Secure")
+    );
+    assert!(
+        secure(
+            request_origin(net::Scheme::Https, Some("drive.example.com")),
+            &both
+        )
+        .ends_with("Secure")
+    );
 }
 
 #[test]

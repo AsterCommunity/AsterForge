@@ -85,7 +85,10 @@ pub(crate) fn check_token(cookie: Option<&str>, header: Option<&str>) -> Result<
 /// Checks a request's `Origin`, `Referer` and `Sec-Fetch-Site` values (`None` when absent): the
 /// source must be one of the configured public origins, or, none configured yet (a fresh
 /// install), the request's own origin (`request`, resolved by the client-address middleware from
-/// the connection or a trusted proxy, never from a header a page can set).
+/// the connection or a trusted proxy, never from a header a page can set). That fallback compares
+/// with a `Host` the client chose: a session's cookies are the real host's, so a DNS-rebinding page
+/// forges no session request, but until origins are configured it passes the check of a
+/// session-less step (a sign-in form, an external sign-in step).
 pub(crate) fn check_source(
     headers: SourceHeaders<'_>,
     request: &RequestOrigin,

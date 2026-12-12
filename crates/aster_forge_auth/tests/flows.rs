@@ -34,7 +34,7 @@ use aster_forge_auth::accounts::lifecycle::{
     AccountEvent, AdminAction, AdminChange, ExpiredRegistration, PasswordChangeDue, Permission,
 };
 #[cfg(feature = "mfa")]
-use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
+use aster_forge_auth::cookies::CookieHeaders;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -919,8 +919,7 @@ mod admin_batch;
 #[path = "flows/contract.rs"]
 mod contract;
 #[cfg(feature = "mfa")]
-#[path = "flows/cookies.rs"]
-mod cookies;
+mod cookie_support;
 #[path = "flows/creation.rs"]
 mod creation;
 #[path = "flows/deletion.rs"]
@@ -935,7 +934,7 @@ mod email_change_more;
 #[path = "flows/email_codes.rs"]
 mod email_codes;
 #[cfg(feature = "mfa")]
-use cookies::{https, pending_header};
+use cookie_support::{https, pending_header};
 #[path = "flows/events.rs"]
 mod events;
 use events::every_event;

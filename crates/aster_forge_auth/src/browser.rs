@@ -5,8 +5,8 @@
 //! with the request's origin ([`BrowserRequest`]); Forge decides which credential the request
 //! carries, refuses a forged one, and answers with the cookies to set or clear ([`Answered`]),
 //! which the product copies onto its response with the request's transport
-//! ([`BrowserSessions::transport`], then [`CookieTransport::response_headers`], which adds
-//! `Cache-Control: no-store`).
+//! ([`BrowserSessions::transport`] of the same [`BrowserRequest`], then
+//! [`CookieTransport::response_headers`], which adds `Cache-Control: no-store`).
 //!
 //! The cookies are `<prefix>-access`, `<prefix>-refresh` (both `HttpOnly`) and `<prefix>-csrf`
 //! (read by the page's script, which sends it back in [`CSRF_HEADER`]), named with the product's
@@ -153,28 +153,24 @@ impl BrowserSessions {
         }
     }
 
-    /// The cookie transport of a request that came in on `request_origin`
-    /// ([`CookieTransport::for_request`] with these public origins and prefix): what the product
-    /// renders this request's answers with.
+    /// The cookie transport of `request` ([`CookieTransport::for_request`] with its origin and
+    /// these public origins and prefix): what the product renders this request's answers with.
     #[must_use]
-    pub fn transport(&self, request_origin: &RequestOrigin) -> CookieTransport {
-        CookieTransport::for_request(request_origin, &self.public_origins, self.prefix)
+    pub fn transport(&self, request: &BrowserRequest<'_>) -> CookieTransport {
+        CookieTransport::for_request(request.request_origin, &self.public_origins, self.prefix)
     }
 
-    /// The name of the CSRF cookie for a request that came in on `request_origin`, for the page's
-    /// script, which reads it and sends its value back in [`CSRF_HEADER`]: the product hands it to
-    /// its frontend with the page (the one name rule stays Forge's).
+    /// The name of the CSRF cookie for `request`, for the page's script, which reads it and sends
+    /// its value back in [`CSRF_HEADER`]: the product hands it to its frontend with the page (the
+    /// one name rule stays Forge's).
     #[must_use]
-    pub fn csrf_cookie_name(&self, request_origin: &RequestOrigin) -> String {
-        self.transport(request_origin).stem(CSRF)
+    pub fn csrf_cookie_name(&self, request: &BrowserRequest<'_>) -> String {
+        self.transport(request).stem(CSRF)
     }
 
     /// `request`'s cookies, under its transport.
     fn cookies<'a>(&self, request: &BrowserRequest<'a>) -> CookieHeaders<'a> {
-        CookieHeaders::new(
-            request.cookie_headers,
-            self.transport(request.request_origin),
-        )
+        CookieHeaders::new(request.cookie_headers, self.transport(request))
     }
 
     /// The credential `request` carries. The access cookie wins over `Authorization: Bearer`; with
@@ -216,7 +212,9 @@ impl BrowserSessions {
     /// password and passkey sign-in and the second-factor step
     /// ([`RequestSourceMode::OptionalWhenPresent`], Drive's `login`, `mfa`, `passkeys`), a step
     /// of the external sign-in started from a page ([`RequestSourceMode::Required`], Ygg's
-    /// external password link, Drive's `start_login`).
+    /// external password link, Drive's `start_login`). Until public origins are configured it
+    /// trusts the request's own origin, so a DNS-rebinding page passes it: an unconfigured install
+    /// has no rebinding defence for these session-less steps.
     ///
     /// # Errors
     ///

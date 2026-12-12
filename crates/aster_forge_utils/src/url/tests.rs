@@ -435,3 +435,30 @@ fn the_configured_origins_contain_an_origin_by_its_default_port_too() {
     assert!(!origins.contains("http://forge.example.com"));
     assert!(!PublicSiteOrigins::default().contains("https://forge.example.com"));
 }
+
+#[test]
+fn the_configured_scheme_is_the_one_at_the_request_s_host() {
+    let origins: PublicSiteOrigins =
+        r#"["https://drive.example.com", "http://lan.box:8080", "https://dual.example.com", "http://dual.example.com"]"#
+            .parse()
+            .unwrap();
+    let scheme = |scheme, host| origins.scheme_for(&RequestOrigin::of(scheme, host));
+    use crate::net::Scheme::{Http, Https};
+    // The host decides, whatever scheme the request reads as.
+    assert_eq!(scheme("http", Some("drive.example.com")), Some(Https));
+    assert_eq!(scheme("https", Some("Drive.Example.com:443")), Some(Https));
+    assert_eq!(scheme("https", Some("lan.box:8080")), Some(Http));
+    // Its own origin first when the host is configured with both.
+    assert_eq!(scheme("http", Some("dual.example.com")), Some(Http));
+    assert_eq!(scheme("https", Some("dual.example.com")), Some(Https));
+    // Another port, another host, or no usable host: none.
+    assert_eq!(scheme("http", Some("drive.example.com:8080")), None);
+    assert_eq!(scheme("https", Some("lan.box")), None);
+    assert_eq!(scheme("http", Some("other.example")), None);
+    assert_eq!(scheme("https", None), None);
+    assert_eq!(scheme("https", Some("not a host")), None);
+    assert_eq!(
+        PublicSiteOrigins::default().scheme_for(&RequestOrigin::of("https", Some("a.test"))),
+        None
+    );
+}

@@ -25,8 +25,8 @@ enum Scheme {
     PlainHttp,
 }
 
-/// The origin of a request to `forge.example.com` over `scheme`, as the client-address middleware
-/// resolves it.
+/// The origin of a request over `scheme`, as the client-address middleware resolves it: to
+/// `forge.example.com` over HTTPS, to the LAN origin `192.168.1.10:8080` over plain HTTP.
 fn origin_over(scheme: Scheme) -> RequestOrigin {
     TrustedProxies::default().request_origin(
         std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
@@ -35,7 +35,10 @@ fn origin_over(scheme: Scheme) -> RequestOrigin {
                 Scheme::Https => aster_forge_utils::net::Scheme::Https,
                 Scheme::PlainHttp => aster_forge_utils::net::Scheme::Http,
             },
-            host: Some("forge.example.com"),
+            host: Some(match scheme {
+                Scheme::Https => "forge.example.com",
+                Scheme::PlainHttp => "192.168.1.10:8080",
+            }),
             forwarded_proto: None,
             forwarded_host: None,
         },
@@ -55,9 +58,11 @@ fn transport(scheme: Scheme) -> CookieTransport {
     CookieTransport::for_request(&origin_over(scheme), &configured(), prefix())
 }
 
-/// The product's public origins.
+/// The product's public origins: its site and a LAN origin.
 fn configured() -> PublicSiteOrigins {
-    r#"["https://forge.example.com"]"#.parse().expect("origins")
+    r#"["https://forge.example.com", "http://192.168.1.10:8080"]"#
+        .parse()
+        .expect("origins")
 }
 
 /// The browser transport on the session store at `now`.
@@ -163,16 +168,18 @@ pub(super) async fn the_session_cookies_are_forges_on_both_transports(backend: B
             ]
         );
     }
+    let lan = origin_over(Scheme::PlainHttp);
+    let over_lan = BrowserRequest {
+        request_origin: &lan,
+        ..request("GET", &[], None, None, None)
+    };
     assert_eq!(
-        browser.csrf_cookie_name(&origin_over(Scheme::Https)),
+        browser.csrf_cookie_name(&request("GET", &[], None, None, None)),
         "__Host-aster-forge-csrf"
     );
+    assert_eq!(browser.csrf_cookie_name(&over_lan), "aster-forge-csrf");
     assert_eq!(
-        browser.csrf_cookie_name(&origin_over(Scheme::PlainHttp)),
-        "aster-forge-csrf"
-    );
-    assert_eq!(
-        browser.transport(&origin_over(Scheme::PlainHttp)),
+        browser.transport(&over_lan),
         transport(Scheme::PlainHttp),
         "the transport is the request's own"
     );
@@ -442,8 +449,8 @@ pub(super) async fn sign_out_revokes_the_live_access_cookies_session(backend: Ba
 
 /// A token whose subject is not the account of the session it names revokes nothing: the session
 /// row is moved to bob, so alice's token names bob's session, and bob's lock acts on nothing. A
-/// database failure answers the error with no cookie to clear: the browser keeps its cookies and
-/// signs out again.
+/// failed revoke (a trigger refuses the session row's update, after the reads and both locks)
+/// answers the error with no cookie to clear: the browser keeps its cookies and signs out again.
 pub(super) async fn a_sign_out_needs_the_sessions_own_subject_and_a_database(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
@@ -472,12 +479,64 @@ pub(super) async fn a_sign_out_needs_the_sessions_own_subject_and_a_database(bac
     assert_eq!(signed_out.answer, SignOut::NothingLive);
     assert_eq!(revoked(&db).await, 0, "no session was revoked");
 
-    execute(&db, &format!("DROP TABLE {table}")).await;
+    let cookies = browser_session(&db, &browser, &alice, T0).await;
+    let header = cookie_header(Scheme::Https, &cookies);
+    let token = value_of(&header, "__Host-aster-forge-csrf");
+    let headers = [header.as_str()];
+    refuse_session_updates(&db).await;
     assert!(matches!(
         browser
             .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))
             .await,
         Err(AccountStoreError::Database(_))
     ));
+    assert_eq!(revoked(&db).await, 0, "the refused revoke wrote nothing");
     close(database, db).await;
+}
+
+/// A trigger that refuses every update of a session row, so a write fails after its reads.
+async fn refuse_session_updates(db: &DatabaseConnection) {
+    let table = aster_forge_auth::SESSIONS_TABLE;
+    match db.get_database_backend() {
+        DatabaseBackend::Sqlite => {
+            execute(
+                db,
+                &format!(
+                    "CREATE TRIGGER refuse_session_updates BEFORE UPDATE ON {table} \
+                     BEGIN SELECT RAISE(ABORT, 'injected fault'); END"
+                ),
+            )
+            .await;
+        }
+        DatabaseBackend::Postgres => {
+            execute(
+                db,
+                "CREATE FUNCTION refuse_session_updates() RETURNS trigger LANGUAGE plpgsql AS $$ \
+                 BEGIN RAISE EXCEPTION 'injected fault'; END $$",
+            )
+            .await;
+            execute(
+                db,
+                &format!(
+                    "CREATE TRIGGER refuse_session_updates BEFORE UPDATE ON {table} \
+                     FOR EACH ROW EXECUTE FUNCTION refuse_session_updates()"
+                ),
+            )
+            .await;
+        }
+        DatabaseBackend::MySql => {
+            // `CREATE TRIGGER` is outside `MySQL`'s prepared-statement protocol.
+            aster_forge_db::ExecuteSql::execute_unprepared_sql(
+                db,
+                &format!(
+                    "CREATE TRIGGER refuse_session_updates BEFORE UPDATE ON {table} FOR EACH ROW \
+                     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'injected fault'"
+                ),
+                None,
+            )
+            .await
+            .expect("trigger");
+        }
+        other => panic!("no fault injection for {other:?}"),
+    }
 }

@@ -13,9 +13,10 @@
 //! - **Budget**: an exhausted budget answers without touching the store, refills, keeps scopes
 //!   apart, and a full bucket map is "not admitted".
 
-use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
+use aster_forge_auth::cookies::CookieHeaders;
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
+mod cookie_support;
 mod database_support;
 mod no_email_codes_support;
 
@@ -58,6 +59,7 @@ use aster_forge_test::database::TestDatabase;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::{LATEST_STORABLE, ManualClock, TimeSource, TimestampProblem};
 use chrono::{DateTime, Utc};
+use cookie_support::{https, pending_header};
 use database_support::{Backend, NoProduct, independent_connections, lock};
 use sea_orm::{ConnectionTrait, DatabaseBackend, DatabaseConnection, Statement};
 use sea_orm_migration::prelude::*;
@@ -858,34 +860,4 @@ fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
     pair.split_once('=')
         .map(|(_, token)| token.to_owned())
         .unwrap_or_default()
-}
-
-/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
-/// and valued as Forge set it.
-fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = https().render(&pending.cookie());
-    set.as_str()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
-fn https() -> CookieTransport {
-    use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
-    let origin = TrustedProxies::default().request_origin(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
-        OriginFields {
-            scheme: Scheme::Https,
-            host: Some("forge.example.com"),
-            forwarded_proto: None,
-            forwarded_host: None,
-        },
-    );
-    CookieTransport::for_request(
-        &origin,
-        &aster_forge_utils::url::PublicSiteOrigins::default(),
-        aster_forge_auth::cookies::CookiePrefix::new("aster-forge").expect("a token"),
-    )
 }

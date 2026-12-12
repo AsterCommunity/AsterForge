@@ -458,7 +458,8 @@ impl PublicOrigin {
 /// name at the server). So it only picks among what the deployment configured or decides what
 /// the response itself looks like, and is never an allow decision on its own:
 /// [`PublicSiteOrigins::for_request`] picks the configured origin it names (a mailed link's
-/// origin, never the `Host` itself), `aster_forge_auth`'s cookie transport takes its scheme, and
+/// origin, never the `Host` itself), `aster_forge_auth`'s cookie transport takes the configured scheme of its host
+/// ([`PublicSiteOrigins::scheme_for`]) or else its own scheme, and
 /// `aster_forge_auth`'s source check compares an `Origin` with it only while no public origin is
 /// configured (the browser sends that host's cookies only, so a match proves nothing about another
 /// host's session). A cross-origin policy such as CORS must not read it: its same-origin pass is
@@ -509,6 +510,11 @@ impl RequestOrigin {
     pub const fn scheme(&self) -> Option<crate::net::Scheme> {
         self.scheme
     }
+}
+
+/// The authority (`host[:port]`) of the normalized origin `origin`.
+fn authority_of(origin: &str) -> Option<&str> {
+    origin.split_once("://").map(|(_, authority)| authority)
 }
 
 /// `origin` without `:443` (`https`) or `:80` (`http`), as a URL's origin serializes.
@@ -563,6 +569,33 @@ impl PublicSiteOrigins {
         self.0
             .iter()
             .any(|configured| without_default_port(configured) == origin)
+    }
+
+    /// The scheme of the configured origin at the host (and port) `request` came in on: its own
+    /// origin when that is configured, else one configured with the other scheme at that host;
+    /// `None` when none is (or the request named no host). `aster_forge_auth`'s cookie transport
+    /// decides by it, so a configured `https` origin keeps `Secure` cookies when an untrusted
+    /// proxy terminated TLS and the request reads as `http` (a real plain-HTTP visit then gets
+    /// cookies its browser drops, which shows the misconfiguration).
+    #[must_use]
+    pub fn scheme_for(&self, request: &RequestOrigin) -> Option<crate::net::Scheme> {
+        let own = request.origin.as_deref()?;
+        let host = authority_of(own);
+        self.0
+            .iter()
+            .find(|origin| without_default_port(origin) == own)
+            .or_else(|| {
+                self.0
+                    .iter()
+                    .find(|origin| authority_of(without_default_port(origin)) == host)
+            })
+            .map(|origin| {
+                if origin.starts_with("https://") {
+                    crate::net::Scheme::Https
+                } else {
+                    crate::net::Scheme::Http
+                }
+            })
     }
 
     /// The configured origin `request` names, else the first one; `None` when none is

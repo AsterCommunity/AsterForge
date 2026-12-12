@@ -1,13 +1,13 @@
 //! Sign-out from the tokens a browser holds (#732): the session the access token names, or, the
 //! access token expired, the one its refresh token names.
 
-use aster_forge_db::transaction::{InTransaction, with_transaction};
-use chrono::{DateTime, Utc};
+use aster_forge_db::lock::LockedOne;
+use aster_forge_db::transaction::with_transaction;
+use sea_orm::EntityTrait as _;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, DbErr, EntityTrait as _, QueryFilter as _};
 
-use super::Sessions;
 use super::entity::{self as session, Column};
+use super::{Sessions, rows};
 use crate::accounts::Result;
 use crate::tokens::AuthTokenType;
 use crate::{AccountId, AuthConnection};
@@ -15,9 +15,9 @@ use crate::{AccountId, AuthConnection};
 impl Sessions {
     /// Revokes the session `access` names, else the one `refresh` names (each verified, any
     /// age within its own expiry), in a transaction of its own: the account locked, then the
-    /// row revoked if it is not already. Whether a session was revoked now; `false` for no valid
-    /// token, a session that is gone or revoked, or a token whose subject is not the session's
-    /// account.
+    /// session's row (`rows::lock`), then revoked if it is live (`rows::is_live`). Whether a
+    /// session was revoked now; `false` for no valid token, a session that is gone, revoked or
+    /// otherwise ended, or a token whose subject is not the session's account.
     ///
     /// # Errors
     ///
@@ -54,30 +54,19 @@ impl Sessions {
             if claims.sub != locked.public_id() {
                 return Ok(false);
             }
-            Ok(revoke_row(&txn, claims.sid.as_str(), account, now).await?)
+            let LockedOne::Found(row) = rows::lock(&txn, &claims.sid).await? else {
+                return Ok(false);
+            };
+            let row = row.into_row();
+            if !rows::is_live(&row, &locked, now) {
+                return Ok(false);
+            }
+            rows::update_locked(&row.id)
+                .col_expr(Column::RevokedAt, Expr::value(Some(now)))
+                .exec(&txn)
+                .await?;
+            Ok(true)
         })
         .await
     }
-}
-
-/// Revokes the session `id` of `account` unless it is already revoked, under the account lock the
-/// caller's transaction holds; whether it did.
-async fn revoke_row(
-    txn: &impl InTransaction,
-    id: &str,
-    account: AccountId,
-    now: DateTime<Utc>,
-) -> std::result::Result<bool, DbErr> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "#543 one-row exemption: one session by its full primary key, fenced on its account and revoked_at, under the account lock the caller holds"
-    )]
-    let revoked = session::Entity::update_many()
-        .col_expr(Column::RevokedAt, Expr::value(Some(now)))
-        .filter(Column::Id.eq(id))
-        .filter(Column::AccountId.eq(account.get()))
-        .filter(Column::RevokedAt.is_null())
-        .exec(txn)
-        .await?;
-    Ok(revoked.rows_affected == 1)
 }
