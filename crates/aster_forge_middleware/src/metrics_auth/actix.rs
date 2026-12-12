@@ -23,7 +23,8 @@
 //!   to the blocking job, so a dropped HTTP future cannot release capacity early.
 //!
 //! A missing header, malformed credentials, a wrong username and a wrong password all produce
-//! the same empty `401` with `WWW-Authenticate: Basic realm="<realm>"` (a [`MetricsRealm`]) and
+//! the same empty `401` with the [`basic_challenge`]
+//! of the product's [`BasicRealm`] (`Basic realm="<realm>", charset="UTF-8"`) and
 //! `Cache-Control: no-store`. The password is verified before the username is compared, so a
 //! wrong username costs the same password work as a wrong password. Forwarded responses are
 //! also marked `no-store`. When no checker is registered the middleware fails closed with the
@@ -35,11 +36,12 @@
 //! use actix_web::{App, HttpServer, web};
 //! use aster_forge_metrics::MetricsBasicAuthConfig;
 //! use aster_forge_middleware::metrics_auth::actix::{
-//!     MetricsBasicAuth, MetricsBasicAuthMiddleware, MetricsRealm,
+//!     MetricsBasicAuth, MetricsBasicAuthMiddleware,
 //! };
+//! use aster_forge_middleware::basic_auth::actix::BasicRealm;
 //!
 //! // Checked at compile time.
-//! const REALM: MetricsRealm = MetricsRealm::new("Example metrics");
+//! const REALM: BasicRealm = BasicRealm::new("Example metrics");
 //!
 //! # async fn run(config: MetricsBasicAuthConfig) -> std::io::Result<()> {
 //! // Once per process, outside the worker factory.
@@ -63,23 +65,17 @@ use std::rc::Rc;
 
 use actix_web::body::{EitherBody, MessageBody};
 use actix_web::dev::{Service, ServiceRequest, ServiceResponse, Transform, forward_ready};
-use actix_web::http::header::{self, HeaderMap, HeaderValue};
+use actix_web::http::header::{self, HeaderValue};
 use actix_web::{Error, HttpRequest, HttpResponse, web};
 use aster_forge_auth::credentials::{PasswordHashRuntime, PasswordWorkError};
 use aster_forge_metrics::MetricsBasicAuthConfig;
-use base64::{Engine, prelude::BASE64_STANDARD};
 use futures::future::{LocalBoxFuture, Ready, ok};
 
-/// Largest accepted `Authorization` header value, in bytes.
-pub const MAX_AUTHORIZATION_HEADER_LEN: usize = 8192;
-/// Largest accepted decoded username, in bytes.
-pub const MAX_USERNAME_LEN: usize = 256;
-/// Largest accepted decoded password, in bytes.
-pub const MAX_PASSWORD_LEN: usize = 4096;
+use crate::basic_auth::actix::{BasicCredentials, BasicRealm, basic_challenge};
 
 const NO_STORE: &str = "no-store";
-/// Challenge used only when no [`MetricsBasicAuth`] is registered, so there is no product realm.
-const UNCONFIGURED_CHALLENGE: &str = "Basic realm=\"metrics\"";
+/// Realm used only when no [`MetricsBasicAuth`] is registered, so there is no product realm.
+const UNCONFIGURED_REALM: BasicRealm = BasicRealm::new("metrics");
 
 /// Whether a request may read metrics ([`MetricsBasicAuth::authorize`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,22 +114,12 @@ impl MetricsBasicAuth {
     /// A disabled `config` makes the middleware a passthrough that still marks responses
     /// `no-store`, so products can mount it unconditionally. The configuration itself is
     /// validated by the product's `ObservabilityConfig` validation, not here.
-    ///
-    /// # Panics
-    ///
-    /// Never: a [`MetricsRealm`] is printable ASCII without quotes, which a header value accepts.
     #[must_use]
-    #[expect(
-        clippy::expect_used,
-        reason = "a MetricsRealm is printable ASCII without quotes, which a header value accepts"
-    )]
-    pub fn new(config: MetricsBasicAuthConfig, realm: MetricsRealm) -> Self {
-        let challenge = HeaderValue::from_str(&format!("Basic realm=\"{}\"", realm.as_str()))
-            .expect("a MetricsRealm is a valid header value");
+    pub fn new(config: MetricsBasicAuthConfig, realm: BasicRealm) -> Self {
         Self {
             config,
             runtime: PasswordHashRuntime::default(),
-            challenge,
+            challenge: basic_challenge(realm),
         }
     }
 
@@ -164,12 +150,12 @@ impl MetricsBasicAuth {
         // Password first: a wrong username must cost the same Argon2 work as a wrong password.
         match self
             .runtime
-            .try_verify_password(&credentials.password, &self.config.password_hash)
+            .try_verify_password(credentials.password(), &self.config.password_hash)
             .await
         {
             Ok(verification) => {
                 let username_matches = aster_forge_crypto::constant_time_eq(
-                    credentials.username.as_bytes(),
+                    credentials.username().as_bytes(),
                     self.config.username.as_bytes(),
                 );
                 if verification.is_valid() && username_matches {
@@ -207,58 +193,6 @@ fn unauthorized(challenge: HeaderValue) -> HttpResponse {
         .insert_header((header::WWW_AUTHENTICATE, challenge))
         .insert_header((header::CACHE_CONTROL, NO_STORE))
         .finish()
-}
-
-/// Decoded `user:password` pair from one `Authorization: Basic` header, split at the first `:`.
-struct BasicCredentials {
-    username: String,
-    password: String,
-}
-
-impl BasicCredentials {
-    /// Parses exactly one `Authorization` header with a case-insensitive `Basic` scheme followed
-    /// by one or more spaces.
-    ///
-    /// Duplicate headers, oversized values, invalid Base64, non-UTF-8 payloads, a missing `:`
-    /// separator, oversized fields and control characters are rejected before any password work.
-    fn parse(headers: &HeaderMap) -> Option<Self> {
-        let (scheme, encoded) = single_bounded_authorization(headers)?
-            .to_str()
-            .ok()?
-            .split_once(' ')?;
-        // RFC 9110 allows `1*SP` between the scheme and the token.
-        let encoded = encoded.trim_start_matches(' ');
-        if !scheme.eq_ignore_ascii_case("Basic") || encoded.is_empty() {
-            return None;
-        }
-        let mut decoded = String::from_utf8(BASE64_STANDARD.decode(encoded).ok()?).ok()?;
-        let (username, password) = decoded.split_once(':')?;
-        if username.len() > MAX_USERNAME_LEN
-            || password.len() > MAX_PASSWORD_LEN
-            || username.chars().any(char::is_control)
-            || password.chars().any(char::is_control)
-        {
-            return None;
-        }
-        let username_len = username.len();
-        let password = password.to_owned();
-        // The username is the prefix before the `:`, so the cut is a character boundary.
-        decoded.truncate(username_len);
-        Some(Self {
-            username: decoded,
-            password,
-        })
-    }
-}
-
-/// Returns the only `Authorization` value when it is within [`MAX_AUTHORIZATION_HEADER_LEN`].
-fn single_bounded_authorization(headers: &HeaderMap) -> Option<&HeaderValue> {
-    let mut values = headers.get_all(header::AUTHORIZATION);
-    let value = values.next()?;
-    if values.next().is_some() || value.len() > MAX_AUTHORIZATION_HEADER_LEN {
-        return None;
-    }
-    Some(value)
 }
 
 /// Actix middleware that gates a resource on the registered `web::Data<MetricsBasicAuth>`.
@@ -323,9 +257,7 @@ where
         Box::pin(async move {
             let Some(auth) = auth else {
                 return Ok(request
-                    .into_response(unauthorized(HeaderValue::from_static(
-                        UNCONFIGURED_CHALLENGE,
-                    )))
+                    .into_response(unauthorized(basic_challenge(UNCONFIGURED_REALM)))
                     .map_into_right_body());
             };
             if auth.authorize(request.request()).await == ScrapeAccess::Refused {
@@ -341,10 +273,6 @@ where
         })
     }
 }
-
-mod realm;
-
-pub use realm::MetricsRealm;
 
 #[cfg(test)]
 mod tests;

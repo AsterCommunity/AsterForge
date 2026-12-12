@@ -2122,6 +2122,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **One public Basic credentials parser and challenge (breaking, `aster_forge_middleware`, #738)** —
+  `basic_auth::actix::BasicCredentials::parse(headers)` (exactly one header, a case-insensitive
+  scheme, the 8 KiB header and field caps, no control characters; `username()`, `password()`,
+  `Debug` shows neither) and `basic_auth::actix::basic_challenge(realm)` are public, and metrics
+  auth uses them. The challenge now carries `charset="UTF-8"` (RFC 7617 §2.1), so the metrics
+  scrape's `WWW-Authenticate` is `Basic realm="<realm>", charset="UTF-8"`. `metrics_auth::actix::
+  MetricsRealm` is `basic_auth::actix::BasicRealm`, and `MAX_AUTHORIZATION_HEADER_LEN`,
+  `MAX_USERNAME_LEN` and `MAX_PASSWORD_LEN` move to `basic_auth::actix`.
 - **A task lease lasts at most one day (breaking, `aster_forge_tasks`, #695)** —
   `LeaseTtl::secs::<N>()` does not compile past 86,400, and `LeaseTtl::from_secs` returns
   `Result<LeaseTtl, LeaseTooLong>` (refuse the setting at startup). Products lease tasks for

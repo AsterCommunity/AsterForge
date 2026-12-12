@@ -1,28 +1,28 @@
-//! The realm a metrics Basic challenge names, validated at compile time.
+//! The realm a Basic challenge names, validated at compile time.
 
-/// The realm of the `WWW-Authenticate: Basic realm="<realm>"` challenge a
-/// [`MetricsBasicAuth`](super::MetricsBasicAuth) answers with.
+/// The realm of a `WWW-Authenticate: Basic realm="<realm>", charset="UTF-8"` challenge
+/// ([`basic_challenge`](super::basic_challenge)).
 ///
 /// A realm is non-empty printable ASCII (`' '..='~'`) without `"` or `\`, so it sits in an HTTP
 /// quoted-string unescaped. It is always a product literal: name it in a `const` item, where an
 /// invalid realm fails to compile.
 ///
 /// ```
-/// use aster_forge_middleware::metrics_auth::actix::MetricsRealm;
+/// use aster_forge_middleware::basic_auth::actix::BasicRealm;
 ///
-/// const REALM: MetricsRealm = MetricsRealm::new("AsterYggdrasil metrics");
-/// assert_eq!(REALM.as_str(), "AsterYggdrasil metrics");
+/// const REALM: BasicRealm = BasicRealm::new("AsterDrive WebDAV");
+/// assert_eq!(REALM.as_str(), "AsterDrive WebDAV");
 /// ```
 ///
 /// ```compile_fail,E0080
-/// use aster_forge_middleware::metrics_auth::actix::MetricsRealm;
+/// use aster_forge_middleware::basic_auth::actix::BasicRealm;
 ///
-/// const REALM: MetricsRealm = MetricsRealm::new("Aster \"metrics\"");
+/// const REALM: BasicRealm = BasicRealm::new("Aster \"WebDAV\"");
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MetricsRealm(&'static str);
+pub struct BasicRealm(&'static str);
 
-impl MetricsRealm {
+impl BasicRealm {
     /// Validates a literal realm. Meant for `const` items, where an invalid value fails
     /// compilation.
     ///
@@ -59,9 +59,9 @@ enum RealmProblem {
 impl RealmProblem {
     const fn rule(self) -> &'static str {
         match self {
-            Self::Empty => "a metrics realm must not be empty",
+            Self::Empty => "a Basic realm must not be empty",
             Self::NotPrintableAscii => {
-                "a metrics realm must be printable ASCII without double quotes or backslashes"
+                "a Basic realm must be printable ASCII without double quotes or backslashes"
             }
         }
     }
