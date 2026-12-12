@@ -5,6 +5,7 @@
 use std::future::Future;
 
 use super::Inner;
+use super::admin::remove_second_factors_in;
 use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
@@ -86,7 +87,7 @@ impl<H: AccountHooks> Inner<H> {
                     .await?;
                 let mut mfa: Held<'t, Mfa> = held.advance();
                 if transition.effects.second_factors == FactorRemoval::Remove {
-                    self.remove_second_factors_in(&mut mfa).await?;
+                    remove_second_factors_in(&self.second_factors, &mut mfa).await?;
                 }
                 let reached = self
                     .through_links_in(mfa, &transition.effects, transition.state)
@@ -151,7 +152,7 @@ impl<H: AccountHooks> Inner<H> {
                 let issued = sessions.carry_over_in(&mut held, lifetimes).await?;
                 let mut mfa: Held<'t, Mfa> = held.into_held().advance();
                 if transition.effects.second_factors == FactorRemoval::Remove {
-                    self.remove_second_factors_in(&mut mfa).await?;
+                    remove_second_factors_in(&self.second_factors, &mut mfa).await?;
                 }
                 let reached = self
                     .through_links_in(mfa, &transition.effects, transition.state)
