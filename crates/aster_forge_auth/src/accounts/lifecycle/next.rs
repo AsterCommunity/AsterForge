@@ -4,7 +4,7 @@ mod admin;
 
 use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
-use super::effect::{Notice, Reason, Refusal, Sessions, Transition, Write};
+use super::effect::{Notice, Purpose, Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Event, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{
@@ -34,6 +34,15 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (State::Live(live), Event::ChangeOwnPassword { password }) => {
             change_own_password(live, password)
         }
+        (
+            State::Live(live),
+            Event::ConfirmReset {
+                password,
+                address_matches,
+                password_sign_in,
+                admitted,
+            },
+        ) => confirm_reset(live, password, *address_matches && *password_sign_in, admitted),
         (State::Live(_), Event::Delete { name, allowed }) => match *allowed {
             None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
             Some(Permission::Refused) => refused_by_product(AdminAction::Delete),
@@ -99,6 +108,7 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             State::Absent | State::Deleted(_),
             Event::Administer(_)
             | Event::ChangeOwnPassword { .. }
+            | Event::ConfirmReset { .. }
             | Event::Delete { .. }
             | Event::FinishAccessReview { .. }
             | Event::SignIn { .. },
@@ -279,12 +289,78 @@ fn change_own_password(live: Live, password: &NewPasswordHash) -> Decision<'stat
         effects: Effects {
             writes: vec![Write::Password(password.hash())],
             sessions: Some(Sessions::CarryOver),
-            links: vec![Links::PasswordReset],
+            links: vec![Links::Of(Purpose::PasswordReset)],
             audits: vec![Audit {
                 event: AccountEvent::PasswordChanged,
                 notice: Some(Notice::PasswordChanged),
             }],
             ..Effects::default()
         },
+    })
+}
+
+/// A reset by a mailed link, under the account's lock. Refused, with the refusal audited, unless
+/// the account is active and inside any registration window, the link still `takes` it (its
+/// address the account's, password sign-in on), and the product admits it. Then the password is
+/// set (no change due), any email change dropped, the address proven (the mail proved it, which
+/// ends a registration window) and the access review made due; every session ends; the reset
+/// allowance is cleared, the link spent and every other link and code of the account ended (an
+/// earlier one must not take the account back); an unproven account loses what gives access
+/// without a sign-in; the product's pending changes go; "your password changed" is mailed with
+/// the audit.
+fn confirm_reset<'e, 'a>(
+    live: Live,
+    password: &'a NewPasswordHash,
+    takes: bool,
+    admitted: &'e mut Option<Permission>,
+) -> Decision<'e, 'a> {
+    let window_ended = live.standing == Standing::AwaitingActivation(Window::Ended);
+    if live.status != AccountStatus::Active || window_ended || !takes {
+        return refused_reset(Reason::LinkNotValid);
+    }
+    match *admitted {
+        None => return Decision::Need(Need::Admits(Ask::new(admitted))),
+        Some(Permission::Refused) => return refused_reset(Reason::ProductRefused),
+        Some(Permission::Allowed) => {}
+    }
+    let credentials_removed = live.standing != Standing::Proven;
+    let mut hooks = Vec::new();
+    let mut audits = vec![Audit {
+        event: AccountEvent::PasswordReset,
+        notice: Some(Notice::PasswordChanged),
+    }];
+    if credentials_removed {
+        hooks.push(Hook::RemoveCredentials);
+        audits.push(Audit::of(AccountEvent::CredentialsRemoved));
+    }
+    hooks.push(Hook::AccountRecovered {
+        credentials_removed,
+    });
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            standing: Standing::Proven,
+            password: Password::Set,
+            email_change: EmailChange::None,
+            access_review: AccessReview::Due,
+            ..live
+        }),
+        effects: Effects {
+            writes: vec![Write::Reset(password.hash())],
+            sessions: Some(Sessions::Every),
+            allowances: Allowances::Clear(Purpose::PasswordReset),
+            spend_link: Some(Purpose::PasswordReset),
+            links: vec![Links::All],
+            hooks,
+            audits,
+            ..Effects::default()
+        },
+    })
+}
+
+/// A refused reset: audited, nothing else written.
+fn refused_reset<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
+    Decision::Refused(Refusal {
+        reason,
+        audits: vec![Audit::of(AccountEvent::ResetRefused)],
     })
 }

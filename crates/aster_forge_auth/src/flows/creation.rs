@@ -151,6 +151,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 inner.execute_in(
                     created.into_held(),
                     actor.account(),
+                    None,
                     transition,
                     Some(context),
                 )
@@ -163,7 +164,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                 Executed::Kept { mailed: true, .. }
                 | Executed::Deleted(_)
                 | Executed::Removed
-                | Executed::Gone => Err(FlowError::LifecycleMismatch),
+                | Executed::Gone
+                | Executed::LinkGone => Err(FlowError::LifecycleMismatch),
             }
         }
     }

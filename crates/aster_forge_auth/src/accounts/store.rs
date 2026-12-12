@@ -251,26 +251,6 @@ impl AccountStore {
         Ok(())
     }
 
-    /// Sets the held account's password by a password reset, at the time of its lock: the hash,
-    /// no password change due, the address proven (the mail proved it: an account awaiting
-    /// activation leaves its registration window, so the removal leaves it alone), and the access
-    /// review due. The account flows' reset confirmation bumps the session version with it.
-    pub(crate) async fn reset_password_in(
-        &self,
-        held: &mut Held<'_>,
-        hash: &PasswordHash,
-    ) -> Result<()> {
-        let (id, at) = (held.account().id(), held.locked_at());
-        rows::set_reset_password(&held.auth().transaction(), id, hash, at).await?;
-        let account = held.account_mut();
-        account.password = Password::Set;
-        account.standing = EmailStanding::Proven { at };
-        account.registration_expires_at = None;
-        account.access_review_due = true;
-        account.pending_email = false;
-        Ok(())
-    }
-
     /// Stores a stronger hash of the password that just passed
     /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)), in one
     /// statement outside any transaction. It returns `false` and writes nothing when the hash is

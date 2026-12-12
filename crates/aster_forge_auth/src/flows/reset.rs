@@ -1,21 +1,22 @@
 //! The password reset by a mailed link: [`AccountFlows::preview_password_reset`] and
 //! [`AccountFlows::confirm_password_reset`].
 
-use crate::accounts::lifecycle::AccountEvent;
 use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 
-use super::deliver::{eligible, fresh_key};
+use super::deliver::eligible;
+use super::execute::Executed;
 use super::error::FlowError;
-use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, FlowMail, MailFlow, NoticeMail};
+use super::hooks::{AccountHooks, MailFlow};
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
-use crate::accounts::{Account, AccountLock, AccountStore, Held};
+use crate::accounts::lifecycle::{self, Decision, Effects, Event, Hook, Live, Need, State, Transition};
+use crate::accounts::{Account, AccountLock};
 
-use crate::credentials::{NewPasswordError, PasswordHash, PasswordRejected};
+use crate::credentials::{NewPasswordError, NewPasswordHash, PasswordRejected};
 use crate::sign_in::FirstFactor;
-use crate::stage::{Cooldown, Identity, NoAccount, Open, Token};
-use crate::verification::{CooldownSubject, FoundLink, LinkSecret, VerificationSubject};
+use crate::stage::{NoAccount, Open};
+use crate::verification::{FoundLink, LinkSecret};
 use crate::{AuthConnection, AuthTxn};
 
 /// What a password reset by a live link would do, for the reset page before the form
@@ -213,7 +214,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let steps = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
-            |Attempt { txn, .. }| Box::pin(inner.reset_in(txn, &found, new.hash(), context)),
+            |Attempt { txn, .. }| Box::pin(inner.reset_in(txn, &found, &new, context)),
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
                 Abort::LinkGone => false,
@@ -267,20 +268,20 @@ impl<H: AccountHooks> Inner<H> {
         Ok(Some((found, account)))
     }
 
-    /// The reset transaction: the account under its lock, its checks, the product's profile and
-    /// admission, the credentials of an unproven account, the password and the proof, the
-    /// session version, the allowance, the link, the notice and the audit.
+    /// The reset transaction: the account under its lock, then [`Event::ConfirmReset`] decided
+    /// (the product's profile and admission asked when it needs them) and executed. A refusal
+    /// writes only its audit.
     async fn reset_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
         found: &FoundLink,
-        hash: &PasswordHash,
+        new: &NewPasswordHash,
         context: &H::Context,
     ) -> Result<Steps, Abort<H::Error>> {
         let Some(id) = found.subject().account() else {
             return Ok(Steps::Refused);
         };
-        let AccountLock::Held(mut held) = self
+        let AccountLock::Held(held) = self
             .accounts
             .lock(auth, id)
             .await
@@ -288,138 +289,52 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(Steps::Refused);
         };
-        let account = held.account().clone();
-        if !takes_reset(&account, found, &self.policy()) || AccountStore::window_passed(&held) {
-            return self.refuse_reset(held, &account, context).await;
-        }
-        let Some(profile) = self
-            .hooks
-            .lock_profile_in(held.auth().transaction(), &account)
-            .await
-            .map_err(FlowError::Hook)?
-        else {
-            return self.refuse_reset(held, &account, context).await;
+        let state = State::Live(Live::of(held.account(), held.locked_at()));
+        let mut event = Event::ConfirmReset {
+            password: new,
+            address_matches: found
+                .target()
+                .is_some_and(|target| target.value() == held.account().email()),
+            password_sign_in: self.policy().password_sign_in() == PasswordSignIn::Enabled,
+            admitted: None,
         };
-        if !self
-            .hooks
-            .admits_in(
-                held.auth().transaction(),
-                &account,
-                &profile,
-                MailFlow::PasswordReset,
-            )
-            .await
-            .map_err(FlowError::Hook)?
+        let decision = loop {
+            match lifecycle::next(state, &mut event) {
+                Decision::Need(Need::Admits(ask)) => {
+                    ask.answer(self.admission_in(&held, MailFlow::PasswordReset).await?);
+                }
+                decision => break decision,
+            }
+        };
+        let (transition, refused) = match decision {
+            Decision::Next(transition) => (transition, false),
+            Decision::Refused(refusal) => (
+                Transition {
+                    state,
+                    effects: Effects {
+                        audits: refusal.audits,
+                        ..Effects::default()
+                    },
+                },
+                true,
+            ),
+            Decision::Need(_) => return Err(FlowError::LifecycleMismatch.into()),
+        };
+        let credentials_removed = transition.effects.hooks.contains(&Hook::RemoveCredentials);
+        let link = (!refused).then_some(found);
+        match self
+            .execute_in(held, None, link, transition, Some(context))
+            .await?
         {
-            return self.refuse_reset(held, &account, context).await;
+            Executed::Kept { .. } if refused => Ok(Steps::Refused),
+            Executed::Kept { held, .. } => Ok(Steps::Done(ResetDone {
+                first_factor: FirstFactor::after_reset(held.account()),
+                credentials_removed,
+            })),
+            Executed::LinkGone => Err(Abort::LinkGone),
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone => {
+                Err(FlowError::LifecycleMismatch.into())
+            }
         }
-        let credentials_removed = !account.standing().is_proven();
-        self.accounts
-            .reset_password_in(&mut held, hash)
-            .await
-            .map_err(FlowError::from)?;
-        self.accounts
-            .bump_session_version(&mut held)
-            .await
-            .map_err(FlowError::from)?;
-        let account = held.account().clone();
-        let subject = VerificationSubject::account_of(held.auth()).map_err(FlowError::from)?;
-        let cooling = held.advance::<Cooldown>();
-        self.cooldowns
-            .clear_in(
-                cooling.auth(),
-                purpose(MailFlow::PasswordReset),
-                &[CooldownSubject::Subject(&subject)],
-            )
-            .await
-            .map_err(FlowError::from)?;
-        let token = cooling.advance::<Token>();
-        // Consumed after the writes: a link used meanwhile rolls them back.
-        if self
-            .tokens
-            .consume_link_in(token.auth(), found.clone())
-            .await
-            .map_err(FlowError::from)?
-            .is_none()
-        {
-            return Err(Abort::LinkGone);
-        }
-        // The owner reclaims the account: nothing issued before the reset works after it. Every
-        // other link and code of the account goes (an email change awaiting confirmation, an
-        // activation, any purpose), so a link the registrant kept can't take the account back.
-        self.tokens
-            .delete_account_in(token.auth())
-            .await
-            .map_err(FlowError::from)?;
-        let identity = token.advance::<Identity>();
-        self.finish_reset_in(identity.auth(), &account, credentials_removed, context)
-            .await?;
-        Ok(Steps::Done(ResetDone {
-            first_factor: FirstFactor::after_reset(&account),
-            credentials_removed,
-        }))
-    }
-
-    /// The reset's last steps, at the end of the lock order: the product's credentials of an
-    /// unproven account (its rows and the external identities), the product's own pending changes
-    /// ([`AccountHooks::account_recovered_in`]), the notice, and the audit.
-    async fn finish_reset_in(
-        &self,
-        txn: &AuthTxn<'_, Identity>,
-        account: &Account,
-        credentials_removed: bool,
-        context: &H::Context,
-    ) -> Result<(), FlowError<H::Error>> {
-        if credentials_removed {
-            // Forge's credentials of the account first: its external identities.
-            #[cfg(feature = "external")]
-            crate::external::store::delete_account_identities_in(txn).await?;
-            self.hooks
-                .remove_credentials_in(txn.transaction(), account)
-                .await
-                .map_err(FlowError::Hook)?;
-        }
-        // Every reset: the product's own pending changes go too.
-        self.hooks
-            .account_recovered_in(txn.transaction(), account, credentials_removed)
-            .await
-            .map_err(FlowError::Hook)?;
-        let key = fresh_key(AccountEvent::PasswordReset.as_str())?;
-        self.queue_mail_in(
-            txn,
-            &FlowMail::PasswordChanged(NoticeMail { account, key: &key }),
-            context,
-        )
-        .await?;
-        self.audit_in(
-            txn,
-            &FlowAudit {
-                event: AccountEvent::PasswordReset,
-                account: AuditedAccount::Live(account),
-                actor: None,
-                repeat: false,
-                key: &key,
-            },
-            context,
-        )
-        .await?;
-        if credentials_removed {
-            self.record_event_in(txn, account, AccountEvent::CredentialsRemoved, context)
-                .await?;
-        }
-        Ok(())
-    }
-
-    /// Records a refused reset, with nothing else written.
-    async fn refuse_reset(
-        &self,
-        held: Held<'_>,
-        account: &Account,
-        context: &H::Context,
-    ) -> Result<Steps, Abort<H::Error>> {
-        let token: Held<'_, Token> = held.advance();
-        self.record_event_in(token.auth(), account, AccountEvent::ResetRefused, context)
-            .await?;
-        Ok(Steps::Refused)
     }
 }

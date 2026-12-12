@@ -2,7 +2,7 @@
 //! and admission, the allowance, the link, the mail and the audit, all within
 //! the policy's [`DeliveryDeadline`](super::DeliveryDeadline).
 
-use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{AccountEvent, Permission};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
@@ -195,6 +195,35 @@ fn still_named(identifier: &LoginIdentifier, account: &Account) -> bool {
 }
 
 impl<H: AccountHooks> Inner<H> {
+    /// The product's admission of the account `held` locks for `flow`
+    /// ([`Need::Admits`](crate::accounts::lifecycle::Need::Admits)): its profile locked
+    /// (`lock_profile_in`; none refuses), then `admits_in`.
+    pub(super) async fn admission_in(
+        &self,
+        held: &Held<'_>,
+        flow: MailFlow,
+    ) -> Result<Permission, FlowError<H::Error>> {
+        let (txn, account) = (held.auth().transaction(), held.account());
+        let Some(profile) = self
+            .hooks
+            .lock_profile_in(txn, account)
+            .await
+            .map_err(FlowError::Hook)?
+        else {
+            return Ok(Permission::Refused);
+        };
+        let admitted = self
+            .hooks
+            .admits_in(txn, account, &profile, flow)
+            .await
+            .map_err(FlowError::Hook)?;
+        Ok(if admitted {
+            Permission::Allowed
+        } else {
+            Permission::Refused
+        })
+    }
+
     /// Runs `request` to its end, retrying a transaction a deadlock rolled back up to three times,
     /// and logs how it ended. An error drops the request: nothing of it was written.
     pub(super) async fn deliver(&self, request: Request<H::Context>) {

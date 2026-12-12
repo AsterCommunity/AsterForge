@@ -44,6 +44,16 @@ impl AccountStore {
                 row(held, RowWrite::OwnPassword(hash)).await?;
                 held.held_mut().password = Password::Set;
             }
+            Write::Reset(hash) => {
+                let (id, at) = (held.held().id(), held.read_at());
+                crate::accounts::rows::set_reset_password(&held.transaction(), id, hash, at).await?;
+                let account = held.held_mut();
+                account.password = Password::Set;
+                account.standing = EmailStanding::Proven { at };
+                account.registration_expires_at = None;
+                account.access_review_due = true;
+                account.pending_email = false;
+            }
             Write::Status(status) => {
                 row(held, RowWrite::Status(*status)).await?;
                 held.held_mut().status = *status;

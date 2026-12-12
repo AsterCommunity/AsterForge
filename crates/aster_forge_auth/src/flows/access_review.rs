@@ -191,7 +191,7 @@ impl<H: AccountHooks> Inner<H> {
                 AccessReviewFinish::Finished(issued),
                 if mailed { Mailed::Yes } else { Mailed::No },
             )),
-            Executed::Deleted(_) | Executed::Removed | Executed::Gone => {
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone | Executed::LinkGone => {
                 Err(FlowError::LifecycleMismatch)
             }
         }

@@ -3,7 +3,7 @@
 use super::super::audit::AccountEvent;
 use super::super::effect::{AddressStanding, Sessions, Transition, Write};
 use super::super::effect::{Audit, Decision, Effects, FactorRemoval, Hook, Links, Notice};
-use super::super::effect::{Reason, Refusal};
+use super::super::effect::{Purpose, Reason, Refusal};
 use super::super::event::{AddressCheck, AdminBatch, AdminChange, NameClaim, Need, OtherWaysIn};
 use super::super::event::{Ask, ChangeFacts, PasswordChangeDue, Permission, SecondFactorsRemoval};
 use super::super::state::{AccessReview, EmailChange, Live, Password, Standing, State};
@@ -270,14 +270,14 @@ fn transition<'a>(live: Live, written: &[&AdminChange<'a>]) -> Transition<'a> {
                 | AdminChange::Email(_)
         )
     }) {
-        effects.links.push(Links::PasswordReset);
+        effects.links.push(Links::Of(Purpose::PasswordReset));
     }
     // A new address: the pending change was cleared with it, its link goes too.
     if written
         .iter()
         .any(|change| matches!(change, AdminChange::Email(_)))
     {
-        effects.links.push(Links::EmailChange);
+        effects.links.push(Links::Of(Purpose::EmailChange));
     }
     if written.iter().any(|change| {
         matches!(

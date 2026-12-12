@@ -202,7 +202,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                     Vec::new()
                 };
                 let reached = inner
-                    .through_links_in(mfa, &transition.effects, transition.state)
+                    .through_links_in(mfa, &transition.effects, transition.state, None)
                     .await?;
                 let Reached::Identity(identity) = reached else {
                     return Err(FlowError::LifecycleMismatch);
@@ -304,7 +304,8 @@ impl<H: AccountHooks> Inner<H> {
             | Need::MayCreate(_)
             | Need::MayDelete(_)
             | Need::MayReleaseName(_)
-            | Need::RemoveUnactivated(_) => return Err(FlowError::LifecycleMismatch),
+            | Need::RemoveUnactivated(_)
+            | Need::Admits(_) => return Err(FlowError::LifecycleMismatch),
         }
         Ok(())
     }

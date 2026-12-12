@@ -262,7 +262,7 @@ impl<H: AccountHooks> Inner<H> {
             .await?;
         match executed {
             Executed::Kept { .. } => {}
-            Executed::Deleted(_) | Executed::Removed | Executed::Gone => {
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone | Executed::LinkGone => {
                 return Err(FlowError::LifecycleMismatch);
             }
         }

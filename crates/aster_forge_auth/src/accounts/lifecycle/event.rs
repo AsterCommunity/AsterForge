@@ -37,6 +37,20 @@ pub enum Event<'a> {
         /// The new password, which met the policy.
         password: &'a NewPasswordHash,
     },
+    /// The owner sets a new password by a mailed reset link
+    /// (`AccountFlows::confirm_password_reset`), under the account's lock. The link's facts and
+    /// the policy's are the flow's; the product's admission is asked ([`Need::Admits`]).
+    ConfirmReset {
+        /// The new password, which met the policy.
+        password: &'a NewPasswordHash,
+        /// Whether the link's address is the account's now.
+        address_matches: bool,
+        /// Whether the policy lets accounts sign in with a password now (read under the lock: a
+        /// link mailed before it was switched off stops working).
+        password_sign_in: bool,
+        /// The product's admission, once asked.
+        admitted: Option<Permission>,
+    },
     /// An administrator deletes the account (`AccountFlows::delete_account_in`).
     Delete {
         /// What happens to its name.
@@ -187,6 +201,9 @@ pub enum Need<'e, 'a> {
     MayReleaseName(Ask<'e, Permission>),
     /// The product's `remove_unactivated_in`.
     RemoveUnactivated(Ask<'e, ExpiredRegistration>),
+    /// The product's profile of the account (`lock_profile_in`: none refuses) and its admission
+    /// of the event's mail flow (`admits_in`).
+    Admits(Ask<'e, Permission>),
 }
 
 /// A batch of administrative changes and what the flow learned about each.

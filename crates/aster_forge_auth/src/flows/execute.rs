@@ -7,12 +7,14 @@ use std::future::Future;
 use super::Inner;
 use super::deliver::fresh_key;
 use super::error::FlowError;
-use super::hooks::{AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
-use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
+use super::hooks::{
+    AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, MailFlow, NoticeMail,
+};
+use super::policy::purpose;
 
 use crate::accounts::lifecycle::{
     AccountEvent, AdminAction, Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links,
-    Live, Notice, Refusal, Sessions, State, Transition,
+    Live, Notice, Purpose, Refusal, Sessions, State, Transition,
 };
 use crate::accounts::{
     AccountStore, AddressWrite, AdminActor, DeletedAccount, DeletedAdminHeld, Held, NewAccount,
@@ -20,7 +22,9 @@ use crate::accounts::{
 use crate::sessions::{HeldSession, IssuedSession, Sessions as SessionStore};
 use crate::stage::{Cooldown, Identity, Mfa, NoAccount, Open, Token};
 use crate::tokens::TokenLifetimes;
-use crate::verification::VerificationSubject;
+use crate::verification::{
+    CooldownSubject, FoundLink, VerificationPurpose, VerificationSubject,
+};
 use crate::{AccountId, AuthTxn};
 
 /// How far the stages up to the links got.
@@ -31,6 +35,8 @@ pub(super) enum Reached<'t> {
     Removed,
     /// The account's row was found gone: nothing written after the links.
     Gone,
+    /// The link the event came by was spent meanwhile: roll back.
+    LinkGone,
 }
 
 /// What executing a transition left.
@@ -48,13 +54,17 @@ pub(super) enum Executed<'t> {
     Removed,
     /// The account's row was found gone: nothing written after the links.
     Gone,
+    /// The link the event came by was spent meanwhile ([`Effects::spend_link`]): nothing after
+    /// it was written, and the transaction must roll back what was.
+    LinkGone,
 }
 
 impl<H: AccountHooks> Inner<H> {
     /// Writes `run` for the account `held` locks, `actor` acting (audited as such), stage by
-    /// stage, and checks the account is then in the state the decision named. `context` is the
-    /// product's, for the audits and their notices; `None` where the flow has none (the upkeep's
-    /// removal), which then audits nothing.
+    /// stage, and checks the account is then in the state the decision named. `link` is the one
+    /// the event came by, which [`Effects::spend_link`] spends. `context` is the product's, for
+    /// the audits and their notices; `None` where the flow has none (the upkeep's removal),
+    /// which then audits nothing.
     ///
     /// # Errors
     ///
@@ -70,6 +80,7 @@ impl<H: AccountHooks> Inner<H> {
         &'f self,
         mut held: Held<'t>,
         actor: Option<AccountId>,
+        link: Option<&'f FoundLink>,
         transition: Transition<'f>,
         context: Option<&'f H::Context>,
     ) -> impl Future<Output = Result<Executed<'t>, FlowError<H::Error>>> + 'f {
@@ -89,7 +100,7 @@ impl<H: AccountHooks> Inner<H> {
                     self.remove_second_factors_in(&mut mfa).await?;
                 }
                 let reached = self
-                    .through_links_in(mfa, &transition.effects, transition.state)
+                    .through_links_in(mfa, &transition.effects, transition.state, link)
                     .await?;
                 match reached {
                     Reached::Identity(identity) => {
@@ -97,6 +108,7 @@ impl<H: AccountHooks> Inner<H> {
                     }
                     Reached::Removed => return Ok(Executed::Removed),
                     Reached::Gone => return Ok(Executed::Gone),
+                    Reached::LinkGone => return Ok(Executed::LinkGone),
                 }
             };
             rest.await
@@ -154,7 +166,7 @@ impl<H: AccountHooks> Inner<H> {
                     self.remove_second_factors_in(&mut mfa).await?;
                 }
                 let reached = self
-                    .through_links_in(mfa, &transition.effects, transition.state)
+                    .through_links_in(mfa, &transition.effects, transition.state, None)
                     .await?;
                 let Reached::Identity(identity) = reached else {
                     return Err(FlowError::LifecycleMismatch);
@@ -220,6 +232,13 @@ impl<H: AccountHooks> Inner<H> {
                     Hook::AccountDeleted => {
                         self.hooks
                             .account_deleted_in(auth.transaction(), account)
+                            .await
+                    }
+                    Hook::AccountRecovered {
+                        credentials_removed,
+                    } => {
+                        self.hooks
+                            .account_recovered_in(auth.transaction(), account, *credentials_removed)
                             .await
                     }
                 }
@@ -305,9 +324,10 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// The stages after the second factors up to the links: the session version, the
-    /// allowances, the links, and an upkeep's removal. It never applies `second_factors` (the
-    /// caller removed them, or they were a [`Need`](crate::accounts::lifecycle::Need)), nor the
-    /// row's writes ([`Self::write_account_in`]).
+    /// allowances, the spent link (`link`, which the effects spend or there is none), the links,
+    /// and an upkeep's removal. It never applies `second_factors` (the caller removed them, or
+    /// they were a [`Need`](crate::accounts::lifecycle::Need)), nor the row's writes
+    /// ([`Self::write_account_in`]).
     #[expect(
         clippy::manual_async_fn,
         reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
@@ -317,6 +337,7 @@ impl<H: AccountHooks> Inner<H> {
         mfa: Held<'t, Mfa>,
         effects: &'f Effects<'_>,
         expected: State,
+        link: Option<&'f FoundLink>,
     ) -> impl Future<Output = Result<Reached<'t>, FlowError<H::Error>>> + 'f {
         async move {
             let mut mfa = mfa;
@@ -324,10 +345,35 @@ impl<H: AccountHooks> Inner<H> {
                 self.accounts.bump_session_version(&mut mfa).await?;
             }
             let cooldown: Held<'t, Cooldown> = mfa.advance();
-            if effects.allowances == Allowances::Delete {
-                self.cooldowns.delete_account_in(cooldown.auth()).await?;
+            match effects.allowances {
+                Allowances::Keep => {}
+                Allowances::Delete => self.cooldowns.delete_account_in(cooldown.auth()).await?,
+                Allowances::Clear(cleared) => {
+                    let subject = VerificationSubject::account_of(cooldown.auth())?;
+                    self.cooldowns
+                        .clear_in(
+                            cooldown.auth(),
+                            verification(cleared),
+                            &[CooldownSubject::Subject(&subject)],
+                        )
+                        .await?;
+                }
             }
             let token: Held<'t, Token> = cooldown.advance();
+            match (effects.spend_link, link) {
+                (None, None) => {}
+                (Some(spent), Some(found)) if found.purpose() == verification(spent) => {
+                    if self
+                        .tokens
+                        .consume_link_in(token.auth(), found.clone())
+                        .await?
+                        .is_none()
+                    {
+                        return Ok(Reached::LinkGone);
+                    }
+                }
+                _ => return Err(FlowError::LifecycleMismatch),
+            }
             for links in &effects.links {
                 self.end_links_in(token.auth(), *links).await?;
             }
@@ -465,18 +511,25 @@ impl<H: AccountHooks> Inner<H> {
         auth: &AuthTxn<'_, Token>,
         links: Links,
     ) -> Result<(), FlowError<H::Error>> {
-        let purpose = match links {
+        let ended = match links {
             Links::All => {
                 self.tokens.delete_account_in(auth).await?;
                 return Ok(());
             }
-            Links::PasswordReset => &PASSWORD_RESET,
-            Links::EmailChange => &EMAIL_CHANGE,
+            Links::Of(ended) => verification(ended),
         };
         let subject = VerificationSubject::account_of(auth)?;
-        self.tokens.revoke_in(auth, purpose, &subject).await?;
+        self.tokens.revoke_in(auth, ended, &subject).await?;
         Ok(())
     }
+}
+
+/// The verification purpose of the lifecycle's `named`: its mail flow's.
+fn verification(named: Purpose) -> &'static VerificationPurpose {
+    purpose(match named {
+        Purpose::PasswordReset => MailFlow::PasswordReset,
+        Purpose::EmailChange => MailFlow::EmailChange,
+    })
 }
 
 /// Whether `effects` writes nothing beyond `allowed` (its fields set, or empty).
@@ -486,6 +539,7 @@ fn only(effects: &Effects<'_>, allowed: &Effects<'_>) -> bool {
         && (effects.second_factors == FactorRemoval::Keep
             || effects.second_factors == allowed.second_factors)
         && (effects.allowances == Allowances::Keep || effects.allowances == allowed.allowances)
+        && (effects.spend_link.is_none() || effects.spend_link == allowed.spend_link)
         && (effects.links.is_empty() || !allowed.links.is_empty())
         && (effects.hooks.is_empty() || !allowed.hooks.is_empty())
         && (effects.audits.is_empty() || !allowed.audits.is_empty())
