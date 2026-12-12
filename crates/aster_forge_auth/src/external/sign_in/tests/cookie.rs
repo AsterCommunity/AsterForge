@@ -1,4 +1,4 @@
-//! The browser's sign-in cookie (#708): `LoginStart::cookie_max_age`
+//! The browser's sign-in cookie (#708): the cookie's `Max-Age` (`COOKIE_MAX_AGE`)
 //! outlives every step that checks the cookie, each taken at the latest moment it can come.
 
 #![expect(
@@ -8,18 +8,17 @@
 
 use super::mail_step::{browser, flow_times, mails};
 use super::*;
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::sign_in::mail_step::STEP_CAP_SECS;
 use crate::external::sign_in::start::{COOKIE_MAX_AGE, LOGIN_FLOW_SECS};
-use crate::external::sign_in::{
-    LinkCompletion, MAX_BROWSER_PROOFS, MailStepConfirmation, MailStepRequest,
-};
+use crate::external::sign_in::{LinkCompletion, MailStepConfirmation, MailStepRequest};
 use crate::external::testing::SecondsClock;
 
 /// When the sign-in starts, in Unix seconds.
 const T0: i64 = 1_900_000_000;
 const MICROS: i64 = 1_000_000;
 
-/// The cookie set at the start lives `cookie_max_age`: the callback at the login flow's last
+/// The cookie set at the start lives `COOKIE_MAX_AGE`: the callback at the login flow's last
 /// microsecond, then every ask of the mail step at the pending flow's last microsecond (each keeps
 /// it alive, never past the cap), then the confirmation at its last microsecond all come before
 /// the cookie ends. A lifetime of the login flow alone (the old `expires_at`) ends before the
@@ -58,6 +57,7 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
         )
         .await
         .expect("finish")
+        .answer
     else {
         panic!("the mail step");
     };
@@ -74,7 +74,8 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
                 .flows
                 .request_email_verification(&link, browser(), "kim@mail.example", &"ask")
                 .await
-                .expect("ask"),
+                .expect("ask")
+                .answer,
             MailStepRequest::Sent,
             "ask {ask} at the flow's last microsecond"
         );
@@ -102,7 +103,8 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
                 .flows
                 .confirm_email_verification(&secret, &link, browser(), &"confirm")
                 .await
-                .expect("confirm"),
+                .expect("confirm")
+                .answer,
             MailStepConfirmation::SignedIn { .. }
         ),
         "the confirmation at the flow's last microsecond"
@@ -142,6 +144,7 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
         )
         .await
         .expect("finish")
+        .answer
     else {
         panic!("the link page");
     };
@@ -167,7 +170,8 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
                 .flows
                 .complete_link(&session, &link, browser(), &"link")
                 .await
-                .expect("complete"),
+                .expect("complete")
+                .answer,
             LinkCompletion::Linked
         ),
         "completed at the pending flow's last microsecond"
@@ -176,22 +180,26 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Checked against the last [`MAX_BROWSER_PROOFS`] cookies, in the request's order: the newest
+/// Checked against the last eight (`MAX_COOKIES_CHECKED`) cookies, in the request's order: the newest
 /// sign-in's cookie, after eight older ones, is found; first among nine, it is not.
 pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let older = ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"];
-    assert_eq!(older.len(), MAX_BROWSER_PROOFS);
+    assert_eq!(older.len(), crate::cookies::MAX_COOKIES_CHECKED);
     let newest_last: Vec<&str> = older.iter().copied().chain(["browser"]).collect();
     let newest_first: Vec<&str> = ["browser"].into_iter().chain(older).collect();
     let take = |state: String, proofs: Vec<&'static str>| {
         let flows = world.flows.clone();
         async move {
             flows
-                .begin_callback(&state, BrowserProofs::new(&proofs))
+                .begin_callback(
+                    &state,
+                    CookieHeaders::new(&[cookie_header(&proofs).as_str()], CookieTransport::Https),
+                )
                 .await
                 .expect("callback")
+                .answer
                 .is_some()
         }
     };
@@ -205,5 +213,171 @@ pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
         "the newest, after eight older ones"
     );
     world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A callback taken in time but decided after the login flow's deadline (a slow exchange with the
+/// provider) leaves no pending flow: [`ExternalRejection::LoginExpired`], nothing written; the
+/// pending flow would otherwise live up to 60 minutes past a cookie set at the start. Decided one
+/// microsecond before the deadline, it continues. A sign-in that completes at once (a linked
+/// identity) needs the cookie no more and is not refused.
+pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = world_clocked(
+        db,
+        UsernamePolicy::ASCII_4_TO_16,
+        clock.clone(),
+        clock.clone(),
+    )
+    .await;
+    let pending_rows = || {
+        scalar::<i64>(
+            &world,
+            "SELECT COUNT(*) FROM aster_forge_external_auth_pending_flows".to_owned(),
+        )
+    };
+    let deadline = T0 + i64::from(LOGIN_FLOW_SECS);
+
+    // Taken one microsecond before the deadline, decided at it.
+    let late = start(&world, PROVIDER).await;
+    clock.set(deadline);
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &late).await.expect("taken in time");
+    clock.advance_micros(1);
+    let answer = world
+        .flows
+        .finish_callback(
+            callback,
+            &profile("l1", Some("lee@mail.example"), false),
+            &"cb",
+        )
+        .await
+        .expect("finish")
+        .answer;
+    assert!(
+        matches!(
+            answer,
+            ExternalSignIn::Rejected(ExternalRejection::LoginExpired)
+        ),
+        "decided at the deadline: {answer:?}"
+    );
+    assert_eq!(pending_rows().await, 0, "rolled back");
+
+    // Decided one microsecond before it, the sign-in continues.
+    clock.set(T0);
+    let in_time = start(&world, PROVIDER).await;
+    clock.set(deadline);
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &in_time)
+        .await
+        .expect("taken in time");
+    assert!(matches!(
+        world
+            .flows
+            .finish_callback(
+                callback,
+                &profile("l1", Some("lee@mail.example"), false),
+                &"cb"
+            )
+            .await
+            .expect("finish")
+            .answer,
+        ExternalSignIn::VerificationRequired { .. }
+    ));
+    assert_eq!(pending_rows().await, 1);
+
+    // A linked identity decided after the deadline signs in: nothing after it checks the cookie.
+    clock.set(T0);
+    let vouched = start(&world, PROVIDER).await;
+    let callback = take_callback(&world, &vouched).await.expect("taken");
+    assert!(matches!(
+        world
+            .flows
+            .finish_callback(
+                callback,
+                &profile("l2", Some("lin@corp.example"), true),
+                &"cb"
+            )
+            .await
+            .expect("finish")
+            .answer,
+        ExternalSignIn::SignedIn { .. }
+    ));
+    clock.set(T0);
+    let linked = start(&world, PROVIDER).await;
+    clock.set(deadline);
+    clock.advance_micros(-1);
+    let callback = take_callback(&world, &linked).await.expect("taken in time");
+    clock.set(deadline + 60);
+    assert!(matches!(
+        world
+            .flows
+            .finish_callback(callback, &profile("l2", None, false), &"cb")
+            .await
+            .expect("finish")
+            .answer,
+        ExternalSignIn::SignedIn {
+            how: SignedInHow::Linked,
+            ..
+        }
+    ));
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The creation's own judgement (#708): judged before the deadline, the creation finds the
+/// address taken and would leave a pending flow (its owner signs in to link) after the deadline:
+/// `LoginExpired`, nothing kept, and the sign-in's cookie cleared.
+pub(super) async fn a_creation_past_the_deadline_starts_again(backend: Backend) {
+    use aster_forge_db::testing::interleave::Scenario;
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = Arc::new(
+        world_clocked(
+            db,
+            UsernamePolicy::ASCII_4_TO_16,
+            clock.clone(),
+            clock.clone(),
+        )
+        .await,
+    );
+    let deadline = T0 + i64::from(LOGIN_FLOW_SECS);
+    let flow = callback(&world, PROVIDER).await;
+    let scenario = Scenario::new();
+    let judged = scenario.arm("external_auth.create.judged").expect("arm");
+    let create = scenario.spawn("create", {
+        let world = world.clone();
+        let claims = profile("x1", Some("max@mail.example"), true);
+        async move { world.flows.finish_callback(flow, &claims, &"create").await }
+    });
+    let paused = judged.reached().await.expect("judged a creation");
+    world
+        .db
+        .execute_sql("UPDATE aster_forge_auth_accounts SET email = 'max@mail.example' WHERE id = 3")
+        .await
+        .expect("the address taken");
+    clock.set(deadline);
+    paused.release();
+    let answered = create.join().await.expect("create").expect("an answer");
+    assert!(
+        matches!(
+            answered.answer,
+            ExternalSignIn::Rejected(ExternalRejection::LoginExpired)
+        ),
+        "{:?}",
+        answered.answer
+    );
+    super::mail_step::assert_clears_the_browser(&answered.cookies);
+    assert_eq!(
+        scalar::<i64>(
+            &world,
+            "SELECT COUNT(*) FROM aster_forge_external_auth_pending_flows".to_owned(),
+        )
+        .await,
+        0,
+        "rolled back"
+    );
+    world.db.clone().close().await.expect("close");
     database.cleanup().await;
 }

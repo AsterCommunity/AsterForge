@@ -66,6 +66,8 @@ pub mod tokens;
 #[cfg(feature = "accounts")]
 pub mod accounts;
 #[cfg(feature = "accounts")]
+pub mod cookies;
+#[cfg(feature = "accounts")]
 pub mod sessions;
 #[cfg(feature = "accounts")]
 pub mod sign_in;
