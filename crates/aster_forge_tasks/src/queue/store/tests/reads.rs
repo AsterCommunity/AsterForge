@@ -207,7 +207,8 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
             .at(at(poll))
             .claim(&lane(&["render"], 1, Some(1)))
             .await
-            .expect("claim");
+            .expect("claim")
+            .into_tasks();
         let expected: &[i64] = if poll == 5 { &[healthy.row.id] } else { &[] };
         assert_eq!(
             claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
@@ -290,7 +291,8 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         .at(at(70))
         .claim(&lane(&["render"], 1, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         repaired.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [broken.row.id]

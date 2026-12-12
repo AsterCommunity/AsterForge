@@ -2,6 +2,7 @@
 
 use std::num::NonZeroU32;
 
+use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _, ensure_locked};
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{
@@ -19,7 +20,7 @@ use super::entity::{lane, task};
 use super::row::{StoredTask, latest_lease, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
-use crate::{LeaseTtl, TaskEvent, TaskStatus};
+use crate::{LeaseTtl, TaskEvent, TaskPhase, TaskStatus};
 
 /// One claim of a lane's due tasks.
 #[derive(Clone, Copy, Debug)]
@@ -38,10 +39,28 @@ pub(crate) struct LaneClaim<'a> {
     pub(crate) lease_ttl: LeaseTtl,
 }
 
+/// A task a claim took, as written, and what it was before.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Claimed {
+    /// The task as the claim wrote it.
+    pub(crate) task: StoredTask,
+    /// Whether another worker held it before.
+    pub(crate) origin: ClaimOrigin,
+}
+
+/// What a claimed task was before its claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ClaimOrigin {
+    /// Queued (or a cancellation requested while queued): nobody held it.
+    Queued,
+    /// A worker held it and its lease ended: this claim takes it over.
+    TakenOver,
+}
+
 /// What one claim transaction found.
 enum LaneClaimed {
     /// The tasks it claimed, and the ids of the rows it quarantined.
-    Tasks(Vec<StoredTask>, Vec<i64>),
+    Tasks(Vec<Claimed>, Vec<i64>),
     /// The lane has no row yet: it is created in a transaction of its own, then the claim runs
     /// again.
     LaneMissing,
@@ -75,7 +94,7 @@ impl TaskStore {
     /// # Errors
     ///
     /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`]; nothing is claimed then.
-    pub(crate) async fn claim(&self, request: &LaneClaim<'_>) -> Result<Vec<StoredTask>> {
+    pub(crate) async fn claim(&self, request: &LaneClaim<'_>) -> Result<Vec<Claimed>> {
         if request.local == 0 || request.kinds.is_empty() {
             return Ok(Vec::new());
         }
@@ -112,6 +131,79 @@ impl TaskStore {
             Ok(())
         })
         .await
+    }
+
+    /// Claims up to `limit` tasks of `kinds` whose cancellation waits to be finished (a requested
+    /// cancellation nobody holds: queued when it was requested, or its worker's lease ended),
+    /// outside every lane quota: finishing one runs only the kind's `on_finished_in`, never its
+    /// handler, so a paused or full lane does not keep it `Canceling`. Each goes through the
+    /// lifecycle's `Claim` (token + 1, a lease of `lease_ttl`), oldest first, with `SKIP LOCKED`.
+    ///
+    /// The clock is read before the transaction, which may wait for another writer at its
+    /// `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with `SKIP LOCKED`.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`]; nothing is claimed then.
+    pub(crate) async fn claim_cancellations(
+        &self,
+        namespace: &ReverseDns,
+        kinds: &[&str],
+        limit: u32,
+        lease_ttl: LeaseTtl,
+    ) -> Result<Vec<Claimed>> {
+        if limit == 0 || kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
+        let (claimed, quarantined) = with_transaction_retrying(
+            &self.db,
+            &RetryConfig::deadlock(),
+            |Attempt { txn, .. }| {
+                Box::pin(async move {
+                    let now = self
+                        .clock
+                        .now_unlocked(WaitBound::RowLocksOf(
+                            "another task write transaction, at BEGIN on SQLite",
+                        ))
+                        .map_err(TaskStoreError::Clock)?;
+                    let mut candidates = Candidates::new(
+                        Condition::all()
+                            .add(task::Column::Namespace.eq(namespace.as_str()))
+                            .add(task::Column::Kind.is_in(kinds.iter().copied()))
+                            .add(task::Column::Status.eq(status_str(TaskStatus::Canceling)))
+                            .add(
+                                Condition::any()
+                                    .add(task::Column::LeaseExpiresAt.lte(now))
+                                    .add(task::Column::LeaseExpiresAt.is_null())
+                                    .add(task::Column::LeaseExpiresAt.gt(latest_lease(now))),
+                            ),
+                        task::Column::NextRunAt,
+                        now,
+                    );
+                    let mut claimed = Vec::new();
+                    while claimed.len() < wanted {
+                        let Some(task) = candidates
+                            .next(txn, wanted.saturating_sub(claimed.len()))
+                            .await?
+                        else {
+                            break;
+                        };
+                        if !self
+                            .claim_one(txn, task, lease_ttl, now, &mut claimed)
+                            .await?
+                        {
+                            candidates.pass_over();
+                        }
+                    }
+                    Ok::<_, TaskStoreError>((claimed, candidates.into_quarantined()))
+                })
+            },
+            TaskStoreError::is_retryable,
+        )
+        .await?;
+        self.announce_quarantined(namespace, &quarantined);
+        Ok(claimed)
     }
 
     /// One claim transaction, run again after a deadlock or a serialization failure.
@@ -183,9 +275,21 @@ impl TaskStore {
         task: StoredTask,
         lease_ttl: LeaseTtl,
         now: DateTime<Utc>,
-        claimed: &mut Vec<StoredTask>,
+        claimed: &mut Vec<Claimed>,
     ) -> Result<bool> {
         let claim = TaskEvent::Claim { lease_ttl };
+        let origin = match task.state.phase {
+            TaskPhase::Processing { .. } => ClaimOrigin::TakenOver,
+            TaskPhase::Canceling { .. } if task.row.processing_started_at.is_some() => {
+                ClaimOrigin::TakenOver
+            }
+            TaskPhase::Pending { .. }
+            | TaskPhase::Retry { .. }
+            | TaskPhase::Canceling { .. }
+            | TaskPhase::Succeeded { .. }
+            | TaskPhase::Failed { .. }
+            | TaskPhase::Canceled { .. } => ClaimOrigin::Queued,
+        };
         let instance = self.instance.as_str();
         let applied = write_transition(txn, task, &claim, now, |row| {
             let started_at = row.started_at.unwrap_or(now);
@@ -210,7 +314,7 @@ impl TaskStore {
         .await?;
         Ok(match applied {
             Applied::Written { task, .. } => {
-                claimed.push(task);
+                claimed.push(Claimed { task, origin });
                 true
             }
             Applied::Refused { .. } | Applied::Purged | Applied::Missing => false,

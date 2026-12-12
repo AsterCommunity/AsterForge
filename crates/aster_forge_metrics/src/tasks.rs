@@ -14,6 +14,7 @@ use crate::SharedMetricsRecorder;
 /// | `HandlerStarted`, `HandlerFinished` | `aster.task.handler.active` (+1, then -1) | `kind` |
 /// | `HandlerFinished` | `aster.task.handler.duration` | `kind`, `result` |
 /// | `Transition` | `aster.task.transitions` (and `aster.task.retries` for `retry`) | `kind`, `status` |
+/// | `LeaseTakeover` | `aster.task.lease.takeovers` | `kind` |
 /// | `Backlog` | `aster.task.pending`, `aster.task.pending.oldest_age` | none |
 #[derive(Clone)]
 pub struct TaskQueueMetrics {
@@ -48,6 +49,9 @@ impl TaskMetricsRecorder for TaskQueueMetrics {
             } => {
                 recorder.task_handler_active(kind.as_str(), -1);
                 recorder.task_handler_finished(kind.as_str(), result, duration.as_secs_f64());
+            }
+            TaskMetric::LeaseTakeover { kind } => {
+                recorder.record_task_lease_takeover(kind.as_str());
             }
             TaskMetric::Transition { kind, status } => {
                 recorder.record_background_task_transition(kind.as_str(), status);

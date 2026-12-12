@@ -428,10 +428,24 @@ impl TaskStore {
         let now = self.clock.now(&locked).map_err(TaskStoreError::Clock)?;
         aster_forge_db::pause_point!("tasks_apply.locked");
         let task = StoredTask::decode(locked.into_row())?;
-        write_transition(txn, task, &change.event(), now, |row| {
-            change.columns(row, now)
-        })
-        .await
+        // An operator's retry of a task set aside for its finish readmits it.
+        let event = match change {
+            TaskChange::ManualRetry
+                if task.row.quarantined_for.as_deref() == Some(Quarantine::Finish.as_str()) =>
+            {
+                TaskEvent::Readmit
+            }
+            TaskChange::Heartbeat { .. }
+            | TaskChange::Progress { .. }
+            | TaskChange::Succeed { .. }
+            | TaskChange::Fail { .. }
+            | TaskChange::Release { .. }
+            | TaskChange::AcknowledgeCancel { .. }
+            | TaskChange::FinishFailed { .. }
+            | TaskChange::RequestCancel
+            | TaskChange::ManualRetry => change.event(),
+        };
+        write_transition(txn, task, &event, now, |row| change.columns(row, now)).await
     }
 
     /// [`Self::apply_in`] in a transaction of its own, run again after a deadlock or a
@@ -525,10 +539,18 @@ pub(super) async fn write_transition(
         TaskTransition::Applied { state, effects } => {
             let mut set = state_columns(&state, now);
             set.extend(columns(&mut task.row));
-            if effects.quarantine == TaskQuarantine::SetAside {
-                set.extend(Quarantine::Finish.columns(now));
-                task.row.quarantined_at = Some(now);
-                task.row.quarantined_for = Some(Quarantine::Finish.as_str().to_owned());
+            match effects.quarantine {
+                TaskQuarantine::SetAside => {
+                    set.extend(Quarantine::Finish.columns(now));
+                    task.row.quarantined_at = Some(now);
+                    task.row.quarantined_for = Some(Quarantine::Finish.as_str().to_owned());
+                }
+                TaskQuarantine::Lift => {
+                    set.extend(Quarantine::lifted());
+                    task.row.quarantined_at = None;
+                    task.row.quarantined_for = None;
+                }
+                TaskQuarantine::No => {}
             }
             #[expect(
                 clippy::disallowed_methods,

@@ -27,8 +27,8 @@ impl TaskState {
     pub fn next(&self, event: &TaskEvent, now: DateTime<Utc>) -> TaskTransition {
         match *event {
             TaskEvent::Claim { lease_ttl } => self.claim(lease_ttl, now),
-            TaskEvent::Heartbeat { token, lease_ttl }
-            | TaskEvent::Progress { token, lease_ttl } => self.renew(token, lease_ttl, now),
+            TaskEvent::Heartbeat { token, lease_ttl } => self.heartbeat(token, lease_ttl, now),
+            TaskEvent::Progress { token, lease_ttl } => self.renew(token, lease_ttl, now),
             TaskEvent::Succeed { token } => {
                 self.held(token).map_or_else(TaskTransition::Refused, |()| {
                     self.applied(
@@ -63,6 +63,7 @@ impl TaskState {
             } => self.finish_failed(token, max_attempts, retry_delay, now),
             TaskEvent::RequestCancel => self.request_cancel(now),
             TaskEvent::ManualRetry => self.manual_retry(now),
+            TaskEvent::Readmit => self.readmit(now),
             TaskEvent::Purge { finished_before } => match self.phase.finished_at() {
                 Some(finished_at) if finished_at < finished_before => TaskTransition::Purged,
                 Some(_) | None => TaskTransition::Refused(TaskRefusal::Retained),
@@ -110,6 +111,38 @@ impl TaskState {
                 outcome: None,
                 quarantine: TaskQuarantine::No,
             },
+        }
+    }
+
+    /// A heartbeat renews the lease of a worker that still holds the task, a requested
+    /// cancellation included: a handler that has not stopped yet keeps its lease (so no second
+    /// worker runs the task beside it) until it returns and the cancellation is acknowledged.
+    fn heartbeat(
+        &self,
+        token: ProcessingToken,
+        lease_ttl: LeaseTtl,
+        now: DateTime<Utc>,
+    ) -> TaskTransition {
+        match self.phase {
+            TaskPhase::Canceling { .. } if token == self.token => self.applied(
+                TaskPhase::Canceling {
+                    lease_expires_at: lease_ttl.expires_at(now),
+                },
+                self.attempts,
+                TaskEffects {
+                    lease: TaskLeaseEffect::Renewed,
+                    notify: TaskNotify::Nobody,
+                    outcome: None,
+                    quarantine: TaskQuarantine::No,
+                },
+            ),
+            TaskPhase::Pending { .. }
+            | TaskPhase::Retry { .. }
+            | TaskPhase::Processing { .. }
+            | TaskPhase::Canceling { .. }
+            | TaskPhase::Succeeded { .. }
+            | TaskPhase::Failed { .. }
+            | TaskPhase::Canceled { .. } => self.renew(token, lease_ttl, now),
         }
     }
 
@@ -284,6 +317,35 @@ impl TaskState {
                 notify,
                 outcome: None,
                 quarantine,
+            },
+        )
+    }
+
+    /// An operator readmits a task set aside for its finish ([`TaskQuarantine::SetAside`]): it
+    /// is claimable now, with its attempts reset, and the store lifts the mark. Only the store
+    /// sends it, for a row set aside for its finish.
+    fn readmit(&self, now: DateTime<Utc>) -> TaskTransition {
+        let phase = match self.phase {
+            TaskPhase::Retry { .. } => TaskPhase::Retry { due: now },
+            TaskPhase::Canceling { .. } => TaskPhase::Canceling {
+                lease_expires_at: now,
+            },
+            TaskPhase::Pending { .. }
+            | TaskPhase::Processing { .. }
+            | TaskPhase::Succeeded { .. }
+            | TaskPhase::Failed { .. }
+            | TaskPhase::Canceled { .. } => {
+                return TaskTransition::Refused(TaskRefusal::NotFailed);
+            }
+        };
+        self.applied(
+            phase,
+            0,
+            TaskEffects {
+                lease: TaskLeaseEffect::Unchanged,
+                notify: TaskNotify::Consumers,
+                outcome: None,
+                quarantine: TaskQuarantine::Lift,
             },
         )
     }

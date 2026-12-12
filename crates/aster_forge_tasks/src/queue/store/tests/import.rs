@@ -444,7 +444,8 @@ async fn tasks_keep_their_ids_states_and_history(backend: Backend) {
         .at(at(0))
         .claim(&lane(&["archive"], 10, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     let mut ids: Vec<i64> = claimed.iter().map(|task| task.row.id).collect();
     ids.sort_unstable();
     assert_eq!(ids, [5, 7, 12]);

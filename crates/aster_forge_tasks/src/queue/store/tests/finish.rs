@@ -70,6 +70,7 @@ async fn a_failed_finish_waits_then_is_set_aside(backend: Backend) {
             .claim(&lane(&["render"], 1, None))
             .await
             .expect("claim")
+            .into_tasks()
             .is_empty(),
         "not before the delay"
     );
@@ -87,6 +88,7 @@ async fn a_failed_finish_waits_then_is_set_aside(backend: Backend) {
             .claim(&lane(&["render"], 1, None))
             .await
             .expect("claim")
+            .into_tasks()
             .is_empty(),
         "a task set aside is never claimed"
     );

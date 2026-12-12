@@ -7,7 +7,8 @@
 //! | Event | From → to | Refused |
 //! | --- | --- | --- |
 //! | `Claim` | `Pending`/`Retry` due → `Processing`, token + 1; `Processing`/`Canceling` whose lease ended → same phase, token + 1 | `NotDue`, `Leased`, `Finished`, `TokenExhausted` |
-//! | `Heartbeat`, `Progress` | `Processing` → `Processing`, lease renewed | `CancellationRequested` while `Canceling`; else `Stale` / `Finished` |
+//! | `Heartbeat` | `Processing` / `Canceling` → the same phase, lease renewed (a handler that has not stopped keeps its lease) | `Stale` / `Finished` |
+//! | `Progress` | `Processing` → `Processing`, lease renewed | `CancellationRequested` while `Canceling`; else `Stale` / `Finished` |
 //! | `Succeed` | `Processing` → `Succeeded` | as `Heartbeat` |
 //! | `Fail` | `Processing` → `Retry` (automatic class, attempts + 1 below the budget), else `Failed` | as `Heartbeat` |
 //! | `Release` | `Processing` → `Retry` due now, the attempt not counted | as `Heartbeat` |
@@ -15,6 +16,7 @@
 //! | `FinishFailed` | `Processing` → `Retry`, `Canceling` → `Canceling` claimable after the delay; attempts + 1; set aside once they reach the budget | `Stale` / `Finished` |
 //! | `RequestCancel` | `Processing` → `Canceling`; `Pending`/`Retry` → `Canceling` claimable now (a consumer finishes it) | `AlreadyRequested`, `Finished` |
 //! | `ManualRetry` | `Failed` (manual) → `Pending`, attempts reset | `NotRetryable`, `NotFailed` |
+//! | `Readmit` | a task set aside for its finish: `Retry` → `Retry` due now, `Canceling` → `Canceling` claimable now; attempts reset, mark lifted | `NotFailed` |
 //! | `Purge` | finished before the boundary → deleted | `Retained` |
 //!
 //! Products read it too: whether an action is possible for a task they show is

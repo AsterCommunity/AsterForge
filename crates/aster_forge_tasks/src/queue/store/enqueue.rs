@@ -166,7 +166,7 @@ impl TaskStore {
     }
 
     /// At most one live task per target: the latest task of `task.kind` for `task.target`
-    /// decides, as [`crate::ensure_active_task`]'s state contract says (active: that task;
+    /// decides, as [`TaskQueue::ensure`](crate::TaskQueue::ensure)'s contract says (active: that task;
     /// failed: that task, nothing queued; none, succeeded or canceled: a new task), in one
     /// transaction. Two first ensures racing can both queue (the contract's accepted redundant
     /// task); a dedupe key makes one of them `AlreadyActive`.

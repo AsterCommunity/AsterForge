@@ -74,7 +74,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 - `runtime::loops`：`run_periodic_task`、`BackgroundTasks`。需要 `runtime` feature。
 - `runtime::component`：`BackgroundTaskComponent`（`runtime-component` feature）。
 - `runtime::wakeup`：`TaskWakeup`（`runtime` feature）。
-- `runtime::temp`：任务临时目录布局：`task_temp_dir(temp_root, task_id)`（`<temp_root>/tasks/<task_id>`）和
+- `runtime::temp`：任务临时目录布局（`temp_root: &Path`）：`task_temp_dir(temp_root, task_id)`（`<temp_root>/tasks/<task_id>`）和
   `cleanup_task_temp_dir_for_task(temp_root, task_id)`（best-effort，不返回错误）。每次尝试的目录
   （`<temp_root>/tasks/<task_id>/<processing_token>`）是 `TaskContext::temp_dir()`，消费者在尝试结束后删除它，任务结束后
   删除整个任务目录。通用的 best-effort 清理（`cleanup_temp_dir`、`cleanup_runtime_temp_root`）直接用 `aster_forge_utils::fs`。
@@ -90,7 +90,8 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 | Event | From → To | Refused |
 | --- | --- | --- |
 | `Claim { lease_ttl }` | `Pending`/`Retry` 到期 → `Processing`，token + 1；lease 已结束的 `Processing`/`Canceling` → 同一 phase，token + 1（不计 attempt） | `NotDue`、`Leased`、`Finished`、`TokenExhausted` |
-| `Heartbeat`、`Progress` | `Processing` → `Processing`，续 lease | `Canceling` 时 `CancellationRequested`；否则 `Stale` / `Finished` |
+| `Heartbeat` | `Processing` / `Canceling` → 同一 phase，续 lease（没停下的 handler 保住 lease） | `Stale` / `Finished` |
+| `Progress` | `Processing` → `Processing`，续 lease | `Canceling` 时 `CancellationRequested`；否则 `Stale` / `Finished` |
 | `Succeed` | `Processing` → `Succeeded` | 同 `Heartbeat` |
 | `Fail { class, max_attempts, retry_delay }` | `Processing` → `Retry`（`Auto` 且 attempts + 1 < max），否则 `Failed`；attempts + 1 | 同 `Heartbeat` |
 | `Release` | `Processing` → `Retry` 立即到期，不计 attempt | 同 `Heartbeat`（release 不会抹掉取消请求） |
@@ -98,6 +99,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `FinishFailed { max_attempts, retry_delay }` | 结束事务里 `on_finished_in` 出错回滚后：`Processing` → `Retry`，`Canceling` → `Canceling`（延迟后可认领）；attempts + 1；达到预算时由 effects 的 `TaskQuarantine::SetAside` 搁置 | `Stale` / `Finished` |
 | `RequestCancel` | `Processing` → `Canceling`；`Pending`/`Retry` → `Canceling`，lease 时间就是请求时间（立刻可认领，由消费者结束） | `AlreadyRequested`、`Finished` |
 | `ManualRetry` | `Failed`（`Manual`）→ `Pending`，attempts 归零 | `NotRetryable`、`NotFailed` |
+| `Readmit` | 因结束失败被搁置的任务：`Retry` → 立刻到期的 `Retry`，`Canceling` → 立刻可认领的 `Canceling`；attempts 归零，标记清掉（运维对它 `retry_in` 时由 store 发出） | `NotFailed` |
 | `Purge { finished_before }` | 在边界前结束的任务 → 删除 | `Retained` |
 
 不变量（`queue/lifecycle/tests.rs` 对每个 phase × event 以及从排队任务出发深度 8 的每条序列检查）：过期 token 不改任何东西；结束态只接受 `ManualRetry` 和 `Purge`；`Canceling` 只接受确认和 reclaim，取消请求不会丢；lease 时间存在当且仅当 `Processing`/`Canceling`；只有 `Claim` 改 token 且恰好 + 1；attempts 只由 `Fail` 和 `FinishFailed` 增加、只由 `ManualRetry` 归零；只有 `FinishFailed` 会搁置任务，且恰好在 attempts 达到预算那一次；`Retry` 只来自自动类且未用完预算；每个 `outcome: Some(_)` 都落在结束态。
@@ -164,10 +166,11 @@ tasks.wake();
 ```
 
 - `*_in` 在产品事务里运行：产品的检查和旁表写入（归属、作用域锁）与任务一起提交或回滚。
-- **唤醒**：`enqueue_in`、`retry_in`、`cancel_in` 不知道产品事务何时提交，产品在提交后调用 `tasks.wake()`：提交后直接调，或者在产品自己的 `TransactionEffects` 里 Committed 或 Unknown 时调（多唤醒一次无害）。`ensure` 自己提交、自己唤醒。漏掉唤醒只多一个轮询间隔的延迟，不影响正确性。
+- **唤醒**：`enqueue_in`、`retry_in`、`cancel_in` 不知道产品事务何时提交，产品在提交后调用 `tasks.wake()`：提交后直接调，或者在产品自己的 `TransactionEffects` 里 Committed 或 Unknown 时调（多唤醒一次无害）。`ensure` 自己提交、自己唤醒；Forge 自己提交的转移（重新排队、release）按生命周期的 `TaskNotify` 唤醒。`wake()` 只唤醒本进程的消费者，其他实例在下一次轮询时发现任务；漏掉唤醒最多多出空闲轮询间隔（`PollIntervals::idle_max`）的延迟，不影响正确性。
 - **列表**：`TaskFilter { kind, statuses, subject }`，id 新到旧，总数和这一页在同一个只读快照里读；解码失败的行在原位置作为 `TaskEntry::Undecodable(id)`，不会被藏起来。
 - **清理**：`purge_finished` 用同一个 `TaskFilter`（状态与已结束状态取交集，不写状态时就是全部已结束状态）。每个 namespace 都要定期用默认 filter 跑：它同时重查被隔离的行。
-- **取消**：只有一条结束路径。排队中的任务也只是写成 cancel-requested（`Canceling`），由它所在 lane 的消费者认领后，不跑 handler，直接在写 `Canceled` 的事务里跑 `on_finished_in(TaskEnd::Canceled)`；运行中的任务在下一次写入或心跳时停下，同样结束。代价：UI 会短暂显示 cancel requested；没有消费者的 lane 上它会一直停在这个状态（就像它本来也会一直排队）。
+- **取消**：只有一条结束路径。排队中的任务也只是写成 cancel-requested（`Canceling`），由每个队列一个的取消消费者认领后，不跑 handler，直接在写 `Canceled` 的事务里跑 `on_finished_in(TaskEnd::Canceled)`；它不占任何 lane 的配额，暂停或占满的 lane 不会让任务一直停在 `Canceling`。运行中的任务在下一次写入或心跳时停下，同样结束。代价：UI 会短暂显示 cancel requested。
+- **重新放回**：被搁置的任务（结束失败用完 attempt）由运维的 `retry_in` 放回（`TaskEvent::Readmit`：清掉标记，attempts 归零，立刻可认领）。
 
 ### 运行中：TaskContext
 
@@ -182,11 +185,11 @@ tasks.wake();
 | `CancellationRequested` | 请求了取消 | 结束为 `Canceled`（含 hook） |
 | `InvalidState` | `save_state` 的值序列化失败（或 steps / state 超过任务能存的大小）：产品 bug | 这次尝试失败，code `state`，不管 handler 返回什么 |
 
-写入时数据库的暂时性故障不是 handler 的错误：按心跳失败处理（同一次故障第一次 WARN，之后 DEBUG），handler 继续，由续租期限兜底。`fence_in(txn)` 在产品事务里锁住任务行并检查 token、`Processing` 和 lease，行锁一直持有到产品事务结束（先锁任务行，再锁产品行）。
+写入时数据库的暂时性故障不是 handler 的错误：按心跳失败处理（同一次故障第一次 WARN，之后 DEBUG），handler 继续，由续租期限兜底；所以 `save_state` 在暂时性故障后返回 `Ok` 不代表已经保存。心跳一直续租到 handler 返回，不管它被告知了哪种停止：没停下的 handler 保住自己的 lease，不会有第二个 worker 在旁边跑同一个任务；只有 lease 已经没了（`LeaseLost`、`RenewalTimedOut`、`Unconfirmed`）心跳才提前结束。`fence_in(txn)` 在产品事务里锁住任务行并检查 token、`Processing` 和 lease，行锁一直持有到产品事务结束（先锁任务行，再锁产品行）。
 
 ### 结束和 on_finished_in
 
-结果（成功、最终失败、取消）和 kind 的 `on_finished_in(txn, &view, TaskEnd)` 在同一个事务里提交。hook 出错时整个事务回滚，这次尝试算一次失败（`FinishFailed`）：另开一个事务记录 hook 的错误，按重试退避重新排队（cancel-requested 的任务下次认领时直接再走结束步骤）；attempts 用完时任务被搁置（`quarantined_at`，`quarantined_for = 'finish'`）：认领跳过它、purge 不删它、purge 的重查不放回它，列表里照样能看到（`TaskView::quarantined_at()`），hook 不再运行。成功后 hook 失败也走同一条路径，handler 会再跑一次。
+结果（成功、最终失败、取消）和 kind 的 `on_finished_in(txn, &view, TaskEnd)` 在同一个事务里提交。死锁、序列化失败，以及 kind 归为自动重试（`TaskRetryClass::Auto`）的 hook 错误，会在 deadlock 预算内把整个结束事务重跑，不计任何东西。其他 hook 错误（或 hook panic，code `panic`）让整个事务回滚，这次尝试算一次失败（`FinishFailed`）：另开一个事务记录 hook 的错误，按重试退避重新排队（cancel-requested 的任务下次认领时直接再走结束步骤）；attempts 用完时任务被搁置（`quarantined_at`，`quarantined_for = 'finish'`）：认领跳过它、purge 不删它、purge 的重查不放回它，列表里照样能看到（`TaskView::quarantined_at()`），hook 不再运行。成功后 hook 失败也走同一条路径，handler 会再跑一次。
 
 ### lane 消费者
 
@@ -199,9 +202,9 @@ let component = tasks
     .component(BackgroundTaskComponent::new(BACKGROUND_TASKS_COMPONENT))?;
 ```
 
-每个 lane 一个消费者，跑在 Forge 的 consumer runner 上。`TaskLaneSettings` 一个实现覆盖所有 lane，每次轮询前读取：`limits(lane) -> LaneLimits { local, cluster }`、`poll() -> PollIntervals { interval, idle_max }`；配置热更新在下一次轮询生效（Drive 读它的 runtime config；常量上限的产品写一个返回常量的实现）。`component` 拒绝接线错误，产品应拒绝启动：handler 的 lane 没加（`LaneUndeclared`）、同一个 kind 加了两次（`KindRegisteredTwice`）、lane 上没有 handler（`LaneUnused`）、心跳慢于半个 lease（`HeartbeatTooSlow`）。重试延迟是 `default_task_retry_delay_secs(attempt)`。
+每个 lane 一个消费者，外加每个队列一个结束取消的消费者（`task_cancellations`，不占 lane 配额），都跑在 Forge 的 consumer runner 上。`TaskLaneSettings` 一个实现覆盖所有 lane，每次轮询前读取：`limits(lane) -> LaneLimits { local, cluster }`、`poll() -> PollIntervals { interval, idle_max }`；配置热更新在下一次轮询生效（Drive 读它的 runtime config；常量上限的产品写一个返回常量的实现）。`component` 拒绝接线错误，产品应拒绝启动：handler 的 lane 没加（`LaneUndeclared`）、同一个 kind 加了两次（`KindRegisteredTwice`）、lane 上没有 handler（`LaneUnused`）、心跳慢于半个 lease（`HeartbeatTooSlow`）。重试延迟是 `default_task_retry_delay_secs(attempt)`。
 
-`TaskMetricsRecorder` 收到 handler 开始/结束（`aster.task.handler.*`）、每次尝试的结束状态（`aster.task.transitions`、`aster.task.retries`）和每次认领后的积压（`aster.task.pending`、`aster.task.pending.oldest_age`）。
+`TaskMetricsRecorder` 收到 handler 开始/结束（`aster.task.handler.*`）、每次尝试的结束状态（`aster.task.transitions`、`aster.task.retries`）、接管 lease 已结束的任务（`aster.task.lease.takeovers`）和积压（`aster.task.pending`、`aster.task.pending.oldest_age`，每个轮询间隔最多读一次）。
 
 ### 唤醒的实现
 

@@ -93,6 +93,10 @@ pub enum TaskQuarantine {
     No,
     /// The task is set aside.
     SetAside,
+    /// The mark is lifted: the task is claimable again ([`TaskEvent::Readmit`]).
+    ///
+    /// [`TaskEvent::Readmit`]: crate::TaskEvent::Readmit
+    Lift,
 }
 
 /// What a transition does to the worker's lease.
