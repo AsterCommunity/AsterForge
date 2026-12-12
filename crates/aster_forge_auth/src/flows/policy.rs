@@ -143,7 +143,7 @@ pub struct FlowPolicy {
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
 
 /// The invitation lifetime of a [`FlowPolicy`] that does not set one: seven days.
-pub const DEFAULT_INVITATION_LIFETIME: TokenTtl = TokenTtl::secs::<604_800>();
+pub(crate) const DEFAULT_INVITATION_LIFETIME: TokenTtl = TokenTtl::secs::<604_800>();
 
 /// The registration window of a [`FlowPolicy`] that does not set one: one day.
 pub const DEFAULT_REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::secs::<86_400>();

@@ -85,7 +85,7 @@ pub use held::{
 };
 #[cfg(feature = "flows")]
 pub(crate) use invitations::LockedInvitation;
-pub use invitations::{Invitation, InvitationCursor, InvitationId, InvitationPage};
+pub use invitations::{Invitation, InvitationId};
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSearch, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor,

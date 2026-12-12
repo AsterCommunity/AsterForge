@@ -262,10 +262,13 @@ impl AccountStore {
     /// account awaiting it (the account flows), or an accepted email code to an assumed address.
     /// The account may sign in from then on, its status allowing.
     #[cfg(feature = "flows")]
-    pub(crate) async fn prove_address_in<S>(&self, held: &mut Held<'_, S>) -> Result<()> {
-        let (id, at) = (held.account().id(), held.locked_at());
-        rows::set_proven(&held.auth().transaction(), id, at).await?;
-        let account = held.account_mut();
+    pub(crate) async fn prove_address_in<H: crate::accounts::held::sealed::HoldsAccount>(
+        &self,
+        held: &mut H,
+    ) -> Result<()> {
+        let (id, at) = (held.held().id(), held.read_at());
+        rows::set_proven(&held.transaction(), id, at).await?;
+        let account = held.held_mut();
         account.standing = EmailStanding::Proven { at };
         account.registration_expires_at = None;
         Ok(())

@@ -82,7 +82,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   its own lifecycle (`accounts::lifecycle::invitation`, pure `next`); the account an acceptance
   creates is the account lifecycle's `Event::AcceptInvitation` (`Write::Create`, then the new
   `Write::Prove`, audited `AccountEvent::CreatedThroughInvitation`). `FlowPolicy::with_invitation_lifetime`
-  (default `DEFAULT_INVITATION_LIFETIME`, seven days); one invitation mail a minute and five a day
+  (default seven days); one invitation mail a minute and five a day
   per address. Breaking for products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`,
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
   `AccountStoreError::CorruptInvitation`. Who may invite stays the product route's rule until

@@ -4,7 +4,7 @@
 //! statements here write only what it decided.
 //!
 //! Each invitation is a row; its link is a verification token of the account flows (subject
-//! `invitation:<id>`), mailed only to the invited address. An invitation's row keeps its address
+//! `com.astercosm.forge.auth.invitation#<id>`), mailed only to the invited address. An invitation's row keeps its address
 //! while it is pending, expired or revoked; once accepted it keeps the account it created
 //! instead, and no address: the account has the address, and a later deletion of the account
 //! leaves none behind here.
@@ -14,12 +14,14 @@
 //! address's allowance (whose slots serialize two issues to one address), the revocation first,
 //! and the acceptance after the account it creates.
 
+use aster_forge_api::{CursorPage, DateTimeIdCursor};
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::with_read_snapshot;
 use chrono::{DateTime, Utc};
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _};
 use sea_orm::{QueryFilter as _, QueryOrder as _, QuerySelect as _};
+use std::num::NonZeroU64;
 
 #[cfg(feature = "flows")]
 use aster_forge_db::lock::LockingSelect as _;
@@ -187,27 +189,6 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
-/// A position in the list of invitations, newest first: the next page holds the invitations
-/// issued strictly before `issued_at`, or then with a smaller id.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvitationCursor {
-    /// When the last invitation of the previous page was issued.
-    pub issued_at: DateTime<Utc>,
-    /// Its id.
-    pub id: InvitationId,
-}
-
-/// A page of [`AccountStore::invitation_page`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct InvitationPage {
-    /// The invitations, newest first, each judged when the page was read.
-    pub items: Vec<Invitation>,
-    /// Every invitation, read in the same snapshot as `items`; the cursor does not change it.
-    pub total: u64,
-    /// Where the next page starts; `None` on the last page.
-    pub next_cursor: Option<InvitationCursor>,
-}
-
 /// An invitation read under its row's lock, with the clock read after the lock: what a flow
 /// asks the invitation lifecycle about, and the time its write records.
 #[cfg(feature = "flows")]
@@ -221,7 +202,7 @@ impl AccountStore {
     /// The invitations, newest first, and how many there are, read in one snapshot: an
     /// administrator's list. `limit` below 1 is 1, above
     /// [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) is that maximum; `cursor` is the previous page's
-    /// [`InvitationPage::next_cursor`]. Each is judged as the page is read (a pending one past its
+    /// `next_cursor` (the issue time and the id of its last invitation). Each is judged as the page is read (a pending one past its
     /// expiry is [`State::Expired`]).
     ///
     /// # Errors
@@ -231,26 +212,24 @@ impl AccountStore {
     pub async fn invitation_page(
         &self,
         limit: u64,
-        cursor: Option<&InvitationCursor>,
-    ) -> Result<InvitationPage> {
-        let limit = limit.clamp(1, PAGE_LIMIT_MAX);
+        cursor: Option<&DateTimeIdCursor>,
+    ) -> Result<CursorPage<Invitation, DateTimeIdCursor>> {
+        let limit = NonZeroU64::new(limit.clamp(1, PAGE_LIMIT_MAX)).unwrap_or(NonZeroU64::MIN);
         let mut query = Entity::find();
         if let Some(cursor) = cursor {
             query = query.filter(
-                Condition::any()
-                    .add(Column::IssuedAt.lt(cursor.issued_at))
-                    .add(
-                        Condition::all()
-                            .add(Column::IssuedAt.eq(cursor.issued_at))
-                            .add(Column::Id.lt(cursor.id.get())),
-                    ),
+                Condition::any().add(Column::IssuedAt.lt(cursor.value)).add(
+                    Condition::all()
+                        .add(Column::IssuedAt.eq(cursor.value))
+                        .add(Column::Id.lt(cursor.id)),
+                ),
             );
         }
         let page = query
             .order_by_desc(Column::IssuedAt)
             .order_by_desc(Column::Id)
-            .limit(limit.saturating_add(1));
-        let (total, mut rows) = with_read_snapshot(
+            .limit(limit.get().saturating_add(1));
+        let (total, rows) = with_read_snapshot(
             self.connection(),
             async |snapshot| -> Result<(u64, Vec<Model>)> {
                 let total = Entity::find().count(snapshot).await?;
@@ -258,25 +237,17 @@ impl AccountStore {
             },
         )
         .await?;
-        let has_more = u64::try_from(rows.len()).unwrap_or(u64::MAX) > limit;
-        rows.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-        let next_cursor = rows
-            .last()
-            .filter(|_| has_more)
-            .map(|last| InvitationCursor {
-                issued_at: last.issued_at,
-                id: InvitationId(last.id),
-            });
         let now = self.unlocked_now()?;
         let items = rows
             .into_iter()
             .map(|row| Invitation::of(row, now))
-            .collect::<Result<_>>()?;
-        Ok(InvitationPage {
-            items,
-            total,
-            next_cursor,
-        })
+            .collect::<Result<Vec<_>>>()?;
+        Ok(CursorPage::from_overfetch(items, total, limit, |last| {
+            DateTimeIdCursor {
+                value: last.issued_at,
+                id: last.id.get(),
+            }
+        }))
     }
 
     /// The invitation `id`, by a plain read on `conn`, judged now: what the invitee's page shows
@@ -316,7 +287,7 @@ impl AccountStore {
         }))
     }
 
-    /// The ids of the invitations of `email` still stored as pending (expired ones too), in id
+    /// The ids of the invitations of `email` still stored as pending and not yet expired, in id
     /// order, by a plain read: the issue locks each by its primary key afterwards
     /// ([`Self::lock_invitation_in`]) and judges it under that lock. A plain read, not a locking
     /// one: a locking read that matches nothing locks the index gap on `MySQL`, where the issue's
@@ -329,11 +300,15 @@ impl AccountStore {
         conn: &impl ConnectionTrait,
         email: &NormalizedEmail,
     ) -> Result<Vec<InvitationId>> {
+        // Expired ones need no supersede (their link is dead): left out, judged again under the
+        // lock for the rest.
+        let now = self.unlocked_now()?;
         Ok(Entity::find()
             .select_only()
             .column(Column::Id)
             .filter(Column::Email.eq(email.as_str()))
             .filter(Column::Status.eq(PENDING))
+            .filter(Column::ExpiresAt.gt(now))
             .order_by_asc(Column::Id)
             .into_tuple::<i64>()
             .all(conn)

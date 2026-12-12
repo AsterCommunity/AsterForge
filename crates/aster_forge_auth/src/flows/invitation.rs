@@ -25,7 +25,7 @@ use super::error::FlowError;
 use super::execute::Executed;
 use super::hooks::{AccountHooks, FlowMail, InvitationMail};
 use super::policy::{INVITATION, PasswordSignIn};
-use crate::AuthTxn;
+use crate::accounts::AccountStoreError;
 use crate::accounts::lifecycle::invitation::{self, AddressOwner, Effect, Ended, State};
 use crate::accounts::lifecycle::{
     self, Allowances, Decision, Effects, End, Event, FactorRemoval, Write,
@@ -35,11 +35,14 @@ use crate::accounts::{
 };
 use crate::credentials::NewPasswordHash;
 use crate::sessions::{Actor, ActorLock, Recency};
+use crate::stage::Holder;
 use crate::stage::{Cooldown, Identity, Mfa, NoAccount, Open, Token};
 use crate::verification::{
     Allowance, AllowanceCount, AllowanceDecision, AllowanceWindow, CooldownPeriod,
-    CooldownStoreError, CooldownSubject, FoundLink, Lifetime, LinkSecret, VerificationSubject,
+    CooldownStoreError, CooldownSubject, FoundLink, Lifetime, LinkSecret, TokenTtl,
+    VerificationSubject,
 };
+use crate::{AccountId, AuthTxn};
 
 /// The kind of an invitation link's subject: `com.astercosm.forge.auth.invitation#<id>`.
 const SUBJECT_KIND: ReverseDns = ReverseDns::new("com.astercosm.forge.auth.invitation");
@@ -81,7 +84,7 @@ pub enum InvitationRevoke {
     /// Not pending (expired, accepted or revoked before): nothing was written. Its
     /// [`Invitation::state`] says which.
     NotPending(Invitation),
-    /// No invitation has this id.
+    /// No invitation has this id: nothing was written. End the transaction promptly.
     NotFound,
     /// The administrator's session ended: nothing was written.
     SignInAgain,
@@ -209,7 +212,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             }
             let owner = match inner
                 .accounts
-                .find_login_in(
+                .find_any_login_in(
                     &cooldown.transaction(),
                     &LoginIdentifier::Email(email.clone()),
                 )
@@ -228,10 +231,6 @@ impl<H: AccountHooks> AccountFlows<H> {
                     return Err(FlowError::LifecycleMismatch);
                 }
             };
-            if issue.effects != [Effect::Insert, Effect::MailLink] || issue.state != State::Pending
-            {
-                return Err(FlowError::LifecycleMismatch);
-            }
             let token: AuthTxn<'t, Token, NoAccount> = cooldown.advance();
             let pending = inner
                 .accounts
@@ -250,35 +249,26 @@ impl<H: AccountHooks> AccountFlows<H> {
                 if let Ok(superseded) =
                     invitation::next(locked.invitation.state(), invitation::Event::Supersede)
                 {
-                    self.revoke_written_in(&token, locked, &superseded).await?;
+                    self.apply_in(
+                        &token,
+                        Target::Locked {
+                            locked,
+                            accepted: None,
+                        },
+                        &superseded,
+                        None,
+                    )
+                    .await?;
                 }
             }
-            let ttl = policy.invitation_lifetime();
-            let inserted = inner
-                .accounts
-                .insert_invitation_in(
-                    &token.transaction(),
-                    email,
-                    issued_by,
-                    TimeDelta::seconds(ttl.get::<i64>()),
-                )
-                .await?;
-            let id = inserted.invitation.id();
-            let plan = inner
-                .tokens
-                .plan_link_in(&token, &INVITATION, &subject_of(id)?, None)
-                .await?;
-            let lifetime = Lifetime::new(ttl).not_after(inserted.invitation.expires_at());
-            let link = inner.tokens.mail_link_in(&token, plan, lifetime).await?;
-            let key = fresh_key("invitation")?;
-            let mail = FlowMail::Invitation(InvitationMail {
-                to: email.as_str(),
-                link: link.secret(),
-                expires_at: link.expires_at(),
-                key: &key,
-            });
-            inner.queue_mail_in(&token, &mail, context).await?;
-            Ok(InvitationIssue::Issued(inserted.invitation))
+            let new = Target::New {
+                email,
+                issued_by,
+                ttl: policy.invitation_lifetime(),
+            };
+            Ok(InvitationIssue::Issued(
+                self.apply_in(&token, new, &issue, Some(context)).await?,
+            ))
         }
     }
 
@@ -319,7 +309,16 @@ impl<H: AccountHooks> AccountFlows<H> {
             };
             match invitation::next(locked.invitation.state(), invitation::Event::Revoke) {
                 Ok(revoke) => Ok(InvitationRevoke::Revoked(
-                    self.revoke_written_in(&token, locked, &revoke).await?,
+                    self.apply_in(
+                        &token,
+                        Target::Locked {
+                            locked,
+                            accepted: None,
+                        },
+                        &revoke,
+                        None,
+                    )
+                    .await?,
                 )),
                 Err(_) => Ok(InvitationRevoke::NotPending(locked.invitation)),
             }
@@ -355,11 +354,16 @@ impl<H: AccountHooks> AccountFlows<H> {
         if invitation::next(read.state(), invitation::Event::Accept).is_err() {
             return Ok(None);
         }
+        // A pending invitation always keeps a normalized address: anything else is a row the
+        // store never wrote.
         let Some(email) = read
             .email()
             .and_then(|email| NormalizedEmail::parse(email).ok())
         else {
-            return Ok(None);
+            return Err(FlowError::Accounts(AccountStoreError::CorruptInvitation {
+                invitation: id,
+                column: "email",
+            }));
         };
         Ok(Some(FoundInvitation {
             link,
@@ -493,53 +497,165 @@ impl<H: AccountHooks> AccountFlows<H> {
         else {
             return Err(FlowError::InvitationEndedMeanwhile);
         };
-        if accept.effects != [Effect::End, Effect::ConsumeLink] {
-            return Err(FlowError::LifecycleMismatch);
-        }
-        inner
-            .accounts
-            .end_invitation_in(
-                &token.auth().transaction(),
-                locked,
-                ended(accept.state)?,
-                Some(account),
-            )
-            .await?;
-        if inner
-            .tokens
-            .consume_link_in(token.auth(), link)
-            .await?
-            .is_none()
-        {
-            return Err(FlowError::InvitationEndedMeanwhile);
-        }
+        let target = Target::Locked {
+            locked,
+            accepted: Some((account, link)),
+        };
+        self.apply_in(token.auth(), target, &accept, None).await?;
         Ok(token)
     }
 
-    /// Writes a revocation (an administrator's, or a newer invitation's supersede) the
-    /// invitation lifecycle decided for the invitation `locked` holds, at the token stage: its row
-    /// ended, then its link revoked. Returns it as written.
-    async fn revoke_written_in(
+    /// The invitation's link, mailed to `email` for `ttl` (never past the invitation's end).
+    async fn mail_link_in<S: Holder>(
         &self,
-        token: &AuthTxn<'_, Token, NoAccount>,
-        locked: LockedInvitation,
-        transition: &invitation::Transition,
-    ) -> Result<Invitation, FlowError<H::Error>> {
-        if transition.effects != [Effect::End, Effect::RevokeLink] {
-            return Err(FlowError::LifecycleMismatch);
-        }
-        let id = locked.invitation.id();
-        let ended = self
-            .inner
-            .accounts
-            .end_invitation_in(&token.transaction(), locked, ended(transition.state)?, None)
-            .await?;
-        self.inner
+        token: &AuthTxn<'_, Token, S>,
+        invitation: &Invitation,
+        email: &NormalizedEmail,
+        ttl: TokenTtl,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let inner = &self.inner;
+        let plan = inner
             .tokens
-            .revoke_in(token, &INVITATION, &subject_of(id)?)
+            .plan_link_in(token, &INVITATION, &subject_of(invitation.id())?, None)
             .await?;
-        Ok(ended)
+        let lifetime = Lifetime::new(ttl).not_after(invitation.expires_at());
+        let link = inner.tokens.mail_link_in(token, plan, lifetime).await?;
+        let key = fresh_key("invitation")?;
+        let mail = FlowMail::Invitation(InvitationMail {
+            to: email.as_str(),
+            link: link.secret(),
+            expires_at: link.expires_at(),
+            key: &key,
+        });
+        inner.queue_mail_in(token, &mail, context).await
     }
+
+    /// Applies `transition` to `target`, its effects in order: the one executor of the invitation
+    /// lifecycle. `Insert` and `MailLink` act on a new invitation (its link mailed with
+    /// `context`'s mail), `End`, `RevokeLink` and `ConsumeLink` on a locked one (accepted by the
+    /// account and with the link `target` carries); any other pairing, or a state the writes did
+    /// not reach, is [`FlowError::LifecycleMismatch`]. Returns the invitation as written.
+    async fn apply_in<S: Holder>(
+        &self,
+        token: &AuthTxn<'_, Token, S>,
+        target: Target<'_>,
+        transition: &invitation::Transition,
+        context: Option<&H::Context>,
+    ) -> Result<Invitation, FlowError<H::Error>> {
+        let inner = &self.inner;
+        let (mut written, mut target) = (None, target);
+        for effect in &transition.effects {
+            target = match (effect, target) {
+                (
+                    Effect::Insert,
+                    Target::New {
+                        email,
+                        issued_by,
+                        ttl,
+                    },
+                ) => {
+                    let inserted = inner
+                        .accounts
+                        .insert_invitation_in(
+                            &token.transaction(),
+                            email,
+                            issued_by,
+                            TimeDelta::seconds(ttl.get::<i64>()),
+                        )
+                        .await?;
+                    written = Some(inserted.invitation);
+                    Target::New {
+                        email,
+                        issued_by,
+                        ttl,
+                    }
+                }
+                (
+                    Effect::MailLink,
+                    Target::New {
+                        email,
+                        issued_by,
+                        ttl,
+                    },
+                ) => {
+                    let (Some(invitation), Some(context)) = (&written, context) else {
+                        return Err(FlowError::LifecycleMismatch);
+                    };
+                    // Boxed: the mail's future is the executor's largest part, and an acceptance or
+                    // a revocation, which never mails, would otherwise carry it on the stack of
+                    // the product's handler (the budgets in `tests/flows/invitations.rs`).
+                    Box::pin(self.mail_link_in(token, invitation, email, ttl, context)).await?;
+                    Target::New {
+                        email,
+                        issued_by,
+                        ttl,
+                    }
+                }
+                (Effect::End, Target::Locked { locked, accepted }) => {
+                    let id = locked.invitation.id();
+                    let ended = inner
+                        .accounts
+                        .end_invitation_in(
+                            &token.transaction(),
+                            locked,
+                            ended(transition.state)?,
+                            accepted.as_ref().map(|(account, _)| *account),
+                        )
+                        .await?;
+                    written = Some(ended);
+                    Target::Ended { id, accepted }
+                }
+                (Effect::RevokeLink, Target::Ended { id, accepted: None }) => {
+                    inner
+                        .tokens
+                        .revoke_in(token, &INVITATION, &subject_of(id)?)
+                        .await?;
+                    Target::Done
+                }
+                (
+                    Effect::ConsumeLink,
+                    Target::Ended {
+                        accepted: Some((_, link)),
+                        ..
+                    },
+                ) => {
+                    if inner.tokens.consume_link_in(token, link).await?.is_none() {
+                        return Err(FlowError::InvitationEndedMeanwhile);
+                    }
+                    Target::Done
+                }
+                _ => return Err(FlowError::LifecycleMismatch),
+            };
+        }
+        match written {
+            Some(invitation) if invitation.state() == transition.state => Ok(invitation),
+            _ => Err(FlowError::LifecycleMismatch),
+        }
+    }
+}
+
+/// What [`AccountFlows::apply_in`] applies the invitation lifecycle's effects to, as they move it
+/// along.
+enum Target<'a> {
+    /// A new invitation of `email`: inserted, then its link mailed.
+    New {
+        email: &'a NormalizedEmail,
+        issued_by: Option<AccountId>,
+        ttl: TokenTtl,
+    },
+    /// A locked invitation, accepted by an account with the link found for it, or revoked.
+    Locked {
+        locked: LockedInvitation,
+        accepted: Option<(AccountId, FoundLink)>,
+    },
+    /// Its row ended: its link next.
+    Ended {
+        id: InvitationId,
+        accepted: Option<(AccountId, FoundLink)>,
+    },
+    /// Every effect applied.
+    Done,
 }
 
 /// Whether an acceptance's effects stay at the account stage and the last one: the writes (the
