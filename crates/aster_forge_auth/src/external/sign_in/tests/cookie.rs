@@ -8,11 +8,10 @@
 
 use super::mail_step::{browser, flow_times, mails};
 use super::*;
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::sign_in::mail_step::STEP_CAP_SECS;
 use crate::external::sign_in::start::{COOKIE_MAX_AGE, LOGIN_FLOW_SECS};
-use crate::external::sign_in::{
-    LinkCompletion, MAX_BROWSER_PROOFS, MailStepConfirmation, MailStepRequest,
-};
+use crate::external::sign_in::{LinkCompletion, MailStepConfirmation, MailStepRequest};
 use crate::external::testing::SecondsClock;
 
 /// When the sign-in starts, in Unix seconds.
@@ -58,6 +57,7 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
         )
         .await
         .expect("finish")
+        .answer
     else {
         panic!("the mail step");
     };
@@ -102,7 +102,8 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
                 .flows
                 .confirm_email_verification(&secret, &link, browser(), &"confirm")
                 .await
-                .expect("confirm"),
+                .expect("confirm")
+                .answer,
             MailStepConfirmation::SignedIn { .. }
         ),
         "the confirmation at the flow's last microsecond"
@@ -142,6 +143,7 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
         )
         .await
         .expect("finish")
+        .answer
     else {
         panic!("the link page");
     };
@@ -167,7 +169,8 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
                 .flows
                 .complete_link(&session, &link, browser(), &"link")
                 .await
-                .expect("complete"),
+                .expect("complete")
+                .answer,
             LinkCompletion::Linked
         ),
         "completed at the pending flow's last microsecond"
@@ -182,14 +185,17 @@ pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
     let older = ["o1", "o2", "o3", "o4", "o5", "o6", "o7", "o8"];
-    assert_eq!(older.len(), MAX_BROWSER_PROOFS);
+    assert_eq!(older.len(), crate::cookies::MAX_COOKIES_CHECKED);
     let newest_last: Vec<&str> = older.iter().copied().chain(["browser"]).collect();
     let newest_first: Vec<&str> = ["browser"].into_iter().chain(older).collect();
     let take = |state: String, proofs: Vec<&'static str>| {
         let flows = world.flows.clone();
         async move {
             flows
-                .begin_callback(&state, BrowserProofs::new(&proofs))
+                .begin_callback(
+                    &state,
+                    CookieHeaders::new(&[cookie_header(&proofs).as_str()], CookieTransport::Https),
+                )
                 .await
                 .expect("callback")
                 .is_some()
@@ -245,7 +251,8 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
             &"cb",
         )
         .await
-        .expect("finish");
+        .expect("finish")
+        .answer;
     assert!(
         matches!(
             answer,
@@ -272,7 +279,8 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
                 &"cb"
             )
             .await
-            .expect("finish"),
+            .expect("finish")
+            .answer,
         ExternalSignIn::VerificationRequired { .. }
     ));
     assert_eq!(pending_rows().await, 1);
@@ -290,7 +298,8 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
                 &"cb"
             )
             .await
-            .expect("finish"),
+            .expect("finish")
+            .answer,
         ExternalSignIn::SignedIn { .. }
     ));
     clock.set(T0);
@@ -304,7 +313,8 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
             .flows
             .finish_callback(callback, &profile("l2", None, false), &"cb")
             .await
-            .expect("finish"),
+            .expect("finish")
+            .answer,
         ExternalSignIn::SignedIn {
             how: SignedInHow::Linked,
             ..

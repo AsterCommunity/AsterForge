@@ -681,7 +681,10 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     make_review_due(&world, 49).await;
 
     let found = sessions
-        .find_pending(waiting.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token_of(&waiting)).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")
         .expect("the pending sign-in");
@@ -699,7 +702,10 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     );
     assert!(
         sessions
-            .find_pending(waiting.token())
+            .find_pending(CookieHeaders::new(
+                &[pending_header(&token_of(&waiting)).as_str()],
+                CookieTransport::Https
+            ))
             .await
             .expect("lookup")
             .is_some(),
@@ -806,7 +812,10 @@ async fn sign_in_by_with_code(
     let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
     let token = Box::pin(start_pending(world, factor)).await;
     let found = sessions
-        .find_pending(token.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token_of(&token)).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")
         .expect("the pending sign-in");

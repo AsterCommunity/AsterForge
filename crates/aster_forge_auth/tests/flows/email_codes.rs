@@ -89,7 +89,10 @@ async fn send(
     token: &PendingToken,
 ) -> Option<EmailCodeSend> {
     let found = sessions
-        .find_pending(token.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token_of(&token)).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")?;
     let accounts = world.accounts.clone();
@@ -117,7 +120,14 @@ async fn verify(
     code: &str,
     budget: &SecondFactorBudget,
 ) -> &'static str {
-    let Some(found) = sessions.find_pending(token.token()).await.expect("lookup") else {
+    let Some(found) = sessions
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token_of(&token)).as_str()],
+            CookieTransport::Https,
+        ))
+        .await
+        .expect("lookup")
+    else {
         return "gone";
     };
     let (store, accounts) = (mfa(world), world.accounts.clone());

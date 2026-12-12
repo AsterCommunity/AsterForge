@@ -2,13 +2,21 @@
 //! started the sign-in.
 
 use super::*;
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::sign_in::{
     MailStepConfirmation, MailStepRejection, MailStepRequest, PendingLink,
 };
 
+/// The `Cookie` header of the browser that started every sign-in of these tests (its cookie
+/// `browser`), with a stray cookie before it.
+const BROWSER: &str =
+    "__Host-aster-forge-external-sign-in-0=other; __Host-aster-forge-external-sign-in-1=browser";
+/// Another browser's `Cookie` header.
+const OTHER_BROWSER: &str = "__Host-aster-forge-external-sign-in-0=other";
+
 /// The browser that started every sign-in of these tests, with a stray cookie beside it.
-pub(super) fn browser() -> BrowserProofs<'static> {
-    BrowserProofs::new(&["other", "browser"])
+pub(super) fn browser() -> CookieHeaders<'static> {
+    CookieHeaders::new(&[BROWSER], CookieTransport::Https)
 }
 
 /// A sign-in of `subject` reporting the unverified `email`: its pending flow.
@@ -38,6 +46,7 @@ async fn confirm(world: &World, secret: &str, link: &PendingLink) -> MailStepCon
         .confirm_email_verification(secret, link, browser(), &"confirm")
         .await
         .expect("confirm")
+        .answer
 }
 
 /// The pending flow's stored creation and expiry, in microseconds.
@@ -172,7 +181,7 @@ async fn the_ask_is_refused_and_limited(backend: Backend) {
             .flows
             .request_email_verification(
                 &link,
-                BrowserProofs::new(&["other"]),
+                CookieHeaders::new(&[OTHER_BROWSER], CookieTransport::Https),
                 "fay@mail.example",
                 &"ask"
             )
@@ -253,9 +262,15 @@ async fn the_confirmation_is_refused(backend: Backend) {
     assert!(matches!(
         world
             .flows
-            .confirm_email_verification(&secret, &link, BrowserProofs::new(&["other"]), &"c")
+            .confirm_email_verification(
+                &secret,
+                &link,
+                CookieHeaders::new(&[OTHER_BROWSER], CookieTransport::Https),
+                &"c"
+            )
             .await
-            .expect("confirm"),
+            .expect("confirm")
+            .answer,
         MailStepConfirmation::PasteInStartingWindow
     ));
     assert!(matches!(

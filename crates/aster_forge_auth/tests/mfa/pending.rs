@@ -67,7 +67,7 @@ pub(super) async fn continued(
         db,
         store,
         accounts,
-        (token.id(), token.token()),
+        (token.id(), &token_of(&token)),
         account,
         input,
     )
@@ -85,7 +85,15 @@ async fn continued_by(
     input: SecondFactorInput<'_>,
 ) -> &'static str {
     // An unknown token (completed, dropped, cleaned) gets the same answer as a refused one.
-    let Some(found) = store.sessions.find_pending(token).await.expect("lookup") else {
+    let Some(found) = store
+        .sessions
+        .find_pending(CookieHeaders::new(
+            &[pending_header(token).as_str()],
+            CookieTransport::Https,
+        ))
+        .await
+        .expect("lookup")
+    else {
         return "sign_in_again";
     };
     continued_from(db, store, accounts, &found, (id, account), input).await
@@ -129,7 +137,10 @@ async fn account_of(store: &Stores, db: &DatabaseConnection, id: AccountId) -> A
 async fn gone(store: &Stores, token: &PendingToken) -> bool {
     store
         .sessions
-        .find_pending(token.token())
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token_of(&token)).as_str()],
+            CookieTransport::Https,
+        ))
         .await
         .expect("lookup")
         .is_none()
@@ -212,7 +223,10 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
         .await;
         let found = store
             .sessions
-            .find_pending(token.token())
+            .find_pending(CookieHeaders::new(
+                &[pending_header(&token_of(&token)).as_str()],
+                CookieTransport::Https,
+            ))
             .await
             .expect("lookup")
             .expect("found");
@@ -470,7 +484,10 @@ pub(super) async fn a_row_gone_after_the_lookup_signs_nobody_in(backend: Backend
         let token = started(&db, &store, &store.accounts, &first).await;
         let found = store
             .sessions
-            .find_pending(token.token())
+            .find_pending(CookieHeaders::new(
+                &[pending_header(&token_of(&token)).as_str()],
+                CookieTransport::Https,
+            ))
             .await
             .expect("lookup")
             .expect("found");

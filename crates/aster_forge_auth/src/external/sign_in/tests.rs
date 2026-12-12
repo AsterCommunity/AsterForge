@@ -38,9 +38,10 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 use sea_orm::{ConnectionTrait as _, DatabaseConnection, Statement};
 
 use super::{
-    AccountCreation, BrowserProofs, ExternalFlows, ExternalHooks, ExternalRejection,
-    ExternalSignIn, ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
+    AccountCreation, ExternalFlows, ExternalHooks, ExternalRejection, ExternalSignIn,
+    ExternalStores, LoginCallback, ProviderPolicy, SignedInHow,
 };
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{BrowserBinding, FlowLifetime, NewLoginFlow, StateHash};
 use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
@@ -519,9 +520,26 @@ async fn start(world: &World, provider: ProviderId) -> String {
 async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
     world
         .flows
-        .begin_callback(state, BrowserProofs::new(&["other", "browser"]))
+        .begin_callback(
+            state,
+            CookieHeaders::new(
+                &[cookie_header(&["other", "browser"]).as_str()],
+                CookieTransport::Https,
+            ),
+        )
         .await
         .expect("callback")
+}
+
+/// A request's `Cookie` header carrying an external sign-in cookie of each of `values`, in order,
+/// as browsers send them over HTTPS.
+fn cookie_header(values: &[&str]) -> String {
+    values
+        .iter()
+        .enumerate()
+        .map(|(index, value)| format!("__Host-aster-forge-external-sign-in-{index}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
@@ -545,6 +563,7 @@ async fn finish(world: &World, profile: &ExternalAuthProfile) -> ExternalSignIn 
         .finish_callback(callback, profile, &"callback")
         .await
         .expect("finish")
+        .answer
 }
 
 fn set_policy(world: &World, change: impl FnOnce(&mut ProviderPolicy)) {
@@ -802,7 +821,8 @@ async fn a_linked_identity_is_judged(backend: Backend) {
                 &"callback"
             )
             .await
-            .expect("finish"),
+            .expect("finish")
+            .answer,
         ExternalSignIn::Rejected(ExternalRejection::LinkedThroughAnotherProvider)
     ));
     set_policy(&world, |policy| policy.enabled = false);
@@ -845,7 +865,10 @@ async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
         let state = state.clone();
         async move {
             flows
-                .begin_callback(&state, BrowserProofs::new(proofs))
+                .begin_callback(
+                    &state,
+                    CookieHeaders::new(&[cookie_header(proofs).as_str()], CookieTransport::Https),
+                )
                 .await
                 .expect("callback")
                 .is_some()

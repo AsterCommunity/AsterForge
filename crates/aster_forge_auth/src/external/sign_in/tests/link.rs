@@ -9,6 +9,7 @@ use aster_forge_utils::time::ManualClock;
 
 use super::mail_step::{browser, mails, pending};
 use super::*;
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -79,6 +80,7 @@ async fn complete(world: &World, by: &SessionProof, link: &PendingLink) -> LinkC
         .complete_link(by, link, browser(), &"link")
         .await
         .expect("complete")
+        .answer
 }
 
 /// A recent session links the identity (a notice mailed), and the repeat answers "already
@@ -153,9 +155,18 @@ async fn the_link_is_refused(backend: Backend) {
     assert_eq!(
         world
             .flows
-            .complete_link(&by, &link, BrowserProofs::new(&["other"]), &"link")
+            .complete_link(
+                &by,
+                &link,
+                CookieHeaders::new(
+                    &["__Host-aster-forge-external-sign-in-0=other"],
+                    CookieTransport::Https
+                ),
+                &"link"
+            )
             .await
-            .expect("complete"),
+            .expect("complete")
+            .answer,
         LinkCompletion::NotLinked(NotLinked::Expired)
     );
     set_policy(&world, |policy| policy.enabled = false);

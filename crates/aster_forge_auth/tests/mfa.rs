@@ -13,6 +13,7 @@
 //! - **Budget**: an exhausted budget answers without touching the store, refills, keeps scopes
 //!   apart, and a full bucket map is "not admitted".
 
+use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
 mod database_support;
@@ -825,3 +826,17 @@ use totp_import::{
     drive_factors_are_imported_from_its_tables, no_secret_leaves_the_import,
     the_import_judges_every_record_before_writing,
 };
+
+/// The pending sign-in token `cookie` carries, as the browser keeps it.
+fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
+    let set = CookieTransport::Https.render(&pending.cookie());
+    let pair = set.as_str().split(';').next().unwrap_or_default();
+    pair.split_once('=')
+        .map(|(_, token)| token.to_owned())
+        .unwrap_or_default()
+}
+
+/// A request's `Cookie` header carrying the pending sign-in token `token`.
+fn pending_header(token: &str) -> String {
+    format!("__Host-aster-forge-pending-sign-in-test={token}")
+}
