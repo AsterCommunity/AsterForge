@@ -1,6 +1,7 @@
 //! Purposes, subjects, addresses, account holds and all-or-nothing starts.
 
 use super::*;
+use aster_forge_utils::time::TimestampProblem;
 
 /// A cooldown is per purpose and subject: another purpose, another address, an account or a
 /// flow are not cooling down.
@@ -268,7 +269,10 @@ pub(super) async fn the_clock_stays_within_what_backends_store(backend: Backend)
     )
     .await;
     assert!(
-        matches!(refused, Err(CooldownStoreError::Clock(_))),
+        matches!(
+            refused,
+            Err(CooldownStoreError::Clock(TimestampProblem::BeforeUnixEpoch))
+        ),
         "{refused:?}"
     );
     clock.set(STORED_MAX - 60);
@@ -294,7 +298,10 @@ pub(super) async fn the_clock_stays_within_what_backends_store(backend: Backend)
     )
     .await;
     assert!(
-        matches!(refused, Err(CooldownStoreError::Clock(_))),
+        matches!(
+            refused,
+            Err(CooldownStoreError::Clock(TimestampProblem::AfterYear9999))
+        ),
         "{refused:?}"
     );
     assert_eq!(row_count(&db).await, 1, "the refusals rolled back");

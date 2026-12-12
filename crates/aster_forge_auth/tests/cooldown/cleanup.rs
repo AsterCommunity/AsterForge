@@ -183,7 +183,9 @@ pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) 
     };
     assert!(matches!(
         delete(true).await,
-        Err(CooldownStoreError::Clock(_))
+        Err(CooldownStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999
+        ))
     ));
     assert_eq!(row_count(&db).await, 6, "a rollback keeps the cooldowns");
     assert_eq!(delete(false).await.expect("delete"), 2);
