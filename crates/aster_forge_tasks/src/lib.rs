@@ -42,6 +42,8 @@ mod migrations;
 mod queue;
 mod runtime;
 mod scheduled;
+#[cfg(feature = "runtime")]
+mod upkeep;
 
 /// Stable component name used for background task workers.
 pub const BACKGROUND_TASKS_COMPONENT: &str = "background_tasks";
@@ -118,4 +120,9 @@ pub use scheduled::store::ScheduledTaskSnapshot;
 pub use scheduled::store::{
     DOMAIN, ScheduledTaskDbStore, ScheduledTaskEvent, ScheduledTaskField,
     ScheduledTaskFieldProblem, ScheduledTaskStatus, ScheduledTaskStoreError,
+};
+#[cfg(feature = "runtime")]
+pub use upkeep::{
+    Retention, RetentionDays, RetentionDaysBounds, RetentionSetting, UPKEEP_BATCH, UpkeepInterval,
+    UpkeepIntervalBounds, UpkeepSettings, UpkeepSteps,
 };

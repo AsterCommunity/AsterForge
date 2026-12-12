@@ -24,6 +24,7 @@ use crate::scheduled::schedule::{
 mod complete;
 pub(crate) mod entity;
 mod reads;
+mod retention;
 #[cfg(feature = "test-support")]
 mod test_support;
 

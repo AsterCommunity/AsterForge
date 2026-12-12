@@ -45,8 +45,8 @@ mod common;
 use aster_forge_audit::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogBufferConfig, AuditLogCreate,
     AuditLogCreateOutcome, AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
-    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogStore, AuditLogStoreError,
-    AuditLogTruncation, AuditRecord, AuditWriter, DOMAIN, legacy, migrations,
+    AuditLogFilter, AuditLogOrder, AuditLogQuery, AuditLogRetention as _, AuditLogStore,
+    AuditLogStoreError, AuditLogTruncation, AuditRecord, AuditWriter, DOMAIN, legacy, migrations,
 };
 use aster_forge_db::schema::{
     ForgeStore, SchemaCheckError, SchemaGap, SchemaPreflight, SchemaPreflightError,
