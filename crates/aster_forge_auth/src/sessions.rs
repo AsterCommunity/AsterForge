@@ -76,6 +76,7 @@ pub use proof::{
     SessionProofError,
 };
 pub use refresh::{REFRESH_REUSE_GRACE, Refresh, RefreshRefusal};
+pub(crate) use rows::update_locked;
 pub use signed_in::SignedIn;
 
 use entity::Column;

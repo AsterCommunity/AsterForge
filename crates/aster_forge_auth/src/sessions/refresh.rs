@@ -5,8 +5,8 @@ use std::time::Duration;
 use aster_forge_db::lock::LockedOne;
 use aster_forge_db::transaction::{InTransaction, with_transaction};
 use chrono::{DateTime, TimeDelta, Utc};
+use sea_orm::EntityTrait as _;
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
 use super::entity::{self as session, Column};
 use super::{IssuedSession, SessionCredential, Sessions, after, rows, whole_seconds};
@@ -169,13 +169,8 @@ impl Sessions {
                 }))
             }
             Step::Reused => {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-                )]
-                session::Entity::update_many()
+                rows::update_locked(&row.id)
                     .col_expr(Column::RevokedAt, Expr::value(Some(now)))
-                    .filter(Column::Id.eq(row.id.as_str()))
                     .exec(txn)
                     .await?;
                 aster_forge_logging::warn!(
@@ -210,11 +205,7 @@ impl Sessions {
             .signer
             .sign_pair(&pair.claims(next.clone(), issued_at, access, refresh))
             .map_err(AccountStoreError::Signing)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        session::Entity::update_many()
+        rows::update_locked(&row.id)
             .col_expr(
                 Column::PreviousRefreshJti,
                 Expr::value(Some(current.jti.as_str().to_owned())),
@@ -224,7 +215,6 @@ impl Sessions {
             .col_expr(Column::CurrentAccessExpiresAt, Expr::value(Some(access)))
             .col_expr(Column::RefreshExpiresAt, Expr::value(refresh))
             .col_expr(Column::RotatedAt, Expr::value(Some(now)))
-            .filter(Column::Id.eq(row.id.as_str()))
             .exec(txn)
             .await?;
         aster_forge_logging::debug!(decision = "rotated", "session refreshed");
