@@ -768,6 +768,7 @@ async fn postgres_mfa() {
     confirmation_reads_the_clock_after_the_lock_wait(Backend::Postgres).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::Postgres).await;
     a_replacement_holds_no_other_accounts_codes(Backend::Postgres).await;
+    an_account_deletion_holds_no_other_accounts_codes(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -777,6 +778,7 @@ async fn mysql_mfa() {
     confirmation_reads_the_clock_after_the_lock_wait(Backend::MySql).await;
     a_first_enrolment_reads_the_clock_after_its_insert(Backend::MySql).await;
     a_replacement_holds_no_other_accounts_codes(Backend::MySql).await;
+    an_account_deletion_holds_no_other_accounts_codes(Backend::MySql).await;
 }
 
 #[path = "mfa/adoption.rs"]
@@ -822,7 +824,9 @@ use pending::{
     the_cleanup_deletes_expired_pending_sign_ins, the_newest_pending_cookie_is_checked_first,
 };
 #[cfg(feature = "database-container-tests")]
-use recovery::a_replacement_holds_no_other_accounts_codes;
+use recovery::{
+    a_replacement_holds_no_other_accounts_codes, an_account_deletion_holds_no_other_accounts_codes,
+};
 use recovery::{
     a_rolled_back_check_spends_nothing, auth_transactions_commit_or_roll_back,
     concurrent_recovery_code_use_has_one_winner, deleting_an_account_removes_its_factors_only,

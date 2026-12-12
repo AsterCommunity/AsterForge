@@ -15,7 +15,7 @@ use super::super::subject::{VerificationPurpose, VerificationSubject, Verificati
 use super::{
     FoundLink, Issue, IssuedLink, LINK, LinkPlan, VerificationRecord, VerificationTokenStore,
     check_holder, database, ensure_locked, expiry, key, live, lock_existing, log_consumed, record,
-    token, write_issue,
+    token, update_locked, write_issue,
 };
 use crate::AuthTxn;
 use crate::stage::{Holder, Token};
@@ -246,14 +246,9 @@ impl VerificationTokenStore {
             log_consumed(&found.purpose, LINK, "rejected");
             return Ok(None);
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        token::Entity::update_many()
+        update_locked(&found.subject, &found.purpose)
             .col_expr(token::Column::ConsumedAt, Expr::value(Some(now)))
             .col_expr(token::Column::AttemptsLeft, Expr::value(0_i16))
-            .filter(key(&found.subject, &found.purpose))
             .exec(db)
             .await
             .map_err(database)?;
@@ -277,13 +272,8 @@ async fn shorten_expiry(
     if latest >= row.expires_at {
         return Ok(row.expires_at);
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-    )]
-    token::Entity::update_many()
+    update_locked(subject, purpose)
         .col_expr(token::Column::ExpiresAt, Expr::value(latest))
-        .filter(key(subject, purpose))
         .exec(db)
         .await
         .map_err(database)?;

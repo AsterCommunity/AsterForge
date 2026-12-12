@@ -7,7 +7,7 @@ use aster_forge_db::lock::LockedOne;
 use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
-use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _};
+use sea_orm::{ColumnTrait as _, Condition, QueryFilter as _};
 use zeroize::Zeroizing;
 
 use crate::accounts::Held;
@@ -22,7 +22,7 @@ use super::keys::Slot;
 use super::{
     MAX_TOTP_LABEL_BYTES, MfaField, MfaFieldProblem, MfaStore, MfaStoreError, Now, Result,
     SecondFactorOutcome, TOTP_ENROLLMENT_TTL, admit, ensure_factor, lock_factor, logged_outcome,
-    outcome,
+    outcome, update_factor,
 };
 
 /// A staged TOTP enrolment, to show once: the secret for manual entry and the provisioning URI
@@ -118,11 +118,7 @@ impl MfaStore {
         let secret = TotpSecret::generate();
         let envelope = self.seal(account, Slot::Pending, &secret)?;
         let expires_at = stored_after(now.at, TOTP_ENROLLMENT_TTL)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        totp_factor::Entity::update_many()
+        update_factor(account)
             .col_expr(
                 totp_factor::Column::PendingEnvelope,
                 Expr::value(Some(envelope)),
@@ -132,7 +128,6 @@ impl MfaStore {
                 Expr::value(Some(expires_at)),
             )
             .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at))
-            .filter(totp_factor::Column::AccountId.eq(account.get()))
             .exec(db)
             .await
             .map_err(database)?;
@@ -196,11 +191,7 @@ impl MfaStore {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             let active = self.seal(account, Slot::Active, &secret)?;
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-            )]
-            let updated = totp_factor::Entity::update_many()
+            let updated = update_factor(account)
                 .col_expr(
                     totp_factor::Column::SecretEnvelope,
                     Expr::value(Some(active)),
@@ -216,7 +207,6 @@ impl MfaStore {
                     Expr::value(Option::<DateTime<Utc>>::None),
                 )
                 .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at))
-                .filter(totp_factor::Column::AccountId.eq(account.get()))
                 .filter(totp_factor::Column::PendingEnvelope.eq(pending))
                 .exec(db)
                 .await
@@ -277,11 +267,7 @@ impl MfaStore {
                 return Ok(SecondFactorOutcome::Rejected);
             };
             aster_forge_db::pause_point!("mfa_totp.verify.matched");
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-            )]
-            let mut update = totp_factor::Entity::update_many()
+            let mut update = update_factor(account)
                 .col_expr(totp_factor::Column::LastUsedStep, Expr::value(Some(step)))
                 .col_expr(totp_factor::Column::UpdatedAt, Expr::value(now.at));
             if needs_reseal {
@@ -295,7 +281,6 @@ impl MfaStore {
             // Bound to the secret read under the lock: a code of a replaced secret never spends a step
             // of the new one, even if the row changed between the read and this update.
             let updated = update
-                .filter(totp_factor::Column::AccountId.eq(account.get()))
                 .filter(totp_factor::Column::SecretEnvelope.eq(envelope))
                 .filter(
                     Condition::any()

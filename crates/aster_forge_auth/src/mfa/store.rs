@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, Locked, LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{self, KeyOrdered, Locked, LockedOne, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -13,7 +13,7 @@ use chrono::{DateTime, Utc};
 use sea_orm::sea_query::{Asterisk, Expr, Func, Query};
 use sea_orm::{
     ColumnTrait as _, ConnectionTrait as _, DatabaseConnection, DbErr, EntityTrait as _,
-    QueryFilter as _,
+    QueryFilter as _, UpdateMany,
 };
 
 use super::budget::{Admission, SecondFactorBudget};
@@ -210,6 +210,19 @@ pub(crate) async fn lock_factor(
         .map_err(database)
 }
 
+/// The `UPDATE` of the factor row of `account`, by its full primary key, to which a caller adds
+/// its columns and any fence. #543's one-row exemption: every caller runs it in its auth
+/// transaction on the row [`lock_factor`] or [`ensure_factor`] locked (the `Mfa` stage's lock), so
+/// it locks no other row.
+fn update_factor(account: AccountId) -> UpdateMany<totp_factor::Entity> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: the factor row by its full primary key, under the row lock `lock_factor` or `ensure_factor` took"
+    )]
+    let update = totp_factor::Entity::update_many();
+    update.filter(totp_factor::Column::AccountId.eq(account.get()))
+}
+
 /// Locks the account's factor row, inserting an empty one (no secret, no enrolment, updated at
 /// the epoch) when there is none: the lock of a write that needs the time either way.
 async fn ensure_factor(
@@ -258,27 +271,22 @@ impl MfaStore {
             }
             LockedOne::Absent => false,
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        totp_factor::Entity::delete_many()
-            .filter(totp_factor::Column::AccountId.eq(account.get()))
-            .exec(db)
+        // The factor row by its key, then the account's codes one key at a time in key order, as a
+        // replacement deletes them (#543): neither statement locks another account's rows.
+        KeyOrdered::rows(totp_factor::Entity::find_by_id(account.get()))
+            .delete(db)
             .await
             .map_err(database)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let codes = recovery_code::Entity::delete_many()
-            .filter(recovery_code::Column::AccountId.eq(account.get()))
-            .exec(db)
-            .await
-            .map_err(database)?;
+        let recovery_codes = KeyOrdered::rows(
+            recovery_code::Entity::find()
+                .filter(recovery_code::Column::AccountId.eq(account.get())),
+        )
+        .delete(db)
+        .await
+        .map_err(database)?;
         Ok(MfaRemoval {
             totp_factor,
-            recovery_codes: codes.rows_affected,
+            recovery_codes,
         })
     }
 

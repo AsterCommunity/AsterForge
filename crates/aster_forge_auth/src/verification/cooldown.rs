@@ -4,7 +4,7 @@
 
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, Locked, LockingSelect as _};
+use aster_forge_db::lock::{self, KeyOrdered, Locked, LockingSelect as _};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -271,13 +271,14 @@ async fn lock_rows(
 
 /// Deletes the rows of `keys`, one statement each by its whole primary key (a point lookup:
 /// `MySQL` would scan a small table for a list of keys, locking every row it passes), and
-/// returns how many it deleted. The caller holds their locks.
+/// returns how many it deleted. #543's one-row exemption: every caller (`clear_in`, the upkeep)
+/// runs it on rows [`lock_rows`] locked in key order, so each statement locks no other row.
 async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
     let mut removed = 0;
     for key in keys {
         #[expect(
             clippy::disallowed_methods,
-            reason = "pending #543 PR2: one allowance slot by its full primary key, under the lock the caller holds"
+            reason = "#543 one-row exemption: one allowance slot by its full primary key, under the row lock `lock_rows` took in key order"
         )]
         let deleted = cooldown::Entity::delete_many()
             .filter(row_of(key))
@@ -345,16 +346,14 @@ impl CooldownStore {
         let digest = self
             .key
             .digest(&VerificationSubject::encoded_account(txn.account()));
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-        )]
-        let removed = cooldown::Entity::delete_many()
-            .filter(cooldown::Column::SubjectDigest.eq(digest))
-            .exec(&txn.transaction())
-            .await
-            .map_err(database)?;
-        Ok(removed.rows_affected)
+        // The digest is the key's first column: the slots of the account, deleted one full key at a
+        // time in key order, as `try_take_in` and `clear_in` lock them (#543).
+        KeyOrdered::rows(
+            cooldown::Entity::find().filter(cooldown::Column::SubjectDigest.eq(digest)),
+        )
+        .delete(&txn.transaction())
+        .await
+        .map_err(database)
     }
 }
 
