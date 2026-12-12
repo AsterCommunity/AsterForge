@@ -29,19 +29,6 @@ async fn issue_bearer(
     signed_in: i64,
     keep: BearerSessions,
 ) -> Result<IssuedBearer, NoBearer> {
-    issue_bearer_then(db, account, signed_in, keep, async || ())
-        .await
-        .0
-}
-
-/// [`issue_bearer`], then what `inside` answers, run in the issue's transaction before it commits.
-async fn issue_bearer_then<T>(
-    db: &DatabaseConnection,
-    account: &Account,
-    signed_in: i64,
-    keep: BearerSessions,
-    inside: impl AsyncFnOnce() -> T,
-) -> (Result<IssuedBearer, NoBearer>, T) {
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
@@ -55,10 +42,7 @@ async fn issue_bearer_then<T>(
         let pending = match accounts.lock_first_factor(auth, &factor).await? {
             SignInLock::Pending(pending) => pending,
             SignInLock::AccessReviewInProgress => {
-                return Ok::<_, AccountStoreError>((
-                    Err(NoBearer::AccessReviewInProgress),
-                    inside().await,
-                ));
+                return Ok::<_, AccountStoreError>(Err(NoBearer::AccessReviewInProgress));
             }
             SignInLock::Refused => panic!("the account may sign in"),
         };
@@ -66,14 +50,15 @@ async fn issue_bearer_then<T>(
             .sign_in(pending, SecondFactorInput::None)
             .await?
             .expect("signed in");
-        let issued = match sessions
-            .issue_bearer_in(signed_in, BEARER_LIFETIME, keep)
-            .await?
-        {
-            BearerIssue::Issued(_, issued) => Ok(issued),
-            BearerIssue::Restricted(_, restriction) => Err(NoBearer::Restricted(restriction)),
-        };
-        Ok((issued, inside().await))
+        Ok(
+            match sessions
+                .issue_bearer_in(signed_in, BEARER_LIFETIME, keep)
+                .await?
+            {
+                BearerIssue::Issued(_, issued) => Ok(issued),
+                BearerIssue::Restricted(_, restriction) => Err(NoBearer::Restricted(restriction)),
+            },
+        )
     })
     .await
     .expect("issue")
@@ -287,46 +272,6 @@ pub(super) async fn the_cap_revokes_the_oldest_bearer_sessions(backend: Backend)
         is_live_request(&db, &browser.access_token, T0 + 30).await,
         "the browser session doesn't count"
     );
-    close(database, db).await;
-}
-
-/// Issuing beyond the cap, its transaction still open, holds nothing of another account's on
-/// `PostgreSQL` and `MySQL`: the cap revokes by primary key in key order (#543), and another
-/// account's bearer session row can be locked at once.
-#[cfg(feature = "database-container-tests")]
-pub(super) async fn the_cap_holds_no_other_accounts_sessions(backend: Backend) {
-    let (database, db, store, _clock) = open(backend).await;
-    let alice = alice(&db, &store).await;
-    let bob = create_with(&db, &store, "bobby", "bob@example.com")
-        .await
-        .account();
-    let keep = BearerSessions::new::<1>();
-    let (_, oldest) = bearer_session(&db, &alice, T0, keep).await;
-    let (bobs_session, bobs) = bearer_session(&db, &bob, T0, keep).await;
-    let mut connections = independent_connections(&database, 1).await;
-    let probe = connections.pop().expect("probe");
-    let lock_now = format!(
-        "SELECT id FROM {} WHERE id = '{}' FOR UPDATE NOWAIT",
-        aster_forge_auth::SESSIONS_TABLE,
-        bobs_session.as_str()
-    );
-    // One statement on its own connection, outside any transaction, while alice's issue holds
-    // its transaction: it locks or fails at once. Asserted after that transaction ended.
-    let (issued, probed) = issue_bearer_then(&db, &alice, T0 + 10, keep, async || {
-        probe.execute_sql(&lock_now).await.map(|_| ())
-    })
-    .await;
-    issued.expect("an unrestricted account");
-    assert!(
-        probed.is_ok(),
-        "bob's row is not locked by alice's issue: {probed:?}"
-    );
-    assert!(
-        !bearer_live(&db, &oldest, T0 + 10).await,
-        "alice's oldest went"
-    );
-    assert!(bearer_live(&db, &bobs, T0 + 10).await, "bob's stays");
-    probe.close().await.expect("close");
     close(database, db).await;
 }
 

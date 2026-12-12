@@ -127,9 +127,10 @@ pub(super) async fn concurrent_recovery_code_use_has_one_winner(backend: Backend
 pub(super) async fn a_replacement_holds_no_other_accounts_codes(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = ready_store(&db, TestClock::at(T0)).await;
-    enrol!(store, &db, ALICE, |held| store
+    let first = enrol!(store, &db, ALICE, |held| store
         .replace_recovery_codes_in(held, RecoveryCodeCount::new::<4>()))
     .expect("alice's first codes");
+    assert_eq!(first.codes().len(), 4);
     let mut connections = independent_connections(&database, 2).await;
     let contender = connections.pop().expect("contender");
     let holder = connections.pop().expect("holder");
@@ -158,8 +159,9 @@ pub(super) async fn a_replacement_holds_no_other_accounts_codes(backend: Backend
         bobs
     };
     let (alices, bobs) = tokio::join!(alices, bobs);
-    alices.expect("alice's replacement commits");
-    bobs.expect("bob's replacement doesn't wait for alice's open one");
+    let alices = alices.expect("alice's replacement commits");
+    let bobs = bobs.expect("bob's replacement doesn't wait for alice's open one");
+    assert_eq!((alices.codes().len(), bobs.codes().len()), (4, 4));
     assert_eq!(recovery_rows(&db, ALICE).await.len(), 4, "alice's new set");
     assert_eq!(recovery_rows(&db, BOB).await.len(), 4, "bob's set");
     contender.close().await.expect("close");
