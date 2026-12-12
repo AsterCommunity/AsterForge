@@ -267,7 +267,7 @@ impl SharedContainerState {
 
     /// Removes entries whose process no longer exists and returns the orphaned resources.
     pub fn prune_stale(&mut self) -> Vec<TestResource> {
-        self.prune_stale_for_execution(std::process::id(), None, false)
+        self.prune_stale_for_execution(std::process::id(), None, DeadInCurrentRun::Reclaim)
     }
 
     /// Prunes resources from previous executions while retaining dead processes from this
@@ -278,7 +278,11 @@ impl SharedContainerState {
     /// the retained resources deterministically.
     pub fn prune_stale_before_current_execution(&mut self) -> Vec<TestResource> {
         let execution_id = current_execution_id();
-        self.prune_stale_for_execution(std::process::id(), execution_id.as_deref(), true)
+        self.prune_stale_for_execution(
+            std::process::id(),
+            execution_id.as_deref(),
+            DeadInCurrentRun::Retain,
+        )
     }
 
     /// Removes resources owned by exited processes, including processes from this nextest run.
@@ -290,14 +294,18 @@ impl SharedContainerState {
     #[cfg(any(feature = "postgres", feature = "mysql"))]
     pub(crate) fn prune_stale_during_current_execution(&mut self) -> Vec<TestResource> {
         let execution_id = current_execution_id();
-        self.prune_stale_for_execution(std::process::id(), execution_id.as_deref(), false)
+        self.prune_stale_for_execution(
+            std::process::id(),
+            execution_id.as_deref(),
+            DeadInCurrentRun::Reclaim,
+        )
     }
 
     fn prune_stale_for_execution(
         &mut self,
         current_pid: u32,
         current_execution_id: Option<&str>,
-        defer_current_execution: bool,
+        dead_in_current_run: DeadInCurrentRun,
     ) -> Vec<TestResource> {
         let stale_pids = self
             .pids
@@ -308,7 +316,8 @@ impl SharedContainerState {
                 let reused_by_current_process =
                     *pid == current_pid && recorded_execution_id != current_execution_id;
                 let is_running = process_is_running(*pid);
-                let deferred_from_current_execution = defer_current_execution
+                let deferred_from_current_execution = dead_in_current_run
+                    == DeadInCurrentRun::Retain
                     && !is_running
                     && current_execution_id.is_some()
                     && recorded_execution_id == current_execution_id;
@@ -340,6 +349,15 @@ impl SharedContainerState {
         self.shared_resources.sort_unstable();
         self.shared_resources.dedup();
     }
+}
+
+/// What a prune does with the resources of processes that exited during the current nextest run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeadInCurrentRun {
+    /// Keep them until a later run reclaims them.
+    Retain,
+    /// Reclaim them now, like those of any exited process.
+    Reclaim,
 }
 
 /// Exclusive filesystem lock guarding one service's state file.
@@ -569,8 +587,8 @@ fn platform_process_is_running(pid: u32) -> bool {
 #[expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 mod tests {
     use super::{
-        ContainerLease, ContainerStateLock, SharedContainerEndpoint, SharedContainerState,
-        TestResource,
+        ContainerLease, ContainerStateLock, DeadInCurrentRun, SharedContainerEndpoint,
+        SharedContainerState, TestResource,
     };
     use crate::suite::TestContainerSuite;
 
@@ -714,13 +732,21 @@ mod tests {
         state.remember_registered_resource(u32::MAX, &database("db_run_a"));
 
         assert_eq!(
-            state.prune_stale_for_execution(std::process::id(), Some("run-a"), true),
+            state.prune_stale_for_execution(
+                std::process::id(),
+                Some("run-a"),
+                DeadInCurrentRun::Retain
+            ),
             NONE
         );
         assert_eq!(sorted_live(&state), [database("db_run_a")]);
 
         assert_eq!(
-            state.prune_stale_for_execution(std::process::id(), Some("run-b"), true),
+            state.prune_stale_for_execution(
+                std::process::id(),
+                Some("run-b"),
+                DeadInCurrentRun::Retain
+            ),
             [database("db_run_a")]
         );
         assert_eq!(sorted_live(&state), NONE);
@@ -736,7 +762,7 @@ mod tests {
         state.remember_registered_resource(u32::MAX, &database("db_dead"));
 
         assert_eq!(
-            state.prune_stale_for_execution(current_pid, Some("run-a"), false),
+            state.prune_stale_for_execution(current_pid, Some("run-a"), DeadInCurrentRun::Reclaim),
             [database("db_dead")]
         );
         assert_eq!(sorted_live(&state), [database("db_live")]);
@@ -750,7 +776,7 @@ mod tests {
         state.remember_registered_resource(current_pid, &database("db_run_a"));
 
         assert_eq!(
-            state.prune_stale_for_execution(current_pid, Some("run-b"), true),
+            state.prune_stale_for_execution(current_pid, Some("run-b"), DeadInCurrentRun::Retain),
             [database("db_run_a")]
         );
         assert_eq!(sorted_live(&state), NONE);

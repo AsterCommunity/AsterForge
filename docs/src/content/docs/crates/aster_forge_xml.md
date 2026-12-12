@@ -52,7 +52,7 @@ assert_eq!(display_name.raw_xml(), br#"<D:displayname>a&amp;b</D:displayname>"#)
 
 `BorrowedDocument<'a>` 不复制完整输入；document 的生命周期受输入 byte slice 约束。name、普通 attribute/text 和 raw subtree payload 直接引用 source span，只有 entity decoding 或 normalization 改变值时才进入 owned value pool；namespace name 在声明处复制一次，之后按编号比较；arena node、link、namespace scope 等索引元数据仍会分配，因此准确说法是 source-backed、payload zero-copy DOM，而不是“整个 DOM 零分配”。`raw_xml()` 返回 element 在原始输入中的精确 byte slice，它依赖外层的 namespace 声明，不能单独解析；要把元素存下来或放进别的文档，用 `XmlFragment`。
 
-`ParseOptions::trim_whitespace` 按「一段连续字符数据」处理：文本和其中的引用先合成一段，再去掉首尾的 XML 空白，所以 `Tom &amp; Jerry` 里的空格保留。它只适合空白仅作排版的协议容器。
+`ParseOptions::whitespace(Whitespace::Trimmed)` 按「一段连续字符数据」处理：文本和其中的引用先合成一段，再去掉首尾的 XML 空白，所以 `Tom &amp; Jerry` 里的空格保留。它只适合空白仅作排版的协议容器。
 
 ## Owned document
 
@@ -99,7 +99,7 @@ writer.end_element()?;
 
 三个入口（`from_element`、`from_stored`、`XmlStreamReader::capture_current`）得到同一种形式：
 
-- 字符数据全部保留，包括空白；文档用 `trim_whitespace` 解析时也一样。CDATA 段逐字节保留。
+- 字符数据全部保留，包括空白；文档用 `Whitespace::Trimmed` 解析时也一样。CDATA 段逐字节保留。
 - comment 和 processing instruction 丢弃。
 - 根元素补上这个元素用到、但由祖先声明的 namespace；没有前缀又不属于任何 namespace 的元素补 `xmlns=""`。祖先的其他声明不带。元素自己的声明都保留。前缀出现在文本或属性值的词首（例如 `xsi:type="xs:boolean"`）也算用到。
 - 根元素带上继承来的 `xml:lang`。

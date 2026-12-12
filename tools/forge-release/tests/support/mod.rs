@@ -1,5 +1,5 @@
 use forge_release::{
-    model::{CrateVersion, Dependency, Metadata, Package, RegistryVersions, Workspace},
+    model::{CrateVersion, Dependency, Metadata, Package, RegistryVersions, RunMode, Workspace},
     publish::Publisher,
     registry::Registry,
 };
@@ -60,13 +60,13 @@ impl Registry for FakeRegistry {
 }
 #[derive(Default)]
 pub struct FakePublisher {
-    pub batches: Vec<(Vec<String>, bool)>,
+    pub batches: Vec<(Vec<String>, RunMode)>,
     pub fail: bool,
 }
 impl Publisher for FakePublisher {
-    fn run(&mut self, packages: &[CrateVersion], dry: bool) -> anyhow::Result<()> {
+    fn run(&mut self, packages: &[CrateVersion], mode: RunMode) -> anyhow::Result<()> {
         self.batches
-            .push((packages.iter().map(|p| p.name.clone()).collect(), dry));
+            .push((packages.iter().map(|p| p.name.clone()).collect(), mode));
         anyhow::ensure!(!self.fail, "simulated batch upload failure");
         Ok(())
     }

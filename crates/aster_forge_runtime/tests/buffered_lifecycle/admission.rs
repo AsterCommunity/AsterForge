@@ -259,14 +259,20 @@ async fn successful_chunks_are_not_replayed_after_later_chunk_failure() {
     writer.stop(deadline()).await;
 }
 
-/// A sink whose first attempt of the batch `[slow]` waits for `gate`, then fails when `fail` is
-/// set.
+/// How the first attempt of the slow batch ends, once its gate opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlowAttempt {
+    Succeeds,
+    Fails,
+}
+
+/// A sink whose first attempt of the batch `[slow]` waits for `gate`, then ends as `attempt` says.
 fn gated(
     capacity: usize,
     batch: usize,
     gate: Arc<Semaphore>,
     slow: usize,
-    fail: bool,
+    attempt: SlowAttempt,
 ) -> (Writer, Arc<Mutex<Vec<Vec<usize>>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let attempts = seen.clone();
@@ -283,7 +289,7 @@ fn gated(
                 if records == [slow] && first {
                     gate.acquire().await.unwrap().forget();
                 }
-                if fail && records == [slow] && first {
+                if attempt == SlowAttempt::Fails && records == [slow] && first {
                     return Err(WriteFailure::new(WriteFailureClass::NotCommitted, "slow"));
                 }
                 Ok(())
@@ -298,7 +304,7 @@ fn gated(
 #[tokio::test(start_paused = true)]
 async fn a_direct_write_behind_a_slow_batch_returns_after_the_wait() {
     let gate = Arc::new(Semaphore::new(0));
-    let (writer, seen) = gated(1, 1, gate.clone(), 1, false);
+    let (writer, seen) = gated(1, 1, gate.clone(), 1, SlowAttempt::Succeeds);
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     settle().await;
@@ -323,7 +329,7 @@ async fn a_direct_write_behind_a_slow_batch_returns_after_the_wait() {
 #[tokio::test(start_paused = true)]
 async fn a_slow_direct_attempt_returns_after_the_wait_and_is_retried() {
     let gate = Arc::new(Semaphore::new(0));
-    let (writer, seen) = gated(1, 9, gate.clone(), 2, true);
+    let (writer, seen) = gated(1, 9, gate.clone(), 2, SlowAttempt::Fails);
     writer.start().await.unwrap();
     writer.record(1).await.unwrap();
     let before = Instant::now();

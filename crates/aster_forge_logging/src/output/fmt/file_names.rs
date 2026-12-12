@@ -12,17 +12,24 @@ use crate::Rotation;
 pub(crate) struct RotatedName {
     stem: String,
     extension: Option<String>,
-    hourly: bool,
+    precision: DatePrecision,
+}
+
+/// How precisely a rotated file's date is spelled: `YYYY-MM-DD`, or `YYYY-MM-DD-HH` when hourly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DatePrecision {
+    Day,
+    Hour,
 }
 
 impl RotatedName {
     /// The pattern for `file_name` under `rotation`, split as the appender splits it; `None` for
     /// `Rotation::Never`, which writes one file and keeps no history.
     pub(crate) fn new(file_name: &str, rotation: Rotation) -> Option<Self> {
-        let hourly = match rotation {
+        let precision = match rotation {
             Rotation::Never => return None,
-            Rotation::Hourly => true,
-            Rotation::Daily => false,
+            Rotation::Hourly => DatePrecision::Hour,
+            Rotation::Daily => DatePrecision::Day,
         };
         let (stem, extension) = match file_name.rsplit_once('.') {
             Some((stem, extension)) if !stem.is_empty() => (stem, Some(extension)),
@@ -31,7 +38,7 @@ impl RotatedName {
         Some(Self {
             stem: stem.to_owned(),
             extension: extension.map(str::to_owned),
-            hourly,
+            precision,
         })
     }
 
@@ -43,7 +50,7 @@ impl RotatedName {
             Some(extension) => rest.strip_suffix(extension.as_str())?.strip_suffix('.')?,
             None => rest,
         };
-        date_key(date, self.hourly)
+        date_key(date, self.precision)
     }
 
     /// The name of the file whose date key is `key`, byte for byte as tracing-appender 0.2.5's
@@ -55,10 +62,9 @@ impl RotatedName {
             key / 100 % 100,
             key % 100,
         );
-        let date = if self.hourly {
-            format!("{year:04}-{month:02}-{day:02}-{hour:02}")
-        } else {
-            format!("{year:04}-{month:02}-{day:02}")
+        let date = match self.precision {
+            DatePrecision::Hour => format!("{year:04}-{month:02}-{day:02}-{hour:02}"),
+            DatePrecision::Day => format!("{year:04}-{month:02}-{day:02}"),
         };
         match &self.extension {
             Some(extension) => format!("{}.{date}.{extension}", self.stem),
@@ -70,7 +76,10 @@ impl RotatedName {
     pub(crate) const fn period_seconds(&self) -> NonZeroU64 {
         const HOUR: NonZeroU64 = NonZeroU64::new(3_600).unwrap();
         const DAY: NonZeroU64 = NonZeroU64::new(86_400).unwrap();
-        if self.hourly { HOUR } else { DAY }
+        match self.precision {
+            DatePrecision::Hour => HOUR,
+            DatePrecision::Day => DAY,
+        }
     }
 
     /// The date key of the file open at `seconds` since the epoch (UTC): the same
@@ -83,10 +92,9 @@ impl RotatedName {
     )]
     pub(crate) fn key_at(&self, seconds: u64) -> u64 {
         let days = seconds / 86_400;
-        let hour = if self.hourly {
-            (seconds % 86_400) / 3_600
-        } else {
-            0
+        let hour = match self.precision {
+            DatePrecision::Hour => (seconds % 86_400) / 3_600,
+            DatePrecision::Day => 0,
         };
         // Days since 1970-01-01 to a proleptic Gregorian date (Howard Hinnant's
         // `civil_from_days`), shifted so every intermediate value is unsigned.
@@ -108,18 +116,20 @@ impl RotatedName {
     }
 }
 
-/// `text` as a sortable `YYYYMMDDHH` when it is a valid date in the rotation's format:
-/// `YYYY-MM-DD`, or `YYYY-MM-DD-HH` when hourly.
+/// `text` as a sortable `YYYYMMDDHH` when it is a valid date spelled to `precision`.
 #[expect(
     clippy::arithmetic_side_effects,
     reason = "the parts are at most four and two digits, so the key stays below 10^10"
 )]
-fn date_key(text: &str, hourly: bool) -> Option<u64> {
+fn date_key(text: &str, precision: DatePrecision) -> Option<u64> {
     let mut parts = text.split('-');
     let year = number(parts.next()?, 4)?;
     let month = number(parts.next()?, 2)?;
     let day = number(parts.next()?, 2)?;
-    let hour = if hourly { number(parts.next()?, 2)? } else { 0 };
+    let hour = match precision {
+        DatePrecision::Hour => number(parts.next()?, 2)?,
+        DatePrecision::Day => 0,
+    };
     if parts.next().is_some()
         || !(1..=12).contains(&month)
         || day == 0

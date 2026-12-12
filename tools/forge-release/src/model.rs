@@ -6,6 +6,13 @@ use std::path::PathBuf;
 use semver::Version;
 use serde::{Deserialize, Serialize};
 
+/// Whether a command changes anything: a dry run checks and reports what it would do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    DryRun,
+    Apply,
+}
+
 /// The subset of cargo metadata needed by the planner.
 #[derive(Debug, Deserialize)]
 pub struct Metadata {
