@@ -335,7 +335,8 @@ async fn exhausted_tokens_ahead_do_not_stop_the_claim(backend: Backend) {
     tasks.close().await;
 }
 
-/// A held task whose lease ends past the longest lease (written outside the store) holds no slot
+/// A held task whose lease ends past the longest lease (a day; here a 2099 sentinel written
+/// outside the store) holds no slot
 /// of a cluster quota of one: the claim quarantines it and takes the healthy task.
 async fn a_lease_in_the_far_future_holds_no_cluster_slot(backend: Backend) {
     use crate::queue::store::entity::task::{Column, Entity};
@@ -346,8 +347,9 @@ async fn a_lease_in_the_far_future_holds_no_cluster_slot(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let stuck = tasks.enqueue(at(0), task("render")).await;
     let healthy = tasks.enqueue(at(1), task("render")).await;
+    // A sentinel lease a product might write: decades out, though not past `chrono`'s range.
     let far = Utc
-        .with_ymd_and_hms(2_400, 1, 1, 0, 0, 0)
+        .with_ymd_and_hms(2_099, 12, 31, 0, 0, 0)
         .single()
         .expect("time");
     #[expect(
