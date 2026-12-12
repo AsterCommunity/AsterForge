@@ -468,6 +468,7 @@ async fn postgres_verification() {
     contract(Backend::Postgres).await;
     the_clock_is_read_after_the_lock(Backend::Postgres).await;
     concurrent_resends_share_one_link(Backend::Postgres).await;
+    an_account_deletion_holds_no_other_accounts_tokens(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -476,6 +477,7 @@ async fn mysql_verification() {
     contract(Backend::MySql).await;
     the_clock_is_read_after_the_lock(Backend::MySql).await;
     concurrent_resends_share_one_link(Backend::MySql).await;
+    an_account_deletion_holds_no_other_accounts_tokens(Backend::MySql).await;
 }
 
 // The schema snapshots of every auth table are checked in `src/external/store/migrations/tests.rs`
@@ -489,6 +491,8 @@ mod expiry;
 mod issuing;
 mod remailing;
 
+#[cfg(feature = "database-container-tests")]
+use cleanup::an_account_deletion_holds_no_other_accounts_tokens;
 use cleanup::{
     database_errors_hide_driver_text, delete_expired_honours_the_limit,
     delete_expired_spares_a_re_issue_from_a_lagging_clock, revocation_removes_tokens,

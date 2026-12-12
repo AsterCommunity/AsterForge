@@ -248,10 +248,10 @@ impl MfaStore {
     /// every recovery code. For account deletion and for an administrator's reset; the product
     /// decides who may do either.
     ///
-    /// Two statements run in the auth transaction (the TOTP row, then the recovery codes). On an
-    /// error, return it from the transaction callback so the transaction rolls back:
-    /// committing after the first statement could remove the TOTP secret and keep the recovery
-    /// codes. Cancelling the whole transaction call rolls back too, but cancelling only
+    /// It runs several statements in the auth transaction: the factor row's lock, the TOTP row by
+    /// its key, then the recovery codes one key at a time (#543). On an error, return it from the
+    /// transaction callback so the transaction rolls back: committing after an early statement
+    /// could remove the TOTP secret and keep the recovery codes. Cancelling the whole transaction call rolls back too, but cancelling only
     /// this method's future inside the callback (a `timeout` around it, say) does not end the
     /// transaction: return that timeout from the callback as an error, never swallow it and return
     /// `Ok`. Report the reset only after
