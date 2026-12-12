@@ -14,13 +14,14 @@ use async_trait::async_trait;
 use chrono::{TimeZone, Utc};
 use tokio_util::sync::CancellationToken;
 
+use super::ScheduledTaskEnsured;
 use super::run::{run_scheduled_claim_renewal_loop, scheduled_claim_renew_interval};
 use super::{
     ScheduledPeriodicTask, ScheduledTaskCatalogEntry, ScheduledTaskClaim,
     ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskStore,
     run_scheduled_periodic_task,
 };
-use crate::{ScheduledRunOutcome, ScheduledTaskEnsured, ScheduledTaskKey, ScheduledTaskName};
+use crate::{ScheduledRunOutcome, ScheduledTaskKey, ScheduledTaskName};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 /// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
@@ -380,7 +381,7 @@ async fn the_interval_is_clamped_to_a_second_and_a_year() {
     assert_eq!(super::run::MIN_SCHEDULED_INTERVAL, Duration::from_secs(1));
     assert_eq!(
         super::run::MAX_SCHEDULED_INTERVAL,
-        Duration::from_secs(366 * 86_400)
+        Duration::from_hours(366 * 24)
     );
 }
 

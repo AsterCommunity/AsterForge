@@ -4,11 +4,11 @@
 use aster_forge_logging::FailureEdge;
 use aster_forge_utils::numbers::duration_to_u64_millis_saturating;
 
+use super::ScheduledTaskEnsured;
 use super::{
     ScheduledPeriodicTask, ScheduledTaskCatalogEntry, ScheduledTaskClaim,
     ScheduledTaskClaimRequest, ScheduledTaskStore,
 };
-use crate::ScheduledTaskEnsured;
 
 /// A tick that ends before its claim is decided: a store call failed (logged), or the runtime was
 /// cancelled.

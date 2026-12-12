@@ -531,7 +531,7 @@ impl ScheduledTaskStore for CancelDuringClaim {
     async fn claim_scheduled_task(
         &self,
         request: ScheduledTaskClaimRequest<'_>,
-    ) -> Result<Option<crate::ScheduledTaskClaim>, Self::Error> {
+    ) -> Result<Option<crate::scheduled::schedule::ScheduledTaskClaim>, Self::Error> {
         let claim = self.inner.claim_scheduled_task(request).await;
         self.token.cancel();
         claim
@@ -546,7 +546,7 @@ impl ScheduledTaskStore for CancelDuringClaim {
 
     async fn release_scheduled_task_claim(
         &self,
-        claim: &crate::ScheduledTaskClaim,
+        claim: &crate::scheduled::schedule::ScheduledTaskClaim,
     ) -> Result<FencedWrite, Self::Error> {
         self.inner.release_scheduled_task_claim(claim).await
     }

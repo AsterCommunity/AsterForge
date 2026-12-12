@@ -9,13 +9,13 @@ use aster_forge_runtime::FencedWrite;
 use aster_forge_utils::time::ManualClock;
 use tokio_util::sync::CancellationToken;
 
+use super::super::ScheduledTaskEnsured;
 use super::super::tests::{owner, test_key, test_start};
 use super::super::{ScheduledTaskClaimRenewal, ScheduledTaskCompletion};
 use super::{
     ScheduledPeriodicTask, ScheduledTaskCatalogEntry, ScheduledTaskClaim,
     ScheduledTaskClaimRequest, ScheduledTaskStore, claim_firing,
 };
-use crate::ScheduledTaskEnsured;
 
 /// A catalog of one task that records the calls it gets.
 #[derive(Clone)]

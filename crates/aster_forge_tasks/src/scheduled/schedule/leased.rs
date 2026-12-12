@@ -109,7 +109,7 @@ impl ScheduledRuntimeTaskGroup<'_> {
     /// Registers one scheduled task in the lease-scoped worker group: the leader runs it every
     /// interval, claiming each firing in the catalog, and records each run's outcome as the
     /// task's run status. Registration cannot fail: the name is a valid
-    /// [`ScheduledTaskName`] by construction.
+    /// [`ScheduledTaskName`](crate::ScheduledTaskName) by construction.
     pub fn register<Interval, Run, RunFut>(&mut self, task: ScheduledTask<Interval, Run>)
     where
         Interval: Fn() -> Duration + Send + Sync + 'static,

@@ -16,10 +16,9 @@ use sea_orm::{
     sea_query::Expr,
 };
 
-use crate::scheduled::schedule::ScheduledTaskStore;
-use crate::{
+use crate::scheduled::schedule::{
     ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
-    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured, ScheduledTaskStore,
 };
 
 mod complete;

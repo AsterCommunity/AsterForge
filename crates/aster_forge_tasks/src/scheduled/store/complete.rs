@@ -15,10 +15,8 @@ use sea_orm::{EntityTrait as _, Set};
 
 use super::entity::{Column, ERROR_CODE_WIDTH, Entity, Model, OPERATOR_TEXT_WIDTH, event};
 use super::{Result, ScheduledTaskStoreError, after, validate_next_run};
-use crate::{
-    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState,
-    ScheduledTaskCompletion,
-};
+use crate::scheduled::schedule::ScheduledTaskCompletion;
+use crate::{ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState};
 
 /// Completes `completion` in `txn`: locks the task's row, and when it still holds the claim,
 /// reads the clock after the lock (D1), applies the run status transition, writes the row by its

@@ -12,13 +12,14 @@ use aster_forge_logging::test_support::CapturedLogs;
 use aster_forge_runtime::FencedWrite;
 use tokio_util::sync::CancellationToken;
 
+use super::ScheduledTaskEnsured;
 use super::tests::{owner, test_start};
 use super::{
     ScheduledPeriodicTask, ScheduledTaskCatalogEntry, ScheduledTaskClaim,
     ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest, ScheduledTaskCompletion,
     ScheduledTaskStore, run_scheduled_periodic_task,
 };
-use crate::{ScheduledRunOutcome, ScheduledTaskEnsured, ScheduledTaskKey, ScheduledTaskName};
+use crate::{ScheduledRunOutcome, ScheduledTaskKey, ScheduledTaskName};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 const FAILED: &str = "scheduled task tick failed; retrying next tick";

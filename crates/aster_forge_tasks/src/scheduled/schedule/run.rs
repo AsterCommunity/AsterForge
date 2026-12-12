@@ -31,7 +31,7 @@ const PANIC_TEXT: &str = "the task panicked";
 pub(crate) const MIN_SCHEDULED_INTERVAL: Duration = Duration::from_secs(1);
 /// The longest interval a scheduled task runs at: a year, far below what the store can add to
 /// its reading before `next_run_at` passes the latest storable time.
-pub(crate) const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_secs(366 * 24 * 60 * 60);
+pub(crate) const MAX_SCHEDULED_INTERVAL: Duration = Duration::from_hours(366 * 24);
 
 /// Configuration for one scheduled periodic runtime task worker.
 pub(crate) struct ScheduledPeriodicTask<Store, Interval, Run> {

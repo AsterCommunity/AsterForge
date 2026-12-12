@@ -18,14 +18,16 @@ use std::time::Duration;
 
 #[cfg(any(feature = "store", test))]
 use aster_forge_db::clock::Clock;
-use chrono::{DateTime, Utc};
-
-use aster_forge_utils::id::RuntimeId;
-
 #[cfg(any(feature = "store", test))]
 use aster_forge_runtime::FencedWrite;
+#[cfg(any(feature = "store", test))]
+use aster_forge_utils::id::RuntimeId;
+#[cfg(any(feature = "store", test))]
+use chrono::{DateTime, Utc};
 
-use crate::{ScheduledRunOutcome, ScheduledTaskKey, ScheduledTaskName};
+use crate::ScheduledTaskName;
+#[cfg(any(feature = "store", test))]
+use crate::{ScheduledRunOutcome, ScheduledTaskKey};
 
 /// One scheduled task a group runs: its name and display name in the catalog, how often it runs,
 /// and its body.
@@ -65,6 +67,7 @@ pub struct ScheduledTask<Interval, Run> {
     pub run: Run,
 }
 
+#[cfg(any(feature = "store", test))]
 /// One scheduled runtime task entry registered by a product runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledTaskCatalogEntry<'a> {
@@ -74,6 +77,7 @@ pub struct ScheduledTaskCatalogEntry<'a> {
     pub display_name: &'a str,
 }
 
+#[cfg(any(feature = "store", test))]
 /// Whether an ensure added the task to the catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledTaskEnsured {
@@ -83,6 +87,7 @@ pub enum ScheduledTaskEnsured {
     Present,
 }
 
+#[cfg(any(feature = "store", test))]
 /// Request to atomically claim one due scheduled task firing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledTaskClaimRequest<'a> {
@@ -95,6 +100,7 @@ pub struct ScheduledTaskClaimRequest<'a> {
     pub claim_ttl: Duration,
 }
 
+#[cfg(any(feature = "store", test))]
 /// Claimed scheduled task firing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScheduledTaskClaim {
@@ -110,6 +116,7 @@ pub struct ScheduledTaskClaim {
     pub claim_expires_at: DateTime<Utc>,
 }
 
+#[cfg(any(feature = "store", test))]
 /// Completion update for a claimed scheduled task: its run's outcome and times.
 ///
 /// The store dates the completion with its own reading and sets the next due time to that
@@ -132,6 +139,7 @@ pub struct ScheduledTaskCompletion {
     pub interval: Duration,
 }
 
+#[cfg(any(feature = "store", test))]
 /// Renewal update for a claim whose task body is still running.
 ///
 /// The store must apply the same ownership predicate as completion (task key,
