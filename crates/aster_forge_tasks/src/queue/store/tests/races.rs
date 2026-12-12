@@ -286,12 +286,10 @@ async fn a_claim_passes_over_a_task_another_transaction_holds(backend: Backend) 
 }
 
 /// Two instances' first claims on a lane without a row (`MySQL`): the first reads the missing
-/// row and pauses. Its read holds nothing (Forge's write transactions are `READ COMMITTED`, #799,
-/// so a locking read of a missing key takes no gap lock), and neither claim inserts the row inside
-/// its claim transaction: the second ensures the row in its own short transaction and claims while
-/// the first is paused, the first then finds the row, and both claims succeed instead of one
-/// failing as a deadlock (1213).
-async fn two_first_claims_of_a_lane_do_not_deadlock(backend: Backend) {
+/// row and pauses inside its claim transaction; the second ensures the row in its own short
+/// transaction and claims while the first is paused (bounded, so a wait for the first fails fast
+/// instead of at the lock timeout); the first then finds the row, and each claims one task.
+async fn a_second_first_claim_does_not_wait_for_a_paused_one(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     tasks.enqueue(at(0), task("render")).await;
     tasks.enqueue(at(0), task("render")).await;
@@ -308,17 +306,20 @@ async fn two_first_claims_of_a_lane_do_not_deadlock(backend: Backend) {
         .reached()
         .await
         .expect("the first claim read no lane row");
-    let second = other
-        .claim(&lane(&["render"], 1, None))
-        .await
-        .expect("second claim, while the first is paused: no deadlock");
+    let second = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        other.claim(&lane(&["render"], 1, None)),
+    )
+    .await
+    .expect("the second claim does not wait for the paused one")
+    .expect("second claim");
     paused.release();
     let first = first
         .join()
         .await
         .expect("first task")
         .expect("first claim");
-    assert_eq!(first.len() + second.len(), 2, "{first:?} {second:?}");
+    assert_eq!((first.len(), second.len()), (1, 1), "{first:?} {second:?}");
     other_db.close().await.expect("close");
     tasks.close().await;
 }
@@ -334,7 +335,7 @@ async fn postgres_races() {
 
 #[tokio::test]
 async fn mysql_races() {
-    two_first_claims_of_a_lane_do_not_deadlock(Backend::MySql).await;
+    a_second_first_claim_does_not_wait_for_a_paused_one(Backend::MySql).await;
     two_claims_share_one_cluster_quota(Backend::MySql).await;
     a_heartbeat_waiting_for_a_cancellation_keeps_it(Backend::MySql).await;
     a_fence_holds_off_reclaims_and_cancellations(Backend::MySql).await;

@@ -197,8 +197,8 @@ fn slot_row(purpose: &VerificationPurpose, key: SlotKey<'_>) -> Condition {
 /// Ensure-and-lock for one slot: inserts a free placeholder (free since the epoch) when there is
 /// none, or else changes nothing, either way holding the row's exclusive lock (`PostgreSQL`,
 /// `MySQL`; on `SQLite` the transaction holds the writer lock from `BEGIN IMMEDIATE`, #255), and
-/// returns the row as read under it: a locking read, so `MySQL`'s snapshot cannot hide a take
-/// committed while this waited. No shared lock is ever upgraded.
+/// returns the row as read under it, with any take committed while this waited. No shared lock is
+/// ever upgraded.
 async fn ensure_locked<'t>(
     db: &'t impl InTransaction,
     purpose: &VerificationPurpose,

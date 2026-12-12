@@ -352,14 +352,16 @@ impl Drop for TransactionObservation {
 /// never a nested begin alone. On `MySQL`, a begin dropped while it waits for a pool connection stays in the
 /// pool's queue until it gets one, and gives it back, or the pool's acquire timeout ends it.
 ///
-/// `PostgreSQL` and `MySQL` ignore the `SQLite` mode. On `MySQL` a top-level write transaction runs
-/// at `READ COMMITTED` (#799), as Forge's `PostgreSQL` write transactions do (the server default
-/// there): every statement, a plain `SELECT` included, reads the latest committed rows, so a read
-/// that follows a lock sees what the lock's last holder committed, whatever the transaction read
-/// before. Product SQL inside these transactions runs at that level too. `MySQL` then needs
-/// row-based binary logging (`binlog_format=ROW`, the default since 8.0) for writes. On an
-/// existing transaction it begins a savepoint, as before; the mode and the level apply only to
-/// the top-level BEGIN.
+/// `PostgreSQL` and `MySQL` ignore the `SQLite` mode. On both, a top-level write transaction runs
+/// at `READ COMMITTED` (#799), set explicitly whatever the server's or a role's default: every
+/// statement, a plain `SELECT` included, reads the latest committed rows, so a read that follows
+/// a lock sees what the lock's last holder committed, whatever the transaction read before.
+/// Product SQL inside these transactions runs at that level too. The setting is one statement
+/// more per write transaction (`MySQL` sends `SET TRANSACTION` before `BEGIN`, `PostgreSQL` after
+/// it), one more round trip. With binary logging on, `MySQL` refuses writes at that level under
+/// `binlog_format=STATEMENT`; opening the database refuses such a server
+/// ([`crate::ServerProblem::StatementBinlog`]). On an existing transaction it begins a savepoint,
+/// as before; the mode and the level apply only to the top-level BEGIN.
 ///
 /// # Errors
 ///

@@ -217,13 +217,18 @@ pub(super) async fn a_cancelled_create_stores_nothing_and_a_retry_one_row(backen
     database.cleanup().await;
 }
 
-/// A retry inside a `PostgreSQL` transaction set to repeatable read whose snapshot predates the
-/// row (a plain count in it still sees nothing after the other connection committed):
-/// `INSERT ... ON CONFLICT DO NOTHING` against a row the snapshot cannot see is a retryable
-/// serialization failure, for one entry and for a batch, and aborts the transaction. The product
-/// rolls back and reruns its transaction, and the retry in a fresh snapshot finds the rows.
-/// (`MySQL` has no such snapshot in Forge's write transactions, which are `READ COMMITTED`, #799;
-/// `SQLite` has one writer: the other connection could not commit while this transaction reads.)
+/// A retry inside a transaction that read before the rows were committed elsewhere:
+///
+/// - `PostgreSQL`, in a transaction the product set to repeatable read (its snapshot predates the
+///   rows: a plain count still sees nothing after the other connection committed):
+///   `INSERT ... ON CONFLICT DO NOTHING` against a row the snapshot cannot see is a retryable
+///   serialization failure, for one entry and for a batch, and aborts the transaction. The product
+///   rolls back and reruns its transaction, and the retry in a fresh snapshot finds the rows.
+/// - `MySQL`, in Forge's `READ COMMITTED` write transactions (#799): the insert finds the key taken
+///   and the read after the conflict sees the committed row: `AlreadyPresent` for one entry, the
+///   stored batch for a batch.
+///
+/// (`SQLite` has one writer: the other connection could not commit while this transaction reads.)
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -257,11 +262,16 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
             ..request("snapshot")
         },
     ];
-    // One transaction for the single retry, one for the batch: the first read starts each
-    // transaction's snapshot, before the rows exist.
-    let txn = repeatable_read(&db).await;
+    // One transaction for the single retry, one for the batch, each reading before the rows exist.
+    let begin = || async {
+        match backend {
+            Backend::Postgres => repeatable_read(&db).await,
+            Backend::MySql | Backend::Sqlite => transaction::begin_write(&db).await.expect("begin"),
+        }
+    };
+    let txn = begin().await;
     assert_eq!(count_rows(&txn, TABLE).await, 0);
-    let batch_txn = repeatable_read(&db).await;
+    let batch_txn = begin().await;
     assert_eq!(count_rows(&batch_txn, TABLE).await, 0);
     let created = create(&other_store, &other, entry.clone())
         .await
@@ -271,6 +281,23 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
         .create_many(accepted(entries.iter().cloned().map(|entry| (entry, at(0, 0)))).await)
         .await
         .expect("batch elsewhere");
+    if matches!(backend, Backend::MySql) {
+        let outcome = store.create_in(&txn, entry).await.expect("the retry");
+        // Committed first: its locks would hold the batch's lock waits otherwise.
+        transaction::commit(txn).await.expect("commit");
+        let stored = store
+            .create_many_in(&batch_txn, entries)
+            .await
+            .expect("the batch retry");
+        transaction::commit(batch_txn).await.expect("commit");
+        assert_eq!(outcome, AuditLogCreateOutcome::AlreadyPresent(created));
+        assert_eq!(batch_entries(stored), 2);
+        assert_eq!(count_rows(&db, TABLE).await, 3);
+        other.close().await.expect("close");
+        db.close().await.expect("close");
+        database.cleanup().await;
+        return;
+    }
     for snapshot in [&txn, &batch_txn] {
         assert_eq!(
             count_rows(snapshot, TABLE).await,

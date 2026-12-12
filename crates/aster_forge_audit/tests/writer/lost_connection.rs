@@ -68,14 +68,7 @@ async fn forward(
             }
             read = server.read(&mut answer) => {
                 let Ok(length @ 1..) = read else { return };
-                // A whole word: `COMMIT` is not the start of `READ COMMITTED` (#799's
-                // `SET TRANSACTION`).
-                let cut = message.windows(cut_at.len()).enumerate().any(|(at, window)| {
-                    window == cut_at.as_bytes()
-                        && !message
-                            .get(at + cut_at.len())
-                            .is_some_and(u8::is_ascii_alphanumeric)
-                });
+                let cut = contains_word(&message, cut_at);
                 if cut && armed.swap(false, Ordering::SeqCst) {
                     return;
                 }

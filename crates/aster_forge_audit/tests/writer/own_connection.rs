@@ -44,16 +44,6 @@ impl Rules {
     }
 }
 
-fn contains(message: &[u8], text: &str) -> bool {
-    // A whole word: `COMMIT` is not the start of `READ COMMITTED` (#799's `SET TRANSACTION`).
-    message.windows(text.len()).enumerate().any(|(at, window)| {
-        window == text.as_bytes()
-            && !message
-                .get(at + text.len())
-                .is_some_and(u8::is_ascii_alphanumeric)
-    })
-}
-
 async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
@@ -89,11 +79,11 @@ async fn proxy(server: String, rules: Arc<Rules>) -> std::net::SocketAddr {
                         .stall
                         .lock()
                         .unwrap()
-                        .take_if(|statement| contains(&seen, statement))
+                        .take_if(|statement| contains_word(&seen, statement))
                         .is_some()
                         || returned;
-                    committed = contains(&seen, "COMMIT");
-                    if contains(&seen, "INSERT INTO") {
+                    committed = contains_word(&seen, "COMMIT");
+                    if contains_word(&seen, "INSERT INTO") {
                         prepared = true;
                         seen.clear();
                     } else if stalled || committed {

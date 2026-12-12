@@ -519,17 +519,20 @@ SQLite 上 `begin_write`、`with_transaction`、`with_transaction_retrying`、`w
   一个数据库文件时。
 - PostgreSQL/MySQL 忽略这个选项，行为不变。在已有事务上调用时仍是 savepoint，模式只作用于顶层 BEGIN。
 
-MySQL 上这些写事务以 `READ COMMITTED` 开启（#799），和 PostgreSQL 上 Forge 写事务的级别（那里的服务器默认值）一致：
-每条语句（包括普通 `SELECT`）都读最新已提交的行，不再从事务第一次普通读固定下来的快照里读。于是锁之后的读一定能看到
+PostgreSQL 和 MySQL 上这些写事务都以 `READ COMMITTED` 开启（#799），由 Forge 显式设置，不依赖服务器、角色或数据库的
+默认值（MySQL 的默认是 `REPEATABLE READ`；PostgreSQL 的角色或数据库设了 `default_transaction_isolation = 'repeatable read'`
+也不再影响）：每条语句（包括普通 `SELECT`）都读最新已提交的行，不再从事务第一次普通读固定下来的快照里读。于是锁之后的读一定能看到
 上一个持锁者提交的内容，不管这个事务之前读过什么（`KeyOrdered` 的读主键就依赖这一点：在 `REPEATABLE READ` 下，
 先做过一次普通读的事务会漏掉等锁期间别人提交的行）。
 
-- 产品在 Forge 开的事务里跑的 SQL 也是这个级别。PostgreSQL 不发这个设置（本来就是），SQLite 没有对应的级别；
-  savepoint 沿用外层事务的级别（MySQL 不允许在事务中途 `SET TRANSACTION`）。没有切回 `REPEATABLE READ` 的开关。
+- 产品在 Forge 开的事务里跑的 SQL 也是这个级别。每个写事务多一条语句、多一次往返（MySQL 在 `BEGIN` 之前发
+  `SET TRANSACTION`，PostgreSQL 在之后）。SQLite 没有对应的级别，不发；savepoint 沿用外层事务的级别（MySQL 不允许在事务
+  中途 `SET TRANSACTION`）。没有切回 `REPEATABLE READ` 的开关。
 - `READ COMMITTED` 下 MySQL 的搜索和索引扫描不加间隙锁（只有外键和唯一键检查还会加），没匹配上的行在判断后就放锁。
-  Forge 的加锁机制本来就要在 PostgreSQL（没有间隙锁）上成立，不依赖间隙锁。
-- MySQL 部署要求：写入需要基于行的二进制日志（`binlog_format=ROW`，8.0 起的默认值）。`STATEMENT` 格式下
-  `READ COMMITTED` 事务里的写会被服务器拒绝（`MIXED` 会自动改用行格式）。
+  只有 `name_key` 的 `fill` 靠间隙锁在 MySQL 上挡住插入；`fill` 本来就要求产品停机，现在只靠停机。
+- MySQL 部署要求：开着二进制日志（`log_bin`）时，`binlog_format=STATEMENT` 下 `READ COMMITTED` 事务里的写会被服务器拒绝，
+  所以打开数据库时就拒绝这样的服务器（`ServerProblem::StatementBinlog`）。`ROW`（5.7.7 起的默认值）和 `MIXED`（会自动
+  改用行格式）都可以；没开二进制日志时没有这个要求。
 - 只读快照（`with_read_snapshot`）不变：仍以 `REPEATABLE READ READ ONLY` 开启。迁移期直接 `begin()` 的两处一次性
   旧表导入（`aster_forge_db_migration` 的 legacy 导入、`aster_forge_tasks` 的 legacy 任务导入）和 SQLite、PostgreSQL 上
   包住迁移的那个事务不经 `begin_write`，按服务器默认级别运行：它们在迁移锁下，产品停机，没有并发的写者。迁移里

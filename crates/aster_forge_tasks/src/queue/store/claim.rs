@@ -76,8 +76,10 @@ impl TaskStore {
     /// is read after that lock (D1); the tasks the lane holds (a live lease) are counted against
     /// the quota; the due tasks are read and each is locked with `SKIP LOCKED`. A lane without
     /// a row yet gets one in a short transaction of its own ([`Self::ensure_lane`]), and the
-    /// claim runs again, so the first claims of two instances never insert the same row inside
-    /// their claim transactions, where each would wait for the other's.
+    /// claim runs again. That keeps every claim's first statement one locking read that writes
+    /// nothing, the whole of an idle poll: ensuring the row inside the claim (`ensure_locked`)
+    /// would add its upsert to every poll, which updates the row it finds (`PostgreSQL` writes a
+    /// new row version each time).
     ///
     /// The candidates are walked in `(next_run_at, id)` order ([`Candidates`]): a task another
     /// transaction holds (a heartbeat, a product's cancellation or fence) or one the lifecycle

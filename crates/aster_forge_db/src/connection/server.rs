@@ -97,15 +97,48 @@ impl std::fmt::Display for UnsupportedServer {
     }
 }
 
-/// What the server behind a `mysql://` URL reports about itself: [`check`]'s one query.
+/// What the server behind a `mysql://` URL reports about itself: [`check`]'s one query. The
+/// binary log settings are the session's, which are what this pool's writes are logged with.
 const MYSQL_SERVER_QUERY: &str = "SELECT VERSION(), CAST((SELECT COUNT(*) FROM \
-     information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED)";
+     information_schema.ENGINES WHERE ENGINE = 'Aria') AS SIGNED), CAST(@@log_bin AS SIGNED), \
+     @@binlog_format";
 
 /// Whether the server has the Aria storage engine, which every `MariaDB` has and `MySQL` lacks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AriaEngine {
     Present,
     Absent,
+}
+
+/// How the server logs this session's writes to its binary log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BinaryLog {
+    /// As statements (`log_bin` on, `binlog_format=STATEMENT`): `MySQL` refuses a write at
+    /// `READ COMMITTED`, the level Forge's write transactions run at (#799).
+    Statements,
+    /// Off, or as rows (`ROW`, or `MIXED`, which switches to rows at `READ COMMITTED`).
+    Rows,
+}
+
+impl BinaryLog {
+    /// The binary log of a server whose `@@log_bin` is `log_bin` (1 when on) and whose
+    /// `@@binlog_format` is `format`.
+    pub(super) fn of(log_bin: i64, format: Option<&str>) -> Self {
+        if log_bin != 0 && format.is_some_and(|format| format.eq_ignore_ascii_case("STATEMENT")) {
+            Self::Statements
+        } else {
+            Self::Rows
+        }
+    }
+}
+
+/// The refusal of a server whose binary log is `binary_log`, or `None` when its writes can be
+/// logged.
+pub(super) fn binlog_refusal(binary_log: BinaryLog) -> Option<ServerProblem> {
+    match binary_log {
+        BinaryLog::Statements => Some(ServerProblem::StatementBinlog),
+        BinaryLog::Rows => None,
+    }
 }
 
 /// The refusal of a server behind a `mysql://` URL whose `VERSION()` is `version` (`None` when it
@@ -145,8 +178,9 @@ pub(super) fn mysql_refusal(version: Option<&str>, aria: AriaEngine) -> Option<S
 ///
 /// # Errors
 ///
-/// [`ServerProblem::TooOld`], [`ServerProblem::Unsupported`] or
-/// [`ServerProblem::VersionUnreadable`]; or the driver error of the query.
+/// [`ServerProblem::TooOld`], [`ServerProblem::Unsupported`],
+/// [`ServerProblem::VersionUnreadable`] or [`ServerProblem::StatementBinlog`]; or the driver
+/// error of the query.
 pub(super) async fn check(db: &DatabaseConnection) -> Result<(), DbOpenError> {
     let backend = db.get_database_backend();
     if backend != DatabaseBackend::MySql {
@@ -157,12 +191,14 @@ pub(super) async fn check(db: &DatabaseConnection) -> Result<(), DbOpenError> {
         .query_one_raw(Statement::from_string(backend, MYSQL_SERVER_QUERY))
         .await
         .map_err(failed)?;
-    let (version, aria): (Option<String>, i64) = match row {
+    let (version, aria, log_bin, format): (Option<String>, i64, i64, Option<String>) = match row {
         Some(row) => (
             row.try_get_by_index(0).map_err(failed)?,
             row.try_get_by_index(1).map_err(failed)?,
+            row.try_get_by_index(2).map_err(failed)?,
+            row.try_get_by_index(3).map_err(failed)?,
         ),
-        None => (None, 0),
+        None => (None, 0, 0, None),
     };
     let aria = if aria > 0 {
         AriaEngine::Present
@@ -170,6 +206,7 @@ pub(super) async fn check(db: &DatabaseConnection) -> Result<(), DbOpenError> {
         AriaEngine::Absent
     };
     mysql_refusal(version.as_deref(), aria)
+        .or_else(|| binlog_refusal(BinaryLog::of(log_bin, format.as_deref())))
         .map_or(Ok(()), |problem| Err(DbOpenError::Server(problem)))
 }
 

@@ -64,14 +64,18 @@ fn write_options() -> TransactionOptions {
 }
 
 impl Begin for DatabaseConnection {
-    /// A top-level transaction: on `MySQL` also `READ COMMITTED` (#799), the level Forge's
-    /// `PostgreSQL` write transactions run at, so every statement reads the latest committed rows
-    /// instead of a snapshot fixed at the transaction's first plain read. `PostgreSQL` is already
-    /// `READ COMMITTED` and `SQLite` has no such level: neither gets the setting.
+    /// A top-level transaction: on `PostgreSQL` and `MySQL` also `READ COMMITTED` (#799), set
+    /// explicitly, so neither a server default nor a role's or database's
+    /// `default_transaction_isolation` decides it: every statement reads the latest committed rows
+    /// instead of a snapshot fixed at the transaction's first plain read. `SQLite` has no such
+    /// level.
     fn write_options(&self) -> TransactionOptions {
         TransactionOptions {
-            isolation_level: (self.get_database_backend() == DatabaseBackend::MySql)
-                .then_some(IsolationLevel::ReadCommitted),
+            isolation_level: matches!(
+                self.get_database_backend(),
+                DatabaseBackend::Postgres | DatabaseBackend::MySql
+            )
+            .then_some(IsolationLevel::ReadCommitted),
             ..write_options()
         }
     }

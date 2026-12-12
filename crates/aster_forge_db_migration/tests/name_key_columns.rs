@@ -459,7 +459,7 @@ enum InsertDuringFill {
 /// without its key, as a row an old writer adds after `fill` is: only stopping the product's
 /// instances keeps rows out until the unique index exists.
 #[cfg(feature = "database-container-tests")]
-async fn writers_wait_for_the_fill(handle: &TestDatabase, insert: InsertDuringFill) {
+async fn an_insert_during_fill(handle: &TestDatabase, insert: InsertDuringFill) {
     use aster_forge_db::testing::interleave::Scenario;
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use sea_orm_migration::sea_orm::{ConnectOptions, Database};
@@ -593,7 +593,7 @@ async fn postgres_refusals() {
 #[tokio::test]
 async fn postgres_writers_wait_for_the_fill() {
     let handle = postgres().await;
-    writers_wait_for_the_fill(&handle, InsertDuringFill::Waits).await;
+    an_insert_during_fill(&handle, InsertDuringFill::Waits).await;
     handle.cleanup().await;
 }
 
@@ -617,8 +617,8 @@ async fn mysql_refusals() {
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
-async fn mysql_writers_wait_for_the_fill() {
+async fn mysql_inserts_during_fill_stay_keyless() {
     let handle = mysql().await;
-    writers_wait_for_the_fill(&handle, InsertDuringFill::GoesIn).await;
+    an_insert_during_fill(&handle, InsertDuringFill::GoesIn).await;
     handle.cleanup().await;
 }

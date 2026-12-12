@@ -1,5 +1,6 @@
-//! `DatabaseOpen::open` refuses a `MySQL` server older than 8.0.19, opens one at 8.0.19, and refuses
-//! `MariaDB` that hides its `-MariaDB` suffix (#536), each on a real server. The test changes
+//! `DatabaseOpen::open` refuses a `MySQL` server older than 8.0.19, opens one at 8.0.19, refuses
+//! `MariaDB` that hides its `-MariaDB` suffix (#536), and refuses a server whose binary log is
+//! statement-based (#799), each on a real server. The test changes
 //! nothing on any server, so all are reusable containers of this suite.
 
 #![cfg(feature = "database-container-tests")]
@@ -155,6 +156,51 @@ async fn mariadb_without_its_suffix_is_refused_at_open() {
                 server: UnsupportedServer::MariaDb,
                 minimum,
             }) if *minimum == ServerVersion::new(8, 0, 19)
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(refused.kind(), DbOpenErrorKind::UnsupportedServer);
+}
+
+/// `MySQL` 8.4 started with `--binlog-format=STATEMENT` (binary logging is on by default): it
+/// would refuse every write of Forge's `READ COMMITTED` transactions, so `open` refuses it (#799).
+#[tokio::test]
+async fn a_statement_binary_log_is_refused_at_open() {
+    let suite = TestContainerSuite::new("asterforge-db-server-version");
+    reap_orphaned_containers(&suite).await;
+    let image = GenericImage::new("mysql", "8.4")
+        .with_exposed_port(3306.tcp())
+        .with_wait_for(WaitFor::message_on_stderr(
+            "port: 3306  MySQL Community Server",
+        ));
+    let container = suite
+        .reusable_container(image, "mysql-8.4-statement-binlog")
+        .with_env_var("MYSQL_ROOT_PASSWORD", "rootpass")
+        .with_cmd(["--binlog-format=STATEMENT"])
+        .start()
+        .await
+        .expect("a MySQL server logging statements");
+    let port = container
+        .get_host_port_ipv4(3306.tcp())
+        .await
+        .expect("port");
+    let url = format!("mysql://root:rootpass@127.0.0.1:{port}/mysql");
+    wait_for_statements(&url).await;
+    let refused = Box::pin(
+        DatabaseConfig {
+            url: url.as_str().into(),
+            pool_size: aster_forge_db::DEFAULT_POOL_SIZE,
+            retry_count: aster_forge_db::DEFAULT_RETRY_COUNT,
+        }
+        .opener()
+        .open(),
+    )
+    .await
+    .expect_err("a statement binary log is refused");
+    assert!(
+        matches!(
+            &refused,
+            DbOpenError::Server(ServerProblem::StatementBinlog)
         ),
         "{refused:?}"
     );

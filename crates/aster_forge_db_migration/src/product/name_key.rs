@@ -68,9 +68,10 @@ pub use error::{NameKeyCollision, NameKeyColumnsError, NamedRow};
 /// column, so a product runs it as a preflight before any schema change: nothing is renamed
 /// automatically, the operator renames the listed rows with the old version and starts again.
 ///
-/// [`Self::fill`] does the same in one transaction that holds writers off every table
-/// (`LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` on `PostgreSQL`, `SELECT ... FOR UPDATE` of
-/// every row on `MySQL`, `BEGIN IMMEDIATE` on `SQLite`), and then writes the key of every row
+/// [`Self::fill`] does the same in one transaction that holds writers off
+/// (`LOCK TABLE ... IN SHARE ROW EXCLUSIVE MODE` of every table on `PostgreSQL`, inserts
+/// included; `SELECT ... FOR UPDATE` of every row on `MySQL`, which holds off updates and deletes
+/// of the rows it read but not inserts, see below; `BEGIN IMMEDIATE` on `SQLite`), and then writes the key of every row
 /// whose stored key differs, in statements of as many rows as the backend's bind limit allows
 /// (an update joined with a `VALUES` list of ids and keys, so the id column needs an index). A
 /// refusal or a failed statement rolls everything back. Idempotent: a rerun finds every key in
