@@ -393,6 +393,7 @@ async fn postgres_cooldowns() {
     clearing_and_taking_the_same_addresses_queue(Backend::Postgres).await;
     the_upkeep_skips_what_a_take_holds(Backend::Postgres).await;
     separate_starts_in_opposite_orders_can_deadlock(Backend::Postgres).await;
+    an_account_deletion_holds_no_other_accounts_slots(Backend::Postgres).await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -404,6 +405,7 @@ async fn mysql_cooldowns() {
     clearing_and_taking_the_same_addresses_queue(Backend::MySql).await;
     the_upkeep_skips_what_a_take_holds(Backend::MySql).await;
     separate_starts_in_opposite_orders_can_deadlock(Backend::MySql).await;
+    an_account_deletion_holds_no_other_accounts_slots(Backend::MySql).await;
 }
 
 #[path = "cooldown/allowances.rs"]
@@ -429,6 +431,8 @@ use allowances::{
     every_window_needs_a_free_slot, pairs_limit_one_requester_to_one_address,
     the_upkeep_deletes_free_slots, windows_of_one_period_share_their_slots,
 };
+#[cfg(feature = "database-container-tests")]
+use cleanup::an_account_deletion_holds_no_other_accounts_slots;
 use cleanup::{
     a_restart_during_cleanup_survives_clock_skew, database_errors_hide_driver_text,
     delete_expired_honours_the_limit, deleting_an_account_removes_its_cooldowns,

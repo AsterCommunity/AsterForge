@@ -890,6 +890,156 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
 
+#### Change own password
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, None / Temporary / NoneMustChange | → password Set; write Password; sessions CarryOver; links [PasswordReset]; audit password_changed with notice PasswordChanged |
+| live: Active, Unchecked / Assumed / Proven, Set | state unchanged; write Password; sessions CarryOver; links [PasswordReset]; audit password_changed with notice PasswordChanged |
+| live: Disabled | refused: MayNotSignIn |
+
+#### Confirm a reset, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: LinkNotValid; audit reset_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change None, access review Done | → Proven, → password Set, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change None, access review Due | → Proven, → password Set; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change Pending, access review Done | → Proven, → password Set, → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, None / Temporary / NoneMustChange, email change Pending, access review Due | → Proven, → password Set, → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change None, access review Done | → Proven, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change None, access review Due | → Proven; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change Pending, access review Done | → Proven, → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed, Set, email change Pending, access review Due | → Proven, → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [RemoveCredentials, AccountRecovered(Removed)]; audit password_reset with notice PasswordChanged; audit credentials_removed |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change None, access review Done | → password Set, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change None, access review Due | → password Set; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change Pending, access review Done | → password Set, → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, None / Temporary / NoneMustChange, email change Pending, access review Due | → password Set, → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change None, access review Done | → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change None, access review Due | state unchanged; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change Pending, access review Done | → email change None, → access review Due; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Active, Proven, Set, email change Pending, access review Due | → email change None; write Reset; sessions Every; allowance PasswordReset cleared; link spent; links [All]; hooks [AccountRecovered(Kept)]; audit password_reset with notice PasswordChanged |
+| live: Disabled | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm a reset, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: LinkNotValid; audit reset_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | refused: ProductRefused; audit reset_refused |
+| live: Disabled | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm a reset, the link's address not the account's
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm a reset, password sign-in off
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit reset_refused |
+
+#### Confirm an activation, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: LinkNotValid; audit activation_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | → Proven; write Prove; allowance Activation cleared; link spent; audit activated |
+| live: Disabled | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: LinkNotValid; audit activation_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | refused: ProductRefused; audit activation_refused |
+| live: Disabled | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, the link's address not the account's
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit activation_refused |
+
+#### Confirm an activation, the session version moved
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit activation_refused |
+
+#### Deliver a reset link, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: NotEligible |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged |
+| live: Disabled | refused: NotEligible |
+
+#### Deliver a reset link, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) | refused: NotEligible |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | refused: ProductRefused |
+| live: Disabled | refused: NotEligible |
+
+#### Deliver an activation link, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: NotEligible |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | state unchanged |
+| live: Disabled | refused: NotEligible |
+
+#### Deliver an address-taken notice, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Ended) | refused: NotEligible |
+| live: AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged |
+
 #### Administer: PasswordChange(Required)
 
 | State | Outcome |

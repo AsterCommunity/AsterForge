@@ -6,7 +6,6 @@
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
@@ -411,38 +410,6 @@ pub(crate) async fn set_session_version(
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::Id.eq(id.get()))
         .exec(txn)
-        .await?;
-    Ok(())
-}
-
-/// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
-/// password change due, no pending address, the address proven (an account awaiting activation leaves its window),
-/// and the access review due. The session version is the caller's (`bump_session_version`).
-pub(super) async fn set_reset_password(
-    txn: &impl InTransaction,
-    id: AccountId,
-    hash: &PasswordHash,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    let hash = hash.as_str().to_owned();
-    KeyOrdered::rows(Entity::find_by_id(id.get()))
-        .update(txn, |update| {
-            update
-                .col_expr(Column::PasswordHash, Expr::value(hash.clone()))
-                .col_expr(Column::MustChangePassword, Expr::value(false))
-                .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None))
-                .col_expr(
-                    Column::EmailStanding,
-                    Expr::value(super::list::StandingKind::Proven.as_str()),
-                )
-                .col_expr(Column::EmailProvenAt, Expr::value(now))
-                .col_expr(
-                    Column::RegistrationExpiresAt,
-                    Expr::value(Option::<DateTime<Utc>>::None),
-                )
-                .col_expr(Column::AccessReviewDue, Expr::value(true))
-                .col_expr(Column::UpdatedAt, Expr::value(now))
-        })
         .await?;
     Ok(())
 }

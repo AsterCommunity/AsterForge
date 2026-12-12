@@ -207,3 +207,77 @@ pub(super) async fn deleting_an_account_removes_its_cooldowns(backend: Backend) 
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// An account's deletion (`delete_account_in`), its transaction still open, holds no other
+/// account's slots: on `PostgreSQL` and `MySQL`, with short lock waits, the other account's first
+/// take doesn't wait for it, whichever side of the deleted account's digests the other's falls.
+/// The slots go one full key at a time in key order (#543), so on `MySQL` no scan of the key's
+/// first column locks the gap beside them, where the other account's slots go.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn an_account_deletion_holds_no_other_accounts_slots(backend: Backend) {
+    deletion_beside(backend, ALICE, BOB).await;
+    deletion_beside(backend, BOB, ALICE).await;
+}
+
+/// `holding` deletes its slots and keeps its transaction open while `other` takes its first
+/// slot: `other`'s take must not wait.
+#[cfg(feature = "database-container-tests")]
+async fn deletion_beside(backend: Backend, holding: AccountId, other: AccountId) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, ManualClock::at(T0)).await;
+    let held_subject = account_subject(&db, holding).await;
+    for purpose in [&RESET, &EMAIL_CHANGE] {
+        let subjects = [CooldownSubject::Subject(&held_subject)];
+        let started =
+            start_holding(&db, &store, Some(holding), purpose, &subjects, period(60)).await;
+        assert_eq!(started.expect("start"), AllowanceDecision::Taken);
+    }
+    let other_subject = account_subject(&db, other).await;
+    let mut connections = independent_connections(&database, 2).await;
+    let contender = connections.pop().expect("contender");
+    let holder = connections.pop().expect("holder");
+    aster_forge_db::testing::lock_wait::short_lock_waits(&contender)
+        .await
+        .expect("short lock waits");
+    let accounts = accounts_of(&db).await;
+    let (deleted, deleted_rx) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let holdings = async {
+        with_transaction(&AuthConnection::new(&holder), async |auth| {
+            let cooling = hold(&accounts, auth, holding).await.advance::<Cooldown>();
+            let removed = store.delete_account_in(cooling.auth()).await?;
+            deleted.send(()).expect("the contender waits for it");
+            released.await.expect("released");
+            Ok::<_, CooldownStoreError>(removed)
+        })
+        .await
+    };
+    let others = async {
+        deleted_rx
+            .await
+            .expect("the holding account deleted its slots");
+        // Decide with the holding transaction open, assert after it ended.
+        let subjects = [CooldownSubject::Subject(&other_subject)];
+        let others = start_holding(
+            &contender,
+            &store,
+            Some(other),
+            &RESET,
+            &subjects,
+            period(60),
+        )
+        .await;
+        release.send(()).expect("the holding transaction waits");
+        others
+    };
+    let (holdings, others) = tokio::join!(holdings, others);
+    assert_eq!(holdings.expect("the deletion commits"), 2);
+    let others = others.unwrap_or_else(|error| {
+        panic!("account {other}'s take waited for account {holding}'s open deletion: {error:?}")
+    });
+    assert_eq!(others, AllowanceDecision::Taken);
+    contender.close().await.expect("close");
+    holder.close().await.expect("close");
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

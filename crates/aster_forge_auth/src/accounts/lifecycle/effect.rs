@@ -1,14 +1,14 @@
 //! What follows a decision: a [`Transition`]'s [`Effects`], or a [`Refusal`] and its audits.
 //!
 //! [`Effects`] is laid out in the lock order (the account's row, its sessions, its second
-//! factors, its allowances, its links, the product's rows, the audits, the end), so a transition
-//! cannot ask for a write after a later stage's.
+//! factors, its allowances, the link the event came by, its links, the product's rows, the
+//! audits, the end), so a transition cannot ask for a write after a later stage's.
 
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
 
 use super::audit::AccountEvent;
-use super::event::Need;
+use super::event::{MailedLink, Need};
 use super::state::{DeletedName, Password, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
@@ -49,8 +49,18 @@ pub struct Refusal {
 pub enum Reason {
     /// A batch names one kind of change twice, or disables together with a temporary password.
     ConflictingChanges,
+    /// The link the event came by doesn't take the account now: its address isn't the
+    /// account's, password sign-in is off, or the account is disabled or past its registration
+    /// window ([`super::Event::ConfirmReset`]); or, for an activation, the account no longer
+    /// awaits it, its window ended (47, #676 Q4), or its session version moved since the
+    /// password passed ([`super::Event::ConfirmActivation`]).
+    LinkNotValid,
     /// The product declined.
     ProductRefused,
+    /// The account's state takes no such mail ([`super::Event::Deliver`]): a reset for an
+    /// account that is not active, an activation for one that does not await it, or any mail
+    /// for an account past its registration window (its removal waits).
+    NotEligible,
     /// Every change finds the account so already.
     NothingToDo,
     /// A rename's name is taken.
@@ -101,7 +111,10 @@ pub struct Effects<'a> {
     pub second_factors: FactorRemoval,
     /// The account's allowance slots (not its address's).
     pub allowances: Allowances,
-    /// Links and codes of the account end, in order.
+    /// The link the event came by is spent: first at the link stage, so one spent meanwhile
+    /// rolls everything back.
+    pub spend_link: Option<MailedLink<'a>>,
+    /// Links and codes of the account end, in order, after the spent one.
     pub links: Vec<Links>,
     /// The product's hooks, in order.
     pub hooks: Vec<Hook>,
@@ -133,6 +146,20 @@ pub enum Allowances {
     Keep,
     /// Every one is deleted.
     Delete,
+    /// The account's slots of this purpose are cleared: what the event came by ends what
+    /// limited its mails.
+    Clear(Purpose),
+}
+
+/// The purposes of the mailed links and of their allowances the lifecycle names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Purpose {
+    /// The password reset's.
+    PasswordReset,
+    /// The activation's.
+    Activation,
+    /// The email change's.
+    EmailChange,
 }
 
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
@@ -153,6 +180,12 @@ pub enum Write<'a> {
     },
     /// A temporary password: set, a change due.
     TemporaryPassword(&'a PasswordHash),
+    /// The owner's own new password: set, no change due.
+    Password(&'a PasswordHash),
+    /// A password reset by a mailed link: the password set, no change due, no email change
+    /// pending, the address proven (the mail proved it, which ends a registration window), and
+    /// the access review due.
+    Reset(&'a PasswordHash),
     /// Active or disabled.
     Status(AccountStatus),
     /// Assumed, out of its registration window.
@@ -201,10 +234,8 @@ pub enum Sessions {
 /// Which links end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Links {
-    /// The reset link.
-    PasswordReset,
-    /// The email change's link.
-    EmailChange,
+    /// The account's link of this purpose.
+    Of(Purpose),
     /// Every link and code of the account, of every purpose.
     All,
 }
@@ -216,6 +247,19 @@ pub enum Hook {
     RemoveCredentials,
     /// `account_deleted_in`.
     AccountDeleted,
+    /// `account_recovered_in`: the product's own pending changes go, told what the reset did with
+    /// its credentials.
+    AccountRecovered(ResetCredentials),
+}
+
+/// What a password reset does with what gives access without a sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetCredentials {
+    /// Kept: the address was proven.
+    Kept,
+    /// Removed (the address was not proven): the product's
+    /// `AccountHooks::remove_credentials_in` ran first ([`Hook::RemoveCredentials`]).
+    Removed,
 }
 
 /// An audit entry, with the notice mailed under the same key.
@@ -273,6 +317,7 @@ impl Effects<'_> {
             && self.sessions.is_none()
             && self.second_factors == FactorRemoval::Keep
             && self.allowances == Allowances::Keep
+            && self.spend_link.is_none()
             && self.links.is_empty()
             && self.hooks.is_empty()
             && self.end == End::Keep

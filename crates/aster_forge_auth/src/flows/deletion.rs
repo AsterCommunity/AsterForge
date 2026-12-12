@@ -121,7 +121,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             match run.await? {
                 Executed::Deleted(deleted) => Ok(AccountDeletion::Deleted(deleted)),
                 Executed::Kept { .. } if refused => Ok(AccountDeletion::Refused),
-                Executed::Kept { .. } | Executed::Removed | Executed::Gone => {
+                Executed::Kept { .. } | Executed::Removed | Executed::Gone | Executed::LinkGone => {
                     Err(FlowError::LifecycleMismatch)
                 }
             }
