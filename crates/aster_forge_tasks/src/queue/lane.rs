@@ -233,8 +233,7 @@ impl TaskConsumers {
                 })
                 .collect(),
             cancellations: CancellationConsumer {
-                // One name per queue, for its logs: built once per process, at startup.
-                name: Box::leak(format!("{}/cancellations", run.queue.namespace).into_boxed_str()),
+                name: format!("{}/cancellations", run.queue.namespace),
                 run,
             },
             shutdown,
@@ -470,15 +469,15 @@ impl TaskConsumer for LaneConsumer {
 pub(crate) struct CancellationConsumer {
     run: Arc<RunShared>,
     /// `<namespace>/cancellations`, logged as the consumer.
-    name: &'static str,
+    name: String,
 }
 
 impl TaskConsumer for CancellationConsumer {
     type Task = Claimed;
     type Error = TaskStoreError;
 
-    fn name(&self) -> &'static str {
-        self.name
+    fn name(&self) -> &str {
+        &self.name
     }
 
     fn concurrency(&self) -> usize {

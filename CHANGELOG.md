@@ -2185,7 +2185,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `TaskStatus`. A cancellation of a queued task is no longer finished in the request's
   transaction: `CancelOutcome::Canceled` is gone, and the consumer finishes it. A manual retry
   restarts the stored steps under the task's row lock. The `store` feature implies
-  `runtime-component`.
+  `runtime-component`. `TaskConsumer::name` borrows from the consumer (`fn name(&self) -> &str`),
+  so a consumer can own its name; an implementation returning a `&'static str` still compiles.
 
 - **`FailureEdge` answers with enums (breaking, #687)** — `FailureEdge::failed()` returns
   `FailureRun::{Started, Continued}` and `FailureEdge::recovered()` returns
