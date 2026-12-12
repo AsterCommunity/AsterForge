@@ -191,7 +191,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 .lock_actor_in(&auth, by, Recency::Any)
                 .await?
             {
-                ActorLock::Locked(actor) => actor,
+                ActorLock::Locked(actor) => actor.account(),
                 ActorLock::SignInAgain => return Ok(InvitationIssue::SignInAgain),
             };
             // The allowance first: its slots are locked rows (no plain read before them), and they

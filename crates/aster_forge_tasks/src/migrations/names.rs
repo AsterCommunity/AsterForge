@@ -30,18 +30,3 @@ pub(crate) const NAMESPACE_NAME_UNIQUE_INDEX: &str =
     "idx_aster_forge_scheduled_tasks_namespace_name";
 /// Index name for due-time claim scans.
 pub(crate) const NEXT_RUN_INDEX: &str = "idx_aster_forge_scheduled_tasks_next_run";
-/// Every column, in table order.
-#[cfg(test)]
-pub(crate) const COLUMNS: &[&str] = &[
-    ID,
-    NAMESPACE,
-    NAME,
-    DISPLAY_NAME,
-    NEXT_RUN_AT,
-    CLAIM_OWNER_ID,
-    CLAIM_EXPIRES_AT,
-    LAST_CLAIMED_AT,
-    LAST_FINISHED_AT,
-    CREATED_AT,
-    UPDATED_AT,
-];

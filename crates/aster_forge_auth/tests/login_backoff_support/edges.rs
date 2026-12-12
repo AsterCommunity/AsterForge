@@ -10,8 +10,8 @@ pub async fn retry_after_is_clamped_to_the_maximum_delay(
 ) {
     let ahead = clock_at(START + 100);
     let behind = clock_at(START);
-    let fast = backoff_at(&cache, namespace, &ahead);
-    let slow = backoff_at(&cache, namespace, &behind);
+    let fast = backoff_at(&cache, namespace, &ahead).await;
+    let slow = backoff_at(&cache, namespace, &behind).await;
     let alice = key("alice", "198.51.100.7");
     for _ in 0..3 {
         fast.record_failure(&alice).await;
@@ -35,8 +35,8 @@ pub async fn instances_sharing_a_cache_share_buckets(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let first = backoff_at(&cache, namespace, &clock);
-    let second = backoff_at(&cache, namespace, &clock);
+    let first = backoff_at(&cache, namespace, &clock).await;
+    let second = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
     first.record_failure(&alice).await;
     second.record_failure(&alice).await;
@@ -47,7 +47,7 @@ pub async fn instances_sharing_a_cache_share_buckets(
 
     // Another namespace is another surface with its own buckets.
     let other_namespace = namespace.join("other").unwrap();
-    let other = backoff_at(&cache, &other_namespace, &clock);
+    let other = backoff_at(&cache, &other_namespace, &clock).await;
     for _ in 0..3 {
         first.record_failure(&alice).await;
     }
@@ -64,10 +64,12 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns)
         aster_forge_auth::credentials::BackoffSeconds::secs::<10>(),
         aster_forge_auth::credentials::BackoffSeconds::secs::<1>(),
         aster_forge_auth::credentials::BackoffSeconds::secs::<4>(),
+        attempt_bucket(),
     )
     .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
+        limiter().await,
         namespace.clone(),
         policy,
         Arc::new(clock.clone()),
@@ -87,7 +89,7 @@ pub async fn custom_policy(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns)
 /// fails open without touching the cache at all.
 pub async fn clock_edge_cases(cache: Arc<dyn CacheBackend>, namespace: &ReverseDns) {
     let clock = clock_at(START + 100);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
     guard.record_failure(&alice).await;
     guard.record_failure(&alice).await;
@@ -96,7 +98,7 @@ pub async fn clock_edge_cases(cache: Arc<dyn CacheBackend>, namespace: &ReverseD
 
     let (counted, counts) = counting(Arc::clone(&cache));
     let before_epoch = clock_at(-5);
-    let broken = backoff_at(&counted, namespace, &before_epoch);
+    let broken = backoff_at(&counted, namespace, &before_epoch).await;
     let bob = key("bobby", "198.51.100.7");
     for _ in 0..5 {
         assert_eq!(broken.record_failure(&bob).await, Allowed);
@@ -225,8 +227,9 @@ pub async fn a_late_deadline_write_never_loses_the_count(
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
+        limiter().await,
         namespace.clone(),
-        LoginBackoffPolicy::default(),
+        policy(),
         Arc::new(clock.clone()),
     );
     let alice = key("alice", "198.51.100.7");
@@ -266,8 +269,8 @@ pub async fn clock_skew_across_an_epoch_boundary(
     let boundary = (START / WINDOW + 1) * WINDOW;
     let fast_clock = clock_at(boundary + 10);
     let slow_clock = clock_at(boundary - 5);
-    let fast = backoff_at(&cache, namespace, &fast_clock);
-    let slow = backoff_at(&cache, namespace, &slow_clock);
+    let fast = backoff_at(&cache, namespace, &fast_clock).await;
+    let slow = backoff_at(&cache, namespace, &slow_clock).await;
     let alice = key("alice", "198.51.100.7");
 
     assert_eq!(fast.record_failure(&alice).await, Allowed);
@@ -289,7 +292,7 @@ pub async fn clock_skew_across_an_epoch_boundary(
 
     // A single clock stepping back across the boundary behaves the same.
     let stepping = clock_at(boundary + 3);
-    let guard = backoff_at(&cache, namespace, &stepping);
+    let guard = backoff_at(&cache, namespace, &stepping).await;
     let bob = key("bobby", "198.51.100.7");
     guard.record_failure(&bob).await;
     guard.record_failure(&bob).await;
@@ -311,8 +314,9 @@ pub async fn cancelled_failure_counts_without_a_backoff(
     });
     let guard = LoginBackoff::new(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
+        limiter().await,
         namespace.clone(),
-        LoginBackoffPolicy::default(),
+        policy(),
         Arc::new(clock_at(START)),
     );
     let alice = key("alice", "198.51.100.7");
@@ -353,10 +357,12 @@ pub async fn source_failing_at_the_cap_stays_at_the_cap(
         aster_forge_auth::credentials::BackoffSeconds::secs::<10>(),
         aster_forge_auth::credentials::BackoffSeconds::secs::<1>(),
         aster_forge_auth::credentials::BackoffSeconds::secs::<1>(),
+        attempt_bucket(),
     )
     .unwrap();
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
+        limiter().await,
         namespace.clone(),
         policy,
         Arc::new(clock.clone()),
@@ -397,11 +403,13 @@ pub async fn longest_accepted_durations_still_back_off(
         aster_forge_auth::credentials::BackoffSeconds::try_from(longest).unwrap(),
         aster_forge_auth::credentials::BackoffSeconds::try_from(initial).unwrap(),
         aster_forge_auth::credentials::BackoffSeconds::try_from(longest).unwrap(),
+        attempt_bucket(),
     )
     .unwrap();
     let clock = clock_at(START);
     let guard = LoginBackoff::new(
         Arc::clone(&cache),
+        limiter().await,
         namespace.clone(),
         policy,
         Arc::new(clock.clone()),
@@ -424,7 +432,7 @@ pub async fn default_policy_holds_a_persistent_source_at_the_cap(
     namespace: &ReverseDns,
 ) {
     let clock = clock_at(START);
-    let guard = backoff_at(&cache, namespace, &clock);
+    let guard = backoff_at(&cache, namespace, &clock).await;
     let alice = key("alice", "198.51.100.7");
     guard.record_failure(&alice).await;
     guard.record_failure(&alice).await;

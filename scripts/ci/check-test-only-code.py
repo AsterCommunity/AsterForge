@@ -144,10 +144,6 @@ PENDING: dict[tuple[str, str], str] = {
     ("crates/aster_forge_auth/src/verification/migrations/names.rs", "const COOLDOWN_COLUMNS"): (
         "auth: the column list a migration test pins, moves into the test module (#612)"
     ),
-    # aster_forge_tasks: rewritten by PR #710 (#695).
-    ("crates/aster_forge_tasks/src/scheduled/migrations/names.rs", "const COLUMNS"): (
-        "tasks: the column list a migration test pins; moves into the test module in or after PR #710"
-    ),
 }
 
 

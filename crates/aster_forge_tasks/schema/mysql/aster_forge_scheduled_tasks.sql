@@ -2,6 +2,8 @@
 -- Generated: ASTER_FORGE_UPDATE_SCHEMA_SNAPSHOTS=1. Entries marked (released) shipped; the release workflow marks them
 -- and records the released schema, which never changes.
 -- entry com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks
+-- entry com.astercosm.forge.tasks/m20261211_000001_tasks
+-- entry com.astercosm.forge.tasks/m20261211_000002_task_lanes
 -- current schema
 item KEY `idx_aster_forge_scheduled_tasks_next_run` (`next_run_at`)
 item PRIMARY KEY (`task_id`)

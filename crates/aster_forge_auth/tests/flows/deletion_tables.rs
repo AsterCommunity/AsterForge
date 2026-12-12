@@ -29,7 +29,7 @@ pub(super) enum Fate {
 }
 
 /// Every table of every crate.
-pub(super) const TABLES: [(&str, Class); 18] = [
+pub(super) const TABLES: [(&str, Class); 20] = [
     (
         "aster_forge_audit_logs",
         Class::ReferencesAccountAsActor(
@@ -125,13 +125,26 @@ pub(super) const TABLES: [(&str, Class); 18] = [
         "aster_forge_scheduled_tasks",
         Class::NoAccountData("task schedules"),
     ),
+    (
+        "aster_forge_tasks",
+        Class::NoAccountData(
+            "queued work: claimed_by is a runtime instance; target, dedupe key and subject are \
+             the product's opaque keys",
+        ),
+    ),
+    (
+        "aster_forge_task_lanes",
+        Class::NoAccountData("per-lane claim quotas"),
+    ),
 ];
 
 /// Columns named like an account key that are not one: a runtime instance, a task's or a mail's
-/// claimer, a provider's subject.
-const NOT_ACCOUNTS: [(&str, &str); 5] = [
+/// claimer, a task's product scope key, a provider's subject.
+const NOT_ACCOUNTS: [(&str, &str); 7] = [
     ("aster_forge_runtime_leases", "owner_id"),
     ("aster_forge_scheduled_tasks", "claim_owner_id"),
+    ("aster_forge_tasks", "claimed_by"),
+    ("aster_forge_tasks", "subject"),
     ("aster_forge_mail_outbox", "claimed_by"),
     ("aster_forge_external_auth_identities", "subject"),
     ("aster_forge_external_auth_pending_flows", "subject"),

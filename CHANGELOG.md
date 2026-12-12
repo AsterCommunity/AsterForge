@@ -60,6 +60,16 @@ own migrations. Its entries (see the crate docs for the table shapes):
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
   (#230).
 
+- `com.astercosm.forge.tasks/m20261211_000001_tasks` and
+  `com.astercosm.forge.tasks/m20261211_000002_task_lanes` (`aster_forge_tasks::migrations()`,
+  feature `migrations`) — `aster_forge_tasks`, the task queue Forge now owns (#695): one row per
+  task with its lifecycle columns, the product's namespace, kind, byte-wise `target`,
+  `dedupe_key` (unique per namespace) and `subject`, and indexes for due claims, lease
+  takeovers, ensure lookups, subject listings and retention; and `aster_forge_task_lanes`, one
+  row per declared lane, which a claim locks to serialize the lane's cluster quota. Products
+  import their `background_tasks` rows with `aster_forge_tasks::legacy::import_tasks`, keeping
+  ids; the scheduled-run history (`system_runtime`) is not imported.
+
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
 cutover: stop old instances before the new one migrates. (#139)
@@ -76,8 +86,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   URL). `AccountFlows::issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue`,
   `revoke_invitation_in(auth, &by, id) -> InvitationRevoke`, `find_invitation(token) ->
   Option<FoundInvitation>` and `accept_invitation_in(auth, found, &username, &password, ctx) ->
-  InvitationAcceptance`; `AccountStore::invitation_page(limit, cursor) -> InvitationPage
-  { items, total, next_cursor }`. The invitation is a row of the new table
+  InvitationAcceptance`; `AccountStore::invitation_page(limit, cursor) -> CursorPage<Invitation,
+  DateTimeIdCursor>` (one snapshot for the page and its total). The invitation is a row of the new table
   `aster_forge_auth_invitations` (entry `com.astercosm.forge.auth.accounts/m20261212_000001_invitations`),
   its own lifecycle (`accounts::lifecycle::invitation`, pure `next`); the account an acceptance
   creates is the account lifecycle's `Event::AcceptInvitation` (`Write::Create`, then the new
@@ -87,6 +97,61 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
   `AccountStoreError::CorruptInvitation`. Who may invite stays the product route's rule until
   `AdminRequest::Invite` (#721).
+
+- **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
+  could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)
+  rather than a failed statement or connection, so a store reading rows one at a time can set
+  such a row aside instead of failing (`aster_forge_tasks`' claims, purges and reads do). For
+  reads only: after a write with `RETURNING` the same error means the write took effect.
+
+- **The task lifecycle as one explicit state machine, in a Forge-owned table (`aster_forge_tasks`,
+  #695)** — `TaskState::next(&event, now)` is the only transition function of a queued task
+  (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `ProcessingToken`,
+  `TaskFailureRetry`, and `TaskEffects` with `TaskLeaseEffect`, `TaskNotify` and
+  `TaskOutcome`): claim, heartbeat, progress, success, failure with its retry decision, release,
+  cancellation request and acknowledgement, operator retry and retention, each with its refusal
+  (a stale token, a pending cancellation that is never overwritten, a lease not ended).
+  `TaskStore` (feature `store`, a `ForgeStore` connected with the process's `RuntimeId`) persists
+  it in `aster_forge_tasks`: one executor locks the task's row, reads the clock after the lock,
+  asks `next` and writes the new state with the run's own columns (final progress and steps on
+  success, steps and a message cut to its column on failure, a fresh run on an operator's retry)
+  in one statement by id, without reading it back. Only the lane's claim builds a `Claim`: it
+  locks the lane's row (an idle poll writes nothing),
+  counts the lane's live leases against its cluster quota and takes due tasks with
+  `SKIP LOCKED`, walking candidate ids in keyset pages (compared in SQL, nothing decoded to page)
+  and decoding each locked row on its own: a row another transaction holds or one the lifecycle
+  refuses is passed over without spending a slot, at most 256 per claim or purge. A row that does
+  not decode (a value the lifecycle does not know, an exhausted token on a queued or held row, a
+  lease past the longest lease after the row's last write, or a value the driver cannot read at
+  all: an `int` past `i32::MAX` or a date-only text on `SQLite`, a zero date on `MySQL`,
+  `infinity` or a year past `chrono`'s range on `PostgreSQL`) is **quarantined**: its own
+  nullable `quarantined_at` column is set by id (nothing else needs to decode), claims and purges
+  skip it from then on, and each purge rechecks up to 256 quarantined rows and clears the mark of
+  each that decodes again, so a row repaired in place is claimed after the next purge. Correctness
+  rests on the quarantine alone; no SQL condition tries to predict decoding. The cluster quota
+  counts neither quarantined rows nor leases past the longest lease from now. `apply`, `apply_in`
+  and `fence_in` return `CorruptRow` for such a row and write nothing. `find` returns
+  `CorruptRow`, and `list` (one statement per page, at most `TASK_LIST_LIMIT_CEILING`, 1000, an
+  overflow ceiling below which products keep their own limit) reports such rows beside the page.
+  A claim or purge that quarantines rows logs one WARN; each purge counts its namespace's
+  quarantined rows, WARN for rows this process has not reported, INFO when none is left; a failed
+  recheck or count after the purge committed is a WARN, and the purge still returns its count.
+  Every namespace's purge has to run periodically, whatever its retention, to readmit repaired
+  rows. Bad rows no claim or purge meets (a finished row without `finished_at`, a due time in the
+  far future, an unknown status) are not quarantined or counted; they show only in `list`. A missing lane row is created
+  in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
+  claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
+  free text goes through `aster_forge_utils::text::FreeText`; the JSON and message columns are
+  `ddl::large_text` (`mediumtext` on `MySQL`), and `TaskStore` needs a `max_allowed_packet` of
+  16 MiB. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
+  rows written outside the store and database failures. The product-facing queue (task kinds,
+  handlers, consumers per lane) follows in the next change; until then the product traits stay as
+  they are. `aster_forge_tasks::legacy::import_tasks(manager, &LegacyTaskTable { .. })` copies a
+  product's `background_tasks` rows into the table, keeping ids, tokens, attempts, state, steps
+  and times, mapping `failure_can_retry` to the failed task's retry decision and the product's
+  ownership columns to `subject` (`SubjectColumn`); it refuses ids another namespace holds
+  (`LegacyImportError::Conflicts`), never moves the `PostgreSQL` sequence back, and leaves the
+  legacy table for the product's migration to drop after it copied its own columns.
 - **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
   `aster_forge_utils`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
   `ddl::large_text(backend, column)` / `ddl::large_text_type(backend)` (`mediumtext` on `MySQL`,
@@ -2075,6 +2140,50 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
+  #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
+  `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.
+  `ip()` gives the address and `Debug` hides it. `aster_forge_middleware::client_ip::actix::
+  ClientAddressMiddleware::new(trusted_proxies)` and `client_ip::axum::client_address` (with
+  `from_fn_with_state(trusted_proxies, ..)`) store it in the request's extensions; handlers read it
+  with `web::ReqData<ClientAddress>` / `Extension<ClientAddress>`, which fail with a 500 without the
+  middleware. A request without a connection peer is refused with a 500 and an ERROR (before, it
+  shared one `127.0.0.1` bucket). Removed: `client_ip::{actix, axum}::{client_ip,
+  real_ip_from_headers, direct_peer}`, `client_ip::MISSING_PEER_KEY`,
+  `aster_forge_utils::net::real_ip_from_forwarded_for`, and `build_ip_rate_limit_config` (use
+  `build_ip_rate_limit_config_with_rejection_response`). The IP rate limiters key by the stored
+  address and no longer take `TrustedProxies`: `TrustedProxyIpKeyExtractor::new(trusted)` is
+  `ClientAddressKeyExtractor::default()`, `build_ip_rate_limit_config_with_rejection_response` and
+  `IpRateLimitConfig::{new, with_clock}` lose their `trusted` argument, and the axum
+  `peer_resolver` is gone (no product used it). Install the client-address middleware outermost;
+  without it an enforced IP limit answers 500 with an ERROR.
+
+- **Every local password attempt takes from the identifier's attempt bucket (breaking, #733)** —
+  `CredentialVerifier::verify` takes one attempt from a GCRA bucket keyed by the parsed identifier
+  alone (the backoff's canonical form or exact value, without the source), after the
+  identifier-and-source backoff admitted it and before the password is looked at, any lookup or
+  hash, whatever the attempt's result, so every local password entry bounds guessing one account
+  from many sources. An empty bucket answers the existing `CredentialOutcome::Backoff {
+  retry_after_seconds }` (429), recording nothing; the DEBUG event says which limit answered
+  (`cause`), and empty buckets log at most one WARN a minute per process, with a count. Many sources
+  together can keep an identifier's password sign-in refused while an attack lasts; that is
+  accepted (O65, #745 for trusted ranges). `LoginBackoff::new(cache, limiter, namespace, policy,
+  clock)` takes the product's one `GcraLimiter` (on the same cache).
+  `LoginBackoffPolicy::new(threshold, window, initial, max, attempts)` takes an `AttemptBucket {
+  limit, fallback }`: the product's auth tier and what decides while Redis is down (`Local`
+  multiplies the guessing budget by the instances during the outage, `Refuse` refuses password
+  sign-in). `LoginBackoffPolicy` has no `Default` any more: products build it, with the shared
+  schedule in `DEFAULT_LOGIN_BACKOFF_THRESHOLD`, `DEFAULT_LOGIN_BACKOFF_WINDOW`,
+  `DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY` and `DEFAULT_LOGIN_BACKOFF_MAX_DELAY`, and
+  `LoginBackoff::policy()` is removed. Products drop their own per-username buckets in front of
+  password entries.
+
+- **A task lease lasts at most one day (breaking, `aster_forge_tasks`, #695)** —
+  `LeaseTtl::secs::<N>()` does not compile past 86,400, and `LeaseTtl::from_secs` returns
+  `Result<LeaseTtl, LeaseTooLong>` (refuse the setting at startup). Products lease tasks for
+  seconds; the task store uses the bound to treat a stored lease more than a day after the row's
+  last write (a sentinel such as 2038 or 2099) as written outside it, so such a task is
+  quarantined and holds no cluster slot.
 - **`AuditLogStore::delete_expired(retention, limit)` deletes in bounded batches (breaking,
   `aster_forge_audit`, #543)** — it deletes at most `limit` rows per call, oldest first, in
   batches of 256 keys, one transaction each, through `lock::KeyOrdered` with `skip_locked` (a row
@@ -2249,6 +2358,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
+
+- **One administrator hook (breaking, #721)** — `AccountHooks::may_delete_in` and
+  `may_release_name_in` are removed; `may_administer_in(txn: TransactionRef<'_>, actor:
+  AdminActor, request: AdminRequest<'_>)` decides every administrator's request, so a product
+  writes its guards (the last administrator, say) once in one `match`. `AdminRequest::{Create {
+  new }, Change { target, change }, Delete { target }, ReleaseName { target }}`. It runs under the
+  actor's lock and, for `Change`, `Delete` and `ReleaseName`, the target's; the transaction is
+  for the product's own SQL only (a creation can't offer an `Account`-stage witness).
+  `AdminActor::{Account(AccountId), Offline}` replaces `Option<AccountId>` in the hook;
+  `AdminHeld::actor()` is removed and `DeletedAdminHeld::actor()` is crate-private (no product
+  read them); `FlowAudit::actor()` stays `Option<AccountId>`. **Creation is now asked** (47): `create_account_in` asks
+  `AdminRequest::Create` under the actor's lock, before the name is claimed; a refusal is the new
+  `Created::Refused`, audited `AdministrationRefused(AdminAction::Create)`
+  (`admin_created_refused`) with `AuditedAccount::NotCreated(&NewAccount)`, nothing else
+  written; the audit survives only if the product commits (commit, then answer `403`).
+  `AuditedAccount::id()` returns `Option` (`None` for `NotCreated`); `AuditedAccount::public_id()`
+  is removed (no product read it).
+  The creation is audited `Administered(AdminAction::Create)` (`admin_created`, as before);
+  `AccountEvent::CreatedByAdministrator` (#709, unreleased) is removed. `AdminAction::ALL` has
+  13. Product adoption: fold the three hooks into one `match`, take `TransactionRef` (read
+  account rows with `AccountStore::find_many_in` on it), answer `Created::Refused`, and handle a
+  `None` id in `flow_audit`.
 
 - **An administrator can waive a due password change (breaking, #720)** —
   `AdminChange::RequirePasswordChange` becomes `AdminChange::PasswordChange(PasswordChangeDue)`,

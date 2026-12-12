@@ -11,12 +11,14 @@ use super::hooks::{AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowM
 use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
 
 use crate::accounts::lifecycle::{
-    Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links, Live, Notice, Sessions,
-    State, Transition,
+    AccountEvent, AdminAction, Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links,
+    Live, Notice, Refusal, Sessions, State, Transition,
 };
-use crate::accounts::{AccountStore, AddressWrite, DeletedAccount, DeletedAdminHeld, Held};
+use crate::accounts::{
+    AccountStore, AddressWrite, AdminActor, DeletedAccount, DeletedAdminHeld, Held, NewAccount,
+};
 use crate::sessions::{HeldSession, IssuedSession, Sessions as SessionStore};
-use crate::stage::{Cooldown, Identity, Mfa, Token};
+use crate::stage::{Cooldown, Identity, Mfa, NoAccount, Open, Token};
 use crate::tokens::TokenLifetimes;
 use crate::verification::VerificationSubject;
 use crate::{AccountId, AuthTxn};
@@ -398,7 +400,7 @@ impl<H: AccountHooks> Inner<H> {
                 let entry = FlowAudit {
                     event: audit.event,
                     account: AuditedAccount::Deleted(held.target()),
-                    actor: held.actor(),
+                    actor: held.actor().account(),
                     repeat: false,
                     key: &key,
                 };
@@ -406,6 +408,40 @@ impl<H: AccountHooks> Inner<H> {
             }
             Ok(())
         }
+    }
+
+    /// Writes the one audit of a refused creation (`AccountFlows::create_account_in`), which
+    /// names the account it would have made ([`AuditedAccount::NotCreated`]), and nothing else.
+    ///
+    /// # Errors
+    ///
+    /// A store's or a hook's error; [`FlowError::LifecycleMismatch`] for a refusal that audits
+    /// anything but the refused creation, once.
+    pub(super) async fn audit_refused_creation_in(
+        &self,
+        auth: &AuthTxn<'_, Open, NoAccount>,
+        new: &NewAccount<'_>,
+        actor: AdminActor,
+        refusal: &Refusal,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let [audit] = refusal.audits.as_slice() else {
+            return Err(FlowError::LifecycleMismatch);
+        };
+        if audit.notice.is_some()
+            || audit.event != AccountEvent::AdministrationRefused(AdminAction::Create)
+        {
+            return Err(FlowError::LifecycleMismatch);
+        }
+        let key = fresh_key(audit.event.as_str())?;
+        let entry = FlowAudit {
+            event: audit.event,
+            account: AuditedAccount::NotCreated(new),
+            actor: actor.account(),
+            repeat: false,
+            key: &key,
+        };
+        self.audit_in(auth, &entry, context).await
     }
 
     /// Ends `links` of the account `auth` holds.

@@ -16,8 +16,8 @@ use aster_forge_validation::identity::username::{Username, UsernamePolicy};
 use super::*;
 use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, NewPasswordHash, PasswordHash,
-    PasswordHashConcurrency, PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, NewPasswordHash, PasswordHash, PasswordHashConcurrency,
+    PasswordHashRuntime,
 };
 use crate::tokens::Restriction;
 
@@ -80,8 +80,32 @@ async fn inputs() -> Inputs {
     );
     let backoff = LoginBackoff::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        crate::credentials::LoginBackoffPolicy::new(
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+            crate::credentials::AttemptBucket {
+                limit: aster_forge_cache::GcraLimitConfig::new(
+                    std::num::NonZeroU64::MIN,
+                    std::num::NonZeroU32::new(1000).unwrap(),
+                )
+                .unwrap(),
+                fallback: aster_forge_cache::GcraFallback::Local,
+            },
+        )
+        .unwrap(),
         Arc::new(SystemClock),
     );
     let password = hasher.hash_password("a new one").await.expect("hashed");
@@ -221,9 +245,10 @@ fn answer(need: Need<'_, '_>, choice: usize, declined_before: bool) -> bool {
         Need::MayAdminister { ask, .. } if declined_before => {
             pick(ask, &[Permission::Allowed], choice)
         }
-        Need::MayAdminister { ask, .. } | Need::MayDelete(ask) | Need::MayReleaseName(ask) => {
-            pick(ask, &permissions, choice)
-        }
+        Need::MayAdminister { ask, .. }
+        | Need::MayCreate(ask)
+        | Need::MayDelete(ask)
+        | Need::MayReleaseName(ask) => pick(ask, &permissions, choice),
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -286,7 +311,11 @@ fn every(
     for state in states() {
         let events = events()
             .into_iter()
-            .chain(creations.iter().map(Event::Create))
+            .chain(
+                creations
+                    .iter()
+                    .map(|new| Event::Create { new, allowed: None }),
+            )
             .chain(
                 batches
                     .iter()
@@ -306,10 +335,10 @@ fn every(
 fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
     match event {
         Event::Administer(batch) => batch.changes().iter().map(AdminChange::action).collect(),
+        Event::Create { .. } => vec![AdminAction::Create],
         Event::Delete { .. } => vec![AdminAction::Delete],
         Event::ReleaseName { .. } => vec![AdminAction::ReleaseName],
-        Event::Create(_)
-        | Event::AcceptInvitation
+        Event::AcceptInvitation
         | Event::RemoveUnactivated { .. }
         | Event::FinishAccessReview { .. }
         | Event::SignIn { .. } => Vec::new(),
@@ -372,7 +401,7 @@ fn transition_invariants(
     let effects = &transition.effects;
     // Only a creation makes an account live from none, and a creation only that.
     match event {
-        Event::Create(new) => return creation_invariants(state, new, transition, context),
+        Event::Create { new, .. } => return creation_invariants(state, new, transition, context),
         Event::AcceptInvitation => return acceptance_invariants(state, transition, context),
         _ => {}
     }
@@ -584,7 +613,7 @@ fn creation_invariants(
             writes: vec![Write::Create {
                 must_change_password: new.must_change_password,
             }],
-            audits: vec![Audit::of(AccountEvent::CreatedByAdministrator)],
+            audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
             ..Effects::default()
         },
         "{}",
