@@ -415,34 +415,6 @@ pub(crate) async fn set_session_version(
     Ok(())
 }
 
-/// Marks the address of an account the transaction holds as proven at `now`; its registration is
-/// no longer pending, so its window end goes.
-pub(super) async fn set_proven(
-    txn: &impl InTransaction,
-    id: AccountId,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: auth store, #585: the held account's row by id, its address marked proven"
-    )]
-    Entity::update_many()
-        .col_expr(
-            Column::EmailStanding,
-            Expr::value(super::list::StandingKind::Proven.as_str()),
-        )
-        .col_expr(Column::EmailProvenAt, Expr::value(now))
-        .col_expr(
-            Column::RegistrationExpiresAt,
-            Expr::value(Option::<DateTime<Utc>>::None),
-        )
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::Id.eq(id.get()))
-        .exec(txn)
-        .await?;
-    Ok(())
-}
-
 /// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
 /// password change due, no pending address, the address proven (an account awaiting activation leaves its window),
 /// and the access review due. The session version is the caller's (`bump_session_version`).
@@ -469,22 +441,6 @@ pub(super) async fn set_reset_password(
                     Expr::value(Option::<DateTime<Utc>>::None),
                 )
                 .col_expr(Column::AccessReviewDue, Expr::value(true))
-                .col_expr(Column::UpdatedAt, Expr::value(now))
-        })
-        .await?;
-    Ok(())
-}
-
-/// Clears the access review of an account the transaction holds, at `now`.
-pub(super) async fn clear_access_review(
-    txn: &impl InTransaction,
-    id: AccountId,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    KeyOrdered::rows(Entity::find_by_id(id.get()))
-        .update(txn, |update| {
-            update
-                .col_expr(Column::AccessReviewDue, Expr::value(false))
                 .col_expr(Column::UpdatedAt, Expr::value(now))
         })
         .await?;

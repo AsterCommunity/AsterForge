@@ -168,7 +168,8 @@ pub enum Write<'a> {
     },
     /// The access review is done.
     FinishAccessReview,
-    /// The address proven now: its mailbox confirmed it (an invitation's link).
+    /// The address proven now: its mailbox confirmed it (an activation or invitation link, an
+    /// email code to an assumed address, a provider's verified address).
     Prove,
 }
 
