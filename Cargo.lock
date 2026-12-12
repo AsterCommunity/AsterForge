@@ -931,6 +931,7 @@ dependencies = [
  "aster_forge_http",
  "aster_forge_logging",
  "aster_forge_runtime",
+ "aster_forge_tasks",
  "aster_forge_tls",
  "aster_forge_utils",
  "hashbrown 0.17.2",
