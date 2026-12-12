@@ -2131,6 +2131,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `login_backoff_source` is private now (no caller outside the backoff). `AuditLogCreate::ip_address`
   stays a `String` (a persisted column): products fill it with `client.ip().to_string()`.
 
+- **One public Basic credentials parser and challenge (breaking, `aster_forge_middleware`, #738)** —
+  `basic_auth::actix::BasicCredentials::parse(headers)` (exactly one header, a case-insensitive
+  scheme, the 8 KiB header and field caps, no control characters; `username()`, `password()`,
+  `Debug` shows neither) and `basic_auth::actix::basic_challenge(realm)` are public, and metrics
+  auth uses them. The challenge now carries `charset="UTF-8"` (RFC 7617 §2.1), so the metrics
+  scrape's `WWW-Authenticate` is `Basic realm="<realm>", charset="UTF-8"`. `metrics_auth::actix::
+  MetricsRealm` is `basic_auth::actix::BasicRealm`, and `MAX_AUTHORIZATION_HEADER_LEN`,
+  `MAX_USERNAME_LEN` and `MAX_PASSWORD_LEN` move to `basic_auth::actix`.
 - **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
   #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
   `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.
