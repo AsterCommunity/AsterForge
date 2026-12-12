@@ -255,6 +255,9 @@ zeroize = { workspace = true, optional = true }
 
 [dev-dependencies]
 async-trait.workspace = true
+# The generic OAuth2 driver, which builds an authorization URL without the network: the external
+# sign-in's tests start through the real `start_login`.
+aster_forge_external_auth = { workspace = true, features = ["oauth2"] }
 # The account flows' outbox and audit tables, migrated as a product does.
 aster_forge_audit = { workspace = true, features = ["migrations"] }
 aster_forge_mail = { workspace = true, features = ["migrations"] }

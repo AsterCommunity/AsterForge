@@ -167,8 +167,9 @@ fn normalize_optional_url(
         ));
     }
     let parsed = parse_external_auth_url(trimmed, field)?;
-    if !aster_forge_utils::url::is_https_or_loopback_http(&parsed) {
-        return Err(ExternalAuthError::invalid(field, Problem::NotHttps));
+    // `http` is the operator's choice (a self-hosted provider on a LAN), never refused.
+    if !aster_forge_utils::url::has_http_scheme(&parsed) {
+        return Err(ExternalAuthError::invalid(field, Problem::NotHttpScheme));
     }
     if parsed.fragment().is_some() {
         return Err(ExternalAuthError::invalid(field, Problem::HasFragment));
@@ -176,7 +177,7 @@ fn normalize_optional_url(
     Ok(Some(trimmed.to_string()))
 }
 
-/// Normalizes an icon URL that may be a root-relative path or HTTPS URL.
+/// Normalizes an icon URL that may be a root-relative path or an `http` or `https` URL.
 ///
 /// # Errors
 ///
@@ -205,10 +206,10 @@ pub fn normalize_icon_url_input(value: Option<String>, max_len: usize) -> Result
         return Ok(Some(trimmed.to_string()));
     }
     let parsed = parse_external_auth_url(trimmed, "icon_url")?;
-    if !aster_forge_utils::url::is_https_or_loopback_http(&parsed) {
+    if !aster_forge_utils::url::has_http_scheme(&parsed) {
         return Err(ExternalAuthError::invalid(
             "icon_url",
-            Problem::NotPathOrHttps,
+            Problem::NotPathOrHttpUrl,
         ));
     }
     if parsed.fragment().is_some() {

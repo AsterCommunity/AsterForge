@@ -327,8 +327,11 @@ impl MfaStore {
         Ok(MfaStatus {
             totp_enabled_at: row.try_get_by_index(0).map_err(database)?,
             totp_enrollment_staged: staged > 0,
-            recovery_codes_remaining: u64::try_from(remaining)
-                .map_err(|_| database(DbErr::Custom("a negative recovery code count".into())))?,
+            recovery_codes_remaining: u64::try_from(remaining).map_err(|error| {
+                database(DbErr::Custom(format!(
+                    "a negative recovery code count: {error}"
+                )))
+            })?,
         })
     }
 }

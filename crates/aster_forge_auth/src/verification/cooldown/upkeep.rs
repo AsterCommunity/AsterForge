@@ -50,7 +50,7 @@ impl ExpiredRows for CooldownStore {
             .now_unlocked(WaitBound::RowLocksOf(
                 "a take that locked a slot before it was free",
             ))
-            .map_err(|_| CooldownStoreError::Clock)?;
+            .map_err(CooldownStoreError::Clock)?;
         let mut deleted = 0_u64;
         let mut left = limit.get();
         while left > 0 {
@@ -72,7 +72,7 @@ impl ExpiredRows for CooldownStore {
             aster_forge_db::pause_point!("verification_cleanup.expired_selected");
             let last = u32::try_from(candidates.len()).is_ok_and(|found| found < batch);
             let removed = delete_batch(&self.db, candidates).await?;
-            deleted += removed;
+            deleted = deleted.saturating_add(removed);
             if last || removed == 0 {
                 break;
             }

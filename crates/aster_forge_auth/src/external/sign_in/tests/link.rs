@@ -6,14 +6,15 @@ use crate::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignIn
 use crate::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes};
 use aster_forge_utils::time::ManualClock;
 
-use super::mail_step::{browser, mails, pending};
+use super::mail_step::{assert_clears_the_browser, browser, mails, pending};
 use super::*;
+use crate::cookies::{CookieHeaders, CookieTransport};
 use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// A session of `account` issued the real way, signed in `ago` seconds before now.
-async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof {
+pub(super) async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof {
     let now = aster_forge_db::clock::Clock::new(Arc::new(SystemClock) as Arc<dyn TimeSource>)
         .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
         .expect("now");
@@ -72,12 +73,33 @@ async fn to_link(world: &World, subject: &str, email: &str) -> PendingLink {
     }
 }
 
+/// The completion's answer, its cookies checked: linked, the committed link consumed the flow and
+/// its cookie clears, as for "already linked" (the flow consumed before); "sign in again" and a
+/// rolled-back refusal leave the flow live, and its cookie.
 async fn complete(world: &World, by: &SessionProof, link: &PendingLink) -> LinkCompletion {
-    world
+    let answered = world
         .flows
         .complete_link(by, link, browser(), &"link")
         .await
-        .expect("complete")
+        .expect("complete");
+    match answered.answer {
+        LinkCompletion::Linked | LinkCompletion::AlreadyLinked => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        LinkCompletion::SignInAgain
+        | LinkCompletion::NotLinked(
+            NotLinked::IdentityTaken
+            | NotLinked::ProviderSlotTaken
+            | NotLinked::ProviderUnavailable
+            | NotLinked::DomainNotAllowed,
+        ) => assert!(answered.cookies.is_empty(), "{:?}", answered.answer),
+        // Clears once the flow is spent (`clearing.rs`), only this browser's cookie.
+        LinkCompletion::NotLinked(NotLinked::Expired) if !answered.cookies.is_empty() => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        LinkCompletion::NotLinked(NotLinked::Expired) => {}
+    }
+    answered.answer
 }
 
 /// A recent session links the identity (a notice mailed), and the repeat answers "already
@@ -152,9 +174,18 @@ async fn the_link_is_refused(backend: Backend) {
     assert_eq!(
         world
             .flows
-            .complete_link(&by, &link, BrowserProofs::new(&["other"]), &"link")
+            .complete_link(
+                &by,
+                &link,
+                CookieHeaders::new(
+                    &["__Host-aster-forge-external-sign-in-0=other"],
+                    CookieTransport::Https
+                ),
+                &"link"
+            )
             .await
-            .expect("complete"),
+            .expect("complete")
+            .answer,
         LinkCompletion::NotLinked(NotLinked::Expired)
     );
     set_policy(&world, |policy| policy.enabled = false);
@@ -227,11 +258,12 @@ async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
         LinkCompletion::SignInAgain,
         "nor an account awaiting activation's"
     );
-    world
+    let declined = world
         .flows
         .decline_link(&link, browser())
         .await
         .expect("decline");
+    assert_clears_the_browser(&declined.cookies);
     world
         .db
         .execute_sql(&format!(

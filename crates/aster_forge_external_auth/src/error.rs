@@ -188,10 +188,8 @@ pub enum ExternalAuthFieldProblem {
     NotUrl(aster_forge_utils::url::UrlParseProblem),
     /// The URL's scheme is neither `http` nor `https`.
     NotHttpScheme,
-    /// The URL is not `https`, nor `http` on a loopback host.
-    NotHttps,
-    /// The value is neither a root-relative path nor an `https` (or loopback `http`) URL.
-    NotPathOrHttps,
+    /// The value is neither a root-relative path nor an `http` or `https` URL.
+    NotPathOrHttpUrl,
     /// The URL has a query.
     HasQuery,
     /// The URL has a fragment.
@@ -256,9 +254,9 @@ impl fmt::Display for ExternalAuthFieldProblem {
             Self::NotPositive => formatter.write_str("must be positive"),
             Self::NotUrl(error) => write!(formatter, "must be an absolute URL ({error})"),
             Self::NotHttpScheme => formatter.write_str("must use http or https"),
-            Self::NotHttps => formatter.write_str("must use https, except on localhost"),
-            Self::NotPathOrHttps => formatter
-                .write_str("must be a root-relative path or an https URL, except on localhost"),
+            Self::NotPathOrHttpUrl => {
+                formatter.write_str("must be a root-relative path or an http or https URL")
+            }
             Self::HasQuery => formatter.write_str("must not include a query"),
             Self::HasFragment => formatter.write_str("must not include a fragment"),
             Self::NotHierarchical => formatter.write_str("must be a URL with a path"),
