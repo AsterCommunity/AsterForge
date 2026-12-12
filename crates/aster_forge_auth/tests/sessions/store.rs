@@ -588,3 +588,80 @@ pub(super) async fn a_cleanup_batch_holds_no_other_accounts_sessions(backend: Ba
     cleaner_db.close().await.expect("close");
     close(database, db).await;
 }
+
+/// A revocation of an account's other sessions (`revoke_others_in`), its transaction still open,
+/// holds no other account's sessions: on `PostgreSQL` and `MySQL`, with short lock waits, the other
+/// account's new sign-in doesn't wait for it, whichever side of the revoking account's id the
+/// other's falls. The sessions go one full key at a time in key order (#543), so on `MySQL` no scan
+/// of the account's index locks the gap beside its entries, where the other account's row goes.
+#[cfg(feature = "database-container-tests")]
+pub(super) async fn a_revocation_holds_no_other_accounts_sessions(backend: Backend) {
+    revocation_beside(backend, Side::AliceRevokes).await;
+    revocation_beside(backend, Side::BobRevokes).await;
+}
+
+/// Which account revokes while the other signs in.
+#[cfg(feature = "database-container-tests")]
+#[derive(Clone, Copy, Debug)]
+enum Side {
+    /// Alice (the lower id) revokes, Bob signs in.
+    AliceRevokes,
+    /// Bob (the higher id) revokes, Alice signs in.
+    BobRevokes,
+}
+
+/// The revoking account revokes its other sessions and keeps its transaction open while the other
+/// signs in: the sign-in must not wait.
+#[cfg(feature = "database-container-tests")]
+async fn revocation_beside(backend: Backend, side: Side) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let bob = create_with(&db, &store, "bobby", "bob@example.com")
+        .await
+        .account();
+    let (revoking, other) = match side {
+        Side::AliceRevokes => (alice, bob),
+        Side::BobRevokes => (bob, alice),
+    };
+    let (_this, this_live) = live_session(&db, &revoking, T0).await;
+    for _ in 0..2 {
+        live_session(&db, &revoking, T0).await;
+    }
+    let proof = SessionProof::new(&this_live).expect("a proof");
+    let mut connections = independent_connections(&database, 2).await;
+    let contender = connections.pop().expect("contender");
+    let holder = connections.pop().expect("holder");
+    short_lock_waits(&contender)
+        .await
+        .expect("short lock waits");
+    let sessions = sessions_at(&holder, T0).await;
+    let (revoked, revoked_rx) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let holdings = async {
+        with_transaction(&AuthConnection::new(&holder), async |auth| {
+            let SessionLock::Held(held) = store.lock_session(auth, &proof, Recency::Any).await?
+            else {
+                panic!("live");
+            };
+            let others = sessions.revoke_others_in(&held).await?;
+            revoked.send(()).expect("the contender waits for it");
+            released.await.expect("released");
+            Ok::<_, AccountStoreError>(others)
+        })
+        .await
+    };
+    let others = async {
+        revoked_rx
+            .await
+            .expect("the revoking account revoked its other sessions");
+        // With short lock waits, a sign-in that waits for the revocation fails its issue (a lock
+        // wait timeout) and the test with it.
+        live_session(&contender, &other, T0 + 5).await;
+        release.send(()).expect("the revoking transaction waits");
+    };
+    let (holdings, ()) = tokio::join!(holdings, others);
+    assert_eq!(holdings.expect("the revocation commits"), 2, "{side:?}");
+    contender.close().await.expect("close");
+    holder.close().await.expect("close");
+    close(database, db).await;
+}

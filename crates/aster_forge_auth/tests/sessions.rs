@@ -86,6 +86,7 @@ async fn on_a_server(backend: Backend) {
     concurrent_refreshes_get_one_pair(backend).await;
     the_cleanup_and_a_bump_never_wait_for_each_other(backend).await;
     a_cleanup_batch_holds_no_other_accounts_sessions(backend).await;
+    a_revocation_holds_no_other_accounts_sessions(backend).await;
     concurrent_rotations_get_one_token(backend).await;
     another_accounts_token_is_never_locked(backend).await;
 }
@@ -125,7 +126,8 @@ use count::the_count_is_what_live_accepts;
 use store::a_refresh_during_the_cleanup_survives_clock_skew;
 #[cfg(feature = "database-container-tests")]
 use store::{
-    a_cleanup_batch_holds_no_other_accounts_sessions, concurrent_refreshes_get_one_pair,
+    a_cleanup_batch_holds_no_other_accounts_sessions,
+    a_revocation_holds_no_other_accounts_sessions, concurrent_refreshes_get_one_pair,
     the_cleanup_and_a_bump_never_wait_for_each_other,
 };
 use store::{
