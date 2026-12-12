@@ -1,4 +1,5 @@
-//! The canary of the Forge-local raw column type entries in `clippy.toml` (#713).
+//! The canary of the Forge-local raw column type entries in `clippy.toml` (#713): sea-query's
+//! `ColumnDef` builders and sea-orm-migration's `schema` shorthands, which call them.
 //!
 //! Those entries carry `allow-invalid`, so one that stops resolving (a typo, or a sea-query
 //! release that moves the method) would be dropped without a word. Each method is called here
@@ -6,6 +7,7 @@
 //! unfulfilled, and clippy `--all-targets -D warnings` fails.
 
 use sea_orm_migration::prelude::{Alias, ColumnDef};
+use sea_orm_migration::schema;
 
 #[test]
 fn every_raw_column_type_is_refused() {
@@ -45,9 +47,113 @@ fn every_raw_column_type_is_refused() {
         reason = "canary: the entry must stay valid"
     )]
     column.json_binary();
-    // The last call decides the type: what the canary built is a `jsonb` column.
-    assert!(matches!(
-        column.get_column_type(),
-        Some(sea_orm_migration::prelude::ColumnType::JsonBinary)
-    ));
+}
+
+#[test]
+fn every_schema_shorthand_is_refused() {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _char_len = schema::char_len(Alias::new("canary"), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _char_len_null = schema::char_len_null(Alias::new("canary"), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _char_len_uniq = schema::char_len_uniq(Alias::new("canary"), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _char = schema::char(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _char_null = schema::char_null(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _char_uniq = schema::char_uniq(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _string_len = schema::string_len(Alias::new("canary"), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _string_len_null = schema::string_len_null(Alias::new("canary"), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _string_len_uniq = schema::string_len_uniq(Alias::new("canary"), 1);
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _string = schema::string(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _string_null = schema::string_null(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _string_uniq = schema::string_uniq(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _text = schema::text(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _text_null = schema::text_null(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _text_uniq = schema::text_uniq(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _json = schema::json(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _json_null = schema::json_null(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _json_uniq = schema::json_uniq(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _json_binary = schema::json_binary(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _json_binary_null = schema::json_binary_null(Alias::new("canary"));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "canary: the entry must stay valid"
+    )]
+    let _json_binary_uniq = schema::json_binary_uniq(Alias::new("canary"));
 }

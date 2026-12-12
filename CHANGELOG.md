@@ -2217,11 +2217,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
-- **Clippy refuses sea-query's raw column type builders in Forge (#713)** — `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}` are Forge-local `disallowed-methods` entries, with a canary test in `aster_forge_db_migration` (`raw_column_canary`) that fails clippy if an entry stops resolving. A column's type comes from an `aster_forge_db_migration::ddl` helper.
+- **Clippy refuses sea-query's raw column type builders in Forge (#713)** — `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}` and sea-orm-migration's `schema` shorthands that call them (`string`, `text`, `char`, `json`, `json_binary` with their `_len`/`_null`/`_uniq` forms) are Forge-local `disallowed-methods` entries, with a canary test in `aster_forge_db_migration` (`raw_column_canary`) that fails clippy if an entry stops resolving. A column's type comes from an `aster_forge_db_migration::ddl` helper.
   - The unreleased Forge entries that used `string_len` (audit, mail, config, tasks' scheduled tasks, auth's verification tokens and external sign-in tables) now use `ddl::short_text`. Their DDL is unchanged: the schema snapshots are identical on all three backends.
   - Three columns keep `text` under an `#[expect]` that names the cap holding them within it:
     - audit `details` (`AUDIT_LOG_DETAILS_MAX_BYTES`, 65,535);
-    - mail `last_error` (cut to 1,024 bytes);
+    - mail `last_error` (only the outbox's own short fixed messages: `MailDeliveryError`'s `Display` and the claim-release note);
     - config `value` (`SYSTEM_CONFIG_VALUE_MAX_BYTES`, 65,535).
   - The frozen legacy builders and the test fixtures carry file-level expects.
   - Products receive the same rule through aster-automation's contract (aster-automation#44, b305fe902f26d761896a41bc0d3e288517020d95), gated on `aster_forge_db_migration` `0.1.0-beta.1`. Their shipped migrations are tracked in AsterDrive#874 and AsterYggdrasil#185.

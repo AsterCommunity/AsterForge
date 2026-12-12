@@ -74,7 +74,7 @@ disallowed-methods = [
   # that must keep a raw type (a frozen legacy builder, a decided exception) carries an
   # `#[expect]` with its reason. The helpers build through `ColumnDef::new_with_type`, which is
   # not refused; review covers it. `allow-invalid` and the canary as for #543 above
-  # (`aster_forge_db_migration`'s `raw_column_canary`).
+  # (`aster_forge_db_migration`'s `raw_column_canary`, which calls every entry below).
   { path = "sea_orm::sea_query::ColumnDef::text", reason = "use aster_forge_db_migration::ddl::large_text (#713)", allow-invalid = true },
   { path = "sea_orm::sea_query::ColumnDef::string", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
   { path = "sea_orm::sea_query::ColumnDef::string_len", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
@@ -82,6 +82,28 @@ disallowed-methods = [
   { path = "sea_orm::sea_query::ColumnDef::char_len", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
   { path = "sea_orm::sea_query::ColumnDef::json", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
   { path = "sea_orm::sea_query::ColumnDef::json_binary", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
+  # sea-orm-migration's `schema` shorthands call those builders inside the dependency.
+  { path = "sea_orm_migration::schema::char_len", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::char_len_null", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::char_len_uniq", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::char", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::char_null", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::char_uniq", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::string_len", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::string_len_null", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::string_len_uniq", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::string", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::string_null", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::string_uniq", reason = "use aster_forge_db_migration::ddl::short_text, or ddl::binary_key for a compared column (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::text", reason = "use aster_forge_db_migration::ddl::large_text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::text_null", reason = "use aster_forge_db_migration::ddl::large_text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::text_uniq", reason = "use aster_forge_db_migration::ddl::large_text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::json", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::json_null", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::json_uniq", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::json_binary", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::json_binary_null", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
+  { path = "sea_orm_migration::schema::json_binary_uniq", reason = "use aster_forge_db_migration::ddl::large_text: JSON is stored as large text (#713)", allow-invalid = true },
 ]
 
 # Forge-local (not managed by aster-automation): library error types are thiserror enums and
