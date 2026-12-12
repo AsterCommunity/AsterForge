@@ -47,6 +47,7 @@ use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
 mod cookie;
+mod deletion;
 mod judged;
 mod link;
 mod mail_step;
@@ -900,6 +901,7 @@ async fn contract(backend: Backend) {
     Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;
     Box::pin(mail_step::contract(backend)).await;
     Box::pin(link::contract(backend)).await;
+    Box::pin(deletion::contract(backend)).await;
     Box::pin(cookie::the_cookie_outlives_every_step_that_checks_it(
         backend,
     ))

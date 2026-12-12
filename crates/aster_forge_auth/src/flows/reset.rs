@@ -367,6 +367,9 @@ impl<H: AccountHooks> Inner<H> {
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
         if credentials_removed {
+            // Forge's credentials of the account first: its external identities.
+            #[cfg(feature = "external")]
+            crate::external::store::delete_account_identities_in(txn).await?;
             self.hooks
                 .remove_credentials_in(txn.transaction(), account)
                 .await

@@ -589,13 +589,11 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// Removes what gives access to `account` without a sign-in, when a password reset of an
     /// unproven account completes, in its transaction, after every Forge lock of it (the last
     /// stage of Forge's lock order): sessions of the product's own kinds (Drive: WOPI sessions,
-    /// upload links; Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords, and the
-    /// account's external identities (`external::store::ExternalIdentityStore::delete_account_in`
-    /// with this transaction and `account.id()`: only from this hook, under the lock Forge
-    /// holds here). Not its second factors, which stay. Also any change of the account the product keeps
-    /// pending in its own tables. Forge has already ended its own sessions (the session version),
-    /// cleared the pending address and deleted every link and code of the account, on every
-    /// reset. Async, with the transaction, because only the product knows its rows; it runs
+    /// upload links; Yggdrasil: its tokens), passkeys, app or `WebDAV` passwords. Not its second
+    /// factors, which stay. Also any change of the account the product keeps pending in its own
+    /// tables. Forge has already ended its own sessions (the session version), cleared the pending
+    /// address and deleted every link and code of the account, on every reset, and, with feature
+    /// `external`, the account's external identities, just before this hook. Async, with the transaction, because only the product knows its rows; it runs
     /// within the policy's [`DeliveryDeadline`](super::DeliveryDeadline), and an error rolls the
     /// reset back.
     ///
