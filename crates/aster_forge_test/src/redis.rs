@@ -3,6 +3,12 @@
 //! The container is shared by suite name and reused across runs, so data persists between test
 //! processes. Tests should use unique key prefixes or clean up after themselves.
 
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use crate::wait::wait_until;
