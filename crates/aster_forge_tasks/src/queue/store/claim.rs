@@ -1,0 +1,279 @@
+//! A consumer's claim of a lane's due tasks, under the lane's lock and within its quotas.
+
+#![cfg_attr(
+    not(all(test, feature = "migrations")),
+    expect(
+        dead_code,
+        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
+    )
+)]
+
+use std::num::NonZeroU32;
+
+use aster_forge_db::lock::{LockedOne, LockingSelect as _, ensure_locked};
+use aster_forge_db::retry::RetryConfig;
+use aster_forge_db::transaction::{
+    Attempt, InTransaction, with_transaction, with_transaction_retrying,
+};
+use aster_forge_utils::reverse_dns::ReverseDns;
+use chrono::{DateTime, Utc};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _, QueryFilter as _,
+};
+
+use super::apply::{Applied, write_transition};
+use super::entity::{lane, task};
+use super::row::{StoredTask, latest_lease, status_str};
+use super::walk::Candidates;
+use super::{Result, TaskStore, TaskStoreError, database};
+use crate::{LeaseTtl, TaskEvent, TaskLifecycleState};
+
+/// One claim of a lane's due tasks.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LaneClaim<'a> {
+    /// The product namespace.
+    pub(crate) namespace: &'a ReverseDns,
+    /// The lane, whose row serializes the claims of every instance.
+    pub(crate) lane: &'a str,
+    /// The kinds the lane runs: its quota counts and its claims take only these.
+    pub(crate) kinds: &'a [&'a str],
+    /// This instance's free workers for the lane.
+    pub(crate) local: u32,
+    /// How many of the lane's tasks the whole cluster holds at once; `None` for no limit.
+    pub(crate) cluster: Option<NonZeroU32>,
+    /// The lease each claim takes.
+    pub(crate) lease_ttl: LeaseTtl,
+}
+
+/// What one claim transaction found.
+enum LaneClaimed {
+    /// The tasks it claimed, and the ids of the rows it quarantined.
+    Tasks(Vec<StoredTask>, Vec<i64>),
+    /// The lane has no row yet: it is created in a transaction of its own, then the claim runs
+    /// again.
+    LaneMissing,
+}
+
+impl TaskStore {
+    /// Claims up to `request.local` due tasks of the lane's kinds, and no more than the lane's
+    /// cluster quota leaves, oldest due first: each through the lifecycle's `Claim` (token + 1,
+    /// a lease of `lease_ttl`). Returns the claimed tasks as written.
+    ///
+    /// One transaction, run again after a deadlock or a serialization failure: the lane's row is
+    /// locked first, so the claims of every instance for this lane run one at a time; the clock
+    /// is read after that lock (D1); the tasks the lane holds (a live lease) are counted against
+    /// the quota; the due tasks are read and each is locked with `SKIP LOCKED`. A lane without
+    /// a row yet gets one in a short transaction of its own ([`Self::ensure_lane`]), and the
+    /// claim runs again: on `MySQL` a locking read of a missing key takes a gap lock, and two
+    /// first claims inserting the row in that same transaction would deadlock.
+    ///
+    /// The candidates are walked in `(next_run_at, id)` order ([`Candidates`]): a task another
+    /// transaction holds (a heartbeat, a product's cancellation or fence) or one the lifecycle
+    /// refuses is passed over without taking a slot, at most 256 per claim, and the claim goes
+    /// on. A row that does not decode (written outside the store) is quarantined in the claim's
+    /// transaction; claims skip it until a purge finds it decodable again and clears the mark.
+    /// The quota counts live leases of rows that are not quarantined and end at most a day (the
+    /// longest lease) from now. A lease further out was written outside the store, so its task is
+    /// a candidate instead: decoding refuses a lease more than a day after the row's `updated_at`,
+    /// which such a lease always is unless `updated_at` is itself in the future, so the walk
+    /// quarantines it (otherwise the lifecycle refuses the claim as `Leased` and the walk passes
+    /// it over).
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`]; nothing is claimed then.
+    pub(crate) async fn claim(&self, request: &LaneClaim<'_>) -> Result<Vec<StoredTask>> {
+        if request.local == 0 || request.kinds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let claimed = match self.claim_in_lane(request).await? {
+            LaneClaimed::LaneMissing => {
+                self.ensure_lane(request.namespace, request.lane).await?;
+                // A lane deleted again in between claims nothing this time.
+                self.claim_in_lane(request).await?
+            }
+            claimed @ LaneClaimed::Tasks(..) => claimed,
+        };
+        Ok(match claimed {
+            LaneClaimed::Tasks(tasks, quarantined) => {
+                self.announce_quarantined(request.namespace, &quarantined);
+                tasks
+            }
+            LaneClaimed::LaneMissing => Vec::new(),
+        })
+    }
+
+    /// Creates the row of `lane` unless it exists, in a short transaction of its own: at a
+    /// consumer's start for each lane it declares, and by a claim that found none.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`].
+    pub(crate) async fn ensure_lane(&self, namespace: &ReverseDns, lane: &str) -> Result<()> {
+        let row = lane::Model {
+            namespace: namespace.as_str().to_owned(),
+            lane: lane.to_owned(),
+        };
+        with_transaction(&self.db, async |txn| {
+            ensure_locked(txn, row).await.map(drop)?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// One claim transaction, run again after a deadlock or a serialization failure.
+    async fn claim_in_lane(&self, request: &LaneClaim<'_>) -> Result<LaneClaimed> {
+        with_transaction_retrying(
+            &self.db,
+            &RetryConfig::deadlock(),
+            |Attempt { txn, .. }| Box::pin(self.claim_in(txn, request)),
+            TaskStoreError::is_retryable,
+        )
+        .await
+    }
+
+    async fn claim_in(
+        &self,
+        txn: &impl InTransaction,
+        request: &LaneClaim<'_>,
+    ) -> Result<LaneClaimed> {
+        let key = (
+            request.namespace.as_str().to_owned(),
+            request.lane.to_owned(),
+        );
+        let LockedOne::Found(lane) = lane::Entity::find_by_id(key)
+            .one_for_update(txn)
+            .await
+            .map_err(database)?
+        else {
+            aster_forge_db::pause_point!("tasks_claim.lane_absent");
+            return Ok(LaneClaimed::LaneMissing);
+        };
+        let now = self.clock.now(&lane).map_err(TaskStoreError::Clock)?;
+        aster_forge_db::pause_point!("tasks_claim.lane_locked");
+        let held = task::Entity::find()
+            .filter(of_lane(request))
+            .filter(task::Column::Status.is_in(held_statuses()))
+            .filter(task::Column::LeaseExpiresAt.gt(now))
+            .filter(task::Column::LeaseExpiresAt.lte(latest_lease(now)))
+            .filter(task::Column::QuarantinedAt.is_null())
+            .count(txn)
+            .await
+            .map_err(database)?;
+        let available = usize::try_from(available(request, held)).unwrap_or(usize::MAX);
+        let mut candidates = Candidates::new(
+            Condition::all().add(of_lane(request)).add(claimable(now)),
+            task::Column::NextRunAt,
+            now,
+        );
+        let mut claimed = Vec::new();
+        while claimed.len() < available {
+            let wanted = available.saturating_sub(claimed.len());
+            let Some(task) = candidates.next(txn, wanted).await? else {
+                break;
+            };
+            if !self
+                .claim_one(txn, task, request.lease_ttl, now, &mut claimed)
+                .await?
+            {
+                candidates.pass_over();
+            }
+        }
+        Ok(LaneClaimed::Tasks(claimed, candidates.into_quarantined()))
+    }
+
+    /// Claims the locked candidate `task` into `claimed` if the lifecycle still finds it
+    /// claimable; whether it did.
+    async fn claim_one(
+        &self,
+        txn: &impl InTransaction,
+        task: StoredTask,
+        lease_ttl: LeaseTtl,
+        now: DateTime<Utc>,
+        claimed: &mut Vec<StoredTask>,
+    ) -> Result<bool> {
+        let claim = TaskEvent::Claim { lease_ttl };
+        let instance = self.instance.as_str();
+        let applied = write_transition(txn, task, &claim, now, |row| {
+            let started_at = row.started_at.unwrap_or(now);
+            row.claimed_by = Some(instance.to_owned());
+            row.processing_started_at = Some(now);
+            row.last_heartbeat_at = Some(now);
+            row.started_at = Some(started_at);
+            // A reclaimed task's last worker left its progress text behind, as a release would
+            // have cleared it.
+            row.status_text = None;
+            vec![
+                (task::Column::ClaimedBy, Expr::value(instance)),
+                (task::Column::ProcessingStartedAt, Expr::value(Some(now))),
+                (task::Column::LastHeartbeatAt, Expr::value(Some(now))),
+                (task::Column::StartedAt, Expr::value(Some(started_at))),
+                (
+                    task::Column::StatusText,
+                    Expr::value(Option::<String>::None),
+                ),
+            ]
+        })
+        .await?;
+        Ok(match applied {
+            Applied::Written { task, .. } => {
+                claimed.push(task);
+                true
+            }
+            Applied::Refused { .. } | Applied::Purged | Applied::Missing => false,
+        })
+    }
+}
+
+/// The lane's tasks: its namespace and kinds.
+fn of_lane(request: &LaneClaim<'_>) -> Condition {
+    Condition::all()
+        .add(task::Column::Namespace.eq(request.namespace.as_str()))
+        .add(task::Column::Kind.is_in(request.kinds.iter().copied()))
+}
+
+/// The statuses whose task a worker holds: with a live lease, they count against the quota.
+fn held_statuses() -> [&'static str; 2] {
+    [
+        status_str(TaskLifecycleState::Processing),
+        status_str(TaskLifecycleState::Canceling),
+    ]
+}
+
+/// The tasks a claim at `now` may take, as [`TaskState::next`](crate::TaskState::next) decides a
+/// `Claim`: queued and due, or held under a lease that ended (an imported held task without a
+/// lease counts as ended). A held task whose lease ends more than a day (the longest lease) from
+/// now is a candidate too, so it holds no cluster slot: decoding refuses a lease more than a day
+/// after `updated_at`, so the walk quarantines it unless `updated_at` is itself in the future.
+fn claimable(now: DateTime<Utc>) -> Condition {
+    Condition::any()
+        .add(
+            Condition::all()
+                .add(task::Column::Status.is_in([
+                    status_str(TaskLifecycleState::Pending),
+                    status_str(TaskLifecycleState::Retry),
+                ]))
+                .add(task::Column::NextRunAt.lte(now)),
+        )
+        .add(
+            Condition::all()
+                .add(task::Column::Status.is_in(held_statuses()))
+                .add(
+                    Condition::any()
+                        .add(task::Column::LeaseExpiresAt.lte(now))
+                        .add(task::Column::LeaseExpiresAt.is_null())
+                        .add(task::Column::LeaseExpiresAt.gt(latest_lease(now))),
+                ),
+        )
+}
+
+/// How many tasks this claim may take: the free local workers, and no more than the cluster
+/// quota leaves beside the `held` ones.
+fn available(request: &LaneClaim<'_>, held: u64) -> u32 {
+    let Some(cluster) = request.cluster else {
+        return request.local;
+    };
+    let held = u32::try_from(held).unwrap_or(u32::MAX);
+    request.local.min(cluster.get().saturating_sub(held))
+}

@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::node;
 use crate::lease::supervisor::{
-    RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
+    FencedWrite, RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseConfig, RuntimeLeaseFence,
 };
 
 const FAILED: &str = "runtime lease acquisition failed; retrying after the standby interval";
@@ -50,8 +50,8 @@ impl crate::lease::supervisor::RuntimeLeaseStore for Arc<FlakyStore> {
         }
     }
 
-    async fn renew(&self, _: &RuntimeLeaseFence, _: Duration) -> Result<bool, Unavailable> {
-        Ok(true)
+    async fn renew(&self, _: &RuntimeLeaseFence, _: Duration) -> Result<FencedWrite, Unavailable> {
+        Ok(FencedWrite::Applied)
     }
 
     async fn release(&self, _: &RuntimeLeaseFence) -> Result<(), Unavailable> {

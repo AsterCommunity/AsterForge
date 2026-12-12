@@ -154,25 +154,40 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 `LoginBackoff` 是产品登录入口（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth）显式调用的三步原语，不是中间件：
 
 ```rust
-use aster_forge_auth::credentials::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
+use aster_forge_auth::credentials::{
+    AttemptBucket, DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY, DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+    DEFAULT_LOGIN_BACKOFF_THRESHOLD, DEFAULT_LOGIN_BACKOFF_WINDOW, LoginBackoff,
+    LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
+};
+use aster_forge_cache::GcraFallback;
 
 // 启动时构建一次，clone 后共享；rate limiting 关闭时用 LoginBackoff::disabled()。
 // time_source：进程唯一的 Arc<dyn TimeSource>，与 aster_forge_db::clock::Clock::new 用的是同一个（#443）。
 // 命名空间是反向域名（ReverseDns），共用同一个命名空间的入口共用退避桶。
+// limiter：产品唯一的 GcraLimiter（建在同一个 cache 上），放每个标识符的尝试桶（#733）。
+// 策略没有默认值，产品选每一个值：两个产品的退避时间表是 DEFAULT_LOGIN_BACKOFF_* 常量，
+// 尝试桶用自己 [rate_limit] 的 auth tier，Redis 故障时选可用性（Local）。
+let policy = LoginBackoffPolicy::new(
+    DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+    DEFAULT_LOGIN_BACKOFF_WINDOW,
+    DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+    DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+    AttemptBucket { limit: cfg.rate_limit.auth, fallback: GcraFallback::Local },
+)?;
 let backoff = LoginBackoff::new(
     cache,
+    limiter.clone(),
     ReverseDns::new("com.example.product.login"),
-    LoginBackoffPolicy::default(),
+    policy,
     time_source.clone(),
 );
 
-// 请求里：来源必须与 IP 限流器同一套可信代理解析。
-let source = aster_forge_middleware::client_ip::actix::real_ip_from_headers(
-    req.headers(), peer_ip, &trusted_proxies);
+// 请求里：来源是客户端地址中间件解析好的 ClientAddress（与 IP 限流同一个，#735），原样传入。
+let client: ClientAddress = *client; // client: web::ReqData<aster_forge_utils::net::ClientAddress>
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
 let identifier = aster_forge_validation::identity::login::LoginIdentifier::parse(input, &USERNAMES)?;
-let key = LoginBackoffKey::new(&identifier, source);
+let key = LoginBackoffKey::new(&identifier, client);
 if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&key).await {
     return product_429(retry_after_seconds); // 状态码、Retry-After、错误码由产品决定
 }
@@ -184,16 +199,22 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 - 桶 = 产品解析出的标识符（密封 trait `CredentialIdentifier`，只有下面两种）+ 来源，原始字符串拿不到 key，解析失败的输入也拿不到：
   - `LoginIdentifier` 用规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶。
-  - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
-- 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。`LoginBackoffPolicy::new(threshold, window, initial, max)` 可调：各值的范围在类型里（`BackoffThreshold`、`BackoffSeconds`），最大延迟小于初始延迟或超过初始延迟 2^16 倍时返回 `AuthError::InvalidPolicy`。`BackoffSeconds` 不超过 30 天，保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
+  - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（crate 私有的 `login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
+- 策略：`LoginBackoffPolicy` 没有 `Default`，产品用 `LoginBackoffPolicy::new(threshold, window, initial, max, AttemptBucket)` 选每一个值。两个产品共用的时间表是 `DEFAULT_LOGIN_BACKOFF_*` 四个常量：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。各值的范围在类型里（`BackoffThreshold`、`BackoffSeconds`），最大延迟小于初始延迟或超过初始延迟 2^16 倍时返回 `AuthError::InvalidPolicy`。`BackoffSeconds` 不超过 30 天，保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::TimeSource>`（`LoginBackoff::new` 的最后一个参数，整秒；#443 起没有自带系统时钟的构造函数）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
 - 什么算失败由产品决定：未知标识符必须与密码错误同样记录，否则退避会暴露账号是否存在；密码正确就 `record_success`，即使随后账号策略拒绝登录，账号主人也不会被推入退避。用户名与邮箱是不同的桶，原语不合并标识符（合并会泄露邮箱与用户名的对应关系）。
 - `record_success` 只清除这个标识符 + 来源的桶，同一标识符的其他来源保持不变：它们不会延迟账号主人所在的来源，而清除它们等于在主人每次登录时给攻击者重置预算。
 
-**保证**：单个来源对单个标识符被逐步放慢；任何来源都无法把账号主人从其他来源锁在外面。从大量来源对同一标识符的喷洒只按来源受限，由产品的密码哈希成本（Argon2）、验证码、令牌桶和 passkey 兜底。
+**保证**：单个来源对单个标识符被逐步放慢；任何来源都无法把账号主人从其他来源锁在外面。从大量来源对同一标识符的喷洒由这个标识符的尝试桶限制（见下）。
 
-**存储与并发**：状态经 `aster_forge_cache` 存放，Redis 下多实例共享。每个桶至多 4 个 key、通常 3 个：每个存活 epoch 一个计数器（`CacheBackend::increment` 原子加一，TTL 为两个窗口，只在创建时设置），加一个保存退避截止时间的 key（TTL 为退避时长）。`check` 只读截止时间这一个 key。`record_failure` 做一次 increment、读取前一和下一 epoch 的计数器（下一 epoch 让时钟偏慢的实例或跨边界回拨的时钟也能数到“未来”写入的失败），触发退避时再写一次截止时间。并发失败全部被精确计数（每次 increment 看到不同的值）。截止时间是普通写入：同一来源的并发失败竞争时，留下的是最后写入的那个（可能是较短的退避），但计数是精确的，下一次失败按正确的级别继续升级；这类竞争需要多个尝试都在任何一个被记录前通过 `check`，是检查与记录分离的固有竞争，由产品的令牌桶和 IP 限流兜底。`record_success` 一次 `delete_many` 删除三个计数器和截止时间。策略校验把阈值限制在 `MAX_LOGIN_BACKOFF_THRESHOLD`（16）以内、上限相对初始延迟最多翻倍 `MAX_LOGIN_BACKOFF_DOUBLINGS`（16）次、窗口和最大延迟不超过 30 天。
+**每个标识符的尝试桶（#733）**：`CredentialVerifier::verify` 对退避放行的每次尝试（不论结果，成功登录也算），先从这个标识符的尝试桶取一次，再看密码、做 lookup 或哈希。桶是 `LoginBackoff::new` 收到的产品 `GcraLimiter` 上的 GCRA 桶，按标识符（与退避桶相同的规范形式或命名空间 + 原样值，不含来源）的 SHA-256 命名，所有来源共用；容量和速率是策略的 `AttemptBucket::limit`（`GcraLimitConfig`，产品的 `[rate_limit]` auth tier，加载时校验）。桶空时 `verify` 返回 `Backoff { retry_after_seconds }`（到下一次放行的整秒数，向上取整），不 lookup、不哈希、不记录；`verify` 的 DEBUG 事件用 `cause`（`source_backoff` / `attempt_bucket`）说明是哪个限制回答的。桶被取空时每个进程最多每分钟记一条 `WARN`，带上距上一条以来被拒的次数（`refusals`），其余是 `DEBUG`；不写标识符、不写缓存（攻击者控制被拒的频率，写缓存会在攻击时放大负载），运维能看到分布式锁定。被退避拒绝的尝试不取桶，所以一个处于退避的来源掏不空别的来源的桶。共享 Redis 上所有实例共用一个桶；memory 后端每个实例各有一个桶，N 个实例最多放行 N 倍。
+
+代价由账号主人承担，这是接受的（47，2026-12-12）：许多来源一起（或一个来源按补充速率、又不进入自己的退避），可以在攻击持续期间让这个标识符的密码登录一直被拒绝，每次被拒最多等一个补充间隔。主人仍然可以用另一个标识符（用户名或邮箱）、passkey、外部登录和已经打开的会话进来。跳过尝试桶的可信网段见 #745。
+
+Redis 不可用时由 `AttemptBucket::fallback` 决定，产品选，Forge 不给默认值：`GcraFallback::Local`（两个产品的选择，可用性优先）按各实例的本地桶决定，故障期间猜测预算乘以实例数；`GcraFallback::Refuse`（严格）在故障期间拒绝所有密码登录，直到 Redis 恢复。缓存给不出决定时拒绝一个补充间隔：`Refuse` 下的故障、时钟超出 GCRA 范围、Redis 命令错误第一次记 `WARN`、之后 `DEBUG`、恢复时 `INFO`（`FailureEdge`）；memory 桶表满由缓存自己记录和计数。`LoginBackoff::disabled()` 不取桶。只有 `verify` 取桶，没有给产品单独调用的入口。
+
+**存储与并发**：状态经 `aster_forge_cache` 存放，Redis 下多实例共享。每个桶至多 4 个 key、通常 3 个：每个存活 epoch 一个计数器（`CacheBackend::increment` 原子加一，TTL 为两个窗口，只在创建时设置），加一个保存退避截止时间的 key（TTL 为退避时长）。`check` 只读截止时间这一个 key。`record_failure` 做一次 increment、读取前一和下一 epoch 的计数器（下一 epoch 让时钟偏慢的实例或跨边界回拨的时钟也能数到“未来”写入的失败），触发退避时再写一次截止时间。并发失败全部被精确计数（每次 increment 看到不同的值）。截止时间是普通写入：同一来源的并发失败竞争时，留下的是最后写入的那个（可能是较短的退避），但计数是精确的，下一次失败按正确的级别继续升级；这类竞争需要多个尝试都在任何一个被记录前通过 `check`，是检查与记录分离的固有竞争，由标识符的尝试桶和 IP 限流兜底。`record_success` 一次 `delete_many` 删除三个计数器和截止时间。策略校验把阈值限制在 `MAX_LOGIN_BACKOFF_THRESHOLD`（16）以内、上限相对初始延迟最多翻倍 `MAX_LOGIN_BACKOFF_DOUBLINGS`（16）次、窗口和最大延迟不超过 30 天。
 
 **关闭**：`LoginBackoff::disabled()` 永远放行且不写缓存；不存储数据的 no-op 缓存同样永远放行。时钟早于 Unix epoch 时放行；每个 `LoginBackoff`（含其克隆）只记一次 `WARN`，之后记 `DEBUG`。
 
@@ -214,8 +235,8 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
 let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernamePolicy::ASCII_4_TO_16).await?;
 
-// 请求里：source 是经可信代理规则解析出的真实客户端 IP（aster_forge_middleware::client_ip）。
-let attempt = CredentialAttempt { identifier, password, source: real_client_ip };
+// 请求里：source 是请求的 ClientAddress（aster_forge_middleware::client_ip），不是 IpAddr。
+let attempt = CredentialAttempt { identifier, password, source: *client };
 match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_key())).await? {
     CredentialOutcome::Accepted(verified) => {
         // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；
@@ -228,7 +249,7 @@ match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_
 }
 ```
 
-- **顺序**：(1) 提交的标识符由 verifier 的 `IdentifierParser` 解析：`UsernamePolicy`（产品唯一的那一个）解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名），产品的精确解析器解析为 `ExactIdentifier`；(2) 用解析出的标识符 + 来源检查 `LoginBackoff`，被退避的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
+- **顺序**：(1) 提交的标识符由 verifier 的 `IdentifierParser` 解析：`UsernamePolicy`（产品唯一的那一个）解析为 `LoginIdentifier`（含 `@` 按邮箱，否则按用户名），产品的精确解析器解析为 `ExactIdentifier`；(2) 用解析出的标识符 + 来源检查 `LoginBackoff`，再从这个标识符的尝试桶取一次，被退避或桶空的尝试不 lookup、不哈希、不记录；(3) 调用产品 lookup；(4) 排队取得**一个**哈希许可，完成一次密码验证（没有账号、账号没有本地密码或存储的 hash 不可用时对 dummy hash 验证，dummy 在构造时用同一个 `PasswordHashRuntime` 的策略哈希随机值生成）；(5) 验证完成后再次检查退避：并发突发中的尝试如果在等待哈希预算期间桶已进入退避，返回 `Backoff` 而不是这次校验的结果，也不记录；(6) 账号只在 `Accepted` 中交还给产品，账号状态在密码匹配之前不可观察。
 - **第二次检查是事后约束**：在第一次失败被记录前全部完成第二次检查的并发请求仍各自得到结果。需要严格上限时，按桶串行处理（例如在账号行锁内）。
 - **工作量**：空的、超长的或无法解析的标识符（默认上限 512 字节，`CredentialLimits` 可调，含边界）不检查退避、不 lookup、不哈希、不记录：没有任何账号能匹配它，能否解析只取决于公开规则而不取决于已存账号，所以快速拒绝不泄露信息，也不需要为它单独开一个退避桶。退避时什么都不做。空的或超长的密码（默认 1024 字节）不 lookup、不哈希，记录一次失败。其他所有情况（未知账号、无本地密码、不可用的 hash、密码错或对）恰好排队取得一个哈希许可，使用排队语义，不用 `try_verify_password`。
 - **记录**：已解析标识符的每个拒绝恰好记录一次失败，包括未知账号；接受记录成功（在产品的状态检查之前）。密码正确后的状态拒绝不记录失败。
@@ -659,7 +680,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - **状态**：重置寄给待激活、未核实、已假定、已证明的账号；激活邮件只寄给待激活的账号；停用、没有 profile、不被接纳、额度用完、已经不叫这个名字的都不寄。
 - **会丢什么**：队列满时的请求、重试后被丢弃的请求、超过投递时限的请求、进程被杀时排着的请求。它们都没写任何东西，也没占额度，用户再申请一次即可。注册的邮件在注册事务提交之后才入队，丢了（worker 没在运行、队列满、投递前进程崩溃）时分两种：地址空闲时，账号停在待激活、没收到邮件，在注册窗口内用"重新发送激活邮件"恢复；地址已被占用时没有账号，只有名字的保留，给地址主人的通知就不会再寄出，"重新发送激活邮件"也找不到它（地址主人登录或重置密码不受影响）。
 - **配置**：`FlowStores::connect(&ready, TokenKeys, CooldownKey, RuntimeId, &AuditLogStore, SecondFactors)` 从同一个 `ForgeReady` 连账号、链接、额度、发件箱、审计五个 store 和第二因子（`SecondFactors::Mfa(MfaStore)`，或没有第二因子表的产品用 `SecondFactors::None(NoSecondFactors)`，后者在库里有第二因子表时启动就拒绝），flows 自己开的事务和这些 store 不可能落在两个库上；接收产品事务的入口（`register_in`、`administer_in` 等）不检查事务属于哪个库，产品要在同一个 `ready` 的库上开这些事务；`RuntimeId` 是发件箱 store 的进程标识（投递只插行）。审计 store 传产品已经建好的那一个（它的 `AuditWriter` 用的那个）：flows 用它的 handles 在 `ready` 上重新连接，所以缺审计表时启动就被拒绝（`StoreNotReady`），审计行总落在 flows 事务所在的库里（#606）。产品的那个审计 store 也应从同一个 `ready` 连出来，这样 writer 和 flows 记进同一个库；这一点只写在文档里，不做检查。产品的迁移要带上账号、验证、`aster_forge_mail` 和 `aster_forge_audit` 的迁移集。`FlowPolicy::new(usernames, PasswordSignIn, reset, activation, address_taken_notices)`，每个流程一个 `MailPolicy::new(lifetime, new_links, repeats)`，最后一个是地址被占用通知的额度（`Allowance`）；`with_delivery_deadline` 设投递时限（1–60 秒，默认 10 秒），激活和清理未激活账号的每个事务也受它限制；`with_registration_window` 设注册窗口（默认一天）；`AccountFlows::set_policy` 运行时替换，策略的每一部分从下一个请求（注册、投递）起生效，已经排队的重置在密码登录关闭后被丢弃，签发时写进行里的值（链接的过期时间、`registration_expires_at`）不变。用途是 Forge 的 `PASSWORD_RESET`、`ACTIVATION`、`ADDRESS_TAKEN_NOTICE`。
-- **hook**（`AccountHooks`，没有默认实现，出错整个事务回滚；每个异步 hook 在产品的 impl 里都能直接写成 `async fn`，签名只出现具体的阶段类型，从不出现锁序泛型，#690）：`lock_profile_in`、`admits_in`（异步，`Account` 阶段，在事务里读产品自己的行）；`may_administer_in`（异步，`Account` 阶段，见下面的管理员操作）；`may_delete_in`、`may_release_name_in`（异步，`Account` 阶段，删除账号和释放名字的判断，见"删除账号"）；`admits_new_address_in`（异步，`Account` 阶段，改邮箱时产品的地址策略）；`account_recovered_in`（异步，`Identity` 阶段，每次重置后产品清掉自己的待办）；`email_code_factor_in`（异步，`Flow` 阶段，feature `mfa`：邮件验证码是不是这个账号的第二因子）；`account_deleted_in`（异步，`Identity` 阶段，删除账号时关掉公开访问、插入清理任务）；`flow_mail(&FlowMail, &Context) -> MailOutboxCreate`（`FlowMail::Link(LinkMail)`、`FlowMail::AddressTaken(NoticeMail)`、重置完成或设临时密码后的 `FlowMail::PasswordChanged(NoticeMail)`，移除第二因子后的 `FlowMail::SecondFactorRemoved(NoticeMail)`，改邮箱时给被占用地址主人的 `FlowMail::AddressInUse(AddressNotice)` 和给旧地址的 `FlowMail::EmailChanged(AddressNotice)`；`FlowMail::recipient()` 是收件地址，Forge 照它填）、`flow_audit(&FlowAudit, &Context) -> Option<AuditLogCreate>`（`FlowAudit::event()` 是 `AccountEvent`：寄出的链接、地址被占用的通知、激活、被拒绝的激活、错误密码、密码已重置、凭据已移除、被拒绝的重置、管理员变更 `Administered(action)` 和被拒绝的管理员变更 `AdministrationRefused(action)`；`FlowAudit::actor()` 是操作者；`FlowAudit::account()` 是 `AuditedAccount::{Live, Deleted}`，两者都有 `id()`、`public_id()`，只有释放已删除账号的名字时是 `Deleted`）：同步，不拿事务，只组行；产品按自己的审计范围配置（总开关和动作掩码）拒绝记录时返回 `None`，Forge 不写审计行、事务照常进行，这是返回 `None` 的唯一理由。幂等键用 `idempotency_key()`，每封信、每条审计 Forge 都新生成一个，重发的链接也是单独一封信、一条审计。信的 `supersede` 由 Forge 覆盖（#149），产品在钩子里写什么都不生效：链接和地址被占用的通知是 `MailSupersede::Unsent`，同一流程发给同一账号的新信取代还没发出的旧信；变更通知（密码已修改、第二因子已移除）是 `Never`，每一封报告一次变更。收件地址由 Forge 填成锁下读到的账号地址。在事务里写的 hook 只有两个，都是异步、拿事务，因为只有产品知道自己的行：`remove_unactivated_in`（`Account` 阶段）在删除未激活账号前删掉或解除指向账号的行；`remove_credentials_in`（`Identity` 阶段，锁序的最后一段）在未证明地址的账号重置密码时删掉不用登录就能进来的东西（产品自己的会话类凭据、passkey、应用或 WebDAV 密码，以及用 `aster_forge_external_auth` 的 `delete_account_in` 删外部身份），第二因子保留。`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
+- **hook**（`AccountHooks`，没有默认实现，出错整个事务回滚；每个异步 hook 在产品的 impl 里都能直接写成 `async fn`，签名只出现具体的阶段类型，从不出现锁序泛型，#690）：`lock_profile_in`、`admits_in`（异步，`Account` 阶段，在事务里读产品自己的行）；`may_administer_in(txn: TransactionRef, AdminActor, AdminRequest)`（异步，只给产品自己 SQL 用的事务，管理员的每一种请求都问它一次：建号、变更、删除、释放名字，见下面的管理员操作和"删除账号"，#721）；`admits_new_address_in`（异步，`Account` 阶段，改邮箱时产品的地址策略）；`account_recovered_in`（异步，`Identity` 阶段，每次重置后产品清掉自己的待办）；`email_code_factor_in`（异步，`Flow` 阶段，feature `mfa`：邮件验证码是不是这个账号的第二因子）；`account_deleted_in`（异步，`Identity` 阶段，删除账号时关掉公开访问、插入清理任务）；`flow_mail(&FlowMail, &Context) -> MailOutboxCreate`（`FlowMail::Link(LinkMail)`、`FlowMail::AddressTaken(NoticeMail)`、重置完成或设临时密码后的 `FlowMail::PasswordChanged(NoticeMail)`，移除第二因子后的 `FlowMail::SecondFactorRemoved(NoticeMail)`，改邮箱时给被占用地址主人的 `FlowMail::AddressInUse(AddressNotice)` 和给旧地址的 `FlowMail::EmailChanged(AddressNotice)`；`FlowMail::recipient()` 是收件地址，Forge 照它填）、`flow_audit(&FlowAudit, &Context) -> Option<AuditLogCreate>`（`FlowAudit::event()` 是 `AccountEvent`：寄出的链接、地址被占用的通知、激活、被拒绝的激活、错误密码、密码已重置、凭据已移除、被拒绝的重置、管理员变更 `Administered(action)` 和被拒绝的管理员变更 `AdministrationRefused(action)`；`FlowAudit::actor()` 是操作者；`FlowAudit::account()` 是 `AuditedAccount::{Live, Deleted, NotCreated}`，`id()` 在前两者是账号 id、被拒的建号（`NotCreated`）是 `None`，只有释放已删除账号的名字时是 `Deleted`）：同步，不拿事务，只组行；产品按自己的审计范围配置（总开关和动作掩码）拒绝记录时返回 `None`，Forge 不写审计行、事务照常进行，这是返回 `None` 的唯一理由。幂等键用 `idempotency_key()`，每封信、每条审计 Forge 都新生成一个，重发的链接也是单独一封信、一条审计。信的 `supersede` 由 Forge 覆盖（#149），产品在钩子里写什么都不生效：链接和地址被占用的通知是 `MailSupersede::Unsent`，同一流程发给同一账号的新信取代还没发出的旧信；变更通知（密码已修改、第二因子已移除）是 `Never`，每一封报告一次变更。收件地址由 Forge 填成锁下读到的账号地址。在事务里写的 hook 只有两个，都是异步、拿事务，因为只有产品知道自己的行：`remove_unactivated_in`（`Account` 阶段）在删除未激活账号前删掉或解除指向账号的行；`remove_credentials_in`（`Identity` 阶段，锁序的最后一段）在未证明地址的账号重置密码时删掉不用登录就能进来的东西（产品自己的会话类凭据、passkey、应用或 WebDAV 密码，以及用 `aster_forge_external_auth` 的 `delete_account_in` 删外部身份），第二因子保留。`is_retryable`。`MailFlow` 不是 `non_exhaustive`：产品的 match 覆盖每个流程，加流程时是编译错误而不是套错模板。
 
 ### 注册与激活（`flows`）
 
@@ -690,7 +711,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 ### 管理员操作（`flows`）
 
 - **唯一入口**：`AccountFlows::administer_in(held, &[AdminChange], ctx)`，一批变更全有或全无（47，2026-12-10）：产品原来一次请求改多个字段（Drive 和 Ygg 的管理员 PATCH），现在一次调用。`held` 来自 `AccountStore::lock_for_admin`（操作者和目标按 id 顺序加锁，操作者的会话在锁下判断；产品为这批变更选 recency，比如含临时密码时用 `Recent`），在产品自己的事务里执行，由产品提交。同一种变更出现两次，或停用和临时密码同在一批，在做任何事之前就拒绝（`FlowError::ConflictingChanges`，产品的 bug）。先对每项变更问 `may_administer_in`，有一项被拒就整批拒绝；然后按固定顺序（状态、激活、改名、改邮箱、临时密码、是否要求改密码 `PasswordChange`、第二因子、结束会话）在任何写入之前做完所有检查，每项检查读的是前面变更之后的账号（所以同一批里可以先激活再改名），被拒、名字被占用或待激活时什么都不写；最后按这个顺序写入，会话版本只加一次，每项变更各自写通知和审计。返回 `Administered`：锁推进到锁序的最后一段、整批的结果（`AdminOutcome::{Done, NothingToDo, UsernameTaken, AwaitsActivation, Refused}`）、写入了哪些变更（`done()`）、是否写了通知邮件（`mailed()` 为真时，产品在提交之后唤醒发件箱 consumer）。产品自己的列（角色、配额）在同一把锁下写，只在结果不是拒绝时写；Drive 的"不能把最后一个管理员降级"不是 `AdminChange`，也在这里、同一把锁下判断。没有别的公开写入口。
-- **产品的决定**：`may_administer_in(txn, actor, target, &change)`（异步，`Account` 阶段，没有默认实现）在锁下读角色，并做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额。`actor` 是操作者的账号 id，服务器命令行是 `None`。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `Permission::Refused`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
+- **产品的决定**：`may_administer_in(txn, actor, request)`（异步，没有默认实现，#721：一个 hook 代替原来的三个）对管理员的每一种请求问一次：`AdminRequest::{Create { new }, Change { target, change }, Delete { target }, ReleaseName { target }}`，产品用一个 `match` 写一次自己的规则。它在操作者的锁下运行（会话已在锁下判断过；命令行没有锁），变更、删除和释放名字时也在目标的锁下（两者按 id 升序）。`txn` 是 `TransactionRef`，只给产品自己的 SQL：按 id 读操作者和目标的 profile 行（角色），按 id 升序加锁，做产品自己的守卫：最后一个有效管理员（管理员哨兵锁，再加锁计数）、团队、配额；账号行只经 `AccountStore` 的普通读（`find_many_in`）读，不加锁。`actor` 是 `AdminActor::{Account(id), Offline}`（服务器命令行是 `Offline`）。每项变更在任何写入之前各问一次，`target` 是加锁时的账号，不是批里前面变更之后的样子。批里任何一项返回 `Permission::Refused`，整批拒绝：每个被拒的变更记一条 `AdministrationRefused(action)` 审计，其他什么都不写。两个产品原来按 `id == 1` 特判，改由这个 hook 判断。
 - **各项变更**：
   - `PasswordChange(PasswordChangeDue::Required)`：设"必须改密码"并让会话版本加一，所有会话结束（47，2026-12-09）；新会话限制为 `MustChangePassword`，只有 `PasswordChangeProof` 能用，启动器拿不到 bearer 会话。已经要求改密码时照样写一次、照样结束会话。
   - `PasswordChange(PasswordChangeDue::Waived)`：管理员免除改密码（47，2026-12-12，#720：无条件，是管理员的决定，不是 Forge 的）。要求改密码时清掉标记、会话版本加一，所有会话结束，下一个会话不再受改密码限制（复查到期时仍受复查限制 `ReviewAccess`）；密码本身不动（没有密码的账号仍然没有）。没有要求时 `NothingToDo`，什么都不写。紧跟在 `TemporaryPassword` 之后（同一批或下一批）也照样免除：临时密码继续有效、登录不受改密码限制；复查到期时同一批的临时密码结束复查，于是登录不受任何限制。这是预期行为（47）；不想要的产品在 `may_administer_in` 里看到 `target.access_review_due()` 时拒绝这项免除。审计是自己的 `admin_password_change_waived`，不寄信。产品的 `may_administer_in` 照样能拒绝它（比如只让部分管理员免除）。两者是同一种变更（一批里只能出现一次，`AdminAction` 分成 `RequirePasswordChange` 和 `WaivePasswordChange`）；产品把 PATCH 的 `must_change_password: Option<bool>` 映射成这一个变更。
@@ -702,15 +723,15 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
   - `Rename(&Username)`：和注册一样先认领新名字（保留也算），再用加锁的读确认别的账号（包括已删除的）没在用，所以 MySQL 不会读到事务快照里的旧状态；占用时回答 `UsernameTaken`。旧名字从提交起空出，但窗口内激活的账号的保留还在，要到窗口结束才空出。窗口内的待激活账号不改名（它的名字被保留到窗口结束），回答 `AwaitsActivation`，同一批里先 `Activate` 就可以改。
   - `Email(&NormalizedEmail)`（K6）：先用加锁的读确认别的存活账号没在用这个地址，在用时回答 `AdminOutcome::EmailTaken`，什么都不写；否则写新地址，状态变成已假定（`Assumed`：管理员可以免掉证明，不能代为证明；待激活的保持原状），清掉待确认的改邮箱，会话版本加一，结束重置链接和改邮箱链接，给旧地址寄 `FlowMail::EmailChanged` 通知。检查和写入之间被别人抢先写进这个地址（唯一索引拒绝）时整批回滚，回答 `FlowError::AddressTakenMeanwhile`。
 - **审计**：每项成功的变更记一条 `Administered(action)`（`AdminAction::as_str`，例如 `admin_temporary_password_set`），`FlowAudit::actor()` 是操作者。
-- **建号**（#709）：`AccountFlows::create_account_in(auth, &Actor, NewAccount { username, email, password, must_change_password }, Recency, ctx) -> Created`，是管理员和服务器命令行建号的唯一入口，在产品的事务里执行，由产品提交。密码登录关闭时在做任何事之前拒绝（`FlowError::Disabled`，和 `register_in` 一样）。然后锁操作者并在锁下判断它的会话（和 `lock_for_admin` 一样，登录要多新由产品传入的 `Recency` 决定：建号设置一个管理员知道的密码，和临时密码同一类风险，路由一般要 `Recent`；会话已结束或不够新回答 `Created::SignInAgain`，什么都不写）；`Actor::Offline` 是服务器命令行（首个管理员、恢复），能访问服务器的数据库就是授权，和删除、管理员变更里的 `Actor::Offline` 一样。新账号的 id 通常比操作者大，但 PostgreSQL 落后的序列或插入换新键重试可能让它更小；这无害：新行是本事务自己的插入，提交前别的事务拿不到它。建号在操作者的锁下真正会等的是锁序之外的两样：新名字的保留，以及插入被拒后对占着名字或地址的账号加的共享锁；那个账号的 id 可能更小、被一个正在等操作者的事务锁着（比如对两者的 `lock_for_admin`），这时由数据库打破环，一方得到可重试的错误（见“账号与锁序”里的“锁序之外的等待”）。接着经 `lifecycle::next` 从 `Absent` 决定 `Event::Create`（唯一的写入是插入：名字或地址被占由插入回答，不先读），认领名字、插入账号（`UsernameTaken`、`EmailTaken`），再由执行器记 `CreatedByAdministrator`（`admin_created`，`FlowAudit::actor()` 是操作者，命令行是 `None`），核对新账号就是 `next` 给的状态（`active`、`Assumed`、密码 `Set` 或要求修改时 `Temporary`）。返回的 `Created::Held` 锁在锁序最后一段，产品用它的 `auth().transaction()` 在同一个事务里写自己的行（profile、角色）。**谁能建号是产品的规则**，由产品的路由在调用之前判断（管理员角色），没有 hook：两个产品都没有锁下才能判断的建号规则（Ygg 的 `may_administer_in` 不看操作者，Drive 的管理员建号没有规则），按“没有调用点的 API 不加”不提供。
+- **建号**（#709）：`AccountFlows::create_account_in(auth, &Actor, NewAccount { username, email, password, must_change_password }, Recency, ctx) -> Created`，是管理员和服务器命令行建号的唯一入口，在产品的事务里执行，由产品提交。密码登录关闭时在做任何事之前拒绝（`FlowError::Disabled`，和 `register_in` 一样）。然后锁操作者并在锁下判断它的会话（和 `lock_for_admin` 一样，登录要多新由产品传入的 `Recency` 决定：建号设置一个管理员知道的密码，和临时密码同一类风险，路由一般要 `Recent`；会话已结束或不够新回答 `Created::SignInAgain`，什么都不写）；`Actor::Offline` 是服务器命令行（首个管理员、恢复），能访问服务器的数据库就是授权，和删除、管理员变更里的 `Actor::Offline` 一样。新账号的 id 通常比操作者大，但 PostgreSQL 落后的序列或插入换新键重试可能让它更小；这无害：新行是本事务自己的插入，提交前别的事务拿不到它。建号在操作者的锁下真正会等的是锁序之外的两样：新名字的保留，以及插入被拒后对占着名字或地址的账号加的共享锁；那个账号的 id 可能更小、被一个正在等操作者的事务锁着（比如对两者的 `lock_for_admin`），这时由数据库打破环，一方得到可重试的错误（见“账号与锁序”里的“锁序之外的等待”）。接着经 `lifecycle::next` 从 `Absent` 决定 `Event::Create`（唯一的写入是插入：名字或地址被占由插入回答，不先读），认领名字、插入账号（`UsernameTaken`、`EmailTaken`），再由执行器记 `Administered(AdminAction::Create)`（`admin_created`，`FlowAudit::actor()` 是操作者，命令行是 `None`），核对新账号就是 `next` 给的状态（`active`、`Assumed`、密码 `Set` 或要求修改时 `Temporary`）。返回的 `Created::Held` 锁在锁序最后一段，产品用它的 `auth().transaction()` 在同一个事务里写自己的行（profile、角色）。**谁能建号是产品的规则**，由产品唯一的管理员 hook 决定（#721，47 批准）：在操作者的锁下、认领名字之前问 `may_administer_in(txn, actor, AdminRequest::Create { new })`；拒绝回答 `Created::Refused`，记 `AdministrationRefused(AdminAction::Create)`（`admin_created_refused`），审计的账号是 `AuditedAccount::NotCreated(&NewAccount)`（没有 id，`id()` 是 `None`，产品用用户名命名它），别的什么都不写，名字也不认领。审计写在产品的事务里，只有产品提交才留下：先提交，再回答拒绝（`403`），和管理员变更被拒时一样。
 - **不在这里**："重置登录方式"放在 K9（预建账号）。
 
 #### 删除账号（`flows`，设计 §2.9 两步删除）
 
-- **第一步，一个短事务**：`AccountFlows::delete_account_in(held, NameAfterDeletion::{Reserve, Release}, ctx) -> AccountDeletion::{Deleted(DeletedAccount), Refused}`，`held` 来自 `lock_for_admin`；删除是自己的入口，不在 `administer_in` 的批里。产品先由 `may_delete_in(txn, actor, target)` 判断（最后一个管理员、管理员不能被删），拒绝时只记 `AdministrationRefused(Delete)` 审计。然后按锁序：账号阶段删掉它的会话和 pending sign-in；`Mfa` 删 TOTP 和恢复码；`Cooldown` 删它的发送名额（地址的名额属于地址，留着）；`Token` 删它所有用途的链接和验证码（未用的重置链接随之失效）；`Identity` 先跑 `remove_credentials_in`（产品的凭据，外部身份和指向它的待定链接提议用 `ExternalIdentityStore::delete_account_in`），再跑 `account_deleted_in(txn, account)`；记 `Administered(Delete)` 审计（`AuditedAccount::Live`，删除前的账号：记下删的是谁）；最后把账号行标记为已删除（地址、地址状态、证明时间、待改地址、hash 清空，状态 `disabled`，必须改密码、注册窗口、访问复查清掉，`deleted_at`），名字保留（`Reserve`）或立即释放成 `~<id>`（`Release`）。不寄信。返回的是剩下的 `DeletedAccount`，不再交出存活账号的锁，所以之后的写入读不到一个看起来还活着的账号。
+- **第一步，一个短事务**：`AccountFlows::delete_account_in(held, NameAfterDeletion::{Reserve, Release}, ctx) -> AccountDeletion::{Deleted(DeletedAccount), Refused}`，`held` 来自 `lock_for_admin`；删除是自己的入口，不在 `administer_in` 的批里。产品先由 `may_administer_in(txn, actor, AdminRequest::Delete { target })` 判断（最后一个管理员、管理员不能被删），拒绝时只记 `AdministrationRefused(Delete)` 审计。然后按锁序：账号阶段删掉它的会话和 pending sign-in；`Mfa` 删 TOTP 和恢复码；`Cooldown` 删它的发送名额（地址的名额属于地址，留着）；`Token` 删它所有用途的链接和验证码（未用的重置链接随之失效）；`Identity` 先跑 `remove_credentials_in`（产品的凭据，外部身份和指向它的待定链接提议用 `ExternalIdentityStore::delete_account_in`），再跑 `account_deleted_in(txn, account)`；记 `Administered(Delete)` 审计（`AuditedAccount::Live`，删除前的账号：记下删的是谁）；最后把账号行标记为已删除（地址、地址状态、证明时间、待改地址、hash 清空，状态 `disabled`，必须改密码、注册窗口、访问复查清掉，`deleted_at`），名字保留（`Reserve`）或立即释放成 `~<id>`（`Release`）。不寄信。返回的是剩下的 `DeletedAccount`，不再交出存活账号的锁，所以之后的写入读不到一个看起来还活着的账号。
 - **`account_deleted_in` 只做两件事**：关掉公开访问（Drive 的分享、Ygg 的公开材质 URL），插入产品的清理任务行。**不做内容工作**。产品自己的锁（例如 Drive 的命名空间守卫）在这里拿，排在账号锁之后。它在删除的事务里，所以任务行和 `deleted_at` 一起提交，或者都不提交；它出错整个删除回滚。
 - **第二步，产品的清理任务**：持久化的任务分批删内容，每批 `lock_deleted` 锁住已删除的账号（`DeletedHeld` 是唯一的证明，存活账号拿不到），最后删产品自己的 profile 行。Forge 的账号行永远留着，指向它的键（审计、作者）不会悬空。
-- **释放保留的名字**：`AccountFlows::release_deleted_name_in(held, ctx) -> NameRelease::{Released, AlreadyReleased, Refused}`，`held` 来自 `lock_deleted_for_admin(auth, &Actor, id, Recency)`（操作者和已删除的目标按 id 升序加锁，操作者的会话和 `lock_for_admin` 一样在锁下判断，存活或不存在的目标是 `NotDeleted`）。产品由 `may_release_name_in(txn, actor, &DeletedAccount)` 判断；释放把名字改成 `~<id>`（任何用户名策略都解析不了），记 `Administered(ReleaseName)` 审计（`AuditedAccount::Deleted`）；已经释放过的回答 `AlreadyReleased`，什么都不写。
+- **释放保留的名字**：`AccountFlows::release_deleted_name_in(held, ctx) -> NameRelease::{Released, AlreadyReleased, Refused}`，`held` 来自 `lock_deleted_for_admin(auth, &Actor, id, Recency)`（操作者和已删除的目标按 id 升序加锁，操作者的会话和 `lock_for_admin` 一样在锁下判断，存活或不存在的目标是 `NotDeleted`）。产品由 `may_administer_in(txn, actor, AdminRequest::ReleaseName { target })` 判断；释放把名字改成 `~<id>`（任何用户名策略都解析不了），记 `Administered(ReleaseName)` 审计（`AuditedAccount::Deleted`）；已经释放过的回答 `AlreadyReleased`，什么都不写。
 - **完整性**：测试读出所有 crate 的 schema 快照里的每一张表，每张都必须显式归类，没归类的新表直接失败：账号自己的数据（列出列和去向：会话、pending sign-in、TOTP、恢复码、链接和验证码（`subject`）、账号的发送名额（`subject_digest`）由第一步删除；外部身份由产品的 `remove_credentials_in` 经 `ExternalIdentityStore::delete_account_in` 删除；账号行本身标记保留；发件箱按地址记录投递、里面的链接已随 token 失效，保留）；把账号当作操作者引用的（审计日志的 `user_id`、`entity_id`，配置的 `updated_by`：历史，保留）；不含账号数据的（首个账号标记、用户名保留、外部登录流程和待定流程、运行时租约、定时任务）。归类里的列改名或删掉也会失败。
 - **不会自己删除或转交账号**：Forge 没有任何定时任务删除存活、停用或已删除的账号行，只有从未激活、过了注册窗口的账号会被 `delete_unactivated` 删除（见上）。id 和公开 id 不复用；已删除账号的地址可以注册新账号，得到的是新 id，旧账号保持已删除；保留的用户名只有管理员经 `release_deleted_name_in` 才释放。
 
@@ -814,7 +835,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。现在走 `next` 的是：管理员建号（`create_account_in`，从 `Absent` 出发，唯一的写入 `Write::Create` 是插入，由流程交给 store 的建号写入，之后的审计照常交给执行器）、管理员变更（`administer_in`）、删除账号（`delete_account_in`）、释放已删除账号的名字（`release_deleted_name_in`）、清理未激活账号（`delete_unactivated`）和完成访问复核（`AccountFlows::finish_access_review`，#689）；注册、激活、重置、改邮箱和外部登录还没接入，仍由各自的流程代码写（#676 第二部分）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
 
-测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；只有建号让账号从不存在变成存活，建出的账号可以登录、地址已假定、没有待办，唯一的写入是插入、唯一的审计是 `CreatedByAdministrator`；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话；写入和新状态一致；没有事件证明地址），不证明没接入 `next` 的流程。
+测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；只有建号让账号从不存在变成存活，建出的账号可以登录、地址已假定、没有待办，唯一的写入是插入、唯一的审计是 `Administered(Create)`，产品拒绝时只审计 `AdministrationRefused(Create)`；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话；写入和新状态一致；没有事件证明地址），不证明没接入 `next` 的流程。
 
 下表由 `next` 生成（`ASTER_FORGE_UPDATE_LIFECYCLE_TABLE=1` 重新生成；测试 `the_table_in_the_docs_is_the_code_s` 比对），不手写。表里的状态、事件和效果都是代码里的标识符，所以保留英文：每节是一个事件（事实已回答），每行是代码不区分的一组状态和它们得到的结果。
 
@@ -834,6 +855,15 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | State | Outcome |
 | --- | --- |
 | Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(must_change_password: true); audit admin_created |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Create, declined by the product
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: ProductRefused; audit admin_created_refused |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -1220,14 +1250,14 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O20 | 关闭密码登录之后的旧重置链接 | 防 | 锁前、锁下都从当前策略读开关：关闭时锁前就拒绝，什么都不写；在等锁期间才关闭的，锁下拒绝，只记一条 `ResetRefused` 审计。重新打开后仍有效的链接恢复可用 | `password_sign_in_off_refuses_the_reset`、`password_sign_in_off_meanwhile_refuses` |
 | O21 | 别人注册了你的地址：你重置后对方还能进来（判别对象：账号访问权，不是邮箱） | 防 | 每次重置（不论地址是否已证明）在同一事务的 Token 阶段删掉这个账号的其他所有链接和验证码，并清掉待确认的新地址：注册者事先留着的改邮箱链接失效，拿不回账号；会话版本加一；地址未证明的账号再由 `remove_credentials_in` 移除不用登录就能进来的东西（产品在其中清掉自己表里待确认的改动）；访问复查结束前 bearer 会话被拒绝。第二因子保留（只有管理员能移除） | `links_issued_before_a_reset_die_with_it`、`an_unproven_reset_removes_credentials`、bearer 测试 |
 | O22 | 同一条重置链接用两次 | 防 | 链接在写入之后消费，被别人先用掉则整体回滚 | `two_confirmations_of_one_link_reset_once` |
-| O23 | 管理员变更：操作者的会话已结束、已不能登录，或无权做这项变更 | 防 | `lock_for_admin` 在锁下判断操作者的会话（`SignInAgain`）；`may_administer_in` 在同一把锁下读角色；拒绝只记 `AdministrationRefused` 审计，不写别的。建号（#709）：`create_account_in` 同样在锁下判断操作者的会话，什么都不写就回答 `SignInAgain`；谁能建号由产品路由在调用前判断（没有 hook），密码登录关闭时拒绝，建号记 `CreatedByAdministrator` | `the_product_decides_and_the_actor_is_audited`、`a_refused_batch_writes_nothing`；`tests/accounts/admin.rs` 的 `an_administrator_is_judged_and_the_target_held`、`an_administrator_may_need_a_recent_sign_in`、`an_administrator_whose_sessions_end_while_waiting_signs_in_again`；建号：`the_administrator_is_judged_and_audited`、`the_product_chooses_the_recency_of_the_sign_in`、`password_sign_in_off_refuses_a_creation` |
+| O23 | 管理员变更或建号：操作者的会话已结束、已不能登录，或无权做这项变更、无权建号 | 防 | `lock_for_admin` 在锁下判断操作者的会话（`SignInAgain`）；`may_administer_in` 在同一把锁下读角色；拒绝只记 `AdministrationRefused` 审计，不写别的。建号（#709、#721）：`create_account_in` 同样在锁下判断操作者的会话，什么都不写就回答 `SignInAgain`；谁能建号由产品的 `may_administer_in`（`AdminRequest::Create`）在操作者的锁下、任何写入和认领名字之前判断，拒绝只记 `AdministrationRefused(Create)` 审计，不写别的；密码登录关闭时拒绝，建号记 `Administered(Create)` | `the_product_decides_and_the_actor_is_audited`、`a_refused_batch_writes_nothing`；`tests/accounts/admin.rs` 的 `an_administrator_is_judged_and_the_target_held`、`an_administrator_may_need_a_recent_sign_in`、`an_administrator_whose_sessions_end_while_waiting_signs_in_again`；建号：`the_product_decides_who_may_create`（含命令行被拒）、`the_command_line_creates_an_assumed_account`（命令行也问 hook）、`the_administrator_is_judged_and_audited`、`the_product_chooses_the_recency_of_the_sign_in`、`password_sign_in_off_refuses_a_creation` |
 | O24 | 设临时密码、停用之后，之前发出的重置链接 | 防 | 在同一个事务里结束账号的重置链接，重新启用后也不会复活。接受：设临时密码之前已经排队的重置请求仍可能在之后投递一条新链接；链接只寄到账号主人自己的邮箱，而且队列在各实例的进程内存里，跨实例清不掉 | `a_temporary_password_ends_the_reset_links`、`disabling_ends_the_reset_links` |
 | O25 | 要求改密码、设临时密码、移除第二因子之后仍在用的会话 | 防 | 会话版本加一，所有会话结束（`PasswordChange(Waived)` 也是）；要求改密码之后，新会话限制为 `MustChangePassword`，bearer 被拒 | `a_required_password_change_signs_out_everywhere`、`an_administrator_waives_a_password_change`、`removing_second_factors_ends_sessions` |
 | O26 | 改名改到被保留的名字，或别的账号（包括已删除的）用过的名字 | 防 | 和注册一样先认领名字（保留也算），再用加锁的读（MySQL 不读事务快照）确认没有账号用着，已删除账号的名字也算被占用；并发改成同一个名字，后一个等前一个提交后回答 `UsernameTaken`；窗口内的待激活账号不改名 | `a_rename_claims_the_name`（含已删除账号的名字）、`concurrent_renames_to_one_name_answer_taken`（PG、MySQL） |
 | O27 | 删除账号之后还能进来：旧会话、pending sign-in、第二因子、重置链接、发送名额、产品凭据、待定的外部链接提议 | 防 | 第一步在一个事务里按锁序删掉 Forge 的这些行，并跑产品的 `remove_credentials_in`（外部身份和提议经 `ExternalIdentityStore::delete_account_in`）；账号行清掉地址和 hash、状态停用。测试证明：每张表都显式归类，Forge 删除的那些表里不再有这个账号的行，别的账号的行不受影响。剩余：只校验签名、不查库的服务在 access token 过期前仍然接受它（见会话一节） | `every_table_is_classified`、`a_deletion_leaves_nothing_that_reaches_the_account`；external_auth `deletes_replace_the_cascades` |
 | O28 | 删除提交了但清理任务没记下（内容永远留着），或清理任务记下了但删除回滚 | 防 | `account_deleted_in` 在 `delete_account_in` 的事务里插入任务行，出错整个删除回滚 | `the_purge_task_commits_with_the_deletion` |
 | O29 | 清理任务删到存活账号的内容 | 防 | 清理每批只能拿 `lock_deleted` 给的 `DeletedHeld`，存活或不存在的 id 是 `NotDeleted`；`deleted_at` 只有删除写，没有地方清掉它 | `a_purge_locks_deleted_accounts_only` |
-| O30 | 已删除账号的名字或地址被别人拿去，冒充原来的人（历史、作者） | 防 | 名字默认保留，只有管理员经 `release_deleted_name_in`（产品的 `may_release_name_in` 判断，记审计）才释放成 `~<id>`；地址立即释放，但注册得到新 id，旧账号保持已删除。id 不复用：唯一硬删账号行的是 `delete_unactivated`，SQLite 用 AUTOINCREMENT，PostgreSQL 用序列，MySQL 8.0.19 起自增计数器持久化 | `a_kept_name_is_released_on_demand`、`ids_are_never_reused`、`nothing_deletes_or_hands_over_an_account_by_itself` |
+| O30 | 已删除账号的名字或地址被别人拿去，冒充原来的人（历史、作者） | 防 | 名字默认保留，只有管理员经 `release_deleted_name_in`（产品的 `may_administer_in`（`AdminRequest::ReleaseName`）判断，记审计）才释放成 `~<id>`；地址立即释放，但注册得到新 id，旧账号保持已删除。id 不复用：唯一硬删账号行的是 `delete_unactivated`，SQLite 用 AUTOINCREMENT，PostgreSQL 用序列，MySQL 8.0.19 起自增计数器持久化 | `a_kept_name_is_released_on_demand`、`ids_are_never_reused`、`nothing_deletes_or_hands_over_an_account_by_itself` |
 | O31 | 账号被自动删除或转交 | 防 | Forge 没有删除存活、停用或已删除账号的定时任务（只有从未激活、过了窗口的账号）；删除和释放名字都是管理员入口，由产品判断；一年后跑完所有清理，账号不变 | `nothing_deletes_or_hands_over_an_account_by_itself` |
 | O32 | 被盗的会话改密码，把主人锁在外面 | 防 | 要求近期登录（不近期回答 `SignInAgain`，产品让用户 reverify），而且在校验当前密码之前就判断，不消耗主人的退避额度；当前密码经验证器校验（带退避）；过不了什么都不写 | `a_refused_change_writes_nothing`、`a_stale_session_spends_no_backoff` |
 | O33 | 改密码之后，之前发出的重置链接还能用 | 防 | 同一个事务里按用途结束重置链接；其他用途的链接保留 | `a_change_keeps_this_session_and_ends_the_rest` |
@@ -1262,9 +1292,9 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O62 | 关联请求重复（丢了响应）写两次、寄两封 | 防 | 流程已消费且身份已关联到这个账号时回答 `AlreadyLinked`，什么都不写（G2） | `a_recent_session_links` |
 | O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用；到上限时 token store 读到的时间已过流程的新期限，回答"重新开始"，什么都不写 | `an_extension_stops_at_the_cap`、`the_ask_at_the_cap_starts_again`、`a_callback_decided_after_the_deadline_starts_again` |
 | O64 | 密码重置后的访问复查期间，用别的途径（密码、passkey、关联登录，即重置以外的任何第一因子）登录，结束复查，或借此结束重置者的会话 | 防 | 复查到期期间只有重置给出的第一因子能登录：生命周期的 `Event::SignIn` 对别的第一因子回答 `AccessReviewInProgress`（`lock_first_factor` 回答 `SignInLock::AccessReviewInProgress`），什么都不写；重置让会话版本加一，之前的会话和待定登录都已结束，所以复查期间重置打开的会话是账号唯一的会话。会话行和待定登录行记 `opened_by_reset`；不是重置开始的待定登录或会话在复查期间出现（只有直接改库）时，`continue_sign_in` 返回 `LifecycleMismatch`，`finish_access_review` 返回 `FlowError::LifecycleMismatch`，都什么都不写、不结束复查（该行到期后清理）。复查只在两处结束：主人在重置打开的会话里 `finish_access_review`（会话版本加一），或管理员设临时密码（`AdminChange::TemporaryPassword`，管理员担保，会话版本加一，审计记管理员）；再次重置也让版本加一，只有新一次重置打开的会话能结束复查；复查结束后别的登录照常 | `no_other_sign_in_while_the_review_is_due`、`a_sign_in_opened_otherwise_stays_so`、`a_provider_sign_in_waits_for_the_review`、`a_second_reset_moves_the_review_to_its_session`、`a_reset_sign_in_waiting_for_its_code_stays_the_resets`、`a_temporary_password_ends_the_review`、生命周期不变量 `review_invariants` |
-| O65 | 从许多来源（IP、IPv6 /64）分布式猜同一账号的密码 | 接受 | 登录失败退避按「提交的标识符 + 来源」计数，不只按标识符：只按标识符计数时，任何人从一个来源输错几次就能把账号主人锁在外面，这里选了防锁死。分布式猜测的缓解：每次尝试排队取一个哈希许可（argon2，全局吞吐上限，不按账号）、产品的每 IP 限流，以及产品必须保留的按账号（用户名）令牌桶（Yggdrasil `authenticate` 前的桶；Drive 接入时确认）。不要改回只按标识符计数（47，2026-12-12） | `sources_and_identifiers_are_isolated`、`keys_are_the_canonical_identifier_and_bucket_sources` |
+| O65 | 从许多来源（IP、IPv6 /64）分布式猜同一账号的密码 | 接受 | 登录失败退避按「提交的标识符 + 来源」计数，不只按标识符：只按标识符计数时，任何人从一个来源输错几次就能把账号主人锁在外面，这里选了防锁死。分布式猜测的缓解：每次尝试排队取一个哈希许可（argon2，全局吞吐上限，不按账号）、产品的每 IP 限流，以及 `CredentialVerifier` 的按账号（标识符）令牌桶（`LoginBackoffPolicy` 的 `AttemptBucket`，#733）。这个桶本身是接受的锁定：许多来源一起可以在攻击持续期间让这个标识符的密码登录一直被拒绝；主人仍有另一个标识符、passkey、外部登录和已打开的会话，桶空时记 `WARN`；跳过尝试桶的可信网段见 #745。不要改回只按标识符计数（47，2026-12-12） | `sources_and_identifiers_are_isolated`、`keys_are_the_canonical_identifier_and_bucket_sources`、`every_source_takes_from_the_identifiers_one_bucket`、`a_backed_off_attempt_takes_nothing_from_the_bucket`、`empty_buckets_warn_at_most_once_a_minute_with_a_count` |
 | O66 | 本地建号不服从密码登录开关（产品把注册建在建号 API 上，密码登录关闭时仍能注册） | 防 | 每个本地建号流程都服从密码登录开关：store 的建号写入 `create_row` 是 crate 私有的，`create_account_in` 和 `register_in` 在密码登录关闭时都在做任何事之前拒绝（`FlowError::Disabled`），什么都不写。两个例外：账号导入（`accounts::import`）不看开关；开关在流程开头、锁外只读一次，建号进行中关掉开关不会让它停下 | `password_sign_in_off_refuses_a_creation`、`password_sign_in_off_refuses_every_registration`；`create_account_in` 文档里钉住 `create_row` 私有的 `compile_fail` 文档测试 |
-| O67 | 谁能以哪个操作者调用 `create_account_in` | **不防** | 产品路由的职责（47，2026-12-12）。Forge 证明会话（以及产品要求的 `Recency`），执行密码登录开关，并审计 `CreatedByAdministrator`；`Actor::Session` 证明的是存活的会话，不是管理员。`Actor::Offline` 产品代码可以构造，所以把公开注册建在它上面是产品误用：没有激活，`EmailTaken` 会回答这个地址已有账号。#721 加入 `AdminRequest::Create`，之后产品唯一的管理员 hook 也决定建号 | `the_administrator_is_judged_and_audited`、`the_product_chooses_the_recency_of_the_sign_in` |
+| O67 | 产品代码在请求路径上构造 `Actor::Offline`（让一个请求看起来像服务器命令行） | **不防** | 产品的误用：Forge 分不清真的命令行和它。hook 收到的是 `AdminActor::Offline`，没有命令行的产品可以在自己的 `may_administer_in` 规则里拒绝 Offline 建号；把公开注册建在它上面仍然没有激活，`EmailTaken` 会回答 | `the_command_line_creates_an_assumed_account`、`the_product_decides_who_may_create` |
 
 ### 4. 数据库只读泄漏（A5）
 
@@ -1273,7 +1303,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | 数据 | 拿到之后 |
 |---|---|
 | 密码 | argon2，只能离线爆破 |
-| 验证链接 | keyed hash，没有 key 就无法从表里枚举出可用的链接 |
+| 验证链接 | token 表里只存 keyed hash，没有 key 就无法从表里枚举出可用的链接。但寄出链接的那封邮件在 mail outbox 的 `payload_json` 里带着完整链接（明文），直到这封邮件发出为止：发出、最终失败或被取代时 payload 清空。正常只有几秒，SMTP 故障期间（邮件在重试）会更久（#749） |
 | TOTP secret | 用 master key 密封，没有 key 打不开 |
 | 恢复码 | 加固定前缀后做无 key 的 SHA-256，原码有 80 bit 熵，无法反推（`mfa/recovery.rs:15-39, 92-104`） |
 | bearer token、待完成登录的 token | 只存 sha256（`sessions/bearer.rs:49`、`sessions/pending.rs:88`） |
@@ -1351,7 +1381,7 @@ CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Wi
 | --- | --- | --- | --- |
 | Drive JWT encode/decode | `SessionTokens`（签发）/ `JwtVerifier` / typed claims | key 配置、TTL、`AccountPublicId` 与内部账号 id 的解析、restriction 及实时授权 | namespace/type/时间/旧格式拒绝、登录及受限登录 |
 | Drive/Ygg `auth_sessions` 与 refresh 流程 | `sessions::Sessions`（签发、`live`、refresh、吊销、设备列表、清理） | 每个会话的附加信息表（按 `sid`）、cookie、HTTP 错误与指标 | 宽限窗口两侧、并发 refresh 同一对、只吊销这一族、清理与版本推进不互等 |
-| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、来源解析（`client_ip` + 可信代理）、429 渲染、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
+| Yggdrasil `services::auth::login_backoff`、Drive `webdav/auth/rate_limit.rs` 的账号失败退避 | `LoginBackoff` / `LoginBackoffKey` / `LoginBackoffPolicy`（WebDAV 账号用 `ExactIdentifier`，#379） | 入口与顺序（验证码、令牌桶之后）、什么算失败、429 渲染（来源由 Forge 的客户端地址中间件解析，`ClientAddress`，#735）、`rate_limit.enabled` 开关、key 命名空间 | 单来源不能锁死其他来源、/64 归组、伪造转发头不改变桶、既有 #96 行为 |
 | Drive Cookie 与 session 管理 | JWT 的 sid/version/restriction 契约 | Cookie/CSRF、会话列表与撤销、access 撤销策略 | router、HttpOnly/Path/CSRF、单会话窗口、账号级撤销 |
 
 AsterDrive 的 `services/auth/local/tokens` 保存产品 policy/claims projection，`refresh` 实现事务 port，`db/repository` 保存 SQL 和实体；原始全局 JTI 锁、测试 hook 和重复 refresh 流程已经移除。Drive 旧 JWT 不兼容，升级后用户重新登录；Cookie、DTO 和 HTTP transport 不变，签发与刷新都读取同一份当前产品 TTL。

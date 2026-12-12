@@ -34,6 +34,8 @@
 )]
 
 mod error;
+#[cfg(feature = "migrations")]
+mod migrations;
 mod queue;
 mod runtime;
 mod scheduled;
@@ -42,6 +44,8 @@ mod scheduled;
 pub const BACKGROUND_TASKS_COMPONENT: &str = "background_tasks";
 
 pub use error::{Result, TaskCodecStep, TaskCoreError};
+#[cfg(feature = "migrations")]
+pub use migrations::{legacy, migrations};
 #[cfg(feature = "runtime")]
 pub use queue::consumer::{TaskConsumer, TaskConsumerConfig, TaskRuntimeStatus};
 #[cfg(feature = "test-support")]
@@ -63,7 +67,11 @@ pub use queue::execution::{
 pub use queue::heartbeat::{
     TaskHeartbeatOutcome, TaskHeartbeatStore, spawn_task_heartbeat_with_interval,
 };
-pub use queue::lease::{LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
+pub use queue::lease::{LeaseTooLong, LeaseTtl, TaskExecutionContext, TaskLease, TaskLeaseGuard};
+pub use queue::lifecycle::{
+    ProcessingToken, TaskEffects, TaskEvent, TaskFailureRetry, TaskLeaseEffect, TaskNotify,
+    TaskOutcome, TaskPhase, TaskRefusal, TaskState, TaskTransition,
+};
 pub use queue::registry::TaskRecord;
 pub use queue::retry::{TaskRetryClass, default_task_retry_delay_secs};
 pub use queue::spec::{
@@ -74,6 +82,8 @@ pub use queue::steps::{
     TaskStepInfo, TaskStepSpec, TaskStepStatus, initial_task_steps_from_specs,
     mark_active_step_failed, set_task_step_active, set_task_step_skipped, set_task_step_succeeded,
 };
+#[cfg(feature = "store")]
+pub use queue::store::{TaskField, TaskFieldProblem, TaskStore, TaskStoreError};
 #[cfg(feature = "runtime-component")]
 pub use runtime::component::{BACKGROUND_TASKS_SHUTDOWN_PHASE, BackgroundTaskComponent};
 #[cfg(feature = "runtime")]
@@ -95,8 +105,6 @@ pub use scheduled::key::{
     ScheduledTaskNameError,
 };
 pub use scheduled::metadata::{RegisteredRuntimeTaskKind, RuntimeTaskDefinition, RuntimeTaskName};
-#[cfg(feature = "migrations")]
-pub use scheduled::migrations::{legacy, migrations};
 #[cfg(feature = "store")]
 pub use scheduled::schedule::{LeasedScheduledRuntimeConfig, ScheduledRuntimeTaskGroup};
 #[cfg(feature = "runtime")]

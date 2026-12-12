@@ -7,6 +7,11 @@ use aster_forge_utils::setting::{Bounds, SettingError};
 
 use crate::credentials::{BackoffSecondsBounds, BackoffThresholdBounds};
 
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
+
 fn ip(value: &str) -> IpAddr {
     value.parse().unwrap()
 }
@@ -35,6 +40,32 @@ enum Refusal {
     Policy,
 }
 
+/// The attempt bucket of these tests: 5 at once, then one every 2 seconds, local while Redis is
+/// down.
+pub(super) fn attempt_bucket() -> AttemptBucket {
+    AttemptBucket {
+        limit: aster_forge_cache::GcraLimitConfig::new(
+            std::num::NonZeroU64::new(2).unwrap(),
+            std::num::NonZeroU32::new(5).unwrap(),
+        )
+        .unwrap(),
+        fallback: aster_forge_cache::GcraFallback::Local,
+    }
+}
+
+/// The products' schedule (the `DEFAULT_LOGIN_BACKOFF_*` constants) with [`attempt_bucket`]: the
+/// one policy helper of the backoff's unit tests.
+pub(super) fn default_policy() -> LoginBackoffPolicy {
+    LoginBackoffPolicy::new(
+        super::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        super::DEFAULT_LOGIN_BACKOFF_WINDOW,
+        super::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        super::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+        attempt_bucket(),
+    )
+    .unwrap()
+}
+
 /// A policy of raw values, as a product's configuration loader builds one.
 fn policy(
     threshold: u32,
@@ -57,6 +88,7 @@ fn policy(
         seconds(window)?,
         seconds(initial)?,
         seconds(cap)?,
+        attempt_bucket(),
     )
     .map_err(|error| {
         assert_eq!(error, AuthError::InvalidPolicy);
@@ -65,8 +97,8 @@ fn policy(
 }
 
 #[test]
-fn default_schedule_is_two_to_sixty_seconds_from_the_third_failure() {
-    let policy = LoginBackoffPolicy::default();
+fn the_products_schedule_is_two_to_sixty_seconds_from_the_third_failure() {
+    let policy = default_policy();
     assert_eq!(
         (policy.threshold().get::<u32>(), policy.window().as_secs()),
         (3, 15 * 60),
@@ -207,8 +239,7 @@ fn policy_validation_rejects_and_accepts_every_edge() {
             (threshold, window, initial, cap)
         );
     }
-    let defaults = LoginBackoffPolicy::default();
-    assert_eq!(policy(3, 900, 2, 60), Ok(defaults));
+    assert_eq!(policy(3, 900, 2, 60), Ok(default_policy()));
 }
 
 #[test]
@@ -254,7 +285,7 @@ fn id(identifier: &str) -> LoginIdentifier {
 /// unchanged.
 #[test]
 fn keys_are_the_canonical_identifier_and_bucket_sources() {
-    let source = ip("198.51.100.7");
+    let source = client("198.51.100.7");
     for (left, right) in [
         ("Alice", "alice"),
         (" alice", "alice"),
@@ -292,20 +323,20 @@ fn keys_are_the_canonical_identifier_and_bucket_sources() {
         aster_forge_crypto::sha256_hex("\u{C9}@x.com\n198.51.100.7".as_bytes())
     );
     assert_eq!(
-        LoginBackoffKey::new(&id("alice"), ip("::ffff:198.51.100.7")),
+        LoginBackoffKey::new(&id("alice"), client("::ffff:198.51.100.7")),
         LoginBackoffKey::new(&id("alice"), source)
     );
     assert_eq!(
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8::1")),
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8::2"))
+        LoginBackoffKey::new(&id("alice"), client("2001:db8::1")),
+        LoginBackoffKey::new(&id("alice"), client("2001:db8::2"))
     );
     assert_ne!(
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8::1")),
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8:0:1::1"))
+        LoginBackoffKey::new(&id("alice"), client("2001:db8::1")),
+        LoginBackoffKey::new(&id("alice"), client("2001:db8:0:1::1"))
     );
     assert_ne!(
         LoginBackoffKey::new(&id("alice"), source),
-        LoginBackoffKey::new(&id("alice"), ip("198.51.100.8"))
+        LoginBackoffKey::new(&id("alice"), client("198.51.100.8"))
     );
 }
 
@@ -321,7 +352,7 @@ fn exact_keys_are_the_namespace_and_the_value_as_given() {
     let exact = |namespace: ReverseDns, value: &str| {
         LoginBackoffKey::new(
             &ExactIdentifier::new(namespace, value).unwrap(),
-            ip("198.51.100.7"),
+            client("198.51.100.7"),
         )
     };
     assert_eq!(
@@ -348,12 +379,15 @@ fn exact_keys_are_the_namespace_and_the_value_as_given() {
     for value in ["alice", "alice@example.com", "exact"] {
         assert_ne!(
             exact(WEBDAV, value),
-            LoginBackoffKey::new(&id(value), ip("198.51.100.7")),
+            LoginBackoffKey::new(&id(value), client("198.51.100.7")),
             "{value:?}"
         );
     }
     let at = |source: &str| {
-        LoginBackoffKey::new(&ExactIdentifier::new(WEBDAV, "My.Dav").unwrap(), ip(source))
+        LoginBackoffKey::new(
+            &ExactIdentifier::new(WEBDAV, "My.Dav").unwrap(),
+            client(source),
+        )
     };
     assert_eq!(at("::ffff:198.51.100.7"), at("198.51.100.7"));
     assert_eq!(at("2001:db8::1"), at("2001:db8::2"));
@@ -379,6 +413,20 @@ fn unparsable_identifiers_cannot_reach_a_key() {
     }
 }
 
+/// A memory GCRA limiter for the attempt buckets, which these tests take from only where they say so.
+pub(super) async fn limiter() -> aster_forge_cache::GcraLimiter {
+    aster_forge_cache::GcraLimiter::new(
+        Arc::new(aster_forge_cache::MemoryCache::new(
+            60,
+            aster_forge_cache::CacheMetrics::disabled(),
+        )),
+        aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(aster_forge_utils::time::SystemClock),
+    )
+    .await
+    .unwrap()
+}
+
 /// Values the backoff did not write (another writer sharing the namespace, a truncated value)
 /// are ignored: a foreign deadline is no backoff, foreign neighbour counters count nothing, and
 /// a counter the cache cannot increment fails open instead of guessing.
@@ -393,18 +441,21 @@ async fn foreign_values_are_ignored() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
+        limiter: limiter().await,
         namespace: ReverseDns::new("com.example.ns"),
+        policy: default_policy(),
         clock: Arc::clone(&clock),
     };
     let guard = LoginBackoff::new(
         Arc::clone(&store.cache),
+        store.limiter.clone(),
         ReverseDns::new("com.example.ns"),
-        LoginBackoffPolicy::default(),
+        default_policy(),
         clock,
     );
-    let epoch = now / LoginBackoffPolicy::default().window_seconds();
+    let epoch = now / default_policy().window_seconds();
 
-    let alice = LoginBackoffKey::new(&id("alice"), ip("198.51.100.7"));
+    let alice = LoginBackoffKey::new(&id("alice"), client("198.51.100.7"));
     for value in [vec![0xff; 9], vec![0xff; 7], Vec::new(), b"later".to_vec()] {
         store
             .cache
@@ -438,7 +489,7 @@ async fn foreign_values_are_ignored() {
         "only this backoff's own counter counts"
     );
 
-    let bob = LoginBackoffKey::new(&id("bobby"), ip("198.51.100.7"));
+    let bob = LoginBackoffKey::new(&id("bobby"), client("198.51.100.7"));
     store
         .cache
         .set_bytes(&store.counter_key(&bob, epoch), b"many".to_vec(), None)
@@ -452,9 +503,9 @@ async fn foreign_values_are_ignored() {
     assert_eq!(guard.check(&bob).await, LoginBackoffDecision::Allowed);
 }
 
-#[test]
-fn key_debug_and_cache_keys_hide_identifier_and_source() {
-    let key = LoginBackoffKey::new(&id("alice@example.com"), "198.51.100.7".parse().unwrap());
+#[tokio::test]
+async fn key_debug_and_cache_keys_hide_identifier_and_source() {
+    let key = LoginBackoffKey::new(&id("alice@example.com"), client("198.51.100.7"));
     let debug = format!("{key:?}");
     assert!(!debug.contains("alice") && !debug.contains("198.51"));
     let store = Store {
@@ -462,10 +513,20 @@ fn key_debug_and_cache_keys_hide_identifier_and_source() {
             60,
             aster_forge_cache::CacheMetrics::disabled(),
         )),
+        limiter: limiter().await,
         namespace: ReverseDns::new("com.example.ns"),
+        policy: default_policy(),
         clock: Arc::new(aster_forge_utils::time::SystemClock),
     };
-    for cache_key in [store.counter_key(&key, 1), store.deadline_key(&key)] {
+    let alice_digest = {
+        use crate::credentials::identifier::sealed::Sealed as _;
+        aster_forge_crypto::sha256_hex(id("alice@example.com").bucket_material().as_bytes())
+    };
+    for cache_key in [
+        store.counter_key(&key, 1),
+        store.deadline_key(&key),
+        store.attempts_key(&alice_digest),
+    ] {
         assert!(cache_key.starts_with("com.example.ns:"));
         assert!(!cache_key.contains("alice") && !cache_key.contains("198.51"));
     }

@@ -9,11 +9,12 @@ use aster_forge_utils::idempotency_key::IdempotencyKey;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
-use crate::accounts::{Account, DeletedAccount};
+use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
 use crate::verification::LinkSecret;
-use crate::{AccountId, AccountPublicId, AuthTxn};
+use crate::{AccountId, AuthTxn};
+use aster_forge_db::transaction::TransactionRef;
 
 /// The flow a deferred request runs.
 /// Exhaustive on purpose: a product's `flow_mail` and `flow_audit` match every flow and event, so
@@ -376,16 +377,17 @@ impl FlowAudit<'_> {
     }
 
     /// The account, as read under its lock: live for every event but the release of a deleted
-    /// account's name. A deletion's audit names the account as it was before it.
+    /// account's name and a refused creation (the account it would have made). A deletion's audit
+    /// names the account as it was before it.
     #[must_use]
     pub const fn account(&self) -> AuditedAccount<'_> {
         self.account
     }
 
-    /// The administrator who made the change, for [`AccountEvent::Administered`],
-    /// [`AccountEvent::AdministrationRefused`] and [`AccountEvent::CreatedByAdministrator`];
-    /// `None` for the server's command line (`Actor::Offline`) and for every other event, which
-    /// the account's owner (or nobody) caused.
+    /// The administrator who made the request, for [`AccountEvent::Administered`] and
+    /// [`AccountEvent::AdministrationRefused`] (the [`AdminActor`]'s account); `None` for the
+    /// server's command line and for every other event, which the account's owner (or nobody)
+    /// caused.
     #[must_use]
     pub const fn actor(&self) -> Option<AccountId> {
         self.actor
@@ -414,24 +416,20 @@ pub enum AuditedAccount<'a> {
     Live(&'a Account),
     /// A deleted account (the release of its name).
     Deleted(&'a DeletedAccount),
+    /// The account a refused creation would have made
+    /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Create`): it has no id; name
+    /// it by its username.
+    NotCreated(&'a NewAccount<'a>),
 }
 
 impl AuditedAccount<'_> {
-    /// The internal id.
+    /// The internal id; `None` for [`Self::NotCreated`].
     #[must_use]
-    pub const fn id(&self) -> AccountId {
+    pub const fn id(&self) -> Option<AccountId> {
         match self {
-            Self::Live(account) => account.id(),
-            Self::Deleted(account) => account.id(),
-        }
-    }
-
-    /// The public id.
-    #[must_use]
-    pub const fn public_id(&self) -> AccountPublicId {
-        match self {
-            Self::Live(account) => account.public_id(),
-            Self::Deleted(account) => account.public_id(),
+            Self::Live(account) => Some(account.id()),
+            Self::Deleted(account) => Some(account.id()),
+            Self::NotCreated(_) => None,
         }
     }
 }
@@ -445,6 +443,36 @@ impl std::fmt::Debug for LinkMail<'_> {
             .field("repeat", &self.repeat)
             .finish_non_exhaustive()
     }
+}
+
+/// What an administrator asks to do, for [`AccountHooks::may_administer_in`]. Exhaustive: the
+/// product matches every request, so a new one is a compile error there, not one it allows
+/// unread.
+#[derive(Clone, Copy, Debug)]
+pub enum AdminRequest<'a> {
+    /// Create `new` (`AccountFlows::create_account_in`).
+    Create {
+        /// The account to create, assumed, with its password.
+        new: &'a NewAccount<'a>,
+    },
+    /// Make `change` to `target` (`AccountFlows::administer_in`), one change of a batch.
+    Change {
+        /// The account, as locked.
+        target: &'a Account,
+        /// The change.
+        change: &'a AdminChange<'a>,
+    },
+    /// Delete `target` (`AccountFlows::delete_account_in`).
+    Delete {
+        /// The account, as locked.
+        target: &'a Account,
+    },
+    /// Release the name of the deleted account `target`
+    /// (`AccountFlows::release_deleted_name_in`).
+    ReleaseName {
+        /// The deleted account, as locked.
+        target: &'a DeletedAccount,
+    },
 }
 
 /// The product's part of the account flows. No method has a default body; an error rolls the
@@ -645,49 +673,30 @@ pub trait AccountHooks: Send + Sync + 'static {
         context: &Self::Context,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
-    /// Whether `actor` may delete `target`
-    /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), as
-    /// [`Self::may_administer_in`] decides a change: the product's rule (the last administrator,
-    /// an administrator), read under the administrator's lock. [`Permission::Refused`] refuses
-    /// it: audited, and nothing else written.
-    fn may_delete_in(
-        &self,
-        txn: &AuthTxn<'_, AccountStage>,
-        actor: Option<AccountId>,
-        target: &Account,
-    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
-
-    /// Whether `actor` may release the name of the deleted account `target`
-    /// ([`AccountFlows::release_deleted_name_in`](super::AccountFlows::release_deleted_name_in)),
-    /// read under the administrator's lock. [`Permission::Refused`] refuses it: audited, and
-    /// nothing else written.
-    fn may_release_name_in(
-        &self,
-        txn: &AuthTxn<'_, AccountStage>,
-        actor: Option<AccountId>,
-        target: &DeletedAccount,
-    ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
-
-    /// Whether `actor` may make `change` to `target` (design §2.4): the product's rule, read
-    /// under the administrator's lock, with the transaction at the `Account` stage. Read the
-    /// actor's and the target's profile rows (roles) by id, locking them in ascending id order,
-    /// and take the product's own guards here: the last active administrator (an administrator
-    /// sentinel lock, then a locking count), team or quota rules. `actor` is `None` for the
-    /// server's command line, which access to the database authorizes. Asked once for each
-    /// change of a batch, before any write, so `target` is the account as locked, not as the
-    /// batch's earlier changes leave it. One [`Permission::Refused`] refuses the whole batch: each
-    /// refused change is audited ([`AccountEvent::AdministrationRefused`]) and nothing else is
-    /// written.
+    /// Whether `actor` may make `request` (design §2.4): the product's one rule for every
+    /// administrative request, the last active administrator, say, written once. It runs under
+    /// the actor's lock (the account flows judged its session there; the command line has none),
+    /// and for [`AdminRequest::Change`], [`AdminRequest::Delete`] and [`AdminRequest::ReleaseName`]
+    /// also under the target's lock, both in ascending id order. The transaction is for the
+    /// product's own SQL only: read the actor's and the target's profile rows (roles) by id,
+    /// locking them in ascending id order, and take the product's guards here (an administrator
+    /// sentinel lock, then a locking count; team or quota rules). Account rows are read through
+    /// the `AccountStore`'s plain reads (`find_many_in`) on it, never locked.
+    ///
+    /// [`Permission::Refused`] refuses the request: audited
+    /// ([`AccountEvent::AdministrationRefused`]), nothing else written. A batch asks once for
+    /// each change, before any write, so `target` is the account as locked, not as the batch's
+    /// earlier changes leave it, and one refusal refuses the batch (each refused change audited).
+    /// A creation asks before its name is claimed.
     ///
     /// An [`AdminChange::TemporaryPassword`] also ends the access review a password reset made
     /// due: a product that lets only some administrators vouch for an account under review
     /// refuses it for the others when `target.access_review_due()`.
     fn may_administer_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
-        actor: Option<AccountId>,
-        target: &Account,
-        change: &AdminChange<'_>,
+        txn: TransactionRef<'_>,
+        actor: AdminActor,
+        request: AdminRequest<'_>,
     ) -> impl Future<Output = Result<Permission, Self::Error>> + Send;
 
     /// Whether running the whole transaction again may cure `error` (a deadlock in the product's

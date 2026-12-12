@@ -85,6 +85,7 @@ impl Answers {
         }
         match need {
             Need::MayAdminister { ask, .. } => give(ask, self.permission, "MayAdminister"),
+            Need::MayCreate(ask) => give(ask, self.permission, "MayCreate"),
             Need::MayDelete(ask) => give(ask, self.permission, "MayDelete"),
             Need::MayReleaseName(ask) => give(ask, self.permission, "MayReleaseName"),
             Need::ClaimName { ask, .. } => give(ask, self.claim, "ClaimName"),
@@ -108,9 +109,20 @@ fn events<'a>(changes: &'a [AdminChange<'a>], creations: &'a [NewAccount<'a>]) -
             } else {
                 "Create"
             };
-            (title.to_owned(), Event::Create(new), Answers::default())
+            (
+                title.to_owned(),
+                Event::Create { new, allowed: None },
+                Answers::allowed(),
+            )
         })
         .collect();
+    if let Some(new) = creations.first() {
+        events.push((
+            "Create, declined by the product".to_owned(),
+            Event::Create { new, allowed: None },
+            Answers::refused(),
+        ));
+    }
     events.extend(administered(changes));
     events.extend(upkeep());
     events

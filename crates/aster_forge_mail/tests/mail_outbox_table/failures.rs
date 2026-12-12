@@ -132,7 +132,7 @@ pub(super) async fn a_row_the_product_cannot_render_is_retried_unsent(backend: B
 }
 
 /// A product's test sender that refuses every mail with one reply code.
-struct RefusingSender(u16);
+pub(super) struct RefusingSender(pub(super) u16);
 
 #[async_trait::async_trait]
 impl MailSender for RefusingSender {

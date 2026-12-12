@@ -196,7 +196,7 @@ where
     Ok(ensured)
 }
 
-async fn decide_ensured_task<T, E, Find, FindFuture, Enqueue, EnqueueFuture, Wake>(
+pub(crate) async fn decide_ensured_task<T, E, Find, FindFuture, Enqueue, EnqueueFuture, Wake>(
     find_latest: Find,
     enqueue: Enqueue,
     wake: Wake,

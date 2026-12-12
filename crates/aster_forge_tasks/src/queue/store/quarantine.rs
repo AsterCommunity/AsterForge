@@ -1,0 +1,118 @@
+//! Rows the store cannot read, set aside by a flag of their own (`quarantined_at`).
+//!
+//! A claim or a purge that locks a candidate row and cannot decode it (a value the lifecycle does
+//! not know, or one the driver cannot read into its column's type) marks it quarantined by id, in
+//! its own transaction (the `UPDATE` reads no other column, so nothing else needs to decode).
+//! Claims and purges skip a quarantined row, so a bad row costs one lock and one write, never a
+//! slot or a pass-over in every poll. The rule: a row is quarantined when a claim or purge meets
+//! it unflagged and cannot decode it, and stays quarantined until a purge's recheck decodes it; a
+//! row broken again after that is quarantined again. Each purge rechecks a batch of its
+//! namespace's quarantined rows and clears the mark of any that decodes now, so a row an operator
+//! repaired in place is claimed again after the next purge (or a few, for more quarantined rows
+//! than a batch), with no restart. The executor (`apply`, `apply_in`) and the fence (`fence_in`)
+//! only refuse such a row (`CorruptRow`); the next claim or purge that meets it quarantines it.
+//!
+//! The limit: a bad row no claim or purge ever meets (a finished row without a finish time, a
+//! status no Forge version writes, a due time in the far future) is never quarantined or counted;
+//! it shows only in a listing's `undecodable`.
+use aster_forge_db::is_row_decode_failure;
+use aster_forge_db::lock::{LockedOne, LockingSelect as _};
+use aster_forge_db::transaction::InTransaction;
+use aster_forge_utils::reverse_dns::ReverseDns;
+use chrono::{DateTime, Utc};
+use sea_orm::sea_query::Expr;
+use sea_orm::{
+    ColumnTrait as _, EntityTrait as _, QueryFilter as _, QueryOrder as _, QuerySelect as _,
+};
+
+use super::entity::task::{Column, Entity};
+use super::row::StoredTask;
+use super::{Result, database};
+
+/// Quarantined rows one purge rechecks, at most.
+pub(super) const RECHECK_BATCH: u64 = 256;
+
+/// Marks the task `id` quarantined at `now`, by id alone, in `txn` (which holds its row lock).
+///
+/// # Errors
+///
+/// [`super::TaskStoreError::Database`] when the statement fails.
+pub(super) async fn quarantine(
+    txn: &impl InTransaction,
+    id: i64,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "one task row by its primary key, which the caller's read locked"
+    )]
+    let update = Entity::update_many();
+    update
+        .col_expr(Column::QuarantinedAt, Expr::value(Some(now)))
+        .filter(Column::Id.eq(id))
+        .exec(txn)
+        .await
+        .map_err(database)?;
+    Ok(())
+}
+
+/// Rechecks up to [`RECHECK_BATCH`] quarantined tasks of `namespace` with ids above `after`, in
+/// id order, each under its row lock (`SKIP LOCKED`), and clears the mark of each that decodes
+/// now. Returns how many it cleared and where the next batch starts: after the last id read when
+/// the batch was full, from the first id again when it reached the end (so with fewer than a
+/// batch of quarantined rows, every purge rechecks them all).
+///
+/// # Errors
+///
+/// [`super::TaskStoreError::Database`] when a statement fails (never for a row that still does
+/// not decode).
+pub(super) async fn recheck(
+    txn: &impl InTransaction,
+    namespace: &ReverseDns,
+    after: i64,
+) -> Result<(u64, i64)> {
+    let ids: Vec<i64> = Entity::find()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::Namespace.eq(namespace.as_str()))
+        .filter(Column::QuarantinedAt.is_not_null())
+        .filter(Column::Id.gt(after))
+        .order_by_asc(Column::Id)
+        .limit(RECHECK_BATCH)
+        .into_tuple()
+        .all(txn)
+        .await
+        .map_err(database)?;
+    let mut cleared: u64 = 0;
+    for id in &ids {
+        let decodes = match Entity::find_by_id(*id)
+            .one_for_update_skip_locked(txn)
+            .await
+        {
+            Ok(LockedOne::Found(row)) => StoredTask::decode(row.into_row()).is_ok(),
+            Ok(LockedOne::Absent) => false,
+            Err(error) if is_row_decode_failure(&error) => false,
+            Err(error) => return Err(database(error)),
+        };
+        if decodes {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "one task row by its primary key, which the recheck's read locked"
+            )]
+            let update = Entity::update_many();
+            update
+                .col_expr(
+                    Column::QuarantinedAt,
+                    Expr::value(Option::<DateTime<Utc>>::None),
+                )
+                .filter(Column::Id.eq(*id))
+                .exec(txn)
+                .await
+                .map_err(database)?;
+            cleared = cleared.saturating_add(1);
+        }
+    }
+    let full = u64::try_from(ids.len()).is_ok_and(|read| read == RECHECK_BATCH);
+    let next = ids.last().copied().filter(|_| full).unwrap_or(0);
+    Ok((cleared, next))
+}

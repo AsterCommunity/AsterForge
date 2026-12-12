@@ -169,63 +169,52 @@ impl AccountHooks for Hooks {
         Ok(Some(AuditLogCreate {
             idempotency_key: audit.idempotency_key().clone(),
             // The administrator for an administrative change, else the account.
-            user_id: audit.actor().unwrap_or(audit.account().id()).get(),
+            user_id: audit
+                .actor()
+                .or(audit.account().id())
+                .map_or(0, AccountId::get),
             action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),
-            entity_id: Some(audit.account().id().get()),
-            entity_name: None,
+            entity_id: audit.account().id().map(AccountId::get),
+            // A refused creation is named by the username it asked for.
+            entity_name: match audit.account() {
+                AuditedAccount::NotCreated(new) => Some(new.username.as_str().to_owned()),
+                AuditedAccount::Live(_) | AuditedAccount::Deleted(_) => None,
+            },
             details: None,
             ip_address: None,
             user_agent: Some((*context).to_owned()),
         }))
     }
 
-    /// Refuses while `refuse_admin` is set.
-    fn may_delete_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        actor: Option<AccountId>,
-        _target: &Account,
-    ) -> impl Future<Output = Result<Permission, HookFailed>> + Send {
-        self.0
-            .admin_asked
-            .lock()
-            .expect("asked")
-            .push((actor, AdminAction::Delete));
-        std::future::ready(Ok(permission(!self.0.refuse_admin.load(Ordering::SeqCst))))
-    }
-
-    /// Refuses while `refuse_admin` is set.
-    fn may_release_name_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        actor: Option<AccountId>,
-        _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<Permission, HookFailed>> + Send {
-        self.0
-            .admin_asked
-            .lock()
-            .expect("asked")
-            .push((actor, AdminAction::ReleaseName));
-        std::future::ready(Ok(permission(!self.0.refuse_admin.load(Ordering::SeqCst))))
-    }
-
-    /// Records what it was asked; refuses everything while `refuse_admin` is set.
+    /// Records what it was asked (the actor and the action); refuses everything while
+    /// `refuse_admin` is set, and renames while `refuse_rename` is. A product's one rule for
+    /// every request, as a `match`.
     fn may_administer_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        actor: Option<AccountId>,
-        _target: &Account,
-        change: &AdminChange<'_>,
+        _txn: TransactionRef<'_>,
+        actor: AdminActor,
+        request: AdminRequest<'_>,
     ) -> impl Future<Output = Result<Permission, HookFailed>> + Send {
+        let action = match request {
+            AdminRequest::Create { .. } => AdminAction::Create,
+            AdminRequest::Change { change, .. } => change.action(),
+            AdminRequest::Delete { .. } => AdminAction::Delete,
+            AdminRequest::ReleaseName { .. } => AdminAction::ReleaseName,
+        };
         self.0
             .admin_asked
             .lock()
             .expect("asked")
-            .push((actor, change.action()));
+            .push((actor, action));
         let refused = self.0.refuse_admin.load(Ordering::SeqCst)
-            || (matches!(change, AdminChange::Rename(_))
-                && self.0.refuse_rename.load(Ordering::SeqCst));
+            || (matches!(
+                request,
+                AdminRequest::Change {
+                    change: AdminChange::Rename(_),
+                    ..
+                }
+            ) && self.0.refuse_rename.load(Ordering::SeqCst));
         std::future::ready(Ok(permission(!refused)))
     }
 

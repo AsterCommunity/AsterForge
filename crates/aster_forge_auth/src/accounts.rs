@@ -79,8 +79,8 @@ pub(crate) use error::Result;
 #[cfg(feature = "flows")]
 pub use held::DeletedAdminHeld;
 pub use held::{
-    AccountLock, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount, NewlyCreated,
-    TakenAddress,
+    AccountLock, AdminActor, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount,
+    NewlyCreated, TakenAddress,
 };
 pub use list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,

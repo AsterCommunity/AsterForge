@@ -4,9 +4,7 @@ mod login_backoff_support;
 
 use std::sync::Arc;
 
-use aster_forge_auth::credentials::{
-    LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
-};
+use aster_forge_auth::credentials::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey};
 use aster_forge_cache::{CacheBackend, MemoryCache};
 use login_backoff_support::clock_at;
 
@@ -32,7 +30,7 @@ async fn disabled_backoff_always_allows() {
     assert!(!guard.is_enabled());
     let alice = LoginBackoffKey::new(
         &login_backoff_support::support_id("alice"),
-        "198.51.100.7".parse().unwrap(),
+        login_backoff_support::client("198.51.100.7"),
     );
     for _ in 0..20 {
         assert_eq!(
@@ -45,8 +43,9 @@ async fn disabled_backoff_always_allows() {
     assert!(
         LoginBackoff::new(
             memory_cache(),
+            login_backoff_support::limiter().await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-            LoginBackoffPolicy::default(),
+            login_backoff_support::policy(),
             std::sync::Arc::new(aster_forge_utils::time::SystemClock)
         )
         .is_enabled()
@@ -143,13 +142,14 @@ async fn noop_cache_always_allows() {
     for claims in [true, false] {
         let guard = LoginBackoff::new(
             Arc::new(NoopCache { claims }),
+            login_backoff_support::limiter().await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-            LoginBackoffPolicy::default(),
+            login_backoff_support::policy(),
             Arc::new(clock_at(1_800_000_000)),
         );
         let alice = LoginBackoffKey::new(
             &login_backoff_support::support_id("alice"),
-            "198.51.100.7".parse().unwrap(),
+            login_backoff_support::client("198.51.100.7"),
         );
         for _ in 0..20 {
             assert_eq!(

@@ -60,6 +60,16 @@ own migrations. Its entries (see the crate docs for the table shapes):
   extend `aster_forge_auth::accounts::migrations()` too, and import accounts before identities
   (#230).
 
+- `com.astercosm.forge.tasks/m20261211_000001_tasks` and
+  `com.astercosm.forge.tasks/m20261211_000002_task_lanes` (`aster_forge_tasks::migrations()`,
+  feature `migrations`) — `aster_forge_tasks`, the task queue Forge now owns (#695): one row per
+  task with its lifecycle columns, the product's namespace, kind, byte-wise `target`,
+  `dedupe_key` (unique per namespace) and `subject`, and indexes for due claims, lease
+  takeovers, ensure lookups, subject listings and retention; and `aster_forge_task_lanes`, one
+  row per declared lane, which a claim locks to serialize the lane's cluster quota. Products
+  import their `background_tasks` rows with `aster_forge_tasks::legacy::import_tasks`, keeping
+  ids; the scheduled-run history (`system_runtime`) is not imported.
+
 Products adopting it add one import migration per legacy table (see
 **Forge-owned tables in their own history**). The adoption release needs a hard
 cutover: stop old instances before the new one migrates. (#139)
@@ -70,6 +80,71 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **A retention for the mail outbox: `MailOutboxStore::delete_expired(retention, limit)` (#749)**
+  — finished rows (sent, failed, superseded) were kept forever. The call deletes the ones that
+  finished (`updated_at`) more than `retention` ago, at most `limit` per call (one maintenance
+  tick's budget), through `KeyOrdered` batches of 256 that skip a row another transaction holds,
+  as `AuditLogStore::delete_expired` does. `DEFAULT_MAIL_OUTBOX_RETENTION` is 90 days; products
+  may pass another age. A pending, retry or processing row is never deleted. A row's payload is
+  still cleared the moment it is sent, fails for good or is superseded; the retention bounds how
+  long its metadata (recipient, template code, delivery fields) stays. Products call it from
+  their maintenance task. The auth threat model's §4 now says a link mail's payload holds the
+  link in clear until the mail is sent.
+
+- **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
+  could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)
+  rather than a failed statement or connection, so a store reading rows one at a time can set
+  such a row aside instead of failing (`aster_forge_tasks`' claims, purges and reads do). For
+  reads only: after a write with `RETURNING` the same error means the write took effect.
+
+- **The task lifecycle as one explicit state machine, in a Forge-owned table (`aster_forge_tasks`,
+  #695)** — `TaskState::next(&event, now)` is the only transition function of a queued task
+  (`TaskPhase`, `TaskEvent`, `TaskTransition`, `TaskRefusal`, `ProcessingToken`,
+  `TaskFailureRetry`, and `TaskEffects` with `TaskLeaseEffect`, `TaskNotify` and
+  `TaskOutcome`): claim, heartbeat, progress, success, failure with its retry decision, release,
+  cancellation request and acknowledgement, operator retry and retention, each with its refusal
+  (a stale token, a pending cancellation that is never overwritten, a lease not ended).
+  `TaskStore` (feature `store`, a `ForgeStore` connected with the process's `RuntimeId`) persists
+  it in `aster_forge_tasks`: one executor locks the task's row, reads the clock after the lock,
+  asks `next` and writes the new state with the run's own columns (final progress and steps on
+  success, steps and a message cut to its column on failure, a fresh run on an operator's retry)
+  in one statement by id, without reading it back. Only the lane's claim builds a `Claim`: it
+  locks the lane's row (an idle poll writes nothing),
+  counts the lane's live leases against its cluster quota and takes due tasks with
+  `SKIP LOCKED`, walking candidate ids in keyset pages (compared in SQL, nothing decoded to page)
+  and decoding each locked row on its own: a row another transaction holds or one the lifecycle
+  refuses is passed over without spending a slot, at most 256 per claim or purge. A row that does
+  not decode (a value the lifecycle does not know, an exhausted token on a queued or held row, a
+  lease past the longest lease after the row's last write, or a value the driver cannot read at
+  all: an `int` past `i32::MAX` or a date-only text on `SQLite`, a zero date on `MySQL`,
+  `infinity` or a year past `chrono`'s range on `PostgreSQL`) is **quarantined**: its own
+  nullable `quarantined_at` column is set by id (nothing else needs to decode), claims and purges
+  skip it from then on, and each purge rechecks up to 256 quarantined rows and clears the mark of
+  each that decodes again, so a row repaired in place is claimed after the next purge. Correctness
+  rests on the quarantine alone; no SQL condition tries to predict decoding. The cluster quota
+  counts neither quarantined rows nor leases past the longest lease from now. `apply`, `apply_in`
+  and `fence_in` return `CorruptRow` for such a row and write nothing. `find` returns
+  `CorruptRow`, and `list` (one statement per page, at most `TASK_LIST_LIMIT_CEILING`, 1000, an
+  overflow ceiling below which products keep their own limit) reports such rows beside the page.
+  A claim or purge that quarantines rows logs one WARN; each purge counts its namespace's
+  quarantined rows, WARN for rows this process has not reported, INFO when none is left; a failed
+  recheck or count after the purge committed is a WARN, and the purge still returns its count.
+  Every namespace's purge has to run periodically, whatever its retention, to readmit repaired
+  rows. Bad rows no claim or purge meets (a finished row without `finished_at`, a due time in the
+  far future, an unknown status) are not quarantined or counted; they show only in `list`. A missing lane row is created
+  in a short transaction of its own (a `MySQL` gap lock would deadlock two first claims), and a
+  claim is retried after a deadlock. JSON over 4 MiB is refused (`TaskFieldProblem::TooLarge`);
+  free text goes through `aster_forge_utils::text::FreeText`; the JSON and message columns are
+  `ddl::large_text` (`mediumtext` on `MySQL`), and `TaskStore` needs a `max_allowed_packet` of
+  16 MiB. `TaskStoreError`, `TaskField` and `TaskFieldProblem` report refused requests,
+  rows written outside the store and database failures. The product-facing queue (task kinds,
+  handlers, consumers per lane) follows in the next change; until then the product traits stay as
+  they are. `aster_forge_tasks::legacy::import_tasks(manager, &LegacyTaskTable { .. })` copies a
+  product's `background_tasks` rows into the table, keeping ids, tokens, attempts, state, steps
+  and times, mapping `failure_can_retry` to the failed task's retry decision and the product's
+  ownership columns to `subject` (`SubjectColumn`); it refuses ids another namespace holds
+  (`LegacyImportError::Conflicts`), never moves the `PostgreSQL` sequence back, and leaves the
+  legacy table for the product's migration to drop after it copied its own columns.
 - **Text columns in size classes, and free text without NUL (`aster_forge_db_migration`,
   `aster_forge_utils`, #713)** — `ddl::short_text(column, n)` (`varchar(n)`, free text) and
   `ddl::large_text(backend, column)` / `ddl::large_text_type(backend)` (`mediumtext` on `MySQL`,
@@ -2058,6 +2133,74 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The auth entry points take the request's `ClientAddress` (breaking, `aster_forge_auth`,
+  #735)** — `LoginBackoffKey::new(identifier, client)`, `CredentialAttempt::source`,
+  `flows::PasswordChangeRequest::source` and `AccountFlows::confirm_activation(.., source, ..)`
+  take `aster_forge_utils::net::ClientAddress` instead of `IpAddr`, so only an address the
+  client-address middleware resolved from the trusted proxies reaches the login backoff. Pass the
+  handler's `ReqData<ClientAddress>` / `Extension<ClientAddress>` as it is (was `client.ip()`).
+  `login_backoff_source` is private now (no caller outside the backoff). `AuditLogCreate::ip_address`
+  stays a `String` (a persisted column): products fill it with `client.ip().to_string()`.
+
+- **A lease renewal answers with `FencedWrite` (breaking, `aster_forge_runtime`, `aster_forge_tasks`,
+  #687)** — `RuntimeLeaseStore::renew` and `RuntimeLeaseDbStore::renew` return
+  `FencedWrite::{Applied, Fenced}` instead of whether ownership was still held. A store double
+  returns `Ok(FencedWrite::Fenced)` after a release where it returned `Ok(false)`.
+  `aster_forge_tasks::TaskHeartbeatOutcome` loses `From<bool>`: a product heartbeat store names
+  the outcome (`Renewed` or `Lost`).
+
+- **One public Basic credentials parser and challenge (breaking, `aster_forge_middleware`, #738)** —
+  `basic_auth::actix::BasicCredentials::parse(headers)` (exactly one header, a case-insensitive
+  scheme, the 8 KiB header and field caps, no control characters; `username()`, `password()`,
+  `Debug` shows neither) and `basic_auth::actix::basic_challenge(realm)` are public, and metrics
+  auth uses them. The challenge now carries `charset="UTF-8"` (RFC 7617 §2.1), so the metrics
+  scrape's `WWW-Authenticate` is `Basic realm="<realm>", charset="UTF-8"`. `metrics_auth::actix::
+  MetricsRealm` is `basic_auth::actix::BasicRealm`, and `MAX_AUTHORIZATION_HEADER_LEN`,
+  `MAX_USERNAME_LEN` and `MAX_PASSWORD_LEN` move to `basic_auth::actix`.
+- **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
+  #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
+  `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.
+  `ip()` gives the address and `Debug` hides it. `aster_forge_middleware::client_ip::actix::
+  ClientAddressMiddleware::new(trusted_proxies)` and `client_ip::axum::client_address` (with
+  `from_fn_with_state(trusted_proxies, ..)`) store it in the request's extensions; handlers read it
+  with `web::ReqData<ClientAddress>` / `Extension<ClientAddress>`, which fail with a 500 without the
+  middleware. A request without a connection peer is refused with a 500 and an ERROR (before, it
+  shared one `127.0.0.1` bucket). Removed: `client_ip::{actix, axum}::{client_ip,
+  real_ip_from_headers, direct_peer}`, `client_ip::MISSING_PEER_KEY`,
+  `aster_forge_utils::net::real_ip_from_forwarded_for`, and `build_ip_rate_limit_config` (use
+  `build_ip_rate_limit_config_with_rejection_response`). The IP rate limiters key by the stored
+  address and no longer take `TrustedProxies`: `TrustedProxyIpKeyExtractor::new(trusted)` is
+  `ClientAddressKeyExtractor::default()`, `build_ip_rate_limit_config_with_rejection_response` and
+  `IpRateLimitConfig::{new, with_clock}` lose their `trusted` argument, and the axum
+  `peer_resolver` is gone (no product used it). Install the client-address middleware outermost;
+  without it an enforced IP limit answers 500 with an ERROR.
+
+- **Every local password attempt takes from the identifier's attempt bucket (breaking, #733)** —
+  `CredentialVerifier::verify` takes one attempt from a GCRA bucket keyed by the parsed identifier
+  alone (the backoff's canonical form or exact value, without the source), after the
+  identifier-and-source backoff admitted it and before the password is looked at, any lookup or
+  hash, whatever the attempt's result, so every local password entry bounds guessing one account
+  from many sources. An empty bucket answers the existing `CredentialOutcome::Backoff {
+  retry_after_seconds }` (429), recording nothing; the DEBUG event says which limit answered
+  (`cause`), and empty buckets log at most one WARN a minute per process, with a count. Many sources
+  together can keep an identifier's password sign-in refused while an attack lasts; that is
+  accepted (O65, #745 for trusted ranges). `LoginBackoff::new(cache, limiter, namespace, policy,
+  clock)` takes the product's one `GcraLimiter` (on the same cache).
+  `LoginBackoffPolicy::new(threshold, window, initial, max, attempts)` takes an `AttemptBucket {
+  limit, fallback }`: the product's auth tier and what decides while Redis is down (`Local`
+  multiplies the guessing budget by the instances during the outage, `Refuse` refuses password
+  sign-in). `LoginBackoffPolicy` has no `Default` any more: products build it, with the shared
+  schedule in `DEFAULT_LOGIN_BACKOFF_THRESHOLD`, `DEFAULT_LOGIN_BACKOFF_WINDOW`,
+  `DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY` and `DEFAULT_LOGIN_BACKOFF_MAX_DELAY`, and
+  `LoginBackoff::policy()` is removed. Products drop their own per-username buckets in front of
+  password entries.
+
+- **A task lease lasts at most one day (breaking, `aster_forge_tasks`, #695)** —
+  `LeaseTtl::secs::<N>()` does not compile past 86,400, and `LeaseTtl::from_secs` returns
+  `Result<LeaseTtl, LeaseTooLong>` (refuse the setting at startup). Products lease tasks for
+  seconds; the task store uses the bound to treat a stored lease more than a day after the row's
+  last write (a sentinel such as 2038 or 2099) as written outside it, so such a task is
+  quarantined and holds no cluster slot.
 - **`AuditLogStore::delete_expired(retention, limit)` deletes in bounded batches (breaking,
   `aster_forge_audit`, #543)** — it deletes at most `limit` rows per call, oldest first, in
   batches of 256 keys, one transaction each, through `lock::KeyOrdered` with `skip_locked` (a row
@@ -2232,6 +2375,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
+
+- **One administrator hook (breaking, #721)** — `AccountHooks::may_delete_in` and
+  `may_release_name_in` are removed; `may_administer_in(txn: TransactionRef<'_>, actor:
+  AdminActor, request: AdminRequest<'_>)` decides every administrator's request, so a product
+  writes its guards (the last administrator, say) once in one `match`. `AdminRequest::{Create {
+  new }, Change { target, change }, Delete { target }, ReleaseName { target }}`. It runs under the
+  actor's lock and, for `Change`, `Delete` and `ReleaseName`, the target's; the transaction is
+  for the product's own SQL only (a creation can't offer an `Account`-stage witness).
+  `AdminActor::{Account(AccountId), Offline}` replaces `Option<AccountId>` in the hook;
+  `AdminHeld::actor()` is removed and `DeletedAdminHeld::actor()` is crate-private (no product
+  read them); `FlowAudit::actor()` stays `Option<AccountId>`. **Creation is now asked** (47): `create_account_in` asks
+  `AdminRequest::Create` under the actor's lock, before the name is claimed; a refusal is the new
+  `Created::Refused`, audited `AdministrationRefused(AdminAction::Create)`
+  (`admin_created_refused`) with `AuditedAccount::NotCreated(&NewAccount)`, nothing else
+  written; the audit survives only if the product commits (commit, then answer `403`).
+  `AuditedAccount::id()` returns `Option` (`None` for `NotCreated`); `AuditedAccount::public_id()`
+  is removed (no product read it).
+  The creation is audited `Administered(AdminAction::Create)` (`admin_created`, as before);
+  `AccountEvent::CreatedByAdministrator` (#709, unreleased) is removed. `AdminAction::ALL` has
+  13. Product adoption: fold the three hooks into one `match`, take `TransactionRef` (read
+  account rows with `AccountStore::find_many_in` on it), answer `Created::Refused`, and handle a
+  `None` id in `flow_audit`.
 
 - **An administrator can waive a due password change (breaking, #720)** —
   `AdminChange::RequirePasswordChange` becomes `AdminChange::PasswordChange(PasswordChangeDue)`,
@@ -7292,6 +7457,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   at runtime.
 
 ### Fixed
+
+- **Client address resolution reads IPv4-mapped peers and hops as IPv4 (`aster_forge_utils`,
+  breaking, #748)** — on a dual-stack listener an IPv4 proxy arrives as `::ffff:10.0.0.5`, which
+  did not match a `10.0.0.0/8` entry: its `X-Forwarded-For` chain was ignored and every client
+  behind it resolved to the proxy, sharing one rate-limit bucket and backoff source.
+  `TrustedProxies::client_address` and `contains` now compare the peer and every hop with
+  `IpAddr::to_canonical()`, and `ClientAddress` always holds the canonical form. An entry inside
+  `::ffff:0:0/96` could then never match, so `TrustedProxies::parse` refuses it with the new
+  `TrustedProxyError::Ipv4Mapped { position }`: write it as IPv4. Nothing untrusted gained trust
+  before (the failure was closed).
 
 - **`aster_forge_webdav`: the actix body readers classify a transport overflow like the Axum
   adapter (#688)** — `ensure_empty_body` reported actix's `PayloadError::Overflow` as `ReadFailed`

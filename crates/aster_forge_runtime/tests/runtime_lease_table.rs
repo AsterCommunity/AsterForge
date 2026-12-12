@@ -40,8 +40,9 @@ use aster_forge_db_migration::{
     run_product_migrations,
 };
 use aster_forge_runtime::{
-    DOMAIN, RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseDbStore, RuntimeLeaseFence,
-    RuntimeLeaseFenceError, RuntimeLeaseOwner, RuntimeLeaseStoreError, legacy, migrations,
+    DOMAIN, FencedWrite, RuntimeLeaseAcquire, RuntimeLeaseClaim, RuntimeLeaseDbStore,
+    RuntimeLeaseFence, RuntimeLeaseFenceError, RuntimeLeaseOwner, RuntimeLeaseStoreError, legacy,
+    migrations,
 };
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -143,7 +144,7 @@ impl Leases {
         fence: &RuntimeLeaseFence,
         at: DateTime<Utc>,
         expires_at: DateTime<Utc>,
-    ) -> Result<bool, RuntimeLeaseStoreError> {
+    ) -> Result<FencedWrite, RuntimeLeaseStoreError> {
         self.clock.set(at);
         let ttl = (expires_at - at).to_std().expect("a positive TTL");
         self.store.renew(fence, ttl).await

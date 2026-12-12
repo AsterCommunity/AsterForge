@@ -6,16 +6,15 @@ use std::future::Future;
 
 use super::error::FlowError;
 use super::execute::{Executed, Reached};
-use super::hooks::AccountHooks;
+use super::hooks::{AccountHooks, AdminRequest};
 use super::{AccountFlows, Inner, SecondFactors};
-use crate::AccountId;
 #[cfg(doc)]
 use crate::accounts::lifecycle::OtherWaysIn;
 use crate::accounts::lifecycle::{
     self, AccountEvent, AddressCheck, AdminAction, AdminBatch, AdminChange, Decision, Effects,
     Event, Live, NameClaim, Need, Reason, SecondFactorsRemoval, State, Transition,
 };
-use crate::accounts::{AdminHeld, Held, Renamed};
+use crate::accounts::{AdminActor, AdminHeld, Held, Renamed};
 use crate::stage::{Identity, Mfa};
 
 /// What [`AccountFlows::administer_in`] did, for the whole batch.
@@ -208,7 +207,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                 let Reached::Identity(identity) = reached else {
                     return Err(FlowError::LifecycleMismatch);
                 };
-                let rest = inner.finish_in(identity, actor, former, transition, Some(context));
+                let rest =
+                    inner.finish_in(identity, actor.account(), former, transition, Some(context));
                 (outcome, done, rest)
             };
             let Executed::Kept { held, mailed } = rest.await? else {
@@ -267,13 +267,20 @@ impl<H: AccountHooks> Inner<H> {
     async fn learn_in(
         &self,
         held: &Held<'_>,
-        actor: Option<AccountId>,
+        actor: AdminActor,
         need: Need<'_, '_>,
     ) -> Result<(), FlowError<H::Error>> {
         match need {
             Need::MayAdminister { change, ask } => ask.answer(
                 self.hooks
-                    .may_administer_in(held.auth(), actor, held.account(), change)
+                    .may_administer_in(
+                        held.auth().transaction(),
+                        actor,
+                        AdminRequest::Change {
+                            target: held.account(),
+                            change,
+                        },
+                    )
                     .await
                     .map_err(FlowError::Hook)?,
             ),
@@ -294,6 +301,7 @@ impl<H: AccountHooks> Inner<H> {
                 });
             }
             Need::RemoveSecondFactors(_)
+            | Need::MayCreate(_)
             | Need::MayDelete(_)
             | Need::MayReleaseName(_)
             | Need::RemoveUnactivated(_) => return Err(FlowError::LifecycleMismatch),

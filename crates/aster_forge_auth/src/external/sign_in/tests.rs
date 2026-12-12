@@ -1,18 +1,17 @@
 //! The external sign-in kernel (K7) on `SQLite`, `PostgreSQL` and `MySQL`: what a callback decides,
 //! the provider's lock, the silent proof, and two first callbacks at once.
 
-use crate::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
+use crate::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::accounts::{Account, AccountStore, DeletedAccount, EmailStanding};
+use crate::accounts::{Account, AccountStore, AdminActor, EmailStanding};
 use crate::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use crate::flows::{
-    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
+    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::{Account as AccountStage, Flow, Identity};
@@ -168,10 +167,10 @@ impl AccountHooks for Product {
     ) -> Result<Option<AuditLogCreate>, Failed> {
         Ok(Some(AuditLogCreate {
             idempotency_key: audit.idempotency_key().clone(),
-            user_id: audit.account().id().get(),
+            user_id: audit.account().id().map_or(0, AccountId::get),
             action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),
-            entity_id: Some(audit.account().id().get()),
+            entity_id: audit.account().id().map(AccountId::get),
             entity_name: None,
             details: None,
             ip_address: None,
@@ -255,32 +254,11 @@ impl AccountHooks for Product {
         Ok(false)
     }
 
-    async fn may_delete_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-    ) -> Result<Permission, Failed> {
-        held_across_an_await().await;
-        Ok(Permission::Refused)
-    }
-
-    async fn may_release_name_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &DeletedAccount,
-    ) -> Result<Permission, Failed> {
-        held_across_an_await().await;
-        Ok(Permission::Refused)
-    }
-
     async fn may_administer_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-        _change: &AdminChange<'_>,
+        _txn: TransactionRef<'_>,
+        _actor: AdminActor,
+        _request: AdminRequest<'_>,
     ) -> Result<Permission, Failed> {
         held_across_an_await().await;
         Ok(Permission::Refused)
@@ -459,8 +437,32 @@ async fn flows_on(
     );
     let backoff = LoginBackoff::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        crate::credentials::LoginBackoffPolicy::new(
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+            crate::credentials::AttemptBucket {
+                limit: aster_forge_cache::GcraLimitConfig::new(
+                    std::num::NonZeroU64::MIN,
+                    std::num::NonZeroU32::new(1000).unwrap(),
+                )
+                .unwrap(),
+                fallback: aster_forge_cache::GcraFallback::Local,
+            },
+        )
+        .unwrap(),
         Arc::new(SystemClock),
     );
     let verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)

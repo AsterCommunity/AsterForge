@@ -1,9 +1,9 @@
 //! The one entry point for checking a local password.
 
 use std::future::Future;
-use std::net::IpAddr;
 use std::sync::Arc;
 
+use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
@@ -106,9 +106,9 @@ pub struct CredentialAttempt<'a> {
     pub identifier: &'a str,
     /// The password as submitted.
     pub password: &'a str,
-    /// The client address, resolved through the same trusted-proxy rules as
-    /// the IP rate limiter (`aster_forge_middleware::client_ip`).
-    pub source: IpAddr,
+    /// The request's client address, resolved once from the trusted proxies
+    /// (`aster_forge_middleware::client_ip`).
+    pub source: ClientAddress,
 }
 
 impl std::fmt::Debug for CredentialAttempt<'_> {
@@ -166,9 +166,10 @@ pub enum CredentialOutcome<A, I> {
     Accepted(VerifiedCredential<A, I>),
     /// The attempt was rejected. Map every rejection to one client response.
     Rejected(CredentialRejection),
-    /// The identifier and source are backing off; nothing was looked up,
-    /// hashed or recorded. The only distinguishable outcome (429), and it does
-    /// not reveal whether the identifier exists: unknown identifiers back off
+    /// The identifier and source are backing off, or the identifier's attempt
+    /// bucket is empty; nothing was looked up, hashed or recorded. The only
+    /// distinguishable outcome (429), and it does not reveal whether the
+    /// identifier exists: unknown identifiers back off and empty their bucket
     /// the same way.
     Backoff {
         /// Whole seconds until the next attempt is admitted, for `Retry-After`.
@@ -325,8 +326,12 @@ impl<E> CredentialError<E> {
 ///    can match it, and whether an input parses depends only on public rules,
 ///    never on stored accounts, so answering it fast reveals nothing.
 /// 2. The [`LoginBackoff`] bucket of the parsed identifier and source is
-///    checked, and again after the hash. A refused attempt does no lookup and
-///    no hash (or never learns the hash's result) and is not recorded.
+///    checked, and again after the hash; an attempt it admits then takes one
+///    attempt from the identifier's attempt bucket, shared by every source
+///    (the policy's [`AttemptBucket`](crate::credentials::AttemptBucket), see
+///    [`LoginBackoff`]).
+///    A refused attempt does no lookup and no hash (or never learns the
+///    hash's result) and is not recorded.
 /// 3. The product's lookup runs, and the password is verified against the
 ///    account's hash, or against a dummy hash (made with the same policy) when
 ///    there is no account, no local password or an unusable stored hash, on
@@ -481,6 +486,9 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
     ///   no lookup and no hash, and records nothing (it has no bucket; its
     ///   outcome depends only on public parsing rules);
     /// - a backed-off attempt does nothing;
+    /// - every other attempt takes one attempt from the identifier's attempt
+    ///   bucket first, and an empty bucket answers
+    ///   [`CredentialOutcome::Backoff`] with nothing else done;
     /// - an empty or oversized password does no lookup and no hash and
     ///   records one failure;
     /// - every other attempt (unknown account, account without a local
@@ -521,7 +529,8 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         L: FnOnce(&P::Identifier) -> F,
         F: Future<Output = Result<Option<A>, E>>,
     {
-        let result = self.verify_attempt(attempt, lookup).await;
+        let mut throttle = Throttle::SourceBackoff;
+        let result = self.verify_attempt(attempt, lookup, &mut throttle).await;
         match &result {
             Ok(CredentialOutcome::Accepted(credential)) => aster_forge_logging::debug!(
                 outcome = "accepted",
@@ -537,6 +546,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
                 retry_after_seconds,
             }) => aster_forge_logging::debug!(
                 outcome = "backoff",
+                cause = throttle.as_str(),
                 retry_after_ms = retry_after_seconds.saturating_mul(1000),
                 "credential verified"
             ),
@@ -549,10 +559,13 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         result
     }
 
+    /// The attempt in its safe order; a [`CredentialOutcome::Backoff`] from the attempt bucket
+    /// sets `throttle`, which otherwise stays the source's backoff.
     async fn verify_attempt<A, E, L, F>(
         &self,
         attempt: CredentialAttempt<'_>,
         lookup: L,
+        throttle: &mut Throttle,
     ) -> Result<CredentialOutcome<A, P::Identifier>, CredentialError<E>>
     where
         A: CredentialAccount,
@@ -583,6 +596,12 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
             retry_after_seconds,
         } = self.backoff.check(&key).await
         {
+            return Ok(CredentialOutcome::Backoff {
+                retry_after_seconds,
+            });
+        }
+        if let Some(retry_after_seconds) = self.backoff.take_account_attempt(&identifier).await {
+            *throttle = Throttle::AttemptBucket;
             return Ok(CredentialOutcome::Backoff {
                 retry_after_seconds,
             });
@@ -662,6 +681,24 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
     ) -> CredentialOutcome<A, P::Identifier> {
         let _ = self.backoff.record_failure(key).await;
         rejection(reason)
+    }
+}
+
+/// Which limit answered a [`CredentialOutcome::Backoff`], for the DEBUG event's `cause`.
+#[derive(Clone, Copy)]
+enum Throttle {
+    /// The identifier-and-source backoff.
+    SourceBackoff,
+    /// The identifier's attempt bucket, shared by every source.
+    AttemptBucket,
+}
+
+impl Throttle {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::SourceBackoff => "source_backoff",
+            Self::AttemptBucket => "attempt_bucket",
+        }
     }
 }
 

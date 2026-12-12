@@ -1,14 +1,18 @@
 //! The behaviour both adapters share by construction (#615 follow-up): each case runs the same
 //! request through the Actix and the Axum adapter and compares what they decide.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 
 use actix_web::{App, HttpResponse, test as actix_test, web};
 use aster_forge_cache::GcraLimitConfig;
-use aster_forge_utils::net::TrustedProxies;
-use axum::{Router, body::Body, extract::ConnectInfo, middleware, response::IntoResponse};
+use aster_forge_logging::Level;
+use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_utils::net::{ClientAddress, TrustedProxies};
+use axum::{
+    Extension, Router, body::Body, extract::ConnectInfo, middleware, response::IntoResponse,
+};
 use http::{Request, StatusCode};
 use tower::ServiceExt;
 
@@ -54,12 +58,12 @@ fn axum_request(parts: Parts) -> Request<Body> {
     request
 }
 
-/// `direct_peer` and `client_ip` resolve alike, and to the expected address: the peer, the
-/// forwarded hop only behind a trusted proxy (the rightmost hop that is not a trusted proxy, so a
-/// client-forged leftmost entry is ignored), and nothing without a peer, whatever the headers
-/// say. `Forwarded` is never read.
-#[test]
-fn client_ip_resolves_alike() {
+/// The client-address middleware resolves alike on both stacks, and handlers read it with the
+/// framework's own extension extractor: the peer, the forwarded hop only behind a trusted proxy
+/// (the rightmost hop that is not a trusted proxy, so a client-forged leftmost entry is ignored),
+/// and loopback without a peer, whatever the headers say. `Forwarded` is never read.
+#[actix_web::test]
+async fn the_client_address_resolves_alike() {
     let cases: [(Parts, Option<&str>); 10] = [
         // A client-forged leftmost hop is ignored: the trusted proxy appended the real one.
         (
@@ -93,7 +97,7 @@ fn client_ip_resolves_alike() {
             },
             Some("198.51.100.2"),
         ),
-        // No peer (a Unix socket): no client IP, headers unread.
+        // No peer (a Unix socket): refused (a 500), headers unread.
         (
             Parts {
                 peer: None,
@@ -148,19 +152,193 @@ fn client_ip_resolves_alike() {
             Some("2001:db8::7"),
         ),
     ];
+    let actix = actix_test::init_service(
+        App::new()
+            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+                trusted(),
+            ))
+            .default_service(web::to(|client: web::ReqData<ClientAddress>| async move {
+                HttpResponse::Ok().body(client.ip().to_string())
+            })),
+    )
+    .await;
+    let axum = Router::new()
+        .fallback(
+            |Extension(client): Extension<ClientAddress>| async move { client.ip().to_string() },
+        )
+        .layer(middleware::from_fn_with_state(
+            trusted(),
+            crate::client_ip::axum::client_address,
+        ));
     for (parts, expected) in cases {
-        let actix = actix_request(parts).to_http_request();
-        let axum = axum_request(parts);
-        assert_eq!(
-            crate::client_ip::actix::direct_peer(&actix),
-            crate::client_ip::axum::direct_peer(&axum)
-        );
-        let expected = expected.map(|ip| ip.parse::<IpAddr>().unwrap());
-        let left = crate::client_ip::actix::client_ip(&actix, &trusted());
-        let right = crate::client_ip::axum::client_ip(&axum, &trusted());
-        assert_eq!(left, expected, "actix {parts:?}");
-        assert_eq!(right, expected, "axum {parts:?}");
+        let logs = CapturedLogs::new();
+        let left = logs
+            .capture_future(actix_test::try_call_service(
+                &actix,
+                actix_request(parts).to_request(),
+            ))
+            .await;
+        let right = logs
+            .capture_future(axum.clone().oneshot(axum_request(parts)))
+            .await
+            .unwrap();
+        let Some(expected) = expected else {
+            // Refused with a 500 and one ERROR per stack naming the fix.
+            let left = left.expect_err("actix refuses a request without a peer");
+            assert_eq!(
+                left.as_response_error().status_code(),
+                500,
+                "actix {parts:?}"
+            );
+            assert_eq!(
+                right.status(),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "axum {parts:?}"
+            );
+            let errors: Vec<_> = logs
+                .events()
+                .into_iter()
+                .filter(|event| event.level == Level::Error)
+                .collect();
+            assert_eq!(errors.len(), 2, "{parts:?}");
+            assert!(
+                errors
+                    .iter()
+                    .all(|event| event.message.contains("no connection peer")),
+                "{errors:?}"
+            );
+            continue;
+        };
+        let left = actix_test::read_body(left.unwrap()).await;
+        let right = axum::body::to_bytes(right.into_body(), 1024).await.unwrap();
+        assert_eq!(left, expected.as_bytes(), "actix {parts:?}");
+        assert_eq!(right, expected.as_bytes(), "axum {parts:?}");
     }
+}
+
+/// A forwarded field that is not visible ASCII (here `0xff`) makes the chain untrustworthy on
+/// both stacks: the client is the trusted peer.
+#[actix_web::test]
+async fn a_non_ascii_forwarded_field_falls_back_to_the_peer_alike() {
+    let actix = actix_test::init_service(
+        App::new()
+            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+                trusted(),
+            ))
+            .default_service(web::to(|client: web::ReqData<ClientAddress>| async move {
+                HttpResponse::Ok().body(client.ip().to_string())
+            })),
+    )
+    .await;
+    let axum = Router::new()
+        .fallback(
+            |Extension(client): Extension<ClientAddress>| async move { client.ip().to_string() },
+        )
+        .layer(middleware::from_fn_with_state(
+            trusted(),
+            crate::client_ip::axum::client_address,
+        ));
+    let raw = actix_web::http::header::HeaderValue::from_bytes(b"203.0.113.10, \xff").unwrap();
+    let left = actix_test::call_and_read_body(
+        &actix,
+        actix_test::TestRequest::get()
+            .peer_addr("10.0.0.5:1".parse().unwrap())
+            .append_header(("x-forwarded-for", raw))
+            .to_request(),
+    )
+    .await;
+    let mut request = Request::builder()
+        .header(
+            "x-forwarded-for",
+            http::HeaderValue::from_bytes(b"203.0.113.10, \xff").unwrap(),
+        )
+        .body(Body::empty())
+        .unwrap();
+    request
+        .extensions_mut()
+        .insert(ConnectInfo("10.0.0.5:1".parse::<SocketAddr>().unwrap()));
+    let right = axum.oneshot(request).await.unwrap();
+    let right = axum::body::to_bytes(right.into_body(), 1024).await.unwrap();
+    assert_eq!(left, "10.0.0.5".as_bytes());
+    assert_eq!(right, "10.0.0.5".as_bytes());
+}
+
+/// An enforced IP limit without the client-address middleware refuses with a 500 and one ERROR
+/// naming the missing middleware, on both stacks.
+#[actix_web::test]
+async fn ip_limits_without_the_middleware_refuse_alike() {
+    let actix_config = crate::rate_limit::actix::build_ip_rate_limit_config_with_rejection_response(
+        &crate::rate_limit::fixtures::memory_limiter(),
+        one_per_minute(),
+        |_rejection, mut response| response.finish(),
+    );
+    let actix = actix_test::init_service(
+        App::new()
+            .wrap(crate::rate_limit::actix::RateLimit::new(&actix_config))
+            .route("/", web::post().to(HttpResponse::Ok)),
+    )
+    .await;
+    let axum_config = crate::rate_limit::axum::IpRateLimitConfig::new(
+        crate::rate_limit::RateLimitEnforcement::Enforced,
+        &crate::rate_limit::fixtures::memory_limiter(),
+        one_per_minute(),
+        |_rejection| StatusCode::TOO_MANY_REQUESTS.into_response(),
+    );
+    let axum = Router::new()
+        .route("/", axum::routing::post(|| async { "called" }))
+        .layer(middleware::from_fn_with_state(
+            axum_config,
+            crate::rate_limit::axum::ip_rate_limit,
+        ));
+    let parts = Parts {
+        peer: Some("198.51.100.2:1"),
+        headers: &[],
+    };
+    let logs = CapturedLogs::new();
+    let left = logs
+        .capture_future(actix_test::try_call_service(
+            &actix,
+            actix_request(parts).to_request(),
+        ))
+        .await
+        .expect_err("actix refuses without a client address");
+    let right = logs
+        .capture_future(axum.oneshot(axum_request(parts)))
+        .await
+        .unwrap();
+    assert_eq!(left.as_response_error().status_code(), 500);
+    assert_eq!(right.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let errors: Vec<_> = logs
+        .events()
+        .into_iter()
+        .filter(|event| event.level == Level::Error)
+        .collect();
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(
+        errors
+            .iter()
+            .all(|event| event.message.contains("no client address")),
+        "{errors:?}"
+    );
+}
+
+/// Without the middleware the extraction fails on both stacks (a 500): a missing middleware is
+/// never a silent fallback to the peer.
+#[actix_web::test]
+async fn without_the_middleware_the_client_address_is_a_server_error() {
+    let parts = Parts {
+        peer: Some("198.51.100.2:1"),
+        headers: &[],
+    };
+    let actix = actix_test::init_service(App::new().default_service(web::to(
+        |_client: web::ReqData<ClientAddress>| async { HttpResponse::Ok().finish() },
+    )))
+    .await;
+    let axum = Router::new().fallback(|Extension(_client): Extension<ClientAddress>| async {});
+    let left = actix_test::call_service(&actix, actix_request(parts).to_request()).await;
+    let right = axum.oneshot(axum_request(parts)).await.unwrap();
+    assert_eq!(left.status().as_u16(), 500);
+    assert_eq!(right.status().as_u16(), 500);
 }
 
 /// A request's headers, as name and value.
@@ -379,8 +557,8 @@ fn one_per_minute() -> crate::rate_limit::RateLimitTier {
 
 /// The IP limiters key alike and hand their mappers the same [`RateLimitRejection`]: the first
 /// request of a key passes, the second is refused with a one-minute wait and `QuotaExhausted`.
-/// Requests without a peer (a Unix socket) share one bucket on both stacks, whatever their
-/// forwarded headers say; a trusted proxy's clients each have their own.
+/// An untrusted peer is one bucket on both stacks, whatever its forwarded headers say; a trusted
+/// proxy's clients each have their own.
 #[actix_web::test]
 async fn ip_rate_limits_key_and_reject_alike() {
     let seen_actix: Arc<Mutex<Vec<RateLimitRejection>>> = Arc::default();
@@ -389,7 +567,6 @@ async fn ip_rate_limits_key_and_reject_alike() {
     let actix_config = crate::rate_limit::actix::build_ip_rate_limit_config_with_rejection_response(
         &crate::rate_limit::fixtures::memory_limiter(),
         one_per_minute(),
-        trusted(),
         move |rejection, mut response| {
             record.lock().unwrap().push(rejection);
             response.finish()
@@ -398,6 +575,9 @@ async fn ip_rate_limits_key_and_reject_alike() {
     let actix = actix_test::init_service(
         App::new()
             .wrap(crate::rate_limit::actix::RateLimit::new(&actix_config))
+            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+                trusted(),
+            ))
             .route("/", web::post().to(HttpResponse::Ok)),
     )
     .await;
@@ -406,7 +586,6 @@ async fn ip_rate_limits_key_and_reject_alike() {
         crate::rate_limit::RateLimitEnforcement::Enforced,
         &crate::rate_limit::fixtures::memory_limiter(),
         one_per_minute(),
-        trusted(),
         move |rejection| {
             record.lock().unwrap().push(rejection);
             StatusCode::TOO_MANY_REQUESTS.into_response()
@@ -417,18 +596,23 @@ async fn ip_rate_limits_key_and_reject_alike() {
         .layer(middleware::from_fn_with_state(
             axum_config,
             crate::rate_limit::axum::ip_rate_limit,
+        ))
+        .layer(middleware::from_fn_with_state(
+            trusted(),
+            crate::client_ip::axum::client_address,
         ));
     for (parts, expected) in [
+        // An untrusted peer is the client whatever it forwards: one bucket.
         (
             Parts {
-                peer: None,
+                peer: Some("198.51.100.9:1"),
                 headers: &[("x-forwarded-for", "203.0.113.1")],
             },
             200,
         ),
         (
             Parts {
-                peer: None,
+                peer: Some("198.51.100.9:2"),
                 headers: &[("x-forwarded-for", "203.0.113.2")],
             },
             429,
@@ -473,8 +657,4 @@ async fn ip_rate_limits_key_and_reject_alike() {
         assert_eq!(rejection.reason(), RateLimitRejectionReason::QuotaExhausted);
         assert_eq!(rejection.retry_after_seconds(), 60);
     }
-    assert_eq!(
-        crate::client_ip::MISSING_PEER_KEY,
-        IpAddr::from([127, 0, 0, 1])
-    );
 }

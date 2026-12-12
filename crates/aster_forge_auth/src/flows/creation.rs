@@ -7,12 +7,14 @@ use std::future::Future;
 use super::AccountFlows;
 use super::error::FlowError;
 use super::execute::Executed;
-use super::hooks::AccountHooks;
+#[cfg(doc)]
+use super::hooks::AuditedAccount;
+use super::hooks::{AccountHooks, AdminRequest};
 use super::policy::PasswordSignIn;
 use crate::AuthTxn;
+use crate::accounts::lifecycle::{self, Decision, Event, Need, Reason, State, Write};
 #[cfg(doc)]
-use crate::accounts::lifecycle::AccountEvent;
-use crate::accounts::lifecycle::{self, Decision, Event, State, Write};
+use crate::accounts::lifecycle::{AccountEvent, AdminAction};
 use crate::accounts::{Created, CreatedRow, NewAccount, NewRow, NewlyCreated};
 use crate::sessions::{Actor, ActorLock, Recency};
 use crate::stage::{NoAccount, Open};
@@ -32,13 +34,19 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///    [`Actor::Offline`] is the server's command line (the first administrator, a recovery),
     ///    which access to the server's database authorizes; it has no sign-in and ignores
     ///    `recency`.
-    /// 3. The username is claimed and the account inserted, without a read first:
+    /// 3. The product's [`AccountHooks::may_administer_in`] decides, under the actor's lock
+    ///    ([`AdminRequest::Create`]): who may create accounts is the product's rule (the
+    ///    administrator's role, say). A refusal is [`Created::Refused`], audited
+    ///    ([`AccountEvent::AdministrationRefused`] with [`AdminAction::Create`], naming
+    ///    [`AuditedAccount::NotCreated`]); nothing else is written, the name not claimed. The
+    ///    audit survives only if the product commits the transaction: commit, then answer the
+    ///    refusal (`403`), as for an administrator's refused change.
+    /// 4. The username is claimed and the account inserted, without a read first:
     ///    [`Created::UsernameTaken`], [`Created::EmailTaken`].
-    /// 4. The creation is audited ([`AccountEvent::CreatedByAdministrator`], `FlowAudit::actor`
-    ///    the acting account, `None` for the command line).
+    /// 5. The creation is audited ([`AccountEvent::Administered`] with [`AdminAction::Create`],
+    ///    `FlowAudit::actor` the acting account, `None` for the command line).
     ///
-    /// Who may create accounts is the product's rule, checked by its route before it calls this
-    /// (the administrator's role, say); there is no hook for it. Write the product's own rows of
+    /// Write the product's own rows of
     /// the new account (its profile, its role) with [`Created::Held`]'s witness, in the same
     /// transaction. One creation per transaction: after a taken name or address, end the
     /// transaction promptly.
@@ -87,10 +95,38 @@ impl<H: AccountHooks> AccountFlows<H> {
                     ActorLock::Locked(actor) => actor,
                     ActorLock::SignInAgain => return Ok(Created::SignInAgain),
                 };
-                let mut event = Event::Create(&new);
-                let Decision::Next(mut transition) = lifecycle::next(State::Absent, &mut event)
-                else {
-                    return Err(FlowError::LifecycleMismatch);
+                let mut event = Event::Create {
+                    new: &new,
+                    allowed: None,
+                };
+                let decision = loop {
+                    let decision = lifecycle::next(State::Absent, &mut event);
+                    let Decision::Need(Need::MayCreate(ask)) = decision else {
+                        break decision;
+                    };
+                    ask.answer(
+                        inner
+                            .hooks
+                            .may_administer_in(
+                                auth.transaction(),
+                                actor,
+                                AdminRequest::Create { new: &new },
+                            )
+                            .await
+                            .map_err(FlowError::Hook)?,
+                    );
+                };
+                let mut transition = match decision {
+                    Decision::Next(transition) => transition,
+                    Decision::Refused(refusal) if refusal.reason == Reason::ProductRefused => {
+                        inner
+                            .audit_refused_creation_in(&auth, &new, actor, &refusal, context)
+                            .await?;
+                        return Ok(Created::Refused);
+                    }
+                    Decision::Refused(_) | Decision::Need(_) => {
+                        return Err(FlowError::LifecycleMismatch);
+                    }
                 };
                 // The creation's one write is the insert, which gives the lock the executor
                 // writes the rest under: the row as `next` decided it.
@@ -112,7 +148,12 @@ impl<H: AccountHooks> AccountFlows<H> {
                     CreatedRow::UsernameTaken(_) => return Ok(Created::UsernameTaken),
                     CreatedRow::EmailTaken { taken, .. } => return Ok(Created::EmailTaken(taken)),
                 };
-                inner.execute_in(created.into_held(), actor, transition, Some(context))
+                inner.execute_in(
+                    created.into_held(),
+                    actor.account(),
+                    transition,
+                    Some(context),
+                )
             };
             match rest.await? {
                 Executed::Kept {
