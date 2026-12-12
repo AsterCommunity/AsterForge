@@ -33,7 +33,7 @@ pub use acceptance::namespace::{
     LinuxCreatedFile, LinuxNamespaceItem, LinuxNamespaceMutationStore,
     LinuxNamespaceMutationStoreError, LinuxNamespaceMutationStoreErrorKind, LinuxNamespaceOverlay,
     LinuxNamespaceStoreResult, LinuxNamespaceTombstone, LinuxRemoveRequest, LinuxRenameAcceptance,
-    LinuxRenameDestination, LinuxRenameRequest,
+    LinuxRenameDestination, LinuxRenameMode, LinuxRenameRequest,
 };
 pub use acceptance::remote::{
     LinuxInvalidation, LinuxRemoteChange, LinuxRemoteDelete, LinuxRemoteEntry, LinuxRemoteLocation,
@@ -60,7 +60,7 @@ pub use native::{
     mount_read_only, mount_writable, spawn_mount_read_only, spawn_mount_writable,
 };
 pub use writeback::{
-    LinuxFileAccess, LinuxWritableEngine, LinuxWriteCommit, LinuxWriteOpenRequest,
+    LinuxFileAccess, LinuxSyncScope, LinuxWritableEngine, LinuxWriteCommit, LinuxWriteOpenRequest,
     LinuxWriteSession, LinuxWriteSessionId, LinuxWritebackStore,
 };
 
@@ -70,7 +70,17 @@ pub struct LinuxMountConfig {
     filesystem_name: String,
     subtype: Option<String>,
     kernel_threads: Option<usize>,
-    clone_fd: bool,
+    fuse_device: LinuxFuseDevice,
+}
+
+/// How the event-loop workers read the FUSE device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinuxFuseDevice {
+    /// Every worker reads the one mount fd.
+    #[default]
+    Shared,
+    /// Each worker reads its own clone of the fd (Linux `FUSE_DEV_IOC_CLONE`).
+    ClonedPerWorker,
 }
 
 impl LinuxMountConfig {
@@ -86,7 +96,7 @@ impl LinuxMountConfig {
             filesystem_name,
             subtype: None,
             kernel_threads: None,
-            clone_fd: false,
+            fuse_device: LinuxFuseDevice::Shared,
         })
     }
 
@@ -107,14 +117,18 @@ impl LinuxMountConfig {
     ///
     /// Returns an error when validation fails or an underlying backend, store, or platform
     /// operation fails.
-    pub fn with_kernel_threads(mut self, threads: usize, clone_fd: bool) -> Result<Self> {
+    pub fn with_kernel_threads(
+        mut self,
+        threads: usize,
+        fuse_device: LinuxFuseDevice,
+    ) -> Result<Self> {
         if threads == 0 {
             return Err(LinuxCloudFilesError::InvalidConfiguration {
                 reason: "kernel event-loop thread count must be greater than zero",
             });
         }
         self.kernel_threads = Some(threads);
-        self.clone_fd = clone_fd;
+        self.fuse_device = fuse_device;
         Ok(self)
     }
 
@@ -136,10 +150,10 @@ impl LinuxMountConfig {
         self.kernel_threads
     }
 
-    /// Returns whether Linux should clone the FUSE device fd for event-loop workers.
+    /// Returns how the event-loop workers read the FUSE device.
     #[must_use]
-    pub const fn clone_fd(&self) -> bool {
-        self.clone_fd
+    pub const fn fuse_device(&self) -> LinuxFuseDevice {
+        self.fuse_device
     }
 }
 

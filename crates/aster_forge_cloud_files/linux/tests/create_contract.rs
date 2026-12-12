@@ -30,8 +30,9 @@ use aster_forge_cloud_files_linux::{
     LinuxCreateFileRequest, LinuxCreatedFile, LinuxFileAccess, LinuxInode, LinuxInodeGeneration,
     LinuxInodeRecord, LinuxInodeTable, LinuxNamespaceMutationStore,
     LinuxNamespaceMutationStoreError, LinuxNamespaceMutationStoreErrorKind,
-    LinuxNamespaceStoreResult, LinuxReadOnlyEngine, LinuxWritableEngine, LinuxWriteCommit,
-    LinuxWriteOpenRequest, LinuxWriteSession, LinuxWriteSessionId, LinuxWritebackStore,
+    LinuxNamespaceStoreResult, LinuxReadOnlyEngine, LinuxSyncScope, LinuxWritableEngine,
+    LinuxWriteCommit, LinuxWriteOpenRequest, LinuxWriteSession, LinuxWriteSessionId,
+    LinuxWritebackStore,
 };
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -788,7 +789,7 @@ impl LinuxWritebackStore for MemoryCreateStore {
     async fn sync(
         &self,
         session: &LinuxWriteSessionId,
-        _data_only: bool,
+        _scope: LinuxSyncScope,
     ) -> StoreResult<Option<LinuxWriteCommit>> {
         let state = lock(&self.state);
         let key = Self::session_key(&state, session)?;

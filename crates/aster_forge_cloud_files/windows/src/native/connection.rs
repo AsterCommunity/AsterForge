@@ -43,8 +43,8 @@ mod tests;
 
 use callbacks::CALLBACK_TABLE;
 pub(crate) use completion::{
-    complete_fetch_failure, complete_fetch_success, complete_preflight, report_fetch_progress,
-    restart_fetch_hydration,
+    PreflightVerdict, complete_fetch_failure, complete_fetch_success, complete_preflight,
+    report_fetch_progress, restart_fetch_hydration,
 };
 
 const CALLBACK_PARAMETERS_UNION_OFFSET: usize = offset_of!(CF_CALLBACK_PARAMETERS, Anonymous);

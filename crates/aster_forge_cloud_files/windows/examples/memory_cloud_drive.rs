@@ -183,8 +183,12 @@ mod windows_example {
         let root_key = CloudItemKey::new(scope.clone(), root_id.clone());
         let read_delay = duration_from_env("ASTER_FORGE_CLOUD_FILES_READ_DELAY_MS", 1)?;
         let smoke_duration = duration_from_env("ASTER_FORGE_CLOUD_FILES_SMOKE_SECONDS", 1_000)?;
-        let disable_watchdog_poll =
-            std::env::var_os("ASTER_FORGE_CLOUD_FILES_DISABLE_WATCHDOG_POLL").is_some();
+        let watchdog_poll =
+            if std::env::var_os("ASTER_FORGE_CLOUD_FILES_DISABLE_WATCHDOG_POLL").is_some() {
+                WatchdogPoll::Disabled
+            } else {
+                WatchdogPoll::Enabled
+            };
         let cloud = Arc::new(MemoryCloud::new(read_delay.unwrap_or_default()));
         let items = memory_items(&scope, &root_id, &cloud)?;
         let registration = registration(&scope, &root_key)?;
@@ -250,10 +254,17 @@ mod windows_example {
             &coordinator,
             &runtime,
             smoke_duration,
-            disable_watchdog_poll,
+            watchdog_poll,
         )?;
         connection.disconnect()?;
         Ok(())
+    }
+
+    /// Whether idle callback-loop ticks poll the fetch watchdog.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum WatchdogPoll {
+        Enabled,
+        Disabled,
     }
 
     fn run_callback_loop(
@@ -263,7 +274,7 @@ mod windows_example {
         coordinator: &HydrationCoordinator,
         runtime: &tokio::runtime::Runtime,
         smoke_duration: Option<Duration>,
-        disable_watchdog_poll: bool,
+        watchdog_poll: WatchdogPoll,
     ) -> ExampleResult<()> {
         let smoke_deadline = smoke_duration.map(|duration| std::time::Instant::now() + duration);
         loop {
@@ -306,7 +317,7 @@ mod windows_example {
                     }
                 }
                 Err(RecvTimeoutError::Timeout) => {
-                    if !disable_watchdog_poll {
+                    if watchdog_poll == WatchdogPoll::Enabled {
                         let _ = waiters.poll_watchdog(std::time::Instant::now());
                     }
                 }

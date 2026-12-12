@@ -12,7 +12,7 @@ use crate::{
     LinuxCloudFilesError, LinuxCreateDirectoryRequest, LinuxCreateFileAcceptance,
     LinuxCreateFileRequest, LinuxCreatedFile, LinuxFileHandle, LinuxInode, LinuxNamespaceItem,
     LinuxNamespaceOverlay, LinuxNamespaceTombstone, LinuxNode, LinuxRemoveRequest,
-    LinuxRenameAcceptance, LinuxRenameDestination, LinuxRenameRequest, Result,
+    LinuxRenameAcceptance, LinuxRenameDestination, LinuxRenameMode, LinuxRenameRequest, Result,
 };
 
 impl<B, S> LinuxWritableEngine<B, S>
@@ -98,7 +98,7 @@ where
         name: &str,
         new_parent: LinuxInode,
         new_name: &str,
-        no_replace: bool,
+        mode: LinuxRenameMode,
     ) -> Result<()> {
         crate::validate_linux_name(name)?;
         crate::validate_linux_name(new_name)?;
@@ -136,7 +136,7 @@ where
             new_parent.key().clone(),
             new_name,
             destination,
-            no_replace,
+            mode,
             self.inner.session_generation,
         )?;
         let acceptance = namespace_store.rename(&request).await?;
@@ -419,7 +419,7 @@ where
         }
         match (request.destination(), replaced) {
             (None, None) => {}
-            (Some(_), _) if request.no_replace() => {
+            (Some(_), _) if request.mode() == LinuxRenameMode::NoReplace => {
                 return Err(LinuxCloudFilesError::InvalidBackendResponse {
                     reason: "no-replace rename accepted an existing destination",
                 });

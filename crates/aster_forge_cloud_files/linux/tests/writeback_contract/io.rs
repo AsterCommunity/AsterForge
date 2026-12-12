@@ -63,11 +63,11 @@ async fn writeback_hydrates_reads_writes_extends_truncates_syncs_and_releases() 
         Bytes::from_static(b"abXY")
     );
     engine
-        .sync_file(inode, handle, false)
+        .sync_file(inode, handle, LinuxSyncScope::DataAndMetadata)
         .await
         .expect("flush-style sync should be idempotent");
     engine
-        .sync_file(inode, handle, true)
+        .sync_file(inode, handle, LinuxSyncScope::DataOnly)
         .await
         .expect("data-only fsync should be idempotent");
     engine
@@ -102,11 +102,11 @@ async fn access_modes_and_handle_identity_are_enforced() {
         Bytes::from_static(b"bc")
     );
     engine
-        .sync_file(inode, read, false)
+        .sync_file(inode, read, LinuxSyncScope::DataAndMetadata)
         .await
         .expect("read-only flush should be an idempotent no-op");
     engine
-        .sync_file(inode, read, true)
+        .sync_file(inode, read, LinuxSyncScope::DataOnly)
         .await
         .expect("read-only fsync should be an idempotent no-op");
     engine
@@ -197,7 +197,9 @@ async fn writeback_rejects_store_identity_partial_read_and_generation_regression
         .expect("first generation should commit");
     store.configure(|state| state.conflicting_sync_snapshot = true);
     assert!(matches!(
-        engine.sync_file(inode, handle, false).await,
+        engine
+            .sync_file(inode, handle, LinuxSyncScope::DataAndMetadata)
+            .await,
         Err(LinuxCloudFilesError::InvalidBackendResponse { .. })
     ));
 }
