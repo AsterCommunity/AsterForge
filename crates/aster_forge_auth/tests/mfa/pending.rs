@@ -541,3 +541,51 @@ pub(super) async fn a_row_gone_after_the_lookup_signs_nobody_in(backend: Backend
     db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// A request carrying several pending sign-in cookies continues the newest it carries: the last
+/// in the request (browsers send older cookies first), checked before the older ones.
+pub(super) async fn the_newest_pending_cookie_is_checked_first(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = ready_store(&db, TestClock::at(T0)).await;
+    adopt_fixed(&db, &store, ALICE).await;
+    let alice = account_of(&store, &db, ALICE).await;
+    let first = FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly);
+    let older = started(&db, &store, &store.accounts, &first).await;
+    let newer = started(&db, &store, &store.accounts, &first).await;
+    let pair = |token: &PendingToken| {
+        format!(
+            "__Host-aster-forge-pending-sign-in-{}={}",
+            token.id(),
+            token_of(token)
+        )
+    };
+    for (header, expected) in [
+        (format!("{}; {}", pair(&older), pair(&newer)), &newer),
+        (format!("{}; {}", pair(&newer), pair(&older)), &older),
+    ] {
+        let found = store
+            .sessions
+            .find_pending(CookieHeaders::new(
+                &[header.as_str()],
+                CookieTransport::Https,
+            ))
+            .await
+            .expect("lookup")
+            .expect("a live sign-in");
+        assert_eq!(
+            continued_from(
+                &db,
+                &store,
+                &store.accounts,
+                &found,
+                (expected.id(), ALICE),
+                SecondFactorInput::None
+            )
+            .await,
+            "second_factor_needed",
+            "the last cookie of the request"
+        );
+    }
+    db.close().await.expect("close");
+    database.cleanup().await;
+}

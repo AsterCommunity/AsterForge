@@ -325,3 +325,59 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
+
+/// The creation's own judgement (#708): judged before the deadline, the creation finds the
+/// address taken and would leave a pending flow (its owner signs in to link) after the deadline:
+/// `LoginExpired`, nothing kept, and the sign-in's cookie cleared.
+pub(super) async fn a_creation_past_the_deadline_starts_again(backend: Backend) {
+    use aster_forge_db::testing::interleave::Scenario;
+    let (database, db) = backend.open().await;
+    let clock = SecondsClock::at(T0);
+    let world = Arc::new(
+        world_clocked(
+            db,
+            UsernamePolicy::ASCII_4_TO_16,
+            clock.clone(),
+            clock.clone(),
+        )
+        .await,
+    );
+    let deadline = T0 + i64::from(LOGIN_FLOW_SECS);
+    let flow = callback(&world, PROVIDER).await;
+    let scenario = Scenario::new();
+    let judged = scenario.arm("external_auth.create.judged").expect("arm");
+    let create = scenario.spawn("create", {
+        let world = world.clone();
+        let claims = profile("x1", Some("max@mail.example"), true);
+        async move { world.flows.finish_callback(flow, &claims, &"create").await }
+    });
+    let paused = judged.reached().await.expect("judged a creation");
+    world
+        .db
+        .execute_sql("UPDATE aster_forge_auth_accounts SET email = 'max@mail.example' WHERE id = 3")
+        .await
+        .expect("the address taken");
+    clock.set(deadline);
+    paused.release();
+    let answered = create.join().await.expect("create").expect("an answer");
+    assert!(
+        matches!(
+            answered.answer,
+            ExternalSignIn::Rejected(ExternalRejection::LoginExpired)
+        ),
+        "{:?}",
+        answered.answer
+    );
+    super::mail_step::assert_clears_the_browser(&answered.cookies);
+    assert_eq!(
+        scalar::<i64>(
+            &world,
+            "SELECT COUNT(*) FROM aster_forge_external_auth_pending_flows".to_owned(),
+        )
+        .await,
+        0,
+        "rolled back"
+    );
+    world.db.clone().close().await.expect("close");
+    database.cleanup().await;
+}

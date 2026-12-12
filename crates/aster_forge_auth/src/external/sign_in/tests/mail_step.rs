@@ -55,13 +55,23 @@ async fn ask(world: &World, link: &PendingLink, email: &str) -> MailStepRequest 
         .answer
 }
 
+/// The confirmation's answer, its cookies checked: signed in, the committed confirmation
+/// consumed the flow and its cookie clears; "sign in to link" keeps the flow live, and its cookie.
 async fn confirm(world: &World, secret: &str, link: &PendingLink) -> MailStepConfirmation {
-    world
+    let answered = world
         .flows
         .confirm_email_verification(secret, link, browser(), &"confirm")
         .await
-        .expect("confirm")
-        .answer
+        .expect("confirm");
+    match answered.answer {
+        MailStepConfirmation::SignedIn { .. } => assert_clears_the_browser(&answered.cookies),
+        MailStepConfirmation::SignInToLink { .. } => {
+            assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
+        }
+        // Cleared only when the flow is over, which the tests that reach them check.
+        MailStepConfirmation::PasteInStartingWindow | MailStepConfirmation::Rejected(_) => {}
+    }
+    answered.answer
 }
 
 /// The pending flow's stored creation and expiry, in microseconds.

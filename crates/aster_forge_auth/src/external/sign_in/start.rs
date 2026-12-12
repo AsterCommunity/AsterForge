@@ -14,7 +14,7 @@ use crate::external::store::ProviderId;
 use crate::external::store::flows::{
     BrowserBinding, FlowLifetime, LoginFlow, NewLoginFlow, StateHash,
 };
-use aster_forge_external_auth::flow::ExternalAuthCallback;
+use aster_forge_external_auth::flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback};
 use aster_forge_external_auth::provider::{ExternalAuthProviderConfig, ExternalAuthProviderDriver};
 
 /// How long a login flow waits for its callback: 10 minutes.
@@ -132,6 +132,24 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         return_path: &str,
     ) -> Result<Answered<LoginStart>, ExternalFlowError<H::Error>> {
         let started = driver.start_authorization(provider, redirect_uri).await?;
+        self.record_start(
+            ProviderId::new(provider.id),
+            started,
+            redirect_uri,
+            return_path,
+        )
+        .await
+    }
+
+    /// The driver's `started` authorization, recorded: the login flow, and the browser cookie
+    /// that binds it to this browser ([`Self::start_login`] without its driver).
+    pub(super) async fn record_start(
+        &self,
+        provider: ProviderId,
+        started: ExternalAuthAuthorizationStart,
+        redirect_uri: &str,
+        return_path: &str,
+    ) -> Result<Answered<LoginStart>, ExternalFlowError<H::Error>> {
         let browser_secret = random_token();
         let (state, binding) = (
             StateHash::of(&started.state),
@@ -146,7 +164,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 let new = NewLoginFlow {
                     state: &state,
                     binding: &binding,
-                    provider: ProviderId::new(provider.id),
+                    provider,
                     nonce: started.nonce.as_deref(),
                     pkce_verifier: started.pkce_verifier.as_deref(),
                     redirect_uri,

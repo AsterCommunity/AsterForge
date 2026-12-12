@@ -74,13 +74,30 @@ async fn to_link(world: &World, subject: &str, email: &str) -> PendingLink {
     }
 }
 
+/// The completion's answer, its cookies checked: linked, the committed link consumed the flow and
+/// its cookie clears, as for "already linked" (the flow consumed before); "sign in again" and a
+/// rolled-back refusal leave the flow live, and its cookie.
 async fn complete(world: &World, by: &SessionProof, link: &PendingLink) -> LinkCompletion {
-    world
+    let answered = world
         .flows
         .complete_link(by, link, browser(), &"link")
         .await
-        .expect("complete")
-        .answer
+        .expect("complete");
+    match answered.answer {
+        LinkCompletion::Linked | LinkCompletion::AlreadyLinked => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        LinkCompletion::SignInAgain
+        | LinkCompletion::NotLinked(
+            NotLinked::IdentityTaken
+            | NotLinked::ProviderSlotTaken
+            | NotLinked::ProviderUnavailable
+            | NotLinked::DomainNotAllowed,
+        ) => assert!(answered.cookies.is_empty(), "{:?}", answered.answer),
+        // Cleared only when the flow is over.
+        LinkCompletion::NotLinked(NotLinked::Expired) => {}
+    }
+    answered.answer
 }
 
 /// A recent session links the identity (a notice mailed), and the repeat answers "already

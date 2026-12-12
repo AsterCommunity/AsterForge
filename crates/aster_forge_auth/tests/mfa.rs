@@ -729,6 +729,7 @@ async fn contract(backend: Backend) {
     a_continued_sign_in_whose_totp_is_gone_starts_over(backend).await;
     a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry(backend).await;
     an_account_keeps_its_newest_pending_sign_ins(backend).await;
+    the_newest_pending_cookie_is_checked_first(backend).await;
     // After the cap's own test, so a cap mutant fails there first.
     a_row_gone_after_the_lookup_signs_nobody_in(backend).await;
     the_cleanup_deletes_expired_pending_sign_ins(backend).await;
@@ -798,7 +799,7 @@ use pending::{
     a_continued_sign_in_whose_totp_is_gone_starts_over, a_pending_sign_in_completes_once,
     a_pending_sign_in_ends_with_the_sessions_and_at_its_expiry,
     a_row_gone_after_the_lookup_signs_nobody_in, an_account_keeps_its_newest_pending_sign_ins,
-    the_cleanup_deletes_expired_pending_sign_ins,
+    the_cleanup_deletes_expired_pending_sign_ins, the_newest_pending_cookie_is_checked_first,
 };
 use recovery::{
     a_rolled_back_check_spends_nothing, auth_transactions_commit_or_roll_back,

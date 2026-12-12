@@ -53,6 +53,7 @@ mod link;
 mod mail_step;
 #[cfg(feature = "database-container-tests")]
 mod race;
+mod start;
 
 /// The provider the scenarios sign in through.
 const PROVIDER: ProviderId = ProviderId::new(1);
@@ -559,14 +560,24 @@ fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthPr
     profile
 }
 
+/// The callback's answer. Every answer's cookies are checked: signed in or refused, the sign-in
+/// ended and its cookie clears; a pending flow still checks it, so it stays.
 async fn finish(world: &World, profile: &ExternalAuthProfile) -> ExternalSignIn {
     let callback = callback(world, PROVIDER).await;
-    world
+    let answered = world
         .flows
         .finish_callback(callback, profile, &"callback")
         .await
-        .expect("finish")
-        .answer
+        .expect("finish");
+    match answered.answer {
+        ExternalSignIn::SignedIn { .. } | ExternalSignIn::Rejected(_) => {
+            mail_step::assert_clears_the_browser(&answered.cookies);
+        }
+        ExternalSignIn::SignInToLink { .. } | ExternalSignIn::VerificationRequired { .. } => {
+            assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
+        }
+    }
+    answered.answer
 }
 
 fn set_policy(world: &World, change: impl FnOnce(&mut ProviderPolicy)) {
@@ -935,6 +946,8 @@ async fn contract(backend: Backend) {
         backend,
     ))
     .await;
+    Box::pin(start::the_started_cookie_is_forges_and_each_start_names_its_own(backend)).await;
+    Box::pin(cookie::a_creation_past_the_deadline_starts_again(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
