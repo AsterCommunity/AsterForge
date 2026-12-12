@@ -33,6 +33,7 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::{TransactionRef, with_transaction};
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
+use aster_forge_external_auth::flow::EmailVerification::{self, Unverified, Verified};
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::net::TrustedProxies;
@@ -275,7 +276,7 @@ impl AccountHooks for Product {
         &self,
         _txn: TransactionRef<'_>,
         _account: &Account,
-        _credentials_removed: bool,
+        _credentials: crate::flows::ResetCredentials,
     ) -> Result<(), Failed> {
         held_across_an_await().await;
         Ok(())
@@ -639,15 +640,15 @@ fn cookie_header(values: &[&str]) -> String {
         .join("; ")
 }
 
-fn profile(subject: &str, email: Option<&str>, verified: bool) -> ExternalAuthProfile {
+fn profile(
+    subject: &str,
+    email: Option<&str>,
+    verification: EmailVerification,
+) -> ExternalAuthProfile {
     let mut profile =
         ExternalAuthProfile::new("https://idp.example".to_owned(), subject.to_owned());
     profile.email = email.map(str::to_owned);
-    profile.email_verification = if verified {
-        aster_forge_external_auth::flow::EmailVerification::Verified
-    } else {
-        aster_forge_external_auth::flow::EmailVerification::Unverified
-    };
+    profile.email_verification = verification;
     profile.display_name = Some("Alice Example".to_owned());
     profile.preferred_username = Some("alice".to_owned());
     profile
@@ -748,7 +749,7 @@ async fn pending_email_of(world: &World, subject: &str) -> Option<String> {
 async fn a_vouched_address_creates_the_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let signed = finish(&world, &profile("s1", Some("Alice@Mail.example"), true)).await;
+    let signed = finish(&world, &profile("s1", Some("Alice@Mail.example"), Verified)).await;
     assert!(matches!(
         signed,
         ExternalSignIn::SignedIn { how: SignedInHow::Created, ref return_path, .. } if return_path == "/home"
@@ -765,13 +766,13 @@ async fn a_vouched_address_creates_the_account(backend: Backend) {
         [(account.id(), Some("Alice Example".to_owned()))]
     );
     assert!(matches!(
-        finish(&world, &profile("s1", Some("alice@mail.example"), true)).await,
+        finish(&world, &profile("s1", Some("alice@mail.example"), Verified)).await,
         ExternalSignIn::SignedIn {
             how: SignedInHow::Linked,
             ..
         }
     ));
-    let _created = finish(&world, &profile("s2", Some("bob@corp.example"), true)).await;
+    let _created = finish(&world, &profile("s2", Some("bob@corp.example"), Verified)).await;
     assert!(matches!(
         account_by(&world, "bob@corp.example").await.standing(),
         EmailStanding::Proven { .. }
@@ -786,12 +787,12 @@ async fn a_vouched_address_creates_the_account(backend: Backend) {
 async fn a_linked_identity_is_judged(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _created = finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await;
     let carol = account_by(&world, "carol@mail.example").await;
     assert_eq!(carol.standing(), EmailStanding::Assumed);
     assert!(
         matches!(
-            finish(&world, &profile("l1", None, false)).await,
+            finish(&world, &profile("l1", None, Unverified)).await,
             ExternalSignIn::SignedIn {
                 how: SignedInHow::Linked,
                 ..
@@ -803,11 +804,11 @@ async fn a_linked_identity_is_judged(backend: Backend) {
         policy.allowed_domains = Some(vec!["corp.example".to_owned()]);
     });
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+        finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await,
         ExternalSignIn::Rejected(ExternalRejection::DomainNotAllowed)
     ));
     set_policy(&world, |policy| policy.allowed_domains = None);
-    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await;
     assert_eq!(
         account_by(&world, "carol@mail.example").await.standing(),
         EmailStanding::Assumed,
@@ -816,13 +817,13 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     set_policy(&world, |policy| {
         policy.authoritative_domains = vec!["mail.example".to_owned()];
     });
-    let _signed = finish(&world, &profile("l1", Some("carla@mail.example"), true)).await;
+    let _signed = finish(&world, &profile("l1", Some("carla@mail.example"), Verified)).await;
     assert_eq!(
         account_by(&world, "carol@mail.example").await.standing(),
         EmailStanding::Assumed,
         "O50: an authoritative claim of another address proves nothing"
     );
-    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), true)).await;
+    let _signed = finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await;
     assert!(
         matches!(
             account_by(&world, "carol@mail.example").await.standing(),
@@ -836,7 +837,7 @@ async fn a_linked_identity_is_judged(backend: Backend) {
             .flows
             .finish_callback(
                 other,
-                &profile("l1", Some("carol@mail.example"), true),
+                &profile("l1", Some("carol@mail.example"), Verified),
                 &"callback"
             )
             .await
@@ -846,7 +847,7 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     ));
     set_policy(&world, |policy| policy.enabled = false);
     assert!(matches!(
-        finish(&world, &profile("l1", Some("carol@mail.example"), true)).await,
+        finish(&world, &profile("l1", Some("carol@mail.example"), Verified)).await,
         ExternalSignIn::Rejected(ExternalRejection::ProviderUnavailable)
     ));
     world.db.close().await.expect("close");

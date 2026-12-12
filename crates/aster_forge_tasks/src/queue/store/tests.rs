@@ -10,7 +10,7 @@
 //!   kinds.
 //! - **Retention** (`purge`), **reads** (`reads`) and the **legacy import** (`import`).
 //! - **The candidate walk** (`walk`) over a namespace's tasks, and the **quarantine**
-//!   (`quarantine`) of rows the driver cannot read, its recheck, and the purge's reconcile.
+//!   (`quarantine`) of rows the driver cannot read, and the reconcile's recheck and count.
 //! - **Races** (`races`, `PostgreSQL` and `MySQL`): two claims under one cluster quota, and a
 //!   heartbeat against a cancellation, ordered by the row and lane locks.
 
@@ -52,6 +52,7 @@ mod queue_handle;
 mod races;
 mod reads;
 mod run_columns;
+mod upkeep;
 mod walk;
 
 /// The namespace the tests queue in.
@@ -329,6 +330,7 @@ async fn contract(backend: Backend) {
     quarantine::contract(backend).await;
     queue_handle::contract(backend).await;
     consumers::contract(backend).await;
+    upkeep::contract(backend).await;
 }
 
 /// One namespace's quarantined count never makes another's log (on its own, so a mutant of the

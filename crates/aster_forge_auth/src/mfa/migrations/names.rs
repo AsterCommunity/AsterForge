@@ -17,17 +17,6 @@ pub(crate) const PENDING_ENVELOPE: &str = "pending_envelope";
 pub(crate) const PENDING_EXPIRES_AT: &str = "pending_expires_at";
 /// Last change.
 pub(crate) const UPDATED_AT: &str = "updated_at";
-/// Every TOTP column, in table order.
-#[cfg(test)]
-pub(crate) const TOTP_COLUMNS: &[&str] = &[
-    ACCOUNT_ID,
-    SECRET_ENVELOPE,
-    ENABLED_AT,
-    LAST_USED_STEP,
-    PENDING_ENVELOPE,
-    PENDING_EXPIRES_AT,
-    UPDATED_AT,
-];
 
 /// Recovery code table.
 pub(crate) const RECOVERY_TABLE: &str = "aster_forge_auth_recovery_codes";
@@ -39,9 +28,6 @@ pub(crate) const CODE_HASH: &str = "code_hash";
 pub(crate) const USED_AT: &str = "used_at";
 /// When the code was generated.
 pub(crate) const CREATED_AT: &str = "created_at";
-/// Every recovery-code column, in table order.
-#[cfg(test)]
-pub(crate) const RECOVERY_COLUMNS: &[&str] = &[ID, ACCOUNT_ID, CODE_HASH, USED_AT, CREATED_AT];
 /// One code hash per account, and the lookup of consumption.
 pub(crate) const RECOVERY_ACCOUNT_HASH_INDEX: &str =
     "idx_aster_forge_auth_recovery_codes_account_hash";

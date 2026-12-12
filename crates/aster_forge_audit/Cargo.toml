@@ -36,7 +36,7 @@ toolchain = "msrv"
 # default-feature run leaves off.
 [[package.metadata.aster-forge.test]]
 name = "migrations"
-features = ["migrations"]
+features = ["migrations", "test-support", "tasks"]
 tests = ["lib", "audit_table", "writer", "legacy_schema"]
 checks = ["test", "doctest"]
 
@@ -50,7 +50,7 @@ checks = ["clippy", "doc"]
 # The same contract on PostgreSQL and MySQL.
 [[package.metadata.aster-forge.test]]
 name = "containers"
-features = ["database-container-tests"]
+features = ["database-container-tests", "tasks"]
 services = ["postgres", "mysql"]
 tests = ["lib", "audit_table", "writer"]
 checks = ["test"]
@@ -81,8 +81,14 @@ store = [
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
+# The domain's upkeep (`AuditLogStore::upkeep`, #706): one scheduled task the product registers in
+# its leased group, deleting rows past the retention it reads from the product's configuration.
+tasks = ["store", "dep:aster_forge_config", "dep:aster_forge_tasks", "dep:futures"]
+# Test-only: the retention cleanup itself (`AuditLogRetention`), for tests that pass their own
+# budget.
+test-support = ["store"]
 # Test-only: PostgreSQL and MySQL container tests.
-database-container-tests = ["migrations"]
+database-container-tests = ["migrations", "test-support"]
 
 [dependencies]
 # `SortOrder`, the direction of `AuditLogOrder` and `AuditLogCursor`.
@@ -90,6 +96,8 @@ aster_forge_api = { workspace = true, optional = true }
 # The request digest of an audit entry (#232), length-framed SHA-256 (RFC 0001: hashing only
 # through crypto).
 aster_forge_crypto = { workspace = true, optional = true, features = ["sha256"] }
+# The upkeep's settings, read from the product's configuration (feature `tasks`).
+aster_forge_config = { workspace = true, optional = true }
 # Never a TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
 aster_forge_db_migration = { workspace = true, optional = true }
@@ -101,6 +109,9 @@ aster_forge_runtime = { workspace = true, optional = true }
 # #713), CSV cells, storable timestamps and reverse-DNS names.
 aster_forge_utils = { workspace = true, optional = true }
 chrono = { workspace = true, optional = true }
+# The upkeep is a scheduled task (feature `tasks`).
+aster_forge_tasks = { workspace = true, optional = true, features = ["runtime"] }
+futures = { workspace = true, optional = true }
 sea-orm = { workspace = true, optional = true }
 sea-orm-migration = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
@@ -138,7 +149,7 @@ required-features = ["migrations"]
 [[test]]
 name = "audit_table"
 path = "tests/audit_table.rs"
-required-features = ["migrations"]
+required-features = ["migrations", "test-support"]
 
 # TODO(1.0): pins the frozen legacy `audit_logs` builders of `aster_forge_audit::legacy`; remove
 # when every product has squashed its migration history (#399).

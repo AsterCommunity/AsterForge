@@ -10,7 +10,7 @@ item KEY `idx_aster_forge_scheduled_tasks_next_run` (`next_run_at`)
 item PRIMARY KEY (`task_id`)
 item UNIQUE KEY `idx_aster_forge_scheduled_tasks_namespace_name` (`namespace`,`task_name`)
 item `claim_expires_at` datetime(6) DEFAULT NULL
-item `claim_owner_id` varchar(191) DEFAULT NULL
+item `claim_owner_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `consecutive_failures` int NOT NULL DEFAULT '0'
 item `created_at` datetime(6) NOT NULL
 item `display_name` varchar(191) NOT NULL

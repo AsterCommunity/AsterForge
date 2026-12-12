@@ -247,6 +247,7 @@ mod queue;
 mod registration;
 mod reset;
 mod unactivated;
+mod upkeep;
 mod worker;
 
 pub use crate::shared::setting::{
@@ -286,7 +287,7 @@ pub use queue::DEFERRED_QUEUE_CAPACITY;
 pub use registration::{
     AfterRegistration, NewRegistration, NewStanding, Registration, RegistrationMail,
 };
-pub use reset::{PasswordReset, ResetDone, ResetPreview};
+pub use reset::{PasswordReset, ResetCredentials, ResetDone, ResetPreview};
 pub use unactivated::Removed;
 pub use worker::DeferredMailWorker;
 

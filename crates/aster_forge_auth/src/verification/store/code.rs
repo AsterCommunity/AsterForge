@@ -5,13 +5,13 @@ use sea_orm::{EntityTrait as _, QueryFilter as _};
 
 use aster_forge_db::lock::LockedOne;
 
-use super::super::error::Result;
+use super::super::error::{Result, VerificationStoreError};
 use super::super::policy::CodePolicy;
 use super::super::secret::{IssueId, MALFORMED_CODE, code_input, fresh_code, generate_code};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 use super::{
-    CODE, CodeVerdict, Issue, IssuedCode, VerificationTokenStore, check_holder, clock_error,
-    database, ensure_locked, key, live, lock_existing, log_consumed, record, token, write_issue,
+    CODE, CodeVerdict, Issue, IssuedCode, VerificationTokenStore, check_holder, database,
+    ensure_locked, key, live, lock_existing, log_consumed, record, token, write_issue,
 };
 use crate::AuthTxn;
 use crate::stage::{Holder, Token};
@@ -119,7 +119,10 @@ impl VerificationTokenStore {
             |code| self.code_key.hash(purpose, subject, code),
             || generate_code(policy),
         );
-        let now = self.clock.now(&ensured).map_err(clock_error)?;
+        let now = self
+            .clock
+            .now(&ensured)
+            .map_err(VerificationStoreError::Clock)?;
         let issue_id = IssueId::generate();
         let issue = Issue {
             purpose,
@@ -127,7 +130,7 @@ impl VerificationTokenStore {
             kind: CODE,
             target,
             attempts: attempts_left,
-            lifetime: policy.ttl(),
+            lifetime: policy.lifetime(),
         };
         let expires_at = write_issue(db, issue, now, token_hash, &issue_id).await?;
         Ok(IssuedCode {
@@ -191,7 +194,10 @@ impl VerificationTokenStore {
             log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());
             return Ok(CodeVerdict::Rejected);
         };
-        let now = self.clock.now(&row).map_err(clock_error)?;
+        let now = self
+            .clock
+            .now(&row)
+            .map_err(VerificationStoreError::Clock)?;
         let row = row.into_row();
         if !(row.kind == CODE && live(&row, now)) {
             log_consumed(purpose, CODE, CodeVerdict::Rejected.as_str());

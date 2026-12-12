@@ -2,6 +2,7 @@
 
 use aster_forge_crypto::CryptoError;
 use aster_forge_db::DbError;
+use aster_forge_utils::time::TimestampProblem;
 
 use crate::mfa::budget::SecondFactorBudgetError;
 
@@ -71,7 +72,7 @@ pub enum MfaStoreError {
     /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
     /// second); or a timestamp derived from it (an enrolment's expiry) would pass that.
     #[error("the clock is outside the range MFA can use")]
-    Clock,
+    Clock(#[source] TimestampProblem),
     /// The second-factor budget gave no decision; nothing was verified.
     #[error("the second-factor budget gave no decision")]
     Budget(#[source] SecondFactorBudgetError),
@@ -105,7 +106,7 @@ impl From<crate::verification::VerificationStoreError> for MfaStoreError {
         use crate::verification::VerificationStoreError as E;
         match error {
             E::Database(error) => Self::Database(error),
-            E::Clock => Self::Clock,
+            E::Clock(problem) => Self::Clock(problem),
             other @ (E::InvalidEntry { .. } | E::AccountNotHeld) => {
                 Self::EmailCode(EmailCodeError::Tokens(other))
             }

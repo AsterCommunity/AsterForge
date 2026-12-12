@@ -469,7 +469,9 @@ fn expiry_is_the_earlier_of_ttl_and_not_after() {
             last - chrono::TimeDelta::seconds(600) + chrono::TimeDelta::microseconds(1),
             ttl
         ),
-        Err(VerificationStoreError::Clock)
+        Err(VerificationStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999
+        ))
     ));
     assert_eq!(
         expiry(last - chrono::TimeDelta::seconds(600), ttl).expect("the last microsecond"),

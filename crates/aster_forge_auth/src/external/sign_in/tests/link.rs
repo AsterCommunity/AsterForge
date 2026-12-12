@@ -67,7 +67,7 @@ pub(super) async fn session_at(
 
 /// A sign-in whose provider vouches for `email`, an address an account has: its pending flow.
 async fn to_link(world: &World, subject: &str, email: &str) -> PendingLink {
-    match finish(world, &profile(subject, Some(email), true)).await {
+    match finish(world, &profile(subject, Some(email), Verified)).await {
         ExternalSignIn::SignInToLink { link, .. } => link,
         other => panic!("the link page, not {other:?}"),
     }
@@ -139,7 +139,7 @@ async fn a_recent_session_links(backend: Backend) {
     );
     assert_eq!(mails(&world).len(), 1, "one notice");
     let ExternalSignIn::SignedIn { first_factor, .. } =
-        finish(&world, &profile("k1", None, false)).await
+        finish(&world, &profile("k1", None, Unverified)).await
     else {
         panic!("linked");
     };
@@ -288,7 +288,7 @@ async fn the_account_and_the_flow_must_allow_it(backend: Backend) {
 async fn the_snapshot_follows_and_never_links(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("s1", Some("ivy@mail.example"), true)).await;
+    let _created = finish(&world, &profile("s1", Some("ivy@mail.example"), Verified)).await;
     let snapshot = async || {
         world
             .db
@@ -305,9 +305,9 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
             .expect("snapshot")
     };
     assert_eq!(snapshot().await.as_deref(), Some("ivy@mail.example"));
-    let _signed_in = finish(&world, &profile("s1", None, false)).await;
+    let _signed_in = finish(&world, &profile("s1", None, Unverified)).await;
     assert_eq!(snapshot().await, None, "the provider reports none now");
-    let _signed_in = finish(&world, &profile("s1", Some("ivy@mail.example"), false)).await;
+    let _signed_in = finish(&world, &profile("s1", Some("ivy@mail.example"), Unverified)).await;
     let _link = pending(&world, "s2", "ivy@mail.example").await;
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -319,7 +319,7 @@ async fn the_snapshot_follows_and_never_links(backend: Backend) {
 async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world_on(db).await;
-    let _created = finish(&world, &profile("r1", Some("rita@mail.example"), true)).await;
+    let _created = finish(&world, &profile("r1", Some("rita@mail.example"), Verified)).await;
     let rita = account_by(&world, "rita@mail.example").await;
     let review_due = |due: bool| {
         format!(
@@ -347,7 +347,7 @@ async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
         .expect("lock")
     };
     let ExternalSignIn::SignedIn { first_factor, .. } =
-        finish(&world, &profile("r1", None, false)).await
+        finish(&world, &profile("r1", None, Unverified)).await
     else {
         panic!("linked");
     };
@@ -364,7 +364,7 @@ async fn a_provider_sign_in_waits_for_the_review(backend: Backend) {
         .await
         .expect("review finished");
     let ExternalSignIn::SignedIn { first_factor, .. } =
-        finish(&world, &profile("r1", None, false)).await
+        finish(&world, &profile("r1", None, Unverified)).await
     else {
         panic!("linked");
     };

@@ -53,17 +53,17 @@ impl Lifetime {
 pub struct CodePolicy {
     digits: CodeDigits,
     max_attempts: CodeAttempts,
-    ttl: Lifetime,
+    lifetime: Lifetime,
 }
 
 impl CodePolicy {
-    /// A policy of `digits` digits and `max_attempts` attempts, valid for `ttl`.
+    /// A policy of `digits` digits and `max_attempts` attempts, valid for `lifetime`.
     #[must_use]
-    pub const fn new(digits: CodeDigits, max_attempts: CodeAttempts, ttl: Lifetime) -> Self {
+    pub const fn new(digits: CodeDigits, max_attempts: CodeAttempts, lifetime: Lifetime) -> Self {
         Self {
             digits,
             max_attempts,
-            ttl,
+            lifetime,
         }
     }
 
@@ -79,18 +79,9 @@ impl CodePolicy {
         self.max_attempts
     }
 
-    /// The lifetime.
+    /// The codes' lifetime.
     #[must_use]
-    pub const fn ttl(self) -> Lifetime {
-        self.ttl
-    }
-
-    /// The same policy, its codes never expiring after `cap` ([`Lifetime::not_after`]).
-    #[must_use]
-    pub const fn not_after(self, cap: DateTime<Utc>) -> Self {
-        Self {
-            ttl: self.ttl.not_after(cap),
-            ..self
-        }
+    pub const fn lifetime(self) -> Lifetime {
+        self.lifetime
     }
 }

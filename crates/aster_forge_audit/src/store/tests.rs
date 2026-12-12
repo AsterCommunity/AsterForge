@@ -15,7 +15,7 @@ use super::batch::StoredBatch;
 use super::entity::{KeyColumn, Model, TruncationColumn};
 use super::{
     AuditLogCreate, AuditLogEntry, AuditLogField, AuditLogFieldProblem, AuditLogStoreError,
-    AuditLogTruncation, AuditRecord, retention_cutoff,
+    AuditLogTruncation, AuditRecord,
 };
 use super::{MIN_ALLOWED_PACKET, rows_per_statement};
 use std::collections::HashSet;
@@ -604,21 +604,4 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
 fn the_batch_error_fits_the_large_error_threshold() {
     let size = std::mem::size_of::<super::AuditLogBatchError>();
     assert!(size <= 160, "AuditLogBatchError is {size} bytes");
-}
-
-/// The retention cutoff is the reading minus the retention; one reaching back to the Unix epoch
-/// or before (or past `chrono`'s range) is `None`, so the delete touches nothing.
-#[test]
-fn the_retention_cutoff_stops_at_the_epoch() {
-    let now = Utc.with_ymd_and_hms(2027, 1, 15, 8, 0, 0).unwrap();
-    assert_eq!(
-        retention_cutoff(now, std::time::Duration::from_hours(24)),
-        Some(Utc.with_ymd_and_hms(2027, 1, 14, 8, 0, 0).unwrap())
-    );
-    assert_eq!(retention_cutoff(now, std::time::Duration::ZERO), Some(now));
-    let since_epoch = (now - chrono::DateTime::UNIX_EPOCH)
-        .to_std()
-        .expect("after the epoch");
-    assert_eq!(retention_cutoff(now, since_epoch), None);
-    assert_eq!(retention_cutoff(now, std::time::Duration::MAX), None);
 }

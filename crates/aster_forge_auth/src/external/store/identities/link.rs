@@ -12,7 +12,7 @@ use sea_orm::{ColumnTrait as _, EntityTrait as _, NotSet, QueryFilter as _, Set}
 
 use super::super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::super::{
-    ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, identity,
+    Empty, ExternalAuthField, ExternalAuthStoreError, Result, check_text, database, identity,
 };
 use super::{ExternalIdentity, ExternalIdentityStore};
 
@@ -32,14 +32,19 @@ pub(crate) struct ProfileSnapshot<'a> {
 impl ProfileSnapshot<'_> {
     fn check(&self) -> Result<()> {
         if let Some(email) = self.email {
-            check_text(ExternalAuthField::Email, email, SNAPSHOT_MAX_BYTES, true)?;
+            check_text(
+                ExternalAuthField::Email,
+                email,
+                SNAPSHOT_MAX_BYTES,
+                Empty::Allowed,
+            )?;
         }
         if let Some(name) = self.display_name {
             check_text(
                 ExternalAuthField::DisplayName,
                 name,
                 SNAPSHOT_MAX_BYTES,
-                true,
+                Empty::Allowed,
             )?;
         }
         Ok(())

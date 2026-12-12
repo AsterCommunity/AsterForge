@@ -6,8 +6,8 @@ use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 use aster_forge_db::clock::WaitBound;
 
 use super::{
-    CODE, Result, VerificationKind, VerificationPurpose, VerificationSubject,
-    VerificationTokenStore, clock_error, database, live, token,
+    CODE, Result, VerificationKind, VerificationPurpose, VerificationStoreError,
+    VerificationSubject, VerificationTokenStore, database, live, token,
 };
 
 /// One stored token, as [`VerificationTokenStore::list`] reads it (feature `test-support`).
@@ -56,7 +56,7 @@ impl VerificationTokenStore {
         let now = self
             .clock
             .now_unlocked(WaitBound::NoLock)
-            .map_err(clock_error)?;
+            .map_err(VerificationStoreError::Clock)?;
         Ok(rows
             .into_iter()
             .map(|row| VerificationTokenSnapshot {

@@ -52,7 +52,7 @@ pub(super) async fn the_cookie_outlives_every_step_that_checks_it(backend: Backe
         .flows
         .finish_callback(
             callback,
-            &profile("c1", Some("kim@mail.example"), false),
+            &profile("c1", Some("kim@mail.example"), Unverified),
             &"callback",
         )
         .await
@@ -139,7 +139,7 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
         .flows
         .finish_callback(
             callback,
-            &profile("c3", Some("user4@example.com"), true),
+            &profile("c3", Some("user4@example.com"), Verified),
             &"callback",
         )
         .await
@@ -252,7 +252,7 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
         .flows
         .finish_callback(
             callback,
-            &profile("l1", Some("lee@mail.example"), false),
+            &profile("l1", Some("lee@mail.example"), Unverified),
             &"cb",
         )
         .await
@@ -280,7 +280,7 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
             .flows
             .finish_callback(
                 callback,
-                &profile("l1", Some("lee@mail.example"), false),
+                &profile("l1", Some("lee@mail.example"), Unverified),
                 &"cb"
             )
             .await
@@ -299,7 +299,7 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
             .flows
             .finish_callback(
                 callback,
-                &profile("l2", Some("lin@corp.example"), true),
+                &profile("l2", Some("lin@corp.example"), Verified),
                 &"cb"
             )
             .await
@@ -316,7 +316,7 @@ pub(super) async fn a_callback_decided_after_the_deadline_starts_again(backend: 
     assert!(matches!(
         world
             .flows
-            .finish_callback(callback, &profile("l2", None, false), &"cb")
+            .finish_callback(callback, &profile("l2", None, Unverified), &"cb")
             .await
             .expect("finish")
             .answer,
@@ -351,7 +351,7 @@ pub(super) async fn a_creation_past_the_deadline_starts_again(backend: Backend) 
     let judged = scenario.arm("external_auth.create.judged").expect("arm");
     let create = scenario.spawn("create", {
         let world = world.clone();
-        let claims = profile("x1", Some("max@mail.example"), true);
+        let claims = profile("x1", Some("max@mail.example"), Verified);
         async move { world.flows.finish_callback(flow, &claims, &"create").await }
     });
     let paused = judged.reached().await.expect("judged a creation");
