@@ -310,8 +310,9 @@ impl TaskQueue {
     /// finished ones; all of them when it names none) that finished more than `retention` ago,
     /// oldest first, and rechecks the namespace's quarantined tasks: the product runs it
     /// periodically with the default filter, whatever its retention, since the recheck is what
-    /// readmits a repaired task; an operator's cleanup runs it with a narrower one. Returns how
-    /// many it deleted.
+    /// readmits a repaired task; an operator's cleanup runs it with a narrower one. A retention
+    /// reaching back before the Unix epoch (`Duration::MAX`, say) deletes nothing and still
+    /// rechecks. Returns how many it deleted.
     ///
     /// # Errors
     ///

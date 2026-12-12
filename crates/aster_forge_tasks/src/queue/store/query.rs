@@ -181,10 +181,14 @@ impl TaskStore {
                 "another task write transaction, at BEGIN on SQLite",
             ))
             .map_err(TaskStoreError::Clock)?;
+        // No task finished before the Unix epoch, and every backend stores it (`MIN_UTC` is out
+        // of PostgreSQL's and MySQL's range): a retention reaching back further deletes nothing.
         let finished_before = TimeDelta::from_std(retention)
             .ok()
             .and_then(|retention| now.checked_sub_signed(retention))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+            .map_or(DateTime::UNIX_EPOCH, |cutoff| {
+                cutoff.max(DateTime::UNIX_EPOCH)
+            });
         let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
             FINISHED.to_vec()
         } else {
