@@ -143,7 +143,7 @@ where
                             .collect();
                         Key::<A::Entity>::try_get_many(&row, "", &columns)
                             .map(Some)
-                            .map_err(|_| DbErr::UnpackInsertId)
+                            .map_err(|_unreadable| DbErr::UnpackInsertId)
                     }
                     None => Ok(None),
                 },
@@ -160,7 +160,7 @@ where
                     }
                     None => Key::<A::Entity>::try_from_u64(result.last_insert_id())
                         .map(Some)
-                        .map_err(|_| DbErr::UnpackInsertId),
+                        .map_err(|_unreadable| DbErr::UnpackInsertId),
                 },
                 Err(error) => Err(error),
             }

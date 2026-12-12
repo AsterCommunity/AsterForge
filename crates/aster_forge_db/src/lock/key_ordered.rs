@@ -143,10 +143,6 @@ where
     /// Returns the driver error when a statement fails, including a lock-wait timeout, which
     /// [`crate::database_error_kind`] classifies; rows written before it stay written in the
     /// transaction.
-    #[expect(
-        clippy::future_not_send,
-        reason = "generic: the future is `Send` when the caller's `set` closure is"
-    )]
     pub fn update(
         self,
         txn: &impl InTransaction,
@@ -157,10 +153,6 @@ where
     }
 
     /// Steps 1 to 3.
-    #[expect(
-        clippy::future_not_send,
-        reason = "generic: the future is `Send` when the caller's `set` closure is"
-    )]
     async fn write<S: Fn(UpdateMany<E>) -> UpdateMany<E>>(
         self,
         txn: &impl InTransaction,
