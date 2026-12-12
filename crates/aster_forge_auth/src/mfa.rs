@@ -38,8 +38,8 @@
 //!     GcraFallback::Local,
 //! );
 //!
-//! // Sign-in, in one auth transaction: the first factor (`FirstFactor::password` from the
-//! // verifier, or a passkey) locks the account, then the second-factor step is the only way to a
+//! // Sign-in, in one auth transaction: the first factor (`FirstFactor::password` of the login
+//! // `CredentialVerifier::admit` admitted, or a passkey) locks the account, then the second-factor step is the only way to a
 //! // `SignedIn`, which alone issues the session.
 //! let answer = with_transaction(&AuthConnection::new(&db), async |auth| {
 //!     let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &first_factor).await? else {

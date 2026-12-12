@@ -364,7 +364,9 @@ pub(super) fn a_waiver_with_a_temporary_password_ends_a_due_review(
             None,
             "the reset's session ended"
         );
-        let password = Box::pin(password_factor(&world, 54, "temporary one")).await;
+        let password = Box::pin(password_factor(&world, 54, "temporary one"))
+            .await
+            .expect("admitted");
         let signed_in = Box::pin(sign_in_by(&world, &sessions, password))
             .await
             .into_tokens();

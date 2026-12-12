@@ -4,7 +4,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, LoginAccount};
-use crate::credentials::VerifiedCredential;
+use crate::credentials::Admitted;
 use crate::{AccountId, SessionVersion};
 
 /// What a [`FirstFactor`] proves on its own, which the second-factor step reads under the
@@ -53,12 +53,16 @@ pub struct FirstFactor {
 
 impl FirstFactor {
     /// The account's password passed the
-    /// [`CredentialVerifier`](crate::credentials::CredentialVerifier), with its backoff: one
-    /// factor.
+    /// [`CredentialVerifier`](crate::credentials::CredentialVerifier), with its backoff, and the
+    /// login was admitted ([`CredentialVerifier::admit`](crate::credentials::CredentialVerifier::admit),
+    /// which replaced an outdated hash): one factor. An admitted login is the only way to a
+    /// password's first factor. A passkey asserted with presence only
+    /// ([`Self::passkey`] with [`PasskeyVerification::PresenceOnly`]) makes an equal one-factor
+    /// value without a password: it is the product's word on its passkey, outside this rule.
     #[must_use]
-    pub const fn password(verified: &VerifiedCredential<LoginAccount, LoginIdentifier>) -> Self {
+    pub const fn password(admitted: &Admitted<LoginAccount, LoginIdentifier>) -> Self {
         Self::of(
-            verified.account().account(),
+            admitted.account().account(),
             Factors::FirstOnly,
             SessionOrigin::SignIn,
         )
@@ -84,19 +88,6 @@ impl FirstFactor {
         )
     }
 
-    /// The account signed in through an external provider: one factor, as a password would be.
-    /// Crate-private: only the external sign-in's `ExternalFlows::finish_callback` makes one (its
-    /// `ExternalSignIn::SignedIn`), after it locked the account, the provider and the identity and
-    /// checked the provider fence.
-    ///
-    /// Pass the account as `finish_callback` read it under the lock: sessions ended since are
-    /// then noticed.
-    #[must_use]
-    #[cfg(feature = "external")]
-    pub(crate) const fn provider(account: &Account) -> Self {
-        Self::of(account, Factors::FirstOnly, SessionOrigin::SignIn)
-    }
-
     /// A password reset just set the account's password, by a mailed link (the account flows'
     /// reset confirmation): one factor, as a password sign-in would be, at the version the reset
     /// moved to. The session it opens is the reset's ([`SessionOrigin::PasswordReset`]).
@@ -104,10 +95,16 @@ impl FirstFactor {
         Self::of(account, Factors::FirstOnly, SessionOrigin::PasswordReset)
     }
 
-    /// A registration just created the account with the password the registrant chose (the
-    /// account flows' `register_in`, an account that may sign in at once): one factor, as a
-    /// password sign-in would be, without hashing the password a second time.
-    pub(crate) const fn after_registration(account: &Account) -> Self {
+    /// A first factor Forge itself established for `account`, as a password sign-in would be (one
+    /// factor, a sign-in's session): an external provider's sign-in (`finish_callback`, after it
+    /// locked the account, the provider and the identity and checked the provider fence), an
+    /// activation (the password passed the verifier; no login was admitted, the account awaited
+    /// its activation, so the hash is replaced at the next sign-in's admission), and a
+    /// registration that may sign in at once (without hashing the password again).
+    /// Crate-private: only these flows make one.
+    ///
+    /// Pass the account as the flow read it under the lock: sessions ended since are then noticed.
+    pub(crate) const fn established(account: &Account) -> Self {
         Self::of(account, Factors::FirstOnly, SessionOrigin::SignIn)
     }
 

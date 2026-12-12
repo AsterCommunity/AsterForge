@@ -133,7 +133,7 @@ default = []
 # Password-hash execution only (`credentials::PasswordHashRuntime`), for a consumer that only
 # hashes or verifies a stored hash: `aster_forge_middleware`'s `metrics-auth`, a product's own
 # password checks before it adopts the account kernel.
-password = ["dep:aster_forge_crypto", "aster_forge_crypto/password"]
+password = ["dep:aster_forge_crypto", "aster_forge_crypto/password", "dep:zeroize"]
 # The account kernel (#692: one feature for what every product that keeps accounts builds;
 # AsterYggdrasil's panel and launcher, AsterDrive at adoption):
 # - the account table (domain `com.astercosm.forge.auth.accounts`) and its store, the sessions and
