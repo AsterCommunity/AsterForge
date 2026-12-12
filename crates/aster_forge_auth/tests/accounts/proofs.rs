@@ -11,6 +11,11 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::*;
 
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
+
 /// Which proof each restriction makes, as (session, password change, access review).
 const ALLOWED: [(Restriction, [bool; 3]); 3] = [
     (Restriction::None, [true, true, true]),
@@ -142,7 +147,7 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
                     CredentialAttempt {
                         identifier,
                         password,
-                        source: "192.0.2.1".parse().expect("address"),
+                        source: client("192.0.2.1"),
                     },
                     |identifier: &LoginIdentifier| {
                         let identifier = identifier.clone();
@@ -245,7 +250,7 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
                     CredentialAttempt {
                         identifier,
                         password: "pw",
-                        source: "192.0.2.1".parse().expect("address"),
+                        source: client("192.0.2.1"),
                     },
                     |identifier: &LoginIdentifier| {
                         let (identifier, store, db) =

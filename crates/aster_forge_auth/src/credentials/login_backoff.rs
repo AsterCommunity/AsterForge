@@ -9,6 +9,7 @@ use std::time::Duration;
 use aster_forge_cache::{CacheBackend, GcraDecision, GcraFallback, GcraLimitConfig, GcraLimiter};
 
 use aster_forge_logging::FailureEdge;
+use aster_forge_utils::net::ClientAddress;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
 
@@ -187,10 +188,11 @@ pub struct LoginBackoffKey {
 }
 
 impl LoginBackoffKey {
-    /// The bucket for `identifier` submitted from `source`.
+    /// The bucket for `identifier` submitted from `client`, the request's resolved client
+    /// address (`aster_forge_middleware::client_ip`).
     #[must_use]
-    pub fn new<I: CredentialIdentifier>(identifier: &I, source: IpAddr) -> Self {
-        let source = login_backoff_source(source);
+    pub fn new<I: CredentialIdentifier>(identifier: &I, client: ClientAddress) -> Self {
+        let source = login_backoff_source(client.ip());
         Self::from_parts(&identifier.bucket_material(), &source.to_string())
     }
 
@@ -214,8 +216,7 @@ impl LoginBackoffKey {
 /// The address a source is bucketed under: IPv4 addresses unchanged, IPv4-mapped IPv6 addresses
 /// (`::ffff:a.b.c.d`) as their IPv4 address, and other IPv6 addresses as the network address of
 /// their /64, so rotating addresses inside one subscriber allocation does not reset the count.
-#[must_use]
-pub fn login_backoff_source(source: IpAddr) -> IpAddr {
+fn login_backoff_source(source: IpAddr) -> IpAddr {
     match source.to_canonical() {
         IpAddr::V4(ip) => IpAddr::V4(ip),
         IpAddr::V6(ip) => IpAddr::V6(Ipv6Addr::from(u128::from(ip) & IPV6_SOURCE_NETWORK_MASK)),

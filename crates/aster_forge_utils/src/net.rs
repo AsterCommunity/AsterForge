@@ -53,9 +53,11 @@ impl TrustedProxies {
             .map(Self)
     }
 
-    /// Returns whether `ip` lies in one of the trusted networks.
+    /// Returns whether `ip` lies in one of the trusted networks. An IPv4-mapped IPv6 address
+    /// (`::ffff:10.0.0.5`) is compared as the IPv4 address it maps (#748).
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
         self.0.iter().any(|net| net.contains(&ip))
     }
 
@@ -64,6 +66,11 @@ impl TrustedProxies {
     /// ASCII). `peer` must be the connection's peer, never a header. Forge's client-address
     /// middleware calls this once per request; products read the result from the request
     /// (`aster_forge_middleware::client_ip`), not from here.
+    ///
+    /// The peer and every hop are compared and returned in canonical form (#748): a dual-stack
+    /// listener reports an IPv4 client or proxy as an IPv4-mapped IPv6 address
+    /// (`::ffff:10.0.0.5`), which is read as the IPv4 address it maps, so it matches an IPv4
+    /// entry and the [`ClientAddress`] is the same whichever socket the request came through.
     ///
     /// - A peer that is not a trusted proxy is the client; its headers are ignored.
     /// - Behind a trusted peer the chain is walked from the right, skipping trusted hops; the
@@ -131,6 +138,7 @@ fn resolve<'a>(
     peer: IpAddr,
     trusted: &TrustedProxies,
 ) -> (IpAddr, ClientIpSource) {
+    let peer = peer.to_canonical();
     if !trusted.contains(peer) {
         return (peer, ClientIpSource::Peer);
     }
@@ -174,6 +182,18 @@ pub enum TrustedProxyError {
         /// The entry's position in the list, from 1.
         position: usize,
     },
+    /// The entry is an IPv4-mapped IPv6 address or a network inside `::ffff:0:0/96`. Peers and
+    /// hops are compared as the IPv4 addresses they map (#748), so such an entry would never
+    /// match: write it as IPv4 (`::ffff:10.0.0.5` as `10.0.0.5`, `::ffff:10.0.0.0/104` as
+    /// `10.0.0.0/8`).
+    #[error(
+        "trusted proxy entry {position} is an IPv4-mapped IPv6 address or network; write it as \
+         IPv4, such as 10.0.0.5 or 10.0.0.0/8"
+    )]
+    Ipv4Mapped {
+        /// The entry's position in the list, from 1.
+        position: usize,
+    },
     /// The entry has no `/` and is not an IP address.
     #[error(
         "trusted proxy entry {position} is not an IP address such as 192.0.2.1, or a CIDR \
@@ -186,6 +206,17 @@ pub enum TrustedProxyError {
 }
 
 fn parse_entry(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError> {
+    let net = parse_net(position, entry)?;
+    match net {
+        // Inside `::ffff:0:0/96` only mapped addresses match, and none is ever compared.
+        IpNet::V6(v6) if v6.prefix_len() >= 96 && v6.network().to_ipv4_mapped().is_some() => {
+            Err(TrustedProxyError::Ipv4Mapped { position })
+        }
+        IpNet::V4(_) | IpNet::V6(_) => Ok(net),
+    }
+}
+
+fn parse_net(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError> {
     if entry.trim().is_empty() {
         return Err(TrustedProxyError::Empty { position });
     }
@@ -277,6 +308,7 @@ fn parse_forwarded_ip(value: &str) -> Option<IpAddr> {
         .parse::<IpAddr>()
         .or_else(|_| value.parse::<SocketAddr>().map(|address| address.ip()))
         .ok()
+        .map(|ip| ip.to_canonical())
 }
 
 #[cfg(test)]

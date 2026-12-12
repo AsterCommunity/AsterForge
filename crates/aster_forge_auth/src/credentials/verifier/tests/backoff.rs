@@ -125,7 +125,7 @@ async fn infrastructure_failures_record_nothing() {
     let attempt = CredentialAttempt {
         identifier: "alice",
         password: "wrong",
-        source: SOURCE.parse().unwrap(),
+        source: client(SOURCE),
     };
     let failed = fixture
         .verifier
@@ -192,7 +192,7 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
             CredentialAttempt {
                 identifier: "alice",
                 password: "pw",
-                source: SOURCE.parse().unwrap(),
+                source: client(SOURCE),
             },
             |_: &LoginIdentifier| {
                 let old = old.clone();
@@ -220,7 +220,7 @@ async fn a_disabled_backoff_still_verifies_and_debug_hides_the_attempt() {
     let attempt = CredentialAttempt {
         identifier: "alice@example.com",
         password: "hunter2",
-        source: SOURCE.parse().unwrap(),
+        source: client(SOURCE),
     };
     let debug = format!("{attempt:?} {verifier:?}");
     assert!(!debug.contains("alice") && !debug.contains("hunter2") && !debug.contains("argon2"));
@@ -280,7 +280,7 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
             async move { fixture.verify(identifier, password).await }
         });
         read.recv().await.unwrap(); // the first check read: Allowed
-        let key = LoginBackoffKey::new(&parsed(identifier), SOURCE.parse().unwrap());
+        let key = LoginBackoffKey::new(&parsed(identifier), client(SOURCE));
         for _ in 0..3 {
             let _ = fixture.verifier.backoff().record_failure(&key).await;
         }

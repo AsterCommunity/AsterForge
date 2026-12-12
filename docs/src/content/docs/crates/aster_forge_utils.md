@@ -215,7 +215,11 @@ WOPI 或其他协议所需的状态码和响应体。
 `TrustedProxies` 是校验过的可信代理列表，每个条目是 CIDR 网段（`10.0.0.0/8`）或单个 IP
 （`192.0.2.1`），条目不 trim。只能经 `parse` 或反序列化（feature `serde`，从字符串数组）构造，
 默认值不信任任何代理。任何一个条目为空或不是地址都会拒绝整个列表，返回 `TrustedProxyError`
-（`Empty` / `InvalidNetwork` / `InvalidAddress`，带从 1 开始的位置，不带条目原文），不会跳过。产品把配置字段
+（`Empty` / `InvalidNetwork` / `InvalidAddress` / `Ipv4Mapped`，带从 1 开始的位置，不带条目原文），不会跳过。
+IPv4 映射的 IPv6 地址（`::ffff:10.0.0.5`）一律按它映射的 IPv4 地址比较和返回（#748）：双栈监听把 IPv4 的
+peer 和代理报告成这种形式，规范化之后才能匹配 IPv4 条目，`ClientAddress` 也不随监听的 socket 变化。所以
+落在 `::ffff:0:0/96` 里的条目永远匹配不到，解析时以 `Ipv4Mapped` 拒绝，要写成 IPv4（`10.0.0.5`、
+`10.0.0.0/8`）；覆盖范围更大的 IPv6 网段（如 `::/0`）照常接受。产品把配置字段
 声明为 `TrustedProxies`，非法条目在加载配置时就让服务拒绝启动；否则一个拼错的 CIDR 会让该代理后面的
 所有客户端都被识别为代理自身地址，共用一个限流桶和审计 IP。序列化时单地址网段写回裸地址。
 

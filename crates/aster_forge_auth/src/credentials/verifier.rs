@@ -1,9 +1,9 @@
 //! The one entry point for checking a local password.
 
 use std::future::Future;
-use std::net::IpAddr;
 use std::sync::Arc;
 
+use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
@@ -106,9 +106,9 @@ pub struct CredentialAttempt<'a> {
     pub identifier: &'a str,
     /// The password as submitted.
     pub password: &'a str,
-    /// The client address, resolved through the same trusted-proxy rules as
-    /// the IP rate limiter (`aster_forge_middleware::client_ip`).
-    pub source: IpAddr,
+    /// The request's client address, resolved once from the trusted proxies
+    /// (`aster_forge_middleware::client_ip`).
+    pub source: ClientAddress,
 }
 
 impl std::fmt::Debug for CredentialAttempt<'_> {

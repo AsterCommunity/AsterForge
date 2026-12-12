@@ -7,6 +7,11 @@ use aster_forge_utils::setting::{Bounds, SettingError};
 
 use crate::credentials::{BackoffSecondsBounds, BackoffThresholdBounds};
 
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
+
 fn ip(value: &str) -> IpAddr {
     value.parse().unwrap()
 }
@@ -280,7 +285,7 @@ fn id(identifier: &str) -> LoginIdentifier {
 /// unchanged.
 #[test]
 fn keys_are_the_canonical_identifier_and_bucket_sources() {
-    let source = ip("198.51.100.7");
+    let source = client("198.51.100.7");
     for (left, right) in [
         ("Alice", "alice"),
         (" alice", "alice"),
@@ -318,20 +323,20 @@ fn keys_are_the_canonical_identifier_and_bucket_sources() {
         aster_forge_crypto::sha256_hex("\u{C9}@x.com\n198.51.100.7".as_bytes())
     );
     assert_eq!(
-        LoginBackoffKey::new(&id("alice"), ip("::ffff:198.51.100.7")),
+        LoginBackoffKey::new(&id("alice"), client("::ffff:198.51.100.7")),
         LoginBackoffKey::new(&id("alice"), source)
     );
     assert_eq!(
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8::1")),
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8::2"))
+        LoginBackoffKey::new(&id("alice"), client("2001:db8::1")),
+        LoginBackoffKey::new(&id("alice"), client("2001:db8::2"))
     );
     assert_ne!(
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8::1")),
-        LoginBackoffKey::new(&id("alice"), ip("2001:db8:0:1::1"))
+        LoginBackoffKey::new(&id("alice"), client("2001:db8::1")),
+        LoginBackoffKey::new(&id("alice"), client("2001:db8:0:1::1"))
     );
     assert_ne!(
         LoginBackoffKey::new(&id("alice"), source),
-        LoginBackoffKey::new(&id("alice"), ip("198.51.100.8"))
+        LoginBackoffKey::new(&id("alice"), client("198.51.100.8"))
     );
 }
 
@@ -347,7 +352,7 @@ fn exact_keys_are_the_namespace_and_the_value_as_given() {
     let exact = |namespace: ReverseDns, value: &str| {
         LoginBackoffKey::new(
             &ExactIdentifier::new(namespace, value).unwrap(),
-            ip("198.51.100.7"),
+            client("198.51.100.7"),
         )
     };
     assert_eq!(
@@ -374,12 +379,15 @@ fn exact_keys_are_the_namespace_and_the_value_as_given() {
     for value in ["alice", "alice@example.com", "exact"] {
         assert_ne!(
             exact(WEBDAV, value),
-            LoginBackoffKey::new(&id(value), ip("198.51.100.7")),
+            LoginBackoffKey::new(&id(value), client("198.51.100.7")),
             "{value:?}"
         );
     }
     let at = |source: &str| {
-        LoginBackoffKey::new(&ExactIdentifier::new(WEBDAV, "My.Dav").unwrap(), ip(source))
+        LoginBackoffKey::new(
+            &ExactIdentifier::new(WEBDAV, "My.Dav").unwrap(),
+            client(source),
+        )
     };
     assert_eq!(at("::ffff:198.51.100.7"), at("198.51.100.7"));
     assert_eq!(at("2001:db8::1"), at("2001:db8::2"));
@@ -447,7 +455,7 @@ async fn foreign_values_are_ignored() {
     );
     let epoch = now / default_policy().window_seconds();
 
-    let alice = LoginBackoffKey::new(&id("alice"), ip("198.51.100.7"));
+    let alice = LoginBackoffKey::new(&id("alice"), client("198.51.100.7"));
     for value in [vec![0xff; 9], vec![0xff; 7], Vec::new(), b"later".to_vec()] {
         store
             .cache
@@ -481,7 +489,7 @@ async fn foreign_values_are_ignored() {
         "only this backoff's own counter counts"
     );
 
-    let bob = LoginBackoffKey::new(&id("bobby"), ip("198.51.100.7"));
+    let bob = LoginBackoffKey::new(&id("bobby"), client("198.51.100.7"));
     store
         .cache
         .set_bytes(&store.counter_key(&bob, epoch), b"many".to_vec(), None)
@@ -497,7 +505,7 @@ async fn foreign_values_are_ignored() {
 
 #[tokio::test]
 async fn key_debug_and_cache_keys_hide_identifier_and_source() {
-    let key = LoginBackoffKey::new(&id("alice@example.com"), "198.51.100.7".parse().unwrap());
+    let key = LoginBackoffKey::new(&id("alice@example.com"), client("198.51.100.7"));
     let debug = format!("{key:?}");
     assert!(!debug.contains("alice") && !debug.contains("198.51"));
     let store = Store {

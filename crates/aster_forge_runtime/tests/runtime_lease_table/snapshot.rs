@@ -50,7 +50,7 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
     assert_eq!(released_marker().await, Some(false));
 
     let renewed_at = given + chrono::Duration::seconds(10);
-    assert!(
+    assert_eq!(
         store
             .renew(
                 &fence("node-a", 1),
@@ -58,7 +58,8 @@ pub(super) async fn find_reads_the_row_as_stored(backend: Backend) {
                 renewed_at + chrono::Duration::seconds(30)
             )
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     let renewed = find().await.expect("row");
     assert_eq!(renewed, stored_lease(&db).await);

@@ -30,7 +30,10 @@ const MAIL_OUTBOX_TO_NAME_MAX_LEN: usize = 255;
 /// compares a retry with the stored row through a digest of the content only: the template code,
 /// the recipient address and name, and the payload. A retry, however much later, returns
 /// [`MailOutboxCreateOutcome::AlreadyPresent`] with the stored row, which keeps the first
-/// create's times. A different content under the same key fails with
+/// create's times, as long as the row is still stored: once retention
+/// ([`MailOutboxStore::delete_expired`](super::MailOutboxStore::delete_expired)) has deleted a
+/// finished row, the same key queues the mail again and it is sent again. A different content
+/// under the same key fails with
 /// [`MailOutboxStoreError::IdempotencyConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MailOutboxCreate {
