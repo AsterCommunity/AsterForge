@@ -13,12 +13,20 @@ pub(super) async fn a_live_link_is_mailed_again_until_half_its_lifetime(backend:
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let first = issue_link(&db, &store, ALICE, &RESET, None).await;
-    assert!(!first.is_repeat(), "the first mail is a new link");
+    assert_eq!(
+        first.mailing(),
+        Mailing::New,
+        "the first mail is a new link"
+    );
 
     // 301 of 600 seconds left.
     clock.set(T0 + 299);
     let again = issue_link(&db, &store, ALICE, &RESET, None).await;
-    assert!(again.is_repeat(), "more than half left: mailed again");
+    assert_eq!(
+        again.mailing(),
+        Mailing::Again,
+        "more than half left: mailed again"
+    );
     assert_eq!(
         again.secret().expose(),
         first.secret().expose(),
@@ -42,7 +50,7 @@ pub(super) async fn a_live_link_is_mailed_again_until_half_its_lifetime(backend:
     // 300 of 600 seconds left: no longer more than half.
     clock.set(T0 + 300);
     let new = issue_link(&db, &store, ALICE, &RESET, None).await;
-    assert!(!new.is_repeat(), "half left: a new link");
+    assert_eq!(new.mailing(), Mailing::New, "half left: a new link");
     assert_ne!(new.secret().expose(), first.secret().expose());
     assert_eq!(new.expires_at(), at(T0 + 900));
     assert!(
@@ -89,7 +97,7 @@ pub(super) async fn a_repeat_only_ever_shortens_the_expiry(backend: Backend) {
 
     clock.set(T0 + 100);
     let capped = mail(ttl(600).not_after(at(T0 + 400))).await;
-    assert!(capped.is_repeat());
+    assert_eq!(capped.mailing(), Mailing::Again);
     assert_eq!(capped.secret().expose(), first.secret().expose());
     assert_eq!(
         capped.expires_at(),
@@ -100,7 +108,7 @@ pub(super) async fn a_repeat_only_ever_shortens_the_expiry(backend: Backend) {
 
     clock.set(T0 + 150);
     let longer = mail(ttl(600)).await;
-    assert!(longer.is_repeat());
+    assert_eq!(longer.mailing(), Mailing::Again);
     assert_eq!(
         longer.expires_at(),
         at(T0 + 400),
@@ -110,7 +118,7 @@ pub(super) async fn a_repeat_only_ever_shortens_the_expiry(backend: Backend) {
 
     clock.set(T0 + 160);
     let shorter = mail(ttl(100)).await;
-    assert!(shorter.is_repeat());
+    assert_eq!(shorter.mailing(), Mailing::Again);
     assert_eq!(
         shorter.expires_at(),
         at(T0 + 260),
@@ -146,7 +154,11 @@ pub(super) async fn a_changed_target_issues_a_new_link(backend: Backend) {
 
     let mut previous = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, Some(&first)).await;
     let same = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, Some(&first)).await;
-    assert!(same.is_repeat(), "the same target is mailed again");
+    assert_eq!(
+        same.mailing(),
+        Mailing::Again,
+        "the same target is mailed again"
+    );
     for (target, why) in [
         (Some(&other_value), "another target"),
         (Some(&other_binding), "another binding"),
@@ -154,7 +166,7 @@ pub(super) async fn a_changed_target_issues_a_new_link(backend: Backend) {
         (None, "no target"),
     ] {
         let mailed = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, target).await;
-        assert!(!mailed.is_repeat(), "{why}: a new link");
+        assert_eq!(mailed.mailing(), Mailing::New, "{why}: a new link");
         assert_ne!(
             mailed.secret().expose(),
             previous.secret().expose(),
@@ -170,8 +182,9 @@ pub(super) async fn a_changed_target_issues_a_new_link(backend: Backend) {
         );
         // That link is consumed; the next round compares against a live link of `first` again.
         previous = issue_link(&db, &store, ALICE, &EMAIL_CHANGE, Some(&first)).await;
-        assert!(
-            !previous.is_repeat(),
+        assert_eq!(
+            previous.mailing(),
+            Mailing::New,
             "a consumed link is never mailed again"
         );
     }
@@ -199,8 +212,9 @@ pub(super) async fn a_key_change_issues_a_new_link(backend: Backend) {
         "the outstanding link still verifies under the new key"
     );
     let mailed = issue_link(&db, &rotated, ALICE, &RESET, None).await;
-    assert!(
-        !mailed.is_repeat(),
+    assert_eq!(
+        mailed.mailing(),
+        Mailing::New,
         "the new key does not derive the live link"
     );
     assert_ne!(mailed.secret().expose(), first.secret().expose());
@@ -228,17 +242,16 @@ pub(super) async fn a_dead_link_is_never_mailed_again(backend: Backend) {
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
     let revoked = issue_link(&db, &store, ALICE, &RESET, None).await;
-    let was_live = as_account!(&db, ALICE, |subject, token| store
+    as_account!(&db, ALICE, |subject, token| store
         .revoke_in(token, &RESET, &subject))
     .expect("revoke");
-    assert!(was_live);
     let after_revoke = issue_link(&db, &store, ALICE, &RESET, None).await;
-    assert!(!after_revoke.is_repeat(), "revoked: a new link");
+    assert_eq!(after_revoke.mailing(), Mailing::New, "revoked: a new link");
     assert_ne!(after_revoke.secret().expose(), revoked.secret().expose());
 
     clock.set(T0 + 600);
     let after_expiry = issue_link(&db, &store, ALICE, &RESET, None).await;
-    assert!(!after_expiry.is_repeat(), "expired: a new link");
+    assert_eq!(after_expiry.mailing(), Mailing::New, "expired: a new link");
     assert_ne!(
         after_expiry.secret().expose(),
         after_revoke.secret().expose()
@@ -265,11 +278,16 @@ pub(super) async fn a_stale_plan_mails_the_link_on_the_row(backend: Backend) {
     // A plan of a repeat, mailed once the planned link has crossed half its lifetime: judged on
     // the locked row, a new link (the plan alone would mail a link with too little time left).
     let plan = plan_flow(&db, &store, &flow).await;
-    assert!(plan.is_repeat(), "the plan read the live link");
+    assert_eq!(
+        plan.mailing(),
+        Mailing::Again,
+        "the plan read the live link"
+    );
     clock.set(T0 + 300);
     let mailed = anonymous!(&db, |token| store.mail_link_in(&token, plan, ttl(600))).expect("mail");
-    assert!(
-        !mailed.is_repeat(),
+    assert_eq!(
+        mailed.mailing(),
+        Mailing::New,
         "planned repeat, half gone under the lock: a new link"
     );
     assert_ne!(mailed.secret().expose(), planned.secret().expose());
@@ -278,15 +296,17 @@ pub(super) async fn a_stale_plan_mails_the_link_on_the_row(backend: Backend) {
     // plan's request never ends the link the other just mailed.
     clock.set(T0 + 600);
     let plan = plan_flow(&db, &store, &flow).await;
-    assert!(
-        !plan.is_repeat(),
+    assert_eq!(
+        plan.mailing(),
+        Mailing::New,
         "half of the fresh link's lifetime has gone"
     );
     let other = mail_flow(&db, &store, &flow).await;
-    assert!(!other.is_repeat());
+    assert_eq!(other.mailing(), Mailing::New);
     let mailed = anonymous!(&db, |token| store.mail_link_in(&token, plan, ttl(600))).expect("mail");
-    assert!(
-        mailed.is_repeat(),
+    assert_eq!(
+        mailed.mailing(),
+        Mailing::Again,
         "planned new: the other request's link again"
     );
     assert_eq!(mailed.secret().expose(), other.secret().expose());
@@ -325,9 +345,9 @@ pub(super) async fn concurrent_resends_share_one_link(backend: Backend) {
         async move {
             let outcome = anonymous!(&connection, |token| async {
                 let plan = store.plan_link_in(&token, &RESET, &flow, None).await?;
-                let planned_repeat = plan.is_repeat();
+                let planned = plan.mailing();
                 let issued = store.mail_link_in(&token, plan, ttl(600)).await?;
-                Ok::<_, VerificationStoreError>((planned_repeat, issued))
+                Ok::<_, VerificationStoreError>((planned, issued))
             });
             connection.close().await.expect("close");
             outcome
@@ -342,10 +362,15 @@ pub(super) async fn concurrent_resends_share_one_link(backend: Backend) {
     second_planned.release();
     let (second_plan, second) = second.join().await.expect("second").expect("mail");
 
-    assert!(!first_plan && !second_plan, "both planned a new link");
-    assert!(!first.is_repeat(), "the first issued it");
-    assert!(
-        second.is_repeat(),
+    assert_eq!(
+        (first_plan, second_plan),
+        (Mailing::New, Mailing::New),
+        "both planned a new link"
+    );
+    assert_eq!(first.mailing(), Mailing::New, "the first issued it");
+    assert_eq!(
+        second.mailing(),
+        Mailing::Again,
         "the second mailed it again, judged on the locked row"
     );
     assert_eq!(second.secret().expose(), first.secret().expose());

@@ -28,7 +28,7 @@ use super::queue::{Request, Target};
 use crate::accounts::{Account, AccountLock, AccountStoreError, Held};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
-    AllowanceDecision, CooldownSubject, Lifetime, VerificationSubject, VerificationTarget,
+    AllowanceDecision, CooldownSubject, Lifetime, Mailing, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
 
@@ -135,7 +135,7 @@ impl<E> From<FlowError<E>> for Dropped<E> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Outcome {
     /// The link was mailed: the live one again, or a new one.
-    Mailed { repeat: bool },
+    Mailed(Mailing),
     /// No live account has the identifier (now).
     Unknown,
     /// The account's state does not take this flow (disabled, already active).
@@ -152,8 +152,8 @@ pub(super) enum Outcome {
 impl Outcome {
     const fn as_str(self) -> &'static str {
         match self {
-            Self::Mailed { repeat: false } => "mailed_new",
-            Self::Mailed { repeat: true } => "mailed_again",
+            Self::Mailed(Mailing::New) => "mailed_new",
+            Self::Mailed(Mailing::Again) => "mailed_again",
             Self::Unknown => "unknown",
             Self::NotEligible => "not_eligible",
             Self::NotAdmitted => "not_admitted",
@@ -308,7 +308,7 @@ impl<H: AccountHooks> Inner<H> {
         // A mail committed, or may have (a commit whose outcome is unknown: the connection lost
         // at `COMMIT`, or the deadline cutting it): wake the outbox's consumer so it sends it now,
         // not at its next poll. The outbox stays the truth.
-        if matches!(&delivered, Ok(Outcome::Mailed { .. }))
+        if matches!(&delivered, Ok(Outcome::Mailed(_)))
             || matches!(&delivered, Err(FlowError::Database(error)) if error.kind() == aster_forge_db::DbErrorKind::OutcomeUnknown)
         {
             self.mail_wakeup.notify();
@@ -385,24 +385,21 @@ impl<H: AccountHooks> Inner<H> {
                     .await?
             }
         };
-        Ok(
-            mailed.map_or(Outcome::AllowanceUsedUp, |repeat| Outcome::Mailed {
-                repeat,
-            }),
-        )
+        Ok(mailed.map_or(Outcome::AllowanceUsedUp, Outcome::Mailed))
     }
 
     /// The taken-address notice: the owner's address allowance
     /// ([`ADDRESS_TAKEN_NOTICE`](super::ADDRESS_TAKEN_NOTICE), its
     /// own, never the account's activation mail), then the mail and its audit. `None` when the
-    /// allowance is used up; `Some(false)` (never a repeat) when it is mailed.
+    /// allowance is used up; `Some(Mailing::New)` (a notice is never mailed again) when it is
+    /// mailed.
     async fn notice_in(
         &self,
         held: Held<'_>,
         policy: &FlowPolicy,
         context: &H::Context,
         progress: &Progress,
-    ) -> Result<Option<bool>, FlowError<H::Error>> {
+    ) -> Result<Option<Mailing>, FlowError<H::Error>> {
         let account = held.account().clone();
         let address =
             NormalizedEmail::parse(account.email()).map_err(|_| AccountStoreError::CorruptRow {
@@ -437,7 +434,7 @@ impl<H: AccountHooks> Inner<H> {
             Some(progress),
         )
         .await?;
-        Ok(Some(false))
+        Ok(Some(Mailing::New))
     }
 }
 
@@ -470,7 +467,7 @@ impl<H: AccountHooks> Inner<H> {
         origin: &PublicOrigin,
         context: &H::Context,
         progress: &Progress,
-    ) -> Result<Option<bool>, FlowError<H::Error>> {
+    ) -> Result<Option<Mailing>, FlowError<H::Error>> {
         let account = held.account().clone();
         let purpose = purpose(flow);
         let subject = VerificationSubject::account_of(held.auth())?;
@@ -503,7 +500,7 @@ impl<H: AccountHooks> Inner<H> {
                 Self::link_lifetime(flow, mail, &account),
             )
             .await?;
-        let repeat = link.is_repeat();
+        let mailing = link.mailing();
         let key = fresh_key(flow.as_str())?;
         let mail = FlowMail::Link(LinkMail {
             flow,
@@ -512,12 +509,12 @@ impl<H: AccountHooks> Inner<H> {
             origin,
             link: link.secret(),
             expires_at: link.expires_at(),
-            repeat,
+            mailing,
             key: &key,
         });
         self.queue_mail_and_audit(&token, &mail, flow.event(), context, Some(progress))
             .await?;
-        Ok(Some(repeat))
+        Ok(Some(mailing))
     }
 
     /// The mail's outbox row and its audit row (`event`), composed by the product and written by
@@ -543,8 +540,12 @@ impl<H: AccountHooks> Inner<H> {
                 event,
                 account: AuditedAccount::Live(held.account()),
                 actor: None,
-                // Only a link is ever mailed again.
-                repeat: matches!(mail, FlowMail::Link(LinkMail { repeat: true, .. })),
+                // Only a link mail has a mailing; a notice or a code is no link.
+                mailing: if let FlowMail::Link(link) = mail {
+                    Some(link.mailing)
+                } else {
+                    None
+                },
                 key: mail.idempotency_key(),
             },
             context,

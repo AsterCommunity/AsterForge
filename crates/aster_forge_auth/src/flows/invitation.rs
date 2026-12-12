@@ -361,7 +361,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             event: audit.event,
             account: AuditedAccount::NotInvited(email),
             actor: actor.account(),
-            repeat: false,
+            mailing: None,
             key: &key,
         };
         self.inner.audit_in(auth, &audit, context).await
