@@ -34,7 +34,7 @@ use aster_forge_auth::accounts::lifecycle::{
     AccountEvent, AdminAction, AdminChange, ExpiredRegistration, PasswordChangeDue, Permission,
 };
 #[cfg(feature = "mfa")]
-use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
+use aster_forge_auth::cookies::CookieHeaders;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -918,6 +918,8 @@ mod admin;
 mod admin_batch;
 #[path = "flows/contract.rs"]
 mod contract;
+#[cfg(feature = "mfa")]
+mod cookie_support;
 #[path = "flows/creation.rs"]
 mod creation;
 #[path = "flows/deletion.rs"]
@@ -931,6 +933,8 @@ mod email_change_more;
 #[cfg(feature = "mfa")]
 #[path = "flows/email_codes.rs"]
 mod email_codes;
+#[cfg(feature = "mfa")]
+use cookie_support::{https, pending_header};
 #[path = "flows/events.rs"]
 mod events;
 use events::every_event;
@@ -968,15 +972,3 @@ mod unactivated;
 mod upkeep;
 #[path = "flows/worker.rs"]
 mod worker;
-
-/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
-/// and valued as Forge set it.
-#[cfg(feature = "mfa")]
-fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = CookieTransport::Https.render(&pending.cookie());
-    set.as_str()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}

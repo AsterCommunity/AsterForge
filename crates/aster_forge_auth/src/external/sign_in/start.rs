@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use crate::AuthConnection;
-use crate::cookies::{Answered, CookieHeaders, CookieIntent, CookieKind, FoundCookie};
+use crate::cookies::{Answered, CookieHeaders, CookieIntent, CookieKind, FoundCookie, Reach};
 use crate::stage::Flow;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use rand::RngExt as _;
@@ -35,7 +35,7 @@ const fn widen(secs: u32) -> u64 {
 
 /// The external sign-in's browser cookie: one per sign-in started, living
 /// [`COOKIE_MAX_AGE`].
-pub(super) const EXTERNAL_SIGN_IN: CookieKind = CookieKind::new("external-sign-in", COOKIE_MAX_AGE);
+pub(super) const EXTERNAL_SIGN_IN: CookieKind = CookieKind::new("external-sign-in", Reach::Server);
 
 /// A started sign-in: send the browser to `authorization_url`, with the cookie
 /// [`ExternalFlows::start_login`] answered with ([`Answered::cookies`]), which only this browser
@@ -163,7 +163,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             |error: &ExternalFlowError<H::Error>| error.is_retryable(|_| false),
         )
         .await?;
-        let cookie = EXTERNAL_SIGN_IN.set(&random_suffix(), &browser_secret);
+        let cookie = EXTERNAL_SIGN_IN.set(Some(&random_suffix()), &browser_secret, COOKIE_MAX_AGE);
         Ok(Answered::new(
             LoginStart {
                 authorization_url: started.authorization_url,

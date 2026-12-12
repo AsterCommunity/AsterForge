@@ -8,7 +8,7 @@ use aster_forge_utils::time::ManualClock;
 
 use super::mail_step::{assert_clears_the_browser, browser, mails, pending};
 use super::*;
-use crate::cookies::{CookieHeaders, CookieTransport};
+use crate::cookies::CookieHeaders;
 use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink, ReportedAddress};
 
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -183,7 +183,7 @@ async fn the_link_is_refused(backend: Backend) {
                 &link,
                 CookieHeaders::new(
                     &["__Host-aster-forge-external-sign-in-0=other"],
-                    CookieTransport::Https
+                    crate::cookies::tests::https()
                 ),
                 &"link"
             )
