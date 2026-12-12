@@ -502,7 +502,7 @@ pub enum AuditedAccount<'a> {
 }
 
 impl AuditedAccount<'_> {
-    /// The internal id; `None` for [`Self::NotCreated`] and [`Self::NotInvited`].
+    /// The internal id; `None` for [`Self::NotCreated`] and `NotInvited` (feature `invitations`).
     #[must_use]
     pub const fn id(&self) -> Option<AccountId> {
         match self {

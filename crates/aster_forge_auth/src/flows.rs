@@ -110,7 +110,7 @@
 //! [`AccountFlows::create_account_in`]: refused while password sign-in is off, the actor judged
 //! under its lock, the product's [`AccountHooks::may_administer_in`] asked
 //! ([`AdminRequest::Create`]), audited. Issuing an invitation asks it too
-//! ([`AdminRequest::Invite`]).
+//! (`AdminRequest::Invite`, feature `invitations`).
 //!
 //! ```ignore
 //! let stores = FlowStores::connect(
