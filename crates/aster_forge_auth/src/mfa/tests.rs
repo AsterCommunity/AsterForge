@@ -10,6 +10,14 @@ use super::{MAX_TOTP_LABEL_BYTES, MAX_TOTP_SECRET_BYTES, RECOVERY_CODE_CHARS, TO
 
 const RFC_SECRET: &[u8] = b"12345678901234567890";
 
+impl TotpSecret {
+    /// The code for the step containing `now_unix`.
+    fn code_for_time(&self, now_unix: i64) -> Option<String> {
+        let step = u64::try_from(now_unix.checked_div_euclid(TOTP_STEP_SECONDS)?).ok()?;
+        self.code_at(step).map(|code| code.to_string())
+    }
+}
+
 fn rfc() -> TotpSecret {
     TotpSecret::from_bytes(RFC_SECRET).expect("20 bytes")
 }

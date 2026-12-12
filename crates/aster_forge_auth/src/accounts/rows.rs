@@ -6,7 +6,6 @@
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
@@ -21,7 +20,7 @@ use sea_orm::{
 };
 
 use super::error::{AccountStoreError, Result};
-use super::lifecycle::Password;
+use super::lifecycle::{Password, PasswordChangeDue};
 use super::model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewRow};
 use crate::credentials::PasswordHash;
 use crate::{AccountId, AccountPublicId, SessionVersion};
@@ -381,7 +380,11 @@ async fn stamp_new(
         email: new.email.as_str().to_owned(),
         standing: EmailStanding::from(new.standing),
         status: AccountStatus::Active,
-        password: Password::of(new.password.is_some(), new.must_change_password),
+        password: Password::of(new.password).with_change(if new.must_change_password {
+            PasswordChangeDue::Required
+        } else {
+            PasswordChangeDue::Waived
+        }),
         session_version: SessionVersion::new(1),
         created_at,
         registration_expires_at: registration_ends,
@@ -407,82 +410,6 @@ pub(crate) async fn set_session_version(
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::Id.eq(id.get()))
         .exec(txn)
-        .await?;
-    Ok(())
-}
-
-/// Marks the address of an account the transaction holds as proven at `now`; its registration is
-/// no longer pending, so its window end goes.
-pub(super) async fn set_proven(
-    txn: &impl InTransaction,
-    id: AccountId,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: auth store, #585: the held account's row by id, its address marked proven"
-    )]
-    Entity::update_many()
-        .col_expr(
-            Column::EmailStanding,
-            Expr::value(super::list::StandingKind::Proven.as_str()),
-        )
-        .col_expr(Column::EmailProvenAt, Expr::value(now))
-        .col_expr(
-            Column::RegistrationExpiresAt,
-            Expr::value(Option::<DateTime<Utc>>::None),
-        )
-        .col_expr(Column::UpdatedAt, Expr::value(now))
-        .filter(Column::Id.eq(id.get()))
-        .exec(txn)
-        .await?;
-    Ok(())
-}
-
-/// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
-/// password change due, no pending address, the address proven (an account awaiting activation leaves its window),
-/// and the access review due. The session version is the caller's (`bump_session_version`).
-pub(super) async fn set_reset_password(
-    txn: &impl InTransaction,
-    id: AccountId,
-    hash: &PasswordHash,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    let hash = hash.as_str().to_owned();
-    KeyOrdered::rows(Entity::find_by_id(id.get()))
-        .update(txn, |update| {
-            update
-                .col_expr(Column::PasswordHash, Expr::value(hash.clone()))
-                .col_expr(Column::MustChangePassword, Expr::value(false))
-                .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None))
-                .col_expr(
-                    Column::EmailStanding,
-                    Expr::value(super::list::StandingKind::Proven.as_str()),
-                )
-                .col_expr(Column::EmailProvenAt, Expr::value(now))
-                .col_expr(
-                    Column::RegistrationExpiresAt,
-                    Expr::value(Option::<DateTime<Utc>>::None),
-                )
-                .col_expr(Column::AccessReviewDue, Expr::value(true))
-                .col_expr(Column::UpdatedAt, Expr::value(now))
-        })
-        .await?;
-    Ok(())
-}
-
-/// Clears the access review of an account the transaction holds, at `now`.
-pub(super) async fn clear_access_review(
-    txn: &impl InTransaction,
-    id: AccountId,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    KeyOrdered::rows(Entity::find_by_id(id.get()))
-        .update(txn, |update| {
-            update
-                .col_expr(Column::AccessReviewDue, Expr::value(false))
-                .col_expr(Column::UpdatedAt, Expr::value(now))
-        })
         .await?;
     Ok(())
 }
@@ -537,7 +464,13 @@ impl TryFrom<Model> for Account {
             email: row.email.ok_or_else(|| corrupt("email"))?,
             standing,
             status,
-            password: Password::of(row.password_hash.is_some(), row.must_change_password),
+            password: Password::of(row.password_hash.as_ref()).with_change(
+                if row.must_change_password {
+                    PasswordChangeDue::Required
+                } else {
+                    PasswordChangeDue::Waived
+                },
+            ),
             // Versions start at 1 and only grow.
             session_version: u64::try_from(row.session_version)
                 .ok()

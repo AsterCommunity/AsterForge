@@ -11,6 +11,8 @@ use std::sync::Arc;
 
 use ipnet::IpNet;
 
+use crate::url::RequestOrigin;
+
 /// Returns whether `host` is localhost or a loopback IP address.
 #[must_use]
 pub fn is_loopback_host(host: &str) -> bool {
@@ -86,6 +88,70 @@ impl TrustedProxies {
         aster_forge_logging::trace!(source = source.as_str(), "client address resolved");
         ClientAddress(ip)
     }
+
+    /// The origin of a request whose connection peer is `peer`, from what it says about its
+    /// origin (`fields`). The forwarded fields count only from a trusted peer, as for
+    /// [`Self::client_address`], and then only their last entry (the one the nearest proxy
+    /// wrote); from any other peer they are ignored, so a client can't present an origin its
+    /// connection doesn't have. Forge's client-address middleware calls this once per request,
+    /// next to [`Self::client_address`]; products read the result from the request.
+    #[must_use]
+    pub fn request_origin(&self, peer: IpAddr, fields: OriginFields<'_>) -> RequestOrigin {
+        let (scheme, host) = if self.contains(peer) {
+            (
+                last_entry(fields.forwarded_proto).unwrap_or(fields.scheme.as_str()),
+                last_entry(fields.forwarded_host).or(fields.host),
+            )
+        } else {
+            (fields.scheme.as_str(), fields.host)
+        };
+        host.map_or(RequestOrigin::NONE, |host| RequestOrigin::of(scheme, host))
+    }
+}
+
+/// The scheme a server's listener speaks: [`Self::Https`] when the server terminates TLS itself
+/// (behind a TLS-terminating proxy it speaks [`Self::Http`], and the proxy's
+/// `X-Forwarded-Proto` names the client's).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scheme {
+    /// Plain HTTP.
+    Http,
+    /// HTTP over TLS.
+    Https,
+}
+
+impl Scheme {
+    /// `http` or `https`.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+        }
+    }
+}
+
+/// What a request says about its origin, as the server read it, for
+/// [`TrustedProxies::request_origin`]: the connection's scheme and `Host`, and a proxy's last
+/// forwarded fields (`None` when absent or not text).
+#[derive(Clone, Copy, Debug)]
+pub struct OriginFields<'a> {
+    /// The connection's scheme (never a header).
+    pub scheme: Scheme,
+    /// The `Host` header, or the HTTP/2 `:authority`.
+    pub host: Option<&'a str>,
+    /// The last `X-Forwarded-Proto` field.
+    pub forwarded_proto: Option<&'a str>,
+    /// The last `X-Forwarded-Host` field.
+    pub forwarded_host: Option<&'a str>,
+}
+
+/// The last comma-separated entry of a forwarded `field`, trimmed; `None` when blank.
+fn last_entry(field: Option<&str>) -> Option<&str> {
+    field
+        .and_then(|value| value.rsplit(',').next())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
 }
 
 /// The client a request comes from, resolved once per request from the trusted proxies given

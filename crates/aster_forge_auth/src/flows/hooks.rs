@@ -6,10 +6,13 @@ use std::future::Future;
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_mail::{MailOutboxCreate, MailSupersede};
 use aster_forge_utils::idempotency_key::IdempotencyKey;
+use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
+use super::link_page::{LinkPage, link_url};
 use crate::AccountId;
+use crate::accounts::lifecycle::ResetCredentials;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
 use crate::verification::LinkSecret;
 use aster_forge_db::transaction::TransactionRef;
@@ -207,6 +210,7 @@ impl AddressNotice<'_> {
 #[cfg(feature = "invitations")]
 pub struct InvitationMail<'a> {
     pub(super) to: &'a str,
+    pub(super) origin: &'a PublicOrigin,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) key: &'a IdempotencyKey,
@@ -220,11 +224,13 @@ impl InvitationMail<'_> {
         self.to
     }
 
-    /// The secret for the link's URL: the invitee's page gives it back to
-    /// [`AccountFlows::find_invitation`](super::AccountFlows::find_invitation).
+    /// The link's URL to `page` (see [`LinkPage`]): the invitee's page gives the fragment's
+    /// `token` back to [`AccountFlows::find_invitation`](super::AccountFlows::find_invitation).
+    /// The URL carries the link's secret: it goes into the mail's payload and nowhere else, and
+    /// is never logged.
     #[must_use]
-    pub const fn link(&self) -> &LinkSecret {
-        self.link
+    pub fn url(&self, page: LinkPage) -> String {
+        link_url(self.origin, page, self.link, None)
     }
 
     /// When the invitation ends, for the mail to name.
@@ -249,6 +255,7 @@ impl std::fmt::Debug for InvitationMail<'_> {
 #[cfg(feature = "external")]
 pub struct ExternalStepMail<'a> {
     pub(super) to: &'a str,
+    pub(super) origin: &'a PublicOrigin,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) provider: &'a str,
@@ -259,23 +266,20 @@ pub struct ExternalStepMail<'a> {
 
 #[cfg(feature = "external")]
 impl ExternalStepMail<'_> {
-    /// The pending sign-in's public id, for the link's URL beside [`Self::link`]: the page it
-    /// opens continues that sign-in, in the browser that started it.
-    #[must_use]
-    pub const fn pending(&self) -> &str {
-        self.pending
-    }
-
     /// The address the link goes to, and confirms.
     #[must_use]
     pub const fn to(&self) -> &str {
         self.to
     }
 
-    /// The secret for the link's URL.
+    /// The link's URL to `page` (see [`LinkPage`]): `#token=…&pending=…`, the pending sign-in's
+    /// public id beside the secret, so the page continues that sign-in in the browser that
+    /// started it.
+    /// The URL carries the link's secret: it goes into the mail's payload and nowhere else, and
+    /// is never logged.
     #[must_use]
-    pub const fn link(&self) -> &LinkSecret {
-        self.link
+    pub fn url(&self, page: LinkPage) -> String {
+        link_url(self.origin, page, self.link, Some(self.pending))
     }
 
     /// When the link stops working, for the mail to name.
@@ -385,6 +389,7 @@ pub struct LinkMail<'a> {
     pub(super) flow: MailFlow,
     pub(super) account: &'a Account,
     pub(super) to: &'a str,
+    pub(super) origin: &'a PublicOrigin,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
     pub(super) repeat: bool,
@@ -410,10 +415,14 @@ impl LinkMail<'_> {
         self.to
     }
 
-    /// The secret for the link's URL.
+    /// The link's URL to `page`, the product's page for [`Self::flow`] (see [`LinkPage`]):
+    /// the public origin fixed at the request (the one it named, else the policy's first), the
+    /// page, and the secret in the fragment.
+    /// The URL carries the link's secret: it goes into the mail's payload and nowhere else, and
+    /// is never logged.
     #[must_use]
-    pub const fn link(&self) -> &LinkSecret {
-        self.link
+    pub fn url(&self, page: LinkPage) -> String {
+        link_url(self.origin, page, self.link, None)
     }
 
     /// When the link stops working, for the mail to name.
@@ -617,7 +626,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// The outbox row of `mail`: the product's template code and payload (for a link, its URL
-    /// built from [`LinkMail::link`] and its expiry; for a taken-address notice, "sign in, or
+    /// from [`LinkMail::url`] and its expiry; for a taken-address notice, "sign in, or
     /// reset the password") and recipient name. Forge inserts it in the delivery's transaction, so
     /// it is sent (by the outbox dispatcher, after the commit) only if the delivery commits. The
     /// key and the recipient are Forge's: it sets the row's `idempotency_key` to
@@ -727,7 +736,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// ([`AccountFlows::confirm_password_reset`](super::AccountFlows::confirm_password_reset)),
     /// after every Forge lock of it, after Forge cleared what it keeps (every other link
     /// and code, the pending address) and, for an unproven account, after
-    /// [`Self::remove_credentials_in`] (`credentials_removed`): clear the product's own pending
+    /// [`Self::remove_credentials_in`] ([`ResetCredentials::Removed`]): clear the product's own pending
     /// changes started before the reset (its own email-change rows, say), so nothing an intruder
     /// started survives the owner's reset. Every reset calls it. The lock-order rule of
     /// [`Self::remove_credentials_in`] applies.
@@ -735,7 +744,7 @@ pub trait AccountHooks: Send + Sync + 'static {
         &self,
         txn: TransactionRef<'_>,
         account: &Account,
-        credentials_removed: bool,
+        credentials: ResetCredentials,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Whether email codes are a second factor of `account` (feature `mfa`): the product's

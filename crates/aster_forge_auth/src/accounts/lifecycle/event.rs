@@ -130,8 +130,6 @@ pub enum SessionOrigin {
     PasswordReset,
 }
 
-/// A product's answer to whether an administrative request may be made
-/// (`AccountHooks::may_administer_in`).
 /// What a delivery mails ([`Event::Deliver`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Delivery {
@@ -143,6 +141,8 @@ pub enum Delivery {
     AddressTaken,
 }
 
+/// A product's answer to whether an administrative request may be made
+/// (`AccountHooks::may_administer_in`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
     /// The request (a creation, a change, a deletion, a name's release) may be made.

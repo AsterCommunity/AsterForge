@@ -21,6 +21,13 @@ pub(super) enum Answer {
     UsernameTaken,
 }
 
+/// How the product's callback ends a registration's transaction.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Product {
+    Commits,
+    Fails,
+}
+
 /// Why a test registration failed.
 #[derive(Debug)]
 pub(super) enum NotRegistered {
@@ -42,14 +49,14 @@ impl std::fmt::Display for NotRegistered {
 
 /// Registers `name` with `email` awaiting activation as a product does: one transaction (the
 /// account and its activation mail, or the name held and the owner's notice), then the mail
-/// queued after the commit. `fail` makes the product's callback fail at the end, so everything
-/// rolls back.
+/// queued after the commit. [`Product::Fails`] makes the product's callback fail at the end, so
+/// everything rolls back.
 pub(super) async fn register_as(
     world: &World,
     flows: &AccountFlows<Hooks>,
     name: &str,
     email: &str,
-    fail: bool,
+    product: Product,
 ) -> Result<Answer, NotRegistered> {
     let username = UsernamePolicy::ASCII_4_TO_16.parse(name).expect("username");
     let email = NormalizedEmail::parse(email).expect("address");
@@ -59,6 +66,7 @@ pub(super) async fn register_as(
         email: &email,
         password: &aster_forge_auth::accounts::test_support::new_password_hash(hash.clone()),
         standing: NewStanding::AwaitingActivation,
+        request: &REQUEST,
     };
     let mail = with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let mail = match flows
@@ -74,7 +82,7 @@ pub(super) async fn register_as(
             Registration::UsernameTaken => None,
             Registration::EmailTaken => panic!("only an assumed registration answers so"),
         };
-        if fail {
+        if product == Product::Fails {
             return Err(NotRegistered::ProductFailed);
         }
         Ok(mail)
@@ -112,7 +120,7 @@ pub(super) async fn registered(world: &World, name: &str) {
 pub(super) async fn answer(world: &World, name: &str, email: &str) -> Answer {
     let (flows, worker) = world.flows();
     let running = start(worker);
-    let answer = register_as(world, &flows, name, email, false)
+    let answer = register_as(world, &flows, name, email, Product::Commits)
         .await
         .expect("registered");
     running.drain().await;
@@ -173,7 +181,7 @@ pub(super) async fn registration_mails_the_link_after_the_commit(backend: Backen
     let (flows, worker) = world.flows();
     let running = start(worker);
     assert!(matches!(
-        register_as(&world, &flows, "carol", "carol@example.com", true).await,
+        register_as(&world, &flows, "carol", "carol@example.com", Product::Fails).await,
         Err(NotRegistered::ProductFailed)
     ));
     running.drain().await;
@@ -218,6 +226,7 @@ pub(super) async fn register_with(
             email: &email,
             password: &aster_forge_auth::accounts::test_support::new_password_hash(hash.clone()),
             standing,
+            request: &REQUEST,
         };
         Ok(match flows.register_in(auth, new).await? {
             Registration::Created { then, .. } => match then {
@@ -320,6 +329,7 @@ async fn rolled_back_factor(world: &World, flows: &AccountFlows<Hooks>) -> First
             email: &email,
             password: &aster_forge_auth::accounts::test_support::new_password_hash(hash.clone()),
             standing: NewStanding::Assumed,
+            request: &REQUEST,
         };
         if let Registration::Created {
             then: AfterRegistration::SignIn(factor),
@@ -544,9 +554,15 @@ pub(super) async fn a_stopped_worker_still_registers_and_a_resend_mails(backend:
     let world = world(db).await;
     let (flows, _not_running) = world.flows();
     assert_eq!(
-        register_as(&world, &flows, "alice", "alice@example.com", false)
-            .await
-            .expect("registered"),
+        register_as(
+            &world,
+            &flows,
+            "alice",
+            "alice@example.com",
+            Product::Commits
+        )
+        .await
+        .expect("registered"),
         Answer::CheckYourMail
     );
     let alice = find(&world, "alice").await.expect("the account committed");

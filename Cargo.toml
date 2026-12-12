@@ -136,6 +136,9 @@ prost = "0.14"
 # compiles actix-web's `cookies` (cookie 0.16, RUSTSEC-2026-0594) or `http2` (h2 0.3,
 # RUSTSEC-2026-0258) for a product; the product chooses those on its own actix-web dependency.
 actix-web = { version = "4.21.0", default-features = false }
+# actix-web's service traits (`IntoServiceFactory`), for a test that builds an app on its own
+# `AppConfig`.
+actix-service = "2.0.3"
 # actix-web's runtime; without `macros`, a test calls `System::block_on` as `#[actix_web::test]` does.
 actix-rt = { version = "2.16.0", default-features = false }
 axum = "0.8.9"

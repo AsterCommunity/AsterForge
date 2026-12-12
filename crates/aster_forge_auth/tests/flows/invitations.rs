@@ -40,7 +40,7 @@ async fn issue(
     let email = NormalizedEmail::parse(email).expect("address");
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         flows
-            .issue_invitation_in(auth, &Actor::Offline, &email, &"invite")
+            .issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite")
             .await
     })
     .await
@@ -114,7 +114,7 @@ async fn invitation_mails(world: &World) -> Vec<(String, String, bool)> {
             let payload: serde_json::Value = serde_json::from_str(&text(1)).expect("payload");
             (
                 text(0),
-                payload["link"].as_str().unwrap_or_default().to_owned(),
+                super::product_hooks::linked(&payload),
                 text(2) == "superseded",
             )
         })
@@ -541,12 +541,13 @@ async fn contract(backend: Backend) {
     Box::pin(the_product_decides_who_may_invite(backend)).await;
 }
 
-/// `issue_invitation_in`: 6840 bytes reached on 1.95.0 (it nests in a product's handler, as
-/// `create_account_in` does: 7704); its mail is boxed inside, its refusal's audit is not (as
-/// `create_account_in`'s isn't).
-const ISSUE: usize = 6900;
-/// `accept_invitation_in`: 7632 bytes reached on 1.95.0.
-const ACCEPT: usize = 7700;
+/// `issue_invitation_in`: 4528 bytes reached on 1.95.0 (stable 1.100: 4416; 6840 before #759's
+/// lock primitives). It nests in a product's handler, as `create_account_in` does; its mail is
+/// boxed inside, its refusal's audit is not (as `create_account_in`'s isn't).
+const ISSUE: usize = 4600;
+/// `accept_invitation_in`: 5656 bytes reached on 1.95.0 (stable 1.100: 5544; 7632 before #759's
+/// lock primitives).
+const ACCEPT: usize = 5720;
 
 /// The futures a product's handler nests fit the stack budget (see `stack.rs`).
 async fn the_invitation_futures_fit_the_stack_budget() {
@@ -555,7 +556,7 @@ async fn the_invitation_futures_fit_the_stack_budget() {
     let (flows, _worker) = world.flows();
     let email = NormalizedEmail::parse("sam@example.com").expect("address");
     let issue = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, &"invite");
+        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite");
         let size = std::mem::size_of_val(&issue);
         let InvitationIssue::Issued(_) = issue.await? else {
             panic!("issued");

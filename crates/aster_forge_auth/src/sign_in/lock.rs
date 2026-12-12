@@ -120,6 +120,7 @@ impl AccountStore {
                     Some(
                         Reason::ConflictingChanges
                         | Reason::LinkNotValid
+                        | Reason::NotEligible
                         | Reason::ProductRefused
                         | Reason::NothingToDo
                         | Reason::UsernameTaken
@@ -217,6 +218,7 @@ impl AccountStore {
                 Reason::AccessReviewInProgress
                 | Reason::ConflictingChanges
                 | Reason::LinkNotValid
+                | Reason::NotEligible
                 | Reason::ProductRefused
                 | Reason::NothingToDo
                 | Reason::UsernameTaken

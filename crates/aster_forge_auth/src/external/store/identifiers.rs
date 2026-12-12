@@ -1,7 +1,7 @@
 //! The typed identifiers of the external auth tables: provider and identity ids, and an
 //! identity's namespace and subject.
 
-use super::{ExternalAuthField, Result, check_text};
+use super::{Empty, ExternalAuthField, Result, check_text};
 
 /// The longest identity namespace, in bytes. Frozen with the unique index on namespace and
 /// subject: `(512 + 255) × 4` bytes is just within `MySQL`'s 3072-byte index limit.
@@ -78,7 +78,7 @@ impl IdentityNamespace {
             ExternalAuthField::IdentityNamespace,
             &value,
             NAMESPACE_MAX_BYTES,
-            false,
+            Empty::Refused,
         )?;
         Ok(Self(value))
     }
@@ -119,7 +119,7 @@ impl IdentitySubject {
             ExternalAuthField::IdentitySubject,
             &value,
             SUBJECT_MAX_BYTES,
-            false,
+            Empty::Refused,
         )?;
         Ok(Self(value))
     }

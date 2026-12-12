@@ -37,7 +37,7 @@ mod write;
 pub use audit::{AccountEvent, AdminAction};
 pub use effect::{
     AddressStanding, Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links, Notice,
-    Purpose, Reason, Refusal, Sessions, Transition, Write,
+    Purpose, Reason, Refusal, ResetCredentials, Sessions, Transition, Write,
 };
 pub use event::{
     AddressCheck, AdminBatch, AdminChange, Ask, Delivery, Event, ExpiredRegistration, Holder,

@@ -244,6 +244,7 @@ fn outcome_of<'a, E>(
         Reason::NothingToDo => AdminOutcome::NothingToDo,
         Reason::AlreadyReleased
         | Reason::LinkNotValid
+        | Reason::NotEligible
         | Reason::Skipped
         | Reason::Kept
         | Reason::NoAccount

@@ -21,6 +21,7 @@
 //!   a take neither deadlock nor (the upkeep) wait (`PostgreSQL` and `MySQL`).
 //! - **Cleanup**: bounded deletion of free slots, the placeholders included; D6 error texts.
 
+use aster_forge_auth::verification::ExpiredRows as _;
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
 mod database_support;

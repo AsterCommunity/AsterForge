@@ -2,6 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
+use super::event::PasswordChangeDue;
 use crate::accounts::{Account, AccountStatus, EmailStanding};
 use crate::tokens::Restriction;
 
@@ -98,12 +99,22 @@ pub enum Password {
 }
 
 impl Password {
-    pub(crate) const fn of(has_password: bool, must_change: bool) -> Self {
-        match (has_password, must_change) {
-            (false, false) => Self::None,
-            (true, false) => Self::Set,
-            (true, true) => Self::Temporary,
-            (false, true) => Self::NoneMustChange,
+    /// A stored hash or none, no change due yet ([`Self::with_change`] makes one due).
+    pub(crate) const fn of<T>(hash: Option<&T>) -> Self {
+        if hash.is_some() {
+            Self::Set
+        } else {
+            Self::None
+        }
+    }
+
+    /// This password, with a change due or not: the password itself stays, set or not.
+    pub(crate) const fn with_change(self, due: PasswordChangeDue) -> Self {
+        match (self.is_set(), due) {
+            (false, PasswordChangeDue::Waived) => Self::None,
+            (true, PasswordChangeDue::Waived) => Self::Set,
+            (true, PasswordChangeDue::Required) => Self::Temporary,
+            (false, PasswordChangeDue::Required) => Self::NoneMustChange,
         }
     }
 
@@ -123,8 +134,8 @@ impl Password {
 /// The one rule for a new session's restriction: a due password change first, then a due access
 /// review. [`Live::restriction`] and the session store (which reads it off an `Account`) both
 /// ask it.
-pub(crate) const fn restriction(must_change_password: bool, review: AccessReview) -> Restriction {
-    if must_change_password {
+pub(crate) const fn restriction(password: Password, review: AccessReview) -> Restriction {
+    if password.must_change() {
         Restriction::MustChangePassword
     } else if matches!(review, AccessReview::Due) {
         Restriction::ReviewAccess
@@ -164,7 +175,7 @@ impl Live {
         Self {
             status: account.status(),
             standing,
-            password: Password::of(account.has_password(), account.must_change_password()),
+            password: account.password,
             email_change: if account.has_pending_email() {
                 EmailChange::Pending
             } else {
@@ -185,7 +196,7 @@ impl Live {
     /// review.
     #[must_use]
     pub const fn restriction(&self) -> Restriction {
-        restriction(self.password.must_change(), self.access_review)
+        restriction(self.password, self.access_review)
     }
 
     /// Whether the account awaits activation with a registration window, running or ended (an

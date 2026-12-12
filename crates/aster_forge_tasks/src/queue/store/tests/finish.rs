@@ -51,7 +51,7 @@ async fn fail_finish(tasks: &Tasks, now: DateTime<Utc>, claimed: &StoredTask) ->
 }
 
 /// Below the budget the task is claimable after the delay with the hook's error recorded; at the
-/// budget it is set aside: no claim takes it, a purge's recheck leaves it (it decodes), and it
+/// budget it is set aside: no claim takes it, the reconcile's recheck leaves it (it decodes), and it
 /// stays listed with its mark.
 async fn a_failed_finish_waits_then_is_set_aside(backend: Backend) {
     let tasks = Tasks::open(backend).await;
@@ -94,9 +94,9 @@ async fn a_failed_finish_waits_then_is_set_aside(backend: Backend) {
     );
     tasks
         .at(at(1_000))
-        .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 10)
+        .reconcile(&NAMESPACE)
         .await
-        .expect("purge");
+        .expect("reconcile");
     assert_eq!(
         tasks.row(id).await.quarantined_at,
         Some(at(33)),

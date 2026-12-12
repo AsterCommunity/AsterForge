@@ -9,7 +9,7 @@ use aster_forge_validation::identity::username::Username;
 
 use super::audit::AccountEvent;
 use super::event::Need;
-use super::state::{Password, State};
+use super::state::{DeletedName, Password, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
 use crate::verification::FoundLink;
@@ -202,8 +202,8 @@ pub enum Write<'a> {
     },
     /// The access review is done.
     FinishAccessReview,
-    /// The address proven now: its mailbox confirmed it (an invitation's or an activation's
-    /// link), which ends a wait for activation and its window.
+    /// The address proven now: its mailbox confirmed it (an activation or invitation link, an
+    /// email code to an assumed address, a provider's verified address).
     Prove,
 }
 
@@ -248,11 +248,19 @@ pub enum Hook {
     RemoveCredentials,
     /// `account_deleted_in`.
     AccountDeleted,
-    /// `account_recovered_in`: the product's own pending changes go.
-    AccountRecovered {
-        /// Whether [`Self::RemoveCredentials`] ran before it.
-        credentials_removed: bool,
-    },
+    /// `account_recovered_in`: the product's own pending changes go, told what the reset did with
+    /// its credentials.
+    AccountRecovered(ResetCredentials),
+}
+
+/// What a password reset does with what gives access without a sign-in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResetCredentials {
+    /// Kept: the address was proven.
+    Kept,
+    /// Removed (the address was not proven): the product's
+    /// `AccountHooks::remove_credentials_in` ran first ([`Hook::RemoveCredentials`]).
+    Removed,
 }
 
 /// An audit entry, with the notice mailed under the same key.
@@ -283,11 +291,8 @@ pub enum End {
     Keep,
     /// The account stays; the registration hold of its name is deleted.
     ReleaseHold,
-    /// Marked deleted: everything but the name cleared, the name kept or released.
-    MarkDeleted {
-        /// Whether the name is released (`~<id>`).
-        release_name: bool,
-    },
+    /// Marked deleted: everything but the name cleared, the name kept or released (`~<id>`).
+    MarkDeleted(DeletedName),
     /// A deleted account's name released.
     ReleaseName,
     /// The row deleted for good (an account that never activated), then its name's hold.

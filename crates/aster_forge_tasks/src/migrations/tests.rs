@@ -363,6 +363,7 @@ fn scheduled_tasks_table() -> EntityTable {
         .binary_key(ID)
         .binary_key(NAMESPACE)
         .binary_key(NAME)
+        .binary_key(names::CLAIM_OWNER_ID)
 }
 
 /// The task table as the entity describes it, plus the indexes its entry creates.

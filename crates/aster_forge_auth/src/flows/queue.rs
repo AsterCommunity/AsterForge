@@ -3,6 +3,7 @@
 use std::collections::{HashSet, VecDeque};
 use std::sync::Mutex;
 
+use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use tokio::sync::Notify;
 
@@ -12,11 +13,13 @@ use crate::AccountId;
 /// The most requests waiting at once.
 pub const DEFERRED_QUEUE_CAPACITY: usize = 1024;
 
-/// One deferred request: the flow, whom it names, and the product's context. Its key names it in
+/// One deferred request: the flow, whom it names, the public origin its link points at (fixed
+/// at the request, so a later policy leaves it), and the product's context. Its key names it in
 /// the queue, so repeated requests for one address wait as one.
 pub(super) struct Request<C> {
     pub(super) flow: MailFlow,
     pub(super) target: Target,
+    pub(super) origin: PublicOrigin,
     pub(super) context: C,
 }
 

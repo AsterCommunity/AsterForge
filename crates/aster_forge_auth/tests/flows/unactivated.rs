@@ -13,7 +13,9 @@ use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::activation::confirm;
-use super::registration::{Answer, PASSWORD, answer, find, mails_of, register_as, registered};
+use super::registration::{
+    Answer, PASSWORD, Product, answer, find, mails_of, register_as, registered,
+};
 use super::*;
 
 /// The username hold table.
@@ -122,16 +124,19 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     let (resending, worker) = world.flows_with(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        links(),
-        links(),
-        links(),
+        MailPolicies {
+            password_reset: links(),
+            activation: links(),
+            email_change: links(),
+        },
         #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        super::product_hooks::origins(),
     ));
     let running = start(worker);
     resending
-        .request_activation("alice", "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     running.drain().await;
     let resent = world
@@ -165,16 +170,19 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     let (resending, worker) = world.flows_with(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        links(),
-        links(),
-        links(),
+        MailPolicies {
+            password_reset: links(),
+            activation: links(),
+            email_change: links(),
+        },
         #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
+        super::product_hooks::origins(),
     ));
     let running = start(worker);
     resending
-        .request_activation("alice", "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     running.drain().await;
     assert_eq!(
@@ -694,9 +702,15 @@ pub(super) async fn a_hold_taken_while_placeholders_go_survives(backend: Backend
         .expect("the upkeep selected dave's placeholder");
     let running = start(worker);
     assert_eq!(
-        register_as(&world, &flows, "dave", "alice@example.com", false)
-            .await
-            .expect("registered"),
+        register_as(
+            &world,
+            &flows,
+            "dave",
+            "alice@example.com",
+            Product::Commits
+        )
+        .await
+        .expect("registered"),
         Answer::CheckYourMail,
         "held now, for an hour"
     );
@@ -865,7 +879,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
     let (resending, worker) = world.flows();
     let running = start(worker);
     resending
-        .request_activation("alice", "request")
+        .request_activation("alice", &REQUEST, "request")
         .expect("queued");
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await
@@ -873,7 +887,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
     let (resetting, worker) = world.flows();
     let running = start(worker);
     resetting
-        .request_password_reset("alice@example.com", "request")
+        .request_password_reset("alice@example.com", &REQUEST, "request")
         .expect("queued");
     tokio::time::timeout(std::time::Duration::from_secs(10), running.drain())
         .await

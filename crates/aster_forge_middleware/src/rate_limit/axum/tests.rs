@@ -1,8 +1,8 @@
 #![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 use super::*;
-use crate::client_ip::axum::client_address;
+use crate::client_ip::axum::{ClientAddressConfig, client_address};
 use crate::rate_limit::sweep_probe::SweepProbe;
-use aster_forge_utils::net::TrustedProxies;
+use aster_forge_utils::net::{Scheme, TrustedProxies};
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
@@ -47,7 +47,7 @@ fn ip_app(enforcement: RateLimitEnforcement, burst: u32, trusted: &[&str]) -> Ro
         .route("/", get(|| async { "called" }))
         .layer(middleware::from_fn_with_state(config, ip_rate_limit))
         .layer(middleware::from_fn_with_state(
-            TrustedProxies::parse(trusted).unwrap(),
+            ClientAddressConfig::new(TrustedProxies::parse(trusted).unwrap(), Scheme::Http),
             client_address,
         ))
 }
@@ -180,7 +180,7 @@ async fn the_trusted_proxy_list_is_validated_when_the_configuration_loads() {
         .route("/", get(|| async { "called" }))
         .layer(middleware::from_fn_with_state(config, ip_rate_limit))
         .layer(middleware::from_fn_with_state(
-            loaded.trusted_proxies,
+            ClientAddressConfig::new(loaded.trusted_proxies, Scheme::Http),
             client_address,
         ));
     // Two clients behind the configured proxies get their own buckets; the second request of
@@ -389,7 +389,7 @@ fn fake_ip_app(config: &IpRateLimitConfig<FakeRelativeClock>) -> Router {
             ip_rate_limit,
         ))
         .layer(middleware::from_fn_with_state(
-            TrustedProxies::default(),
+            ClientAddressConfig::new(TrustedProxies::default(), Scheme::Http),
             client_address,
         ))
 }

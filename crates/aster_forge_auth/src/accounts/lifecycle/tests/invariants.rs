@@ -28,11 +28,7 @@ pub(super) fn transition_invariants(
     }
     if matches!(transition.state, State::Deleted(_)) && matches!(state, State::Live(_)) {
         assert!(matches!(event, Event::Delete { .. }), "{}", context());
-        assert!(
-            matches!(effects.end, End::MarkDeleted { .. }),
-            "{}",
-            context()
-        );
+        assert!(matches!(effects.end, End::MarkDeleted(_)), "{}", context());
     }
     // Only an event the owner makes in a session carries that session over: the end of the
     // access review in the session the reset opened, and the owner's own new password; and it
@@ -59,16 +55,9 @@ pub(super) fn transition_invariants(
     spent_link_invariants(event, effects, context);
     // The end matches the state after it.
     match effects.end {
-        End::MarkDeleted { release_name } => assert_eq!(
-            transition.state,
-            State::Deleted(if release_name {
-                DeletedName::Released
-            } else {
-                DeletedName::Reserved
-            }),
-            "{}",
-            context()
-        ),
+        End::MarkDeleted(name) => {
+            assert_eq!(transition.state, State::Deleted(name), "{}", context());
+        }
         End::Remove => assert_eq!(transition.state, State::Absent, "{}", context()),
         End::ReleaseName => assert_eq!(
             transition.state,
@@ -248,9 +237,11 @@ fn reset_invariants(
         hooks.push(Hook::RemoveCredentials);
         audits.push(Audit::of(AccountEvent::CredentialsRemoved));
     }
-    hooks.push(Hook::AccountRecovered {
-        credentials_removed: removed,
-    });
+    hooks.push(Hook::AccountRecovered(if removed {
+        ResetCredentials::Removed
+    } else {
+        ResetCredentials::Kept
+    }));
     assert!(
         matches!(effects.writes.as_slice(), [Write::Reset(_)]),
         "{}",

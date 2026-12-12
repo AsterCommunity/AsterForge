@@ -19,15 +19,35 @@ use super::{m20261203_000001_totp_factors, m20261203_000002_recovery_codes, migr
 use crate::mfa::MfaStore;
 use crate::mfa::store::entity::{recovery_code, totp_factor};
 
+/// Every TOTP column, in table order.
+const TOTP_COLUMNS: &[&str] = &[
+    names::ACCOUNT_ID,
+    names::SECRET_ENVELOPE,
+    names::ENABLED_AT,
+    names::LAST_USED_STEP,
+    names::PENDING_ENVELOPE,
+    names::PENDING_EXPIRES_AT,
+    names::UPDATED_AT,
+];
+
+/// Every recovery-code column, in table order.
+const RECOVERY_COLUMNS: &[&str] = &[
+    names::ID,
+    names::ACCOUNT_ID,
+    names::CODE_HASH,
+    names::USED_AT,
+    names::CREATED_AT,
+];
+
 /// The entities carry their names as literals; the frozen entries use [`names`]. They agree.
 #[test]
 fn the_entities_use_the_migration_names() {
     let totp = TableSpec::of::<totp_factor::Entity>();
     assert_eq!(totp.table(), names::TOTP_TABLE);
-    assert_eq!(totp.columns(), names::TOTP_COLUMNS, "in table order");
+    assert_eq!(totp.columns(), TOTP_COLUMNS, "in table order");
     let codes = TableSpec::of::<recovery_code::Entity>();
     assert_eq!(codes.table(), names::RECOVERY_TABLE);
-    assert_eq!(codes.columns(), names::RECOVERY_COLUMNS, "in table order");
+    assert_eq!(codes.columns(), RECOVERY_COLUMNS, "in table order");
 }
 
 /// The set is the MFA domain's, its own beside the auth domain, declares exactly the store's

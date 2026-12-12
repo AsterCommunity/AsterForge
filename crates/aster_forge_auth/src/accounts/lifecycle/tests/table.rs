@@ -145,23 +145,22 @@ fn events<'a>(
             Answers::refused(),
         ));
     }
-    events.push((
-        "Change own password".to_owned(),
-        Event::ChangeOwnPassword {
-            password: &inputs.hash,
-        },
-        Answers::default(),
-    ));
     events.extend(link_rows(inputs));
     events.extend(administered(changes));
     events.extend(upkeep());
     events
 }
 
-/// The events of the mails (a reset and an activation by their links, the deliveries of the
-/// queued mails), each way the link and the product answer.
+/// The owner's own password change, and the events of the mails (a reset and an activation by
+/// their links, the deliveries of the queued mails), each way the link and the product answer.
 fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
-    let mut rows = Vec::new();
+    let mut rows = vec![(
+        "Change own password".to_owned(),
+        Event::ChangeOwnPassword {
+            password: &inputs.hash,
+        },
+        Answers::default(),
+    )];
     for (address_matches, password_sign_in, answers, title) in [
         (true, true, Answers::allowed(), "Confirm a reset, admitted"),
         (
@@ -232,11 +231,34 @@ fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
             answers,
         ));
     }
+    rows.extend(delivery_rows());
+    rows
+}
+
+/// The deliveries of the queued mails, each way the product answers.
+fn delivery_rows<'a>() -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
     for (delivery, answers, title) in [
-        (Delivery::PasswordReset, Answers::allowed(), "Deliver a reset link, admitted"),
-        (Delivery::PasswordReset, Answers::refused(), "Deliver a reset link, not admitted"),
-        (Delivery::Activation, Answers::allowed(), "Deliver an activation link, admitted"),
-        (Delivery::AddressTaken, Answers::allowed(), "Deliver an address-taken notice, admitted"),
+        (
+            Delivery::PasswordReset,
+            Answers::allowed(),
+            "Deliver a reset link, admitted",
+        ),
+        (
+            Delivery::PasswordReset,
+            Answers::refused(),
+            "Deliver a reset link, not admitted",
+        ),
+        (
+            Delivery::Activation,
+            Answers::allowed(),
+            "Deliver an activation link, admitted",
+        ),
+        (
+            Delivery::AddressTaken,
+            Answers::allowed(),
+            "Deliver an address-taken notice, admitted",
+        ),
     ] {
         rows.push((
             title.to_owned(),

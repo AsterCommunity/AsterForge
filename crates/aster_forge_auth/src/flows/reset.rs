@@ -10,7 +10,7 @@ use super::hooks::{AccountHooks, MailFlow};
 use super::policy::{FlowPolicy, PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::lifecycle::{
-    self, Decision, Effects, Event, Hook, Live, Need, State, Transition,
+    self, Decision, Effects, Event, Hook, Live, Need, ResetCredentials, State, Transition,
 };
 use crate::accounts::{Account, AccountLock};
 
@@ -66,7 +66,7 @@ impl PasswordReset {
 #[derive(Debug)]
 pub struct ResetDone {
     first_factor: FirstFactor,
-    credentials_removed: bool,
+    credentials: ResetCredentials,
 }
 
 impl ResetDone {
@@ -81,11 +81,10 @@ impl ResetDone {
         self.first_factor
     }
 
-    /// Whether the reset removed what gave access without a sign-in (the address was not
-    /// proven): the product's `AccountHooks::remove_credentials_in` ran.
+    /// Whether the reset kept or removed what gives access without a sign-in.
     #[must_use]
-    pub const fn credentials_removed(&self) -> bool {
-        self.credentials_removed
+    pub const fn credentials(&self) -> ResetCredentials {
+        self.credentials
     }
 }
 
@@ -327,7 +326,11 @@ impl<H: AccountHooks> Inner<H> {
             ),
             Decision::Need(_) => return Err(FlowError::LifecycleMismatch.into()),
         };
-        let credentials_removed = transition.effects.hooks.contains(&Hook::RemoveCredentials);
+        // What the reset decided for the product's credentials, which it tells the product.
+        let credentials = transition.effects.hooks.iter().find_map(|hook| match hook {
+            Hook::AccountRecovered(credentials) => Some(*credentials),
+            _ => None,
+        });
         match self
             .execute_in(held, None, transition, Some(context))
             .await?
@@ -335,7 +338,7 @@ impl<H: AccountHooks> Inner<H> {
             Executed::Kept { .. } if refused => Ok(Steps::Refused),
             Executed::Kept { held, .. } => Ok(Steps::Done(ResetDone {
                 first_factor: FirstFactor::after_reset(held.account()),
-                credentials_removed,
+                credentials: credentials.ok_or(FlowError::LifecycleMismatch)?,
             })),
             Executed::LinkGone => Err(Abort::LinkGone),
             Executed::Deleted(_) | Executed::Removed | Executed::Gone => {

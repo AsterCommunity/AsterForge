@@ -4,7 +4,8 @@ mod admin;
 
 use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
-use super::effect::{Notice, Purpose, Reason, Refusal, Sessions, Transition, Write};
+use super::effect::{Notice, Purpose, Reason, Refusal, ResetCredentials, Sessions};
+use super::effect::{Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Delivery, Event, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{
@@ -48,7 +49,11 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             live,
             link,
             password,
-            *address_matches && *password_sign_in,
+            if *address_matches && *password_sign_in {
+                LinkCheck::Takes
+            } else {
+                LinkCheck::Refuses
+            },
             admitted,
         ),
         (
@@ -59,26 +64,21 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                 version_matches,
                 admitted,
             },
-        ) => confirm_activation(live, link, *address_matches && *version_matches, admitted),
+        ) => confirm_activation(
+            live,
+            link,
+            if *address_matches && *version_matches {
+                LinkCheck::Takes
+            } else {
+                LinkCheck::Refuses
+            },
+            admitted,
+        ),
         (State::Live(live), Event::Deliver { delivery, admitted }) => {
             deliver(live, *delivery, admitted)
         }
         (State::Live(_), Event::Delete { name, allowed }) => delete(*name, allowed),
-        (State::Deleted(name), Event::ReleaseName { allowed }) => match (*allowed, name) {
-            (None, _) => Decision::Need(Need::MayReleaseName(Ask::new(allowed))),
-            (Some(Permission::Refused), _) => refused_by_product(AdminAction::ReleaseName),
-            (Some(Permission::Allowed), DeletedName::Released) => refused(Reason::AlreadyReleased),
-            (Some(Permission::Allowed), DeletedName::Reserved) => Decision::Next(Transition {
-                state: State::Deleted(DeletedName::Released),
-                effects: Effects {
-                    audits: vec![Audit::of(AccountEvent::Administered(
-                        AdminAction::ReleaseName,
-                    ))],
-                    end: End::ReleaseName,
-                    ..Effects::default()
-                },
-            }),
-        },
+        (State::Deleted(name), Event::ReleaseName { allowed }) => release_name(name, allowed),
         (state, Event::RemoveUnactivated { holder, remove }) => {
             remove_unactivated(state, *holder, remove)
         }
@@ -128,7 +128,11 @@ pub fn preview(state: State, event: &Event<'_>) -> bool {
 /// A queued mail, under the account's lock: refused when the account's state takes no such mail
 /// (nothing at all past its registration window: its removal waits for the lock), then the
 /// product's admission. A transition writes nothing: the delivery mails.
-fn deliver(live: Live, delivery: Delivery, admitted: &mut Option<Permission>) -> Decision<'_, 'static> {
+fn deliver<'a>(
+    live: Live,
+    delivery: Delivery,
+    admitted: &mut Option<Permission>,
+) -> Decision<'_, 'a> {
     let window_ended = live.standing == Standing::AwaitingActivation(Window::Ended);
     let eligible = match delivery {
         Delivery::PasswordReset => live.status == AccountStatus::Active,
@@ -147,6 +151,25 @@ fn deliver(live: Live, delivery: Delivery, admitted: &mut Option<Permission>) ->
         Some(Permission::Allowed) => Decision::Next(Transition {
             state: State::Live(live),
             effects: Effects::default(),
+        }),
+    }
+}
+
+/// A deleted account's name released, once the product allows it (and once only).
+fn release_name<'a>(name: DeletedName, allowed: &mut Option<Permission>) -> Decision<'_, 'a> {
+    match (*allowed, name) {
+        (None, _) => Decision::Need(Need::MayReleaseName(Ask::new(allowed))),
+        (Some(Permission::Refused), _) => refused_by_product(AdminAction::ReleaseName),
+        (Some(Permission::Allowed), DeletedName::Released) => refused(Reason::AlreadyReleased),
+        (Some(Permission::Allowed), DeletedName::Reserved) => Decision::Next(Transition {
+            state: State::Deleted(DeletedName::Released),
+            effects: Effects {
+                audits: vec![Audit::of(AccountEvent::Administered(
+                    AdminAction::ReleaseName,
+                ))],
+                end: End::ReleaseName,
+                ..Effects::default()
+            },
         }),
     }
 }
@@ -170,9 +193,10 @@ fn delete<'a>(name: NameAfterDeletion, allowed: &mut Option<Permission>) -> Deci
                 hooks: vec![Hook::RemoveCredentials, Hook::AccountDeleted],
                 // The audit names the account as it was: who was deleted.
                 audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Delete))],
-                end: End::MarkDeleted {
-                    release_name: matches!(name, NameAfterDeletion::Release),
-                },
+                end: End::MarkDeleted(match name {
+                    NameAfterDeletion::Reserve => DeletedName::Reserved,
+                    NameAfterDeletion::Release => DeletedName::Released,
+                }),
                 ..Effects::default()
             },
         }),
@@ -182,7 +206,7 @@ fn delete<'a>(name: NameAfterDeletion, allowed: &mut Option<Permission>) -> Deci
 /// An administrator's creation: an active account whose address is assumed (an administrator
 /// can waive the proof of an address, not supply it), with the password it was given, a change
 /// of it due when the administrator asks. Nothing is pending and no session exists to end.
-fn create<'a>(new: &'a NewAccount<'a>) -> Decision<'static, 'a> {
+fn create<'e, 'a>(new: &'a NewAccount<'a>) -> Decision<'e, 'a> {
     Decision::Next(Transition {
         state: State::Live(Live {
             status: AccountStatus::Active,
@@ -209,7 +233,7 @@ fn create<'a>(new: &'a NewAccount<'a>) -> Decision<'static, 'a> {
 /// inserts, then the address proven (the invitee opened the link only the mail to it carried),
 /// audited.
 #[cfg(feature = "invitations")]
-fn accept_invitation<'a>(state: State) -> Decision<'static, 'a> {
+fn accept_invitation<'e, 'a>(state: State) -> Decision<'e, 'a> {
     if state != State::Absent {
         return refused(Reason::AccountExists);
     }
@@ -339,7 +363,7 @@ fn finish_access_review<'e, 'a>(live: Live, session: SessionOrigin) -> Decision<
 /// is done); every other session and pending sign-in ends while this one goes on; the reset
 /// links end; "your password changed" is mailed with the audit. A due access review stays due
 /// (47, #676 Q1): only the reset's session finishes it.
-fn change_own_password(live: Live, password: &NewPasswordHash) -> Decision<'static, '_> {
+fn change_own_password<'e>(live: Live, password: &NewPasswordHash) -> Decision<'e, '_> {
     if !live.may_sign_in() {
         return refused(Reason::MayNotSignIn);
     }
@@ -361,6 +385,17 @@ fn change_own_password(live: Live, password: &NewPasswordHash) -> Decision<'stat
     })
 }
 
+/// Whether the link an event came by still takes the account, by the facts the flow found (a
+/// reset: its address the account's and password sign-in on; an activation: its address the
+/// account's and the session version the one the password passed at).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LinkCheck {
+    /// It does.
+    Takes,
+    /// It doesn't: the event is refused.
+    Refuses,
+}
+
 /// A reset by a mailed link, under the account's lock. Refused, with the refusal audited, unless
 /// the account is active and inside any registration window, the link still `takes` it (its
 /// address the account's, password sign-in on), and the product admits it. Then the password is
@@ -374,11 +409,11 @@ fn confirm_reset<'e, 'a>(
     live: Live,
     link: &'a FoundLink,
     password: &'e mut Option<&'a NewPasswordHash>,
-    takes: bool,
+    link_check: LinkCheck,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {
     let window_ended = live.standing == Standing::AwaitingActivation(Window::Ended);
-    if live.status != AccountStatus::Active || window_ended || !takes {
+    if live.status != AccountStatus::Active || window_ended || link_check == LinkCheck::Refuses {
         return refused_reset(Reason::LinkNotValid);
     }
     let Some(password) = *password else {
@@ -389,19 +424,21 @@ fn confirm_reset<'e, 'a>(
         Some(Permission::Refused) => return refused_reset(Reason::ProductRefused),
         Some(Permission::Allowed) => {}
     }
-    let credentials_removed = live.standing != Standing::Proven;
+    let credentials = if live.standing == Standing::Proven {
+        ResetCredentials::Kept
+    } else {
+        ResetCredentials::Removed
+    };
     let mut hooks = Vec::new();
     let mut audits = vec![Audit {
         event: AccountEvent::PasswordReset,
         notice: Some(Notice::PasswordChanged),
     }];
-    if credentials_removed {
+    if credentials == ResetCredentials::Removed {
         hooks.push(Hook::RemoveCredentials);
         audits.push(Audit::of(AccountEvent::CredentialsRemoved));
     }
-    hooks.push(Hook::AccountRecovered {
-        credentials_removed,
-    });
+    hooks.push(Hook::AccountRecovered(credentials));
     Decision::Next(Transition {
         state: State::Live(Live {
             standing: Standing::Proven,
@@ -441,14 +478,14 @@ fn refused_reset<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
 fn confirm_activation<'e, 'a>(
     live: Live,
     link: &'a FoundLink,
-    takes: bool,
+    link_check: LinkCheck,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {
     let awaits = matches!(
         live.standing,
         Standing::AwaitingActivation(Window::Open | Window::None)
     );
-    if live.status != AccountStatus::Active || !awaits || !takes {
+    if live.status != AccountStatus::Active || !awaits || link_check == LinkCheck::Refuses {
         return refused_activation(Reason::LinkNotValid);
     }
     match *admitted {

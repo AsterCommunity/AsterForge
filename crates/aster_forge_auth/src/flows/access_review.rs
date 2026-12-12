@@ -170,6 +170,7 @@ impl<H: AccountHooks> Inner<H> {
                     Reason::AccessReviewInProgress
                     | Reason::ConflictingChanges
                     | Reason::LinkNotValid
+                    | Reason::NotEligible
                     | Reason::ProductRefused
                     | Reason::UsernameTaken
                     | Reason::EmailTaken

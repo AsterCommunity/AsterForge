@@ -12,6 +12,9 @@ use sea_orm::sea_query::OnConflict;
 use sea_orm::{ConnectionTrait, DbErr, EntityTrait as _, QuerySelect as _, Set};
 
 mod entity;
+/// The schema test's view of the table (`rows/tests.rs`).
+#[cfg(all(test, feature = "migrations"))]
+pub(super) mod tests;
 
 use entity::{ActiveModel, Column, Entity};
 
@@ -21,12 +24,6 @@ const ROW: i32 = 1;
 /// The table, for the accounts domain's verified set.
 pub(super) fn tables() -> Vec<TableSpec> {
     vec![TableSpec::of::<Entity>()]
-}
-
-/// The table as the migrated schema has it, for the accounts domain's schema test.
-#[cfg(all(test, feature = "migrations"))]
-pub(super) fn entity_table() -> aster_forge_db_migration::testing::EntityTable {
-    aster_forge_db_migration::testing::EntityTable::of::<Entity>()
 }
 
 /// Whether the row exists: an account was created or imported here once.

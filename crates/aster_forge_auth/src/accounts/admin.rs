@@ -6,6 +6,7 @@ use aster_forge_validation::identity::username::Username;
 
 use super::held::sealed::HoldsAccount as _;
 use super::holds::{self, Claim};
+use super::lifecycle::DeletedName;
 use super::rows::flow_writes as rows;
 use super::{AccountStore, DeletedAccount, DeletedHeld, Held, Result};
 
@@ -68,16 +69,16 @@ impl AccountStore {
 
     /// Marks the target deleted, at the last stage of a deletion, after everything that reaches
     /// it is gone: what signs in or reaches it cleared, the status disabled, the name kept or
-    /// released (`released`, to `~<id>`). The row stays for the keys that point at it. Returns
+    /// released (`DeletedName::Released`, to `~<id>`). The row stays for the keys that point at it. Returns
     /// what is left of it: the lock's account is the account as it was, and is not read again.
     pub(crate) async fn mark_deleted_in<S>(
         &self,
         held: Held<'_, S>,
-        released: bool,
+        name: DeletedName,
     ) -> Result<DeletedAccount> {
         let target = held.account();
         let id = target.id();
-        let name = released.then(|| released_name(id));
+        let name = matches!(name, DeletedName::Released).then(|| released_name(id));
         let at = held.read_at();
         rows::mark_deleted(&held.transaction(), id, name.as_deref(), at).await?;
         Ok(DeletedAccount {

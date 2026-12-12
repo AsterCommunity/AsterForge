@@ -106,6 +106,16 @@ pub struct ScheduledRuntimeTaskGroup<'a> {
 }
 
 impl ScheduledRuntimeTaskGroup<'_> {
+    /// The group's scheduled task events (its namespace and catalog store), for the tasks
+    /// domain's upkeep: `group.register(queue.upkeep(group.events(), ..))`.
+    #[must_use]
+    pub fn events(&self) -> crate::ScheduledEvents {
+        crate::ScheduledEvents {
+            namespace: self.namespace.clone(),
+            store: self.store.clone(),
+        }
+    }
+
     /// Registers one scheduled task in the lease-scoped worker group: the leader runs it every
     /// interval, claiming each firing in the catalog, and records each run's outcome as the
     /// task's run status. Registration cannot fail: the name is a valid

@@ -13,6 +13,7 @@ use aster_forge_db::DbError;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_mail::{MailOutboxCreate, MailOutboxCreateOutcome};
 use aster_forge_utils::idempotency_key::{IdempotencyKey, IdempotencyKeyError};
+use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use rand::RngExt as _;
@@ -24,9 +25,7 @@ use super::hooks::{
 };
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
-use crate::accounts::{
-    Account, AccountLock, AccountStoreError, Held,
-};
+use crate::accounts::{Account, AccountLock, AccountStoreError, Held};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, Lifetime, VerificationSubject, VerificationTarget,
@@ -266,7 +265,11 @@ impl<H: AccountHooks> Inner<H> {
         let Some(delivery) = delivery_of(request.flow) else {
             return Ok(Outcome::NotEligible);
         };
-        let state = State::Live(self.accounts.live_unlocked(&found)?);
+        let state = State::Live(
+            self.accounts
+                .live_unlocked(&found)
+                .map_err(FlowError::from)?,
+        );
         let event = Event::Deliver {
             delivery,
             admitted: None,
@@ -367,8 +370,15 @@ impl<H: AccountHooks> Inner<H> {
         }
         let mailed = match policy.mail(flow) {
             Some(mail) => {
-                self.mail_link_in(held, flow, mail, &request.context, progress)
-                    .await?
+                self.mail_link_in(
+                    held,
+                    flow,
+                    mail,
+                    &request.origin,
+                    &request.context,
+                    progress,
+                )
+                .await?
             }
             None => {
                 self.notice_in(held, policy, &request.context, progress)
@@ -423,7 +433,6 @@ impl<H: AccountHooks> Inner<H> {
             &token,
             &mail,
             AccountEvent::AddressTakenNoticed,
-            false,
             context,
             Some(progress),
         )
@@ -458,6 +467,7 @@ impl<H: AccountHooks> Inner<H> {
         held: Held<'_>,
         flow: MailFlow,
         mail: &MailPolicy,
+        origin: &PublicOrigin,
         context: &H::Context,
         progress: &Progress,
     ) -> Result<Option<bool>, FlowError<H::Error>> {
@@ -477,7 +487,7 @@ impl<H: AccountHooks> Inner<H> {
                 cooling.auth(),
                 purpose,
                 &[CooldownSubject::Subject(&subject)],
-                mail.allowance(plan.is_repeat()),
+                mail.allowance(&plan),
             )
             .await?;
         if let AllowanceDecision::UsedUp { .. } = decision {
@@ -499,12 +509,13 @@ impl<H: AccountHooks> Inner<H> {
             flow,
             account: &account,
             to: account.email(),
+            origin,
             link: link.secret(),
             expires_at: link.expires_at(),
             repeat,
             key: &key,
         });
-        self.queue_mail_and_audit(&token, &mail, flow.event(), repeat, context, Some(progress))
+        self.queue_mail_and_audit(&token, &mail, flow.event(), context, Some(progress))
             .await?;
         Ok(Some(repeat))
     }
@@ -516,7 +527,6 @@ impl<H: AccountHooks> Inner<H> {
         held: &Held<'_, S>,
         mail: &FlowMail<'_>,
         event: AccountEvent,
-        repeat: bool,
         context: &H::Context,
         progress: Option<&Progress>,
     ) -> Result<(), FlowError<H::Error>> {
@@ -533,7 +543,8 @@ impl<H: AccountHooks> Inner<H> {
                 event,
                 account: AuditedAccount::Live(held.account()),
                 actor: None,
-                repeat,
+                // Only a link is ever mailed again.
+                repeat: matches!(mail, FlowMail::Link(LinkMail { repeat: true, .. })),
                 key: mail.idempotency_key(),
             },
             context,

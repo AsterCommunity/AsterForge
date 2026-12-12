@@ -1,9 +1,7 @@
-//! At most one live task per target ([`TaskQueue::ensure`](crate::TaskQueue::ensure)) and the
-//! statuses a task shows.
+//! At most one live task per target (`TaskQueue::ensure`, feature `store`) and the statuses a
+//! task shows.
 
-/// A task's status, as stored, listed and filtered ([`TaskFilter::statuses`]).
-///
-/// [`TaskFilter::statuses`]: crate::TaskFilter::statuses
+/// A task's status, as stored, listed and filtered (`TaskFilter::statuses`, feature `store`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TaskStatus {
     /// Queued and waiting for a worker.
@@ -42,8 +40,8 @@ impl TaskStatus {
     }
 }
 
-/// What [`TaskQueue::ensure`](crate::TaskQueue::ensure) did. Each variant carries the task it was
-/// decided on.
+/// What `TaskQueue::ensure` (feature `store`) did. Each variant carries the task it was decided
+/// on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EnsuredTask<T> {
     /// This call inserted a new task.

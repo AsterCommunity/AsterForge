@@ -16,14 +16,14 @@ use super::held::{AccountLock, DeletedHeld, DeletedLock, Held, NewlyCreated, Tak
 use super::holds::{self, Claim};
 use super::list::{
     AccountFilter, AccountLabel, AccountPage, AccountPageQuery, AccountScope, AccountsRead,
-    DeletedCursor, DeletedPage,
+    DeletedCursor, DeletedEntry,
 };
-use super::model::EmailStanding;
 use super::model::{Account, LoginAccount, NewRow, RowStanding};
 use super::rows;
 use crate::credentials::PasswordHash;
 use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AccountPublicId, AuthTxn, SessionVersion};
+use aster_forge_api::CursorPage;
 
 /// The accounts domain: the name of the account table's migration set and [`AccountStore`]'s
 /// `ForgeStore::DOMAIN`. Another domain whose tables reference accounts names it with
@@ -235,21 +235,6 @@ impl AccountStore {
         holds::hold(&taken.auth.transaction(), username, until).await
     }
 
-    /// Marks the held account's address as proven, at the time of its lock: the activation of an
-    /// account awaiting it (the account flows), or an accepted email code to an assumed address.
-    /// The account may sign in from then on, its status allowing.
-    pub(crate) async fn prove_address_in<H: crate::accounts::held::sealed::HoldsAccount>(
-        &self,
-        held: &mut H,
-    ) -> Result<()> {
-        let (id, at) = (held.held().id(), held.read_at());
-        rows::set_proven(&held.transaction(), id, at).await?;
-        let account = held.held_mut();
-        account.standing = EmailStanding::Proven { at };
-        account.registration_expires_at = None;
-        Ok(())
-    }
-
     /// Stores a stronger hash of the password that just passed
     /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)), in one
     /// statement outside any transaction. It returns `false` and writes nothing when the hash is
@@ -403,21 +388,20 @@ impl AccountStore {
     /// view of deleted accounts, such as releasing a reserved username. A deleted row stays for
     /// good, so this says nothing about a product's own work on an account; a product that shows
     /// such work pages its own records of it and takes the names from [`Self::labels_in`].
-    /// Unreadable rows are set aside. `limit` below 1 is 1, above
-    /// [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) is that maximum; `cursor` is the previous page's
-    /// [`DeletedPage::next_cursor`]. The total and the page are two reads on `conn`: pass a read
-    /// snapshot (`aster_forge_db::transaction::with_read_snapshot`) so they agree.
+    /// An unreadable row is on the page in its place ([`DeletedEntry::Unreadable`]). `limit`
+    /// below 1 is 1, above [`PAGE_LIMIT_MAX`](super::PAGE_LIMIT_MAX) is that maximum; `cursor` is
+    /// the previous page's `next_cursor`. The total and the page are read in one read-only
+    /// snapshot, so they agree.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn page_deleted_in(
+    pub async fn page_deleted(
         &self,
-        conn: &impl ConnectionTrait,
         limit: u64,
         cursor: Option<&DeletedCursor>,
-    ) -> Result<DeletedPage> {
-        rows::page_deleted(conn, limit, cursor).await
+    ) -> Result<CursorPage<DeletedEntry, DeletedCursor>> {
+        rows::page_deleted(self.connection(), limit, cursor).await
     }
 
     /// The labels of the accounts among `ids`, live and deleted, in id order: the names history

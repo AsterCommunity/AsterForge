@@ -7,7 +7,7 @@
 -- entry com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events
 -- current schema
 column claim_expires_at timestamp with time zone
-column claim_owner_id character varying(191)
+column claim_owner_id character varying(191) COLLATE "C"
 column consecutive_failures integer NOT NULL DEFAULT 0
 column created_at timestamp with time zone NOT NULL
 column display_name character varying(191) NOT NULL

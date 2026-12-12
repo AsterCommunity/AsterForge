@@ -280,8 +280,8 @@ async fn schema_equals_entities(migrated: TestDatabase, expected: TestDatabase) 
             account_table(),
             session_table(),
             pending_table(),
-            holds::entity_table(),
-            first_account::entity_table(),
+            holds::tests::entity_table(),
+            first_account::tests::entity_table(),
             invitations::tests::entity_table(),
         ],
     )

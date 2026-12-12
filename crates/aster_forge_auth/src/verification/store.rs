@@ -26,6 +26,7 @@ use crate::stage::Holder;
 
 mod code;
 pub(crate) mod entity;
+mod expiry;
 #[cfg(test)]
 pub(crate) mod fixtures;
 mod link;
@@ -89,10 +90,10 @@ fn log_consumed(purpose: &VerificationPurpose, token_kind: &'static str, verdict
 ///
 /// It is a `ForgeStore` of the auth domain: built only from a `ForgeReady` whose verified set
 /// contains its table (`verification::migrations()` extended). The table holds at most one row
-/// per purpose and subject; [`Self::delete_expired`] removes expired rows. Every `*_in` call must
+/// per purpose and subject; `delete_expired` removes expired rows. Every `*_in` call must
 /// get an [`AuthTxn`] from a transaction on that same database (any connection or pool to it):
 /// the writes go to the transaction's database while [`Self::find_link`], [`Self::find_pending`]
-/// and [`Self::delete_expired`] use the verified one, so a transaction on another database, even
+/// and `delete_expired` use the verified one, so a transaction on another database, even
 /// one migrated the same way, writes where those never look, and nothing reports it.
 ///
 /// Every write returns its error for the callback to return, so the transaction rolls back.
@@ -212,11 +213,6 @@ async fn lock_existing<'t>(
     Ok(row)
 }
 
-/// `Clock` for a reading the store cannot use.
-fn clock_error(_: TimestampProblem) -> VerificationStoreError {
-    VerificationStoreError::Clock
-}
-
 /// Writes `issue` over the locked row at `now`, as `issue_id` with `token_hash`, and returns its
 /// expiry.
 async fn write_issue(
@@ -295,7 +291,7 @@ pub(super) fn expiry(now: DateTime<Utc>, lifetime: Lifetime) -> Result<DateTime<
         }
         // After the cap: a capped expiry every backend stores is fine even when `now + ttl` is
         // not.
-        Err(_) => return Err(VerificationStoreError::Clock),
+        Err(problem) => return Err(VerificationStoreError::Clock(problem)),
     };
     if expires_at <= now {
         return Err(invalid(

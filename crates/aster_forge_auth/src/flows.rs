@@ -150,6 +150,10 @@
 //!         email: &email,
 //!         password: &hash,
 //!         standing: NewStanding::AwaitingActivation, // `Assumed` with activation off
+//!         // From the client-address middleware (`web::ReqData<RequestOrigin>`), never from
+//!         // headers: the activation link points at the configured origin it names, else the
+//!         // first.
+//!         request: &request_origin,
 //!     };
 //!     Ok(match flows.register_in(txn, new).await? {
 //!         Registration::Created { created, then } => {
@@ -210,6 +214,7 @@ use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use aster_forge_mail::MailOutboxStore;
 use aster_forge_tasks::TaskWakeup;
 use aster_forge_utils::id::RuntimeId;
+use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
@@ -233,6 +238,7 @@ mod execute;
 mod hooks;
 #[cfg(feature = "invitations")]
 mod invitation;
+mod link_page;
 mod password;
 mod policy;
 #[cfg(feature = "external")]
@@ -241,6 +247,7 @@ mod queue;
 mod registration;
 mod reset;
 mod unactivated;
+mod upkeep;
 mod worker;
 
 pub use crate::shared::setting::{
@@ -266,10 +273,11 @@ pub use hooks::{
 pub use hooks::{ExternalStepMail, MethodNotice};
 #[cfg(feature = "invitations")]
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
+pub use link_page::LinkPage;
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
-    EMAIL_CHANGE, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+    EMAIL_CHANGE, FlowPolicy, MailPolicies, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
 #[cfg(feature = "mfa")]
 pub use policy::{EMAIL_CODE, EmailCodePolicy};
@@ -393,7 +401,7 @@ pub struct AccountFlows<H: AccountHooks> {
 }
 
 /// What the external sign-in (`crate::external`) uses of the account flows: one set of hooks,
-/// stores, username policy and outbox wakeup per product.
+/// stores, policy and outbox wakeup per product.
 #[cfg(feature = "external")]
 impl<H: AccountHooks> AccountFlows<H> {
     /// The product's hooks.
@@ -426,9 +434,9 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self.inner.mail_wakeup
     }
 
-    /// The username policy as it is now.
-    pub(crate) fn usernames(&self) -> UsernamePolicy {
-        *self.inner.policy().usernames()
+    /// The policy as it is now (its username rules, its link origins).
+    pub(crate) fn policy(&self) -> Arc<FlowPolicy> {
+        self.inner.policy()
     }
 }
 
@@ -484,7 +492,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     }
 
     /// Replaces the policy (a configuration reload). Requests queued before are delivered under
-    /// the new one: a reset queued before password sign-in was switched off is dropped.
+    /// the new one (a reset queued before password sign-in was switched off is dropped), except
+    /// their link's public origin: fixed at the request, a queued mail keeps it.
     pub fn set_policy(&self, policy: FlowPolicy) {
         *self
             .inner
@@ -494,32 +503,39 @@ impl<H: AccountHooks> AccountFlows<H> {
     }
 
     /// Queues a password reset for `email`: the worker mails a link to the account with that
-    /// address, if there is one that may have it. No database work, no `await`.
+    /// address, if there is one that may have it, on the public origin `request` names (else the
+    /// first), fixed now. No database work, no `await`.
     ///
     /// # Errors
     ///
     /// [`RequestRefused::Disabled`] when password sign-in is off, before the address is read;
+    /// [`RequestRefused::NoPublicOrigin`] while no public origin is configured;
     /// [`RequestRefused::Malformed`] for an address that does not parse;
     /// [`RequestRefused::WorkerStopped`] when no worker runs.
     pub fn request_password_reset(
         &self,
         email: &str,
+        request: &RequestOrigin,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        if !self.inner.policy().takes(MailFlow::PasswordReset) {
+        let policy = self.inner.policy();
+        if !policy.takes(MailFlow::PasswordReset) {
             return Err(RequestRefused::Disabled);
         }
+        let origin = policy.link_origin(request)?;
         let email = NormalizedEmail::parse(email).map_err(|_| RequestRefused::Malformed)?;
         self.queue(
             MailFlow::PasswordReset,
             LoginIdentifier::Email(email),
+            origin,
             context,
         )
     }
 
     /// Queues the activation mail again for `identifier` (a username or an address, under the
     /// policy's username rules): the worker mails the activation link to the account it names,
-    /// if that account awaits activation. No database work, no `await`.
+    /// if that account awaits activation, on the public origin `request` names (else the first).
+    /// No database work, no `await`.
     ///
     /// # Errors
     ///
@@ -528,24 +544,27 @@ impl<H: AccountHooks> AccountFlows<H> {
     pub fn request_activation(
         &self,
         identifier: &str,
+        request: &RequestOrigin,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
         let policy = self.inner.policy();
         if !policy.takes(MailFlow::Activation) {
             return Err(RequestRefused::Disabled);
         }
+        let origin = policy.link_origin(request)?;
         let identifier = LoginIdentifier::parse(identifier, policy.usernames())
             .map_err(|_| RequestRefused::Malformed)?;
-        self.queue(MailFlow::Activation, identifier, context)
+        self.queue(MailFlow::Activation, identifier, origin, context)
     }
 
     fn queue(
         &self,
         flow: MailFlow,
         identifier: LoginIdentifier,
+        origin: PublicOrigin,
         context: H::Context,
     ) -> Result<(), RequestRefused> {
-        if self.enqueue(flow, Target::Login(identifier), context) {
+        if self.enqueue(flow, Target::Login(identifier), origin, context) {
             Ok(())
         } else {
             Err(RequestRefused::WorkerStopped)
@@ -555,10 +574,17 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// Pushes a request and logs how it went: `false` when no worker runs (one ERROR per
     /// episode, counted). A full queue answers `true`: the request is dropped silently, with one
     /// WARN per episode.
-    fn enqueue(&self, flow: MailFlow, target: Target, context: H::Context) -> bool {
+    fn enqueue(
+        &self,
+        flow: MailFlow,
+        target: Target,
+        origin: PublicOrigin,
+        context: H::Context,
+    ) -> bool {
         let pushed = self.inner.queue.push(Request {
             flow,
             target,
+            origin,
             context,
         });
         match pushed {

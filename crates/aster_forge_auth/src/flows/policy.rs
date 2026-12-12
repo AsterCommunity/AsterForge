@@ -1,15 +1,17 @@
 //! How long links live and how often they are mailed: [`FlowPolicy`].
 
 use aster_forge_utils::reverse_dns::ReverseDns;
+use aster_forge_utils::url::{PublicOrigin, PublicSiteOrigins, RequestOrigin};
 use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
+use super::error::NoOrigin;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
 #[cfg(feature = "mfa")]
 use crate::verification::CodePolicy;
 #[cfg(feature = "invitations")]
 use crate::verification::TokenTtl;
-use crate::verification::{Allowance, Lifetime, VerificationPurpose};
+use crate::verification::{Allowance, Lifetime, LinkPlan, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
@@ -92,14 +94,27 @@ impl MailPolicy {
         self.lifetime
     }
 
-    /// The allowance a link takes: the repeats' for the live link again, else the new links'.
-    pub(super) const fn allowance(&self, repeat: bool) -> &Allowance {
-        if repeat {
+    /// The allowance `plan` takes: the repeats' for the live link again, else the new links'.
+    pub(super) const fn allowance(&self, plan: &LinkPlan) -> &Allowance {
+        if plan.is_repeat() {
             &self.repeats
         } else {
             &self.new_links
         }
     }
+}
+
+/// The mail of the three link flows, each named, so no two can be swapped.
+#[derive(Clone, Debug)]
+pub struct MailPolicies {
+    /// Password reset links.
+    pub password_reset: MailPolicy,
+    /// Activation links.
+    pub activation: MailPolicy,
+    /// Email-change links. Its allowances count for the account and for the new address each;
+    /// the address's slot is taken whether it gets the link (free) or its owner the notice
+    /// (another account's), so both write alike.
+    pub email_change: MailPolicy,
 }
 
 /// Whether the instance lets accounts sign in with a password. Without it there is nothing to
@@ -114,19 +129,19 @@ pub enum PasswordSignIn {
 }
 
 /// The account flows' policy: whether password sign-in is on, the mail of each flow, how a
-/// submitted identifier is parsed, and how long a registration waits for its activation. Change
+/// submitted identifier is parsed, how long a registration waits for its activation, and the
+/// public origins mailed links point at. Change
 /// it at run time with [`super::AccountFlows::set_policy`]: every part applies from the next
 /// request (a registration, a delivery) on, while what was stored when a link was issued or an
-/// account registered (the link's expiry, [`registration_expires_at`]) stays as it was.
+/// account registered (the link's expiry, [`registration_expires_at`]) stays as it was, and so
+/// does the public origin a queued mail took at its request.
 ///
 /// [`registration_expires_at`]: crate::accounts::Account::registration_expires_at
 #[derive(Clone, Debug)]
 pub struct FlowPolicy {
     usernames: UsernamePolicy,
     password_sign_in: PasswordSignIn,
-    password_reset: MailPolicy,
-    activation: MailPolicy,
-    email_change: MailPolicy,
+    mails: MailPolicies,
     #[cfg(feature = "mfa")]
     email_codes: EmailCodePolicy,
     address_taken_notices: Allowance,
@@ -134,6 +149,7 @@ pub struct FlowPolicy {
     registration_window: RegistrationWindow,
     #[cfg(feature = "invitations")]
     invitation_lifetime: TokenTtl,
+    origins: PublicSiteOrigins,
 }
 
 /// The delivery deadline of a [`FlowPolicy`] that does not set one: 10 seconds.
@@ -147,27 +163,26 @@ pub(crate) const DEFAULT_INVITATION_LIFETIME: TokenTtl = TokenTtl::secs::<604_80
 pub const DEFAULT_REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::secs::<86_400>();
 
 impl FlowPolicy {
-    /// A policy of these parts. `email_change`'s allowances count for the account and for the
-    /// new address each; the address's slot is taken whether it gets the link (free) or its owner
-    /// the notice (another account's), so both write alike. `address_taken_notices` is how often
+    /// A policy of these parts. `address_taken_notices` is how often
     /// the owner of an address is told someone tried to register with it (the design's "one an
-    /// hour, three a day").
+    /// hour, three a day"). `origins` are the product's public site origins (its
+    /// `public_site_url` setting), maybe none yet (a fresh install, before its setup writes them):
+    /// a request that mails a link takes the one its [`RequestOrigin`] names, else the first, and
+    /// is refused while there is none. The product refuses to save a configuration that turns on
+    /// a link mail with no origin.
     #[must_use]
     pub const fn new(
         usernames: UsernamePolicy,
         password_sign_in: PasswordSignIn,
-        password_reset: MailPolicy,
-        activation: MailPolicy,
-        email_change: MailPolicy,
+        mails: MailPolicies,
         #[cfg(feature = "mfa")] email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
+        origins: PublicSiteOrigins,
     ) -> Self {
         Self {
             usernames,
             password_sign_in,
-            password_reset,
-            activation,
-            email_change,
+            mails,
             #[cfg(feature = "mfa")]
             email_codes,
             address_taken_notices,
@@ -175,7 +190,14 @@ impl FlowPolicy {
             registration_window: DEFAULT_REGISTRATION_WINDOW,
             #[cfg(feature = "invitations")]
             invitation_lifetime: DEFAULT_INVITATION_LIFETIME,
+            origins,
         }
+    }
+
+    /// The origin the links mailed for `request` point at, fixed at the request: the one it
+    /// names, else the first; [`NoOrigin`] while none is configured.
+    pub(crate) fn link_origin(&self, request: &RequestOrigin) -> Result<PublicOrigin, NoOrigin> {
+        self.origins.for_request(request).ok_or(NoOrigin)
     }
 
     /// This policy with another registration window ([`DEFAULT_REGISTRATION_WINDOW`]
@@ -253,9 +275,9 @@ impl FlowPolicy {
     /// The link policy of `flow`; `None` for the notice, which mails no link.
     pub(super) const fn mail(&self, flow: MailFlow) -> Option<&MailPolicy> {
         match flow {
-            MailFlow::PasswordReset => Some(&self.password_reset),
-            MailFlow::Activation => Some(&self.activation),
-            MailFlow::EmailChange => Some(&self.email_change),
+            MailFlow::PasswordReset => Some(&self.mails.password_reset),
+            MailFlow::Activation => Some(&self.mails.activation),
+            MailFlow::EmailChange => Some(&self.mails.email_change),
             MailFlow::AddressTaken => None,
         }
     }
@@ -266,7 +288,7 @@ impl FlowPolicy {
     }
 
     pub(super) const fn email_change(&self) -> &MailPolicy {
-        &self.email_change
+        &self.mails.email_change
     }
 
     pub(super) const fn address_taken_notices(&self) -> &Allowance {

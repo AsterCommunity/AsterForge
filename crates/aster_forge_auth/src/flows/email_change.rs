@@ -8,6 +8,7 @@ use crate::accounts::lifecycle::AddressStanding;
 use std::time::Duration;
 
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::deliver::fresh_key;
@@ -15,7 +16,7 @@ use super::error::FlowError;
 use super::hooks::{
     AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow,
 };
-use super::policy::purpose;
+use super::policy::{FlowPolicy, purpose};
 use super::{AccountFlows, Inner};
 use crate::accounts::{Account, AddressWrite};
 use crate::sessions::{HeldSession, Recency, SessionLock, SessionProof};
@@ -158,12 +159,15 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// # Errors
     ///
-    /// A store's or a hook's error, and `DbError::PastDeadline` past the policy's delivery
-    /// deadline. Nothing was written, unless the error says the commit's outcome is unknown.
+    /// [`FlowError::NoPublicOrigin`] while no public origin is configured (the link points at
+    /// the one `request` names, else the first). A store's or a hook's error, and
+    /// `DbError::PastDeadline` past the policy's delivery deadline. Nothing was written, unless
+    /// the error says the commit's outcome is unknown.
     pub async fn request_email_change(
         &self,
         proof: &SessionProof,
         new: &str,
+        request: &RequestOrigin,
         context: &H::Context,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let Ok(address) = NormalizedEmail::parse(new) else {
@@ -176,12 +180,20 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Ok(EmailChangeRequest::SignInAgain);
         };
         let own = account.email() == address.as_str();
-        let retry = inner.policy().delivery_retry();
+        let policy = inner.policy();
+        let origin = policy.link_origin(request)?;
         let answer = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
-            &retry,
+            &policy.delivery_retry(),
             |Attempt { txn, .. }| {
-                Box::pin(inner.request_in(txn, proof, Some((&address, own)), context))
+                Box::pin(inner.request_in(
+                    txn,
+                    proof,
+                    Some((&address, own)),
+                    &policy,
+                    &origin,
+                    context,
+                ))
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
         )
@@ -201,14 +213,18 @@ impl<H: AccountHooks> AccountFlows<H> {
     pub async fn resend_email_change(
         &self,
         proof: &SessionProof,
+        request: &RequestOrigin,
         context: &H::Context,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let inner = &self.inner;
-        let retry = inner.policy().delivery_retry();
+        let policy = inner.policy();
+        let origin = policy.link_origin(request)?;
         let answer = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
-            &retry,
-            |Attempt { txn, .. }| Box::pin(inner.request_in(txn, proof, None, context)),
+            &policy.delivery_retry(),
+            |Attempt { txn, .. }| {
+                Box::pin(inner.request_in(txn, proof, None, &policy, &origin, context))
+            },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| inner.hooks.is_retryable(hook)),
         )
         .await;
@@ -326,6 +342,8 @@ impl<H: AccountHooks> Inner<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         proof: &SessionProof,
         asked: Option<(&NormalizedEmail, bool)>,
+        policy: &FlowPolicy,
+        origin: &PublicOrigin,
         context: &H::Context,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let recency = match asked {
@@ -351,7 +369,7 @@ impl<H: AccountHooks> Inner<H> {
                 None => return Ok(EmailChangeRequest::NothingPending),
             },
         };
-        self.send_in(held, &address, context).await
+        self.send_in(held, &address, policy, origin, context).await
     }
 
     /// The request's writes and mail, for `address`, under the session's lock.
@@ -359,6 +377,8 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         held: HeldSession<'_>,
         address: &NormalizedEmail,
+        policy: &FlowPolicy,
+        origin: &PublicOrigin,
         context: &H::Context,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
         let account = held.held().account().clone();
@@ -381,7 +401,6 @@ impl<H: AccountHooks> Inner<H> {
             .await?;
             return Ok(EmailChangeRequest::Refused);
         }
-        let policy = self.policy();
         let mail = policy.email_change();
         let flow_purpose = purpose(MailFlow::EmailChange);
         let subject = VerificationSubject::account_of(held.held().auth())?;
@@ -401,7 +420,7 @@ impl<H: AccountHooks> Inner<H> {
         let cooling = held.into_held().advance::<Cooldown>();
         let opens = Opens {
             own,
-            allowance: mail.allowance(plan.is_repeat()),
+            allowance: mail.allowance(&plan),
         };
         let address_open = match self
             .take_allowances_in(cooling.auth(), &subject, address, &opens)
@@ -434,6 +453,7 @@ impl<H: AccountHooks> Inner<H> {
                 flow: MailFlow::EmailChange,
                 account: &account,
                 to: address.as_str(),
+                origin,
                 link: link.secret(),
                 expires_at: link.expires_at(),
                 repeat: link.is_repeat(),
