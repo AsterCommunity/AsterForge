@@ -158,7 +158,8 @@ impl Precedes<Identity> for Provider {}
 /// So Forge's stores, which take a stage, never lock an earlier stage after a later one in
 /// the transaction, and Forge's writes in it commit or roll back with the callback's result.
 /// The witness does not see the product's own SQL through [`Self::transaction`]: that SQL
-/// must keep the global order itself (the product's flow rows at `Flow`, nothing earlier later).
+/// must keep the global order itself: its rows of an account after the account's lock, its
+/// provider row at `Provider` (the hooks name where they run), nothing earlier later.
 /// The account a witness holds is always the row `AccountStore` locked: only its locks enter
 /// [`stage::Account`]. Raw transaction-control SQL through it (`SAVEPOINT`, `ROLLBACK TO`) is
 /// outside the contract.
@@ -384,7 +385,8 @@ impl<'t, S, H> AuthTxn<'t, S, H> {
         }
     }
 
-    /// The transaction, for the product's own SQL at this stage (its flow rows at `Flow`) and for other domains' `_in` methods (an audit row or a
+    /// The transaction, for the product's own SQL (its rows of the account, after the account's
+    /// lock) and for other domains' `_in` methods (an audit row or a
     /// queued mail that must commit with the auth writes): statements and queries only. It has
     /// no `begin` (savepoint), `commit` or `rollback`: the boundary that began the transaction
     /// ends it.

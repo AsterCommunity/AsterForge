@@ -321,7 +321,7 @@ let value = with_transaction(&AuthConnection::new(&db), async |auth| {
 ```
 
 - **唯一入口**：把 `AuthConnection::new(&db)` 传给 `aster_forge_db` 的事务边界（`with_transaction`、`with_transaction_effects` 和它们的 retry 形式，#477），回调拿到的就是 `stage::Open` 的见证，提交、回滚、重试和错误语义都是那个边界自己的。需要提交副作用的 auth 写入（例如删账号时让缓存失效）直接用 `with_transaction_effects`；重试时每次尝试都是新的见证。见证只能从边界在连接上刚开的事务（`Fresh<'_, DatabaseConnection>`）打开一次，所以产品手里的事务、savepoint 或同一事务的第二份都建不了见证。
-- **只往前**：只有 `accounts::AccountStore` 的锁（feature `accounts`，见下一节）能进入 `stage::Account`（holder 变为 `AccountHeld`）：它锁住账号表里那一行，见证记下的就是它锁的账号。产品不能自己声明持有某个账号。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走（`Precedes` 每个正向阶段对一个 impl，sealed）；`advance` 只给 Forge 的 store 和它们的测试用，产品调用的入口自己推进（#704）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
+- **只往前**：只有 `accounts::AccountStore` 的锁（feature `accounts`，见下一节）能进入 `stage::Account`（holder 变为 `AccountHeld`）：它锁住账号表里那一行，见证记下的就是它锁的账号。产品不能自己声明持有某个账号。匿名流程（例如按地址申请重置密码）从 `Open` 直接往后走，不持有账号。之后只能按值 `advance::<Next>()` 往后走或停在原阶段（`Precedes` 每个正向阶段对一个 impl，外加每个阶段对自己，sealed；停在原阶段让 `confirm_totp_in` 还回的 `Mfa` 见证能接着 `replace_recovery_codes_in`），`advance` 只给 Forge 的 store 和它们的测试用，产品调用的入口自己推进（#704）。见证不是 `Clone`/`Copy`，留不住较早的阶段。每个 store 方法要求自己那一阶段，需要账号的还要求 `AccountHeld`。
 - **借出的事务**：`transaction()` 按值返回 `aster_forge_db::transaction::TransactionRef`（`Copy`，#404：先 `let txn = auth.transaction();` 再传 `&txn`，经它拿到的锁见证借用的是这个局部拷贝，阶段推进之后仍可用），只能执行语句和查询，没有 `begin`（savepoint）、`commit`、`rollback`，也不是原始的 `DatabaseTransaction`。事务何时结束只由开启它的边界决定。它是 `InTransaction`，所以其他领域的 `_in` 方法（例如 `AuditLogStore::create_in`、`MailOutboxStore::create_in`）可以直接接收它，审计行和待发邮件随 auth 写入一起提交或回滚。
 - **生命周期**：见证借用回调的事务，离不开回调。
 
@@ -774,7 +774,7 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 - provider 栅栏：身份只能经由关联它的 provider 登录。同 issuer 的第二个 provider 配置不能冒用它。
 - 所有写操作都接收 `AuthTxn` 加锁顺序见证（流程在 `Flow` 阶段，身份在 `Identity` 阶段），先锁行再读时钟。新建流程时先插入行（拿到键上的锁，等完挡住插入的锁），再读时钟写入创建与到期时间，等锁不会吃掉流程的有效期。插入之后的失败是 `AfterInsert(StampError)`（时钟读数不可存、到期时间超出 `LATEST_STORABLE` 即 9999-12-31T23:59:59.499999，或更新时间失败）：行已经写入，调用方的事务必须回滚（事务边界遇到 `Err` 会回滚）；若仍被提交，这行的时间停在 epoch，已经过期。`InvalidEntry` 和插入本身的 `Database` 错误保证什么都没写；`Clock` 只来自加锁读之后的读数，那一步什么都没写。时钟是 store 构造时从 `ForgeReady` 得到的 `Clock`（#286），只能凭锁见证读（`Locked` 行、`Inserted::stamp`），方法不接收时钟参数；读数和由它推出的到期时间都经过共享校验，存储的时间精确到微秒，与 Forge 其他表一致。
 - `ExternalStores::delete_expired_flows(limit)`（产品定期调用）先删过期的登录流程并提交，再用这一批剩下的额度读待关联流程；读待关联表失败时返回错误，但已删除的登录流程不会恢复。
-- 没有指向产品账号表和 provider 表的外键。产品在 `remove_credentials_in` hook 里调用 `delete_account_in(txn, account.id())`（只在这个 hook 里，Forge 已持有它要的锁；待定流程不指向任何账号，没有要删的）；删除 provider 时，先删自己的 provider 行（事务的第一条语句），再调用 `delete_for_provider_in(auth, provider)`（按产品手里的见证接收，Forge 自己推进），替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
+- 没有指向产品账号表和 provider 表的外键。账号的凭据被删时（删除、未证明账号的重置），Forge 在同一步里、产品的 `remove_credentials_in` 之前自己删掉它的外部身份（待定流程不指向任何账号，没有要删的）；产品删除 provider 只经 `ExternalFlows::delete_provider_in(auth, provider)`：它先调产品的 `ExternalHooks::delete_provider_row_in`（`Provider` 阶段排他删 provider 行，等持共享锁的登录做完），再删经它关联的身份，顺序和登录一样（行，然后身份），所以并发登录关联的身份也一起删掉，不会留下来让同 id 重建的 provider 把旧账号登进去。替代原来的外键级联。被删 provider 的登录流程和待关联流程留到过期，kernel 拒绝其后的每一步。
 - 产品通过 `list_for_account(account, limit, cursor) -> IdentityPage { items, total, next_cursor }`（按关联时间和 id 的游标分页，`limit` 取 1 到 `MAX_IDENTITY_PAGE`（100），`total` 是这个账号的全部身份数，和这一页在同一个只读快照里读出，不随游标变化）、`find` 和 `unlink_in` 实现"已关联账号"页面。至少保留一种登录方式由产品自己判断。
 
 接入：
@@ -787,16 +787,17 @@ let forge = ForgeMigrations::new()
 let ready = run_product_migrations::<Migrator>(&db, forge, &options, clock.clone()).await?;
 let identities = ExternalIdentityStore::connect(&ready, ())?;
 
-// 重置未证明账号的密码时，产品的 `remove_credentials_in` hook 删除它的外部身份（Forge 已持有锁）：
+// 账号的外部身份由 Forge 删（删除、未证明账号的重置），`remove_credentials_in` 只删产品自己的凭据：
 async fn remove_credentials_in(&self, txn: TransactionRef<'_>, account: &Account) -> Result<(), Error> {
-    self.identities.delete_account_in(txn, account.id()).await?;
     delete_passkeys(&txn, account.id()).await
 }
 
-// 删除 provider：先删产品自己的 provider 行，再删经它关联的身份。
-with_transaction(&AuthConnection::new(&db), async |auth| {
-    delete_provider_row(&auth.transaction(), provider).await?;
-    identities.delete_for_provider_in(auth, provider).await
+// 删除 provider：产品的 hook 删自己的行，Forge 接着删经它关联的身份。
+async fn delete_provider_row_in(&self, txn: TransactionRef<'_>, provider: ProviderId) -> Result<bool, Error> {
+    Ok(external_auth_provider_repo::delete(&txn, provider.get()).await? == 1)
+}
+let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
+    external_flows.delete_provider_in(auth, provider).await
 })
 .await?;
 ```
@@ -809,7 +810,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ### 外部登录内核（`external`，K7）
 
-`external::sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`ExternalFlows::new(ExternalStores::connect(&ready)?, account_flows)` 建在产品唯一的 `AccountFlows` 上：hook、账号/链接/额度 store、用户名策略和发信唤醒都用它的，不再传第二遍。`ExternalFlows` 和 `ExternalStores` 实现 `Debug`，和 `AccountFlows` 一样只写各部分的类型名，不写 hook、密钥或连接（`H` 不需要 `Debug`），产品持有它们的类型可以直接 derive。`lock_provider_in(txn: TransactionRef, provider)` 在 `Provider` 阶段共享锁住（`FOR SHARE`：并发登录互不等待，修改 provider 的事务等它们）并重读产品的 provider 行（锁序由 Forge 守到这一阶段，有没有持有账号都一样；hook 只拿事务，不拿见证，签名里没有阶段或持有者泛型，#690），返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、受信任的 Microsoft 租户 `trusted_tenant: Option<MicrosoftTenantId>`）。受信任租户只来自 `aster_forge_external_auth::provider::microsoft::trusted_tenant(&config, tenant)`：只给 Microsoft provider，租户必须是 UUID 并等于 provider 配置的单租户（`common`、`organizations`、`consumers`、别的 kind、不一致都拒绝，错误说明怎么改）；产品在保存 provider 时调用它拒绝错误的设置，建 `ProviderPolicy` 时再调用一次。回调时只有这个租户签发的 token（driver 从已验签的 token 读 `tid`，要求等于 issuer 的租户，放进 `ExternalAuthProfile::tenant()`）才让权威域名里的地址算权威，而且只对这个租户自己的成员（没有别的 `idp`，`acct` 不存在或为 0：B2B 访客不算）、`xms_edov` 为 `true` 的 token（`ExternalAuthProfile::domain_owner_verified()`）。**产品必须在 Entra 应用注册里开启 `xms_edov` 可选声明**，否则没有地址算权威（fail closed）。运行时建 policy 时 `trusted_tenant` 报错（provider 行在保存检查之外被改了）：当作不受信任（`None`）并记一条警告，登录照常、只是没有权威。
+`external::sign_in::ExternalFlows<H: ExternalHooks>`，`ExternalHooks: AccountHooks`，产品只有一份 hook 实现。`ExternalFlows::new(ExternalStores::connect(&ready)?, account_flows)` 建在产品唯一的 `AccountFlows` 上：hook、账号/链接/额度 store、用户名策略和发信唤醒都用它的，不再传第二遍。`ExternalFlows` 和 `ExternalStores` 实现 `Debug`，和 `AccountFlows` 一样只写各部分的类型名，不写 hook、密钥或连接（`H` 不需要 `Debug`），产品持有它们的类型可以直接 derive。`lock_provider_in(txn: TransactionRef, provider)` 在 `Provider` 阶段共享锁住（`FOR SHARE`：并发登录互不等待，修改 provider 的事务等它们）并重读产品的 provider 行（锁序由 Forge 守到这一阶段，有没有持有账号都一样；hook 只拿事务，不拿见证，签名里没有阶段或持有者泛型，#690），`delete_provider_row_in(txn, provider) -> bool` 在同一阶段删产品的 provider 行，只由 `ExternalFlows::delete_provider_in` 调用（之后 Forge 删经它关联的身份，见下文）。`lock_provider_in` 返回 `ProviderPolicy`（开关、类型、`AccountCreation::{Immediate, AfterMailConfirmation}`、是否开放注册、域名列表、权威域名、受信任的 Microsoft 租户 `trusted_tenant: Option<MicrosoftTenantId>`）。受信任租户只来自 `aster_forge_external_auth::provider::microsoft::trusted_tenant(&config, tenant)`：只给 Microsoft provider，租户必须是 UUID 并等于 provider 配置的单租户（`common`、`organizations`、`consumers`、别的 kind、不一致都拒绝，错误说明怎么改）；产品在保存 provider 时调用它拒绝错误的设置，建 `ProviderPolicy` 时再调用一次。回调时只有这个租户签发的 token（driver 从已验签的 token 读 `tid`，要求等于 issuer 的租户，放进 `ExternalAuthProfile::tenant()`）才让权威域名里的地址算权威，而且只对这个租户自己的成员（没有别的 `idp`，`acct` 不存在或为 0：B2B 访客不算）、`xms_edov` 为 `true` 的 token（`ExternalAuthProfile::domain_owner_verified()`）。**产品必须在 Entra 应用注册里开启 `xms_edov` 可选声明**，否则没有地址算权威（fail closed）。运行时建 policy 时 `trusted_tenant` 报错（provider 行在保存检查之外被改了）：当作不受信任（`None`）并记一条警告，登录照常、只是没有权威。
 
 - **开始**：`start_login(config, driver, redirect_uri, return_path) -> LoginStart`：驱动给出授权 URL，Forge 存登录流程（state 的哈希、浏览器绑定、nonce、PKCE、10 分钟），`browser_secret` 放进 `HttpOnly`、`SameSite=Lax`、`__Host-` cookie，每个登录一个 cookie 名字（固定名字时第二次开始覆盖第一次）；纯 HTTP 上不能带 `__Host-` 前缀，只用于开发。cookie 的寿命只用 `LoginStart::cookie_max_age`（cookie 的 `Max-Age`，70 分钟）：它覆盖所有比对这个 cookie 的步骤，回调（登录流程等 10 分钟）和回调之后的待定流程（邮件步骤、邮件里的链接、关联页，最多到回调后 60 分钟）；不要自己拿登录流程的寿命拼，更短的 cookie 会让后面的步骤回答"重新开始"（#708）。
 - **回调**：`begin_callback(state, BrowserProofs) -> Option<LoginCallback>`：在发起的浏览器里（最多比对 8 个 cookie）消费一次；产品在没有事务的情况下用 `LoginCallback::exchange(code)` 和驱动交换。

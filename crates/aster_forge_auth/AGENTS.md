@@ -28,7 +28,7 @@
 
 产品要的账号行为不在这里加开关。规则只有一份（`accounts::lifecycle` 的 `next`），产品能改变的只有 hook 的回答（`AccountHooks`、`ExternalHooks`）。不要为某个产品加开关、可选分支、替代流程或可注入的转移规则（一个实现才用的开关违反 API 形状规矩）。某个产品真的需要内核和 hook 都表达不了的流程时，由它在自己的仓库里 vendor 这些 auth crate 并自己维护（47，2026-12-10）。Forge 只在两个以上产品需要、而且能写成产品无关的规则时才收进来，收进来时改的是 `next` 本身。
 
-产品代码从不写锁序阶段（#704）：产品调用的入口（`NoSecondFactors::sign_in`、`MfaStore::second_factor_in`、`AccountFlows::email_codes_in`、`stage_totp_in`、`confirm_totp_in`、`replace_recovery_codes_in`、`ExternalIdentityStore::unlink_in`、`delete_for_provider_in`）按产品手里的样子接收见证（`lock_first_factor`、`lock_session` 给的），自己 `advance`；需要继续写产品行的返回推进后的见证。`advance` 仍是 `pub`，只给 Forge 的 store 和它们的测试用，没有产品调用（beta.2 #506 的先删清单里）。新的产品入口照做，不要让产品写 `advance::<…>()` 或在签名里写阶段类型；只给 Forge 自己调用的 store 方法保留确切的阶段。
+产品代码从不写锁序阶段（#704）：产品调用的入口（`NoSecondFactors::sign_in`、`MfaStore::second_factor_in`、`AccountFlows::email_codes_in`、`stage_totp_in`、`confirm_totp_in`、`replace_recovery_codes_in`、`ExternalIdentityStore::unlink_in`、`ExternalFlows::delete_provider_in`）按产品手里的样子接收见证（`lock_first_factor`、`lock_session` 给的），自己 `advance`。消费见证的入口什么见证都不还，只回答结果：产品之后的 SQL 用调用之前取好的 `let txn = held.auth().transaction();`（`TransactionRef` 比见证活得久）。只有之后还要接 Forge 入口的才把推进后的见证还回来：现在只有 `confirm_totp_in`（`Held<'_, Mfa>`，接 `replace_recovery_codes_in`；`Precedes` 自反，停在同一阶段合法，反向仍然不行）。`advance` 仍是 `pub`，只给 Forge 的 store 和它们的测试用，没有产品调用（beta.2 #506 的先删清单里）。顺序关乎正确性的多步写入由 Forge 的入口按顺序调 hook（`delete_provider_in` 先调 `ExternalHooks::delete_provider_row_in` 排他删产品的 provider 行，再删身份），不要只写在文档里让产品照做。新的产品入口照做，不要让产品写 `advance::<…>()` 或在签名里写阶段类型；只给 Forge 自己调用的 store 方法保留确切的阶段。
 
 审查和改动以 crate 文档页的“威胁模型”一节为边界：只修对应到“防”的行；新的探测途径先开 issue，加行由 47 拍板；改了机制要同步更新对应的行。
 

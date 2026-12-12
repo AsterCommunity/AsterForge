@@ -39,6 +39,8 @@ PR6 (ops), PR7 (MFA) and PR8 (leftovers) haven't started.
 
 ### Cost per area
 
+The table is the baseline before #704: since then the product names no stage type, its hooks take only a `TransactionRef`, and it calls no `advance`.
+
 | Area | Hooks / trait methods (impl lines) | Glue lines | Generics and stage types named | Features |
 |---|---|---|---|---|
 | auth accounts | `AccountHooks`: 14 methods + 3 associated types (244). All 14 are required (15 with `mfa`); none has a default. | 600 | `AuthTxn<'_, Account>` ×8 and `AuthTxn<'_, Identity>` ×3 in hook signatures; `CredentialVerifier<UsernamePolicy>` | auth `flows`, `password`, `tokens`, `verification`; migration crate auth `accounts`, `migrations` |
