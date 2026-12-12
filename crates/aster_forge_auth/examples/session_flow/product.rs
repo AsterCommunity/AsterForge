@@ -3,14 +3,16 @@
 //! mails nothing, and writes the audit entries the flows name; its hooks answer at once.
 
 use std::error::Error;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogStore};
 use aster_forge_auth::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
 use aster_forge_auth::accounts::{Account, DeletedAccount};
 use aster_forge_auth::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    AttemptBucket, CredentialVerifier, DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+    DEFAULT_LOGIN_BACKOFF_MAX_DELAY, DEFAULT_LOGIN_BACKOFF_THRESHOLD, DEFAULT_LOGIN_BACKOFF_WINDOW,
+    LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
@@ -24,7 +26,8 @@ use aster_forge_auth::verification::{
 };
 use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_cache::{
-    CacheBackend, CacheMetrics, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+    CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
+    RedisEvictionPolicy,
 };
 use aster_forge_crypto::MasterKey;
 use aster_forge_db::DbHandles;
@@ -225,13 +228,28 @@ pub async fn flows(
         Arc::clone(&source),
     )
     .await?;
+    // The product's `[rate_limit]` auth tier, and its choice for a Redis outage: availability.
+    let auth_tier = GcraLimitConfig::new(
+        NonZeroU64::new(2).ok_or("zero")?,
+        NonZeroU32::new(5).ok_or("zero")?,
+    )?;
+    let backoff_policy = LoginBackoffPolicy::new(
+        DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        DEFAULT_LOGIN_BACKOFF_WINDOW,
+        DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+        AttemptBucket {
+            limit: auth_tier,
+            fallback: GcraFallback::Local,
+        },
+    )?;
     let credentials = CredentialVerifier::new(
         hasher.clone(),
         LoginBackoff::new(
             cache,
             limiter,
             ReverseDns::new("com.example.product.login"),
-            LoginBackoffPolicy::default(),
+            backoff_policy,
             source,
         ),
         UsernamePolicy::ASCII_4_TO_16,

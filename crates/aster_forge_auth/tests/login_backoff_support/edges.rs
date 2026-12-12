@@ -229,7 +229,7 @@ pub async fn a_late_deadline_write_never_loses_the_count(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
         limiter().await,
         namespace.clone(),
-        LoginBackoffPolicy::default(),
+        policy(),
         Arc::new(clock.clone()),
     );
     let alice = key("alice", "198.51.100.7");
@@ -316,7 +316,7 @@ pub async fn cancelled_failure_counts_without_a_backoff(
         Arc::clone(&proxy) as Arc<dyn CacheBackend>,
         limiter().await,
         namespace.clone(),
-        LoginBackoffPolicy::default(),
+        policy(),
         Arc::new(clock_at(START)),
     );
     let alice = key("alice", "198.51.100.7");

@@ -7,8 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::accounts::{Account, AccountStore, DeletedAccount, EmailStanding};
 use crate::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use crate::flows::{
     AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores,
@@ -469,7 +468,21 @@ async fn flows_on(
         .await
         .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        crate::credentials::LoginBackoffPolicy::new(
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+            crate::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+            crate::credentials::AttemptBucket {
+                limit: aster_forge_cache::GcraLimitConfig::new(
+                    std::num::NonZeroU64::MIN,
+                    std::num::NonZeroU32::new(1000).unwrap(),
+                )
+                .unwrap(),
+                fallback: aster_forge_cache::GcraFallback::Local,
+            },
+        )
+        .unwrap(),
         Arc::new(SystemClock),
     );
     let verifier = CredentialVerifier::new(hasher, backoff, UsernamePolicy::ASCII_4_TO_16)

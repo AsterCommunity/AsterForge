@@ -76,6 +76,19 @@ pub fn attempt_bucket() -> aster_forge_auth::credentials::AttemptBucket {
     }
 }
 
+/// The products' schedule (the `DEFAULT_LOGIN_BACKOFF_*` constants) with [`attempt_bucket`]: the
+/// one policy helper of these scenarios.
+pub fn policy() -> LoginBackoffPolicy {
+    LoginBackoffPolicy::new(
+        aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+        aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+        attempt_bucket(),
+    )
+    .unwrap()
+}
+
 /// A memory GCRA limiter for the attempt buckets, which these scenarios never empty.
 pub async fn limiter() -> aster_forge_cache::GcraLimiter {
     aster_forge_cache::GcraLimiter::new(
@@ -99,7 +112,7 @@ async fn backoff_at(
         Arc::clone(cache),
         limiter().await,
         namespace.clone(),
-        LoginBackoffPolicy::default(),
+        policy(),
         Arc::new(clock.clone()),
     )
 }

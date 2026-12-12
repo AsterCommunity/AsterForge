@@ -154,17 +154,31 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 `LoginBackoff` 是产品登录入口（Web 登录、Yggdrasil `authenticate`、WebDAV Basic Auth）显式调用的三步原语，不是中间件：
 
 ```rust
-use aster_forge_auth::credentials::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
+use aster_forge_auth::credentials::{
+    AttemptBucket, DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY, DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+    DEFAULT_LOGIN_BACKOFF_THRESHOLD, DEFAULT_LOGIN_BACKOFF_WINDOW, LoginBackoff,
+    LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
+};
+use aster_forge_cache::GcraFallback;
 
 // 启动时构建一次，clone 后共享；rate limiting 关闭时用 LoginBackoff::disabled()。
 // time_source：进程唯一的 Arc<dyn TimeSource>，与 aster_forge_db::clock::Clock::new 用的是同一个（#443）。
 // 命名空间是反向域名（ReverseDns），共用同一个命名空间的入口共用退避桶。
 // limiter：产品唯一的 GcraLimiter（建在同一个 cache 上），放每个标识符的尝试桶（#733）。
+// 策略没有默认值，产品选每一个值：两个产品的退避时间表是 DEFAULT_LOGIN_BACKOFF_* 常量，
+// 尝试桶用自己 [rate_limit] 的 auth tier，Redis 故障时选可用性（Local）。
+let policy = LoginBackoffPolicy::new(
+    DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+    DEFAULT_LOGIN_BACKOFF_WINDOW,
+    DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+    DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+    AttemptBucket { limit: cfg.rate_limit.auth, fallback: GcraFallback::Local },
+)?;
 let backoff = LoginBackoff::new(
     cache,
     limiter.clone(),
     ReverseDns::new("com.example.product.login"),
-    LoginBackoffPolicy::default(),
+    policy,
     time_source.clone(),
 );
 
@@ -187,7 +201,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 - 桶 = 产品解析出的标识符（密封 trait `CredentialIdentifier`，只有下面两种）+ 来源，原始字符串拿不到 key，解析失败的输入也拿不到：
   - `LoginIdentifier` 用规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶。
   - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
-- 默认策略：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s；每个标识符的尝试桶一次 5 次、之后每 2 秒 1 次。`LoginBackoffPolicy::new(threshold, window, initial, max, account_limit)` 可调：各值的范围在类型里（`BackoffThreshold`、`BackoffSeconds`），最大延迟小于初始延迟或超过初始延迟 2^16 倍时返回 `AuthError::InvalidPolicy`。`BackoffSeconds` 不超过 30 天，保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
+- 策略：`LoginBackoffPolicy` 没有 `Default`，产品用 `LoginBackoffPolicy::new(threshold, window, initial, max, AttemptBucket)` 选每一个值。两个产品共用的时间表是 `DEFAULT_LOGIN_BACKOFF_*` 四个常量：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。各值的范围在类型里（`BackoffThreshold`、`BackoffSeconds`），最大延迟小于初始延迟或超过初始延迟 2^16 倍时返回 `AuthError::InvalidPolicy`。`BackoffSeconds` 不超过 30 天，保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::TimeSource>`（`LoginBackoff::new` 的最后一个参数，整秒；#443 起没有自带系统时钟的构造函数）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
 - 什么算失败由产品决定：未知标识符必须与密码错误同样记录，否则退避会暴露账号是否存在；密码正确就 `record_success`，即使随后账号策略拒绝登录，账号主人也不会被推入退避。用户名与邮箱是不同的桶，原语不合并标识符（合并会泄露邮箱与用户名的对应关系）。
@@ -195,7 +209,11 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 **保证**：单个来源对单个标识符被逐步放慢；任何来源都无法把账号主人从其他来源锁在外面。从大量来源对同一标识符的喷洒由这个标识符的尝试桶限制（见下）。
 
-**每个标识符的尝试桶（#733）**：`CredentialVerifier::verify` 对退避放行的每次尝试，先从这个标识符的尝试桶取一次，再做任何 lookup 或哈希。桶是 `LoginBackoff::new` 收到的产品 `GcraLimiter` 上的 GCRA 桶，按标识符（与退避桶相同的规范形式或命名空间 + 原样值，不含来源）的 SHA-256 命名，所有来源共用；容量和速率是 `LoginBackoffPolicy::account_limit`（`GcraLimitConfig`，产品的 `[rate_limit]` tier，加载时校验）。桶空时 `verify` 返回 `Backoff { retry_after_seconds }`（到下一次放行的整秒数，向上取整，至少 1），不 lookup、不哈希、不记录。被退避拒绝的尝试不取桶，所以一个处于退避的来源掏不空别的来源的桶。代价由账号主人承担：持续把桶取空的人也会让主人每次最多等一个补充间隔。Redis 不可用时按各实例的本地桶决定（`GcraFallback::Local`）；缓存给不出决定（桶表满、时钟超出 GCRA 范围、Redis 命令错误）时拒绝一个补充间隔，第一次记 `WARN`、之后 `DEBUG`、恢复时 `INFO`。`LoginBackoff::disabled()` 不取桶。只有 `verify` 取桶，没有给产品单独调用的入口。
+**每个标识符的尝试桶（#733）**：`CredentialVerifier::verify` 对退避放行的每次尝试（不论结果，成功登录也算），先从这个标识符的尝试桶取一次，再看密码、做 lookup 或哈希。桶是 `LoginBackoff::new` 收到的产品 `GcraLimiter` 上的 GCRA 桶，按标识符（与退避桶相同的规范形式或命名空间 + 原样值，不含来源）的 SHA-256 命名，所有来源共用；容量和速率是策略的 `AttemptBucket::limit`（`GcraLimitConfig`，产品的 `[rate_limit]` auth tier，加载时校验）。桶空时 `verify` 返回 `Backoff { retry_after_seconds }`（到下一次放行的整秒数，向上取整），不 lookup、不哈希、不记录；`verify` 的 DEBUG 事件用 `cause`（`source_backoff` / `attempt_bucket`）说明是哪个限制回答的。某个标识符的桶在一个窗口里第一次被取空时记一条 `WARN`（同一个缓存上的实例之间只记一次，不写标识符），之后 `DEBUG`，运维能看到分布式锁定。被退避拒绝的尝试不取桶，所以一个处于退避的来源掏不空别的来源的桶。共享 Redis 上所有实例共用一个桶；memory 后端每个实例各有一个桶，N 个实例最多放行 N 倍。
+
+代价由账号主人承担，这是接受的（47，2026-12-12）：许多来源一起（或一个来源按补充速率、又不进入自己的退避），可以在攻击持续期间让这个标识符的密码登录一直被拒绝，每次被拒最多等一个补充间隔。主人仍然可以用另一个标识符（用户名或邮箱）、passkey、外部登录和已经打开的会话进来。跳过尝试桶的可信网段见 #745。
+
+Redis 不可用时由 `AttemptBucket::fallback` 决定，产品选，Forge 不给默认值：`GcraFallback::Local`（两个产品的选择，可用性优先）按各实例的本地桶决定，故障期间猜测预算乘以实例数；`GcraFallback::Refuse`（严格）在故障期间拒绝所有密码登录，直到 Redis 恢复。缓存给不出决定（`Refuse` 下的故障、桶表满、时钟超出 GCRA 范围、Redis 命令错误）时拒绝一个补充间隔，第一次记 `WARN`、之后 `DEBUG`、恢复时 `INFO`（`FailureEdge`）。`LoginBackoff::disabled()` 不取桶。只有 `verify` 取桶，没有给产品单独调用的入口。
 
 **存储与并发**：状态经 `aster_forge_cache` 存放，Redis 下多实例共享。每个桶至多 4 个 key、通常 3 个：每个存活 epoch 一个计数器（`CacheBackend::increment` 原子加一，TTL 为两个窗口，只在创建时设置），加一个保存退避截止时间的 key（TTL 为退避时长）。`check` 只读截止时间这一个 key。`record_failure` 做一次 increment、读取前一和下一 epoch 的计数器（下一 epoch 让时钟偏慢的实例或跨边界回拨的时钟也能数到“未来”写入的失败），触发退避时再写一次截止时间。并发失败全部被精确计数（每次 increment 看到不同的值）。截止时间是普通写入：同一来源的并发失败竞争时，留下的是最后写入的那个（可能是较短的退避），但计数是精确的，下一次失败按正确的级别继续升级；这类竞争需要多个尝试都在任何一个被记录前通过 `check`，是检查与记录分离的固有竞争，由标识符的尝试桶和 IP 限流兜底。`record_success` 一次 `delete_many` 删除三个计数器和截止时间。策略校验把阈值限制在 `MAX_LOGIN_BACKOFF_THRESHOLD`（16）以内、上限相对初始延迟最多翻倍 `MAX_LOGIN_BACKOFF_DOUBLINGS`（16）次、窗口和最大延迟不超过 30 天。
 
@@ -1266,7 +1284,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O62 | 关联请求重复（丢了响应）写两次、寄两封 | 防 | 流程已消费且身份已关联到这个账号时回答 `AlreadyLinked`，什么都不写（G2） | `a_recent_session_links` |
 | O63 | 待定流程靠反复请求邮件一直活着 | 防 | 每次请求延长到现在 + 15 分钟，但最多到回调后 60 分钟，从不缩短；链接寿命跟着流程，流程结束链接也没用；到上限时 token store 读到的时间已过流程的新期限，回答"重新开始"，什么都不写 | `an_extension_stops_at_the_cap`、`the_ask_at_the_cap_starts_again` |
 | O64 | 密码重置后的访问复查期间，用别的途径（密码、passkey、关联登录，即重置以外的任何第一因子）登录，结束复查，或借此结束重置者的会话 | 防 | 复查到期期间只有重置给出的第一因子能登录：生命周期的 `Event::SignIn` 对别的第一因子回答 `AccessReviewInProgress`（`lock_first_factor` 回答 `SignInLock::AccessReviewInProgress`），什么都不写；重置让会话版本加一，之前的会话和待定登录都已结束，所以复查期间重置打开的会话是账号唯一的会话。会话行和待定登录行记 `opened_by_reset`；不是重置开始的待定登录或会话在复查期间出现（只有直接改库）时，`continue_sign_in` 返回 `LifecycleMismatch`，`finish_access_review` 返回 `FlowError::LifecycleMismatch`，都什么都不写、不结束复查（该行到期后清理）。复查只在两处结束：主人在重置打开的会话里 `finish_access_review`（会话版本加一），或管理员设临时密码（`AdminChange::TemporaryPassword`，管理员担保，会话版本加一，审计记管理员）；再次重置也让版本加一，只有新一次重置打开的会话能结束复查；复查结束后别的登录照常 | `no_other_sign_in_while_the_review_is_due`、`a_sign_in_opened_otherwise_stays_so`、`a_provider_sign_in_waits_for_the_review`、`a_second_reset_moves_the_review_to_its_session`、`a_reset_sign_in_waiting_for_its_code_stays_the_resets`、`a_temporary_password_ends_the_review`、生命周期不变量 `review_invariants` |
-| O65 | 从许多来源（IP、IPv6 /64）分布式猜同一账号的密码 | 接受 | 登录失败退避按「提交的标识符 + 来源」计数，不只按标识符：只按标识符计数时，任何人从一个来源输错几次就能把账号主人锁在外面，这里选了防锁死。分布式猜测的缓解：每次尝试排队取一个哈希许可（argon2，全局吞吐上限，不按账号）、产品的每 IP 限流，以及 `CredentialVerifier` 的按账号（标识符）令牌桶（`LoginBackoffPolicy::account_limit`，#733）。不要改回只按标识符计数（47，2026-12-12） | `sources_and_identifiers_are_isolated`、`keys_are_the_canonical_identifier_and_bucket_sources`、`every_source_takes_from_the_identifiers_one_bucket`、`a_backed_off_attempt_takes_nothing_from_the_bucket` |
+| O65 | 从许多来源（IP、IPv6 /64）分布式猜同一账号的密码 | 接受 | 登录失败退避按「提交的标识符 + 来源」计数，不只按标识符：只按标识符计数时，任何人从一个来源输错几次就能把账号主人锁在外面，这里选了防锁死。分布式猜测的缓解：每次尝试排队取一个哈希许可（argon2，全局吞吐上限，不按账号）、产品的每 IP 限流，以及 `CredentialVerifier` 的按账号（标识符）令牌桶（`LoginBackoffPolicy` 的 `AttemptBucket`，#733）。这个桶本身是接受的锁定：许多来源一起可以在攻击持续期间让这个标识符的密码登录一直被拒绝；主人仍有另一个标识符、passkey、外部登录和已打开的会话，桶空时记 `WARN`；跳过尝试桶的可信网段见 #745。不要改回只按标识符计数（47，2026-12-12） | `sources_and_identifiers_are_isolated`、`keys_are_the_canonical_identifier_and_bucket_sources`、`every_source_takes_from_the_identifiers_one_bucket`、`a_backed_off_attempt_takes_nothing_from_the_bucket`、`an_empty_bucket_warns_once_per_identifier` |
 | O66 | 本地建号不服从密码登录开关（产品把注册建在建号 API 上，密码登录关闭时仍能注册） | 防 | 每个本地建号流程都服从密码登录开关：store 的建号写入 `create_row` 是 crate 私有的，`create_account_in` 和 `register_in` 在密码登录关闭时都在做任何事之前拒绝（`FlowError::Disabled`），什么都不写。两个例外：账号导入（`accounts::import`）不看开关；开关在流程开头、锁外只读一次，建号进行中关掉开关不会让它停下 | `password_sign_in_off_refuses_a_creation`、`password_sign_in_off_refuses_every_registration`；`create_account_in` 文档里钉住 `create_row` 私有的 `compile_fail` 文档测试 |
 | O67 | 谁能以哪个操作者调用 `create_account_in` | **不防** | 产品路由的职责（47，2026-12-12）。Forge 证明会话（以及产品要求的 `Recency`），执行密码登录开关，并审计 `CreatedByAdministrator`；`Actor::Session` 证明的是存活的会话，不是管理员。`Actor::Offline` 产品代码可以构造，所以把公开注册建在它上面是产品误用：没有激活，`EmailTaken` 会回答这个地址已有账号。#721 加入 `AdminRequest::Create`，之后产品唯一的管理员 hook 也决定建号 | `the_administrator_is_judged_and_audited`、`the_product_chooses_the_recency_of_the_sign_in` |
 

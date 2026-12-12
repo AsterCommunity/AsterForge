@@ -41,8 +41,7 @@ use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, DeletedAccount};
 use aster_forge_auth::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
@@ -354,7 +353,21 @@ async fn verifier(clock: &Arc<ManualClock>) -> CredentialVerifier<UsernamePolicy
         .await
         .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        aster_forge_auth::credentials::LoginBackoffPolicy::new(
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+            aster_forge_auth::credentials::AttemptBucket {
+                limit: aster_forge_cache::GcraLimitConfig::new(
+                    std::num::NonZeroU64::MIN,
+                    std::num::NonZeroU32::new(1000).unwrap(),
+                )
+                .unwrap(),
+                fallback: aster_forge_cache::GcraFallback::Local,
+            },
+        )
+        .unwrap(),
         clock.clone() as Arc<dyn TimeSource>,
     );
     CredentialVerifier::new(hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)

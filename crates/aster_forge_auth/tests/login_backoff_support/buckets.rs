@@ -100,7 +100,7 @@ pub async fn concurrent_failures_are_all_counted(
 ) {
     let clock = clock_at(START);
     let guard = backoff_at(&cache, namespace, &clock).await;
-    let policy = LoginBackoffPolicy::default();
+    let policy = policy();
     for failures in [2_u32, 3, 4, 5, 8, 12, 24] {
         for round in 0..3 {
             let bucket = key(&format!("burst-{failures}-{round}"), "198.51.100.7");

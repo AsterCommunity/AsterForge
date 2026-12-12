@@ -2,7 +2,6 @@
 //! of each identifier.
 
 use std::net::{IpAddr, Ipv6Addr};
-use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -24,40 +23,27 @@ pub const MAX_LOGIN_BACKOFF_DOUBLINGS: u32 = 16;
 /// IPv6 sources are grouped by their /64, the usual allocation for one subscriber.
 const IPV6_SOURCE_NETWORK_MASK: u128 = u128::MAX << 64;
 
-/// The default attempt bucket of each identifier: 5 attempts at once, then one every 2 seconds
-/// (the bucket the Yggdrasil product kept in front of `authenticate`), refusing while Redis is
-/// down.
-const DEFAULT_ATTEMPT_BUCKET: AttemptBucket = AttemptBucket {
-    limit: account_limit(2, 5),
-    fallback: GcraFallback::Refuse,
-};
-
-#[expect(
-    clippy::panic,
-    reason = "evaluated at compile time; an invalid built-in default fails the build"
-)]
-const fn account_limit(seconds_per_request: u64, burst_size: u32) -> GcraLimitConfig {
-    let (Some(seconds_per_request), Some(burst_size)) = (
-        NonZeroU64::new(seconds_per_request),
-        NonZeroU32::new(burst_size),
-    ) else {
-        panic!("the built-in account limit is zero");
-    };
-    match GcraLimitConfig::new(seconds_per_request, burst_size) {
-        Ok(limit) => limit,
-        Err(_) => panic!("the built-in account limit spans too long"),
-    }
-}
+/// The failure threshold both products use: the third failure inside the window starts the
+/// backoff.
+pub const DEFAULT_LOGIN_BACKOFF_THRESHOLD: BackoffThreshold = BackoffThreshold::new::<3>();
+/// The window both products count failures in: 15 minutes.
+pub const DEFAULT_LOGIN_BACKOFF_WINDOW: BackoffSeconds = BackoffSeconds::secs::<{ 15 * 60 }>();
+/// The first backoff both products use: 2 seconds, doubling with each further failure.
+pub const DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY: BackoffSeconds = BackoffSeconds::secs::<2>();
+/// The longest backoff both products use: 60 seconds.
+pub const DEFAULT_LOGIN_BACKOFF_MAX_DELAY: BackoffSeconds = BackoffSeconds::secs::<60>();
 
 /// The attempt bucket of each identifier ([`LoginBackoff`]): its limit, a product's
 /// `[rate_limit]` tier (validated when it loads), and what it does while a shared Redis is
 /// unavailable.
 ///
-/// Forge's default is the strict one, [`GcraFallback::Refuse`]: a Redis outage refuses every
-/// password sign-in until Redis is back. The products choose availability (47, 2026-12-12) and
-/// pass [`GcraFallback::Local`]: while Redis is down each instance decides on its own bucket,
-/// which multiplies the guessing budget by the number of instances for as long as the outage
-/// lasts.
+/// The product chooses the fallback; Forge has no default (47, 2026-12-12). Each value trades:
+///
+/// - [`GcraFallback::Local`], the products' choice (availability first): while Redis is down each
+///   instance decides on its own bucket, which multiplies the guessing budget by the number of
+///   instances for as long as the outage lasts.
+/// - [`GcraFallback::Refuse`], the strict one: a Redis outage refuses every password sign-in
+///   until Redis is back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttemptBucket {
     /// Attempts at once, then the rate, per identifier.
@@ -172,20 +158,6 @@ impl LoginBackoffPolicy {
             count += 1;
         }
         count
-    }
-}
-
-impl Default for LoginBackoffPolicy {
-    /// 3 failures within 15 minutes, then 2, 4, 8, 16, 32 and 60 seconds; per identifier, 5
-    /// attempts at once, then one every 2 seconds, refusing while Redis is down.
-    fn default() -> Self {
-        Self {
-            threshold: BackoffThreshold::new::<3>(),
-            window: BackoffSeconds::secs::<{ 15 * 60 }>(),
-            initial_delay: BackoffSeconds::secs::<2>(),
-            max_delay: BackoffSeconds::secs::<60>(),
-            attempts: DEFAULT_ATTEMPT_BUCKET,
-        }
     }
 }
 
@@ -344,7 +316,6 @@ pub enum LoginBackoffDecision {
 #[derive(Clone)]
 pub struct LoginBackoff {
     store: Option<Store>,
-    policy: LoginBackoffPolicy,
     /// Whether a clock before the Unix epoch was already reported: it repeats on every attempt,
     /// so it warns once per backoff (clones share it) and repeats at DEBUG.
     pre_epoch_warned: Arc<AtomicBool>,
@@ -357,6 +328,7 @@ struct Store {
     cache: Arc<dyn CacheBackend>,
     limiter: GcraLimiter,
     namespace: ReverseDns,
+    policy: LoginBackoffPolicy,
     /// The process's time source, the one its `aster_forge_db::clock::Clock` wraps (#443).
     clock: Arc<dyn TimeSource>,
 }
@@ -381,9 +353,9 @@ impl LoginBackoff {
                 cache,
                 limiter,
                 namespace,
+                policy,
                 clock,
             }),
-            policy,
             pre_epoch_warned: Arc::default(),
             bucket_edge: Arc::default(),
         }
@@ -395,7 +367,6 @@ impl LoginBackoff {
     pub fn disabled() -> Self {
         Self {
             store: None,
-            policy: LoginBackoffPolicy::default(),
             pre_epoch_warned: Arc::default(),
             bucket_edge: Arc::default(),
         }
@@ -405,12 +376,6 @@ impl LoginBackoff {
     #[must_use]
     pub const fn is_enabled(&self) -> bool {
         self.store.is_some()
-    }
-
-    /// The policy in force.
-    #[must_use]
-    pub const fn policy(&self) -> &LoginBackoffPolicy {
-        &self.policy
     }
 
     /// Reports whether the key's bucket is backing off. Call it before any account lookup or
@@ -439,7 +404,7 @@ impl LoginBackoff {
         };
         if blocked_until > now {
             LoginBackoffDecision::Backoff {
-                retry_after_seconds: (blocked_until - now).min(self.policy.max_delay_seconds()),
+                retry_after_seconds: (blocked_until - now).min(store.policy.max_delay_seconds()),
             }
         } else {
             LoginBackoffDecision::Allowed
@@ -465,7 +430,7 @@ impl LoginBackoff {
         let Some((store, now)) = self.store_and_now() else {
             return LoginBackoffDecision::Allowed;
         };
-        let window = self.policy.window_seconds();
+        let window = store.policy.window_seconds();
         let epoch = now / window;
         // A counter is read as the next epoch's, its own, and the previous epoch's: two windows
         // after the start of its epoch at most.
@@ -498,8 +463,8 @@ impl LoginBackoff {
         }
         let failures = u32::try_from(failures)
             .unwrap_or(u32::MAX)
-            .min(self.policy.saturating_count());
-        let Some(delay) = self.policy.delay_for(failures) else {
+            .min(store.policy.saturating_count());
+        let Some(delay) = store.policy.delay_for(failures) else {
             return LoginBackoffDecision::Allowed;
         };
         store
@@ -535,7 +500,7 @@ impl LoginBackoff {
         let Some((store, now)) = self.store_and_now() else {
             return;
         };
-        let epoch = now / self.policy.window_seconds();
+        let epoch = now / store.policy.window_seconds();
         let mut keys: Vec<String> = [epoch.checked_sub(1), Some(epoch), epoch.checked_add(1)]
             .into_iter()
             .flatten()
@@ -558,7 +523,7 @@ impl LoginBackoff {
         identifier: &I,
     ) -> Option<u64> {
         let store = self.store.as_ref()?;
-        let AttemptBucket { limit, fallback } = self.policy.attempts;
+        let AttemptBucket { limit, fallback } = store.policy.attempts;
         let digest = aster_forge_crypto::sha256_hex(identifier.bucket_material().as_bytes());
         let refill = Duration::from_secs(limit.seconds_per_request().get());
         let retry_after = match store
@@ -615,7 +580,7 @@ impl LoginBackoff {
             .set_bytes_if_absent(
                 &store.empty_marker_key(digest),
                 Vec::new(),
-                Some(self.policy.window_seconds()),
+                Some(store.policy.window_seconds()),
             )
             .await;
         if marker == aster_forge_cache::SetIfAbsent::Claimed {
@@ -658,7 +623,7 @@ impl std::fmt::Debug for LoginBackoff {
         formatter
             .debug_struct("LoginBackoff")
             .field("enabled", &self.store.is_some())
-            .field("policy", &self.policy)
+            .field("policy", &self.store.as_ref().map(|store| store.policy))
             .finish_non_exhaustive()
     }
 }

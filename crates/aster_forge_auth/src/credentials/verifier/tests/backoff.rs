@@ -160,7 +160,21 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
             cache,
             limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-            LoginBackoffPolicy::default(),
+            crate::credentials::LoginBackoffPolicy::new(
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+                crate::credentials::AttemptBucket {
+                    limit: aster_forge_cache::GcraLimitConfig::new(
+                        std::num::NonZeroU64::MIN,
+                        std::num::NonZeroU32::new(1000).unwrap(),
+                    )
+                    .unwrap(),
+                    fallback: aster_forge_cache::GcraFallback::Local,
+                },
+            )
+            .unwrap(),
             Arc::new(fixed(NOW)),
         ),
         UsernamePolicy::ASCII_4_TO_16,

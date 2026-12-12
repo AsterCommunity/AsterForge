@@ -1,7 +1,7 @@
 //! The proofs: which tokens make which session proof, and the password as a first factor.
 
 use aster_forge_auth::credentials::{
-    CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff, LoginBackoffPolicy,
+    CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
 };
 use aster_forge_auth::sessions::{
     AccessReviewProof, PasswordChangeProof, Refresh, SessionProofError,
@@ -217,7 +217,21 @@ pub(super) async fn an_account_that_may_not_sign_in_is_absent_at_sign_in(backend
         .await
         .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        aster_forge_auth::credentials::LoginBackoffPolicy::new(
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+            aster_forge_auth::credentials::AttemptBucket {
+                limit: aster_forge_cache::GcraLimitConfig::new(
+                    std::num::NonZeroU64::MIN,
+                    std::num::NonZeroU32::new(1000).unwrap(),
+                )
+                .unwrap(),
+                fallback: aster_forge_cache::GcraFallback::Local,
+            },
+        )
+        .unwrap(),
         clock.clone() as Arc<dyn TimeSource>,
     );
     let verifier = CredentialVerifier::new(hasher(), backoff, POLICY)

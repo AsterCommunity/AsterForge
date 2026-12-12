@@ -35,6 +35,32 @@ enum Refusal {
     Policy,
 }
 
+/// The attempt bucket of these tests: 5 at once, then one every 2 seconds, local while Redis is
+/// down.
+pub(super) fn attempt_bucket() -> AttemptBucket {
+    AttemptBucket {
+        limit: aster_forge_cache::GcraLimitConfig::new(
+            std::num::NonZeroU64::new(2).unwrap(),
+            std::num::NonZeroU32::new(5).unwrap(),
+        )
+        .unwrap(),
+        fallback: aster_forge_cache::GcraFallback::Local,
+    }
+}
+
+/// The products' schedule (the `DEFAULT_LOGIN_BACKOFF_*` constants) with [`attempt_bucket`]: the
+/// one policy helper of the backoff's unit tests.
+pub(super) fn default_policy() -> LoginBackoffPolicy {
+    LoginBackoffPolicy::new(
+        super::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        super::DEFAULT_LOGIN_BACKOFF_WINDOW,
+        super::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        super::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+        attempt_bucket(),
+    )
+    .unwrap()
+}
+
 /// A policy of raw values, as a product's configuration loader builds one.
 fn policy(
     threshold: u32,
@@ -57,7 +83,7 @@ fn policy(
         seconds(window)?,
         seconds(initial)?,
         seconds(cap)?,
-        super::DEFAULT_ATTEMPT_BUCKET,
+        attempt_bucket(),
     )
     .map_err(|error| {
         assert_eq!(error, AuthError::InvalidPolicy);
@@ -66,8 +92,8 @@ fn policy(
 }
 
 #[test]
-fn default_schedule_is_two_to_sixty_seconds_from_the_third_failure() {
-    let policy = LoginBackoffPolicy::default();
+fn the_products_schedule_is_two_to_sixty_seconds_from_the_third_failure() {
+    let policy = default_policy();
     assert_eq!(
         (policy.threshold().get::<u32>(), policy.window().as_secs()),
         (3, 15 * 60),
@@ -208,8 +234,7 @@ fn policy_validation_rejects_and_accepts_every_edge() {
             (threshold, window, initial, cap)
         );
     }
-    let defaults = LoginBackoffPolicy::default();
-    assert_eq!(policy(3, 900, 2, 60), Ok(defaults));
+    assert_eq!(policy(3, 900, 2, 60), Ok(default_policy()));
 }
 
 #[test]
@@ -410,16 +435,17 @@ async fn foreign_values_are_ignored() {
         )),
         limiter: limiter().await,
         namespace: ReverseDns::new("com.example.ns"),
+        policy: default_policy(),
         clock: Arc::clone(&clock),
     };
     let guard = LoginBackoff::new(
         Arc::clone(&store.cache),
         store.limiter.clone(),
         ReverseDns::new("com.example.ns"),
-        LoginBackoffPolicy::default(),
+        default_policy(),
         clock,
     );
-    let epoch = now / LoginBackoffPolicy::default().window_seconds();
+    let epoch = now / default_policy().window_seconds();
 
     let alice = LoginBackoffKey::new(&id("alice"), ip("198.51.100.7"));
     for value in [vec![0xff; 9], vec![0xff; 7], Vec::new(), b"later".to_vec()] {
@@ -481,6 +507,7 @@ async fn key_debug_and_cache_keys_hide_identifier_and_source() {
         )),
         limiter: limiter().await,
         namespace: ReverseDns::new("com.example.ns"),
+        policy: default_policy(),
         clock: Arc::new(aster_forge_utils::time::SystemClock),
     };
     let alice_digest = {

@@ -26,7 +26,7 @@ async fn a_clock_before_the_epoch_warns_once_then_debug() {
         cache,
         super::tests::limiter().await,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        super::tests::default_policy(),
         Arc::new(ManualClock::new(
             chrono::DateTime::from_timestamp(-5, 0).unwrap(),
         )),
@@ -58,14 +58,13 @@ async fn a_clock_before_the_epoch_warns_once_then_debug() {
     assert!(!text.contains("198.51.100.77"), "{text}");
 }
 
-/// Two attempts at once, then one every 10 seconds; the default backoff otherwise.
+/// Two attempts at once, then one every 10 seconds; the products' backoff otherwise.
 fn two_per_ten_seconds() -> LoginBackoffPolicy {
-    let defaults = LoginBackoffPolicy::default();
     LoginBackoffPolicy::new(
-        defaults.threshold(),
-        defaults.window(),
-        defaults.initial_delay(),
-        defaults.max_delay(),
+        super::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        super::DEFAULT_LOGIN_BACKOFF_WINDOW,
+        super::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        super::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
         AttemptBucket {
             limit: GcraLimitConfig::new(NonZeroU64::new(10).unwrap(), NonZeroU32::new(2).unwrap())
                 .unwrap(),
@@ -129,6 +128,7 @@ async fn a_bucket_without_decisions_warns_once_then_reports_its_recovery() {
     let events: Vec<_> = logs
         .events()
         .into_iter()
+        .filter(|event| event.level != Level::Trace)
         .map(|event| (event.level, event.message))
         .collect();
     let no_decision = "login attempt bucket gave no decision; refusing";
@@ -162,7 +162,13 @@ async fn an_empty_bucket_warns_once_per_identifier() {
     })
     .await;
 
-    let levels: Vec<_> = logs.events().iter().map(|event| event.level).collect();
+    // The cache's own TRACE events aside.
+    let levels: Vec<_> = logs
+        .events()
+        .iter()
+        .map(|event| event.level)
+        .filter(|level| *level != Level::Trace)
+        .collect();
     assert_eq!(
         levels,
         [Level::Warn, Level::Debug, Level::Warn, Level::Debug]
