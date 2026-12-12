@@ -89,7 +89,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   InvitationAcceptance`; `AccountStore::invitation_page(limit, cursor) -> CursorPage<Invitation,
   DateTimeIdCursor>` (one snapshot for the page and its total). The invitation is a row of the new table
   `aster_forge_auth_invitations` (entry `com.astercosm.forge.auth.accounts/m20261212_000001_invitations`),
-  its own lifecycle (`accounts::lifecycle::invitation`, pure `next`); the account an acceptance
+  its own lifecycle (`accounts::lifecycle::invitation`, pure `next`, deciding in the account
+  lifecycle's shape: `Decision`, `Need` for the product's decision and the address's owner, `Refusal`
+  with its audits); the account an acceptance
   creates is the account lifecycle's `Event::AcceptInvitation` (`Write::Create`, then the new
   `Write::Prove`, audited `AccountEvent::CreatedThroughInvitation`). `FlowPolicy::with_invitation_lifetime`
   (default seven days); one invitation mail a minute and five a day

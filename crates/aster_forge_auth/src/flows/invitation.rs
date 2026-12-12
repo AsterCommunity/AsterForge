@@ -29,10 +29,11 @@ use super::hooks::{
 };
 use super::policy::{INVITATION, PasswordSignIn};
 use crate::accounts::AccountStoreError;
-use crate::accounts::lifecycle::invitation::{self, AddressOwner, Effect, Ended, State};
+use crate::accounts::lifecycle::invitation::{
+    self, AddressOwner, Decision, Effect, Ended, Need, Reason, Refusal, State,
+};
 use crate::accounts::lifecycle::{
-    self, AccountEvent, AdminAction, Allowances, Decision, Effects, End, Event, FactorRemoval,
-    Permission, Write,
+    self, AccountEvent, AdminAction, Allowances, Effects, End, Event, FactorRemoval, Write,
 };
 use crate::accounts::{
     AdminActor, CreatedRow, Held, Invitation, InvitationId, LockedInvitation, NewRow, NewlyCreated,
@@ -207,16 +208,34 @@ impl<H: AccountHooks> AccountFlows<H> {
                 ActorLock::Locked(actor) => actor,
                 ActorLock::SignInAgain => return Ok(InvitationIssue::SignInAgain),
             };
-            if let Permission::Refused = inner
-                .hooks
-                .may_administer_in(auth.transaction(), actor, AdminRequest::Invite { email })
-                .await
-                .map_err(FlowError::Hook)?
-            {
-                // Boxed: the refusal's audit is the issue's largest future, and a refusal rare.
-                Box::pin(self.audit_refused_invitation_in(&auth, email, actor, context)).await?;
-                return Ok(InvitationIssue::Refused);
-            }
+            // The invitation lifecycle asks for each fact in turn: the product's decision under
+            // the actor's lock, then, after the allowance, who has the address.
+            let mut event = invitation::Event::Issue {
+                allowed: None,
+                address: None,
+            };
+            let Decision::Need(Need::MayInvite(ask)) = invitation::next(State::Absent, &mut event)
+            else {
+                return Err(FlowError::LifecycleMismatch);
+            };
+            ask.answer(
+                inner
+                    .hooks
+                    .may_administer_in(auth.transaction(), actor, AdminRequest::Invite { email })
+                    .await
+                    .map_err(FlowError::Hook)?,
+            );
+            let ask = match invitation::next(State::Absent, &mut event) {
+                Decision::Need(Need::AddressOwner(ask)) => ask,
+                Decision::Refused(refusal) if refusal.reason == Reason::ProductRefused => {
+                    self.audit_refused_issue_in(&auth, email, actor, &refusal, context)
+                        .await?;
+                    return Ok(InvitationIssue::Refused);
+                }
+                Decision::Next(_) | Decision::Refused(_) | Decision::Need(_) => {
+                    return Err(FlowError::LifecycleMismatch);
+                }
+            };
             let issued_by = actor.account();
             // The allowance next: its slots are locked rows, and they make two issues to one
             // address wait for each other. The hook may have read before them and so begun the
@@ -237,57 +256,30 @@ impl<H: AccountHooks> AccountFlows<H> {
             {
                 return Ok(InvitationIssue::AllowanceUsedUp { retry_after });
             }
-            let owner = match inner
-                .accounts
-                .find_any_login_in(
-                    &cooldown.transaction(),
-                    &LoginIdentifier::Email(email.clone()),
-                )
-                .await?
-            {
-                Some(_) => AddressOwner::LiveAccount,
-                None => AddressOwner::Nobody,
-            };
-            let issue = match invitation::next(
-                State::Absent,
-                invitation::Event::Issue { address: owner },
-            ) {
-                Ok(issue) => issue,
-                Err(invitation::Reason::EmailTaken) => return Ok(InvitationIssue::EmailTaken),
-                Err(invitation::Reason::Exists | invitation::Reason::NotPending) => {
+            ask.answer(
+                match inner
+                    .accounts
+                    .find_any_login_in(
+                        &cooldown.transaction(),
+                        &LoginIdentifier::Email(email.clone()),
+                    )
+                    .await?
+                {
+                    Some(_) => AddressOwner::LiveAccount,
+                    None => AddressOwner::Nobody,
+                },
+            );
+            let issue = match invitation::next(State::Absent, &mut event) {
+                Decision::Next(issue) => issue,
+                Decision::Refused(refusal) if refusal.reason == Reason::EmailTaken => {
+                    return Ok(InvitationIssue::EmailTaken);
+                }
+                Decision::Refused(_) | Decision::Need(_) => {
                     return Err(FlowError::LifecycleMismatch);
                 }
             };
             let token: AuthTxn<'t, Token, NoAccount> = cooldown.advance();
-            let pending = inner
-                .accounts
-                .pending_invitation_ids(&token.transaction(), email)
-                .await?;
-            for id in pending {
-                // Gone meanwhile, or ended since the read: nothing to supersede.
-                let Some(locked) = inner
-                    .accounts
-                    .lock_invitation_in(&token.transaction(), id)
-                    .await?
-                else {
-                    continue;
-                };
-                // An expired one stays as it is: its link is dead already.
-                if let Ok(superseded) =
-                    invitation::next(locked.invitation.state(), invitation::Event::Supersede)
-                {
-                    self.apply_in(
-                        &token,
-                        Target::Locked {
-                            locked,
-                            accepted: None,
-                        },
-                        &superseded,
-                        None,
-                    )
-                    .await?;
-                }
-            }
+            self.supersede_pending_in(&token, email).await?;
             let new = Target::New {
                 email,
                 issued_by,
@@ -299,20 +291,69 @@ impl<H: AccountHooks> AccountFlows<H> {
         }
     }
 
-    /// Audits the product's refusal to invite `email`
+    /// Revokes every pending invitation to `email`, each locked by its key and judged by the
+    /// invitation lifecycle (`Supersede`), with its link: before a new one is inserted.
+    async fn supersede_pending_in(
+        &self,
+        token: &AuthTxn<'_, Token, NoAccount>,
+        email: &NormalizedEmail,
+    ) -> Result<(), FlowError<H::Error>> {
+        let pending = self
+            .inner
+            .accounts
+            .pending_invitation_ids(&token.transaction(), email)
+            .await?;
+        for id in pending {
+            // Gone meanwhile, or ended since the read: nothing to supersede.
+            let Some(locked) = self
+                .inner
+                .accounts
+                .lock_invitation_in(&token.transaction(), id)
+                .await?
+            else {
+                continue;
+            };
+            // An expired one stays as it is: its link is dead already.
+            if let Decision::Next(superseded) =
+                invitation::next(locked.invitation.state(), &mut invitation::Event::Supersede)
+            {
+                self.apply_in(
+                    token,
+                    Target::Locked {
+                        locked,
+                        accepted: None,
+                    },
+                    &superseded,
+                    None,
+                )
+                .await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the audit of the product's refusal to invite `email`, the refusal's one
     /// ([`AccountEvent::AdministrationRefused`] with [`AdminAction::Invite`], naming the address:
-    /// [`AuditedAccount::NotInvited`]), and writes nothing else.
-    async fn audit_refused_invitation_in(
+    /// [`AuditedAccount::NotInvited`]), and nothing else.
+    async fn audit_refused_issue_in(
         &self,
         auth: &AuthTxn<'_, Open, NoAccount>,
         email: &NormalizedEmail,
         actor: AdminActor,
+        refusal: &Refusal,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
-        let event = AccountEvent::AdministrationRefused(AdminAction::Invite);
-        let key = fresh_key(event.as_str())?;
+        let [audit] = refusal.audits.as_slice() else {
+            return Err(FlowError::LifecycleMismatch);
+        };
+        if audit.notice.is_some()
+            || audit.event != AccountEvent::AdministrationRefused(AdminAction::Invite)
+        {
+            return Err(FlowError::LifecycleMismatch);
+        }
+        let key = fresh_key(audit.event.as_str())?;
         let audit = FlowAudit {
-            event,
+            event: audit.event,
             account: AuditedAccount::NotInvited(email),
             actor: actor.account(),
             repeat: false,
@@ -356,8 +397,8 @@ impl<H: AccountHooks> AccountFlows<H> {
             else {
                 return Ok(InvitationRevoke::NotFound);
             };
-            match invitation::next(locked.invitation.state(), invitation::Event::Revoke) {
-                Ok(revoke) => Ok(InvitationRevoke::Revoked(
+            match invitation::next(locked.invitation.state(), &mut invitation::Event::Revoke) {
+                Decision::Next(revoke) => Ok(InvitationRevoke::Revoked(
                     self.apply_in(
                         &token,
                         Target::Locked {
@@ -369,7 +410,9 @@ impl<H: AccountHooks> AccountFlows<H> {
                     )
                     .await?,
                 )),
-                Err(_) => Ok(InvitationRevoke::NotPending(locked.invitation)),
+                Decision::Refused(_) | Decision::Need(_) => {
+                    Ok(InvitationRevoke::NotPending(locked.invitation))
+                }
             }
         }
     }
@@ -400,9 +443,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         let Some(read) = inner.accounts.find_invitation(inner.db(), id).await? else {
             return Ok(None);
         };
-        if invitation::next(read.state(), invitation::Event::Accept).is_err() {
+        let Decision::Next(_) = invitation::next(read.state(), &mut invitation::Event::Accept)
+        else {
             return Ok(None);
-        }
+        };
         // A pending invitation always keeps a normalized address: anything else is a row the
         // store never wrote.
         let Some(email) = read
@@ -470,7 +514,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             // future before its await.
             let rest = {
                 let mut event = Event::AcceptInvitation;
-                let Decision::Next(mut transition) =
+                let lifecycle::Decision::Next(mut transition) =
                     lifecycle::next(lifecycle::State::Absent, &mut event)
                 else {
                     return Err(FlowError::LifecycleMismatch);
@@ -542,7 +586,8 @@ impl<H: AccountHooks> AccountFlows<H> {
         else {
             return Err(FlowError::InvitationEndedMeanwhile);
         };
-        let Ok(accept) = invitation::next(locked.invitation.state(), invitation::Event::Accept)
+        let Decision::Next(accept) =
+            invitation::next(locked.invitation.state(), &mut invitation::Event::Accept)
         else {
             return Err(FlowError::InvitationEndedMeanwhile);
         };

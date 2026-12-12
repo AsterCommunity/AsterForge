@@ -12,6 +12,8 @@
 
 use chrono::{DateTime, Utc};
 
+use super::{AccountEvent, AdminAction, Ask, Audit, Permission};
+
 #[cfg(all(test, feature = "flows"))]
 pub(super) mod tests;
 
@@ -65,14 +67,16 @@ pub(crate) enum Ended {
     Revoked,
 }
 
-/// What happens to an invitation.
+/// What happens to an invitation. The facts an issue depends on start unanswered; [`next`] asks
+/// for each ([`Need`]) in order, and the flow answers it in the event.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
-    /// An administrator invites an address: a new invitation. `address` is who has the address
-    /// now, by a read before the issue.
+    /// An administrator invites an address: a new invitation.
     Issue {
-        /// Who has the address.
-        address: AddressOwner,
+        /// The product's `may_administer_in` (`AdminRequest::Invite`), asked first.
+        allowed: Option<Permission>,
+        /// Who has the address, read after the address's allowance.
+        address: Option<AddressOwner>,
     },
     /// A newer invitation to the same address replaces this one.
     Supersede,
@@ -116,9 +120,40 @@ pub struct Transition {
     pub effects: Vec<Effect>,
 }
 
-/// Why an event doesn't happen. Nothing is written.
+/// What [`next`] decides, as the account lifecycle's [`super::Decision`].
+#[derive(Debug)]
+pub enum Decision<'e> {
+    /// The event happens: the new state and what follows.
+    Next(Transition),
+    /// The event doesn't happen: why, and the audits written anyway.
+    Refused(Refusal),
+    /// The decision depends on a fact the flow learns next: answer it, and decide again.
+    Need(Need<'e>),
+}
+
+/// What an issue waits for, with the event's slot for the answer.
+#[derive(Debug)]
+pub enum Need<'e> {
+    /// The product's `may_administer_in` (`AdminRequest::Invite`).
+    MayInvite(Ask<'e, Permission>),
+    /// Who has the address (after the flow took the address's allowance).
+    AddressOwner(Ask<'e, AddressOwner>),
+}
+
+/// An event that doesn't happen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// Why.
+    pub reason: Reason,
+    /// The audits written anyway: a refusal writes nothing else.
+    pub audits: Vec<Audit>,
+}
+
+/// Why an event doesn't happen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
+    /// The product declined to invite.
+    ProductRefused,
     /// A live account has the address.
     EmailTaken,
     /// The invitation exists already: an issue makes a new one.
@@ -127,33 +162,49 @@ pub enum Reason {
     NotPending,
 }
 
-/// What `event` does to an invitation in `state`: a transition, or why not. Pure: no clock, no
-/// database.
-///
-/// # Errors
-///
-/// The [`Reason`] the event doesn't happen.
-pub fn next(state: State, event: Event) -> Result<Transition, Reason> {
+/// What `event` does to an invitation in `state`: a transition, a refusal, or the fact it still
+/// needs, with the event's slot for the answer. Pure: no clock, no database.
+pub fn next(state: State, event: &mut Event) -> Decision<'_> {
     match (state, event) {
-        (State::Absent, Event::Issue { address }) => match address {
-            AddressOwner::Nobody => Ok(Transition {
+        (State::Absent, Event::Issue { allowed, address }) => match (*allowed, *address) {
+            (None, _) => Decision::Need(Need::MayInvite(Ask::new(allowed))),
+            (Some(Permission::Refused), _) => Decision::Refused(Refusal {
+                reason: Reason::ProductRefused,
+                audits: vec![Audit::of(AccountEvent::AdministrationRefused(
+                    AdminAction::Invite,
+                ))],
+            }),
+            (Some(Permission::Allowed), None) => {
+                Decision::Need(Need::AddressOwner(Ask::new(address)))
+            }
+            (Some(Permission::Allowed), Some(AddressOwner::LiveAccount)) => {
+                refused(Reason::EmailTaken)
+            }
+            (Some(Permission::Allowed), Some(AddressOwner::Nobody)) => Decision::Next(Transition {
                 state: State::Pending,
                 effects: vec![Effect::Insert, Effect::MailLink],
             }),
-            AddressOwner::LiveAccount => Err(Reason::EmailTaken),
         },
-        (_, Event::Issue { .. }) => Err(Reason::Exists),
-        (State::Pending, Event::Supersede | Event::Revoke) => Ok(Transition {
+        (_, Event::Issue { .. }) => refused(Reason::Exists),
+        (State::Pending, Event::Supersede | Event::Revoke) => Decision::Next(Transition {
             state: State::Revoked,
             effects: vec![Effect::End, Effect::RevokeLink],
         }),
-        (State::Pending, Event::Accept) => Ok(Transition {
+        (State::Pending, Event::Accept) => Decision::Next(Transition {
             state: State::Accepted,
             effects: vec![Effect::End, Effect::ConsumeLink],
         }),
         (
             State::Absent | State::Expired | State::Accepted | State::Revoked,
             Event::Supersede | Event::Revoke | Event::Accept,
-        ) => Err(Reason::NotPending),
+        ) => refused(Reason::NotPending),
     }
+}
+
+/// A refusal for `reason` that audits nothing.
+const fn refused<'e>(reason: Reason) -> Decision<'e> {
+    Decision::Refused(Refusal {
+        reason,
+        audits: Vec::new(),
+    })
 }

@@ -703,13 +703,13 @@ feature `flows`（隐含 `accounts`、`verification`、`credentials`）提供 `f
 
 <!-- invitation-table:start -->
 
-| State | Issue (Nobody) | Issue (LiveAccount) | Supersede | Revoke | Accept |
-| --- | --- | --- | --- | --- | --- |
-| Absent | → Pending; Insert, MailLink | refused: EmailTaken | refused: NotPending | refused: NotPending | refused: NotPending |
-| Pending | refused: Exists | refused: Exists | → Revoked; End, RevokeLink | → Revoked; End, RevokeLink | → Accepted; End, ConsumeLink |
-| Expired | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
-| Accepted | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
-| Revoked | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+| State | Issue | Issue, refused by the product | Issue, allowed | Issue, allowed (Nobody) | Issue, allowed (LiveAccount) | Supersede | Revoke | Accept |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Absent | needs: the product's decision | refused: ProductRefused; audit admin_invited_refused | needs: who has the address | → Pending; Insert, MailLink | refused: EmailTaken | refused: NotPending | refused: NotPending | refused: NotPending |
+| Pending | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | → Revoked; End, RevokeLink | → Revoked; End, RevokeLink | → Accepted; End, ConsumeLink |
+| Expired | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+| Accepted | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
+| Revoked | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: Exists | refused: NotPending | refused: NotPending | refused: NotPending |
 
 <!-- invitation-table:end -->
 

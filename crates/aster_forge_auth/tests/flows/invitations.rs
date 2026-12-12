@@ -615,9 +615,10 @@ async fn contract(backend: Backend) {
     Box::pin(the_product_decides_who_may_invite(backend)).await;
 }
 
-/// `issue_invitation_in`: 6248 bytes reached on 1.95.0 (it nests in a product's handler, as
-/// `create_account_in` does: 7528); its mail and its refusal's audit are boxed inside.
-const ISSUE: usize = 6400;
+/// `issue_invitation_in`: 6840 bytes reached on 1.95.0 (it nests in a product's handler, as
+/// `create_account_in` does: 7704); its mail is boxed inside, its refusal's audit is not (as
+/// `create_account_in`'s isn't).
+const ISSUE: usize = 6900;
 /// `accept_invitation_in`: 7632 bytes reached on 1.95.0.
 const ACCEPT: usize = 7700;
 
