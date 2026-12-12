@@ -2119,6 +2119,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **A task lease lasts at most one day (breaking, `aster_forge_tasks`, #695)** —
+  `LeaseTtl::secs::<N>()` does not compile past 86,400, and `LeaseTtl::from_secs` returns
+  `Result<LeaseTtl, LeaseTooLong>` (refuse the setting at startup). Products lease tasks for
+  seconds; the task store uses the bound to treat a stored lease more than a day after the row's
+  last write (a sentinel such as 2038 or 2099) as written outside it, so such a task is
+  quarantined and holds no cluster slot.
+
 - **One cursor page type, read in one snapshot (breaking, `aster_forge_api`, `aster_forge_audit`,
   `aster_forge_config`, #728)** — `aster_forge_api::CursorPage<T, C>` is the page a store returns
   and an API serializes: it no longer bounds `T` and `C` on the struct (serializing it and its

@@ -308,7 +308,7 @@ trait 从 Forge 那里只拿到时长，从不拿到读数；实现在自己的�
 已删除，没有替代的别名：store 不再需要在等锁之后“刷新”Forge 给的时间，因为 Forge 根本不给。常量 lease
 用 `LeaseTtl::secs::<N>()`（`const fn`，`secs::<0>()` 在编译期失败，#435），例如
 `const LEASE: LeaseTtl = LeaseTtl::secs::<300>();`；只在运行时才知道的值（反序列化得到的 `NonZeroU32` 配置）用
-`LeaseTtl::from_secs(NonZeroU32)`。没有接收 `u32` 并返回 `Option` 的构造函数。
+`LeaseTtl::from_secs(NonZeroU32)`。没有接收 `u32` 并返回 `Option` 的构造函数。lease 最长一天：`secs::<N>()` 超过 86 400 在编译期失败，`from_secs` 超过时返回 `LeaseTooLong`，产品在启动读配置时拒绝；store 据此把晚于 `updated_at` 加一天的 lease（2038、2099 这类哨兵值）视为写在 store 之外的坏行并隔离，集群配额也不计它。
 
 `ScheduledTaskDbStore` 自己读时钟：用 `ForgeReady` 带来的 `Clock`（见下文“Scheduled task 表”），请求里不带 `now`。
 
