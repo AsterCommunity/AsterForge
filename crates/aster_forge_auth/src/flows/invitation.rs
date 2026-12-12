@@ -23,15 +23,19 @@ use super::AccountFlows;
 use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::execute::Executed;
-use super::hooks::{AccountHooks, FlowMail, InvitationMail};
+use super::hooks::{
+    AccountHooks, AdminRequest, AuditedAccount, FlowAudit, FlowMail, InvitationMail,
+};
 use super::policy::{INVITATION, PasswordSignIn};
 use crate::accounts::AccountStoreError;
 use crate::accounts::lifecycle::invitation::{self, AddressOwner, Effect, Ended, State};
 use crate::accounts::lifecycle::{
-    self, Allowances, Decision, Effects, End, Event, FactorRemoval, Write,
+    self, AccountEvent, AdminAction, Allowances, Decision, Effects, End, Event, FactorRemoval,
+    Permission, Write,
 };
 use crate::accounts::{
-    CreatedRow, Held, Invitation, InvitationId, LockedInvitation, NewRow, NewlyCreated, RowStanding,
+    AdminActor, CreatedRow, Held, Invitation, InvitationId, LockedInvitation, NewRow, NewlyCreated,
+    RowStanding,
 };
 use crate::credentials::NewPasswordHash;
 use crate::sessions::{Actor, ActorLock, Recency};
@@ -73,6 +77,11 @@ pub enum InvitationIssue {
     },
     /// The administrator's session ended: nothing was written.
     SignInAgain,
+    /// The product's [`AccountHooks::may_administer_in`] refused it
+    /// ([`AdminRequest::Invite`]): audited
+    /// ([`AccountEvent::AdministrationRefused`] with [`AdminAction::Invite`]), nothing else
+    /// written.
+    Refused,
 }
 
 /// What [`AccountFlows::revoke_invitation_in`] did.
@@ -152,11 +161,14 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// invitation to the address is revoked first, with its link. After the commit, wake the
     /// outbox's consumer.
     ///
-    /// Who may invite is the product's rule, checked by its route before it calls this (the
-    /// administrator's role, say), as for [`Self::create_account_in`]; so are its address rules.
+    /// Who may invite is the product's rule: its [`AccountHooks::may_administer_in`] decides
+    /// ([`AdminRequest::Invite`]), as for [`Self::create_account_in`]. Its address rules are its
+    /// route's.
     ///
     /// In order: `by` locked and its session judged under the lock
-    /// ([`InvitationIssue::SignInAgain`]); the address's allowance (one a minute, five a day; its
+    /// ([`InvitationIssue::SignInAgain`]); the product's decision, under that lock
+    /// ([`InvitationIssue::Refused`], audited, nothing else written: a refused actor spends no
+    /// allowance slot of the address); the address's allowance (one a minute, five a day; its
     /// slots also make two issues to one address wait for each other:
     /// [`InvitationIssue::AllowanceUsedUp`], nothing written); who has the address (a plain read:
     /// [`InvitationIssue::EmailTaken`], which keeps the allowance slot it took: an issue to an
@@ -186,17 +198,31 @@ impl<H: AccountHooks> AccountFlows<H> {
             if policy.password_sign_in() == PasswordSignIn::Disabled {
                 return Err(FlowError::Disabled);
             }
-            let issued_by = match inner
+            let actor = match inner
                 .accounts
                 .lock_actor_in(&auth, by, Recency::Any)
                 .await?
             {
-                ActorLock::Locked(actor) => actor.account(),
+                ActorLock::Locked(actor) => actor,
                 ActorLock::SignInAgain => return Ok(InvitationIssue::SignInAgain),
             };
-            // The allowance first: its slots are locked rows (no plain read before them), and they
-            // make two issues to one address wait for each other, so the plain reads below begin
-            // their `MySQL` snapshot after the other issue committed.
+            if let Permission::Refused = inner
+                .hooks
+                .may_administer_in(auth.transaction(), actor, AdminRequest::Invite { email })
+                .await
+                .map_err(FlowError::Hook)?
+            {
+                // Boxed: the refusal's audit is the issue's largest future, and a refusal rare.
+                Box::pin(self.audit_refused_invitation_in(&auth, email, actor, context)).await?;
+                return Ok(InvitationIssue::Refused);
+            }
+            let issued_by = actor.account();
+            // The allowance next: its slots are locked rows, and they make two issues to one
+            // address wait for each other. The hook may have read before them and so begun the
+            // `MySQL` snapshot of the plain reads below early; the allowance still keeps them
+            // from missing another issue to the address: it lets one a minute, judged by a clock
+            // read after the slot's lock, so an issue that waited for another's slot finds it
+            // taken, unless that transaction held it for over a minute.
             let cooldown: AuthTxn<'t, Cooldown, NoAccount> = auth.advance();
             if let AllowanceDecision::UsedUp { retry_after } = inner
                 .cooldowns
@@ -270,6 +296,28 @@ impl<H: AccountHooks> AccountFlows<H> {
                 self.apply_in(&token, new, &issue, Some(context)).await?,
             ))
         }
+    }
+
+    /// Audits the product's refusal to invite `email`
+    /// ([`AccountEvent::AdministrationRefused`] with [`AdminAction::Invite`], naming the address:
+    /// [`AuditedAccount::NotInvited`]), and writes nothing else.
+    async fn audit_refused_invitation_in(
+        &self,
+        auth: &AuthTxn<'_, Open, NoAccount>,
+        email: &NormalizedEmail,
+        actor: AdminActor,
+        context: &H::Context,
+    ) -> Result<(), FlowError<H::Error>> {
+        let event = AccountEvent::AdministrationRefused(AdminAction::Invite);
+        let key = fresh_key(event.as_str())?;
+        let audit = FlowAudit {
+            event,
+            account: AuditedAccount::NotInvited(email),
+            actor: actor.account(),
+            repeat: false,
+            key: &key,
+        };
+        self.inner.audit_in(auth, &audit, context).await
     }
 
     /// Revokes the invitation `id` in the product's transaction (`auth`, as for

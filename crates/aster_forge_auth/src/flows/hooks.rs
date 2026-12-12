@@ -424,8 +424,9 @@ impl FlowAudit<'_> {
     }
 
     /// The account, as read under its lock: live for every event but the release of a deleted
-    /// account's name and a refused creation (the account it would have made). A deletion's audit
-    /// names the account as it was before it.
+    /// account's name, a refused creation (the account it would have made) and a refused
+    /// invitation (the address it would have invited). A deletion's audit names the account as it
+    /// was before it.
     #[must_use]
     pub const fn account(&self) -> AuditedAccount<'_> {
         self.account
@@ -467,16 +468,20 @@ pub enum AuditedAccount<'a> {
     /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Create`): it has no id; name
     /// it by its username.
     NotCreated(&'a NewAccount<'a>),
+    /// The address a refused invitation would have invited
+    /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Invite`): no account has it;
+    /// name it by the address.
+    NotInvited(&'a NormalizedEmail),
 }
 
 impl AuditedAccount<'_> {
-    /// The internal id; `None` for [`Self::NotCreated`].
+    /// The internal id; `None` for [`Self::NotCreated`] and [`Self::NotInvited`].
     #[must_use]
     pub const fn id(&self) -> Option<AccountId> {
         match self {
             Self::Live(account) => Some(account.id()),
             Self::Deleted(account) => Some(account.id()),
-            Self::NotCreated(_) => None,
+            Self::NotCreated(_) | Self::NotInvited(_) => None,
         }
     }
 }
@@ -519,6 +524,12 @@ pub enum AdminRequest<'a> {
     ReleaseName {
         /// The deleted account, as locked.
         target: &'a DeletedAccount,
+    },
+    /// Invite `email` (`AccountFlows::issue_invitation_in`). Revoking an invitation asks nothing:
+    /// it only takes access away, so the product's route guard is enough.
+    Invite {
+        /// The address to invite.
+        email: &'a NormalizedEmail,
     },
 }
 
@@ -734,7 +745,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// ([`AccountEvent::AdministrationRefused`]), nothing else written. A batch asks once for
     /// each change, before any write, so `target` is the account as locked, not as the batch's
     /// earlier changes leave it, and one refusal refuses the batch (each refused change audited).
-    /// A creation asks before its name is claimed.
+    /// A creation asks before its name is claimed, an invitation before its address's allowance.
     ///
     /// An [`AdminChange::TemporaryPassword`] also ends the access review a password reset made
     /// due: a product that lets only some administrators vouch for an account under review

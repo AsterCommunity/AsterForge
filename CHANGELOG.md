@@ -93,10 +93,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   creates is the account lifecycle's `Event::AcceptInvitation` (`Write::Create`, then the new
   `Write::Prove`, audited `AccountEvent::CreatedThroughInvitation`). `FlowPolicy::with_invitation_lifetime`
   (default seven days); one invitation mail a minute and five a day
-  per address. Breaking for products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`,
+  per address. Who may invite is the product's `may_administer_in` (`AdminRequest::Invite`): a refusal is
+  `InvitationIssue::Refused`, audited (`AdministrationRefused(AdminAction::Invite)`, naming the
+  address through `AuditedAccount::NotInvited`), and spends no allowance slot. Revoking asks
+  nothing: it only takes access away, so the product's route guard decides. Breaking for
+  products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`, `AdminRequest::Invite`,
+  `AdminAction::Invite` (`AdminAction::ALL` has 14), `AuditedAccount::NotInvited`,
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
-  `AccountStoreError::CorruptInvitation`. Who may invite stays the product route's rule until
-  `AdminRequest::Invite` (#721).
+  `AccountStoreError::CorruptInvitation`.
 
 - **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
   could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)

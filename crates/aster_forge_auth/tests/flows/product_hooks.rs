@@ -181,9 +181,11 @@ impl AccountHooks for Hooks {
             action: audit.event().as_str().to_owned(),
             entity_type: "user".to_owned(),
             entity_id: audit.account().id().map(AccountId::get),
-            // A refused creation is named by the username it asked for.
+            // A refused creation is named by the username it asked for, a refused invitation by
+            // the address.
             entity_name: match audit.account() {
                 AuditedAccount::NotCreated(new) => Some(new.username.as_str().to_owned()),
+                AuditedAccount::NotInvited(email) => Some(email.as_str().to_owned()),
                 AuditedAccount::Live(_) | AuditedAccount::Deleted(_) => None,
             },
             details: None,
@@ -206,6 +208,7 @@ impl AccountHooks for Hooks {
             AdminRequest::Change { change, .. } => change.action(),
             AdminRequest::Delete { .. } => AdminAction::Delete,
             AdminRequest::ReleaseName { .. } => AdminAction::ReleaseName,
+            AdminRequest::Invite { .. } => AdminAction::Invite,
         };
         self.0
             .admin_asked

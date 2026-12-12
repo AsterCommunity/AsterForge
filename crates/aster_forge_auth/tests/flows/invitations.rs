@@ -612,10 +612,11 @@ async fn contract(backend: Backend) {
     Box::pin(the_list_pages_newest_first(backend)).await;
     Box::pin(an_address_of_any_live_account_is_taken(backend)).await;
     Box::pin(five_invitations_a_day(backend)).await;
+    Box::pin(the_product_decides_who_may_invite(backend)).await;
 }
 
-/// `issue_invitation_in`: 6232 bytes reached on 1.95.0 (it nests in a product's handler, as
-/// `create_account_in` does: 7528); its mail is boxed inside.
+/// `issue_invitation_in`: 6248 bytes reached on 1.95.0 (it nests in a product's handler, as
+/// `create_account_in` does: 7528); its mail and its refusal's audit are boxed inside.
 const ISSUE: usize = 6400;
 /// `accept_invitation_in`: 7632 bytes reached on 1.95.0.
 const ACCEPT: usize = 7700;
@@ -753,6 +754,52 @@ async fn five_invitations_a_day(backend: Backend) {
         "the sixth in a day"
     );
     assert_eq!(invitation_mails(&world).await.len(), 5);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The product's `may_administer_in` decides who may invite (`AdminRequest::Invite`): a refusal
+/// is audited with the address it named, and writes nothing else: no invitation, no mail, and no
+/// allowance slot, so the address can be invited right after it.
+async fn the_product_decides_who_may_invite(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    let (flows, _worker) = world.flows();
+    world.hooks.0.refuse_admin.store(true, Ordering::SeqCst);
+    let refused = issue(&world, &flows, "ora@example.com")
+        .await
+        .expect("answered");
+    assert!(matches!(refused, InvitationIssue::Refused), "{refused:?}");
+    assert_eq!(
+        *world.hooks.0.admin_asked.lock().expect("asked"),
+        [(AdminActor::Offline, AdminAction::Invite)]
+    );
+    let audits: Vec<_> = world
+        .audits()
+        .await
+        .into_iter()
+        .map(|(event, user, _)| (event, user.get()))
+        .collect();
+    assert_eq!(
+        audits,
+        [(AccountEvent::AdministrationRefused(AdminAction::Invite), 0)]
+    );
+    let named = world
+        .db
+        .query_one_raw(Statement::from_string(
+            world.db.get_database_backend(),
+            "SELECT entity_name FROM aster_forge_audit_logs",
+        ))
+        .await
+        .expect("query")
+        .expect("a row")
+        .try_get_by_index::<Option<String>>(0)
+        .expect("entity name");
+    assert_eq!(named.as_deref(), Some("ora@example.com"));
+    assert_eq!(count(&world, "aster_forge_auth_invitations").await, 0);
+    assert_eq!(invitation_mails(&world).await, []);
+    world.hooks.0.refuse_admin.store(false, Ordering::SeqCst);
+    issued(&world, &flows, "ora@example.com").await;
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

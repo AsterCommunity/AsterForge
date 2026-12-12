@@ -30,6 +30,9 @@ pub enum AdminAction {
     Delete,
     /// The release of a deleted account's name (`AccountFlows::release_deleted_name_in`).
     ReleaseName,
+    /// An invitation's issue (`AccountFlows::issue_invitation_in`). Only its refusal is audited:
+    /// the issue itself is the invitation's row.
+    Invite,
 }
 
 impl AdminAction {
@@ -50,6 +53,7 @@ impl AdminAction {
             Self::Email => "admin_email_changed",
             Self::Delete => "admin_deleted",
             Self::ReleaseName => "admin_name_released",
+            Self::Invite => "admin_invited",
         }
     }
 
@@ -70,11 +74,12 @@ impl AdminAction {
             Self::Email => "admin_email_changed_refused",
             Self::Delete => "admin_deleted_refused",
             Self::ReleaseName => "admin_name_released_refused",
+            Self::Invite => "admin_invited_refused",
         }
     }
 
     /// Every action, for exhaustive lists (metrics labels, a product's audit filter).
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Create,
         Self::RequirePasswordChange,
         Self::WaivePasswordChange,
@@ -88,6 +93,7 @@ impl AdminAction {
         Self::Email,
         Self::Delete,
         Self::ReleaseName,
+        Self::Invite,
     ];
 }
 
