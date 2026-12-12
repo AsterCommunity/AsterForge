@@ -9,16 +9,20 @@ use crate::accounts::{Account, AccountStore, AdminActor, EmailStanding};
 use crate::credentials::{
     CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
+#[cfg(feature = "mfa")]
+use crate::flows::EmailCodePolicy;
 use crate::flows::{
-    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
+    MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::{Account as AccountStage, Flow, Identity};
 use crate::verification::{
-    Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
-    CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
+    Allowance, AllowanceCount, AllowanceWindow, CooldownKey, CooldownPeriod, Lifetime, TokenKeys,
+    TokenTtl,
 };
+#[cfg(feature = "mfa")]
+use crate::verification::{CodeAttempts, CodeDigits, CodePolicy};
 use crate::{AccountId, AuthConnection, AuthTxn};
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_cache::{CacheMetrics, MemoryCache};
@@ -344,6 +348,7 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
         mail(),
         mail(),
         mail(),
+        #[cfg(feature = "mfa")]
         EmailCodePolicy::new(
             CodePolicy::new(
                 CodeDigits::new::<6>(),

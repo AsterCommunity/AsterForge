@@ -5,9 +5,11 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
+#[cfg(feature = "mfa")]
+use crate::verification::CodePolicy;
 #[cfg(feature = "invitations")]
 use crate::verification::TokenTtl;
-use crate::verification::{Allowance, CodePolicy, Lifetime, VerificationPurpose};
+use crate::verification::{Allowance, Lifetime, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
@@ -38,21 +40,16 @@ pub const EMAIL_CODE: VerificationPurpose =
 
 /// The email codes of the second factor: the code (digits, attempts, lifetime) and how often one
 /// is mailed, per account and per address alike (the design's "one a minute"). Built from
-/// configuration, so a bad one refuses the start-up.
+/// configuration, so a bad one refuses the start-up. Feature `mfa`: email codes are a second
+/// factor.
+#[cfg(feature = "mfa")]
 #[derive(Clone, Debug)]
 pub struct EmailCodePolicy {
-    #[cfg_attr(
-        not(feature = "mfa"),
-        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
-    )]
     code: CodePolicy,
-    #[cfg_attr(
-        not(feature = "mfa"),
-        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
-    )]
     allowance: Allowance,
 }
 
+#[cfg(feature = "mfa")]
 impl EmailCodePolicy {
     /// Codes of `code`, mailed within `allowance` for the account and for its address each.
     #[must_use]
@@ -60,12 +57,10 @@ impl EmailCodePolicy {
         Self { code, allowance }
     }
 
-    #[cfg(feature = "mfa")]
     pub(super) const fn code(&self) -> CodePolicy {
         self.code
     }
 
-    #[cfg(feature = "mfa")]
     pub(super) const fn allowance(&self) -> &Allowance {
         &self.allowance
     }
@@ -131,10 +126,7 @@ pub struct FlowPolicy {
     password_reset: MailPolicy,
     activation: MailPolicy,
     email_change: MailPolicy,
-    #[cfg_attr(
-        not(feature = "mfa"),
-        expect(dead_code, reason = "only the email codes read it, feature `mfa`")
-    )]
+    #[cfg(feature = "mfa")]
     email_codes: EmailCodePolicy,
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
@@ -166,7 +158,7 @@ impl FlowPolicy {
         password_reset: MailPolicy,
         activation: MailPolicy,
         email_change: MailPolicy,
-        email_codes: EmailCodePolicy,
+        #[cfg(feature = "mfa")] email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
     ) -> Self {
         Self {
@@ -175,6 +167,7 @@ impl FlowPolicy {
             password_reset,
             activation,
             email_change,
+            #[cfg(feature = "mfa")]
             email_codes,
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,

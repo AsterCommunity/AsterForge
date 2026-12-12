@@ -267,10 +267,11 @@ pub use hooks::{ExternalStepMail, MethodNotice};
 #[cfg(feature = "invitations")]
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use password::{PasswordChange, PasswordChangeRequest};
+#[cfg(feature = "mfa")]
+pub use policy::EmailCodePolicy;
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
-    EMAIL_CHANGE, EMAIL_CODE, EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET,
-    PasswordSignIn,
+    EMAIL_CHANGE, EMAIL_CODE, FlowPolicy, MailPolicy, PASSWORD_RESET, PasswordSignIn,
 };
 #[cfg(feature = "external")]
 pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};
