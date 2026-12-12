@@ -17,6 +17,7 @@ pub(super) fn cases(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
         activation_and_reset(backend).await;
         administration(backend).await;
         deletion_and_password(backend).await;
+        purges(backend).await;
         windows(backend).await;
     })
 }
@@ -110,11 +111,9 @@ fn administration(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
     })
 }
 
-/// Deletion and the password change.
-fn deletion_and_password(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
+/// The account purge a deletion queues, and its reconcile.
+fn purges(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
     Box::pin(async move {
-        Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
-        Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
         Box::pin(purge::the_purge_runs_the_products_batches_until_done(
             backend,
         ))
@@ -130,6 +129,14 @@ fn deletion_and_password(backend: Backend) -> Pin<Box<impl Future<Output = ()>>>
         Box::pin(purge_reconcile::a_canceled_purge_is_queued_again(backend)).await;
         Box::pin(purge_reconcile::a_live_purge_is_not_duplicated(backend)).await;
         Box::pin(purge_reconcile::the_reconcile_is_bounded(backend)).await;
+    })
+}
+
+/// Deletion and the password change.
+fn deletion_and_password(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
+    Box::pin(async move {
+        Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
+        Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
         Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
         Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
         Box::pin(deletion::ids_are_never_reused(backend)).await;
