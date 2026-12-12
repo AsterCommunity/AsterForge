@@ -42,3 +42,4 @@ cargo clippy -p aster_forge_tasks --all-targets --all-features -- -D warnings
 ```
 
 Concurrency tests use barriers or rendezvous points and assert one winner, no update on token mismatch, heartbeat loss, lane limits, renew and complete fences, shutdown release, panic mapping, deduplication, and step-transition postconditions.
+- Forge domains ship their upkeep as one `ScheduledTask` each, built with `UpkeepSettings::task` (#706): settings are `UpkeepInterval` and `RetentionDays` keys the product declares, read on every run; a retention that does not read keeps every row (never the default); every step runs and `UpkeepSteps` reports the first failure. A domain's raw cleanup method stays crate-internal behind a trait exported only with `test-support`. Never add a product-side schedule for a Forge cleanup.

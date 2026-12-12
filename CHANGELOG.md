@@ -2243,9 +2243,6 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   default. `Sessions::delete_expired`, `AccountFlows::delete_unactivated` and
   `ExternalStores::delete_expired_flows` stay public until the open auth changes that touch their
   files land, then follow.
-- **Unreadable rustdoc links under `runtime` (`aster_forge_tasks`, #706)** — `TaskStatus` and
-  `EnsuredTask` name the store-only `TaskFilter::statuses` and `TaskQueue::ensure` in text.
-
 - **The leased scheduled group registers `ScheduledTask`s and keeps their outcomes (breaking,
   `aster_forge_tasks`, #695)** — `LeasedScheduledRuntimeConfig::new(namespace, lease,
   lease_store, schedule_store)` and `ScheduledRuntimeTaskGroup` have no type parameters (they had
