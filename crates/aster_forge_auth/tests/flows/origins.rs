@@ -173,7 +173,7 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
             (to, origins)
         })
         .collect();
-    let mut expected: BTreeMap<String, Vec<String>> = [
+    let expected: BTreeMap<String, Vec<String>> = [
         ("alice@example.com", vec![OTHER_ORIGIN]),
         ("new5@example.com", vec![OTHER_ORIGIN]),
         ("user1@example.com", vec![OTHER_ORIGIN]),
@@ -182,6 +182,8 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
         ("user4@example.com", vec![OTHER_ORIGIN]),
     ]
     .into_iter()
+    // The invitation, with feature `invitations`; without it, no mail to its address.
+    .chain(cfg!(feature = "invitations").then_some(("bob@example.com", vec![OTHER_ORIGIN])))
     .map(|(to, origins)| {
         (
             to.to_owned(),
@@ -189,8 +191,6 @@ pub(super) async fn every_link_points_at_the_origin_its_request_named() {
         )
     })
     .collect();
-    #[cfg(feature = "invitations")]
-    expected.insert("bob@example.com".to_owned(), vec![OTHER_ORIGIN.to_owned()]);
     assert_eq!(origins, expected);
     world.db.close().await.expect("close");
     database.cleanup().await;
