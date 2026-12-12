@@ -132,14 +132,14 @@ pub struct IdentityPage {
 /// it.
 ///
 /// Products read an account's identities ([`Self::list_for_account`], [`Self::find`]) and delete
-/// them ([`Self::unlink_in`], [`Self::delete_for_provider_in`]).
+/// them ([`Self::unlink_in`]; a provider's through `ExternalFlows::delete_provider_in`).
 /// Linking and signing in happen only through this crate's sign-in kernel.
 ///
 /// There are no foreign keys to the product's accounts or providers: when an account's
 /// credentials go (a deletion, an unproven reset), Forge deletes its identities in that step,
-/// before the product's `AccountHooks::remove_credentials_in`; when the product deletes a
-/// provider, [`Self::delete_for_provider_in`] after its own provider row, in that transaction, as
-/// its foreign-key cascades did. Login and pending
+/// before the product's `AccountHooks::remove_credentials_in`; a provider's when the product
+/// deletes it through `ExternalFlows::delete_provider_in`, after its own provider row, in that
+/// transaction, as its foreign-key cascades did. Login and pending
 /// flows of a deleted provider stay until they expire; the kernel refuses every step of a flow
 /// whose provider the product no longer resolves.
 ///
@@ -314,22 +314,13 @@ impl ExternalIdentityStore {
         Ok(unlinked)
     }
 
-    /// Deletes every identity linked through `provider`, for the product's provider deletion,
-    /// in its transaction (which holds no account), taken as the product holds it: Forge moves
-    /// to the identity stage itself (#704). Delete the product's provider row first, as the
-    /// transaction's first statement: that takes the provider's row before the identities, in
-    /// the order a sign-in through the provider takes them (the row, then the identities).
-    /// Returns how many it deleted.
-    ///
-    /// # Errors
-    ///
-    /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
-    pub async fn delete_for_provider_in<S: Precedes<Identity>, H>(
+    /// Deletes every identity linked through `provider`, after the product's provider row, for
+    /// `ExternalFlows::delete_provider_in` (which keeps that order). Returns how many it deleted.
+    pub(crate) async fn delete_for_provider_in<H>(
         &self,
-        auth: AuthTxn<'_, S, H>,
+        txn: &AuthTxn<'_, Identity, H>,
         provider: ProviderId,
     ) -> Result<u64> {
-        let txn = auth.advance::<Identity>();
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: several rows: a provider's identities"

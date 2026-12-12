@@ -67,6 +67,12 @@ struct State {
     mails: Mutex<Vec<Sent>>,
     /// While set, the first `account_created_in` tells `reached` and waits for `release`.
     pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
+    /// The provider rows are the `product_providers` table (`PostgreSQL`, `MySQL`): locked shared
+    /// by `lock_provider_in` and deleted by `delete_provider_row_in`.
+    provider_table: std::sync::atomic::AtomicBool,
+    /// While set, the first `lock_provider_in` tells `reached` once it holds the row and waits for
+    /// `release`.
+    provider_pause: Mutex<Option<(Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>)>>,
 }
 
 /// A mail as the test product composed it.
@@ -274,12 +280,47 @@ impl ExternalHooks for Product {
     /// row is the state).
     async fn lock_provider_in(
         &self,
-        _txn: TransactionRef<'_>,
-        _provider: ProviderId,
+        txn: TransactionRef<'_>,
+        provider: ProviderId,
     ) -> Result<Option<ProviderPolicy>, Failed> {
         held_across_an_await().await;
         self.0.provider_locks.fetch_add(1, Ordering::SeqCst);
+        if self.0.provider_table.load(Ordering::SeqCst) {
+            let sql = format!(
+                "SELECT id FROM product_providers WHERE id = {} FOR SHARE",
+                provider.get()
+            );
+            let row = txn
+                .query_one_raw(Statement::from_string(txn.get_database_backend(), sql))
+                .await
+                .map_err(|_error| Failed)?;
+            if row.is_none() {
+                return Ok(None);
+            }
+            let pause = self.0.provider_pause.lock().expect("pause").take();
+            if let Some((reached, release)) = pause {
+                reached.notify_one();
+                release.notified().await;
+            }
+        }
         Ok(self.0.policy.lock().expect("policy").clone())
+    }
+
+    async fn delete_provider_row_in(
+        &self,
+        txn: TransactionRef<'_>,
+        provider: ProviderId,
+    ) -> Result<bool, Failed> {
+        held_across_an_await().await;
+        if !self.0.provider_table.load(Ordering::SeqCst) {
+            return Ok(true);
+        }
+        let sql = format!(
+            "DELETE FROM product_providers WHERE id = {}",
+            provider.get()
+        );
+        let deleted = txn.execute_sql(&sql).await.map_err(|_error| Failed)?;
+        Ok(deleted.rows_affected() == 1)
     }
 }
 
@@ -924,6 +965,10 @@ async fn postgres_sign_in() {
     ))
     .await;
     Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::Postgres)).await;
+    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
+        Backend::Postgres,
+    ))
+    .await;
 }
 
 #[cfg(feature = "database-container-tests")]
@@ -932,4 +977,8 @@ async fn mysql_sign_in() {
     contract(Backend::MySql).await;
     Box::pin(race::two_first_callbacks_create_one_account(Backend::MySql)).await;
     Box::pin(race::an_identity_linked_meanwhile_signs_in_through_the_link(Backend::MySql)).await;
+    Box::pin(race::a_provider_deleted_during_a_sign_in_keeps_no_identity(
+        Backend::MySql,
+    ))
+    .await;
 }

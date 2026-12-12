@@ -186,7 +186,9 @@ pub(super) async fn deletes_replace_the_cascades(backend: Backend) {
     assert_eq!(removed.expect("delete account"), 2);
     assert_eq!(row_count(&db).await, 2);
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
-        store.delete_for_provider_in(auth, GITHUB).await
+        store
+            .delete_for_provider_in(&auth.advance::<Identity>(), GITHUB)
+            .await
     })
     .await;
     assert_eq!(removed.expect("delete provider"), 1);
