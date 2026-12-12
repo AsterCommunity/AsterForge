@@ -5,6 +5,13 @@
 //! many nextest processes after its producer exits. This module owns only the locked, atomic
 //! metadata publication protocol; products own fixture names, contents, validation, and cleanup.
 //!
+
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
 // TODO(AsterFS): use the shared AsterFS private-state/atomic-publication primitives for both
 // Unix and Windows; retain the cross-process fixture lock and fingerprint protocol here.
 

@@ -466,8 +466,17 @@ pub struct LinuxRenameRequest {
     new_parent_key: CloudItemKey,
     new_name: String,
     destination: Option<LinuxRenameDestination>,
-    no_replace: bool,
+    mode: LinuxRenameMode,
     session_generation: SessionGeneration,
+}
+
+/// Whether a rename may replace an existing destination (Linux `RENAME_NOREPLACE`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinuxRenameMode {
+    /// An existing destination is replaced.
+    Replace,
+    /// The rename fails instead of replacing an existing destination.
+    NoReplace,
 }
 
 impl LinuxRenameRequest {
@@ -488,7 +497,7 @@ impl LinuxRenameRequest {
         new_parent_key: CloudItemKey,
         new_name: impl Into<String>,
         destination: Option<LinuxRenameDestination>,
-        no_replace: bool,
+        mode: LinuxRenameMode,
         session_generation: SessionGeneration,
     ) -> Result<Self> {
         let old_name = old_name.into();
@@ -504,7 +513,7 @@ impl LinuxRenameRequest {
             new_parent_key,
             new_name,
             destination,
-            no_replace,
+            mode,
             session_generation,
         })
     }
@@ -557,10 +566,10 @@ impl LinuxRenameRequest {
         self.destination.as_ref()
     }
 
-    /// Returns whether the rename must fail instead of replacing an existing destination.
+    /// Returns whether the rename may replace an existing destination.
     #[must_use]
-    pub const fn no_replace(&self) -> bool {
-        self.no_replace
+    pub const fn mode(&self) -> LinuxRenameMode {
+        self.mode
     }
 
     /// Returns the mount session generation that issued this request.

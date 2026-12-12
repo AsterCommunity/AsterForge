@@ -1,5 +1,10 @@
 //! Isolated temporary filesystem fixtures for tests.
 
+#![expect(
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use aster_forge_utils::raii::TempDirGuard;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};

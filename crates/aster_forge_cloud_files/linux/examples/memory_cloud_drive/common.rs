@@ -29,6 +29,7 @@ use aster_forge_cloud_files_core::{
     SessionState, StoreResult, StoreWriteStatus,
 };
 use aster_forge_cloud_files_linux::{
+    LinuxRenameMode, LinuxSyncScope,
     LINUX_ROOT_INODE, LinuxAttributePolicy, LinuxCreateDirectoryRequest, LinuxCreateFileAcceptance,
     LinuxCreateFileRequest, LinuxCreatedFile, LinuxInode, LinuxInodeGeneration, LinuxInodeRecord,
     LinuxInodeTable, LinuxMountConfig, LinuxNamespaceItem, LinuxNamespaceMutationStore,

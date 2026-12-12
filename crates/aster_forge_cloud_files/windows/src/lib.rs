@@ -45,9 +45,10 @@ pub use error::{Result, WindowsCloudFilesError};
 pub use identity::{CFAPI_FILE_IDENTITY_MAX_BYTES, WindowsFileIdentity};
 #[cfg(windows)]
 pub use native::calls::{
-    WindowsPinRecursion, WindowsPinState, WindowsPlaceholderBatchOutcome,
-    WindowsPlaceholderCreateOutcome, create_placeholders, dehydrate_placeholder,
-    register_sync_root, set_placeholder_in_sync, set_placeholder_pin_state, unregister_sync_root,
+    WindowsDehydrateMode, WindowsInSyncState, WindowsPinRecursion, WindowsPinState,
+    WindowsPlaceholderBatchOutcome, WindowsPlaceholderCreateOutcome, create_placeholders,
+    dehydrate_placeholder, register_sync_root, set_placeholder_in_sync, set_placeholder_pin_state,
+    unregister_sync_root,
 };
 #[cfg(windows)]
 pub use native::connection::{

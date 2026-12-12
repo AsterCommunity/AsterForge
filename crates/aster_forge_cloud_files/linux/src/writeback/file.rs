@@ -4,10 +4,24 @@ use aster_forge_cloud_files_core::{CloudFilesBackend, CloudItemKey, LocalContent
 use bytes::Bytes;
 
 use super::{
-    LinuxFileAccess, LinuxWritableEngine, LinuxWriteCommit, LinuxWriteSession, LinuxWriteSessionId,
-    LinuxWritebackStore, OpenFile, lock,
+    LinuxFileAccess, LinuxSyncScope, LinuxWritableEngine, LinuxWriteCommit, LinuxWriteSession,
+    LinuxWriteSessionId, LinuxWritebackStore, OpenFile, lock,
 };
 use crate::{LinuxCloudFilesError, LinuxFileHandle, LinuxInode, LinuxNode, Result};
+
+/// Where an opened writeback session came from: recovered from the store, or opened now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SessionOrigin {
+    Recovered,
+    Opened,
+}
+
+/// What produced a writeback commit: a write or truncate, or a flush or fsync.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CommitSource {
+    Write,
+    Sync,
+}
 
 impl<B, S> LinuxWritableEngine<B, S>
 where
@@ -51,13 +65,13 @@ where
             return Err(LinuxCloudFilesError::NotFile);
         }
         let key = node.key().clone();
-        let (session, recovered) = match self
+        let (session, origin) = match self
             .inner
             .store
             .open_recovered(&key, self.inner.session_generation)
             .await?
         {
-            Some(session) => (session, true),
+            Some(session) => (session, SessionOrigin::Recovered),
             None if created.is_some() => {
                 let namespace_store = self
                     .inner
@@ -68,7 +82,7 @@ where
                     namespace_store
                         .open_created_file(&key, self.inner.session_generation)
                         .await?,
-                    false,
+                    SessionOrigin::Opened,
                 )
             }
             None => {
@@ -88,11 +102,11 @@ where
                 };
                 (
                     self.inner.store.open_existing(&request, content).await?,
-                    false,
+                    SessionOrigin::Opened,
                 )
             }
         };
-        self.validate_opened_session(inode, &key, &session, recovered)?;
+        self.validate_opened_session(inode, &key, &session, origin)?;
         let opened = OpenFile::Writeback {
             inode,
             access,
@@ -195,7 +209,7 @@ where
         )?;
         let session = self.write_session(inode, handle)?;
         let commit = self.inner.store.write(&session, offset, bytes).await?;
-        self.apply_commit(handle, inode, commit, Some(end), false)?;
+        self.apply_commit(handle, inode, commit, Some(end), CommitSource::Write)?;
         Ok(byte_count)
     }
 
@@ -212,7 +226,7 @@ where
     ) -> Result<LinuxNode> {
         let session = self.write_session(inode, handle)?;
         let commit = self.inner.store.truncate(&session, size).await?;
-        self.apply_commit(handle, inode, commit, Some(size), false)?;
+        self.apply_commit(handle, inode, commit, Some(size), CommitSource::Write)?;
         self.getattr(inode, Some(handle)).await
     }
 
@@ -240,13 +254,13 @@ where
         &self,
         inode: LinuxInode,
         handle: LinuxFileHandle,
-        data_only: bool,
+        scope: LinuxSyncScope,
     ) -> Result<()> {
         let Some(session) = self.sync_session(inode, handle)? else {
             return Ok(());
         };
-        if let Some(commit) = self.inner.store.sync(&session, data_only).await? {
-            self.apply_commit(handle, inode, commit, None, true)?;
+        if let Some(commit) = self.inner.store.sync(&session, scope).await? {
+            self.apply_commit(handle, inode, commit, None, CommitSource::Sync)?;
         }
         Ok(())
     }
@@ -378,7 +392,7 @@ where
         inode: LinuxInode,
         key: &CloudItemKey,
         session: &LinuxWriteSession,
-        recovered: bool,
+        origin: SessionOrigin,
     ) -> Result<()> {
         if session.key() != key {
             return Err(LinuxCloudFilesError::InvalidBackendResponse {
@@ -391,7 +405,7 @@ where
             });
         }
         let Some(snapshot) = session.snapshot() else {
-            if recovered {
+            if origin == SessionOrigin::Recovered {
                 return Err(LinuxCloudFilesError::InvalidBackendResponse {
                     reason: "recovered writeback session omitted its immutable dirty snapshot",
                 });
@@ -430,8 +444,10 @@ where
         inode: LinuxInode,
         commit: LinuxWriteCommit,
         minimum_size: Option<u64>,
-        allow_same_generation: bool,
+        source: CommitSource,
     ) -> Result<()> {
+        // A sync may confirm the generation a write already applied; a write must advance it.
+        let allow_same_generation = source == CommitSource::Sync;
         let snapshot = commit.into_snapshot();
         let expected_key = self.item_key(inode)?;
         if snapshot.item_key() != &expected_key {

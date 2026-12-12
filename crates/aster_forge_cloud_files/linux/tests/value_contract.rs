@@ -9,10 +9,11 @@ use aster_forge_cloud_files_core::{
 };
 use aster_forge_cloud_files_linux::{
     LINUX_ROOT_INODE, LinuxAttributePolicy, LinuxCloudFilesError, LinuxDispatchRejection,
-    LinuxErrorCode, LinuxInode, LinuxInodeGeneration, LinuxInodeRecord, LinuxInodeTable,
-    LinuxMountConfig, LinuxNamespaceMutationStoreErrorKind, LinuxRequestDispatcher,
-    LinuxWriteCommit, LinuxWriteOpenRequest, LinuxWriteSession, LinuxWriteSessionId,
-    backend_error_code, namespace_store_error_code, writeback_store_error_code,
+    LinuxErrorCode, LinuxFuseDevice, LinuxInode, LinuxInodeGeneration, LinuxInodeRecord,
+    LinuxInodeTable, LinuxMountConfig, LinuxNamespaceMutationStoreErrorKind,
+    LinuxRequestDispatcher, LinuxWriteCommit, LinuxWriteOpenRequest, LinuxWriteSession,
+    LinuxWriteSessionId, backend_error_code, namespace_store_error_code,
+    writeback_store_error_code,
 };
 
 fn scope(namespace: &str, root: &str) -> CloudScope {
@@ -336,12 +337,12 @@ fn attribute_and_mount_configuration_validate_all_public_boundaries() {
         .expect("filesystem name should be valid")
         .with_subtype("cloud-files")
         .expect("subtype should be valid")
-        .with_kernel_threads(4, true)
+        .with_kernel_threads(4, LinuxFuseDevice::ClonedPerWorker)
         .expect("thread count should be valid");
     assert_eq!(config.filesystem_name(), "forge-cloud");
     assert_eq!(config.subtype(), Some("cloud-files"));
     assert_eq!(config.kernel_threads(), Some(4));
-    assert!(config.clone_fd());
+    assert_eq!(config.fuse_device(), LinuxFuseDevice::ClonedPerWorker);
     assert!(
         LinuxMountConfig::new("forge")
             .expect("filesystem name should be valid")
@@ -351,7 +352,7 @@ fn attribute_and_mount_configuration_validate_all_public_boundaries() {
     assert!(
         LinuxMountConfig::new("forge")
             .expect("filesystem name should be valid")
-            .with_kernel_threads(0, false)
+            .with_kernel_threads(0, LinuxFuseDevice::Shared)
             .is_err()
     );
 }

@@ -73,7 +73,13 @@ mod namespace_tests {
             .unwrap();
 
         engine
-            .rename(LINUX_ROOT_INODE, "alpha", LINUX_ROOT_INODE, "beta", false)
+            .rename(
+                LINUX_ROOT_INODE,
+                "alpha",
+                LINUX_ROOT_INODE,
+                "beta",
+                LinuxRenameMode::Replace,
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -108,7 +114,7 @@ mod namespace_tests {
                 "child",
                 target.attributes().inode(),
                 "moved",
-                false,
+                LinuxRenameMode::Replace,
             )
             .await
             .unwrap();
@@ -145,7 +151,7 @@ mod namespace_tests {
                 "hello.txt",
                 LINUX_ROOT_INODE,
                 "readme.txt",
-                true,
+                LinuxRenameMode::NoReplace,
             )
             .await
             .unwrap_err();
@@ -159,7 +165,7 @@ mod namespace_tests {
                 "hello.txt",
                 LINUX_ROOT_INODE,
                 "readme.txt",
-                false,
+                LinuxRenameMode::Replace,
             )
             .await
             .unwrap();
@@ -174,7 +180,7 @@ mod namespace_tests {
                 "readme.txt",
                 LINUX_ROOT_INODE,
                 "docs",
-                false,
+                LinuxRenameMode::Replace,
             )
             .await
             .unwrap_err();
@@ -188,7 +194,7 @@ mod namespace_tests {
                 "docs",
                 LINUX_ROOT_INODE,
                 "readme.txt",
-                false,
+                LinuxRenameMode::Replace,
             )
             .await
             .unwrap_err();
@@ -366,7 +372,7 @@ mod namespace_tests {
                 "rename-source.txt",
                 LINUX_ROOT_INODE,
                 "renamed-into-tombstone.txt",
-                false,
+                LinuxRenameMode::Replace,
             )
             .await
             .unwrap();
@@ -412,7 +418,7 @@ mod namespace_tests {
                 "child",
                 LINUX_ROOT_INODE,
                 "restored-child",
-                false,
+                LinuxRenameMode::Replace,
             )
             .await
             .unwrap();
@@ -504,7 +510,7 @@ mod namespace_tests {
                 "nested.txt",
                 parent.attributes().inode(),
                 "renamed.txt",
-                false,
+                LinuxRenameMode::Replace,
             )
             .await
             .unwrap();

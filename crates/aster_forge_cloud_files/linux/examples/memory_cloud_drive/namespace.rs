@@ -639,7 +639,7 @@ impl LinuxNamespaceMutationStore for MemoryWritebackStore {
             request.new_parent_key().item_id(),
             request.new_name(),
         )?;
-        if request.no_replace() && destination_key.is_some() {
+        if request.mode() == LinuxRenameMode::NoReplace && destination_key.is_some() {
             return Err(namespace_store_error(
                 LinuxNamespaceMutationStoreErrorKind::AlreadyExists,
                 "synthetic rename destination already exists",
