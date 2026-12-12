@@ -655,20 +655,24 @@ impl NoSecondFactors {
     ///
     /// [`AccountStoreError::Database`] when confirming in
     /// place could not write the sign-in time; return it so the transaction rolls back.
-    pub async fn sign_in<'t, S: Precedes<stage::Mfa>, P: SignInPurpose>(
+    pub fn sign_in<'t, S: Precedes<stage::Mfa>, P: SignInPurpose>(
         &self,
         pending: PendingSignIn<'t, S, P>,
         input: P::Input<'_>,
-    ) -> Result<Option<P::Done<'t>>, AccountStoreError> {
+    ) -> impl std::future::Future<Output = Result<Option<P::Done<'t>>, AccountStoreError>> {
         // Forge moves to its own stage: the product passes the sign-in as it holds it.
+        // Moving before the future is built keeps one copy of it in the future; an
+        // `async fn` would keep both, and this future nests in every sign-in handler.
         let pending = pending.advance::<stage::Mfa>();
-        match pending.plan(input) {
-            Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
-            Plan::Pending(_)
-            | Plan::Totp(_)
-            | Plan::RecoveryCode(_)
-            | Plan::EmailCode(_)
-            | Plan::Refuse => Ok(None),
+        async move {
+            match pending.plan(input) {
+                Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
+                Plan::Pending(_)
+                | Plan::Totp(_)
+                | Plan::RecoveryCode(_)
+                | Plan::EmailCode(_)
+                | Plan::Refuse => Ok(None),
+            }
         }
     }
 }
