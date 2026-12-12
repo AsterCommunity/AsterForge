@@ -743,6 +743,7 @@ async fn flows_on(
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        world.tasks.clone(),
     )
 }
 

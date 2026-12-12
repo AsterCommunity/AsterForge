@@ -36,6 +36,7 @@ async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        world.tasks.clone(),
     );
     let session = Session::of(&acceptor_db)
         .await
@@ -98,6 +99,7 @@ async fn acceptor_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hoo
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        world.tasks.clone(),
     )
     .0
 }

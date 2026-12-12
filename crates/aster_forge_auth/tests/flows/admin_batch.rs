@@ -257,6 +257,7 @@ pub(super) async fn concurrent_renames_to_one_name_answer_taken(backend: Backend
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
             world.mail_wakeup.clone(),
+            world.tasks.clone(),
         );
         (accounts, flows)
     };

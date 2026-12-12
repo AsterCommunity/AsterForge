@@ -46,7 +46,7 @@ aster_forge_tasks = { git = "https://github.com/AsterCommunity/AsterForge" }
 
 持久任务队列（`queue/`，Forge 拥有的任务表，#695）：
 
-- `queue::kind`：`TaskKind`、`TaskKindName`、`TaskLaneName`（编译期校验的 wire 名）。
+- `queue::kind`：`TaskKind`、`TaskKindName`、`TaskLaneName`（编译期校验的 wire 名）。kind 名是用 `.` 连起来的一段或多段（每段小写字母开头，之后是小写字母、数字和 `_`，总长不超过 64 字节）：产品自己的 kind 是一段（`texture_preview_generate`），Forge 领域的 kind 用反向域名（`com.astercosm.forge.auth.account_purge`），不会和产品的撞名；lane 名仍是一段。
 - `queue::handle`、`queue::new_task`、`queue::view`：`TaskQueue`、`NewTask<K>`、`TaskView`、`TaskFilter`、`TaskEntry`、`Enqueued`、`CancelOutcome`、`RetryOutcome`（feature `store`）。
 - `queue::handler`、`queue::context`：`TaskHandler`、`TaskRun`、`TaskEnd`、`TaskFailure`、`TaskStop`、`TaskContext`、`TaskProgress`（feature `store`）。
 - `queue::lane`、`queue::metrics`：`TaskConsumers`、`TaskLaneSettings`、`LaneLimits`、`PollIntervals`、`TaskRunConfig`（feature `store`）；`TaskMetricsRecorder`、`TaskMetric`。

@@ -456,6 +456,7 @@ pub(super) async fn two_finishes_of_one_review_finish_once(backend: Backend) {
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
             world.mail_wakeup.clone(),
+            world.tasks.clone(),
         );
         waiters.push(Session::of(&finish_db).await.unwrap().expect("not SQLite"));
         tasks.push((finishing, finish_db));

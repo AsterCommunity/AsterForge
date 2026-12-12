@@ -4,6 +4,7 @@
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 
+use crate::accounts::rows::DeletedRow;
 use crate::accounts::{Account, AccountStore, AdminActor, AdminHeld, Held, Result};
 use crate::accounts::{DeletedAdminHeld, DeletedHeld};
 use crate::stage::{NoAccount, Open};
@@ -135,7 +136,14 @@ impl AccountStore {
                 target,
                 recency,
                 |_| None,
-                async |id| crate::accounts::rows::lock_deleted(&txn, &self.clock, id).await,
+                async |id| {
+                    Ok(
+                        match crate::accounts::rows::lock_deleted(&txn, &self.clock, id).await? {
+                            DeletedRow::Deleted(account, now) => Some((account, now)),
+                            DeletedRow::Live | DeletedRow::Gone => None,
+                        },
+                    )
+                },
             )
             .await?;
         Ok(match judged {

@@ -10,10 +10,11 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, NoticeMail};
 use super::policy::{EMAIL_CHANGE, PASSWORD_RESET};
+use super::purge::AccountPurge;
 
 use crate::accounts::lifecycle::{
     AccountEvent, AdminAction, Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links,
-    Live, Notice, Refusal, Sessions, State, Transition,
+    Live, Notice, Purge, Refusal, Sessions, State, Transition,
 };
 use crate::accounts::{
     AccountStore, AddressWrite, AdminActor, DeletedAccount, DeletedAdminHeld, Held, NewAccount,
@@ -225,6 +226,11 @@ impl<H: AccountHooks> Inner<H> {
                     }
                 }
                 .map_err(FlowError::Hook)?;
+            }
+            if effects.purge == Purge::Queue {
+                let purge = AccountPurge::<H>::task(identity.account().id());
+                let txn = identity.auth().transaction();
+                let _queued = self.tasks.enqueue_in(&txn, purge).await?;
             }
             let mut mailed = false;
             if !effects.audits.is_empty() {

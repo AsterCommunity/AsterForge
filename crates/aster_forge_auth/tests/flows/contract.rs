@@ -115,6 +115,15 @@ fn deletion_and_password(backend: Backend) -> Pin<Box<impl Future<Output = ()>>>
     Box::pin(async move {
         Box::pin(deletion::a_deletion_leaves_nothing_that_reaches_the_account(backend)).await;
         Box::pin(deletion::the_purge_task_commits_with_the_deletion(backend)).await;
+        Box::pin(purge::the_purge_runs_the_products_batches_until_done(
+            backend,
+        ))
+        .await;
+        Box::pin(purge::a_purge_of_a_live_or_unknown_account_runs_no_batch(
+            backend,
+        ))
+        .await;
+        Box::pin(purge::a_failing_batch_rolls_back_and_is_retried(backend)).await;
         Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
         Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
         Box::pin(deletion::ids_are_never_reused(backend)).await;

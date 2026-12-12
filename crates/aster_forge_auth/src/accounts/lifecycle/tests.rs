@@ -391,11 +391,23 @@ async fn invariants_hold_for_every_state_and_event() {
             }
             Decision::Next(transition) => {
                 transition_invariants(state, event, transition, &context);
+                purge_invariants(&transition.effects, &context);
             }
             Decision::Need(_) => panic!("answered: {}", context()),
         }
     });
     assert!(count > 500_000, "the space is explored: {count}");
+}
+
+/// The purge is queued exactly by a deletion: every live account a deletion marks deleted has
+/// its content purged, and nothing else queues one.
+fn purge_invariants(effects: &Effects<'_>, context: &dyn Fn() -> String) {
+    assert_eq!(
+        effects.purge == Purge::Queue,
+        matches!(effects.end, End::MarkDeleted(_)),
+        "{}",
+        context()
+    );
 }
 
 fn transition_invariants(
