@@ -18,6 +18,7 @@
 //!   and a re-issue fencing a found link.
 //! - **Cleanup**: revocation, account deletion, bounded expiry deletion; D6 error texts.
 
+use aster_forge_auth::verification::ExpiredRows as _;
 use aster_forge_db::ExecuteSql as _;
 mod account_support;
 mod database_support;

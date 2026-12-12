@@ -36,6 +36,7 @@ pub mod lock;
 mod metrics;
 pub mod pagination;
 mod pause_point;
+pub mod retention;
 pub mod retry;
 pub mod schema;
 pub mod search_query;

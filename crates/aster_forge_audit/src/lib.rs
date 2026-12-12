@@ -86,6 +86,8 @@ mod migrations;
 mod recovery;
 #[cfg(feature = "store")]
 mod store;
+#[cfg(feature = "tasks")]
+mod upkeep;
 
 #[cfg(feature = "store")]
 pub use component::{
@@ -115,3 +117,6 @@ pub use store::{
     AuditLogOrder, AuditLogQuery, AuditLogQueryError, AuditLogSortKey, AuditLogSortValue,
     AuditLogStore, AuditLogStoreError, AuditLogTruncation, AuditRecord, DOMAIN,
 };
+// The retention cleanup the upkeep runs; tests pass their own budget.
+#[cfg(feature = "test-support")]
+pub use store::retention::AuditLogRetention;

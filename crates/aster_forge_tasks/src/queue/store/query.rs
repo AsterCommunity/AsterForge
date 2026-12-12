@@ -4,9 +4,10 @@ use std::num::NonZeroU64;
 use std::time::Duration;
 
 use aster_forge_db::clock::WaitBound;
+use aster_forge_db::retention;
 use aster_forge_db::transaction::{with_read_snapshot, with_transaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, Utc};
 use sea_orm::{
     ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _, QueryFilter as _,
     QueryOrder as _, QuerySelect as _,
@@ -148,26 +149,25 @@ impl TaskStore {
     /// `SKIP LOCKED`. Returns how many were deleted. Product rows referencing a task
     /// (`ON DELETE CASCADE`) go with it.
     ///
-    /// Candidates are walked in `(finished_at, id)` order ([`Candidates`]): a task another
-    /// transaction holds is passed over (at most 256 per run) and the purge reads further, so it
-    /// takes no place in `limit`; one that does not decode is quarantined (one WARN per purge).
+    /// The tasks go in batches of at most `aster_forge_db::retention::DELETE_BATCH` (256), one
+    /// transaction each, so no transaction holds the writer lock (`SQLite`) or its row locks for
+    /// long, and a failure keeps the batches committed before it; the call ends at a short batch
+    /// or when `limit` is spent. Each batch walks the candidates afresh in `(finished_at, id)`
+    /// order ([`Candidates`]): a task another transaction holds is passed over (at most 256 per
+    /// batch) and the walk reads further, so it takes no place in the batch; one that does not
+    /// decode is quarantined (one WARN per batch).
     ///
-    /// It is also the store's periodic reconcile, after the purge commits: it rechecks up to 256
-    /// of the namespace's quarantined tasks and clears the mark of each that decodes now (a row
-    /// repaired in place is claimed again after the next purge), then counts the namespace's
-    /// quarantined tasks: WARN for tasks this process has not reported yet, INFO when none is
-    /// left. A failed recheck or count is logged at WARN and changes nothing: the purge
-    /// committed, and its count is returned. Every namespace's purge runs periodically, whatever
-    /// its retention: it is what readmits repaired rows.
+    /// A retention reaching back before the Unix epoch (`Duration::MAX`, say) sends no query and
+    /// deletes nothing. The quarantine recheck is [`Self::reconcile`], a step of its own.
     ///
-    /// The clock is read before the transaction, which may wait for another writer at its
-    /// `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with `SKIP LOCKED`. A
-    /// reading older by that wait only makes the purge delete less.
+    /// The clock is read once, before the first batch, whose transaction may wait for another
+    /// writer at its `BEGIN` (`SQLite`'s writer lock); every row lock after it is taken with
+    /// `SKIP LOCKED`. A reading older by that wait only makes the purge delete less.
     ///
     /// # Errors
     ///
-    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`] before or in the purge's
-    /// transaction; nothing is deleted then.
+    /// [`TaskStoreError::Clock`] (nothing deleted) and [`TaskStoreError::Database`]; batches
+    /// committed before it stay deleted.
     pub(crate) async fn purge_finished(
         &self,
         namespace: &ReverseDns,
@@ -181,10 +181,9 @@ impl TaskStore {
                 "another task write transaction, at BEGIN on SQLite",
             ))
             .map_err(TaskStoreError::Clock)?;
-        let finished_before = TimeDelta::from_std(retention)
-            .ok()
-            .and_then(|retention| now.checked_sub_signed(retention))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let Some(finished_before) = retention::cutoff(now, retention) else {
+            return Ok(0);
+        };
         let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
             FINISHED.to_vec()
         } else {
@@ -193,40 +192,45 @@ impl TaskStore {
                 .filter(|status| filter.statuses.contains(status))
                 .collect()
         };
-        let (purged, quarantined) = with_transaction(&self.db, async |txn| {
-            let mut candidates = Candidates::new(
-                filter
-                    .condition(namespace, Some(&statuses))
-                    .add(Column::FinishedAt.lt(finished_before)),
-                Column::FinishedAt,
-                now,
-            );
-            let mut purged: u64 = 0;
-            while purged < limit {
-                let wanted = usize::try_from(limit.saturating_sub(purged)).unwrap_or(usize::MAX);
-                let Some(task) = candidates.next(txn, wanted).await? else {
-                    break;
-                };
-                let purge = TaskEvent::Purge { finished_before };
-                if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
-                    == Applied::Purged
-                {
-                    purged = purged.saturating_add(1);
-                } else {
-                    candidates.pass_over();
+        let mut purged: u64 = 0;
+        while purged < limit {
+            let batch = limit
+                .saturating_sub(purged)
+                .min(u64::from(retention::DELETE_BATCH));
+            let (deleted, quarantined) = with_transaction(&self.db, async |txn| {
+                let mut candidates = Candidates::new(
+                    filter
+                        .condition(namespace, Some(&statuses))
+                        .add(Column::FinishedAt.lt(finished_before)),
+                    Column::FinishedAt,
+                    now,
+                );
+                let mut deleted: u64 = 0;
+                while deleted < batch {
+                    let wanted =
+                        usize::try_from(batch.saturating_sub(deleted)).unwrap_or(usize::MAX);
+                    let Some(task) = candidates.next(txn, wanted).await? else {
+                        break;
+                    };
+                    let purge = TaskEvent::Purge { finished_before };
+                    if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
+                        == Applied::Purged
+                    {
+                        deleted = deleted.saturating_add(1);
+                    } else {
+                        candidates.pass_over();
+                    }
                 }
+                Ok::<_, TaskStoreError>((deleted, candidates.into_quarantined()))
+            })
+            .await?;
+            self.announce_quarantined(namespace, &quarantined);
+            purged = purged.saturating_add(deleted);
+            aster_forge_db::pause_point!("tasks_purge.batch_committed");
+            // A short batch: no candidate is left (or the walk passed over or set aside its cap).
+            if deleted < batch {
+                break;
             }
-            Ok::<_, TaskStoreError>((purged, candidates.into_quarantined()))
-        })
-        .await?;
-        aster_forge_db::pause_point!("tasks_purge.committed");
-        self.announce_quarantined(namespace, &quarantined);
-        if let Err(error) = self.reconcile(namespace).await {
-            aster_forge_logging::warn!(
-                namespace = %namespace,
-                error = &error as &dyn std::error::Error,
-                "rechecking and counting the quarantined tasks failed after a purge"
-            );
         }
         Ok(purged)
     }
@@ -264,8 +268,16 @@ impl TaskStore {
         Ok((pending, age))
     }
 
-    /// Rechecks a batch of `namespace`'s quarantined tasks, then counts and reports them.
-    async fn reconcile(&self, namespace: &ReverseDns) -> Result<()> {
+    /// The store's periodic reconcile, which the tasks domain's upkeep runs on every pass,
+    /// whatever the retention (it is what readmits repaired rows): rechecks up to 256 of
+    /// `namespace`'s quarantined tasks and clears the mark of each that decodes now (a row
+    /// repaired in place is claimed again after it), then counts the namespace's quarantined
+    /// tasks: WARN for tasks this process has not reported yet, INFO when none is left.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`]; a recheck that committed stays.
+    pub(crate) async fn reconcile(&self, namespace: &ReverseDns) -> Result<()> {
         let after = self.with_report(namespace, |report| report.recheck_after);
         let (cleared, next) =
             with_transaction(&self.db, async |txn| recheck(txn, namespace, after).await).await?;

@@ -267,8 +267,8 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         "the corrupt task is on its page"
     );
 
-    // Repaired in place, the next purge's recheck clears the quarantine, and the claim after takes
-    // it: nothing else reads it first.
+    // Repaired in place, the next reconcile's recheck clears the quarantine, and the claim after
+    // takes it: nothing else reads it first.
     tasks
         .db
         .execute_sql(&format!(
@@ -279,14 +279,9 @@ async fn a_row_written_outside_the_store_is_left_out(backend: Backend) {
         .expect("repair");
     tasks
         .at(at(70))
-        .purge_finished(
-            &NAMESPACE,
-            EVERY_TASK,
-            std::time::Duration::from_secs(1),
-            10,
-        )
+        .reconcile(&NAMESPACE)
         .await
-        .expect("purge");
+        .expect("reconcile");
     let repaired = tasks
         .at(at(70))
         .claim(&lane(&["render"], 1, Some(2)))

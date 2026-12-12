@@ -119,11 +119,11 @@ impl CooldownSubject<'_> {
 ///
 /// It is a `ForgeStore` of the auth domain: built only from a `ForgeReady` whose verified set
 /// contains its table (`verification::migrations()` extended). The table holds one row per slot
-/// a take locked: subjects × the windows' counts, for each purpose. [`Self::delete_expired`]
+/// a take locked: subjects × the windows' counts, for each purpose. `delete_expired`
 /// removes rows whose slot is free again, so it holds only the slots still taken; run it
 /// periodically. Every write must get an [`AuthTxn`] from a transaction on that same database
 /// (any connection or pool to it): a take in a transaction on another database, even one
-/// migrated the same way, counts where [`Self::delete_expired`] never looks, and nothing reports
+/// migrated the same way, counts where `delete_expired` never looks, and nothing reports
 /// it.
 ///
 /// A write returns its error for the callback to return, so the transaction rolls back.
@@ -335,7 +335,7 @@ impl CooldownStore {
     /// inherit them. Returns how many it deleted. The slots of the account's address stay: they
     /// belong to the address ([`CooldownSubject::Address`]). So do the account's pairs
     /// ([`CooldownSubject::Pair`]), whose digest does not name the account alone: they end with
-    /// their periods (at most a day) and [`Self::delete_expired`] removes them, and account ids
+    /// their periods (at most a day) and `delete_expired` removes them, and account ids
     /// are never reused.
     ///
     /// # Errors

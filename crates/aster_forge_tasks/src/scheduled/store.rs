@@ -24,11 +24,13 @@ use crate::scheduled::schedule::{
 mod complete;
 pub(crate) mod entity;
 mod reads;
+pub(crate) mod retention;
 #[cfg(feature = "test-support")]
 mod test_support;
 
 use entity::{ActiveModel, Column, Entity, Model};
 pub use reads::{ScheduledTaskEvent, ScheduledTaskStatus};
+pub use retention::ScheduledEvents;
 #[cfg(feature = "test-support")]
 pub use test_support::ScheduledTaskSnapshot;
 

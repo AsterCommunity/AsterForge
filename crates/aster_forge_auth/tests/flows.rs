@@ -963,6 +963,8 @@ mod rows;
 mod stack;
 #[path = "flows/unactivated.rs"]
 mod unactivated;
+#[path = "flows/upkeep.rs"]
+mod upkeep;
 #[path = "flows/worker.rs"]
 mod worker;
 

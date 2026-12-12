@@ -62,10 +62,10 @@ pub(crate) const CREATED_AT: &str = "created_at";
 /// When the row last changed.
 pub(crate) const UPDATED_AT: &str = "updated_at";
 /// When a claim, a purge or the executor found the row unreadable and set it aside (`NULL`: it
-/// is not). Claims and purges skip a quarantined task; each purge rechecks some and clears the
-/// mark of a row that reads again.
+/// is not). Claims and purges skip a quarantined task; each reconcile rechecks some and clears
+/// the mark of a row that reads again.
 pub(crate) const QUARANTINED_AT: &str = "quarantined_at";
-/// Why a quarantined task was set aside: `unreadable` (a purge's recheck clears the mark once it
+/// Why a quarantined task was set aside: `unreadable` (a reconcile's recheck clears the mark once it
 /// reads again) or `finish` (finishing failed on every attempt; only an operator clears it).
 pub(crate) const QUARANTINED_FOR: &str = "quarantined_for";
 /// A consumer's scan for due tasks.
@@ -78,7 +78,7 @@ pub(crate) const TARGET_INDEX: &str = "idx_aster_forge_tasks_target";
 pub(crate) const SUBJECT_INDEX: &str = "idx_aster_forge_tasks_subject";
 /// Retention's scan of finished tasks.
 pub(crate) const FINISHED_INDEX: &str = "idx_aster_forge_tasks_finished";
-/// A purge's recheck and count of the namespace's quarantined tasks.
+/// A reconcile's recheck and count of the namespace's quarantined tasks.
 pub(crate) const QUARANTINED_INDEX: &str = "idx_aster_forge_tasks_quarantined";
 /// One task per dedupe key within a namespace.
 pub(crate) const DEDUPE_UNIQUE_INDEX: &str = "idx_aster_forge_tasks_dedupe";

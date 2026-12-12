@@ -27,7 +27,7 @@ use super::{
 /// compares a retry with the stored row through a digest of the content: every field. While the
 /// first attempt's row exists, a retry, however much later, returns
 /// [`AuditLogCreateOutcome::AlreadyPresent`] with that row, which keeps the first attempt's
-/// timestamp; once retention ([`super::AuditLogStore::delete_expired`]) has purged it, the retry
+/// timestamp; once retention (the upkeep, `AuditLogStore::upkeep`) has purged it, the retry
 /// creates the entry again, dated by the clock at the retry. A different content under the same key fails
 /// with [`AuditLogStoreError::IdempotencyConflict`].
 #[derive(Debug, Clone, PartialEq, Eq)]

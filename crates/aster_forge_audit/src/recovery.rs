@@ -111,7 +111,7 @@ fn failure_class(failed: Lane, commit: CommitRisk) -> Option<String> {
 /// accepted it. The operator reconciles it with [`recovered`] and
 /// [`AuditLogStore::create_many`], which stores each record with that time and does not
 /// duplicate an entry whose row exists. It does re-create an entry whose row retention
-/// ([`AuditLogStore::delete_expired`]) has purged since, which retention then removes again.
+/// (the upkeep, `AuditLogStore::upkeep`) has purged since, which retention then removes again.
 ///
 /// # Errors
 /// Returns filesystem, privacy validation, or serialization errors. No file is written when the
