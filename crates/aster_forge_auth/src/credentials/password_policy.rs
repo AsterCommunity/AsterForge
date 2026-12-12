@@ -17,8 +17,11 @@
 /// longer) keeps signing in.
 #[derive(Debug, Clone, Copy)]
 pub struct PasswordPolicy {
-    rule: Option<fn(&str) -> Result<(), PasswordRuleViolation>>,
+    rule: Option<Rule>,
 }
+
+/// A product's password rule (`CredentialVerifier::with_password_rule`).
+type Rule = fn(&str) -> Result<(), PasswordRuleViolation>;
 
 /// Fewest characters Forge's floor allows.
 const MIN_CHARS: u32 = 8;
@@ -30,7 +33,7 @@ impl PasswordPolicy {
     pub(crate) const FLOOR: Self = Self { rule: None };
 
     /// The floor and `rule`.
-    pub(crate) const fn with_rule(rule: fn(&str) -> Result<(), PasswordRuleViolation>) -> Self {
+    pub(crate) const fn with_rule(rule: Rule) -> Self {
         Self { rule: Some(rule) }
     }
 
