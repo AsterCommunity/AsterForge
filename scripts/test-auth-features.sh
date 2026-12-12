@@ -20,9 +20,8 @@ name = "auth-feature-consumer"
 version = "0.0.0"
 edition = "2024"
 [features]
-tokens = ["aster_forge_auth/tokens"]
 password = ["aster_forge_auth/password"]
-credentials = ["aster_forge_auth/credentials"]
+accounts = ["aster_forge_auth/accounts"]
 [dependencies]
 aster_forge_auth = { path = "$auth_path", default-features = false }
 aster_forge_utils = { path = "$utils_path" }
@@ -43,8 +42,5 @@ check_consumer() {
 }
 
 check_consumer 'jsonwebtoken|rsa|aws-lc-rs|hmac'
-for feature in password credentials; do
-    check_consumer 'jsonwebtoken|rsa|aws-lc-rs|hmac' --features "$feature"
-done
-check_consumer 'jsonwebtoken|rsa|aws-lc-rs' --features tokens
-check_consumer 'jsonwebtoken|rsa|aws-lc-rs' --features tokens,credentials
+check_consumer 'jsonwebtoken|rsa|aws-lc-rs|hmac' --features password
+check_consumer 'jsonwebtoken|rsa|aws-lc-rs' --features accounts

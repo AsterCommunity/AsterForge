@@ -81,7 +81,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
-- **Invitations as a Forge account flow (`aster_forge_auth`, feature `flows`, #683)** — an
+- **Invitations as a Forge account flow (`aster_forge_auth`, feature `invitations`, #683)** — an
   administrator invites an address, Forge mails the link, and accepting it creates the account with
   the address proven: the mail is the only way the link leaves Forge (47's option A: no invitation
   URL). `AccountFlows::issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue`,
@@ -2190,6 +2190,22 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **`aster_forge_auth`'s features are the combinations a product chooses (breaking, #692,
+  #696)** — `tokens`, `credentials`, `verification` and `flows` merge into `accounts` (the account
+  kernel): no product builds one of them alone. The features are now `password` (hashing only:
+  `aster_forge_middleware`'s `metrics-auth`), `accounts` (AsterYggdrasil, AsterDrive at adoption),
+  `mfa` (AsterDrive), `external` (AsterYggdrasil), the new `invitations` (AsterDrive), `migrations`
+  (a product's migration crate) and the test features. A product implements only what its
+  features call: `AccountHooks::account_created_in` needs `external`; `FlowMail::SecondFactorRemoved`
+  and `EmailCode` (with `CodeMail`) need `mfa`; `ExternalMailStep` and `SignInMethodAdded` (with
+  `ExternalStepMail`, `MethodNotice`) need `external`; the invitation flow, `FlowMail::Invitation`,
+  `AdminRequest::Invite`, `AdminAction::Invite`, `AuditedAccount::NotInvited` and their audits
+  need `invitations` (the invitation table stays in the accounts domain either way, one schema
+  per domain). `AdminAction::ALL` is a slice. The crate's 17 test sets are 9. Product adoption:
+  replace `tokens`, `credentials`, `verification` and `flows` with `accounts` in `features`; add
+  `invitations` if the product issues invitations; delete the mail and request arms of features
+  it doesn't enable.
 
 - **The Linux and Windows cloud files adapters take enums, not `bool` (breaking,
   `aster_forge_cloud_files_linux`, `aster_forge_cloud_files_windows`, #687)**:
