@@ -207,7 +207,8 @@ WOPI 或其他协议所需的状态码和响应体。
 - `is_loopback_host(host)`
 - `TrustedProxies::parse(entries)` / `TrustedProxies::contains(ip)`
 - `TrustedProxyError`
-- `real_ip_from_forwarded_for(x_forwarded_for, peer, &trusted)`
+- `TrustedProxies::client_address(peer, forwarded_for) -> ClientAddress`：唯一的解析入口，`peer` 必须是连接的对端，从不来自 header；产品不直接调用，由 `aster_forge_middleware::client_ip` 的中间件每个请求调用一次（#735）
+- `ClientAddress`：解析出的客户端地址，`ip()` 取地址；`Debug` 不显示地址；审计行写 `ip().to_string()`
 
 适合反向代理、真实客户端 IP 和 loopback http 判断。产品侧仍要决定 trusted proxy 配置来源。
 
@@ -293,8 +294,8 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
 let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-let backoff = LoginBackoff::new(cache.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
-let limiter = GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?;
+let limiter = GcraLimiter::new(cache.clone(), cfg.rate_limit.redis_eviction, time_source.clone()).await?;
+let backoff = LoginBackoff::new(cache, limiter.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
 let verifier = JwtVerifier::new(key, jwt_policy, JwtLeeway::secs::<0>(), time_source);
 let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's key and domain
 ```

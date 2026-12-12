@@ -53,6 +53,8 @@ uuid.workspace = true
 rand.workspace = true
 
 [dev-dependencies]
+# `CapturedLogs`, for the client address's TRACE event.
+aster_forge_logging = { workspace = true, features = ["test-support"] }
 # An independent RFC 4180 reader for the `csv` module's tests.
 csv.workspace = true
 percent-encoding.workspace = true

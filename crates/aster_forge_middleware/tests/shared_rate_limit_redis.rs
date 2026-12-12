@@ -14,6 +14,8 @@ use aster_forge_cache::{
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
+use aster_forge_middleware::client_ip::axum::client_address;
 use aster_forge_middleware::rate_limit::axum::{IpRateLimitConfig, ip_rate_limit};
 use aster_forge_middleware::rate_limit::{
     RateLimitEvent, RateLimitMetrics, RateLimitMetricsRecorder, RateLimitRejection,
@@ -97,12 +99,15 @@ fn router(limiter: &GcraLimiter, tier: RateLimitTier) -> Router {
         aster_forge_middleware::rate_limit::RateLimitEnforcement::Enforced,
         limiter,
         tier,
-        TrustedProxies::default(),
         reject,
     );
     Router::new()
         .route("/", get(|| async { "called" }))
         .layer(middleware::from_fn_with_state(config, ip_rate_limit))
+        .layer(middleware::from_fn_with_state(
+            TrustedProxies::default(),
+            client_address,
+        ))
 }
 
 fn from(peer: IpAddr) -> Request<Body> {
@@ -191,7 +196,7 @@ async fn actix_instances_share_one_limit_on_redis() {
     let mut apps = Vec::new();
     for _ in 0..2 {
         let limiter = instance(container.url()).await;
-        let config = aster_forge_middleware::rate_limit::actix::build_ip_rate_limit_config(
+        let config = aster_forge_middleware::rate_limit::actix::RateLimiterConfig::new(
             &limiter,
             RateLimitTier::new(
                 id.clone(),
@@ -199,7 +204,7 @@ async fn actix_instances_share_one_limit_on_redis() {
                 GcraFallback::Local,
                 RateLimitMetrics::disabled(),
             ),
-            TrustedProxies::default(),
+            aster_forge_middleware::rate_limit::actix::ClientAddressKeyExtractor::default(),
         );
         apps.push(
             actix_test::init_service(
@@ -207,6 +212,7 @@ async fn actix_instances_share_one_limit_on_redis() {
                     .wrap(aster_forge_middleware::rate_limit::actix::RateLimit::new(
                         &config,
                     ))
+                    .wrap(ClientAddressMiddleware::new(TrustedProxies::default()))
                     .route("/", web::get().to(HttpResponse::Ok)),
             )
             .await,

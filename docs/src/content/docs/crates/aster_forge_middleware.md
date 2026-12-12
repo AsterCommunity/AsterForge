@@ -90,14 +90,14 @@ cargo check -p aster_forge_middleware --example axum_middleware --no-default-fea
 安装与错误边界：
 
 - `from_fn_with_state(config, handler)` 的 `State` 是该中间件的配置，独立于产品 Router 的 `State<AppState>`。resolver 可以捕获 `Arc<AppState>`，按请求读取最新 snapshot。
-- Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → request ID → security headers → CORS → IP limit → 选定路由的 CSRF → handler。CORS preflight 在 CSRF 之前处理；短路响应仍经过外层 request ID、安全头和 metrics。
+- Axum 最后添加的 `.layer(...)` 最先处理请求。示例的外到内顺序是：可选 `Extension(recorder)` → metrics → client address → request ID → security headers → CORS → IP limit → 选定路由的 CSRF → handler。CORS preflight 在 CSRF 之前处理；短路响应仍经过外层 request ID、安全头和 metrics。
 - 需要从 extensions 读取产品状态或 recorder 时，把 `Extension(...)` 放在相应 middleware 外层。metrics 从 `SharedMetricsRecorder` extension 读取 recorder；缺失或 disabled 时透传。使用 `Router::layer` 可以同时统计 fallback 请求；matched pattern 优先，未知路径使用低基数标签。
 - `CsrfConfig::new(names, protect, source, map_error)` 的 predicate 表达产品的 cookie-authenticated 路由范围；安全方法总是跳过。source resolver 返回 `RequestSourcePolicy { own_origin, public_site_origins, mode }`（见下文 CSRF 一节的 `OwnOrigin`）。校验先检查来源，再做 double-submit。
 - `RuntimeCorsConfig::new(policy, exempt_path, map_error)` 对每个带 `Origin` header 且不在 exempt path 上的请求调用一次 `policy`，取当前的 `Arc<RuntimeCorsPolicy>`；没有 `Origin` 的请求不调用。policy 应当已经解析好：用 `aster_forge_config::system::DerivedConfig` 保存，配置变更后才重新解析，非法值也只在变更后记一次 WARN（#449）。`enabled = false` 或 `CorsAllowedOrigins::None` 在解析 Origin 前透传；`List([])` 是显式空白名单，拒绝跨源请求。`Any` + credentials 会反射具体 origin，不发送 `*`。
 - `RuntimeCorsConfig::request_origin(...)` 默认返回 `None`，关闭 same-origin bypass。产品返回自己的 origin 后才启用 bypass：配置了公开地址时返回它；还没配置时（新装、管理员还没在设置里填公开地址）返回请求到达时的 `Host`，见下面的写法。`Forwarded`、`X-Forwarded-*` 从不读。Actix 与 Axum 相同（#615 后续）：Actix 不再读 `connection_info()`。
 - CSRF source、CORS policy/request-origin 和 keyed-limit key resolver 失败时返回 `Err(product_response)`（不装箱），该响应原样保留。CSRF/CORS 校验错误分别交给 `map_error`；CORS 策略拒绝交给 `rejection_response`，默认与 Actix 一样返回空 403。`InvalidRequest` / `InvalidResponse` 分别供产品映射到 4xx / 5xx。
-- IP 限流通过 `ConnectInfo<SocketAddr>` 获取 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。其他可信 transport 可以显式设置 `peer_resolver`（只有 Axum 有：Axum 的 peer 来自服务端可能不装的 `ConnectInfo` extension，Actix 永远从连接本身读 `peer_addr`，所以没有对应项）。缺失 peer 时 client IP helper 返回 `None`，IP limiter 使用共享的 `client_ip::MISSING_PEER_KEY`（`127.0.0.1`）桶且忽略所有 forwarded headers，这个桶也和真正的 loopback 客户端（本机健康探测、同机 sidecar）共用；UDS 产品应关闭 IP limit 或改用字符串 key。
-- `IpRateLimitConfig::new(enforcement: RateLimitEnforcement, &gcra_limiter, tier: RateLimitTier, trusted: TrustedProxies, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也跳过 peer/key resolver。
+- `client_ip::axum::client_address` 从 `ConnectInfo<SocketAddr>` 读 direct peer，服务要使用 `into_make_service_with_connect_info::<SocketAddr>()`。IP 限流按它存下的 `ClientAddress` 计数（见下文 Client address），没装这个中间件时 IP 限流回 500。
+- `IpRateLimitConfig::new(enforcement: RateLimitEnforcement, &gcra_limiter, tier: RateLimitTier, rejection)` 和 `KeyedRateLimitConfig::new(limiter, key, rejection)` 由产品提供 rejection response；限流模式由 cache 决定（见下文 Rate Limit）。使用 `RateLimitRejection::retry_after_seconds()` 写入 429 和 Retry-After；所有不足整秒的等待向上取整。配置克隆共享限流状态，disabled 时也不读地址或 key。
 - 进程内模式下 keyed/IP limiter 在请求路径上自动清理过期 key（见下文 Rate Limit 的“过期 bucket 自动清理”），产品不需要维护任务；`retain_recent()` 仍可显式调用。Forge 不创建隐藏后台任务。`IpRateLimitConfig::with_clock(...)`、`NormalizedStringRateLimiter::with_clock(...)` 给进程内模式注入 governor 时钟用于确定性测试；共享模式的本地兜底读传给 `GcraLimiter::new` 的时间来源。
 - `/metrics` 路由仍属于 `aster_forge_observability::axum`，不由本 crate 注册。
 
@@ -145,9 +145,9 @@ cargo run -p aster_forge_middleware --example actix_middleware
 cargo check -p aster_forge_middleware --example actix_middleware --features metrics
 ```
 
-Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代理来源边界 → 可选 metrics → request ID → security headers → CORS → Rate Limit → API scope CSRF → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
+Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为客户端地址（`ClientAddressMiddleware`，可信代理只在这里解析）→ 可选 metrics → request ID → security headers → CORS → Rate Limit → API scope CSRF → handler。两份示例都监听 `127.0.0.1:3000`，分别运行；示例 `/api/demo` 的 POST 使用 `example_csrf` cookie 与 `X-Example-CSRF` header，`/health` 不安装 CSRF。
 
-没有中间件读取代理头：请求源来自产品（CORS 的 `request_origin`、CSRF 的 `RequestSourcePolicy`），客户端 IP 只经 `TrustedProxies` 判定，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
+没有中间件读取代理头：请求源来自产品（CORS 的 `request_origin`、CSRF 的 `RequestSourcePolicy`），客户端地址只由最外层的 `ClientAddressMiddleware` 按 `TrustedProxies` 解析一次，所以示例不需要清理代理头。产品保留自己的 cookie/bearer 认证边界。AD 的业务错误码、认证、权限和 runtime component 继续归 AD；示例只展示 middleware 组合。
 
 ## Rate Limit
 
@@ -157,7 +157,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 
 - `RateLimitTier::new(id: ReverseDns, limit: GcraLimitConfig, fallback: GcraFallback, metrics: RateLimitMetrics)`：一个限流档位
 - `RateLimitKey`：限流 key 的跨实例身份（`identity()` 字节），已为 `IpAddr` 和 `String` 实现
-- `TrustedProxyIpKeyExtractor`
+- `ClientAddressKeyExtractor`：按请求的 `ClientAddress` 计数；没有时是 500
 - `NormalizedStringRateLimiter::new(enforcement: RateLimitEnforcement::{Enforced, Disabled}, &gcra_limiter, tier)`，`check(key).await`
 - `RateLimitRejection`（`retry_after_seconds()`、`reason()` → `RateLimitRejectionReason`）
 - `RateLimitKeyExtractor`：key 提取与 `429` 响应的中性契约（`Key: RateLimitKey`）
@@ -167,7 +167,7 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 - `RateLimit::new(&config)`：Actix middleware（`.wrap(...)` / `Condition` 内使用，支持下游 body-transforming middleware）
 - `aster_forge_cache::GcraLimitConfig`：限额参数 `{ seconds_per_request, burst_size }`。从 `aster_forge_cache` 导入，middleware 不重导出（RFC 0004，#615）
 - `rate_limit_quota(limit)`
-- `build_ip_rate_limit_config(&gcra_limiter, tier, trusted: TrustedProxies)`
+- `build_ip_rate_limit_config(&gcra_limiter, tier)`
 - `build_ip_rate_limit_config_with_rejection_response(...)`
 - `retry_after_seconds(not_until)`
 - `RateLimitMetrics` / `RateLimitMetricsRecorder` / `RateLimitEvent`（`RateLimitOutcome`、`RateLimitSource`）：每个档位的决策指标钩子；`RateLimitClientMetrics`（feature `metrics`）
@@ -250,17 +250,14 @@ fn build_config(
     limiter: &GcraLimiter,
     // 产品 `[rate_limit]` 里的一个档位，例如 `api = { seconds_per_request = 1, burst_size = 20 }`。
     limit: GcraLimitConfig,
-    // 产品配置字段声明为 `TrustedProxies`，非法条目在加载配置时拒绝启动。
-    trusted_proxies: aster_forge_utils::net::TrustedProxies,
     metrics: RateLimitMetrics,
 ) -> aster_forge_middleware::rate_limit::actix::RateLimiterConfig<
-    aster_forge_middleware::rate_limit::actix::TrustedProxyIpKeyExtractor,
+    aster_forge_middleware::rate_limit::actix::ClientAddressKeyExtractor,
 > {
     build_ip_rate_limit_config_with_rejection_response(
         limiter,
         // 防滥用档位：Redis 不可用时退回本实例的 bucket。
         RateLimitTier::new(API_TIER, limit, GcraFallback::Local, metrics),
-        trusted_proxies,
         // 与 Axum 的 mapper 一样拿到 `RateLimitRejection`：等待秒数和原因（配额用完 / 无法判定）。
         // builder 已带 429 和 `Retry-After`。
         |rejection, mut response| {
@@ -307,41 +304,39 @@ if let Some(rejection) = limiter.check("User@Example.com").await {
 
 不要把产品 `ApiResponse`、Yggdrasil 协议错误体、Drive 错误码或 config key 放进 Forge。Forge 的职责是共享限流机械件，产品侧负责面向客户端的语义。
 
-## Client IP
+## Client address
 
-模块：`aster_forge_middleware::client_ip::actix`
+模块：`aster_forge_middleware::client_ip`（#735）
 
-主要函数：
+每个请求只解析一次客户端地址：中间件按启动时的可信代理（`TrustedProxies`）把 `aster_forge_utils::net::ClientAddress` 存进请求的 extensions。登录退避、IP 限流、会话附加信息和审计只用它；唯一的构造入口是 `TrustedProxies::client_address`，其中的 `peer` 必须是连接的对端。
 
-- `direct_peer(request)`：连接的直接 peer，从不读 header；Unix socket 上为 `None`
-- `client_ip(request, &trusted)`：direct peer，或在可信代理后取 `X-Forwarded-For` 的那一跳；无 peer 时为 `None`，无论 header 写什么
-- `real_ip_from_headers(headers, peer, &trusted)`：同上，peer 由调用方给出
+- Actix：`client_ip::actix::ClientAddressMiddleware::new(trusted_proxies)`，放在最外层（Actix 最后 `.wrap` 的最先执行）。
+- Axum：`axum::middleware::from_fn_with_state(trusted_proxies, client_ip::axum::client_address)`，放在最外层（Axum 最后 `.layer` 的最先执行）。
+- handler 用框架自带的 extension 提取器：Actix `web::ReqData<ClientAddress>`，Axum `Extension<ClientAddress>`。没装中间件时提取失败（500），不会悄悄退回 peer。不经提取器、直接读 `request.extensions().get::<ClientAddress>()` 的代码把 `None` 当作内部错误（中间件没装），不要退回别的地址。
+- `ClientAddress::ip()` 给出地址；审计行写 `ip().to_string()`；`Debug` 不显示地址，日志里的 `?` 字段不会记下它。
 
-`client_ip::actix` 和 `client_ip::axum` 都有这三个函数，参数是各自框架的请求类型，背后是同一份核心实现（#615 后续）。IP 限流在无 peer 时两端都用同一个 `client_ip::MISSING_PEER_KEY`（`127.0.0.1`）桶。
+解析规则（`TrustedProxies::client_address`）：
 
-这个模块只做 Actix `HeaderMap` 适配：从请求头里读取 `X-Forwarded-For`，然后把可信代理判断交给
-`aster_forge_utils::net`。适合 service 或 audit 代码已经拿到 `HttpRequest` / `HeaderMap`，但不想重复写
-header 解析逻辑的场景。通过可信代理链确定的 forwarded 值支持裸 IPv4/IPv6，也支持代理常见的
-`IPv4:port` 与 `[IPv6]:port` 形式；非法值回退到 direct peer。
+- peer 不是可信代理时，peer 就是客户端，header 一律不读。
+- peer 是可信代理时，从右向左读 `X-Forwarded-For`（多行按顺序拼成一条链），跳过可信代理，第一个不可信的一跳是客户端；支持裸 IPv4/IPv6 和 `IPv4:port`、`[IPv6]:port`。任一行不是可见 ASCII 或为空白、链里有非法值、或整条链都是可信代理时，回退到 peer。`Forwarded` 从不读。
+- 没有连接对端（Unix socket；Axum 没用 `into_make_service_with_connect_info`）时中间件回 500 并记 ERROR：没有可计数、可审计的客户端，一个共用的兜底地址会让所有客户端进同一个限流桶和同一个退避来源。
 
 ```rust
-use aster_forge_middleware::client_ip::actix::real_ip_from_headers;
+use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
+use aster_forge_utils::net::ClientAddress;
 
-let peer = req.peer_addr().map(|socket| socket.ip());
-let client_ip = peer.map(|peer| {
-    real_ip_from_headers(
-        req.headers(),
-        peer,
-        &state.config().network_trust.trusted_proxies,
-    )
-});
+App::new()
+    .wrap(RateLimit::new(&ip_limit))
+    // 最外层：内层的一切都读请求的 ClientAddress。
+    .wrap(ClientAddressMiddleware::new(config.network_trust.trusted_proxies.clone()))
+
+async fn handler(client: web::ReqData<ClientAddress>) -> HttpResponse {
+    let source = client.ip();
+    // ...
+}
 ```
 
-产品侧仍然负责：
-
-- 从配置里读取 trusted proxy 列表（字段类型为 `TrustedProxies`，启动时解析一次）；
-- 决定 peer address 缺失时返回 `None`、localhost 还是产品错误；
-- 把 client IP 写入审计、协议缓存或日志字段。
+产品侧仍然负责从配置里读取可信代理列表（字段类型为 `TrustedProxies`，非法条目在加载配置时拒绝启动），并把中间件装在最外层。
 
 ## Metrics
 
@@ -652,7 +647,7 @@ app.wrap(RequestIdMiddleware)
 
 ## 决策日志
 
-请求路径上的决策只记 `DEBUG`（客户端 IP 来源记 `TRACE`），字段都是代码选定的静态分类，从不记录 key、IP、Origin、token 或请求头的值：
+请求路径上的决策只记 `DEBUG`（客户端地址来源记 `TRACE`；没有连接对端、或 IP 限流外层没装客户端地址中间件这两种配置错误记 `ERROR`），字段都是代码选定的静态分类，从不记录 key、IP、Origin、token 或请求头的值：
 
 | 事件 | 级别 | 字段 |
 | --- | --- | --- |
@@ -663,7 +658,9 @@ app.wrap(RequestIdMiddleware)
 | `rate limit tier decides on the shared store again` | INFO | `rate_limit_tier`；故障后共享存储第一次重新决定 |
 | `CORS refused the request` | DEBUG | `reason`（`CorsRejection::as_str`：`origin_not_allowed`、`method_not_allowed`、`headers_not_allowed`） |
 | `CSRF refused the request` | DEBUG | `reason`（`CsrfErrorKind::as_str`），由两端 adapter 背后的同一份核心检查记录 |
-| `client IP resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
+| `client address resolved` | TRACE | `source`：`peer`（直连对端不是可信代理）、`forwarded_for`（可信代理的 `X-Forwarded-For` 给出客户端）、`peer_fallback`（可信代理没有给出可用链） |
+| `no connection peer: use TCP; on axum use into_make_service_with_connect_info` | ERROR | 无；请求回 500（`client_ip` 中间件） |
+| `the IP rate limit has no client address: …` | ERROR | 无；请求回 500（IP 限流外层没装 `client_ip` 中间件） |
 
 ## Security headers
 

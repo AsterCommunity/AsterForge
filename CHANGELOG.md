@@ -2130,6 +2130,44 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   scrape's `WWW-Authenticate` is `Basic realm="<realm>", charset="UTF-8"`. `metrics_auth::actix::
   MetricsRealm` is `basic_auth::actix::BasicRealm`, and `MAX_AUTHORIZATION_HEADER_LEN`,
   `MAX_USERNAME_LEN` and `MAX_PASSWORD_LEN` move to `basic_auth::actix`.
+- **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
+  #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
+  `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.
+  `ip()` gives the address and `Debug` hides it. `aster_forge_middleware::client_ip::actix::
+  ClientAddressMiddleware::new(trusted_proxies)` and `client_ip::axum::client_address` (with
+  `from_fn_with_state(trusted_proxies, ..)`) store it in the request's extensions; handlers read it
+  with `web::ReqData<ClientAddress>` / `Extension<ClientAddress>`, which fail with a 500 without the
+  middleware. A request without a connection peer is refused with a 500 and an ERROR (before, it
+  shared one `127.0.0.1` bucket). Removed: `client_ip::{actix, axum}::{client_ip,
+  real_ip_from_headers, direct_peer}`, `client_ip::MISSING_PEER_KEY`,
+  `aster_forge_utils::net::real_ip_from_forwarded_for`, and `build_ip_rate_limit_config` (use
+  `build_ip_rate_limit_config_with_rejection_response`). The IP rate limiters key by the stored
+  address and no longer take `TrustedProxies`: `TrustedProxyIpKeyExtractor::new(trusted)` is
+  `ClientAddressKeyExtractor::default()`, `build_ip_rate_limit_config_with_rejection_response` and
+  `IpRateLimitConfig::{new, with_clock}` lose their `trusted` argument, and the axum
+  `peer_resolver` is gone (no product used it). Install the client-address middleware outermost;
+  without it an enforced IP limit answers 500 with an ERROR.
+
+- **Every local password attempt takes from the identifier's attempt bucket (breaking, #733)** —
+  `CredentialVerifier::verify` takes one attempt from a GCRA bucket keyed by the parsed identifier
+  alone (the backoff's canonical form or exact value, without the source), after the
+  identifier-and-source backoff admitted it and before the password is looked at, any lookup or
+  hash, whatever the attempt's result, so every local password entry bounds guessing one account
+  from many sources. An empty bucket answers the existing `CredentialOutcome::Backoff {
+  retry_after_seconds }` (429), recording nothing; the DEBUG event says which limit answered
+  (`cause`), and empty buckets log at most one WARN a minute per process, with a count. Many sources
+  together can keep an identifier's password sign-in refused while an attack lasts; that is
+  accepted (O65, #745 for trusted ranges). `LoginBackoff::new(cache, limiter, namespace, policy,
+  clock)` takes the product's one `GcraLimiter` (on the same cache).
+  `LoginBackoffPolicy::new(threshold, window, initial, max, attempts)` takes an `AttemptBucket {
+  limit, fallback }`: the product's auth tier and what decides while Redis is down (`Local`
+  multiplies the guessing budget by the instances during the outage, `Refuse` refuses password
+  sign-in). `LoginBackoffPolicy` has no `Default` any more: products build it, with the shared
+  schedule in `DEFAULT_LOGIN_BACKOFF_THRESHOLD`, `DEFAULT_LOGIN_BACKOFF_WINDOW`,
+  `DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY` and `DEFAULT_LOGIN_BACKOFF_MAX_DELAY`, and
+  `LoginBackoff::policy()` is removed. Products drop their own per-username buckets in front of
+  password entries.
+
 - **A task lease lasts at most one day (breaking, `aster_forge_tasks`, #695)** —
   `LeaseTtl::secs::<N>()` does not compile past 86,400, and `LeaseTtl::from_secs` returns
   `Result<LeaseTtl, LeaseTooLong>` (refuse the setting at startup). Products lease tasks for
@@ -2310,6 +2348,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   (feature `test-support`). Product adoption: replace `accounts.create(auth, new)` with
   `flows.create_account_in(auth, &actor, new, Recency::Recent, ctx)` (the creation sets a
   password the administrator knows, as a temporary password does) and answer `SignInAgain`.
+
+- **One administrator hook (breaking, #721)** — `AccountHooks::may_delete_in` and
+  `may_release_name_in` are removed; `may_administer_in(txn: TransactionRef<'_>, actor:
+  AdminActor, request: AdminRequest<'_>)` decides every administrator's request, so a product
+  writes its guards (the last administrator, say) once in one `match`. `AdminRequest::{Create {
+  new }, Change { target, change }, Delete { target }, ReleaseName { target }}`. It runs under the
+  actor's lock and, for `Change`, `Delete` and `ReleaseName`, the target's; the transaction is
+  for the product's own SQL only (a creation can't offer an `Account`-stage witness).
+  `AdminActor::{Account(AccountId), Offline}` replaces `Option<AccountId>` in the hook;
+  `AdminHeld::actor()` is removed and `DeletedAdminHeld::actor()` is crate-private (no product
+  read them); `FlowAudit::actor()` stays `Option<AccountId>`. **Creation is now asked** (47): `create_account_in` asks
+  `AdminRequest::Create` under the actor's lock, before the name is claimed; a refusal is the new
+  `Created::Refused`, audited `AdministrationRefused(AdminAction::Create)`
+  (`admin_created_refused`) with `AuditedAccount::NotCreated(&NewAccount)`, nothing else
+  written; the audit survives only if the product commits (commit, then answer `403`).
+  `AuditedAccount::id()` returns `Option` (`None` for `NotCreated`); `AuditedAccount::public_id()`
+  is removed (no product read it).
+  The creation is audited `Administered(AdminAction::Create)` (`admin_created`, as before);
+  `AccountEvent::CreatedByAdministrator` (#709, unreleased) is removed. `AdminAction::ALL` has
+  13. Product adoption: fold the three hooks into one `match`, take `TransactionRef` (read
+  account rows with `AccountStore::find_many_in` on it), answer `Created::Refused`, and handle a
+  `None` id in `flow_audit`.
 
 - **An administrator can waive a due password change (breaking, #720)** —
   `AdminChange::RequirePasswordChange` becomes `AdminChange::PasswordChange(PasswordChangeDue)`,
