@@ -23,10 +23,11 @@ use super::{RateLimitRejection, RateLimitRejectionReason, SweepingKeyedLimiter, 
 ///   id share their buckets, so give each tier its own (`com.example.product.rate-limit.auth`).
 ///   It is also the `tier` label of the metrics and the `rate_limit_tier` log field.
 /// - `limit` is the tier's `[rate_limit]` entry.
-/// - `fallback` applies only on a shared cache, while Redis is unavailable. There is no default:
-///   abuse-protection tiers choose [`GcraFallback::Local`] (each instance decides with its own
-///   bucket, so `N` instances admit up to `N × burst` at once), tiers that guard credentials
-///   choose [`GcraFallback::Refuse`] (every request gets a 429 until Redis is back).
+/// - `fallback` applies only on a shared cache, while Redis is unavailable. Forge has no default:
+///   the product picks. [`GcraFallback::Local`] keeps it available (each instance decides with its
+///   own bucket, so `N` instances admit up to `N × burst` at once); [`GcraFallback::Refuse`] is
+///   strict (every request gets a 429 until Redis is back). A Redis outage is an extreme case, so
+///   products that put availability first, as Drive and Ygg do, pass `Local`.
 /// - `metrics` receives every decision ([`RateLimitMetrics::disabled`] to count nothing).
 ///
 /// A tier is built from the product's [`GcraLimiter`], which holds the cache. The mode follows

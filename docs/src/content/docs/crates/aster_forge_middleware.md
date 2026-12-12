@@ -189,9 +189,10 @@ Actix 最后安装的 `.wrap(...)` 最先处理请求。示例从外到内为代
 
 - `id`：反向域名（`com.example.product.rate-limit.auth`）。它是共享 cache 上档位 bucket 的命名空间：同 id 的档位在所有实例间共享 bucket，所以每个档位用自己的 id；同时它也是指标的 `tier` 标签和日志的 `rate_limit_tier` 字段。
 - `limit`：产品 `[rate_limit]` 里该档位的 `{ seconds_per_request, burst_size }`。
-- `fallback`：只在共享 cache 上、Redis 不可用时生效，没有默认值，产品构造每个档位时显式选择：
-  - 防滥用档位选 `GcraFallback::Local`：Redis 不可用时每个实例用自己的本地 bucket 决定，N 个实例一次最多放行 `N × burst`；
-  - 守护凭据的档位（登录、验证、发信）选 `GcraFallback::Refuse`：Redis 回来之前每个请求都得到 429。
+- `fallback`：只在共享 cache 上、Redis 不可用时生效。Forge 没有默认值，由产品构造每个档位时显式选择：
+  - `GcraFallback::Local` 保可用：Redis 不可用时每个实例用自己的本地 bucket 决定，N 个实例一次最多放行 `N × burst`；
+  - `GcraFallback::Refuse` 严格：Redis 回来之前每个请求都得到 429。
+  - Redis 宕机是极端情况。可用性优先的产品（Drive、Ygg）的限流和尝试计数档位都传 `Local`。
   - Redis 回答了命令错误（权限、脚本错误等，不是宕机）时，两种档位都拒绝，不会在 Redis 看似健康时悄悄退化成按实例限流。
 - `metrics`：`RateLimitMetrics::new(recorder)` 或显式的 `RateLimitMetrics::disabled()`。
 
@@ -226,7 +227,7 @@ Forge 负责产品无关的 rate-limit 机械行为：
 产品侧仍然负责：
 
 - 配置结构（各档位用 `GcraLimitConfig`，加 `redis_eviction`）、默认值、热更新策略。
-- 每个档位的 id 和 `GcraFallback`（防滥用 `Local`，守护凭据 `Refuse`）。
+- 每个档位的 id 和 `GcraFallback`（保可用选 `Local`，严格选 `Refuse`）。
 - `429 Too Many Requests` 的 response body、错误码和本地化文案。
 - 决定哪些路由使用 IP 限流，哪些协议端点使用 username/email/provider id 等业务 key 限流。
 - 审计和安全事件记录；指标 recorder 的选择（`RateLimitClientMetrics` 或自己的实现）。
@@ -289,11 +290,11 @@ use aster_forge_middleware::rate_limit::{
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 let limit: GcraLimitConfig = config.rate_limit.auth; // { seconds_per_request = 60, burst_size = 1 }
-// 守护凭据的档位：Redis 不可用时拒绝。
+// 产品选择 Redis 不可用时的行为；可用性优先选 Local（严格时选 Refuse）。
 let tier = RateLimitTier::new(
     ReverseDns::new("com.example.product.rate-limit.authenticate"),
     limit,
-    GcraFallback::Refuse,
+    GcraFallback::Local,
     RateLimitMetrics::disabled(),
 );
 let limiter = NormalizedStringRateLimiter::new(RateLimitEnforcement::Enforced, &gcra_limiter, tier);
