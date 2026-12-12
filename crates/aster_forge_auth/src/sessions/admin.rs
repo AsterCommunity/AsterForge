@@ -119,7 +119,11 @@ impl AccountStore {
     ///
     /// # Errors
     ///
-    /// As [`Self::lock_deleted`].
+    /// [`AccountStoreError::CorruptRow`](crate::accounts::AccountStoreError::CorruptRow) for a
+    /// deleted row that still holds anything of a live account,
+    /// [`AccountStoreError::Clock`](crate::accounts::AccountStoreError::Clock) or
+    /// [`AccountStoreError::Database`](crate::accounts::AccountStoreError::Database); nothing was
+    /// written.
     pub async fn lock_deleted_for_admin<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
