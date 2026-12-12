@@ -4,7 +4,7 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 
 use crate::accounts::lifecycle::SessionOrigin;
 use crate::accounts::{Account, LoginAccount};
-use crate::credentials::VerifiedCredential;
+use crate::credentials::Admitted;
 use crate::{AccountId, SessionVersion};
 
 /// What a [`FirstFactor`] proves on its own, which the second-factor step reads under the
@@ -53,12 +53,13 @@ pub struct FirstFactor {
 
 impl FirstFactor {
     /// The account's password passed the
-    /// [`CredentialVerifier`](crate::credentials::CredentialVerifier), with its backoff: one
-    /// factor.
+    /// [`CredentialVerifier`](crate::credentials::CredentialVerifier), with its backoff, and the
+    /// login was admitted ([`CredentialVerifier::admit`](crate::credentials::CredentialVerifier::admit),
+    /// which replaced an outdated hash): one factor. An admitted login is the only way to it.
     #[must_use]
-    pub const fn password(verified: &VerifiedCredential<LoginAccount, LoginIdentifier>) -> Self {
+    pub const fn password(admitted: &Admitted<LoginAccount, LoginIdentifier>) -> Self {
         Self::of(
-            verified.account().account(),
+            admitted.account().account(),
             Factors::FirstOnly,
             SessionOrigin::SignIn,
         )
@@ -102,6 +103,14 @@ impl FirstFactor {
     /// moved to. The session it opens is the reset's ([`SessionOrigin::PasswordReset`]).
     pub(crate) const fn after_reset(account: &Account) -> Self {
         Self::of(account, Factors::FirstOnly, SessionOrigin::PasswordReset)
+    }
+
+    /// An activation just proved the account's address, the password it gave having passed the
+    /// verifier (the account flows' `confirm_activation`): one factor, as a password sign-in would
+    /// be, at the version the password passed at. It is no admission: the account awaited its
+    /// activation then, and the hash is replaced by its next password sign-in.
+    pub(crate) const fn after_activation(account: &Account) -> Self {
+        Self::of(account, Factors::FirstOnly, SessionOrigin::SignIn)
     }
 
     /// A registration just created the account with the password the registrant chose (the

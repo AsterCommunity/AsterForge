@@ -10,7 +10,9 @@ use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
+pub use admission::{Admission, Admitted, LoginStore};
 use super::password::StoredHashCheck;
+use zeroize::Zeroizing;
 #[cfg(doc)]
 use crate::credentials::ExactIdentifier;
 #[cfg(feature = "accounts")]
@@ -144,12 +146,16 @@ pub enum CredentialOutcome<A, I> {
     },
 }
 
-/// An account whose password matched. `Debug` hides the account and the login identifier: the
-/// product's account type may print its login and password hash.
+/// An account whose password matched, not yet admitted: the product checks it, then
+/// [`CredentialVerifier::admit`] is the only way to the account. `Debug` hides the account, the
+/// login identifier and the password: the product's account type may print its login and
+/// password hash.
 pub struct VerifiedCredential<A, I> {
     account: A,
     identifier: I,
-    needs_rehash: bool,
+    /// The submitted password, kept only when the stored hash is outdated: the admission hashes
+    /// it again (it lives for the request, which holds it already).
+    rehash: Option<Zeroizing<String>>,
 }
 
 impl<A, I> std::fmt::Debug for VerifiedCredential<A, I> {
@@ -158,36 +164,23 @@ impl<A, I> std::fmt::Debug for VerifiedCredential<A, I> {
             .debug_struct("VerifiedCredential")
             .field("account", &"<redacted>")
             .field("identifier", &"<redacted>")
-            .field("needs_rehash", &self.needs_rehash)
+            .field("needs_rehash", &self.rehash.is_some())
             .finish()
     }
 }
 
 impl<A, I> VerifiedCredential<A, I> {
-    /// The account the product looked up.
+    /// The account the product looked up, for the product's own checks before
+    /// [`CredentialVerifier::admit`], which alone hands it out.
     #[must_use]
     pub const fn account(&self) -> &A {
         &self.account
-    }
-
-    /// The account, owned.
-    #[must_use]
-    pub fn into_account(self) -> A {
-        self.account
     }
 
     /// The parsed identifier the account was looked up by.
     #[must_use]
     pub const fn identifier(&self) -> &I {
         &self.identifier
-    }
-
-    /// Whether the stored hash uses an outdated work factor. Rehash only after
-    /// the product's state checks admitted the login, so a rejected account's
-    /// right password costs the same as a wrong one.
-    #[must_use]
-    pub const fn needs_rehash(&self) -> bool {
-        self.needs_rehash
     }
 }
 
@@ -250,8 +243,9 @@ impl CredentialRejectionReason {
 /// for logs and never reach `Display`.
 #[derive(Debug, thiserror::Error)]
 pub enum CredentialError<E> {
-    /// The product's lookup failed; its error is carried unchanged as the
-    /// source. `Display` is this fixed text and never includes it.
+    /// The product's lookup failed, or in [`CredentialVerifier::admit`] its
+    /// [`LoginStore`]; its error is carried unchanged as the source. `Display`
+    /// is this fixed text and never includes it.
     #[error("credential lookup failed")]
     Lookup(#[source] E),
     /// Password verification could not run (the hash worker is closed or
@@ -314,8 +308,8 @@ impl<E> CredentialError<E> {
 /// Accepted residual risk: a stored hash made with older, cheaper (or
 /// costlier) Argon2 parameters is verified with those parameters, so its
 /// response time differs from the dummy's, which uses the current policy. An
-/// attacker timing many attempts can tell such an account exists. Rehashing on
-/// login ([`VerifiedCredential::needs_rehash`]) shrinks the set over time;
+/// attacker timing many attempts can tell such an account exists. The rehash of an
+/// admitted login ([`CredentialVerifier::admit`]) shrinks the set over time;
 /// burning a second, current-policy hash for legacy accounts would double their
 /// cost and still differ under load, so it is not done.
 #[derive(Clone)]
@@ -534,7 +528,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         match &result {
             Ok(CredentialOutcome::Accepted(credential)) => aster_forge_logging::debug!(
                 outcome = "accepted",
-                needs_rehash = credential.needs_rehash,
+                needs_rehash = credential.rehash.is_some(),
                 "credential verified"
             ),
             Ok(CredentialOutcome::Rejected(rejection)) => aster_forge_logging::debug!(
@@ -646,7 +640,9 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
                 return Ok(CredentialOutcome::Accepted(VerifiedCredential {
                     account,
                     identifier,
-                    needs_rehash: verification.needs_rehash(),
+                    rehash: verification
+                        .needs_rehash()
+                        .then(|| Zeroizing::new(attempt.password.to_owned())),
                 }));
             }
         };
@@ -703,6 +699,7 @@ const fn rejection<A, I>(reason: CredentialRejectionReason) -> CredentialOutcome
     CredentialOutcome::Rejected(CredentialRejection { reason })
 }
 
+mod admission;
 #[cfg(test)]
 mod event_tests;
 #[cfg(test)]

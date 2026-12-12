@@ -380,6 +380,7 @@ impl CacheBackend for SignallingCache {
 }
 
 mod account_bucket;
+mod admission;
 mod backoff;
 mod exact;
 mod outcomes;

@@ -119,10 +119,10 @@ pub(super) async fn an_exhausted_session_version_is_refused(backend: Backend) {
     close(database, db).await;
 }
 
-/// The rehash replaces the hash only while it is the one the login read, outside any
-/// transaction: a stale login, a password changed meanwhile, an account without a password or a
-/// deleted one write nothing.
-pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
+/// An admitted login's hash replacement ([`LoginStore::replace_hash`]) writes only while the
+/// hash is the one the login read, outside any transaction: a stale login, a password changed
+/// meanwhile, an account without a password or a deleted one write nothing.
+pub(super) async fn the_hash_replacement_compares_the_old_hash(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let stale = store
@@ -131,20 +131,17 @@ pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
         .expect("find")
         .expect("alice");
     let stronger = hash("pw").await;
-    assert_eq!(
-        store.rehash(&stale, &stronger).await.expect("rehash"),
-        Rehash::Stored
-    );
+    LoginStore::replace_hash(&store, &stale, &stronger)
+        .await
+        .expect("replace");
     assert_eq!(
         stored_hash(&db, alice.id()).await.as_deref(),
         Some(stronger.as_str())
     );
     let again = hash("pw").await;
-    assert_eq!(
-        store.rehash(&stale, &again).await.expect("rehash"),
-        Rehash::Stale,
-        "the login read the replaced hash"
-    );
+    LoginStore::replace_hash(&store, &stale, &again)
+        .await
+        .expect("replace");
     assert_eq!(
         stored_hash(&db, alice.id()).await.as_deref(),
         Some(stronger.as_str()),
@@ -168,20 +165,18 @@ pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
         ),
     )
     .await;
-    assert_eq!(
-        store.rehash(&current, &again).await.expect("rehash"),
-        Rehash::Stale
-    );
+    LoginStore::replace_hash(&store, &current, &again)
+        .await
+        .expect("replace");
     let without = store
         .find_login_in(&db, &login("alice"))
         .await
         .expect("find")
         .expect("alice");
     assert!(!without.account().has_password());
-    assert_eq!(
-        store.rehash(&without, &again).await.expect("rehash"),
-        Rehash::Stale
-    );
+    LoginStore::replace_hash(&store, &without, &again)
+        .await
+        .expect("replace");
     assert_eq!(stored_hash(&db, alice.id()).await, None);
 
     let bob = create_with(&db, &store, "bobby", "bob@example.com")
@@ -201,12 +196,43 @@ pub(super) async fn the_rehash_compares_the_old_hash(backend: Backend) {
         ),
     )
     .await;
-    assert_eq!(
-        store.rehash(&bobs, &again).await.expect("rehash"),
-        Rehash::Stale,
-        "a deleted account keeps no hash of its own making"
-    );
+    LoginStore::replace_hash(&store, &bobs, &again)
+        .await
+        .expect("replace");
     assert_eq!(stored_hash(&db, bob.id()).await, before);
+    close(database, db).await;
+}
+
+/// The admission of a password login ([`LoginStore::refusal`]) is the locked sign-in's rule, on
+/// the account as the login read it: an active account is admitted, a disabled one refused as
+/// one that may not sign in, and one whose access review is due as such, before any hash.
+pub(super) async fn the_admission_is_the_sign_in_rule(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let read = async || {
+        store
+            .find_login_in(&db, &login("alice"))
+            .await
+            .expect("find")
+            .expect("alice")
+    };
+    let admitted = read().await;
+    assert_eq!(store.refusal(&admitted).expect("decide"), None);
+    for (column, reason) in [
+        ("access_review_due = TRUE", Reason::AccessReviewInProgress),
+        ("status = 'disabled'", Reason::MayNotSignIn),
+    ] {
+        execute(
+            &db,
+            &format!("UPDATE {TABLE} SET {column} WHERE id = {}", alice.id()),
+        )
+        .await;
+        assert_eq!(
+            store.refusal(&read().await).expect("decide"),
+            Some(reason),
+            "{column}"
+        );
+    }
     close(database, db).await;
 }
 
@@ -252,13 +278,11 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     for recency in [Recency::Any, Recency::Recent] {
         assert_eq!(in_session(&db, &store, &session, recency).await, None);
     }
-    assert_eq!(
-        store
-            .rehash(&login_before, &hash("pw").await)
-            .await
-            .expect("rehash"),
-        Rehash::Stale
-    );
+    let before = stored_hash(&db, alice.id()).await;
+    LoginStore::replace_hash(&store, &login_before, &hash("pw").await)
+        .await
+        .expect("replace");
+    assert_eq!(stored_hash(&db, alice.id()).await, before, "nothing replaced");
     assert!(
         store.any_ever_in(&db).await.expect("any"),
         "first-run setup is not offered again"
@@ -284,11 +308,11 @@ pub(super) async fn a_deleted_account_is_invisible_to_every_read(backend: Backen
     close(database, db).await;
 }
 
-/// The rehash waits for a password change that holds the account, then sees the committed hash and
-/// writes nothing: the new password is never undone. `PostgreSQL` and `MySQL` only, where the
+/// The hash replacement waits for a password change that holds the account, then sees the
+/// committed hash and writes nothing: the new password is never undone. `PostgreSQL` and `MySQL` only, where the
 /// conditional update waits on the row lock, seen in their lock-wait views.
 #[cfg(feature = "database-container-tests")]
-pub(super) async fn the_rehash_waits_for_a_password_change(backend: Backend) {
+pub(super) async fn the_hash_replacement_waits_for_a_password_change(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
     let stale = store
@@ -315,16 +339,13 @@ pub(super) async fn the_rehash_waits_for_a_password_change(backend: Backend) {
         .await
         .expect("an uncommitted password change");
     let stronger = hash("pw").await;
-    let mut rehashing = tokio::spawn(async move { waiting.rehash(&stale, &stronger).await });
+    let mut rehashing =
+        tokio::spawn(async move { LoginStore::replace_hash(&waiting, &stale, &stronger).await });
     wait_for_lock_waiter(&db, &[observed], &mut rehashing, "the rehash waits").await;
     aster_forge_db::transaction::commit(holding)
         .await
         .expect("commit the change");
-    assert_eq!(
-        rehashing.await.expect("task").expect("rehash"),
-        Rehash::Stale,
-        "the hash it read was replaced"
-    );
+    rehashing.await.expect("task").expect("replace");
     assert_eq!(
         stored_hash(&db, alice.id()).await.as_deref(),
         Some("changed")

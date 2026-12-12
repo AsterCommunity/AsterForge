@@ -18,9 +18,9 @@ async fn the_right_password_hands_back_the_account_whatever_its_state() {
                     verified.identifier().canonical(),
                     identifier.trim().to_lowercase()
                 );
-                assert!(!verified.needs_rehash());
+                assert!(format!("{verified:?}").contains("needs_rehash: false"));
                 // State is the product's to check, only now.
-                assert_eq!(verified.into_account().disabled, id == 2);
+                assert_eq!(verified.account().disabled, id == 2);
             }
             other => panic!("{identifier}: {other:?}"),
         }

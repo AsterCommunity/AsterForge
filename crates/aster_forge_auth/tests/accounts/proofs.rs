@@ -1,7 +1,7 @@
 //! The proofs: which tokens make which session proof, and the password as a first factor.
 
 use aster_forge_auth::credentials::{
-    CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
+    Admission, CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
 };
 use aster_forge_auth::sessions::{
     AccessReviewProof, PasswordChangeProof, Refresh, SessionProofError,
@@ -163,7 +163,14 @@ pub(super) async fn a_password_passes_through_the_verifier(backend: Backend) {
             panic!("{login} with the right password");
         };
         assert_eq!(credential.account().account(), &alice);
-        let factor = FirstFactor::password(&credential);
+        let Admission::Admitted(admitted) = verifier
+            .admit(credential, &store)
+            .await
+            .expect("admit")
+        else {
+            panic!("{login}: alice may sign in");
+        };
+        let factor = FirstFactor::password(&admitted);
         assert_eq!(
             factor,
             FirstFactor::passkey(&alice, PasskeyVerification::PresenceOnly),

@@ -341,7 +341,10 @@ async fn exact_backoff_and_rehash_follow_the_login_flow() {
     else {
         panic!("accepted below the threshold");
     };
-    assert!(accepted.needs_rehash(), "stored with m=8, policy m=16");
+    assert!(
+        format!("{accepted:?}").contains("needs_rehash: true"),
+        "stored with m=8, policy m=16"
+    );
     // The acceptance reset the bucket: two more failures stay below the threshold.
     for _ in 0..2 {
         assert_eq!(

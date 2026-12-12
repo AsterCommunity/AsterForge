@@ -71,18 +71,6 @@ impl ForgeStore for AccountStore {
     }
 }
 
-/// What [`AccountStore::rehash`] did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use]
-pub enum Rehash {
-    /// The stronger hash replaced the one `login` was read with.
-    Stored,
-    /// Nothing written: the account's hash is no longer the one `login` was read with (the
-    /// password changed or was removed meanwhile, or the account was deleted), or `login` had no
-    /// password.
-    Stale,
-}
-
 impl AccountStore {
     /// The database the store was connected to: what the account flows and the upkeep begin
     /// their transactions on, so they cannot run on another one, and where the invitation list
@@ -245,28 +233,6 @@ impl AccountStore {
         until: DateTime<Utc>,
     ) -> Result<()> {
         holds::hold(&taken.auth.transaction(), username, until).await
-    }
-
-    /// Stores a stronger hash of the password that just passed
-    /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)), in one
-    /// statement outside any transaction. [`Rehash::Stale`], with nothing written, when the hash
-    /// is no longer the one `login` was read with: a password changed meanwhile is never undone.
-    /// Sessions stay.
-    ///
-    /// # Errors
-    ///
-    /// [`AccountStoreError::Database`].
-    pub async fn rehash(&self, login: &LoginAccount, new: &PasswordHash) -> Result<Rehash> {
-        let Some(old) = &login.password_hash else {
-            return Ok(Rehash::Stale);
-        };
-        Ok(
-            if rows::replace_hash(&self.db, login.account.id(), old, new).await? {
-                Rehash::Stored
-            } else {
-                Rehash::Stale
-            },
-        )
     }
 
     /// The live account `id`.

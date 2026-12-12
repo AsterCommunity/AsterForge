@@ -14,7 +14,20 @@
 //! [`FirstFactor`] (password, passkey) starts a sign-in only; it is no session.
 //! [`AccountStore::lock_first_factor`](crate::accounts::AccountStore::lock_first_factor) locks the
 //! account, then the second-factor step completes the sign-in, and the session store issues the
-//! session. Issuing a session:
+//! session. A password is a first factor once the verifier admitted the login, which replaces an
+//! outdated hash first (and refuses, unhashed, an account that may not sign in):
+//!
+//! ```ignore
+//! let CredentialOutcome::Accepted(accepted) = verifier.verify(attempt, lookup).await? else {
+//!     return Ok(SignIn::Refused);
+//! };
+//! let Admission::Admitted(admitted) = verifier.admit(accepted, &accounts).await? else {
+//!     return Ok(SignIn::Refused);
+//! };
+//! let first_factor = FirstFactor::password(&admitted);
+//! ```
+//!
+//! Issuing a session:
 //!
 //! ```ignore
 //! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
