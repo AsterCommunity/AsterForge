@@ -21,9 +21,11 @@ impl TaskQueue {
     /// scheduled tasks (`schedules`, the product's [`ScheduledTaskDbStore`]) older than the
     /// retention stored under `retention`, read on every run.
     ///
-    /// The finished-task purge runs whatever the retention, since it is also what rechecks and
-    /// readmits repaired quarantined tasks ([`Self::purge_finished`]): kept forever, it deletes
-    /// nothing. Task scratch directories stay the product's to clean.
+    /// Kept forever (a retention of 0, or one that does not read), a run sends no query at all.
+    /// The quarantine recheck rides on the purge ([`Self::purge_finished`]), so it does not run
+    /// either: a task set aside as unreadable stays set aside after its repair, and the
+    /// quarantined count is not reported, until a run with a finite retention. Task scratch
+    /// directories stay the product's to clean.
     #[must_use]
     pub fn upkeep<R: Send + Sync + 'static>(
         &self,
@@ -43,24 +45,19 @@ impl TaskQueue {
                 std::sync::Arc::clone(&retention),
             );
             async move {
-                let keep = retention.read();
                 let mut steps = UpkeepSteps::new();
-                let finished_before = match keep {
-                    Retention::For(retention) => retention,
-                    Retention::Forever => Duration::MAX,
-                };
-                steps.record(
-                    "finished tasks",
-                    "tasks",
-                    queue
-                        .purge_finished(
-                            &TaskFilter::default(),
-                            finished_before,
-                            u64::from(UPKEEP_BATCH.get()),
-                        )
-                        .await,
-                );
-                if let Retention::For(retention) = keep {
+                if let Retention::For(retention) = retention.read() {
+                    steps.record(
+                        "finished tasks",
+                        "tasks",
+                        queue
+                            .purge_finished(
+                                &TaskFilter::default(),
+                                retention,
+                                u64::from(UPKEEP_BATCH.get()),
+                            )
+                            .await,
+                    );
                     steps.record(
                         "scheduled task events",
                         "scheduled_events",

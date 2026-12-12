@@ -402,7 +402,7 @@ config
 - **读不出来时不删**：`RetentionDays` 解析时拒绝负数，所以产品的写入校验会拒绝它。表外写进去的负数、文本或越界值读作永久保留，每个失败段只 WARN 一次，读回正常时 INFO 一次；从不退回默认值（默认值可能删掉运维想留的行）。interval 读不出来时用 key 的默认值（interval 不删东西）。
 - **一次运行多个步骤**（`UpkeepSteps`）：每一步都会跑，不管前面的步骤是否失败；有失败时结果是 `Failed`，带第一个失败步骤的 code；有删除时是 `Worked`，summary 列出每步删了多少；否则是 `Idle`。每步最多删 `UPKEEP_BATCH`（10,000）行，积压留给之后的运行。
 - **各领域**：
-  - tasks：`TaskQueue::upkeep(schedules, &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务（保留期为永久时仍调用 `purge_finished`，它负责复查 quarantine）和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引、`KeyOrdered` 加 `skip_locked` 分批删）。任务的临时目录仍由产品清理。
+  - tasks：`TaskQueue::upkeep(schedules, &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引、`KeyOrdered` 加 `skip_locked` 分批删）。保留期为永久（设为 0，或存的值读不出来）时，一次运行不发任何查询：不删任务和事件，搭在 purge 上的 quarantine 复查也不跑，修好的 unreadable 任务要等到保留期改成有限值后的那次运行才重新放回，quarantine 计数也不上报。`purge_finished` 的截止时间早于 Unix epoch 时（包括 `Duration::MAX` 这种减法溢出的情况）不发 purge 查询，返回 0，复查照常。任务的临时目录仍由产品清理。
   - audit：`AuditLogStore::upkeep`（feature `tasks`），`com.astercosm.forge.audit.upkeep`。
   - mail：`MailOutboxStore::upkeep`（feature `runtime-component`），`com.astercosm.forge.mail.upkeep`。投递器仍是独立组件（#605）。
   - auth：`AccountFlows::upkeep(&sessions, &settings)`（feature `accounts`），`com.astercosm.forge.auth.upkeep`：结束的 session 和 pending sign-in、过期的验证链接和验证码、重新空闲的发送额度名额、过了窗口仍未激活的注册。`ExternalStores::upkeep(&settings)`（feature `external`），`com.astercosm.forge.auth.external.upkeep`：过期的登录和待关联流程。这些行各自带过期时间，没有保留期设置。

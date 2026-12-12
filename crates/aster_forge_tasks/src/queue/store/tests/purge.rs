@@ -16,8 +16,42 @@ use crate::queue::store::query::TaskListFilter;
 pub(super) async fn contract(backend: Backend) {
     a_finished_task_without_a_finish_time_is_inert(backend).await;
     retention_removes_only_old_finished_tasks(backend).await;
+    a_retention_reaching_before_the_epoch_purges_nothing(backend).await;
     undecodable_tasks_take_no_place_in_the_purge(backend).await;
     many_undecodable_tasks_never_stop_the_purge(backend).await;
+}
+
+/// A retention reaching back before the Unix epoch has nothing older than its cutoff: one that
+/// overflows the subtraction (`Duration::MAX`) and one that does not but lands before any time
+/// `PostgreSQL` or `MySQL` stores both delete nothing and leave the finished task, on every
+/// backend.
+async fn a_retention_reaching_before_the_epoch_purges_nothing(backend: Backend) {
+    let tasks = Tasks::open(backend).await;
+    let queued = tasks.enqueue(at(0), task("render")).await;
+    tasks
+        .at(at(10))
+        .cancel(&NAMESPACE, queued.row.id)
+        .await
+        .expect("cancel");
+    // 100,000 years: a valid `TimeDelta`, so the cutoff is a time chrono holds (year -98,000).
+    let long_ago = Duration::from_secs(3_153_600_000_000);
+    for retention in [Duration::MAX, long_ago] {
+        let purged = tasks
+            .at(at(1_000))
+            .purge_finished(&NAMESPACE, EVERY_TASK, retention, 10)
+            .await
+            .expect("purge");
+        assert_eq!(purged, 0, "{retention:?}");
+    }
+    assert!(
+        tasks
+            .store
+            .find(&NAMESPACE, queued.row.id)
+            .await
+            .expect("find")
+            .is_some()
+    );
+    tasks.close().await;
 }
 
 /// Undecodable finished tasks older than the healthy ones take no place in `limit`: the purge

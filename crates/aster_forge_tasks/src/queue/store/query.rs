@@ -181,14 +181,14 @@ impl TaskStore {
                 "another task write transaction, at BEGIN on SQLite",
             ))
             .map_err(TaskStoreError::Clock)?;
-        // No task finished before the Unix epoch, and every backend stores it (`MIN_UTC` is out
-        // of PostgreSQL's and MySQL's range): a retention reaching back further deletes nothing.
+        // No task finished before the Unix epoch: a retention reaching back further (one that
+        // overflows the subtraction included) has nothing older than its cutoff, so no purge
+        // query is sent. Querying with such a cutoff would also bind a time `PostgreSQL` and
+        // `MySQL` cannot store.
         let finished_before = TimeDelta::from_std(retention)
             .ok()
             .and_then(|retention| now.checked_sub_signed(retention))
-            .map_or(DateTime::UNIX_EPOCH, |cutoff| {
-                cutoff.max(DateTime::UNIX_EPOCH)
-            });
+            .filter(|cutoff| *cutoff > DateTime::UNIX_EPOCH);
         let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
             FINISHED.to_vec()
         } else {
@@ -197,34 +197,40 @@ impl TaskStore {
                 .filter(|status| filter.statuses.contains(status))
                 .collect()
         };
-        let (purged, quarantined) = with_transaction(&self.db, async |txn| {
-            let mut candidates = Candidates::new(
-                filter
-                    .condition(namespace, Some(&statuses))
-                    .add(Column::FinishedAt.lt(finished_before)),
-                Column::FinishedAt,
-                now,
-            );
-            let mut purged: u64 = 0;
-            while purged < limit {
-                let wanted = usize::try_from(limit.saturating_sub(purged)).unwrap_or(usize::MAX);
-                let Some(task) = candidates.next(txn, wanted).await? else {
-                    break;
-                };
-                let purge = TaskEvent::Purge { finished_before };
-                if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
-                    == Applied::Purged
-                {
-                    purged = purged.saturating_add(1);
-                } else {
-                    candidates.pass_over();
+        let purged = if let Some(finished_before) = finished_before {
+            let (purged, quarantined) = with_transaction(&self.db, async |txn| {
+                let mut candidates = Candidates::new(
+                    filter
+                        .condition(namespace, Some(&statuses))
+                        .add(Column::FinishedAt.lt(finished_before)),
+                    Column::FinishedAt,
+                    now,
+                );
+                let mut purged: u64 = 0;
+                while purged < limit {
+                    let wanted =
+                        usize::try_from(limit.saturating_sub(purged)).unwrap_or(usize::MAX);
+                    let Some(task) = candidates.next(txn, wanted).await? else {
+                        break;
+                    };
+                    let purge = TaskEvent::Purge { finished_before };
+                    if write_transition(txn, task, &purge, now, |_| Vec::new()).await?
+                        == Applied::Purged
+                    {
+                        purged = purged.saturating_add(1);
+                    } else {
+                        candidates.pass_over();
+                    }
                 }
-            }
-            Ok::<_, TaskStoreError>((purged, candidates.into_quarantined()))
-        })
-        .await?;
-        aster_forge_db::pause_point!("tasks_purge.committed");
-        self.announce_quarantined(namespace, &quarantined);
+                Ok::<_, TaskStoreError>((purged, candidates.into_quarantined()))
+            })
+            .await?;
+            aster_forge_db::pause_point!("tasks_purge.committed");
+            self.announce_quarantined(namespace, &quarantined);
+            purged
+        } else {
+            0
+        };
         if let Err(error) = self.reconcile(namespace).await {
             aster_forge_logging::warn!(
                 namespace = %namespace,

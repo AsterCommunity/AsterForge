@@ -2242,7 +2242,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `DEFAULT_MAIL_OUTBOX_RETENTION` is removed: the retention's default is the product's key
   default. `Sessions::delete_expired`, `AccountFlows::delete_unactivated` and
   `ExternalStores::delete_expired_flows` stay public until the open auth changes that touch their
-  files land, then follow.
+  files land, then follow. `TaskQueue::purge_finished` with a retention reaching back before the
+  Unix epoch (`Duration::MAX` included) sends no purge query and returns 0; it used to bind a
+  time out of PostgreSQL's and MySQL's range and fail.
 
 - **`aster_forge_auth`'s features are the combinations a product chooses (breaking, #692,
   #696)** — `tokens`, `credentials`, `verification` and `flows` merge into `accounts` (the account
