@@ -472,3 +472,82 @@ fn parse_refuses_an_ipv4_mapped_entry() {
         assert!(TrustedProxies::parse(&[entry]).is_ok(), "{entry:?}");
     }
 }
+
+/// A request's origin: the connection's scheme and `Host`; a trusted proxy's last forwarded
+/// proto and host instead; an untrusted peer's forwarded fields ignored.
+#[test]
+fn the_request_origin_trusts_forwarded_fields_only_from_a_trusted_peer() {
+    use super::{OriginFields, Scheme};
+    use crate::url::RequestOrigin;
+    let trusted = proxies(&["10.0.0.0/8"]);
+    let of = |scheme: &str, host: &str| RequestOrigin::of(scheme, host);
+    let fields = |scheme, host, forwarded_proto, forwarded_host| OriginFields {
+        scheme,
+        host,
+        forwarded_proto,
+        forwarded_host,
+    };
+    let client = ip("203.0.113.9");
+    let proxy = ip("10.0.0.2");
+    assert_eq!(
+        trusted.request_origin(
+            client,
+            fields(Scheme::Https, Some("drive.example.com"), None, None)
+        ),
+        of("https", "drive.example.com")
+    );
+    assert_eq!(
+        trusted.request_origin(
+            client,
+            fields(Scheme::Http, Some("drive.example.com"), None, None)
+        ),
+        of("http", "drive.example.com"),
+        "the connection's scheme"
+    );
+    assert_eq!(
+        trusted.request_origin(
+            client,
+            fields(
+                Scheme::Https,
+                Some("drive.example.com"),
+                Some("http"),
+                Some("lan.example.com")
+            )
+        ),
+        of("https", "drive.example.com"),
+        "a client's forwarded fields are ignored"
+    );
+    assert_eq!(
+        trusted.request_origin(
+            proxy,
+            fields(
+                Scheme::Http,
+                Some("backend:8080"),
+                Some("http, https"),
+                Some("evil.example, drive.example.com")
+            )
+        ),
+        of("https", "drive.example.com"),
+        "behind a trusted proxy, the last entry of each"
+    );
+    assert_eq!(
+        trusted.request_origin(
+            proxy,
+            fields(Scheme::Http, Some("drive.example.com"), Some(" "), None)
+        ),
+        of("http", "drive.example.com"),
+        "a blank forwarded field leaves the connection's"
+    );
+    assert_eq!(
+        trusted.request_origin(client, fields(Scheme::Https, None, None, None)),
+        RequestOrigin::NONE
+    );
+    assert_eq!(
+        trusted.request_origin(
+            client,
+            fields(Scheme::Https, Some("drive.example.com:443"), None, None)
+        ),
+        of("https", "drive.example.com"),
+        "a default port is dropped"
+    );
+}

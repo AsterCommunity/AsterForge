@@ -2,6 +2,68 @@
 //! saw in [`Record`].
 
 use super::*;
+use aster_forge_auth::flows::LinkPage;
+use std::net::{IpAddr, Ipv4Addr};
+use std::sync::LazyLock;
+
+use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
+use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
+
+/// The test product's link page.
+pub(super) const LINK_PAGE: LinkPage = LinkPage::new("/link");
+
+/// The test product's first public origin, the one [`&REQUEST`] names.
+pub(super) const ORIGIN: &str = "https://accounts.example.test";
+
+/// The test product's second public origin.
+pub(super) const OTHER_ORIGIN: &str = "https://other.example.test";
+
+/// The origin of the test requests: the first configured one.
+pub(super) static REQUEST: LazyLock<RequestOrigin> =
+    LazyLock::new(|| origin_of(Scheme::Https, "accounts.example.test"));
+
+/// The origin a request over `scheme` with `Host: host` comes in on, from a client (no trusted
+/// proxy), as the client-address middleware resolves it.
+pub(super) fn origin_of(scheme: Scheme, host: &str) -> RequestOrigin {
+    TrustedProxies::default().request_origin(
+        IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9)),
+        OriginFields {
+            scheme,
+            host: Some(host),
+            forwarded_proto: None,
+            forwarded_host: None,
+        },
+    )
+}
+
+/// The policy's public origins: [`ORIGIN`], then [`OTHER_ORIGIN`].
+pub(super) fn origins() -> PublicSiteOrigins {
+    format!(r#"["{ORIGIN}", "{OTHER_ORIGIN}"]"#)
+        .parse()
+        .expect("origins")
+}
+
+/// The secret of a link mail's payload, after checking that its URL is the origin, the page and
+/// the secret in the fragment, and nothing else. A superseded row's payload is cleared: no URL,
+/// and an empty secret.
+pub(super) fn linked(payload: &serde_json::Value) -> String {
+    let link = payload["link"].as_str().unwrap_or_default().to_owned();
+    match payload["url"].as_str() {
+        Some(url) => assert_eq!(url, format!("{ORIGIN}/link#token={link}")),
+        None => assert_eq!(link, ""),
+    }
+    link
+}
+
+/// The value of `key` in a link URL's fragment.
+pub(super) fn fragment_value(url: &str, key: &str) -> String {
+    let (_, fragment) = url.split_once('#').expect("a fragment");
+    fragment
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(key)?.strip_prefix('='))
+        .expect("the key")
+        .to_owned()
+}
 
 /// The answer of a product that allows when `allowed`.
 const fn permission(allowed: bool) -> Permission {
@@ -84,7 +146,8 @@ impl AccountHooks for Hooks {
         }
         let payload = match mail {
             FlowMail::Link(link) => serde_json::json!({
-                "link": link.link().expose(),
+                "url": link.url(LINK_PAGE),
+                "link": fragment_value(&link.url(LINK_PAGE), "token"),
                 "expires_at": link.expires_at().timestamp(),
                 "repeat": link.is_repeat(),
             }),
@@ -98,12 +161,14 @@ impl AccountHooks for Hooks {
             FlowMail::SignInMethodAdded(_) => serde_json::json!({}),
             #[cfg(feature = "external")]
             FlowMail::ExternalMailStep(step) => serde_json::json!({
-                "link": step.link().expose(),
+                "url": step.url(LINK_PAGE),
+                "link": fragment_value(&step.url(LINK_PAGE), "token"),
                 "expires_at": step.expires_at().timestamp(),
             }),
             #[cfg(feature = "invitations")]
             FlowMail::Invitation(invitation) => serde_json::json!({
-                "link": invitation.link().expose(),
+                "url": invitation.url(LINK_PAGE),
+                "link": fragment_value(&invitation.url(LINK_PAGE), "token"),
                 "expires_at": invitation.expires_at().timestamp(),
             }),
             #[cfg(feature = "mfa")]
