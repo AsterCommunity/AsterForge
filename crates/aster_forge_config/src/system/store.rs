@@ -5,13 +5,12 @@ use std::num::NonZeroU64;
 use aster_forge_api::{CursorPage, IdCursor};
 use aster_forge_db::DbError;
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::{self, Inserted, Locked, LockedOne, StampError};
+use aster_forge_db::lock::{self, Inserted, KeyOrdered, Locked, LockedOne, StampError};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimestampProblem;
 use chrono::{DateTime, TimeDelta};
-use sea_orm::sea_query::Expr;
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, EntityTrait,
     PaginatorTrait, QueryFilter, QueryOrder, QuerySelect, Set,
@@ -609,16 +608,11 @@ impl SystemConfigStore {
         // After the unchanged return: a stored value already over the cap (a legacy row on
         // `PostgreSQL` or `SQLite`) that normalizes to itself is no rewrite and no startup failure.
         check_value_size(key, &value)?;
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one row by id after lock_key_in's lock: confirm, then an exempt helper"
-        )]
-        Entity::update_many()
-            .col_expr(Column::Value, Expr::value(value))
-            .filter(Column::Id.eq(existing.id))
-            .exec(txn)
-            .await
-            .map_err(database)?;
+        // One row by its primary key, under the lock `lock_row` took in this transaction: only
+        // the value changes (`updated_at` and `updated_by` stay `Unchanged`).
+        let mut active: ActiveModel = existing.into();
+        active.value = Set(value);
+        active.update(txn).await.map_err(database)?;
         Ok(ValueRewrite::Rewritten)
     }
 
@@ -653,15 +647,14 @@ impl SystemConfigStore {
                 ),
             ));
         }
-        let (report, deleted_keys) = transaction::with_transaction(&self.db, async |txn| {
+        let report = transaction::with_transaction(&self.db, async |txn| {
             ensure_defaults_in(txn, clock, config, seeds).await
         })
         .await?;
         // Logged after the commit: a rolled-back seeding changed nothing.
-        if !deleted_keys.is_empty() {
+        if report.deprecated_deleted > 0 {
             aster_forge_logging::info!(
                 deleted = report.deprecated_deleted,
-                keys = ?deleted_keys,
                 "deleted deprecated system config keys"
             );
         }
@@ -921,32 +914,30 @@ async fn upsert_row(
     Ok(active.update(txn).await.map_err(database)?.into_entry())
 }
 
+/// Deletes the rows of `keys` in `txn`, in primary-key order, and returns how many it deleted.
+async fn delete_retired_keys(
+    txn: &impl InTransaction,
+    keys: &'static [&'static str],
+) -> Result<u64> {
+    if keys.is_empty() {
+        return Ok(0);
+    }
+    KeyOrdered::rows(Entity::find().filter(Column::Key.is_in(keys.iter().copied())))
+        .delete(txn)
+        .await
+        .map_err(database)
+}
+
 async fn ensure_defaults_in(
     txn: &impl InTransaction,
     clock: &Clock,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
-) -> Result<(SeedReport, Vec<&'static str>)> {
-    // One delete per key, so the log names the keys that were stored, not every deprecated key.
+) -> Result<SeedReport> {
+    // The retired keys' rows go through `KeyOrdered` (#543): deleted one primary key at a time,
+    // in key order. A row's key never changes, so there is nothing to recheck under its lock.
     // Keys compare byte for byte, so only the listed spellings are deleted.
-    let mut deprecated_deleted: u64 = 0;
-    let mut deleted_keys = Vec::new();
-    for &key in config.deprecated_keys {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: a deprecated key's row by its unique key, not the primary key"
-        )]
-        let deleted = Entity::delete_many()
-            .filter(Column::Key.eq(key))
-            .exec(txn)
-            .await
-            .map_err(database)?
-            .rows_affected;
-        if deleted > 0 {
-            deprecated_deleted = deprecated_deleted.saturating_add(deleted);
-            deleted_keys.push(key);
-        }
-    }
+    let deprecated_deleted = delete_retired_keys(txn, config.deprecated_keys).await?;
 
     let mut inserted: usize = 0;
     for seed in seeds {
@@ -979,13 +970,10 @@ async fn ensure_defaults_in(
         active.description = Set(definition.description().to_owned());
         active.update(txn).await.map_err(database)?;
     }
-    Ok((
-        SeedReport {
-            inserted,
-            deprecated_deleted,
-        },
-        deleted_keys,
-    ))
+    Ok(SeedReport {
+        inserted,
+        deprecated_deleted,
+    })
 }
 
 fn key_not_found(key: &str) -> SystemConfigStoreError {
