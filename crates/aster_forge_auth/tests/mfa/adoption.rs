@@ -206,8 +206,8 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let enrollment = stage(&db, &store, AccountId::new(12)).await;
     assert_eq!(enrollment.expires_at(), LATEST_STORABLE);
     clock.0.advance(chrono::TimeDelta::microseconds(1));
-    let error = committed!(store, &db, AccountId::new(13), |auth| store
-        .stage_totp_in(auth, "Aster", "alice"))
+    let error = enrol_committed!(store, &db, AccountId::new(13), |held| store
+        .stage_totp_in(held, "Aster", "alice"))
     .expect_err("one microsecond too late");
     assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     // A whole-second clock: the latest second to stage expires at 9999-12-31T23:59:59Z.
@@ -226,8 +226,8 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     );
     for too_late_or_early in [latest + 1, last_second + 1, -1] {
         clock.set(too_late_or_early);
-        let error = committed!(store, &db, AccountId::new(11), |auth| store
-            .stage_totp_in(auth, "Aster", "alice"))
+        let error = enrol_committed!(store, &db, AccountId::new(11), |held| store
+            .stage_totp_in(held, "Aster", "alice"))
         .expect_err("clock out of range");
         assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
     }
@@ -270,8 +270,8 @@ pub(super) async fn invalid_labels_write_nothing(backend: Backend) {
             MfaFieldProblem::TooLong { max_bytes: 255 },
         ),
     ] {
-        let error = committed!(store, &db, ALICE, |auth| store
-            .stage_totp_in(auth, issuer, label))
+        let error = enrol_committed!(store, &db, ALICE, |held| store
+            .stage_totp_in(held, issuer, label))
         .expect_err("invalid label");
         assert!(
             matches!(&error, MfaStoreError::InvalidEntry { field: f, problem: p } if *f == field && *p == problem),
@@ -290,8 +290,8 @@ pub(super) async fn invalid_labels_write_nothing(backend: Backend) {
         0,
         "no factor row a later enrolment could reuse"
     );
-    in_txn!(store, &db, ALICE, |auth| store.stage_totp_in(
-        auth,
+    enrol!(store, &db, ALICE, |held| store.stage_totp_in(
+        held,
         &"x".repeat(255),
         "alice"
     ))

@@ -178,14 +178,17 @@ pub(super) async fn deletes_replace_the_cascades(backend: Backend) {
     let accounts = accounts_of(&db).await;
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
         let held = hold(&accounts, auth, ALICE).await.advance::<Identity>();
-        store.delete_account_in(held.auth()).await
+        crate::external::store::delete_account_identities_in(held.auth())
+            .await
+            .map_err(ExternalAuthStoreError::Database)
     })
     .await;
     assert_eq!(removed.expect("delete account"), 2);
     assert_eq!(row_count(&db).await, 2);
     let removed: Outcome<u64> = with_transaction(&AuthConnection::new(&db), async |auth| {
-        let anonymous: AuthTxn<'_, Identity, NoAccount> = auth.advance();
-        store.delete_for_provider_in(&anonymous, GITHUB).await
+        store
+            .delete_for_provider_in(&auth.advance::<Identity>(), GITHUB)
+            .await
     })
     .await;
     assert_eq!(removed.expect("delete provider"), 1);

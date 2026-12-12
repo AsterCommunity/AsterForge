@@ -1,8 +1,9 @@
 //! [`ExternalIdentityStore`]: reads and deletes of linked external identities (public), and the
 //! kernel's link and sign-in (crate-private, in [`link`]).
 
+use crate::accounts::Held;
 use crate::stage::Identity;
-use crate::{AccountId, AuthTxn};
+use crate::{AccountId, AuthTxn, Precedes};
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::with_read_snapshot;
@@ -131,56 +132,41 @@ pub struct IdentityPage {
 /// it.
 ///
 /// Products read an account's identities ([`Self::list_for_account`], [`Self::find`]) and delete
-/// them ([`Self::unlink_in`], [`Self::delete_account_in`], [`Self::delete_for_provider_in`]).
+/// them ([`Self::unlink_in`]; a provider's through `ExternalFlows::delete_provider_in`).
 /// Linking and signing in happen only through this crate's sign-in kernel.
 ///
-/// There are no foreign keys to the product's accounts or providers: when the product deletes an
-/// account it calls [`Self::delete_account_in`], and when it deletes a provider
-/// [`Self::delete_for_provider_in`], in the transaction that deletes the product row, as its
-/// foreign-key cascades did. Login and pending flows of a deleted provider stay until they expire;
-/// the kernel refuses every step of a flow whose provider the product no longer resolves.
+/// There are no foreign keys to the product's accounts or providers: when an account's
+/// credentials go (a deletion, an unproven reset, an administrator's temporary password with
+/// `OtherWaysIn::Remove`), Forge deletes its identities in that step,
+/// before the product's `AccountHooks::remove_credentials_in`; a provider's when the product
+/// deletes it through `ExternalFlows::delete_provider_in`, after its own provider row, in that
+/// transaction, as its foreign-key cascades did. Login and pending
+/// flows of a deleted provider stay until they expire; the kernel refuses every step of a flow
+/// whose provider the product no longer resolves.
 ///
 /// It is a `ForgeStore` of the external auth domain: built only from a `ForgeReady` whose verified
 /// set contains its table (`aster_forge_auth::external::store::migrations()` extended). Every
-/// `*_in` call must get an [`AuthTxn`] from a transaction on that same database: the writes go to
-/// the transaction's database while the reads use the verified one.
+/// `*_in` call must get its transaction from that same database: the writes go to the
+/// transaction's database while the reads use the verified one.
 ///
 /// Its writes take the `Identity` stage of the lock order, the last one, so nothing locks after
-/// them; earlier stages don't compile (each `compile_fail` has a twin that compiles, so only the
-/// stage or the holder fails):
+/// them. The product hands over the witness as it holds it and the store moves to that stage
+/// itself (#704). An unlink needs the account the product locked (each `compile_fail` has a twin
+/// that compiles, so only the witness fails):
 ///
 /// ```compile_fail,E0308
-/// # use aster_forge_auth::{AuthTxn, stage::Flow};
+/// # use aster_forge_auth::{AuthTxn, stage::{NoAccount, Open}};
 /// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
-/// # async fn wrong_stage(store: &ExternalIdentityStore, flow: AuthTxn<'_, Flow>) {
-/// let _ = store.unlink_in(&flow, IdentityId::new(1)).await;
+/// # async fn anonymous(store: &ExternalIdentityStore, auth: AuthTxn<'_, Open, NoAccount>) {
+/// let _ = store.unlink_in(auth, IdentityId::new(1)).await;
 /// # }
 /// ```
 ///
 /// ```
-/// # use aster_forge_auth::{AuthTxn, stage::Identity};
+/// # use aster_forge_auth::accounts::Held;
 /// # use aster_forge_auth::external::store::{ExternalIdentityStore, IdentityId};
-/// # async fn right_stage(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity>) {
-/// let _ = store.unlink_in(&identity, IdentityId::new(1)).await;
-/// # }
-/// ```
-///
-/// An unlink or an account deletion needs the account held, so it is the account the
-/// product locked:
-///
-/// ```compile_fail,E0308
-/// # use aster_forge_auth::{AuthTxn, stage::{Identity, NoAccount}};
-/// # use aster_forge_auth::external::store::ExternalIdentityStore;
-/// # async fn anonymous(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity, NoAccount>) {
-/// let _ = store.delete_account_in(&identity).await;
-/// # }
-/// ```
-///
-/// ```
-/// # use aster_forge_auth::{AuthTxn, stage::Identity};
-/// # use aster_forge_auth::external::store::ExternalIdentityStore;
-/// # async fn held(store: &ExternalIdentityStore, identity: AuthTxn<'_, Identity>) {
-/// let _ = store.delete_account_in(&identity).await;
+/// # async fn held(store: &ExternalIdentityStore, held: Held<'_>) {
+/// let _ = store.unlink_in(held, IdentityId::new(1)).await;
 /// # }
 /// ```
 #[derive(Clone)]
@@ -292,19 +278,22 @@ impl ExternalIdentityStore {
         .await
     }
 
-    /// Unlinks the identity `identity` from the account the transaction holds. Returns whether
-    /// it was linked to that account; an identity of another account is left alone. Whether
-    /// the account keeps another way to sign in is the product's rule.
+    /// Unlinks the identity `identity` from the account `held` locks (as `lock_session` gives it:
+    /// Forge moves to the identity stage itself). Returns whether it was linked to that account;
+    /// an identity of another account is left alone. Whether the account keeps another way to
+    /// sign in is the product's rule.
     ///
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Database`]; return it from the transaction
     /// callback so the transaction rolls back.
-    pub async fn unlink_in(
+    pub async fn unlink_in<S: Precedes<Identity>>(
         &self,
-        txn: &AuthTxn<'_, Identity>,
+        held: Held<'_, S>,
         identity: IdentityId,
     ) -> Result<bool> {
+        let held = held.advance::<Identity>();
+        let txn = held.auth();
         #[expect(
             clippy::disallowed_methods,
             reason = "pending #543 PR3: one identity by id and account"
@@ -326,33 +315,9 @@ impl ExternalIdentityStore {
         Ok(unlinked)
     }
 
-    /// Deletes every identity of the account the transaction holds, for the product's account
-    /// deletion, in its transaction. Returns how many it deleted. (Pending sign-ins name no
-    /// account: nothing of them is the account's.)
-    ///
-    /// # Errors
-    ///
-    /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
-    pub async fn delete_account_in(&self, txn: &AuthTxn<'_, Identity>) -> Result<u64> {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: several rows: an account's identities"
-        )]
-        let removed = identity::Entity::delete_many()
-            .filter(identity::Column::AccountId.eq(txn.account().get()))
-            .exec(&txn.transaction())
-            .await
-            .map_err(database)?;
-        Ok(removed.rows_affected)
-    }
-
-    /// Deletes every identity linked through `provider`, for the product's provider deletion,
-    /// in its transaction (which holds no account). Returns how many it deleted.
-    ///
-    /// # Errors
-    ///
-    /// [`super::ExternalAuthStoreError::Database`]; return it from the callback.
-    pub async fn delete_for_provider_in<H>(
+    /// Deletes every identity linked through `provider`, after the product's provider row, for
+    /// `ExternalFlows::delete_provider_in` (which keeps that order). Returns how many it deleted.
+    pub(crate) async fn delete_for_provider_in<H>(
         &self,
         txn: &AuthTxn<'_, Identity, H>,
         provider: ProviderId,
@@ -368,4 +333,24 @@ impl ExternalIdentityStore {
             .map_err(database)?;
         Ok(removed.rows_affected)
     }
+}
+
+/// Deletes every identity of the account `txn` holds, at the identity stage: Forge's part of an
+/// account's credentials, which the account deletion, an unproven reset and an administrator's
+/// temporary password with `OtherWaysIn::Remove` remove before the
+/// product's `AccountHooks::remove_credentials_in` (O27). Pending sign-ins name no account:
+/// nothing of them is the account's.
+pub(crate) async fn delete_account_identities_in(
+    txn: &AuthTxn<'_, Identity>,
+) -> std::result::Result<u64, aster_forge_db::DbError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "pending #543 PR3: several rows: an account's identities"
+    )]
+    let removed = identity::Entity::delete_many()
+        .filter(identity::Column::AccountId.eq(txn.account().get()))
+        .exec(&txn.transaction())
+        .await
+        .map_err(aster_forge_db::DbError::from)?;
+    Ok(removed.rows_affected)
 }

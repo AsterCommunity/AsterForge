@@ -19,18 +19,17 @@ impl AccountHooks for Hooks {
 
     async fn lock_profile_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> Result<Option<()>, HookFailed> {
         self.0.profile_locks.fetch_add(1, Ordering::SeqCst);
         if self.0.profile_row_lock.load(Ordering::SeqCst) {
-            txn.transaction()
-                .execute_sql(&format!(
-                    "SELECT id FROM product_profiles WHERE id = {} FOR UPDATE",
-                    account.id().get()
-                ))
-                .await
-                .map_err(|_| HookFailed { retryable: false })?;
+            txn.execute_sql(&format!(
+                "SELECT id FROM product_profiles WHERE id = {} FOR UPDATE",
+                account.id().get()
+            ))
+            .await
+            .map_err(|_| HookFailed { retryable: false })?;
         }
         let gate = self.0.gate.lock().expect("gate").clone();
         if let Some(gate) = gate {
@@ -53,7 +52,7 @@ impl AccountHooks for Hooks {
 
     async fn admits_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         account: &Account,
         _profile: &(),
         _flow: MailFlow,
@@ -240,7 +239,7 @@ impl AccountHooks for Hooks {
     /// Refuses every new address while `refuse_address` is set.
     fn admits_new_address_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _address: &NormalizedEmail,
     ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
@@ -250,7 +249,7 @@ impl AccountHooks for Hooks {
     /// Whether the account is in `email_codes`.
     fn email_code_factor_in(
         &self,
-        _txn: &AuthTxn<'_, aster_forge_auth::stage::Flow>,
+        _txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<bool, HookFailed>> + Send {
         std::future::ready(Ok(self
@@ -264,7 +263,7 @@ impl AccountHooks for Hooks {
     /// Records the account a provider created, with the display name it reported.
     fn account_created_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         account: &Account,
         display_name: Option<&str>,
         _context: &&'static str,
@@ -280,7 +279,7 @@ impl AccountHooks for Hooks {
     /// Records the recovered account.
     fn account_recovered_in(
         &self,
-        _txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        _txn: TransactionRef<'_>,
         account: &Account,
         credentials_removed: bool,
     ) -> impl Future<Output = Result<(), HookFailed>> + Send {
@@ -295,7 +294,7 @@ impl AccountHooks for Hooks {
     /// Records the account: the test product has no credentials of its own.
     fn remove_credentials_in(
         &self,
-        _txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        _txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<(), HookFailed>> + Send {
         self.0
@@ -308,18 +307,17 @@ impl AccountHooks for Hooks {
 
     async fn account_deleted_in(
         &self,
-        txn: &AuthTxn<'_, aster_forge_auth::stage::Identity>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> Result<(), HookFailed> {
         self.0.deleted.lock().expect("deleted").push(account.id());
         if self.0.purge_table.load(Ordering::SeqCst) {
-            txn.transaction()
-                .execute_sql(&format!(
-                    "INSERT INTO product_purge_tasks (account_id) VALUES ({})",
-                    account.id().get()
-                ))
-                .await
-                .map_err(|_| HookFailed { retryable: false })?;
+            txn.execute_sql(&format!(
+                "INSERT INTO product_purge_tasks (account_id) VALUES ({})",
+                account.id().get()
+            ))
+            .await
+            .map_err(|_| HookFailed { retryable: false })?;
         }
         if self.0.fail_deletion.load(Ordering::SeqCst) {
             return Err(HookFailed { retryable: false });
@@ -331,7 +329,7 @@ impl AccountHooks for Hooks {
     /// it, to show the rollback, and a failing one fails.
     async fn remove_unactivated_in(
         &self,
-        txn: &AuthTxn<'_, AccountStage>,
+        txn: TransactionRef<'_>,
         account: &Account,
     ) -> Result<ExpiredRegistration, HookFailed> {
         if self
@@ -344,14 +342,13 @@ impl AccountHooks for Hooks {
             return Err(HookFailed { retryable: false });
         }
         if self.0.keep.lock().expect("keep").contains(&account.id()) {
-            txn.transaction()
-                .execute_sql(&format!(
-                    "UPDATE {ACCOUNTS_TABLE} SET must_change_password = NOT must_change_password \
+            txn.execute_sql(&format!(
+                "UPDATE {ACCOUNTS_TABLE} SET must_change_password = NOT must_change_password \
                      WHERE id = {}",
-                    account.id().get()
-                ))
-                .await
-                .map_err(|_| HookFailed { retryable: false })?;
+                account.id().get()
+            ))
+            .await
+            .map_err(|_| HookFailed { retryable: false })?;
             return Ok(ExpiredRegistration::Keep);
         }
         self.0.removed.lock().expect("removed").push(account.id());

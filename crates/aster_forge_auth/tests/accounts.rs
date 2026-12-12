@@ -31,7 +31,6 @@ use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
     FirstFactor, NoSecondFactors, PasskeyVerification, SecondFactorInput,
 };
-use aster_forge_auth::stage::Mfa;
 use aster_forge_auth::tokens::Restriction;
 use aster_forge_auth::{AccountId, AuthConnection, SessionId};
 use aster_forge_db::schema::{ForgeStore as _, SchemaGap, TableSpec};

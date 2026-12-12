@@ -210,9 +210,18 @@ impl<H: AccountHooks> Inner<H> {
                 let (auth, account) = (identity.auth(), identity.account());
                 match hook {
                     Hook::RemoveCredentials => {
-                        self.hooks.remove_credentials_in(auth, account).await
+                        // Forge's credentials of the account first: its external identities.
+                        #[cfg(feature = "external")]
+                        crate::external::store::delete_account_identities_in(auth).await?;
+                        self.hooks
+                            .remove_credentials_in(auth.transaction(), account)
+                            .await
                     }
-                    Hook::AccountDeleted => self.hooks.account_deleted_in(auth, account).await,
+                    Hook::AccountDeleted => {
+                        self.hooks
+                            .account_deleted_in(auth.transaction(), account)
+                            .await
+                    }
                 }
                 .map_err(FlowError::Hook)?;
             }

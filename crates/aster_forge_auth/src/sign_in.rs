@@ -20,11 +20,12 @@
 //! let SignInLock::Pending(pending) = accounts.lock_first_factor(txn, &first_factor).await? else {
 //!     return Ok(SignIn::Refused);
 //! };
-//! // The product's own flow row, if it has one, at the `Flow` stage, and whether email codes are a
-//! // second factor of the account (the product's hook answers; `false` without email codes):
-//! let pending = pending.advance::<Flow>();
+//! // The product's own rows of the sign-in, if any, under the account's lock
+//! // (`pending.auth().transaction()`), and whether email codes are a second factor of the account
+//! // (the product's hook answers; `false` without email codes). Forge moves the lock order on
+//! // itself: the product passes the sign-in as it holds it.
 //! let email_codes = flows.email_codes_in(&pending).await?;
-//! let signed_in = match mfa.second_factor_in(pending.advance(), input, &budget, &email_codes).await? {
+//! let signed_in = match mfa.second_factor_in(pending, input, &budget, &email_codes).await? {
 //!     SignInDecision::Completed(signed_in) => signed_in,
 //!     // A pending sign-in started: send its token in a `__Host-` cookie and ask for the code.
 //!     SignInDecision::SecondFactorNeeded(pending) => return Ok(SignIn::AskForTheCode(pending)),
@@ -48,7 +49,7 @@
 //! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
 //! let email_codes = flows.email_codes_in(&pending).await?;
 //! let decision = mfa
-//!     .second_factor_in(pending.advance(), SecondFactorInput::Totp(&code), &budget, &email_codes)
+//!     .second_factor_in(pending, SecondFactorInput::Totp(&code), &budget, &email_codes)
 //!     .await?;
 //! ```
 //!
@@ -90,14 +91,9 @@ pub use mfa::SignInDecision;
 /// feature `mfa`, or [`NoSecondFactors::sign_in`]), at the `Mfa` stage, with the purpose's input
 /// ([`SignInPurpose`]). Dropping it completes nothing.
 ///
-/// Between the two steps a product locks its own flow row at the `Flow` stage, where
-/// [`Self::auth`] gives the transaction; before it, there is none.
-///
-/// ```compile_fail,E0599
-/// # fn pending(pending: aster_forge_auth::sign_in::PendingSignIn<'_>) {
-/// let _ = pending.auth(); // no transaction before the `Flow` stage
-/// # }
-/// ```
+/// Between the two steps the product's own SQL (its flow or credential rows) runs under the
+/// account's lock, through [`Self::auth`]; the second-factor step takes the sign-in as the
+/// product holds it and moves the lock order on itself (#704).
 ///
 /// ```compile_fail,E0277
 /// # fn copied<T: Clone>(_: &T) {}
@@ -153,8 +149,16 @@ impl<'t, S, P> PendingSignIn<'t, S, P> {
         self.held.locked_at()
     }
 
-    /// Moves forward to stage `Next` of the lock order: `Flow` for the product's flow row,
-    /// `Mfa` for the second-factor step.
+    /// The witness, for the product's own SQL under the account's lock
+    /// ([`AuthTxn::transaction`]: its credential or flow rows, say).
+    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
+    pub const fn auth(&self) -> &AuthTxn<'t, S> {
+        self.held.auth()
+    }
+
+    /// Moves forward to stage `Next` of the lock order. For Forge's stores and their tests: no
+    /// product calls it (#704); the second-factor step and the email codes take the sign-in as
+    /// the product holds it.
     pub fn advance<Next>(self) -> PendingSignIn<'t, Next, P>
     where
         S: Precedes<Next>,
@@ -212,15 +216,6 @@ impl<'t, S, P> PendingSignIn<'t, S, P> {
     /// The account's lock: for a step that does not complete the sign-in (mailing its code).
     pub(crate) fn into_held(self) -> Held<'t, S> {
         self.held
-    }
-}
-
-impl<'t, P> PendingSignIn<'t, stage::Flow, P> {
-    /// The witness at the `Flow` stage, for the product's own flow row
-    /// ([`AuthTxn::transaction`]).
-    #[must_use = "the witness does nothing until a store method or `transaction()` uses it"]
-    pub const fn auth(&self) -> &AuthTxn<'t, stage::Flow> {
-        self.held.auth()
     }
 }
 
@@ -660,18 +655,24 @@ impl NoSecondFactors {
     ///
     /// [`AccountStoreError::Database`] when confirming in
     /// place could not write the sign-in time; return it so the transaction rolls back.
-    pub async fn sign_in<'t, P: SignInPurpose>(
+    pub fn sign_in<'t, S: Precedes<stage::Mfa>, P: SignInPurpose>(
         &self,
-        pending: PendingSignIn<'t, stage::Mfa, P>,
+        pending: PendingSignIn<'t, S, P>,
         input: P::Input<'_>,
-    ) -> Result<Option<P::Done<'t>>, AccountStoreError> {
-        match pending.plan(input) {
-            Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
-            Plan::Pending(_)
-            | Plan::Totp(_)
-            | Plan::RecoveryCode(_)
-            | Plan::EmailCode(_)
-            | Plan::Refuse => Ok(None),
+    ) -> impl std::future::Future<Output = Result<Option<P::Done<'t>>, AccountStoreError>> {
+        // Forge moves to its own stage: the product passes the sign-in as it holds it.
+        // Moving before the future is built keeps one copy of it in the future; an
+        // `async fn` would keep both, and this future nests in every sign-in handler.
+        let pending = pending.advance::<stage::Mfa>();
+        async move {
+            match pending.plan(input) {
+                Plan::Accept | Plan::UnlessTotp => Ok(Some(pending.complete().await?)),
+                Plan::Pending(_)
+                | Plan::Totp(_)
+                | Plan::RecoveryCode(_)
+                | Plan::EmailCode(_)
+                | Plan::Refuse => Ok(None),
+            }
         }
     }
 }

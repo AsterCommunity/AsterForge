@@ -7,6 +7,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogStore};
+use aster_forge_auth::AccountId;
 use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use aster_forge_auth::accounts::{Account, AdminActor};
 use aster_forge_auth::credentials::{
@@ -19,12 +20,10 @@ use aster_forge_auth::flows::{
     FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
-use aster_forge_auth::stage::{Account as AccountStage, Identity};
 use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
-use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_cache::{
     CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
     RedisEvictionPolicy,
@@ -60,7 +59,7 @@ impl AccountHooks for Product {
 
     fn lock_profile_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<Option<()>, NoMail>> + Send {
         std::future::ready(Ok(Some(())))
@@ -68,7 +67,7 @@ impl AccountHooks for Product {
 
     fn admits_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _profile: &(),
         _flow: MailFlow,
@@ -105,7 +104,7 @@ impl AccountHooks for Product {
 
     fn remove_unactivated_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<ExpiredRegistration, NoMail>> + Send {
         std::future::ready(Ok(ExpiredRegistration::Remove))
@@ -113,7 +112,7 @@ impl AccountHooks for Product {
 
     fn remove_credentials_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<(), NoMail>> + Send {
         std::future::ready(Ok(()))
@@ -121,7 +120,7 @@ impl AccountHooks for Product {
 
     fn account_deleted_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<(), NoMail>> + Send {
         std::future::ready(Ok(()))
@@ -129,7 +128,7 @@ impl AccountHooks for Product {
 
     fn admits_new_address_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _address: &NormalizedEmail,
     ) -> impl Future<Output = Result<bool, NoMail>> + Send {
@@ -138,7 +137,7 @@ impl AccountHooks for Product {
 
     fn account_recovered_in(
         &self,
-        _txn: &AuthTxn<'_, Identity>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _credentials_removed: bool,
     ) -> impl Future<Output = Result<(), NoMail>> + Send {
@@ -148,7 +147,7 @@ impl AccountHooks for Product {
     #[cfg(feature = "mfa")]
     fn email_code_factor_in(
         &self,
-        _txn: &AuthTxn<'_, aster_forge_auth::stage::Flow>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
     ) -> impl Future<Output = Result<bool, NoMail>> + Send {
         std::future::ready(Ok(false))
@@ -156,7 +155,7 @@ impl AccountHooks for Product {
 
     fn account_created_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
+        _txn: TransactionRef<'_>,
         _account: &Account,
         _display_name: Option<&str>,
         _context: &Request,
