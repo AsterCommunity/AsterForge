@@ -122,7 +122,7 @@ async fn ask(
 ) -> (MailStepRequest, Vec<CookieIntent>) {
     let answered = world
         .flows
-        .request_email_verification(link, cookies, "pia@mail.example", &"ask")
+        .request_email_verification(link, cookies, "pia@mail.example", &REQUEST, &"ask")
         .await
         .expect("ask");
     (answered.answer, answered.cookies)

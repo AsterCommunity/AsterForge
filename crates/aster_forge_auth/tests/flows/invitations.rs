@@ -40,7 +40,7 @@ async fn issue(
     let email = NormalizedEmail::parse(email).expect("address");
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         flows
-            .issue_invitation_in(auth, &Actor::Offline, &email, &"invite")
+            .issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite")
             .await
     })
     .await
@@ -114,7 +114,7 @@ async fn invitation_mails(world: &World) -> Vec<(String, String, bool)> {
             let payload: serde_json::Value = serde_json::from_str(&text(1)).expect("payload");
             (
                 text(0),
-                payload["link"].as_str().unwrap_or_default().to_owned(),
+                super::product_hooks::linked(&payload),
                 text(2) == "superseded",
             )
         })
@@ -555,7 +555,7 @@ async fn the_invitation_futures_fit_the_stack_budget() {
     let (flows, _worker) = world.flows();
     let email = NormalizedEmail::parse("sam@example.com").expect("address");
     let issue = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, &"invite");
+        let issue = flows.issue_invitation_in(auth, &Actor::Offline, &email, &REQUEST, &"invite");
         let size = std::mem::size_of_val(&issue);
         let InvitationIssue::Issued(_) = issue.await? else {
             panic!("issued");

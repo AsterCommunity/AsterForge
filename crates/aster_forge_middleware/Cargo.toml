@@ -128,6 +128,9 @@ shared-rate-limit-redis-tests = ["actix", "axum", "aster_forge_cache/redis"]
 [dev-dependencies]
 # `#[actix_web::test]` and the route macros; the library uses no actix-web macro.
 actix-web = { workspace = true, features = ["macros"] }
+# `IntoServiceFactory`: a test builds the app on a TLS listener's `AppConfig` (actix-web's own
+# version, already in the lock).
+actix-service.workspace = true
 # Tiers run on the cache's memory GCRA in the unit tests.
 aster_forge_cache = { workspace = true, features = ["memory"] }
 aster_forge_test = { workspace = true, features = ["redis"] }

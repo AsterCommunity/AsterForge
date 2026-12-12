@@ -9,7 +9,8 @@ use actix_web::{App, HttpResponse, test as actix_test, web};
 use aster_forge_cache::GcraLimitConfig;
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
-use aster_forge_utils::net::{ClientAddress, TrustedProxies};
+use aster_forge_utils::net::{ClientAddress, Scheme, TrustedProxies};
+use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 use axum::{
     Extension, Router, body::Body, extract::ConnectInfo, middleware, response::IntoResponse,
 };
@@ -20,6 +21,11 @@ use crate::rate_limit::{RateLimitRejection, RateLimitRejectionReason};
 
 fn trusted() -> TrustedProxies {
     TrustedProxies::parse(&["10.0.0.0/8", "2001:db8:ffff::/48"]).unwrap()
+}
+
+/// The axum middleware's configuration: [`trusted`], in front of a listener speaking `scheme`.
+fn client_address_config(scheme: Scheme) -> crate::client_ip::axum::ClientAddressConfig {
+    crate::client_ip::axum::ClientAddressConfig::new(trusted(), scheme)
 }
 
 /// One request's parts, built for both stacks.
@@ -164,7 +170,7 @@ async fn the_client_address_resolves_alike() {
             |Extension(client): Extension<ClientAddress>| async move { client.ip().to_string() },
         )
         .layer(middleware::from_fn_with_state(
-            trusted(),
+            client_address_config(Scheme::Http),
             crate::client_ip::axum::client_address,
         ));
     for (parts, expected) in cases {
@@ -213,6 +219,186 @@ async fn the_client_address_resolves_alike() {
     }
 }
 
+/// The configured origin the request's origin picks, on both stacks: the connection's scheme and
+/// `Host` from any peer, a trusted proxy's `X-Forwarded-Proto` / `X-Forwarded-Host` instead, and
+/// never a client's forwarded fields or forged `Host` (the first origin then). The test server
+/// speaks plain HTTP.
+#[actix_web::test]
+async fn the_request_origin_resolves_alike() {
+    const CLIENT: Option<&str> = Some("203.0.113.9:4000");
+    const PROXY: Option<&str> = Some("10.0.0.2:4000");
+    let cases: [(Parts, &str); 6] = [
+        // The connection's own scheme and host.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[("host", "lan.example.com")],
+            },
+            "http://lan.example.com",
+        ),
+        // A forged `Host` names no configured origin: the first.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[("host", "evil.example")],
+            },
+            "http://lan.example.com",
+        ),
+        // A client's forwarded fields are ignored.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[
+                    ("host", "evil.example"),
+                    ("x-forwarded-proto", "https"),
+                    ("x-forwarded-host", "drive.example.com"),
+                ],
+            },
+            "http://lan.example.com",
+        ),
+        // The scheme is the connection's: plain HTTP to the HTTPS origin's host is not it.
+        (
+            Parts {
+                peer: CLIENT,
+                headers: &[("host", "drive.example.com")],
+            },
+            "http://lan.example.com",
+        ),
+        // A trusted proxy's last forwarded fields name the origin, a default port dropped.
+        (
+            Parts {
+                peer: PROXY,
+                headers: &[
+                    ("host", "backend:8080"),
+                    ("x-forwarded-proto", "https"),
+                    ("x-forwarded-host", "evil.example"),
+                    ("x-forwarded-host", "drive.example.com:443"),
+                ],
+            },
+            "https://drive.example.com",
+        ),
+        // A trusted proxy forwarding plain HTTP: not the HTTPS origin.
+        (
+            Parts {
+                peer: PROXY,
+                headers: &[
+                    ("x-forwarded-proto", "http"),
+                    ("x-forwarded-host", "drive.example.com"),
+                ],
+            },
+            "http://lan.example.com",
+        ),
+    ];
+    let pick = |origin: &RequestOrigin| {
+        let origins: PublicSiteOrigins =
+            r#"["http://lan.example.com", "https://drive.example.com"]"#
+                .parse()
+                .unwrap();
+        origins
+            .for_request(origin)
+            .map(|origin| origin.as_str().to_owned())
+            .unwrap_or_default()
+    };
+    let actix = actix_test::init_service(
+        App::new()
+            .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+                trusted(),
+            ))
+            .default_service(web::to(
+                move |origin: web::ReqData<RequestOrigin>| async move {
+                    HttpResponse::Ok().body(pick(&origin))
+                },
+            )),
+    )
+    .await;
+    let axum = Router::new()
+        .fallback(move |Extension(origin): Extension<RequestOrigin>| async move { pick(&origin) })
+        .layer(middleware::from_fn_with_state(
+            client_address_config(Scheme::Http),
+            crate::client_ip::axum::client_address,
+        ));
+    for (parts, expected) in cases {
+        let left = actix_test::call_service(&actix, actix_request(parts).to_request()).await;
+        let right = axum.clone().oneshot(axum_request(parts)).await.unwrap();
+        let left = actix_test::read_body(left).await;
+        let right = axum::body::to_bytes(right.into_body(), 1024).await.unwrap();
+        assert_eq!(left, expected.as_bytes(), "actix {parts:?}");
+        assert_eq!(right, expected.as_bytes(), "axum {parts:?}");
+    }
+}
+
+/// The listener's scheme names the origin on both stacks: on a TLS listener (actix: an app
+/// config that is secure, as `bind_rustls` builds it; axum: `Scheme::Https` in the
+/// configuration) the same origin-form request picks the `https` origin, and an absolute-form
+/// `http://` URI does not change it.
+#[actix_web::test]
+async fn the_listeners_scheme_names_the_origin_alike() {
+    use actix_service::IntoServiceFactory as _;
+    use actix_web::dev::{AppConfig, ServiceFactory as _};
+    let origins: PublicSiteOrigins = r#"["http://drive.example.com", "https://drive.example.com"]"#
+        .parse()
+        .unwrap();
+    let pick = move |origin: &RequestOrigin| {
+        origins
+            .for_request(origin)
+            .map(|origin| origin.as_str().to_owned())
+            .unwrap_or_default()
+    };
+    let (actix_pick, axum_pick) = (pick.clone(), pick);
+    // The app config a TLS listener gives the app (actix-web's own test constructor, which
+    // `actix-test` uses; there is no other way to build a secure one).
+    let secure = AppConfig::__priv_test_new(
+        true,
+        "drive.example.com".to_owned(),
+        "127.0.0.1:443".parse().unwrap(),
+    );
+    let actix = App::new()
+        .wrap(crate::client_ip::actix::ClientAddressMiddleware::new(
+            trusted(),
+        ))
+        .default_service(web::to(move |origin: web::ReqData<RequestOrigin>| {
+            let picked = actix_pick(&origin);
+            async move { HttpResponse::Ok().body(picked) }
+        }))
+        .into_factory()
+        .new_service(secure)
+        .await
+        .unwrap();
+    let axum = Router::new()
+        .fallback(
+            move |Extension(origin): Extension<RequestOrigin>| async move { axum_pick(&origin) },
+        )
+        .layer(middleware::from_fn_with_state(
+            client_address_config(Scheme::Https),
+            crate::client_ip::axum::client_address,
+        ));
+    let parts = Parts {
+        peer: Some("203.0.113.9:4000"),
+        headers: &[("host", "drive.example.com")],
+    };
+    for request in [
+        actix_request(parts).to_request(),
+        actix_request(parts)
+            .uri("http://drive.example.com/")
+            .to_request(),
+    ] {
+        let left = actix_test::call_service(&actix, request).await;
+        assert_eq!(
+            actix_test::read_body(left).await,
+            "https://drive.example.com"
+        );
+    }
+    let mut absolute = axum_request(parts);
+    *absolute.uri_mut() = "http://drive.example.com/".parse().unwrap();
+    for request in [axum_request(parts), absolute] {
+        let right = axum.clone().oneshot(request).await.unwrap();
+        assert_eq!(
+            axum::body::to_bytes(right.into_body(), 1024).await.unwrap(),
+            "https://drive.example.com"
+        );
+    }
+}
+
 /// A forwarded field that is not visible ASCII (here `0xff`) makes the chain untrustworthy on
 /// both stacks: the client is the trusted peer.
 #[actix_web::test]
@@ -232,7 +418,7 @@ async fn a_non_ascii_forwarded_field_falls_back_to_the_peer_alike() {
             |Extension(client): Extension<ClientAddress>| async move { client.ip().to_string() },
         )
         .layer(middleware::from_fn_with_state(
-            trusted(),
+            client_address_config(Scheme::Http),
             crate::client_ip::axum::client_address,
         ));
     let raw = actix_web::http::header::HeaderValue::from_bytes(b"203.0.113.10, \xff").unwrap();
@@ -387,7 +573,7 @@ async fn ip_rate_limits_key_and_reject_alike() {
             crate::rate_limit::axum::ip_rate_limit,
         ))
         .layer(middleware::from_fn_with_state(
-            trusted(),
+            client_address_config(Scheme::Http),
             crate::client_ip::axum::client_address,
         ));
     for (parts, expected) in [
