@@ -518,7 +518,6 @@ async fn key_debug_and_cache_keys_hide_identifier_and_source() {
         store.counter_key(&key, 1),
         store.deadline_key(&key),
         store.attempts_key(&alice_digest),
-        store.empty_marker_key(&alice_digest),
     ] {
         assert!(cache_key.starts_with("com.example.ns:"));
         assert!(!cache_key.contains("alice") && !cache_key.contains("198.51"));

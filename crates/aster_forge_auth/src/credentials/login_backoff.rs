@@ -3,7 +3,7 @@
 
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use aster_forge_cache::{CacheBackend, GcraDecision, GcraFallback, GcraLimitConfig, GcraLimiter};
@@ -269,9 +269,9 @@ pub enum LoginBackoffDecision {
 /// password sign-in under this identifier refused for as long as they keep the bucket empty; each
 /// refused attempt waits at most one refill interval. The owner still has the other identifier
 /// (username or address), passkeys, external sign-in and the sessions already open. See #745 for
-/// network ranges that skip the bucket. The first time an identifier's
-/// bucket runs empty within a window is logged at WARN (never the identifier), so such a lockout
-/// is visible. On a shared Redis every instance takes from one bucket; on the memory backend each
+/// network ranges that skip the bucket. Empty buckets are logged at WARN at most once a minute
+/// per process, with the refusals counted since the last WARN (never the identifier), so such a
+/// lockout is visible. On a shared Redis every instance takes from one bucket; on the memory backend each
 /// instance keeps its own, so N instances admit up to N times the burst and rate. While a shared
 /// Redis is unavailable the bucket's [`AttemptBucket::fallback`] decides; a cache that gives no
 /// decision (under [`GcraFallback::Refuse`], during an outage) refuses the attempt for one refill
@@ -321,6 +321,18 @@ pub struct LoginBackoff {
     pre_epoch_warned: Arc<AtomicBool>,
     /// Whether the attempt bucket is giving no decision (clones share it).
     bucket_edge: Arc<FailureEdge>,
+    /// Bucket-empty refusals and their rate-limited WARN (clones share it).
+    empty_buckets: Arc<EmptyBuckets>,
+}
+
+/// At most one WARN about empty attempt buckets per process in this many seconds.
+const EMPTY_BUCKET_WARN_INTERVAL_SECS: u64 = 60;
+
+/// Bucket-empty refusals since the last WARN, and the Unix second the next WARN may be logged.
+#[derive(Default)]
+struct EmptyBuckets {
+    refusals: AtomicU64,
+    next_warn_at: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -358,6 +370,7 @@ impl LoginBackoff {
             }),
             pre_epoch_warned: Arc::default(),
             bucket_edge: Arc::default(),
+            empty_buckets: Arc::default(),
         }
     }
 
@@ -369,6 +382,7 @@ impl LoginBackoff {
             store: None,
             pre_epoch_warned: Arc::default(),
             bucket_edge: Arc::default(),
+            empty_buckets: Arc::default(),
         }
     }
 
@@ -519,9 +533,8 @@ impl LoginBackoff {
     /// gave no decision (then one refill interval). `None` admits the attempt, as does a disabled
     /// backoff.
     ///
-    /// The first time an identifier's bucket runs empty within a backoff window it is logged at
-    /// WARN (once per identifier and window across the instances sharing the cache, never the
-    /// identifier itself), so a distributed lockout is visible; repeats are DEBUG.
+    /// An empty bucket is reported by [`report_empty_bucket`](Self::report_empty_bucket): a WARN
+    /// at most once a minute, so a distributed lockout is visible.
     pub(crate) async fn take_account_attempt<I: CredentialIdentifier>(
         &self,
         identifier: &I,
@@ -542,7 +555,7 @@ impl LoginBackoff {
             }
             Ok(GcraDecision::Limited { retry_after }) => {
                 self.bucket_decides();
-                self.report_empty_bucket(store, &digest, retry_after).await;
+                self.report_empty_bucket(store, retry_after);
                 retry_after
             }
             // A full bucket map refuses a new bucket; the cache logs and counts it.
@@ -574,26 +587,38 @@ impl LoginBackoff {
         }
     }
 
-    /// Logs an empty bucket at WARN once per identifier and backoff window (a marker claimed in
-    /// the cache, so instances sharing it warn once between them), at DEBUG otherwise.
-    async fn report_empty_bucket(&self, store: &Store, digest: &str, retry_after: Duration) {
-        let retry_after_ms =
-            aster_forge_utils::numbers::duration_to_u64_millis_saturating(retry_after);
-        let marker = store
-            .cache
-            .set_bytes_if_absent(
-                &store.empty_marker_key(digest),
-                Vec::new(),
-                Some(store.policy.window_seconds()),
-            )
-            .await;
-        if marker == aster_forge_cache::SetIfAbsent::Claimed {
+    /// Logs a bucket-empty refusal: at WARN at most once a minute per process (clones share it),
+    /// with the refusals counted since the last WARN, at DEBUG otherwise. It names no
+    /// identifier and writes nothing to the cache, so an attack cannot make it cost more.
+    fn report_empty_bucket(&self, store: &Store, retry_after: Duration) {
+        let report = &self.empty_buckets;
+        report.refusals.fetch_add(1, Ordering::Relaxed);
+        let now = crate::shared::time::unix_seconds(&*store.clock)
+            .ok()
+            .and_then(|seconds| u64::try_from(seconds).ok());
+        let due = report.next_warn_at.load(Ordering::Relaxed);
+        let warn_now = now.is_some_and(|now| {
+            now >= due
+                && report
+                    .next_warn_at
+                    .compare_exchange(
+                        due,
+                        now.saturating_add(EMPTY_BUCKET_WARN_INTERVAL_SECS),
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    )
+                    .is_ok()
+        });
+        if warn_now {
+            let refusals = report.refusals.swap(0, Ordering::Relaxed);
             aster_forge_logging::warn!(
-                retry_after_ms,
-                "an identifier's login attempt bucket is empty: attempts from many sources, \
-                 a distributed guess or lockout"
+                refusals,
+                "login attempt buckets ran empty: many attempts on one identifier, a distributed \
+                 guess or lockout"
             );
         } else {
+            let retry_after_ms =
+                aster_forge_utils::numbers::duration_to_u64_millis_saturating(retry_after);
             aster_forge_logging::debug!(retry_after_ms, "login attempt bucket is empty");
         }
     }
@@ -645,11 +670,6 @@ impl Store {
     /// so every source shares it, and the identifier never reaches the cache in clear text.
     fn attempts_key(&self, digest: &str) -> String {
         format!("{}:{digest}:attempts", self.namespace)
-    }
-
-    /// The marker that the identifier's empty bucket was already reported at WARN.
-    fn empty_marker_key(&self, digest: &str) -> String {
-        format!("{}:{digest}:empty-reported", self.namespace)
     }
 }
 

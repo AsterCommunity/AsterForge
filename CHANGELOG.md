@@ -2065,7 +2065,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   hash, whatever the attempt's result, so every local password entry bounds guessing one account
   from many sources. An empty bucket answers the existing `CredentialOutcome::Backoff {
   retry_after_seconds }` (429), recording nothing; the DEBUG event says which limit answered
-  (`cause`), and an identifier's bucket running empty logs one WARN per window. Many sources
+  (`cause`), and empty buckets log at most one WARN a minute per process, with a count. Many sources
   together can keep an identifier's password sign-in refused while an attack lasts; that is
   accepted (O65, #745 for trusted ranges). `LoginBackoff::new(cache, limiter, namespace, policy,
   clock)` takes the product's one `GcraLimiter` (on the same cache).

@@ -1,6 +1,6 @@
 //! The login backoff's log levels (#294): a broken clock warns once per backoff, its clones
 //! included, a failure the cache cannot count is DEBUG, an attempt bucket without decisions is
-//! edge-triggered, and an empty bucket warns once per identifier.
+//! edge-triggered, and empty buckets warn at most once a minute with a count.
 
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
@@ -74,8 +74,9 @@ fn two_per_ten_seconds() -> LoginBackoffPolicy {
     .unwrap()
 }
 
-/// A backoff whose attempt buckets live on a memory limiter reading `limiter_clock`.
-async fn backoff_on(limiter_clock: &ManualClock) -> LoginBackoff {
+/// A backoff whose attempt buckets live on a memory limiter reading `limiter_clock`, and that
+/// reads `clock` itself.
+async fn backoff_on(limiter_clock: &ManualClock, clock: &ManualClock) -> LoginBackoff {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
     LoginBackoff::new(
         Arc::clone(&cache),
@@ -88,7 +89,7 @@ async fn backoff_on(limiter_clock: &ManualClock) -> LoginBackoff {
         .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         two_per_ten_seconds(),
-        Arc::new(ManualClock::new(in_range())),
+        Arc::new(clock.clone()),
     )
 }
 
@@ -106,7 +107,7 @@ fn identifier(name: &str) -> LoginIdentifier {
 #[tokio::test]
 async fn a_bucket_without_decisions_warns_once_then_reports_its_recovery() {
     let limiter_clock = ManualClock::new(in_range());
-    let backoff = backoff_on(&limiter_clock).await;
+    let backoff = backoff_on(&limiter_clock, &ManualClock::new(in_range())).await;
     let canary = identifier("canary");
     for _ in 0..2 {
         assert_eq!(backoff.take_account_attempt(&canary).await, None);
@@ -143,11 +144,12 @@ async fn a_bucket_without_decisions_warns_once_then_reports_its_recovery() {
     assert!(!logs.text().contains("canary"), "{}", logs.text());
 }
 
-/// An identifier's bucket running empty warns once per identifier and window, never naming the
-/// identifier; repeats are DEBUG.
+/// Empty buckets warn at most once a minute per process, with the refusals counted since the
+/// last WARN, whichever identifiers ran empty; they never name one.
 #[tokio::test]
-async fn an_empty_bucket_warns_once_per_identifier() {
-    let backoff = backoff_on(&ManualClock::new(in_range())).await;
+async fn empty_buckets_warn_at_most_once_a_minute_with_a_count() {
+    let clock = ManualClock::new(in_range());
+    let backoff = backoff_on(&ManualClock::new(in_range()), &clock).await;
     let logs = CapturedLogs::new();
     logs.capture_future(async {
         for name in ["canary", "sparrow"] {
@@ -159,19 +161,41 @@ async fn an_empty_bucket_warns_once_per_identifier() {
                 assert_eq!(backoff.take_account_attempt(&identifier).await, Some(10));
             }
         }
+        // 59 seconds on: still inside the minute.
+        clock.set(in_range() + chrono::TimeDelta::seconds(59));
+        assert_eq!(
+            backoff
+                .clone()
+                .take_account_attempt(&identifier("canary"))
+                .await,
+            Some(10)
+        );
+        clock.set(in_range() + chrono::TimeDelta::seconds(60));
+        assert_eq!(
+            backoff.take_account_attempt(&identifier("canary")).await,
+            Some(10)
+        );
     })
     .await;
 
     // The cache's own TRACE events aside.
-    let levels: Vec<_> = logs
+    let events: Vec<_> = logs
         .events()
-        .iter()
-        .map(|event| event.level)
-        .filter(|level| *level != Level::Trace)
+        .into_iter()
+        .filter(|event| event.level != Level::Trace)
+        .map(|event| (event.level, event.field("refusals").map(str::to_owned)))
         .collect();
+    let debug = (Level::Debug, None);
     assert_eq!(
-        levels,
-        [Level::Warn, Level::Debug, Level::Warn, Level::Debug]
+        events,
+        [
+            (Level::Warn, Some("1".to_owned())),
+            debug.clone(),
+            debug.clone(),
+            debug.clone(),
+            debug,
+            (Level::Warn, Some("5".to_owned())),
+        ]
     );
     let text = logs.text();
     assert!(
