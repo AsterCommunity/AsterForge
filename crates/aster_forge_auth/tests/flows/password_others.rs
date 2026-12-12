@@ -118,7 +118,14 @@ async fn waiting(world: &World, id: i64) -> PendingToken {
 #[cfg(feature = "mfa")]
 /// Whether the waiting sign-in `token` may still continue.
 async fn continues(world: &World, sessions: &Sessions, token: &PendingToken) -> bool {
-    let Some(found) = sessions.find_pending(token.token()).await.expect("lookup") else {
+    let Some(found) = sessions
+        .find_pending(CookieHeaders::new(
+            &[pending_header(token).as_str()],
+            CookieTransport::Https,
+        ))
+        .await
+        .expect("lookup")
+    else {
         return false;
     };
     let accounts = world.accounts.clone();

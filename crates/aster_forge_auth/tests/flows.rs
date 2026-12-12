@@ -33,6 +33,8 @@ mod database_support;
 use aster_forge_auth::accounts::lifecycle::{
     AccountEvent, AdminAction, AdminChange, ExpiredRegistration, PasswordChangeDue, Permission,
 };
+#[cfg(feature = "mfa")]
+use aster_forge_auth::cookies::{CookieHeaders, CookieTransport};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -963,3 +965,15 @@ mod stack;
 mod unactivated;
 #[path = "flows/worker.rs"]
 mod worker;
+
+/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
+/// and valued as Forge set it.
+#[cfg(feature = "mfa")]
+fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
+    let set = CookieTransport::Https.render(&pending.cookie());
+    set.as_str()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
+}

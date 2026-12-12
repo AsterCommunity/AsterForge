@@ -343,7 +343,6 @@ let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's
 
 - `parse_url`
 - `has_http_scheme`
-- `is_https_or_loopback_http`
 - `normalize_http_base_url`
 - `normalize_origin(origin, OriginWildcard::{Allowed, Refused})`
 - `PublicSiteOrigins`（#512），`PublicSiteOrigins::for_request(RequestOrigin) -> Option<PublicOrigin>`（#737）

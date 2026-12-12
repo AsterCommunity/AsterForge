@@ -31,17 +31,22 @@ fn scopes_are_deduplicated_and_oidc_scopes_include_openid() {
 }
 
 #[test]
-fn icon_url_allows_root_relative_and_https_or_loopback_http() {
+fn icon_url_allows_root_relative_and_http_or_https() {
     assert_eq!(
         normalize_icon_url_input(Some("/assets/icon.svg".to_string()), 2048).unwrap(),
         Some("/assets/icon.svg".to_string())
     );
+    // Plain http is the operator's choice: a LAN host as well as localhost.
     assert!(normalize_icon_url_input(Some("http://localhost/icon.svg".to_string()), 2048).is_ok());
     assert!(
-        normalize_icon_url_input(Some("//cdn.example.com/icon.svg".to_string()), 2048).is_err()
+        normalize_icon_url_input(Some("http://192.168.1.10/icon.svg".to_string()), 2048).is_ok()
     );
     assert!(
-        normalize_icon_url_input(Some("http://example.com/icon.svg".to_string()), 2048).is_err()
+        normalize_icon_url_input(Some("https://cdn.example.com/icon.svg".to_string()), 2048)
+            .is_ok()
+    );
+    assert!(
+        normalize_icon_url_input(Some("//cdn.example.com/icon.svg".to_string()), 2048).is_err()
     );
 }
 
@@ -185,10 +190,10 @@ fn text_refusals_name_the_field_and_the_rule() {
 fn url_and_path_refusals_name_the_field_and_the_rule() {
     assert_eq!(
         refusal(normalize_icon_url_input(
-            Some("http://example.com/icon.svg".to_string()),
+            Some("ftp://example.com/icon.svg".to_string()),
             2048
         )),
-        ("icon_url", Problem::NotPathOrHttps)
+        ("icon_url", Problem::NotPathOrHttpUrl)
     );
     assert_eq!(
         refusal(normalize_icon_url_input(Some("a b".to_string()), 2048)),
@@ -221,12 +226,23 @@ fn url_and_path_refusals_name_the_field_and_the_rule() {
     );
     assert_eq!(
         refusal(normalize_manual_endpoint_input(
-            Some("http://id.example.com/token".to_string()),
+            Some("ftp://id.example.com/token".to_string()),
             "token_url",
             EndpointRequirement::Optional,
             2048
         )),
-        ("token_url", Problem::NotHttps)
+        ("token_url", Problem::NotHttpScheme)
+    );
+    // Plain http is the operator's choice: a self-hosted provider on a LAN.
+    assert_eq!(
+        normalize_manual_endpoint_input(
+            Some("http://idp.lan/token".to_string()),
+            "token_url",
+            EndpointRequirement::Optional,
+            2048
+        )
+        .unwrap(),
+        Some("http://idp.lan/token".to_string())
     );
     assert_eq!(
         refusal(normalize_manual_endpoint_input(

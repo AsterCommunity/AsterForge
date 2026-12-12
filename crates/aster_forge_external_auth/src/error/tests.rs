@@ -20,8 +20,8 @@ fn invalid_input_names_the_field_and_the_rule() {
             "key must be 2 to 64 bytes",
         ),
         (
-            ExternalAuthError::invalid("issuer_url", ExternalAuthFieldProblem::NotHttps),
-            "issuer_url must use https, except on localhost",
+            ExternalAuthError::invalid("icon_url", ExternalAuthFieldProblem::NotPathOrHttpUrl),
+            "icon_url must be a root-relative path or an http or https URL",
         ),
         (
             ExternalAuthError::stored("pkce_verifier", ExternalAuthFieldProblem::Missing),

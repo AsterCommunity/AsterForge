@@ -28,6 +28,18 @@ enum Abort<E> {
     ProviderChanged,
     /// Another callback linked the identity meanwhile.
     IdentityTaken,
+    /// The sign-in would continue past the login flow's deadline
+    /// ([`ExternalRejection::LoginExpired`]).
+    LoginExpired,
+}
+
+impl<E> From<super::callback::Rollback<E>> for Abort<E> {
+    fn from(rollback: super::callback::Rollback<E>) -> Self {
+        match rollback {
+            super::callback::Rollback::Failed(error) => Self::Failed(error),
+            super::callback::Rollback::LoginExpired => Self::LoginExpired,
+        }
+    }
 }
 
 impl<E> From<ExternalFlowError<E>> for Abort<E> {
@@ -54,6 +66,7 @@ impl<E> std::fmt::Display for Abort<E> {
             Self::Failed(_) => "the external account creation failed",
             Self::ProviderChanged => "the provider changed during the sign-in",
             Self::IdentityTaken => "the identity was linked meanwhile",
+            Self::LoginExpired => "the callback came after the login flow's deadline",
         })
     }
 }
@@ -86,7 +99,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             |Attempt { txn, .. }| Box::pin(self.create_in(txn, flow, claims, evidence, context)),
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
-                Abort::ProviderChanged | Abort::IdentityTaken => false,
+                Abort::ProviderChanged | Abort::IdentityTaken | Abort::LoginExpired => false,
             },
         )
         .await;
@@ -94,6 +107,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Ok(answer) => Ok(answer),
             Err(Abort::ProviderChanged) => {
                 Ok(ExternalSignIn::Rejected(ExternalRejection::ProviderChanged))
+            }
+            Err(Abort::LoginExpired) => {
+                Ok(ExternalSignIn::Rejected(ExternalRejection::LoginExpired))
             }
             Err(Abort::IdentityTaken) => {
                 // Another callback created the account and linked the identity: sign in through it.

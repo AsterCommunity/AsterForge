@@ -12,8 +12,9 @@ use aster_forge_validation::email::NormalizedEmail;
 use super::callback::PendingLink;
 use super::start::BrowserProofs;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
+use crate::cookies::{Answered, CookieHeaders, CookieIntent};
 use crate::external::store::ProviderId;
-use crate::external::store::flows::{FlowHash, PendingFlow};
+use crate::external::store::flows::{BrowserBinding, FlowHash, PendingFlow};
 use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
 
 /// What the link page shows: nothing preselected (m18, m19).
@@ -119,8 +120,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         by: &SessionProof,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
+        cookies: CookieHeaders<'_>,
     ) -> Result<Option<LinkDescription>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
         let accounts = self.accounts.account_store();
         let hooks = self.accounts.hooks();
@@ -184,9 +186,10 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         by: &SessionProof,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
+        cookies: CookieHeaders<'_>,
         context: &H::Context,
-    ) -> Result<LinkCompletion, ExternalFlowError<H::Error>> {
+    ) -> Result<Answered<LinkCompletion>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
         let hooks = self.accounts.hooks();
         let linked = with_transaction_retrying(
@@ -199,36 +202,41 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             },
         )
         .await;
-        match linked {
-            Ok(LinkCompletion::Linked) => {
+        // The cookie clears when the flow is consumed (by the committed link, from its own row) or
+        // over; a rolled-back refusal leaves the flow live, and its cookie.
+        let (answer, cookies) = match linked {
+            Ok(Some(consumed)) => {
                 self.accounts.mail_wakeup().notify();
-                Ok(LinkCompletion::Linked)
+                (LinkCompletion::Linked, browser.clear_of(&consumed))
             }
-            Ok(answer) => Ok(answer),
-            Err(Abort::NotLinked(NotLinked::Expired)) => {
-                self.already_linked(by, &flow_hash, browser).await
-            }
-            Err(Abort::NotLinked(why)) => Ok(LinkCompletion::NotLinked(why)),
-            Err(Abort::Failed(error)) => Err(error),
-        }
+            Ok(None) => (LinkCompletion::SignInAgain, None),
+            Err(Abort::NotLinked(NotLinked::Expired)) => (
+                self.already_linked(by, &flow_hash, browser).await?,
+                self.clear_ended(&flow_hash, browser).await?,
+            ),
+            Err(Abort::NotLinked(why)) => (LinkCompletion::NotLinked(why), None),
+            Err(Abort::Failed(error)) => return Err(error),
+        };
+        Ok(Answered::new(answer, cookies.into_iter().collect()))
     }
 
-    /// The link's transaction.
+    /// The link's transaction: the binding of the flow it consumed, linked; `None` for "sign in
+    /// again" (the session, not the flow).
     async fn link_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
         by: &SessionProof,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
         context: &H::Context,
-    ) -> Result<LinkCompletion, Abort<H::Error>> {
+    ) -> Result<Option<BrowserBinding>, Abort<H::Error>> {
         let SessionLock::Held(held) = self
             .accounts
             .account_store()
             .lock_session(auth, by, Recency::Recent)
             .await?
         else {
-            return Ok(LinkCompletion::SignInAgain);
+            return Ok(None);
         };
         // The sign-in admission: `lock_session` holds only an account that may sign in
         // (active, not awaiting activation or a claim) at its current session version.
@@ -237,12 +245,12 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let Some(flow) = self.live_flow_in(held.auth(), flow_hash, browser).await? else {
             return Err(Abort::NotLinked(NotLinked::Expired));
         };
-        if !self
+        let Some(consumed) = self
             .consume_flow_in(held.auth(), flow_hash, browser)
             .await?
-        {
+        else {
             return Err(Abort::NotLinked(NotLinked::Expired));
-        }
+        };
         let held = held.advance::<Provider>();
         let Some(policy) = self.policy_of(held.auth(), flow.provider).await? else {
             return Err(Abort::NotLinked(NotLinked::ProviderUnavailable));
@@ -269,7 +277,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         self.accounts
             .identity_linked_in(&held, &policy.display_name, external, context)
             .await?;
-        Ok(LinkCompletion::Linked)
+        Ok(Some(consumed))
     }
 
     /// Writes the identity of `flow` to the held account.
@@ -302,7 +310,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         by: &SessionProof,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
     ) -> Result<LinkCompletion, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
             if let Some(flow) = self.stores.flows.find_pending(flow_hash, &binding).await? {
@@ -331,11 +339,12 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     pub async fn decline_link(
         &self,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
-    ) -> Result<(), ExternalFlowError<H::Error>> {
+        cookies: CookieHeaders<'_>,
+    ) -> Result<Answered<()>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
         let hooks = self.accounts.hooks();
-        with_transaction_retrying(
+        let consumed = with_transaction_retrying(
             &AuthConnection::new(self.accounts.db()),
             &self.retry,
             |Attempt { txn, .. }| {
@@ -343,14 +352,40 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 Box::pin(async move {
                     self.consume_flow_in(&txn.advance::<Flow>(), flow_hash, browser)
                         .await
-                        .map(|_| ())
                 })
             },
             |error: &ExternalFlowError<H::Error>| {
                 error.is_retryable(|hook| hooks.is_retryable(hook))
             },
         )
-        .await
+        .await?;
+        // Consumed now: the binding from its own row. Nothing consumed: clear it if it is over.
+        let cookies = match consumed {
+            Some(binding) => browser.clear_of(&binding),
+            None => self.clear_ended(&flow_hash, browser).await?,
+        };
+        Ok(Answered::new((), cookies.into_iter().collect()))
+    }
+
+    /// The intent that clears the cookie of `browser` bound to the pending flow `flow_hash` when
+    /// nothing live is bound to it any more, by a plain read: only for an answer that committed
+    /// nothing, so a failed read loses nothing written.
+    pub(super) async fn clear_ended(
+        &self,
+        flow_hash: &FlowHash,
+        browser: &BrowserProofs<'_>,
+    ) -> Result<Option<CookieIntent>, ExternalFlowError<H::Error>> {
+        for binding in browser.bindings() {
+            if self
+                .stores
+                .flows
+                .pending_cookie_spent(flow_hash, &binding)
+                .await?
+            {
+                return Ok(browser.clear_of(&binding));
+            }
+        }
+        Ok(None)
     }
 
     /// The live flow `flow_hash` in one of `browser`'s cookies, locked.
@@ -358,7 +393,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
     ) -> Result<Option<PendingFlow>, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
             if let Some(flow) = self
