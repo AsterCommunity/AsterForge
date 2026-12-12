@@ -376,7 +376,7 @@ pub enum NewPasswordError {
 }
 
 #[cfg(feature = "accounts")]
-impl<P> CredentialVerifier<P> {
+impl<P: IdentifierParser> CredentialVerifier<P> {
     /// Checks a new password against the verifier's [`PasswordPolicy`] (Forge's floor, then the
     /// product's rule) and hashes it, as given,
     /// with the verifier's runtime, outside any lock: the account then signs in with exactly what

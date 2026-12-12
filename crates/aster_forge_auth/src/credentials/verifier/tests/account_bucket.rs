@@ -1,5 +1,10 @@
 //! The identifier's attempt bucket, shared by every source (#733).
 
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
+
 use std::num::NonZeroUsize;
 
 use aster_forge_logging::test_support::CapturedLogs;

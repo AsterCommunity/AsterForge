@@ -1,4 +1,10 @@
 //! Signed-wire, resource, namespace, time and redaction contracts; no wall-clock sleeps.
+
+#![expect(
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "test code: a panic fails the test"
+)]
 use crate::shared::*;
 use crate::tokens::*;
 use aster_forge_crypto::{HmacAlgorithm, hmac_sign};
