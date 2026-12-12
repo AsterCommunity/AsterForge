@@ -2216,13 +2216,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   new }, Change { target, change }, Delete { target }, ReleaseName { target }}`. It runs under the
   actor's lock and, for `Change`, `Delete` and `ReleaseName`, the target's; the transaction is
   for the product's own SQL only (a creation can't offer an `Account`-stage witness).
-  `AdminActor::{Account(AccountId), Offline}` replaces `Option<AccountId>` in the hook and in
-  `AdminHeld::actor()` / `DeletedAdminHeld::actor()`; `FlowAudit::actor()` stays
-  `Option<AccountId>`. **Creation is now asked** (47): `create_account_in` asks
+  `AdminActor::{Account(AccountId), Offline}` replaces `Option<AccountId>` in the hook;
+  `AdminHeld::actor()` is removed and `DeletedAdminHeld::actor()` is crate-private (no product
+  read them); `FlowAudit::actor()` stays `Option<AccountId>`. **Creation is now asked** (47): `create_account_in` asks
   `AdminRequest::Create` under the actor's lock, before the name is claimed; a refusal is the new
   `Created::Refused`, audited `AdministrationRefused(AdminAction::Create)`
   (`admin_created_refused`) with `AuditedAccount::NotCreated(&NewAccount)`, nothing else
-  written. `AuditedAccount::id()` and `public_id()` return `Option` (`None` for `NotCreated`).
+  written; the audit survives only if the product commits (commit, then answer `403`).
+  `AuditedAccount::id()` returns `Option` (`None` for `NotCreated`); `AuditedAccount::public_id()`
+  is removed (no product read it).
   The creation is audited `Administered(AdminAction::Create)` (`admin_created`, as before);
   `AccountEvent::CreatedByAdministrator` (#709, unreleased) is removed. `AdminAction::ALL` has
   13. Product adoption: fold the three hooks into one `match`, take `TransactionRef` (read
