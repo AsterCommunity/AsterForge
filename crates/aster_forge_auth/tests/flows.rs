@@ -918,6 +918,9 @@ mod admin;
 mod admin_batch;
 #[path = "flows/contract.rs"]
 mod contract;
+#[cfg(feature = "mfa")]
+#[path = "flows/cookies.rs"]
+mod cookies;
 #[path = "flows/creation.rs"]
 mod creation;
 #[path = "flows/deletion.rs"]
@@ -931,6 +934,8 @@ mod email_change_more;
 #[cfg(feature = "mfa")]
 #[path = "flows/email_codes.rs"]
 mod email_codes;
+#[cfg(feature = "mfa")]
+use cookies::{https, pending_header};
 #[path = "flows/events.rs"]
 mod events;
 use events::every_event;
@@ -968,35 +973,3 @@ mod unactivated;
 mod upkeep;
 #[path = "flows/worker.rs"]
 mod worker;
-
-/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
-/// and valued as Forge set it.
-#[cfg(feature = "mfa")]
-fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
-    let set = https().render(&pending.cookie());
-    set.as_str()
-        .split(';')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}
-
-/// Forge's own tests name their cookies with the prefix `aster-forge`, over HTTPS.
-#[cfg(feature = "mfa")]
-fn https() -> CookieTransport {
-    use aster_forge_utils::net::{OriginFields, Scheme, TrustedProxies};
-    let origin = TrustedProxies::default().request_origin(
-        std::net::IpAddr::V4(std::net::Ipv4Addr::new(192, 0, 2, 7)),
-        OriginFields {
-            scheme: Scheme::Https,
-            host: Some("forge.example.com"),
-            forwarded_proto: None,
-            forwarded_host: None,
-        },
-    );
-    CookieTransport::for_request(
-        &origin,
-        &aster_forge_utils::url::PublicSiteOrigins::default(),
-        aster_forge_auth::cookies::CookiePrefix::new("aster-forge").expect("a token"),
-    )
-}
