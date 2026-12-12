@@ -108,7 +108,7 @@ impl AuditLogSortValue {
 /// direction. A cursor is valid only for the order it was made in;
 /// [`AuditLogStore::find_with_filters_cursor`](super::AuditLogStore::find_with_filters_cursor)
 /// refuses it under another one. The store returns the next page's cursor
-/// ([`AuditLogPage::next_cursor`](super::AuditLogPage::next_cursor)); a product that sends it to
+/// (the page's `next_cursor`); a product that sends it to
 /// a client encodes the three fields and builds the cursor from them again when the client sends
 /// it back.
 #[derive(Debug, Clone, PartialEq, Eq)]

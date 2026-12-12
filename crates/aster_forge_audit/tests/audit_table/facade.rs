@@ -275,7 +275,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .await
         .expect("zero");
     assert_eq!(zero.items.len(), 1, "a zero limit is one");
-    assert!(zero.has_more());
+    assert!(zero.next_cursor.is_some());
     let many = accepted((0..201).map(|_| (request("bulk"), at(100, 0)))).await;
     store.create_many(many).await.expect("bulk");
     let capped = store
@@ -284,7 +284,7 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .expect("cap");
     assert_eq!(capped.items.len(), 200, "the limit is capped at 200");
     assert_eq!(capped.total, 211);
-    assert!(capped.has_more());
+    assert!(capped.next_cursor.is_some());
     db.close().await.expect("close");
     database.cleanup().await;
 }
