@@ -4,6 +4,9 @@
 use crate::accounts::Held;
 use crate::stage::Identity;
 use crate::{AccountId, AuthTxn, Precedes};
+use std::num::NonZeroU64;
+
+use aster_forge_api::CursorPage;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::with_read_snapshot;
@@ -111,18 +114,6 @@ pub struct IdentityCursor {
     pub id: IdentityId,
 }
 
-/// One page of an account's identities.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct IdentityPage {
-    /// The identities, oldest link first.
-    pub items: Vec<ExternalIdentity>,
-    /// Every identity of the account, read in the same snapshot as `items`; the cursor does not
-    /// change it.
-    pub total: u64,
-    /// Where the next page starts; `None` on the last page.
-    pub next_cursor: Option<IdentityCursor>,
-}
-
 /// The `aster_forge_external_auth_identities` table: which product account each external identity
 /// (namespace and subject) is linked to, and through which provider (feature `store`).
 ///
@@ -221,8 +212,8 @@ impl ExternalIdentityStore {
     /// One page of the account's identities, oldest link first, and how many it has, read in one
     /// snapshot: `limit` per page (below 1 is 1, above [`MAX_IDENTITY_PAGE`] is
     /// [`MAX_IDENTITY_PAGE`]), continuing strictly after `cursor` (the previous page's
-    /// [`IdentityPage::next_cursor`]). Stable while identities are linked and unlinked: each
-    /// identity appears on at most one page.
+    /// page's `next_cursor`). The total counts every identity of the account, whatever the cursor.
+    /// Stable while identities are linked and unlinked: each identity appears on at most one page.
     ///
     /// # Errors
     ///
@@ -232,14 +223,14 @@ impl ExternalIdentityStore {
         account: AccountId,
         limit: u64,
         cursor: Option<&IdentityCursor>,
-    ) -> Result<IdentityPage> {
-        let limit = limit.clamp(1, MAX_IDENTITY_PAGE);
+    ) -> Result<CursorPage<ExternalIdentity, IdentityCursor>> {
+        let limit = NonZeroU64::new(limit.clamp(1, MAX_IDENTITY_PAGE)).unwrap_or(NonZeroU64::MIN);
         let of_account =
             || identity::Entity::find().filter(identity::Column::AccountId.eq(account.get()));
         let mut page = of_account()
             .order_by_asc(identity::Column::CreatedAt)
             .order_by_asc(identity::Column::Id)
-            .limit(limit.saturating_add(1));
+            .limit(limit.get().saturating_add(1));
         if let Some(cursor) = cursor {
             page = page.filter(
                 Condition::any()
@@ -256,24 +247,19 @@ impl ExternalIdentityStore {
             let total = count.count(snapshot).await.map_err(database)?;
             // Test hook: a link committed here must not reach the page read below.
             aster_forge_db::pause_point!("external_auth_identities.list.counted");
-            let mut items: Vec<ExternalIdentity> = page
+            let items = page
                 .all(snapshot)
                 .await
                 .map_err(database)?
                 .into_iter()
                 .map(ExternalIdentity::from)
                 .collect();
-            let has_more = u64::try_from(items.len()).unwrap_or(u64::MAX) > limit;
-            items.truncate(usize::try_from(limit).unwrap_or(usize::MAX));
-            let next_cursor = items
-                .last()
-                .filter(|_| has_more)
-                .map(ExternalIdentity::cursor);
-            Ok(IdentityPage {
+            Ok(CursorPage::from_overfetch(
                 items,
                 total,
-                next_cursor,
-            })
+                limit,
+                ExternalIdentity::cursor,
+            ))
         })
         .await
     }

@@ -127,7 +127,7 @@ impl VerificationTokenStore {
             kind: CODE,
             target,
             attempts: attempts_left,
-            lifetime: policy.ttl(),
+            lifetime: policy.lifetime(),
         };
         let expires_at = write_issue(db, issue, now, token_hash, &issue_id).await?;
         Ok(IssuedCode {

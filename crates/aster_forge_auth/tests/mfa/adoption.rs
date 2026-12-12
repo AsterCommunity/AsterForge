@@ -209,7 +209,7 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
     let error = enrol_committed!(store, &db, AccountId::new(13), |held| store
         .stage_totp_in(held, "Aster", "alice"))
     .expect_err("one microsecond too late");
-    assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
+    assert!(matches!(error, MfaStoreError::Clock(_)), "{error:?}");
     // A whole-second clock: the latest second to stage expires at 9999-12-31T23:59:59Z.
     let last_second = 253_402_300_799;
     let latest = last_second - 300;
@@ -229,7 +229,7 @@ pub(super) async fn timestamps_stay_in_the_stored_range(backend: Backend) {
         let error = enrol_committed!(store, &db, AccountId::new(11), |held| store
             .stage_totp_in(held, "Aster", "alice"))
         .expect_err("clock out of range");
-        assert!(matches!(error, MfaStoreError::Clock), "{error:?}");
+        assert!(matches!(error, MfaStoreError::Clock(_)), "{error:?}");
     }
     assert!(
         !store

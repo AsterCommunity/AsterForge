@@ -204,7 +204,11 @@ pub(super) async fn the_lifetime_cap_bounds_the_expiry(backend: Backend) {
         &EMAIL_CODE,
         &subject,
         None,
-        policy(5).not_after(at(T0 + 150))
+        CodePolicy::new(
+            CodeDigits::new::<6>(),
+            CodeAttempts::new::<5>(),
+            ttl(600).not_after(at(T0 + 150)),
+        )
     ))
     .expect("issue");
     assert_eq!(code.expires_at(), at(T0 + 150));
@@ -294,7 +298,9 @@ pub(super) async fn codes_count_attempts(backend: Backend) {
             .consume_code_in(token, &EMAIL_CODE, &subject, &wrong(code.code()))
             .await?;
         assert_eq!(verdict, CodeVerdict::Rejected);
-        Err::<(), _>(VerificationStoreError::Clock)
+        Err::<(), _>(VerificationStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999,
+        ))
     })
     .await;
     assert!(rolled_back.is_err());

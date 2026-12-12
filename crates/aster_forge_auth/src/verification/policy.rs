@@ -79,18 +79,9 @@ impl CodePolicy {
         self.max_attempts
     }
 
-    /// The lifetime.
+    /// The codes' lifetime.
     #[must_use]
-    pub const fn ttl(self) -> Lifetime {
+    pub const fn lifetime(self) -> Lifetime {
         self.ttl
-    }
-
-    /// The same policy, its codes never expiring after `cap` ([`Lifetime::not_after`]).
-    #[must_use]
-    pub const fn not_after(self, cap: DateTime<Utc>) -> Self {
-        Self {
-            ttl: self.ttl.not_after(cap),
-            ..self
-        }
     }
 }

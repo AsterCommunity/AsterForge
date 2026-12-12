@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use aster_forge_db::lock::LockedOne;
-use aster_forge_utils::time::storable;
+use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{ColumnTrait as _, Condition, EntityTrait as _, QueryFilter as _};
@@ -65,11 +65,11 @@ impl std::fmt::Debug for TotpEnrollment {
 /// A timestamp derived from a reading (an enrolment's expiry) as stored, or
 /// [`MfaStoreError::Clock`] past [`LATEST_STORABLE`](aster_forge_utils::time::LATEST_STORABLE).
 fn stored_after(now: DateTime<Utc>, lifetime: Duration) -> Result<DateTime<Utc>> {
-    chrono::TimeDelta::from_std(lifetime)
+    let at = chrono::TimeDelta::from_std(lifetime)
         .ok()
         .and_then(|lifetime| now.checked_add_signed(lifetime))
-        .and_then(|at| storable(at).ok())
-        .ok_or(MfaStoreError::Clock)
+        .ok_or(MfaStoreError::Clock(TimestampProblem::AfterYear9999))?;
+    storable(at).map_err(MfaStoreError::Clock)
 }
 
 fn check_label(field: MfaField, label: &str) -> Result<()> {

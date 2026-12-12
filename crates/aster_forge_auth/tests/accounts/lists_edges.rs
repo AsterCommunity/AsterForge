@@ -4,7 +4,8 @@
 
 use aster_forge_api::SortOrder;
 use aster_forge_auth::accounts::{
-    AccountFilter, AccountOrder, AccountPageQuery, AccountSearch, AccountSortKey, UnreadableAccount,
+    AccountFilter, AccountOrder, AccountPageQuery, AccountSearch, AccountSortKey, DeletedEntry,
+    UnreadableAccount,
 };
 
 use super::lists::walk;
@@ -108,27 +109,26 @@ async fn deleted_and_labels_set_aside(
     )
     .await;
     let deleted = store
-        .page_deleted_in(db, 1, None)
+        .page_deleted(1, None)
         .await
         .expect("a deleted page with a broken row");
     let more = store
-        .page_deleted_in(db, 1, deleted.next_cursor.as_ref())
+        .page_deleted(1, deleted.next_cursor.as_ref())
         .await
         .expect("the next deleted page");
-    assert_eq!(
-        [deleted.unreadable, more.unreadable].concat(),
-        [UnreadableAccount {
-            account: accounts[1].id(),
-            column: "email",
-        }]
-    );
-    assert_eq!(
-        [deleted.items, more.items]
-            .concat()
-            .iter()
-            .map(aster_forge_auth::accounts::DeletedAccount::id)
-            .collect::<Vec<_>>(),
-        [accounts[0].id()]
+    // The broken row holds its place: first, as the newer deletion.
+    let entries = [deleted.items, more.items].concat();
+    let broken = UnreadableAccount {
+        account: accounts[1].id(),
+        column: "email",
+    };
+    assert!(
+        matches!(
+            entries.as_slice(),
+            [DeletedEntry::Unreadable(row), DeletedEntry::Account(account)]
+                if *row == broken && account.id() == accounts[0].id()
+        ),
+        "{entries:?}"
     );
 
     execute(

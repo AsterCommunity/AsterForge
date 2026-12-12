@@ -211,8 +211,8 @@ async fn lock_existing<'t>(
 }
 
 /// `Clock` for a reading the store cannot use.
-fn clock_error(_: TimestampProblem) -> VerificationStoreError {
-    VerificationStoreError::Clock
+const fn clock_error(problem: TimestampProblem) -> VerificationStoreError {
+    VerificationStoreError::Clock(problem)
 }
 
 /// Writes `issue` over the locked row at `now`, as `issue_id` with `token_hash`, and returns its
@@ -293,7 +293,7 @@ pub(super) fn expiry(now: DateTime<Utc>, lifetime: Lifetime) -> Result<DateTime<
         }
         // After the cap: a capped expiry every backend stores is fine even when `now + ttl` is
         // not.
-        Err(_) => return Err(VerificationStoreError::Clock),
+        Err(problem) => return Err(VerificationStoreError::Clock(problem)),
     };
     if expires_at <= now {
         return Err(invalid(
