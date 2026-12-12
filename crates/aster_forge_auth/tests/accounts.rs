@@ -236,8 +236,7 @@ use schema::{
 #[cfg(feature = "database-container-tests")]
 use writes::the_hash_replacement_waits_for_a_password_change;
 use writes::{
-    a_deleted_account_is_invisible_to_every_read, an_exhausted_session_version_is_refused,
-    an_admitted_login_upgrades_its_row, bumping_the_session_version_ends_sessions,
-    the_admission_is_the_sign_in_rule,
-    the_hash_replacement_compares_the_old_hash,
+    a_deleted_account_is_invisible_to_every_read, an_admitted_login_upgrades_its_row,
+    an_exhausted_session_version_is_refused, bumping_the_session_version_ends_sessions,
+    the_admission_is_the_sign_in_rule, the_hash_replacement_compares_the_old_hash,
 };

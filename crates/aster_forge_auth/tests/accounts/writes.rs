@@ -217,7 +217,7 @@ pub(super) async fn the_admission_is_the_sign_in_rule(backend: Backend) {
             .expect("find")
             .expect("alice")
     };
-    assert_eq!(store.refusal(&read().await).expect("decide"), None);
+    assert_eq!(store.refusal(&read().await).await.expect("decide"), None);
     execute(
         &db,
         &format!(
@@ -227,7 +227,7 @@ pub(super) async fn the_admission_is_the_sign_in_rule(backend: Backend) {
     )
     .await;
     assert_eq!(
-        store.refusal(&read().await).expect("decide"),
+        store.refusal(&read().await).await.expect("decide"),
         Some(Reason::AccessReviewInProgress)
     );
     close(database, db).await;
@@ -293,7 +293,10 @@ pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
         .await
         .expect("admit");
     assert!(
-        matches!(admission, Admission::Refused(Reason::AccessReviewInProgress)),
+        matches!(
+            admission,
+            Admission::Refused(Reason::AccessReviewInProgress)
+        ),
         "{admission:?}"
     );
     assert_eq!(
@@ -317,7 +320,10 @@ pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
         .verify_password("pw", &upgraded)
         .await
         .expect("verify");
-    assert!(check.is_valid() && !check.needs_rehash(), "the same password, now current");
+    assert!(
+        check.is_valid() && !check.needs_rehash(),
+        "the same password, now current"
+    );
     close(database, db).await;
 }
 

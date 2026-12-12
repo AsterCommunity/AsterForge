@@ -36,10 +36,7 @@ impl LoginStore<LoginAccount> for AccountStore {
     type Error = AccountStoreError;
 
     /// Decided at once on the account as read: no statement.
-    fn refusal(
-        &self,
-        login: &LoginAccount,
-    ) -> impl Future<Output = Result<Option<Reason>>> + Send {
+    fn refusal(&self, login: &LoginAccount) -> impl Future<Output = Result<Option<Reason>>> + Send {
         std::future::ready(
             self.live_unlocked(&login.account)
                 .and_then(|live| sign_in_refusal(live, SessionOrigin::SignIn)),

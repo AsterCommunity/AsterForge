@@ -16,8 +16,11 @@ impl LoginStore<Account> for Store {
     type Refusal = &'static str;
     type Error = Infallible;
 
-    fn refusal(&self, account: &Account) -> Result<Option<&'static str>, Infallible> {
-        Ok(account.disabled.then_some("disabled"))
+    fn refusal(
+        &self,
+        account: &Account,
+    ) -> impl std::future::Future<Output = Result<Option<&'static str>, Infallible>> + Send {
+        std::future::ready(Ok(account.disabled.then_some("disabled")))
     }
 
     fn replace_hash(

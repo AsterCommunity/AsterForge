@@ -125,19 +125,19 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
             return Ok(Admission::Refused(refusal));
         }
         if let Some(password) = rehash {
-            match self.hasher.hash_password(&password).await {
-                Ok(new) => {
-                    if store.replace_hash(&account, &new).await.is_err() {
-                        aster_forge_logging::warn!(
-                            kind = "store",
-                            "outdated password hash not upgraded; the next login tries again"
-                        );
-                    }
-                }
-                Err(_) => aster_forge_logging::warn!(
-                    kind = "hash",
+            let failed = match self.hasher.hash_password(&password).await {
+                Ok(new) => store
+                    .replace_hash(&account, &new)
+                    .await
+                    .is_err()
+                    .then_some("store"),
+                Err(_) => Some("hash"),
+            };
+            if let Some(error_kind) = failed {
+                aster_forge_logging::warn!(
+                    error_kind = error_kind,
                     "outdated password hash not upgraded; the next login tries again"
-                ),
+                );
             }
         }
         Ok(Admission::Admitted(Admitted {
