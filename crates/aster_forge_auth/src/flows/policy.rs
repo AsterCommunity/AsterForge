@@ -104,6 +104,19 @@ impl MailPolicy {
     }
 }
 
+/// The mail of the three link flows, each named, so no two can be swapped.
+#[derive(Clone, Debug)]
+pub struct MailPolicies {
+    /// Password reset links.
+    pub password_reset: MailPolicy,
+    /// Activation links.
+    pub activation: MailPolicy,
+    /// Email-change links. Its allowances count for the account and for the new address each;
+    /// the address's slot is taken whether it gets the link (free) or its owner the notice
+    /// (another account's), so both write alike.
+    pub email_change: MailPolicy,
+}
+
 /// Whether the instance lets accounts sign in with a password. Without it there is nothing to
 /// reset: a reset request is refused on the request path, for every address alike, and a queued
 /// one is dropped by the worker.
@@ -126,9 +139,7 @@ pub enum PasswordSignIn {
 pub struct FlowPolicy {
     usernames: UsernamePolicy,
     password_sign_in: PasswordSignIn,
-    password_reset: MailPolicy,
-    activation: MailPolicy,
-    email_change: MailPolicy,
+    mails: MailPolicies,
     #[cfg_attr(
         not(feature = "mfa"),
         expect(dead_code, reason = "only the email codes read it, feature `mfa`")
@@ -151,9 +162,7 @@ pub(crate) const DEFAULT_INVITATION_LIFETIME: TokenTtl = TokenTtl::secs::<604_80
 pub const DEFAULT_REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::secs::<86_400>();
 
 impl FlowPolicy {
-    /// A policy of these parts. `email_change`'s allowances count for the account and for the
-    /// new address each; the address's slot is taken whether it gets the link (free) or its owner
-    /// the notice (another account's), so both write alike. `address_taken_notices` is how often
+    /// A policy of these parts. `address_taken_notices` is how often
     /// the owner of an address is told someone tried to register with it (the design's "one an
     /// hour, three a day"). `origin` is the public origin every mailed link points at
     /// (`LinkMail::url`): the flows mail links, so there is no policy, and no flow, without one.
@@ -161,9 +170,7 @@ impl FlowPolicy {
     pub const fn new(
         usernames: UsernamePolicy,
         password_sign_in: PasswordSignIn,
-        password_reset: MailPolicy,
-        activation: MailPolicy,
-        email_change: MailPolicy,
+        mails: MailPolicies,
         email_codes: EmailCodePolicy,
         address_taken_notices: Allowance,
         origin: PublicOrigin,
@@ -171,9 +178,7 @@ impl FlowPolicy {
         Self {
             usernames,
             password_sign_in,
-            password_reset,
-            activation,
-            email_change,
+            mails,
             email_codes,
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
@@ -261,9 +266,9 @@ impl FlowPolicy {
     /// The link policy of `flow`; `None` for the notice, which mails no link.
     pub(super) const fn mail(&self, flow: MailFlow) -> Option<&MailPolicy> {
         match flow {
-            MailFlow::PasswordReset => Some(&self.password_reset),
-            MailFlow::Activation => Some(&self.activation),
-            MailFlow::EmailChange => Some(&self.email_change),
+            MailFlow::PasswordReset => Some(&self.mails.password_reset),
+            MailFlow::Activation => Some(&self.mails.activation),
+            MailFlow::EmailChange => Some(&self.mails.email_change),
             MailFlow::AddressTaken => None,
         }
     }
@@ -274,7 +279,7 @@ impl FlowPolicy {
     }
 
     pub(super) const fn email_change(&self) -> &MailPolicy {
-        &self.email_change
+        &self.mails.email_change
     }
 
     pub(super) const fn address_taken_notices(&self) -> &Allowance {

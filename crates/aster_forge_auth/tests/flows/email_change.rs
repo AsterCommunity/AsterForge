@@ -449,9 +449,11 @@ pub(super) fn generous_policy() -> FlowPolicy {
     FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        mail(),
-        mail(),
-        mail(),
+        MailPolicies {
+            password_reset: mail(),
+            activation: mail(),
+            email_change: mail(),
+        },
         email_codes(),
         allowance(&[(10, 3600)]),
         super::product_hooks::origin(),

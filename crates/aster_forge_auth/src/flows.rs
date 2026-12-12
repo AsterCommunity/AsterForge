@@ -263,8 +263,8 @@ pub use link_page::{LINK_PAGE_REFERRER_POLICY, LinkPage};
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
-    EMAIL_CHANGE, EMAIL_CODE, EmailCodePolicy, FlowPolicy, MailPolicy, PASSWORD_RESET,
-    PasswordSignIn,
+    EMAIL_CHANGE, EMAIL_CODE, EmailCodePolicy, FlowPolicy, MailPolicies, MailPolicy,
+    PASSWORD_RESET, PasswordSignIn,
 };
 #[cfg(feature = "external")]
 pub(crate) use provider::{ExternalStep, ProviderAccount, ProviderCreated, ProviderEvidence};

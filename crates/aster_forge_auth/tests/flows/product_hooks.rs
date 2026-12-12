@@ -17,13 +17,14 @@ pub(super) fn origin() -> PublicOrigin {
 }
 
 /// The secret of a link mail's payload, after checking that its URL is the origin, the page and
-/// the secret in the fragment, and nothing else.
+/// the secret in the fragment, and nothing else. A superseded row's payload is cleared: no URL,
+/// and an empty secret.
 pub(super) fn linked(payload: &serde_json::Value) -> String {
     let link = payload["link"].as_str().unwrap_or_default().to_owned();
-    assert_eq!(
-        payload["url"].as_str().unwrap_or_default(),
-        format!("{ORIGIN}/link#token={link}")
-    );
+    match payload["url"].as_str() {
+        Some(url) => assert_eq!(url, format!("{ORIGIN}/link#token={link}")),
+        None => assert_eq!(link, ""),
+    }
     link
 }
 

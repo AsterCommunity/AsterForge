@@ -45,8 +45,8 @@ use aster_forge_auth::credentials::{
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
-    EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
+    EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies,
+    MailPolicy, PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
 use aster_forge_auth::stage::Account as AccountStage;
@@ -269,9 +269,11 @@ fn policy(password_sign_in: PasswordSignIn) -> FlowPolicy {
     FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         password_sign_in,
-        mail(),
-        mail(),
-        mail(),
+        MailPolicies {
+            password_reset: mail(),
+            activation: mail(),
+            email_change: mail(),
+        },
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
         product_hooks::origin(),

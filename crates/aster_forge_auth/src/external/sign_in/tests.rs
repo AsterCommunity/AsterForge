@@ -11,7 +11,7 @@ use crate::credentials::{
 };
 use crate::flows::{
     AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    FlowStores, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::{Account as AccountStage, Flow, Identity};
@@ -340,9 +340,11 @@ fn flow_policy(usernames: UsernamePolicy) -> FlowPolicy {
     FlowPolicy::new(
         usernames,
         PasswordSignIn::Enabled,
-        mail(),
-        mail(),
-        mail(),
+        MailPolicies {
+            password_reset: mail(),
+            activation: mail(),
+            email_change: mail(),
+        },
         EmailCodePolicy::new(
             CodePolicy::new(
                 CodeDigits::new::<6>(),

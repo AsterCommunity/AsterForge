@@ -586,7 +586,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 
     /// The outbox row of `mail`: the product's template code and payload (for a link, its URL
-    /// built from [`LinkMail::link`] and its expiry; for a taken-address notice, "sign in, or
+    /// from [`LinkMail::url`] and its expiry; for a taken-address notice, "sign in, or
     /// reset the password") and recipient name. Forge inserts it in the delivery's transaction, so
     /// it is sent (by the outbox dispatcher, after the commit) only if the delivery commits. The
     /// key and the recipient are Forge's: it sets the row's `idempotency_key` to

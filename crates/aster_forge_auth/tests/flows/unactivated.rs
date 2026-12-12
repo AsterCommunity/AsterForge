@@ -122,9 +122,11 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     let (resending, worker) = world.flows_with(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        links(),
-        links(),
-        links(),
+        MailPolicies {
+            password_reset: links(),
+            activation: links(),
+            email_change: links(),
+        },
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
         super::product_hooks::origin(),
@@ -165,9 +167,11 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
     let (resending, worker) = world.flows_with(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        links(),
-        links(),
-        links(),
+        MailPolicies {
+            password_reset: links(),
+            activation: links(),
+            email_change: links(),
+        },
         email_codes(),
         allowance(&[(1, 3600), (3, 86_400)]),
         super::product_hooks::origin(),

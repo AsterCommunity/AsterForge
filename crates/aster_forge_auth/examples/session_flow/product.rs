@@ -16,7 +16,7 @@ use aster_forge_auth::credentials::{
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    FlowStores, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::stage::{Account as AccountStage, Identity};
@@ -266,9 +266,11 @@ fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
     Ok(FlowPolicy::new(
         UsernamePolicy::ASCII_4_TO_16,
         PasswordSignIn::Enabled,
-        mail()?,
-        mail()?,
-        mail()?,
+        MailPolicies {
+            password_reset: mail()?,
+            activation: mail()?,
+            email_change: mail()?,
+        },
         EmailCodePolicy::new(
             CodePolicy::new(
                 CodeDigits::new::<6>(),

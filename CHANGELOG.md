@@ -2199,7 +2199,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   a `Referer`. `FlowPolicy::new` takes a required `aster_forge_utils::url::PublicOrigin` (new, built
   only by `PublicOrigin::parse`, the normalized `scheme://authority`): there is no policy, and no
   mail flow, without one; it is replaced with the policy at runtime. `flows::LinkPage::new(path)`
-  (const, checked: one leading `/`, visible ASCII, no `?` or `#`) is the product's page.
+  (const, checked: one leading `/`, visible ASCII, no `?` or `#`) is the product's page. The three
+  link flows' `MailPolicy`s are passed as one `flows::MailPolicies { password_reset, activation,
+  email_change }` (were three positional arguments of the same type, which could be swapped).
   `flows::LINK_PAGE_REFERRER_POLICY` is the header a landing page sends; the page reads the
   fragment with script and submits it with `POST`. Products drop their own URL building and the
   relative-path fallback without a configured origin.
