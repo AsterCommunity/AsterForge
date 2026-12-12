@@ -4,16 +4,23 @@
 -- entry com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000001_tasks
 -- entry com.astercosm.forge.tasks/m20261211_000002_task_lanes
+-- entry com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events
 -- current schema
 item KEY `idx_aster_forge_scheduled_tasks_next_run` (`next_run_at`)
 item PRIMARY KEY (`task_id`)
 item UNIQUE KEY `idx_aster_forge_scheduled_tasks_namespace_name` (`namespace`,`task_name`)
 item `claim_expires_at` datetime(6) DEFAULT NULL
 item `claim_owner_id` varchar(191) DEFAULT NULL
+item `consecutive_failures` int NOT NULL DEFAULT '0'
 item `created_at` datetime(6) NOT NULL
 item `display_name` varchar(191) NOT NULL
+item `failing_since` datetime(6) DEFAULT NULL
 item `last_claimed_at` datetime(6) DEFAULT NULL
+item `last_error_code` varchar(64) DEFAULT NULL
+item `last_error` varchar(512) DEFAULT NULL
 item `last_finished_at` datetime(6) DEFAULT NULL
+item `last_summary` varchar(512) DEFAULT NULL
+item `last_worked_at` datetime(6) DEFAULT NULL
 item `namespace` varchar(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL
 item `next_run_at` datetime(6) NOT NULL
 item `task_id` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL

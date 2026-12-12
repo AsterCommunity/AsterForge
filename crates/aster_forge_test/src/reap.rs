@@ -18,6 +18,11 @@
 //! The checkout path is a path on this machine, so the reaper assumes a local Docker daemon, the
 //! only kind this crate supports.
 
+#![expect(
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use crate::suite::TestContainerSuite;
 use std::collections::HashMap;
 use std::io;

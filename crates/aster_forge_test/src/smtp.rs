@@ -1,5 +1,10 @@
 //! Shared Mailpit container for integration tests.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use crate::state::{ContainerLease, ContainerStateLock};
 use crate::suite::TestContainerSuite;
 use crate::wait::wait_until;

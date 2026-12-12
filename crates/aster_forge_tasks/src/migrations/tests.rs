@@ -20,7 +20,10 @@ use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
 
 use super::queue::{m20261211_000001_tasks, m20261211_000002_task_lanes, names as task_names};
-use super::{legacy, m20261204_000001_scheduled_tasks, migrations, names};
+use super::{
+    legacy, m20261204_000001_scheduled_tasks, m20261212_000001_scheduled_task_events, migrations,
+    names,
+};
 use crate::queue::store::entity::{lane as lane_entity, task as task_entity};
 use crate::scheduled::store::entity;
 use crate::{ScheduledTaskDbStore, TaskStore};
@@ -36,6 +39,12 @@ const SCHEDULED_COLUMNS: &[&str] = &[
     names::CLAIM_EXPIRES_AT,
     names::LAST_CLAIMED_AT,
     names::LAST_FINISHED_AT,
+    names::CONSECUTIVE_FAILURES,
+    names::FAILING_SINCE,
+    names::LAST_ERROR_CODE,
+    names::LAST_ERROR,
+    names::LAST_WORKED_AT,
+    names::LAST_SUMMARY,
     names::CREATED_AT,
     names::UPDATED_AT,
 ];
@@ -75,6 +84,20 @@ const TASK_COLUMNS: &[&str] = &[
     task_names::QUARANTINED_FOR,
 ];
 
+/// Every scheduled task event column, in table order.
+const EVENT_COLUMNS: &[&str] = &[
+    names::EVENT_ID,
+    names::EVENT_NAMESPACE,
+    names::EVENT_TASK_NAME,
+    names::EVENT,
+    names::EVENT_STARTED_AT,
+    names::EVENT_FINISHED_AT,
+    names::EVENT_SUMMARY,
+    names::EVENT_ERROR_CODE,
+    names::EVENT_ERROR,
+    names::EVENT_FAILURES,
+];
+
 /// Every lane column, in table order.
 const LANE_COLUMNS: &[&str] = &[task_names::LANE_NAMESPACE, task_names::LANE];
 
@@ -87,6 +110,13 @@ fn the_entity_uses_the_migration_names() {
         spec.columns(),
         SCHEDULED_COLUMNS,
         "entity columns, in table order"
+    );
+    let events = TableSpec::of::<entity::event::Entity>();
+    assert_eq!(events.table(), names::EVENTS_TABLE);
+    assert_eq!(
+        events.columns(),
+        EVENT_COLUMNS,
+        "event columns, in table order"
     );
     let tasks = TableSpec::of::<task_entity::Entity>();
     assert_eq!(tasks.table(), task_names::TABLE);
@@ -235,6 +265,14 @@ fn the_set_is_the_tasks_domain_with_its_entries() {
         m20261211_000002_task_lanes::ENTRY.table(),
         task_names::LANES_TABLE
     );
+    assert_eq!(
+        m20261212_000001_scheduled_task_events::ENTRY.name(),
+        "m20261212_000001_scheduled_task_events"
+    );
+    assert_eq!(
+        m20261212_000001_scheduled_task_events::ENTRY.table(),
+        names::EVENTS_TABLE
+    );
 }
 
 #[test]
@@ -242,6 +280,7 @@ fn every_identifier_fits_the_postgres_limit() {
     assert_forge_identifiers(&m20261204_000001_scheduled_tasks::ENTRY);
     assert_forge_identifiers(&m20261211_000001_tasks::ENTRY);
     assert_forge_identifiers(&m20261211_000002_task_lanes::ENTRY);
+    assert_forge_identifiers(&m20261212_000001_scheduled_task_events::ENTRY);
 }
 
 /// One statement on every backend, as the golden file lists it.
@@ -357,6 +396,20 @@ fn tasks_table() -> EntityTable {
         .large_text(task_names::LAST_ERROR)
 }
 
+/// The event table as the entity describes it, plus the indexes its entry creates.
+fn events_table() -> EntityTable {
+    use names::{
+        EVENT, EVENT_FINISHED_AT, EVENT_ID, EVENT_NAMESPACE, EVENT_TASK_NAME,
+        EVENTS_FINISHED_INDEX, EVENTS_NAMESPACE_INDEX,
+    };
+    EntityTable::of::<entity::event::Entity>()
+        .index(EVENTS_NAMESPACE_INDEX, &[EVENT_NAMESPACE, EVENT_ID])
+        .index(EVENTS_FINISHED_INDEX, &[EVENT_NAMESPACE, EVENT_FINISHED_AT])
+        .binary_key(EVENT_NAMESPACE)
+        .binary_key(EVENT_TASK_NAME)
+        .binary_key(EVENT)
+}
+
 /// The lane table as the entity describes it.
 fn lanes_table() -> EntityTable {
     EntityTable::of::<lane_entity::Entity>()
@@ -391,7 +444,12 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         &migrated_db,
         &expected_db,
         ForgeMigrations::new(),
-        [scheduled_tasks_table(), tasks_table(), lanes_table()],
+        [
+            scheduled_tasks_table(),
+            tasks_table(),
+            lanes_table(),
+            events_table(),
+        ],
     )
     .await;
     migrated_db.close().await.expect("close");

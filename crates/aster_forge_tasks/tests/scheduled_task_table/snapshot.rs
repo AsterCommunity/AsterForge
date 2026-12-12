@@ -56,7 +56,7 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
     );
 
     let renewed_at = start + chrono::Duration::seconds(10);
-    assert!(
+    assert_eq!(
         store
             .at(renewed_at)
             .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
@@ -64,7 +64,8 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
                 claim_ttl: CLAIM_TTL,
             })
             .await
-            .expect("renew")
+            .expect("renew"),
+        FencedWrite::Applied
     );
     let renewed = store.find(&KEY).await.expect("find").expect("row");
     assert_eq!(
@@ -83,16 +84,19 @@ pub(super) async fn find_reads_each_step_of_a_task(backend: Backend) {
     let finished_at = start + chrono::Duration::seconds(20);
     let completed_at = start + chrono::Duration::seconds(25);
     let next_run_at = completed_at + chrono::Duration::hours(1);
-    assert!(
+    assert_eq!(
         store
             .at(completed_at)
             .complete_scheduled_task(ScheduledTaskCompletion {
                 claim: claim.clone(),
+                outcome: ScheduledRunOutcome::Idle,
+                started_at: finished_at,
                 finished_at,
                 interval: std::time::Duration::from_hours(1),
             })
             .await
-            .expect("complete")
+            .expect("complete"),
+        FencedWrite::Applied
     );
     let completed = ScheduledTaskSnapshot {
         next_run_at,
@@ -124,12 +128,13 @@ async fn after_the_first_run(
         .await
         .expect("claim")
         .expect("due again");
-    assert!(
+    assert_eq!(
         store
             .at(next_run_at)
             .release_scheduled_task_claim(&second)
             .await
-            .expect("release")
+            .expect("release"),
+        FencedWrite::Applied
     );
     assert_eq!(
         store.find(&KEY).await.expect("find").as_ref(),

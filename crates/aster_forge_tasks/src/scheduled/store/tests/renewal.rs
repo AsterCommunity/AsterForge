@@ -24,28 +24,30 @@ async fn renew_claim_requires_matching_owner_and_claim_timestamp() {
 
     let mut wrong_owner = claim.clone();
     wrong_owner.owner_id = owner("runtime-b");
-    assert!(
-        !store
+    assert_eq!(
+        store
             .at(now + ChronoDuration::seconds(10))
             .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                 claim: &wrong_owner,
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
-            .expect("wrong owner renewal should query")
+            .expect("wrong owner renewal should query"),
+        FencedWrite::Fenced
     );
 
     let mut wrong_claim_time = claim.clone();
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
-    assert!(
-        !store
+    assert_eq!(
+        store
             .at(now + ChronoDuration::seconds(10))
             .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
                 claim: &wrong_claim_time,
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
-            .expect("wrong claim timestamp renewal should query")
+            .expect("wrong claim timestamp renewal should query"),
+        FencedWrite::Fenced
     );
 }
 
@@ -72,7 +74,7 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
     // The ownership row is untouched past expiry, so a stalled worker that
     // recovers before anyone reclaims resumes its own claim instead of
     // abandoning the firing to a duplicate execution.
-    assert!(
+    assert_eq!(
         store
             .at(now + ChronoDuration::seconds(40))
             .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
@@ -80,7 +82,8 @@ async fn renew_claim_after_expiry_without_contestation_revives_claim() {
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
-            .expect("late renewal should succeed while the row is uncontested")
+            .expect("late renewal should succeed while the row is uncontested"),
+        FencedWrite::Applied
     );
 }
 

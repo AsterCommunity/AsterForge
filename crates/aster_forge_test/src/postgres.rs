@@ -4,6 +4,12 @@
 //! cleanup. Products own their migrations and seed data; this module owns database and role
 //! creation, connection retry, and teardown mechanics.
 
+#![expect(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use crate::database::connect_with_retry;
 use crate::state::{ContainerLease, ContainerStateLock, TestResource};
 use crate::suite::TestContainerSuite;
