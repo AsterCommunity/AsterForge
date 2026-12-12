@@ -2239,6 +2239,30 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **An accepted password hands out its account only through the admission, which replaces an
+  outdated hash (breaking, `aster_forge_auth`, #801)** — `CredentialVerifier::admit(accepted,
+  &store)` is the one way from a `VerifiedCredential` to its account: the store decides first
+  (`LoginStore::refusal`), and a refusal returns `Admission::Refused` with nothing hashed or
+  written, so a refused account's right password costs what a wrong one does; an admitted login
+  whose stored hash is outdated has the password that verified hashed again and stored, fenced on
+  the hash the lookup read (`LoginStore::replace_hash`), then comes back as
+  `Admission::Admitted(Admitted)`. The credential keeps the submitted password in `Zeroizing`
+  only when a rehash is due; the product never passes it again. `AccountStore` implements
+  `LoginStore<LoginAccount>` with the locked sign-in's own rule (the lifecycle's
+  `Event::SignIn`, refusing with `Reason::MayNotSignIn` or `Reason::AccessReviewInProgress`),
+  read without the lock; `lock_first_factor` decides again under it. A password first factor
+  comes only from an admitted login: `FirstFactor::password(&Admitted)`.
+  - Removed: `VerifiedCredential::into_account`, `VerifiedCredential::needs_rehash`,
+    `AccountStore::rehash` and `accounts::Rehash`.
+  - Adoption: after the product's own checks of `accepted.account()`, call
+    `verifier.admit(accepted, &accounts).await?` and use `Admitted::into_account()` or
+    `FirstFactor::password(&admitted)`; map `Admission::Refused` to the same answer as a wrong
+    password (AsterYggdrasil's local login, its password link and Yggdrasil `authenticate`,
+    AsterDrive's web login). Accounts in the product's own table (AsterDrive's `WebDAV`
+    accounts) implement `LoginStore` for that table: `refusal` with the rule the product signs
+    them in by, `replace_hash` as a conditional update on the old hash. Delete the product's own
+    rehash calls.
+
 - **The own password change, the reset, the activation and the delivery decide in the account
   lifecycle (breaking, `aster_forge_auth`, #676 part 2)** — `accounts::lifecycle::next` decides
   four more events, and the executor writes what it decides; the flows lose their own checks.
