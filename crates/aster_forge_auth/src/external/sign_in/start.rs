@@ -14,7 +14,7 @@ use crate::external::store::ProviderId;
 use crate::external::store::flows::{
     BrowserBinding, FlowLifetime, LoginFlow, NewLoginFlow, StateHash,
 };
-use aster_forge_external_auth::flow::{ExternalAuthAuthorizationStart, ExternalAuthCallback};
+use aster_forge_external_auth::flow::ExternalAuthCallback;
 use aster_forge_external_auth::provider::{ExternalAuthProviderConfig, ExternalAuthProviderDriver};
 
 /// How long a login flow waits for its callback: 10 minutes.
@@ -68,13 +68,13 @@ impl<'a> BrowserProofs<'a> {
     }
 
     /// The intent that clears the cookie bound to `binding`, when the request carried it: a
-    /// sign-in ended (signed in, refused or spent), and its cookie is of no more use.
-    pub(super) fn clear_of(&self, binding: &BrowserBinding) -> Vec<CookieIntent> {
+    /// sign-in ended (signed in, refused or spent), and its cookie is of no more use. One cookie
+    /// per binding: each start sets one with a fresh secret.
+    pub(super) fn clear_of(&self, binding: &BrowserBinding) -> Option<CookieIntent> {
         self.0
             .iter()
-            .filter(|found| BrowserBinding::of(found.value()) == *binding)
+            .find(|found| BrowserBinding::of(found.value()) == *binding)
             .map(FoundCookie::clear)
-            .collect()
     }
 }
 
@@ -84,9 +84,9 @@ impl<'a> BrowserProofs<'a> {
 #[derive(Debug)]
 pub struct LoginCallback {
     pub(super) flow: LoginFlow,
-    /// The intents that clear the cookie the callback was taken with, for an answer that ends the
+    /// The intent that clears the cookie the callback was taken with, for an answer that ends the
     /// sign-in.
-    pub(super) clear: Vec<CookieIntent>,
+    pub(super) clear: Option<CookieIntent>,
 }
 
 impl LoginCallback {
@@ -132,24 +132,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         return_path: &str,
     ) -> Result<Answered<LoginStart>, ExternalFlowError<H::Error>> {
         let started = driver.start_authorization(provider, redirect_uri).await?;
-        self.record_start(
-            ProviderId::new(provider.id),
-            started,
-            redirect_uri,
-            return_path,
-        )
-        .await
-    }
-
-    /// The driver's `started` authorization, recorded: the login flow, and the browser cookie
-    /// that binds it to this browser ([`Self::start_login`] without its driver).
-    pub(super) async fn record_start(
-        &self,
-        provider: ProviderId,
-        started: ExternalAuthAuthorizationStart,
-        redirect_uri: &str,
-        return_path: &str,
-    ) -> Result<Answered<LoginStart>, ExternalFlowError<H::Error>> {
+        let provider = ProviderId::new(provider.id);
         let browser_secret = random_token();
         let (state, binding) = (
             StateHash::of(&started.state),
@@ -233,10 +216,14 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 Vec::new(),
             ));
         }
-        // Nothing taken, nothing written: clear the cookie of a flow that is over.
+        // Nothing taken, nothing written: clear this flow's cookie only when nothing live is
+        // bound to it any more (a pending flow the callback left keeps it).
         for binding in browser.bindings() {
-            if flows.login_ended(&state, &binding).await? {
-                return Ok(Answered::new(None, browser.clear_of(&binding)));
+            if flows.login_cookie_spent(&state, &binding).await? {
+                return Ok(Answered::new(
+                    None,
+                    browser.clear_of(&binding).into_iter().collect(),
+                ));
             }
         }
         Ok(Answered::new(None, Vec::new()))

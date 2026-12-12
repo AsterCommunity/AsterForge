@@ -47,6 +47,7 @@ use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
 use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
+mod clearing;
 mod cookie;
 mod judged;
 mod link;
@@ -521,7 +522,7 @@ async fn start(world: &World, provider: ProviderId) -> String {
 
 /// The callback of `state`, taken with the browser's cookies beside a stray one.
 async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
-    world
+    let answered = world
         .flows
         .begin_callback(
             state,
@@ -531,8 +532,11 @@ async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
             ),
         )
         .await
-        .expect("callback")
-        .answer
+        .expect("callback");
+    if answered.answer.is_some() {
+        assert!(answered.cookies.is_empty(), "taking a callback clears nothing");
+    }
+    answered.answer
 }
 
 /// A request's `Cookie` header carrying an external sign-in cookie of each of `values`, in order,
@@ -948,6 +952,9 @@ async fn contract(backend: Backend) {
     .await;
     Box::pin(start::the_started_cookie_is_forges_and_each_start_names_its_own(backend)).await;
     Box::pin(cookie::a_creation_past_the_deadline_starts_again(backend)).await;
+    Box::pin(clearing::a_replayed_callback_clears_only_a_spent_cookie(backend)).await;
+    Box::pin(clearing::an_expired_login_flow_clears_its_cookie(backend)).await;
+    Box::pin(clearing::steps_that_wrote_nothing_clear_only_a_spent_flow(backend)).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

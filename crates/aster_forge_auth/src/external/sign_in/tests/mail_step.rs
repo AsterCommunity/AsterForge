@@ -46,13 +46,21 @@ pub(super) fn mails(world: &World) -> Vec<Sent> {
     world.product.0.mails.lock().expect("mails").clone()
 }
 
+/// The ask's answer, its cookies checked: only "start again" may clear (once the flow is spent,
+/// `clearing.rs`), and only this browser's cookie.
 async fn ask(world: &World, link: &PendingLink, email: &str) -> MailStepRequest {
-    world
+    let answered = world
         .flows
         .request_email_verification(link, browser(), email, &"ask")
         .await
-        .expect("ask")
-        .answer
+        .expect("ask");
+    match answered.answer {
+        MailStepRequest::StartAgain if !answered.cookies.is_empty() => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        _ => assert!(answered.cookies.is_empty(), "{:?}", answered.answer),
+    }
+    answered.answer
 }
 
 /// The confirmation's answer, its cookies checked: signed in, the committed confirmation
@@ -68,8 +76,15 @@ async fn confirm(world: &World, secret: &str, link: &PendingLink) -> MailStepCon
         MailStepConfirmation::SignInToLink { .. } => {
             assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
         }
-        // Cleared only when the flow is over, which the tests that reach them check.
-        MailStepConfirmation::PasteInStartingWindow | MailStepConfirmation::Rejected(_) => {}
+        // A refusal rolls back: the flow runs, and its cookie stays.
+        MailStepConfirmation::Rejected(_) => {
+            assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
+        }
+        // Clears once the flow is spent (`clearing.rs`), only this browser's cookie.
+        MailStepConfirmation::PasteInStartingWindow if !answered.cookies.is_empty() => {
+            assert_clears_the_browser(&answered.cookies);
+        }
+        MailStepConfirmation::PasteInStartingWindow => {}
     }
     answered.answer
 }

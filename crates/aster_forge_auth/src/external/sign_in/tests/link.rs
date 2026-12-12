@@ -15,7 +15,7 @@ use crate::external::sign_in::{LinkCompletion, NotLinked, PendingLink};
 const KEY: &[u8] = b"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// A session of `account` issued the real way, signed in `ago` seconds before now.
-async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof {
+pub(super) async fn session_of(world: &World, account: &Account, ago: i64) -> SessionProof {
     let now = aster_forge_db::clock::Clock::new(Arc::new(SystemClock) as Arc<dyn TimeSource>)
         .now_unlocked(aster_forge_db::clock::WaitBound::NoLock)
         .expect("now");
@@ -94,7 +94,10 @@ async fn complete(world: &World, by: &SessionProof, link: &PendingLink) -> LinkC
             | NotLinked::ProviderUnavailable
             | NotLinked::DomainNotAllowed,
         ) => assert!(answered.cookies.is_empty(), "{:?}", answered.answer),
-        // Cleared only when the flow is over.
+        // Clears once the flow is spent (`clearing.rs`), only this browser's cookie.
+        LinkCompletion::NotLinked(NotLinked::Expired) if !answered.cookies.is_empty() => {
+            assert_clears_the_browser(&answered.cookies);
+        }
         LinkCompletion::NotLinked(NotLinked::Expired) => {}
     }
     answered.answer

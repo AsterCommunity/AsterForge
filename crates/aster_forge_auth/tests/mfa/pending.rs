@@ -88,7 +88,7 @@ async fn continued_by(
     let Some(found) = store
         .sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(token).as_str()],
+            &[format!("__Host-aster-forge-pending-sign-in-{id}={token}").as_str()],
             CookieTransport::Https,
         ))
         .await
@@ -111,16 +111,44 @@ async fn continued_from(
 ) -> &'static str {
     let budget = ample().await;
     with_transaction(&AuthConnection::new(db), async |auth| {
-        let ContinuedLock::Pending(pending) = accounts.continue_sign_in(auth, found).await? else {
-            return Ok::<_, StepError>("sign_in_again");
+        let pending = match accounts.continue_sign_in(auth, found).await? {
+            ContinuedLock::Pending(pending) => pending,
+            ContinuedLock::SignInAgain(clear) => {
+                assert_clears(&clear, id);
+                return Ok::<_, StepError>("sign_in_again");
+            }
         };
         assert_eq!(pending.pending_id(), id, "the token's own sign-in");
         assert_eq!(pending.account().id(), account, "the token's own account");
         let decision = store.step(pending, input, &budget).await?;
+        match &decision {
+            SignInDecision::Completed(signed_in) => {
+                let [clear] = signed_in.cookies.as_slice() else {
+                    panic!("one cookie cleared: {:?}", signed_in.cookies);
+                };
+                assert_clears(clear, id);
+            }
+            SignInDecision::SignInAgain(clear) => assert_clears(clear, id),
+            // The sign-in goes on: its cookie stays.
+            SignInDecision::SecondFactorNeeded(())
+            | SignInDecision::Rejected
+            | SignInDecision::Limited { .. } => {}
+        }
         Ok(decision.as_str())
     })
     .await
     .expect("the second request")
+}
+
+/// Asserts `clear` removes the cookie of the pending sign-in `id`, as rendered.
+pub(super) fn assert_clears(clear: &aster_forge_auth::cookies::CookieIntent, id: &str) {
+    assert_eq!(
+        CookieTransport::Https.render(clear).as_str(),
+        format!(
+            "__Host-aster-forge-pending-sign-in-{id}=; Max-Age=0; Path=/; HttpOnly; SameSite=Lax; \
+             Secure"
+        )
+    );
 }
 
 /// `id` as read now.
@@ -138,7 +166,7 @@ async fn gone(store: &Stores, token: &PendingToken) -> bool {
     store
         .sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(&token_of(token)).as_str()],
+            &[pending_header(token).as_str()],
             CookieTransport::Https,
         ))
         .await
@@ -235,7 +263,7 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
         let found = store
             .sessions
             .find_pending(CookieHeaders::new(
-                &[pending_header(&token_of(&token)).as_str()],
+                &[pending_header(&token).as_str()],
                 CookieTransport::Https,
             ))
             .await
@@ -248,6 +276,10 @@ pub(super) async fn a_continued_sign_in_whose_totp_is_gone_starts_over(backend: 
                 panic!("the pending sign-in is current");
             };
             let decision = store.step(pending, input, &one).await?;
+            let SignInDecision::SignInAgain(clear) = &decision else {
+                panic!("start over: {}", decision.as_str());
+            };
+            assert_clears(clear, token.id());
             Ok::<_, StepError>(decision.as_str())
         })
         .await
@@ -496,7 +528,7 @@ pub(super) async fn a_row_gone_after_the_lookup_signs_nobody_in(backend: Backend
         let found = store
             .sessions
             .find_pending(CookieHeaders::new(
-                &[pending_header(&token_of(&token)).as_str()],
+                &[pending_header(&token).as_str()],
                 CookieTransport::Https,
             ))
             .await

@@ -883,16 +883,13 @@ mod unactivated;
 #[path = "flows/worker.rs"]
 mod worker;
 
-/// The pending sign-in token `cookie` carries, as the browser keeps it.
-fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
+/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
+/// and valued as Forge set it.
+fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
     let set = CookieTransport::Https.render(&pending.cookie());
-    let pair = set.as_str().split(';').next().unwrap_or_default();
-    pair.split_once('=')
-        .map(|(_, token)| token.to_owned())
+    set.as_str()
+        .split(';')
+        .next()
         .unwrap_or_default()
-}
-
-/// A request's `Cookie` header carrying the pending sign-in token `token`.
-fn pending_header(token: &str) -> String {
-    format!("__Host-aster-forge-pending-sign-in-test={token}")
+        .to_owned()
 }

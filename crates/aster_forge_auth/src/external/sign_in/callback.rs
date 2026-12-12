@@ -220,10 +220,10 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         let cookies = match answer {
             ExternalSignIn::SignedIn { .. } | ExternalSignIn::Rejected(_) => callback.clear,
             ExternalSignIn::SignInToLink { .. } | ExternalSignIn::VerificationRequired { .. } => {
-                Vec::new()
+                None
             }
         };
-        Ok(Answered::new(answer, cookies))
+        Ok(Answered::new(answer, cookies.into_iter().collect()))
     }
 
     /// [`Self::finish_callback`]'s decision.

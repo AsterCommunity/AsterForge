@@ -837,7 +837,13 @@ fn token_of(pending: &aster_forge_auth::sessions::PendingToken) -> String {
         .unwrap_or_default()
 }
 
-/// A request's `Cookie` header carrying the pending sign-in token `token`.
-fn pending_header(token: &str) -> String {
-    format!("__Host-aster-forge-pending-sign-in-test={token}")
+/// The `Cookie` header a browser sends back for the pending sign-in `pending`: its cookie, named
+/// and valued as Forge set it.
+fn pending_header(pending: &aster_forge_auth::sessions::PendingToken) -> String {
+    let set = CookieTransport::Https.render(&pending.cookie());
+    set.as_str()
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }

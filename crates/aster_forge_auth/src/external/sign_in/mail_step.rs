@@ -219,9 +219,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             MailStepRequest::Sent
             | MailStepRequest::Limited { .. }
             | MailStepRequest::Refused(_)
-            | MailStepRequest::InvalidAddress => Vec::new(),
+            | MailStepRequest::InvalidAddress => None,
         };
-        Ok(Answered::new(answer, cookies))
+        Ok(Answered::new(answer, cookies.into_iter().collect()))
     }
 
     /// The ask's transaction: whether a mail went, and the flow's provider.
@@ -372,7 +372,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Some(binding) => browser.clear_of(&binding),
             None => self.clear_ended(&flow_hash, browser).await?,
         };
-        Ok(Answered::new(answer, cookies))
+        Ok(Answered::new(answer, cookies.into_iter().collect()))
     }
 
     /// [`Self::confirm_email_verification`]'s decision, with the binding of the flow it consumed

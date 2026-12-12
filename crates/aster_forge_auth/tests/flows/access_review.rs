@@ -682,7 +682,7 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
 
     let found = sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(&token_of(&waiting)).as_str()],
+            &[pending_header(&waiting).as_str()],
             CookieTransport::Https,
         ))
         .await
@@ -703,7 +703,7 @@ pub(super) async fn a_sign_in_opened_otherwise_stays_so(backend: Backend) {
     assert!(
         sessions
             .find_pending(CookieHeaders::new(
-                &[pending_header(&token_of(&waiting)).as_str()],
+                &[pending_header(&waiting).as_str()],
                 CookieTransport::Https
             ))
             .await
@@ -813,7 +813,7 @@ async fn sign_in_by_with_code(
     let token = Box::pin(start_pending(world, factor)).await;
     let found = sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(&token_of(&token)).as_str()],
+            &[pending_header(&token).as_str()],
             CookieTransport::Https,
         ))
         .await
@@ -839,6 +839,20 @@ async fn sign_in_by_with_code(
         else {
             panic!("the code completes it");
         };
+        // Signed in: the sign-in's cookie cleared, by the name it was found with.
+        let cleared: Vec<String> = signed_in
+            .cookies
+            .iter()
+            .map(|intent| CookieTransport::Https.render(intent).as_str().to_owned())
+            .collect();
+        assert_eq!(
+            cleared,
+            [format!(
+                "__Host-aster-forge-pending-sign-in-{}=; Max-Age=0; Path=/; HttpOnly; \
+                 SameSite=Lax; Secure",
+                token.id()
+            )]
+        );
         Ok::<_, AccountStoreError>(sessions.issue_in(signed_in.answer, LIFETIMES).await?.1)
     })
     .await

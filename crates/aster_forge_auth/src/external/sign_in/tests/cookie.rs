@@ -180,7 +180,7 @@ pub(super) async fn the_link_page_at_the_last_microsecond(backend: Backend) {
     database.cleanup().await;
 }
 
-/// Checked against the last [`MAX_BROWSER_PROOFS`] cookies, in the request's order: the newest
+/// Checked against the last eight (`MAX_COOKIES_CHECKED`) cookies, in the request's order: the newest
 /// sign-in's cookie, after eight older ones, is found; first among nine, it is not.
 pub(super) async fn the_newest_cookie_is_checked(backend: Backend) {
     let (database, db) = backend.open().await;

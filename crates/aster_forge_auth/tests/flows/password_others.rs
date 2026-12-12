@@ -125,7 +125,7 @@ async fn waiting(world: &World, id: i64) -> PendingToken {
 async fn continues(world: &World, sessions: &Sessions, token: &PendingToken) -> bool {
     let Some(found) = sessions
         .find_pending(CookieHeaders::new(
-            &[pending_header(&token_of(token)).as_str()],
+            &[pending_header(token).as_str()],
             CookieTransport::Https,
         ))
         .await

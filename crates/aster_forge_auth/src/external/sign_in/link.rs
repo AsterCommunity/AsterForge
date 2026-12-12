@@ -209,15 +209,15 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 self.accounts.mail_wakeup().notify();
                 (LinkCompletion::Linked, browser.clear_of(&consumed))
             }
-            Ok(None) => (LinkCompletion::SignInAgain, Vec::new()),
+            Ok(None) => (LinkCompletion::SignInAgain, None),
             Err(Abort::NotLinked(NotLinked::Expired)) => (
                 self.already_linked(by, &flow_hash, browser).await?,
                 self.clear_ended(&flow_hash, browser).await?,
             ),
-            Err(Abort::NotLinked(why)) => (LinkCompletion::NotLinked(why), Vec::new()),
+            Err(Abort::NotLinked(why)) => (LinkCompletion::NotLinked(why), None),
             Err(Abort::Failed(error)) => return Err(error),
         };
-        Ok(Answered::new(answer, cookies))
+        Ok(Answered::new(answer, cookies.into_iter().collect()))
     }
 
     /// The link's transaction: the binding of the flow it consumed, linked; `None` for "sign in
@@ -364,23 +364,23 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             Some(binding) => browser.clear_of(&binding),
             None => self.clear_ended(&flow_hash, browser).await?,
         };
-        Ok(Answered::new((), cookies))
+        Ok(Answered::new((), cookies.into_iter().collect()))
     }
 
-    /// The intents that clear the cookie of `browser` bound to the pending flow `flow_hash` when
-    /// that flow is over (consumed or expired), by a plain read: only for an answer that
-    /// committed nothing, so a failed read loses nothing written.
+    /// The intent that clears the cookie of `browser` bound to the pending flow `flow_hash` when
+    /// nothing live is bound to it any more, by a plain read: only for an answer that committed
+    /// nothing, so a failed read loses nothing written.
     pub(super) async fn clear_ended(
         &self,
         flow_hash: &FlowHash,
         browser: &BrowserProofs<'_>,
-    ) -> Result<Vec<CookieIntent>, ExternalFlowError<H::Error>> {
+    ) -> Result<Option<CookieIntent>, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
-            if self.stores.flows.pending_ended(flow_hash, &binding).await? {
+            if self.stores.flows.pending_cookie_spent(flow_hash, &binding).await? {
                 return Ok(browser.clear_of(&binding));
             }
         }
-        Ok(Vec::new())
+        Ok(None)
     }
 
     /// The live flow `flow_hash` in one of `browser`'s cookies, locked.
