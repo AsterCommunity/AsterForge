@@ -610,7 +610,9 @@ async fn contract(backend: Backend) {
     retention::retention_deletes_only_finished_rows_past_the_cutoff(backend).await;
     retention::retention_deletes_in_bounded_batches(backend).await;
     retention::retention_counts_from_when_a_row_finished(backend).await;
-    upkeep::the_outbox_upkeep_deletes_finished_rows_past_the_retention(backend).await;
+    // Boxed: the contract's future already holds every step's; this one overflowed the test
+    // thread's stack on MySQL in a debug build.
+    Box::pin(upkeep::the_outbox_upkeep_deletes_finished_rows_past_the_retention(backend)).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
         retention::retention_skips_a_held_row(backend).await;
