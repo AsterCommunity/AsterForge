@@ -156,7 +156,11 @@ impl LoginBackoffPolicy {
             .delay_for(count)
             .is_some_and(|delay| delay < self.max_delay_seconds())
         {
-            count += 1;
+            // `delay_for` reaches the cap long before `u32::MAX`: the delay doubles per failure.
+            let Some(next) = count.checked_add(1) else {
+                break;
+            };
+            count = next;
         }
         count
     }
@@ -448,7 +452,8 @@ impl LoginBackoff {
             return LoginBackoffDecision::Allowed;
         };
         let window = store.policy.window_seconds();
-        let epoch = now / window;
+        // The window is at least one second (`BackoffSeconds`), so the division always succeeds.
+        let epoch = now.checked_div(window).unwrap_or_default();
         // A counter is read as the next epoch's, its own, and the previous epoch's: two windows
         // after the start of its epoch at most.
         let counter_ttl = window.saturating_mul(2);

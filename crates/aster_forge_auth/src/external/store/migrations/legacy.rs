@@ -22,10 +22,9 @@
 //! product's account import (`crate::accounts::import`) runs **before**
 //! [`identities()`]: an identity whose account is not in the account table is refused before
 //! anything changes, listing the missing account ids
-//! (`LegacyImportError::MissingParents`). Account rows are never deleted, so the key never blocks a deletion: the product
-//! removes an account's identities in the deleting transaction, and a provider's when it deletes
-//! the provider (`ExternalIdentityStore::delete_account_in`,
-//! `ExternalIdentityStore::delete_for_provider_in`); the provider has no key. The adoption release needs a hard cutover:
+//! (`LegacyImportError::MissingParents`). Account rows are never deleted, so the key never blocks a deletion: Forge
+//! removes an account's identities in the deleting transaction, and a provider's when the
+//! product deletes the provider (`ExternalFlows::delete_provider_in`); the provider has no key. The adoption release needs a hard cutover:
 //! old instances must be stopped before the new one migrates. See
 //! `aster_forge_db_migration::legacy` for the import's guarantees.
 //!

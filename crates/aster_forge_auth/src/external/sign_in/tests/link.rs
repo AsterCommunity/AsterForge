@@ -3,7 +3,6 @@
 
 use crate::sessions::{SessionProof, SessionTokens, Sessions};
 use crate::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
-use crate::stage::Mfa;
 use crate::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes};
 use aster_forge_utils::time::ManualClock;
 
@@ -49,7 +48,7 @@ pub(super) async fn session_at(
             panic!("the account may sign in");
         };
         let signed_in = no_second
-            .sign_in(pending.advance::<Mfa>(), SecondFactorInput::None)
+            .sign_in(pending, SecondFactorInput::None)
             .await?
             .expect("signed in");
         let (_, issued) = sessions.issue_in(signed_in, lifetimes).await?;

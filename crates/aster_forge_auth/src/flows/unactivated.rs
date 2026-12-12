@@ -406,7 +406,7 @@ impl<H: AccountHooks> Inner<H> {
                     let account = locked.account().clone();
                     ask.answer(
                         self.hooks
-                            .remove_unactivated_in(locked.auth(), &account)
+                            .remove_unactivated_in(locked.auth().transaction(), &account)
                             .await
                             .map_err(|error| Abort::Skip(id, FlowError::Hook(error)))?,
                     );
