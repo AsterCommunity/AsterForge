@@ -57,7 +57,7 @@ fn policy(
         seconds(window)?,
         seconds(initial)?,
         seconds(cap)?,
-        LoginBackoffPolicy::default().account_limit(),
+        super::DEFAULT_ATTEMPT_BUCKET,
     )
     .map_err(|error| {
         assert_eq!(error, AuthError::InvalidPolicy);
@@ -380,11 +380,8 @@ fn unparsable_identifiers_cannot_reach_a_key() {
     }
 }
 
-/// Values the backoff did not write (another writer sharing the namespace, a truncated value)
-/// are ignored: a foreign deadline is no backoff, foreign neighbour counters count nothing, and
-/// a counter the cache cannot increment fails open instead of guessing.
-/// A memory GCRA limiter for the attempt buckets, which these tests never take from.
-async fn limiter() -> aster_forge_cache::GcraLimiter {
+/// A memory GCRA limiter for the attempt buckets, which these tests take from only where they say so.
+pub(super) async fn limiter() -> aster_forge_cache::GcraLimiter {
     aster_forge_cache::GcraLimiter::new(
         Arc::new(aster_forge_cache::MemoryCache::new(
             60,
@@ -397,6 +394,9 @@ async fn limiter() -> aster_forge_cache::GcraLimiter {
     .unwrap()
 }
 
+/// Values the backoff did not write (another writer sharing the namespace, a truncated value)
+/// are ignored: a foreign deadline is no backoff, foreign neighbour counters count nothing, and
+/// a counter the cache cannot increment fails open instead of guessing.
 #[tokio::test]
 async fn foreign_values_are_ignored() {
     let now = 1_800_000_000_u64;
@@ -483,10 +483,15 @@ async fn key_debug_and_cache_keys_hide_identifier_and_source() {
         namespace: ReverseDns::new("com.example.ns"),
         clock: Arc::new(aster_forge_utils::time::SystemClock),
     };
+    let alice_digest = {
+        use crate::credentials::identifier::sealed::Sealed as _;
+        aster_forge_crypto::sha256_hex(id("alice@example.com").bucket_material().as_bytes())
+    };
     for cache_key in [
         store.counter_key(&key, 1),
         store.deadline_key(&key),
-        store.attempts_key(&id("alice@example.com")),
+        store.attempts_key(&alice_digest),
+        store.empty_marker_key(&alice_digest),
     ] {
         assert!(cache_key.starts_with("com.example.ns:"));
         assert!(!cache_key.contains("alice") && !cache_key.contains("198.51"));

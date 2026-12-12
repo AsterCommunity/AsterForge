@@ -64,6 +64,18 @@ const fn backoff(retry_after_seconds: u64) -> LoginBackoffDecision {
 
 use LoginBackoffDecision::Allowed;
 
+/// An attempt bucket these scenarios never empty: 5 at once, then one every 2 seconds.
+pub fn attempt_bucket() -> aster_forge_auth::credentials::AttemptBucket {
+    aster_forge_auth::credentials::AttemptBucket {
+        limit: aster_forge_cache::GcraLimitConfig::new(
+            std::num::NonZeroU64::new(2).unwrap(),
+            std::num::NonZeroU32::new(5).unwrap(),
+        )
+        .unwrap(),
+        fallback: aster_forge_cache::GcraFallback::Local,
+    }
+}
+
 /// A memory GCRA limiter for the attempt buckets, which these scenarios never empty.
 pub async fn limiter() -> aster_forge_cache::GcraLimiter {
     aster_forge_cache::GcraLimiter::new(

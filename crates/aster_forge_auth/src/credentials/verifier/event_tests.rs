@@ -45,23 +45,14 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        super::tests::limiter(super::tests::fixed(1_800_000_000)).await,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),
             crate::credentials::BackoffSeconds::secs::<2>(),
             crate::credentials::BackoffSeconds::secs::<60>(),
-            LoginBackoffPolicy::default().account_limit(),
+            super::tests::roomy_bucket(),
         )
         .unwrap(),
         Arc::new(ManualClock::new(
@@ -144,7 +135,8 @@ async fn every_outcome_is_one_debug_event_without_the_credential() {
                 event
                     .field("reason")
                     .or(event.field("error_kind"))
-                    .or(event.field("needs_rehash")),
+                    .or(event.field("needs_rehash"))
+                    .or(event.field("cause")),
             )
         })
         .collect();
@@ -154,7 +146,7 @@ async fn every_outcome_is_one_debug_event_without_the_credential() {
             ("accepted", Some("false")),
             ("rejected", Some("malformed_identifier")),
             ("rejected", Some("wrong_password")),
-            ("backoff", None),
+            ("backoff", Some("source_backoff")),
             ("error", Some("lookup")),
         ]
     );
@@ -224,23 +216,14 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        super::tests::limiter(super::tests::fixed(1_800_000_000)).await,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),
             crate::credentials::BackoffSeconds::secs::<2>(),
             crate::credentials::BackoffSeconds::secs::<60>(),
-            LoginBackoffPolicy::default().account_limit(),
+            super::tests::roomy_bucket(),
         )
         .unwrap(),
         Arc::new(ManualClock::new(

@@ -1,11 +1,13 @@
 //! The login backoff's log levels (#294): a broken clock warns once per backoff, its clones
-//! included, a failure the cache cannot count is DEBUG, and an attempt bucket without decisions
-//! is edge-triggered.
+//! included, a failure the cache cannot count is DEBUG, an attempt bucket without decisions is
+//! edge-triggered, and an empty bucket warns once per identifier.
 
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use aster_forge_cache::{
-    CacheBackend, CacheMetrics, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+    CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
+    RedisEvictionPolicy,
 };
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
@@ -13,23 +15,16 @@ use aster_forge_utils::time::ManualClock;
 use aster_forge_validation::identity::login::LoginIdentifier;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
-use super::{LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy};
+use super::{
+    AttemptBucket, LoginBackoff, LoginBackoffDecision, LoginBackoffKey, LoginBackoffPolicy,
+};
 
 #[tokio::test]
 async fn a_clock_before_the_epoch_warns_once_then_debug() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
-        aster_forge_cache::GcraLimiter::new(
-            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
-                60,
-                aster_forge_cache::CacheMetrics::disabled(),
-            )),
-            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
-            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
-        )
-        .await
-        .unwrap(),
+        super::tests::limiter().await,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::default(),
         Arc::new(ManualClock::new(
@@ -63,16 +58,27 @@ async fn a_clock_before_the_epoch_warns_once_then_debug() {
     assert!(!text.contains("198.51.100.77"), "{text}");
 }
 
-/// An attempt bucket that gives no decision (here a clock GCRA cannot represent) warns when it
-/// starts, its clones included, repeats at DEBUG, and reports once that it decides again.
-#[tokio::test]
-async fn a_bucket_without_decisions_warns_once_then_reports_its_recovery() {
-    let in_range = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
-    // About the year 2128, past the latest time GCRA represents.
-    let beyond = chrono::DateTime::from_timestamp(5_000_000_000, 0).unwrap();
-    let limiter_clock = ManualClock::new(beyond);
+/// Two attempts at once, then one every 10 seconds; the default backoff otherwise.
+fn two_per_ten_seconds() -> LoginBackoffPolicy {
+    let defaults = LoginBackoffPolicy::default();
+    LoginBackoffPolicy::new(
+        defaults.threshold(),
+        defaults.window(),
+        defaults.initial_delay(),
+        defaults.max_delay(),
+        AttemptBucket {
+            limit: GcraLimitConfig::new(NonZeroU64::new(10).unwrap(), NonZeroU32::new(2).unwrap())
+                .unwrap(),
+            fallback: GcraFallback::Local,
+        },
+    )
+    .unwrap()
+}
+
+/// A backoff whose attempt buckets live on a memory limiter reading `limiter_clock`.
+async fn backoff_on(limiter_clock: &ManualClock) -> LoginBackoff {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
-    let backoff = LoginBackoff::new(
+    LoginBackoff::new(
         Arc::clone(&cache),
         GcraLimiter::new(
             cache,
@@ -82,31 +88,88 @@ async fn a_bucket_without_decisions_warns_once_then_reports_its_recovery() {
         .await
         .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
-        Arc::new(ManualClock::new(in_range)),
-    );
-    let identifier = LoginIdentifier::parse("canary", &UsernamePolicy::ASCII_4_TO_16).unwrap();
-    let refill = LoginBackoffPolicy::default()
-        .account_limit()
-        .seconds_per_request()
-        .get();
+        two_per_ten_seconds(),
+        Arc::new(ManualClock::new(in_range())),
+    )
+}
+
+fn in_range() -> chrono::DateTime<chrono::Utc> {
+    chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap()
+}
+
+fn identifier(name: &str) -> LoginIdentifier {
+    LoginIdentifier::parse(name, &UsernamePolicy::ASCII_4_TO_16).unwrap()
+}
+
+/// An attempt bucket that gives no decision (here a clock GCRA cannot represent) warns when it
+/// starts, its clones included, repeats at DEBUG, and reports at INFO that it decides again, also
+/// when that decision is an empty bucket.
+#[tokio::test]
+async fn a_bucket_without_decisions_warns_once_then_reports_its_recovery() {
+    let limiter_clock = ManualClock::new(in_range());
+    let backoff = backoff_on(&limiter_clock).await;
+    let canary = identifier("canary");
+    for _ in 0..2 {
+        assert_eq!(backoff.take_account_attempt(&canary).await, None);
+    }
     let logs = CapturedLogs::new();
     logs.capture_future(async {
+        // About the year 2128, past the latest time GCRA represents.
+        limiter_clock.set(chrono::DateTime::from_timestamp(5_000_000_000, 0).unwrap());
+        assert_eq!(backoff.take_account_attempt(&canary).await, Some(10));
         assert_eq!(
-            backoff.take_account_attempt(&identifier).await,
-            Some(refill)
+            backoff.clone().take_account_attempt(&canary).await,
+            Some(10)
         );
-        assert_eq!(
-            backoff.clone().take_account_attempt(&identifier).await,
-            Some(refill)
-        );
-        limiter_clock.set(in_range);
-        assert_eq!(backoff.take_account_attempt(&identifier).await, None);
-        assert_eq!(backoff.take_account_attempt(&identifier).await, None);
+        limiter_clock.set(in_range());
+        assert_eq!(backoff.take_account_attempt(&canary).await, Some(10));
+    })
+    .await;
+
+    let events: Vec<_> = logs
+        .events()
+        .into_iter()
+        .map(|event| (event.level, event.message))
+        .collect();
+    let no_decision = "login attempt bucket gave no decision; refusing";
+    assert_eq!(
+        events[..3],
+        [
+            (Level::Warn, no_decision.to_owned()),
+            (Level::Debug, no_decision.to_owned()),
+            (Level::Info, "login attempt bucket decides again".to_owned()),
+        ]
+    );
+    assert!(!logs.text().contains("canary"), "{}", logs.text());
+}
+
+/// An identifier's bucket running empty warns once per identifier and window, never naming the
+/// identifier; repeats are DEBUG.
+#[tokio::test]
+async fn an_empty_bucket_warns_once_per_identifier() {
+    let backoff = backoff_on(&ManualClock::new(in_range())).await;
+    let logs = CapturedLogs::new();
+    logs.capture_future(async {
+        for name in ["canary", "sparrow"] {
+            let identifier = identifier(name);
+            for _ in 0..2 {
+                assert_eq!(backoff.take_account_attempt(&identifier).await, None);
+            }
+            for _ in 0..2 {
+                assert_eq!(backoff.take_account_attempt(&identifier).await, Some(10));
+            }
+        }
     })
     .await;
 
     let levels: Vec<_> = logs.events().iter().map(|event| event.level).collect();
-    assert_eq!(levels, [Level::Warn, Level::Debug, Level::Info]);
-    assert!(!logs.text().contains("canary"), "{}", logs.text());
+    assert_eq!(
+        levels,
+        [Level::Warn, Level::Debug, Level::Warn, Level::Debug]
+    );
+    let text = logs.text();
+    assert!(
+        !text.contains("canary") && !text.contains("sparrow"),
+        "{text}"
+    );
 }

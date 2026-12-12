@@ -328,7 +328,7 @@ impl<E> CredentialError<E> {
 /// 2. The [`LoginBackoff`] bucket of the parsed identifier and source is
 ///    checked, and again after the hash; an attempt it admits then takes one
 ///    attempt from the identifier's attempt bucket, shared by every source
-///    ([`LoginBackoffPolicy::account_limit`](crate::credentials::LoginBackoffPolicy::account_limit)).
+///    (the policy's `account_limit`, see [`LoginBackoff`]).
 ///    A refused attempt does no lookup and no hash (or never learns the
 ///    hash's result) and is not recorded.
 /// 3. The product's lookup runs, and the password is verified against the
@@ -528,7 +528,8 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         L: FnOnce(&P::Identifier) -> F,
         F: Future<Output = Result<Option<A>, E>>,
     {
-        let result = self.verify_attempt(attempt, lookup).await;
+        let mut throttle = Throttle::SourceBackoff;
+        let result = self.verify_attempt(attempt, lookup, &mut throttle).await;
         match &result {
             Ok(CredentialOutcome::Accepted(credential)) => aster_forge_logging::debug!(
                 outcome = "accepted",
@@ -544,6 +545,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
                 retry_after_seconds,
             }) => aster_forge_logging::debug!(
                 outcome = "backoff",
+                cause = throttle.as_str(),
                 retry_after_ms = retry_after_seconds.saturating_mul(1000),
                 "credential verified"
             ),
@@ -556,10 +558,13 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         result
     }
 
+    /// The attempt in its safe order; a [`CredentialOutcome::Backoff`] from the attempt bucket
+    /// sets `throttle`, which otherwise stays the source's backoff.
     async fn verify_attempt<A, E, L, F>(
         &self,
         attempt: CredentialAttempt<'_>,
         lookup: L,
+        throttle: &mut Throttle,
     ) -> Result<CredentialOutcome<A, P::Identifier>, CredentialError<E>>
     where
         A: CredentialAccount,
@@ -595,6 +600,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
             });
         }
         if let Some(retry_after_seconds) = self.backoff.take_account_attempt(&identifier).await {
+            *throttle = Throttle::AttemptBucket;
             return Ok(CredentialOutcome::Backoff {
                 retry_after_seconds,
             });
@@ -674,6 +680,24 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
     ) -> CredentialOutcome<A, P::Identifier> {
         let _ = self.backoff.record_failure(key).await;
         rejection(reason)
+    }
+}
+
+/// Which limit answered a [`CredentialOutcome::Backoff`], for the DEBUG event's `cause`.
+#[derive(Clone, Copy)]
+enum Throttle {
+    /// The identifier-and-source backoff.
+    SourceBackoff,
+    /// The identifier's attempt bucket, shared by every source.
+    AttemptBucket,
+}
+
+impl Throttle {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::SourceBackoff => "source_backoff",
+            Self::AttemptBucket => "attempt_bucket",
+        }
     }
 }
 

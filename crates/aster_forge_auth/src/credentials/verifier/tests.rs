@@ -6,7 +6,7 @@ use std::time::Duration;
 use std::num::{NonZeroU32, NonZeroU64};
 
 use aster_forge_cache::{
-    CacheBackend, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
+    CacheBackend, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache, RedisEvictionPolicy,
 };
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor, hash_password,
@@ -15,7 +15,7 @@ use aster_forge_crypto::{
 use super::*;
 use aster_forge_utils::time::ManualClock;
 
-use crate::credentials::{LoginBackoffPolicy, PasswordHashConcurrency};
+use crate::credentials::{AttemptBucket, LoginBackoffPolicy, PasswordHashConcurrency};
 
 const NOW: i64 = 1_800_000_000;
 const SOURCE: &str = "198.51.100.7";
@@ -26,7 +26,7 @@ fn at(seconds: i64) -> chrono::DateTime<chrono::Utc> {
 }
 
 /// A manual clock at `seconds` since the Unix epoch.
-fn fixed(seconds: i64) -> ManualClock {
+pub(super) fn fixed(seconds: i64) -> ManualClock {
     ManualClock::new(at(seconds))
 }
 
@@ -99,12 +99,15 @@ struct Fixture {
 }
 
 /// An attempt bucket no test of the other rules empties: 1000 attempts at once.
-fn roomy_bucket() -> GcraLimitConfig {
-    GcraLimitConfig::new(NonZeroU64::MIN, NonZeroU32::new(1000).unwrap()).unwrap()
+pub(super) fn roomy_bucket() -> AttemptBucket {
+    AttemptBucket {
+        limit: GcraLimitConfig::new(NonZeroU64::MIN, NonZeroU32::new(1000).unwrap()).unwrap(),
+        fallback: GcraFallback::Local,
+    }
 }
 
 /// A memory GCRA limiter reading `clock`.
-async fn limiter(clock: ManualClock) -> GcraLimiter {
+pub(super) async fn limiter(clock: ManualClock) -> GcraLimiter {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
         60,
         aster_forge_cache::CacheMetrics::disabled(),
@@ -128,12 +131,12 @@ async fn fixture(threshold: u32, concurrency: u32) -> Fixture {
     .await
 }
 
-/// A fixture whose attempt buckets are `account_limit` on `limiter`.
+/// A fixture whose attempt buckets are `attempts` on `limiter`.
 async fn fixture_with(
     threshold: u32,
     concurrency: u32,
     limiter: GcraLimiter,
-    account_limit: GcraLimitConfig,
+    attempts: AttemptBucket,
 ) -> Fixture {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(
         3_600,
@@ -148,7 +151,7 @@ async fn fixture_with(
             crate::credentials::BackoffSeconds::secs::<900>(),
             crate::credentials::BackoffSeconds::secs::<2>(),
             crate::credentials::BackoffSeconds::secs::<60>(),
-            account_limit,
+            attempts,
         )
         .unwrap(),
         Arc::new(fixed(NOW)),
