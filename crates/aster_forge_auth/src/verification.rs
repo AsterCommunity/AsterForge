@@ -8,7 +8,7 @@
 //!   once. Secrets are stored only as hashes; a link's secret is derived under the link key
 //!   ([`TokenKeys`]), so only the key's holder can mail it again. Its store is crate-private: the
 //!   flows issue, mail and consume every token, and a product sets only their policy
-//!   ([`CodePolicy`], [`Lifetime`], [`TokenTtl`]) and keys.
+//!   ([`Lifetime`], [`TokenTtl`], and with feature `mfa` the codes' `CodePolicy`) and keys.
 //! - [`CooldownStore`] owns `aster_forge_auth_verification_cooldowns` (same domain): how often
 //!   something is sent per purpose and [`CooldownSubject`] (an address, an account, a flow, or
 //!   a requester and an address), as an [`Allowance`] of windows (`count` per `period`) whose
