@@ -31,15 +31,12 @@ struct GatedHandler {
 }
 
 impl GatedHandler {
-    fn new(sender: &Arc<dyn MailSender>, concurrency: usize, open: bool) -> Self {
+    /// A handler whose sends wait for one of the gate's `permits` each.
+    fn new(sender: &Arc<dyn MailSender>, concurrency: usize, permits: usize) -> Self {
         Self {
             sender: Arc::clone(sender),
             concurrency,
-            gate: Arc::new(Semaphore::new(if open {
-                Semaphore::MAX_PERMITS
-            } else {
-                0
-            })),
+            gate: Arc::new(Semaphore::new(permits)),
             in_flight: Arc::new(AtomicUsize::new(0)),
             most_in_flight: Arc::new(AtomicUsize::new(0)),
         }
@@ -144,7 +141,7 @@ pub(super) async fn an_enqueue_wakes_the_runner(backend: Backend) {
     let consumer = MailOutboxConsumer::new(
         store.clone(),
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     );
     // What the product clones into whatever enqueues mail (#605).
     let wakeup = consumer.wakeup().clone();
@@ -289,7 +286,7 @@ pub(super) async fn the_component_stops_claiming_then_drains_before_its_follower
     let sender = memory_sender();
     // Room for a second delivery: a runner that kept claiming after the stop, or a drain that
     // ran before the runner was joined, would start the last mail beside the held one.
-    let handler = GatedHandler::new(&sender, 2, false);
+    let handler = GatedHandler::new(&sender, 2, 0);
     let (gate, in_flight, most_in_flight) = (
         Arc::clone(&handler.gate),
         Arc::clone(&handler.in_flight),
@@ -414,7 +411,7 @@ pub(super) async fn the_runner_sends_at_most_its_concurrency(backend: Backend) {
         );
     }
     let sender = memory_sender();
-    let handler = GatedHandler::new(&sender, 2, false);
+    let handler = GatedHandler::new(&sender, 2, 0);
     let (gate, in_flight, most_in_flight) = (
         Arc::clone(&handler.gate),
         Arc::clone(&handler.in_flight),
@@ -470,7 +467,7 @@ pub(super) async fn an_unstarted_claim_is_released(backend: Backend) {
     let consumer = MailOutboxConsumer::new(
         store.clone(),
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     );
     let consumer = consumer.task_consumer();
     let claimed = consumer.claim(4).await.expect("claim");
@@ -514,7 +511,7 @@ pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) 
     let first = MailOutboxConsumer::new(
         store.clone(),
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     )
     .task_consumer();
     let claimed = first.claim(4).await.expect("claim");
@@ -525,7 +522,7 @@ pub(super) async fn a_release_after_a_takeover_writes_nothing(backend: Backend) 
     let second = MailOutboxConsumer::new(
         other,
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     )
     .task_consumer();
     assert_eq!(second.claim(4).await.expect("takeover").len(), 1);
@@ -574,7 +571,7 @@ pub(super) async fn a_mail_costs_a_claim_and_a_mark(backend: Backend) {
     let consumer = MailOutboxConsumer::new(
         store,
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     );
     let consumer = consumer.task_consumer();
     log.clear();
@@ -617,7 +614,7 @@ pub(super) async fn a_send_started_too_late_is_released_unsent(backend: Backend)
     let consumer = MailOutboxConsumer::new(
         store.clone(),
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     );
     let consumer = consumer.task_consumer();
     let mut claimed = consumer.claim(4).await.expect("claim");
@@ -716,7 +713,7 @@ pub(super) async fn a_failed_claim_releases_the_batch_claimed_so_far(backend: Ba
     let consumer = MailOutboxConsumer::new(
         store,
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     );
     let consumer = consumer.task_consumer();
     let scenario = aster_forge_db::testing::interleave::Scenario::new();
@@ -789,7 +786,7 @@ async fn a_claim_waits_for_a_write_of_the_same_row(backend: Backend, holder_sql:
     let consumer = MailOutboxConsumer::new(
         waiter,
         threshold_config(),
-        GatedHandler::new(&sender, 4, true),
+        GatedHandler::new(&sender, 4, Semaphore::MAX_PERMITS),
     );
     let consumer = consumer.task_consumer();
 

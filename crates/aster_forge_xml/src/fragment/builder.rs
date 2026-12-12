@@ -17,9 +17,7 @@ use crate::{XmlError, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError};
 /// for it.
 pub(crate) struct FragmentBuilder {
     policy: XmlSafetyPolicy,
-    /// Whether a declaration outside the fragment is in scope. Without one, no word of content
-    /// needs to be looked up.
-    outer_bindings: bool,
+    outer_bindings: OuterBindings,
     xml: String,
     /// Declarations that the root takes over from its ancestors, as attribute text.
     hoisted: String,
@@ -46,6 +44,14 @@ pub(crate) struct FragmentBuilder {
     shape: FragmentShape,
 }
 
+/// Whether a namespace declaration outside the fragment's element is in scope. Without one, no
+/// word of content needs to be looked up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OuterBindings {
+    InScope,
+    Absent,
+}
+
 struct Root {
     qualified_name_length: usize,
     /// Where the hoisted declarations go: after the root's own attributes.
@@ -58,7 +64,7 @@ struct Root {
 /// The counts saturate: each is compared with a policy limit far below `usize::MAX`
 /// (`check_limits`, `finish`), so a saturated count is refused like any count over its limit.
 impl FragmentBuilder {
-    pub(crate) fn new(policy: XmlSafetyPolicy, outer_bindings: bool) -> Self {
+    pub(crate) fn new(policy: XmlSafetyPolicy, outer_bindings: OuterBindings) -> Self {
         Self {
             policy,
             outer_bindings,
@@ -329,7 +335,7 @@ impl FragmentBuilder {
         character: char,
         outer: impl Fn(&str) -> Option<&'n str>,
     ) -> Result<(), XmlError> {
-        if !self.outer_bindings {
+        if self.outer_bindings == OuterBindings::Absent {
             return Ok(());
         }
         if is_name_start(character) || (!self.word.is_empty() && is_name_char(character)) {

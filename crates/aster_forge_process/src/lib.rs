@@ -231,7 +231,14 @@ pub async fn run(
 
     let direct_exited = matches!(observed, Ok(_) | Err(ProcessFailure::Wait(_)));
     let kill_error = child.start_kill().err();
-    let cleanup_error = child.wait_tree(direct_exited).await.err().or(kill_error);
+    let cleanup = async {
+        // A cancelled or timed-out wait left the immediate child unreaped: reap it first.
+        if !direct_exited {
+            child.wait_direct().await?;
+        }
+        child.wait_tree().await
+    };
+    let cleanup_error = cleanup.await.err().or(kill_error);
     ProcessOutcome {
         status: observed,
         started: true,

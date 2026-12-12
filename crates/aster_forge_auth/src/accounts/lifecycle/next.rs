@@ -24,7 +24,8 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             Some(Permission::Refused) => refused_by_product(AdminAction::Create),
             Some(Permission::Allowed) => create(new),
         },
-        (State::Live(_) | State::Deleted(_), Event::Create { .. }) => {
+        (State::Absent, Event::AcceptInvitation) => accept_invitation(),
+        (State::Live(_) | State::Deleted(_), Event::Create { .. } | Event::AcceptInvitation) => {
             refused(Reason::AccountExists)
         }
         (State::Live(live), Event::Administer(batch)) => admin::administer(live, batch),
@@ -146,6 +147,30 @@ fn create<'a>(new: &'a NewAccount<'a>) -> Decision<'static, 'a> {
                 must_change_password: new.must_change_password,
             }],
             audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
+            ..Effects::default()
+        },
+    })
+}
+
+/// An invitation's acceptance: the insert, assumed as every creation inserts, then the address
+/// proven (the invitee opened the link only the mail to it carried), audited.
+fn accept_invitation<'a>() -> Decision<'static, 'a> {
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            status: AccountStatus::Active,
+            standing: Standing::Proven,
+            password: Password::Set,
+            email_change: EmailChange::None,
+            access_review: AccessReview::Done,
+        }),
+        effects: Effects {
+            writes: vec![
+                Write::Create {
+                    must_change_password: false,
+                },
+                Write::Prove,
+            ],
+            audits: vec![Audit::of(AccountEvent::CreatedThroughInvitation)],
             ..Effects::default()
         },
     })

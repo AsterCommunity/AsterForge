@@ -33,7 +33,7 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
         let queued = tasks.enqueue(at(0), task("render")).await;
         tasks
             .at(at(10 + second))
-            .apply(&NAMESPACE, queued.row.id, &TaskChange::RequestCancel)
+            .cancel(&NAMESPACE, queued.row.id)
             .await
             .expect("cancel");
         if second < 3 {
@@ -52,13 +52,13 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
         .expect("corrupt");
     let purged = tasks
         .at(at(1_000))
-        .purge_finished(&NAMESPACE, Duration::from_secs(1), 2)
+        .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 2)
         .await
         .expect("purge");
     assert_eq!(purged, 2, "the limit is spent on healthy tasks only");
     let purged = tasks
         .at(at(1_000))
-        .purge_finished(&NAMESPACE, Duration::from_secs(1), 2)
+        .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 2)
         .await
         .expect("purge");
     assert_eq!(purged, 1, "the last healthy task");
@@ -85,7 +85,7 @@ async fn undecodable_tasks_take_no_place_in_the_purge(backend: Backend) {
     let purge = || async {
         tasks
             .at(at(1_000))
-            .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
+            .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 10)
             .await
             .expect("purge")
     };
@@ -122,7 +122,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
         let queued = tasks.enqueue(at(0), task("render")).await;
         let applied = tasks
             .at(at(second))
-            .apply(&NAMESPACE, queued.row.id, &TaskChange::RequestCancel)
+            .cancel(&NAMESPACE, queued.row.id)
             .await
             .expect("cancel");
         assert!(matches!(applied, Applied::Written { .. }));
@@ -158,23 +158,23 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
     };
     tasks
         .at(at(1))
-        .apply(&OTHER_NAMESPACE, other.row.id, &TaskChange::RequestCancel)
+        .cancel(&OTHER_NAMESPACE, other.row.id)
         .await
         .expect("cancel");
 
     // At 1030 with a retention of 1000 s, the boundary is 30: 10, 15 and 20 are before it.
     let purged = tasks
         .at(at(1030))
-        .purge_finished(&NAMESPACE, Duration::from_secs(1000), 2)
+        .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1000), 2)
         .await
         .expect("purge");
     assert_eq!(purged, 2, "the limit");
     let left: Vec<i64> = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
-        .tasks
+        .tasks()
         .into_iter()
         .map(|task| task.row.id)
         .collect();
@@ -185,7 +185,7 @@ async fn retention_removes_only_old_finished_tasks(backend: Backend) {
     );
     let purged = tasks
         .at(at(1030))
-        .purge_finished(&NAMESPACE, Duration::from_secs(1000), 10)
+        .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1000), 10)
         .await
         .expect("purge");
     assert_eq!(purged, 1, "20 goes, 30 is at the boundary");
@@ -225,7 +225,7 @@ async fn many_undecodable_tasks_never_stop_the_purge(backend: Backend) {
     let template = tasks.enqueue(at(0), task("render")).await;
     let canceled = tasks
         .at(at(10))
-        .apply(&NAMESPACE, template.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, template.row.id)
         .await
         .expect("cancel");
     let Applied::Written { task: canceled, .. } = canceled else {
@@ -237,7 +237,7 @@ async fn many_undecodable_tasks_never_stop_the_purge(backend: Backend) {
     let healthy = tasks.enqueue(at(0), task("render")).await;
     tasks
         .at(at(20))
-        .apply(&NAMESPACE, healthy.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, healthy.row.id)
         .await
         .expect("cancel");
     tasks
@@ -250,7 +250,7 @@ async fn many_undecodable_tasks_never_stop_the_purge(backend: Backend) {
         .expect("corrupt the first too");
     let purged = tasks
         .at(at(1_000))
-        .purge_finished(&NAMESPACE, Duration::from_secs(1), 1)
+        .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 1)
         .await
         .expect("purge");
     assert_eq!(purged, 1);
@@ -278,7 +278,7 @@ async fn a_finished_task_without_a_finish_time_is_inert(backend: Backend) {
     for id in [broken.row.id, healthy.row.id] {
         tasks
             .at(at(10))
-            .apply(&NAMESPACE, id, &TaskChange::RequestCancel)
+            .cancel(&NAMESPACE, id)
             .await
             .expect("cancel");
     }
@@ -307,7 +307,7 @@ async fn a_finished_task_without_a_finish_time_is_inert(backend: Backend) {
     );
     let purged = tasks
         .at(at(1_000))
-        .purge_finished(&NAMESPACE, Duration::from_secs(1), 10)
+        .purge_finished(&NAMESPACE, EVERY_TASK, Duration::from_secs(1), 10)
         .await
         .expect("purge");
     assert_eq!(purged, 1, "the healthy task");
@@ -318,12 +318,12 @@ async fn a_finished_task_without_a_finish_time_is_inert(backend: Backend) {
     );
     let listing = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list");
     assert_eq!(
         listing
-            .undecodable
+            .undecodable()
             .iter()
             .map(|task| task.id)
             .collect::<Vec<_>>(),
@@ -343,7 +343,7 @@ pub(super) async fn each_namespace_keeps_its_own_count(backend: Backend) {
     let broken = tasks.enqueue(at(0), task("render")).await;
     tasks
         .at(at(10))
-        .apply(&NAMESPACE, broken.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, broken.row.id)
         .await
         .expect("cancel");
     tasks
@@ -358,6 +358,7 @@ pub(super) async fn each_namespace_keeps_its_own_count(backend: Backend) {
     for namespace in [NAMESPACE, OTHER_NAMESPACE, NAMESPACE, OTHER_NAMESPACE] {
         logs.capture_future(tasks.at(at(1_000)).purge_finished(
             &namespace,
+            EVERY_TASK,
             Duration::from_secs(1),
             10,
         ))

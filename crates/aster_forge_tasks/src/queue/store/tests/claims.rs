@@ -35,13 +35,15 @@ async fn claims_take_due_tasks_oldest_first(backend: Backend) {
         .at(at(0))
         .claim(&lane(&["render"], 5, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(none.is_empty(), "nothing is due yet: {none:?}");
     let claimed = tasks
         .at(at(10))
         .claim(&lane(&["render"], 2, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     let ids: Vec<i64> = claimed.iter().map(|task| task.row.id).collect();
     assert_eq!(ids, [first.row.id, second.row.id]);
     for task in &claimed {
@@ -51,7 +53,8 @@ async fn claims_take_due_tasks_oldest_first(backend: Backend) {
         .at(at(10))
         .claim(&lane(&["render"], 5, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         rest.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [third.row.id]
@@ -60,7 +63,8 @@ async fn claims_take_due_tasks_oldest_first(backend: Backend) {
         .at(at(10))
         .claim(&lane(&["render"], 0, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(empty.is_empty(), "{empty:?}");
     let lanes = lane_entity::Entity::find()
         .all(&tasks.db)
@@ -87,19 +91,22 @@ async fn the_cluster_quota_counts_live_leases(backend: Backend) {
         .at(at(10))
         .claim(&lane(&["render"], 1, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(held.len(), 1, "the local workers bound it");
     let more = tasks
         .at(at(11))
         .claim(&lane(&["render"], 5, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(more.len(), 1, "one held, quota two: one more");
     let full = tasks
         .at(at(12))
         .claim(&lane(&["render"], 5, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(full.is_empty(), "the quota is full: {full:?}");
     // A held task being canceled still counts.
     let canceled = tasks
@@ -112,14 +119,16 @@ async fn the_cluster_quota_counts_live_leases(backend: Backend) {
         .at(at(12))
         .claim(&lane(&["render"], 5, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(still_full.is_empty(), "{still_full:?}");
     // Both leases end at 70 and 71: from 71 on, neither counts and both are reclaimable.
     let after = tasks
         .at(at(71))
         .claim(&lane(&["render"], 5, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(after.len(), 2, "{after:?}");
     tasks.close().await;
 }
@@ -133,19 +142,22 @@ async fn an_ended_lease_is_reclaimed(backend: Backend) {
         .at(at(1))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(first.len(), 1);
     let leased = tasks
         .at(at(60))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(leased.is_empty(), "the lease ends at 61: {leased:?}");
     let again = tasks
         .at(at(61))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(again.len(), 1);
     assert_eq!(again[0].row.id, queued.row.id);
     assert_eq!(again[0].state.token, ProcessingToken::new(2));
@@ -180,14 +192,15 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
     let canceled = tasks.enqueue(at(0), task("render")).await;
     tasks
         .at(at(0))
-        .apply(&NAMESPACE, canceled.row.id, &TaskChange::RequestCancel)
+        .cancel(&NAMESPACE, canceled.row.id)
         .await
         .expect("cancel");
     let claimed = tasks
         .at(at(1))
         .claim(&lane(&["render"], 10, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [mine.row.id]
@@ -196,7 +209,8 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
         .at(at(1))
         .claim(&lane(&[], 10, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(no_kinds.is_empty(), "{no_kinds:?}");
     tasks.close().await;
 }
@@ -238,7 +252,8 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
     let first = store
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(first.is_empty(), "{first:?}");
     assert!(
         log.take().contains(&Succeeded(Insert)),
@@ -248,7 +263,8 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
         let idle = store
             .claim(&lane(&["render"], 1, None))
             .await
-            .expect("claim");
+            .expect("claim")
+            .into_tasks();
         assert!(idle.is_empty(), "{idle:?}");
         let statements = log.take();
         assert!(
@@ -277,14 +293,15 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
         .at(at(5))
         .claim(&lane(&["render"], 2, Some(2)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [template.id, healthy.row.id]
     );
     let purged = tasks
         .at(at(5))
-        .purge_finished(&NAMESPACE, std::time::Duration::ZERO, 10)
+        .purge_finished(&NAMESPACE, EVERY_TASK, std::time::Duration::ZERO, 10)
         .await
         .expect("purge");
     assert_eq!(purged, 0);
@@ -295,10 +312,10 @@ async fn undecodable_tasks_ahead_never_starve_the_lane(backend: Backend) {
     );
     let page = tasks
         .store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 5)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(5))
         .await
         .expect("list");
-    assert_eq!(page.tasks.len() + page.undecodable.len(), 5);
+    assert_eq!(page.tasks().len() + page.undecodable().len(), 5);
     tasks.close().await;
 }
 
@@ -315,7 +332,8 @@ async fn exhausted_tokens_ahead_do_not_stop_the_claim(backend: Backend) {
         .at(at(5))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [exhausted.id]
@@ -324,7 +342,8 @@ async fn exhausted_tokens_ahead_do_not_stop_the_claim(backend: Backend) {
         .at(at(6))
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [healthy.row.id]
@@ -368,7 +387,8 @@ async fn a_lease_in_the_far_future_holds_no_cluster_slot(backend: Backend) {
         .at(at(5))
         .claim(&lane(&["render"], 1, Some(1)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [healthy.row.id]
@@ -388,7 +408,8 @@ async fn a_quarantined_task_holds_no_cluster_slot(backend: Backend) {
         .at(at(1))
         .claim(&lane(&["render"], 1, Some(1)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     let held = held.first().expect("held").row.id;
     tasks
         .db
@@ -402,7 +423,8 @@ async fn a_quarantined_task_holds_no_cluster_slot(backend: Backend) {
         .at(at(3))
         .claim(&lane(&["render"], 1, Some(1)))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [next.row.id],

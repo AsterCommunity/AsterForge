@@ -26,6 +26,7 @@ column processing_token bigint NOT NULL
 column progress_current bigint NOT NULL
 column progress_total bigint NOT NULL
 column quarantined_at timestamp with time zone
+column quarantined_for character varying(16) COLLATE "C"
 column result_json text
 column started_at timestamp with time zone
 column state_json text

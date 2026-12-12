@@ -6,8 +6,9 @@
 )]
 
 use aster_forge_xml::{
-    BorrowedDocument, ParseOptions, XmlDataProblem, XmlError, XmlFragment, XmlSafetyError,
-    XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader, XmlStreamWriter, XmlWriteOptions,
+    BorrowedDocument, ParseOptions, Whitespace, XmlDataProblem, XmlError, XmlFragment,
+    XmlSafetyError, XmlSafetyPolicy, XmlStreamEvent, XmlStreamReader, XmlStreamWriter,
+    XmlWriteOptions,
 };
 
 #[path = "fragment/generated.rs"]
@@ -20,7 +21,7 @@ const POLICY: XmlSafetyPolicy = XmlSafetyPolicy::untrusted();
 fn first_child(document: &str) -> XmlFragment {
     let trimmed = BorrowedDocument::parse_with_options(
         document.as_bytes(),
-        &ParseOptions::new().trim_whitespace(true),
+        &ParseOptions::new().whitespace(Whitespace::Trimmed),
     )
     .expect("document");
     let element = trimmed.root().child_elements().next().expect("child");

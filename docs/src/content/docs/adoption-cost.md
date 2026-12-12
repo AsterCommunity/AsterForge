@@ -79,7 +79,7 @@ PR6（ops）、PR7（MFA）、PR8（遗留项）还没开始。
 
 ### 可以缩小的地方
 
-1. **Tasks。** 自己保管任务表的产品要在 11 个 trait 上实现 53 个方法（553 行 impl）：光 `ClaimedTaskExecutionStore` 就有 15 个，`BackgroundTaskSpec` 有 5 个类型参数，Yggdrasil 得另写子 trait 把它们钉住。lease、schedule 和邮件 outbox 的 store 已经归 Forge；由 Forge 保管任务 store，或者把 trait 合并成更少、更宽的几个，每个产品都能省掉其中大部分。
+1. **Tasks。** 自己保管任务表的产品要在 11 个 trait 上实现 53 个方法（553 行 impl）：光 `ClaimedTaskExecutionStore` 就有 15 个，`BackgroundTaskSpec` 有 5 个类型参数，Yggdrasil 得另写子 trait 把它们钉住。lease、schedule 和邮件 outbox 的 store 已经归 Forge；由 Forge 保管任务 store，或者把 trait 合并成更少、更宽的几个，每个产品都能省掉其中大部分。已在 [#695](https://github.com/AsterCommunity/AsterForge/issues/695) 完成：任务表归 Forge，产品每个 kind 实现 `TaskKind` 和 `TaskHandler` 两个 impl 块（必填方法只有 `run`；`failure`、`max_attempts`、`on_finished_in` 有默认实现），外加一个 `TaskLaneSettings` 实现；每处只出现一个泛型类型（`NewTask<K>`、`TaskRun<'_, P>`、`TaskEnd<'_, O>`）。上面的表格在产品重新测量接入成本之前仍是测得的基线。
 2. **产品的 feature 根本不会调用的 hook。** `AccountHooks` 按设计没有默认实现，所以 Yggdrasil 把 `account_recovered_in` 和 `may_release_name_in` 写成常量，在还没跑外部登录时就写了 `account_created_in`，`flow_mail` 里还有四个分支专门对它没开的 feature 的邮件返回错误（来自 `mfa` 的 `SecondFactorRemoved`、`EmailCode`，来自 `external` 的 `ExternalMailStep`、`SignInMethodAdded`）。让每个 hook 和 `FlowMail` 变体跟着产生它的 feature 走，既保留"没有默认实现"的规则，产品也只看到自己的 feature 会调用的部分。
 3. **锁阶段与内核接线**（[#690](https://github.com/AsterCommunity/AsterForge/issues/690)）。阶段类型出现在 12 个 hook 签名里、两个登录调用点 `NoSecondFactors` 前后的 `advance::<Flow>()` 和 `advance::<Mfa>()` 里，以及 `lock_provider_in` 的 `H: Holder` 里。此外，`runtime/accounts.rs` 手工连接四个 auth store，并手工构造 `JwtKey`、`JwtDomain`、`JwtVerifier` 和 `SessionTokens`（135 行，五处错误映射）；`auth_session_extras` 表保存地址、user agent 和最后活跃时间，每个有设备列表的产品都会需要同样的表。
 

@@ -412,7 +412,14 @@ fn lifecycle((): &(), event: ServerLifecycle) -> Option<AuditLogCreate> {
     }))
 }
 
-async fn runtime_contract(db: DatabaseConnection, fail: bool) {
+/// Whether the writer's drain at shutdown can still reach its table.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Drain {
+    Succeeds,
+    Fails,
+}
+
+async fn runtime_contract(db: DatabaseConnection, drain: Drain) {
     let fault_db = db.clone();
     let writer = Arc::new(writer(&db, 4, 100, Duration::from_secs(30)).await);
     let events = Events::default();
@@ -430,7 +437,7 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
                 let (db, writer, events) = (db.clone(), close_writer.clone(), close_events.clone());
                 async move {
                     assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Stopped);
-                    if !fail {
+                    if drain == Drain::Succeeds {
                         assert_eq!(count(&db).await, 2);
                     }
                     events.push("database_close");
@@ -446,7 +453,7 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
     .await
     .expect("the start entry was recorded");
     assert_eq!(writer.snapshot().writer.state, BufferedWriterState::Running);
-    if fail {
+    if drain == Drain::Fails {
         fault_db
             .execute_sql("DROP TABLE aster_forge_audit_logs")
             .await
@@ -454,26 +461,31 @@ async fn runtime_contract(db: DatabaseConnection, fail: bool) {
     }
     stop.send(()).unwrap();
     let result = run.await.unwrap();
-    if fail {
-        let Err(AsterRuntimeError::Shutdown { phase, .. }) = result else {
-            panic!("the drain fails: {result:?}");
-        };
-        assert_eq!(phase, AUDIT_WRITER_DRAIN_PHASE);
-    } else {
-        result.unwrap();
+    match drain {
+        Drain::Fails => {
+            let Err(AsterRuntimeError::Shutdown { phase, .. }) = result else {
+                panic!("the drain fails: {result:?}");
+            };
+            assert_eq!(phase, AUDIT_WRITER_DRAIN_PHASE);
+        }
+        Drain::Succeeds => result.unwrap(),
     }
     // The database closed after the writer drained, either way.
     assert_eq!(events.get(), ["database_close"]);
-    assert_eq!(writer.unconfirmed().len(), if fail { 2 } else { 0 });
+    let unconfirmed = match drain {
+        Drain::Fails => 2,
+        Drain::Succeeds => 0,
+    };
+    assert_eq!(writer.unconfirmed().len(), unconfirmed);
 }
 
 #[tokio::test]
 async fn runtime_starts_writer_before_hooks_and_joins_before_database_close() {
-    runtime_contract(sqlite().await, false).await;
+    runtime_contract(sqlite().await, Drain::Succeeds).await;
 }
 #[tokio::test]
 async fn runtime_reports_drain_failure_and_retains_records_before_database_close() {
-    runtime_contract(sqlite().await, true).await;
+    runtime_contract(sqlite().await, Drain::Fails).await;
 }
 
 // A product whose start entry panics while it is built: nothing is recorded.

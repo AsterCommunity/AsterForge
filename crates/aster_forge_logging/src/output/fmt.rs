@@ -14,9 +14,13 @@ use rotating::RotatingFile;
 
 /// Standard output. Text is coloured only when stdout is a terminal.
 pub(crate) fn console(format: LogFormat) -> (BoxedLayer, WorkerGuard) {
-    let ansi = format == LogFormat::Text && std::io::stdout().is_terminal();
+    let colour = if format == LogFormat::Text && std::io::stdout().is_terminal() {
+        Colour::Ansi
+    } else {
+        Colour::Plain
+    };
     let (writer, guard) = tracing_appender::non_blocking(std::io::stdout());
-    (layer(format, writer, ansi), guard)
+    (layer(format, writer, colour), guard)
 }
 
 /// A file, created with its directory, rotated when `rotation` says so.
@@ -56,17 +60,29 @@ pub(crate) fn file(
             )
         }
     };
-    Ok((layer(format, writer, false), guard))
+    Ok((layer(format, writer, Colour::Plain), guard))
 }
 
-fn layer(format: LogFormat, writer: NonBlocking, ansi: bool) -> BoxedLayer {
+/// Whether text output is coloured with ANSI escapes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Colour {
+    Ansi,
+    Plain,
+}
+
+fn layer(format: LogFormat, writer: NonBlocking, colour: Colour) -> BoxedLayer {
     let layer = tracing_subscriber::fmt::layer()
         .with_writer(writer)
-        .with_ansi(ansi);
+        .with_ansi(colour == Colour::Ansi);
     // Debug builds point at the call site; release builds keep lines short.
-    let location = cfg!(debug_assertions);
+    let location = if cfg!(debug_assertions) {
+        SourceLocation::Written
+    } else {
+        SourceLocation::Omitted
+    };
+    let written = location == SourceLocation::Written;
     match format {
-        LogFormat::Text => Box::new(layer.with_file(location).with_line_number(location)),
+        LogFormat::Text => Box::new(layer.with_file(written).with_line_number(written)),
         LogFormat::Json => Box::new(
             layer
                 .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
@@ -78,6 +94,13 @@ fn layer(format: LogFormat, writer: NonBlocking, ansi: bool) -> BoxedLayer {
 mod cleanup;
 mod file_names;
 pub(crate) mod json;
+
+/// Whether an event names the file and line it was emitted from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SourceLocation {
+    Written,
+    Omitted,
+}
 mod rotating;
 
 #[cfg(test)]

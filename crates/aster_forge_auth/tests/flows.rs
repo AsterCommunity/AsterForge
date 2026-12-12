@@ -160,6 +160,8 @@ struct Record {
     refuse_rename: std::sync::atomic::AtomicBool,
     /// What `may_administer_in` was asked: the actor and the action.
     admin_asked: Mutex<Vec<(AdminActor, AdminAction)>>,
+    /// `may_administer_in` makes a plain read first, as a product reading its own rows does.
+    admin_reads: std::sync::atomic::AtomicBool,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
@@ -200,40 +202,6 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::AddressTaken,
     MailFlow::EmailChange,
 ];
-
-const EVENTS: [AccountEvent; 19] = [
-    AccountEvent::ResetMailed,
-    AccountEvent::ActivationMailed,
-    AccountEvent::AddressTakenNoticed,
-    AccountEvent::Activated,
-    AccountEvent::ActivationFailed,
-    AccountEvent::ActivationRefused,
-    AccountEvent::PasswordReset,
-    AccountEvent::CredentialsRemoved,
-    AccountEvent::ResetRefused,
-    AccountEvent::PasswordChanged,
-    AccountEvent::AccessReviewFinished,
-    AccountEvent::EmailChangeRequested,
-    AccountEvent::EmailChangeCancelled,
-    AccountEvent::EmailChanged,
-    AccountEvent::EmailChangeRefused,
-    AccountEvent::EmailCodeSent,
-    AccountEvent::CreatedThroughProvider,
-    AccountEvent::ProvenThroughProvider,
-    AccountEvent::IdentityLinked,
-];
-
-/// Every event, the administrative ones of each action included.
-fn every_event() -> impl Iterator<Item = AccountEvent> {
-    EVENTS
-        .into_iter()
-        .chain(AdminAction::ALL.into_iter().flat_map(|action| {
-            [
-                AccountEvent::Administered(action),
-                AccountEvent::AdministrationRefused(action),
-            ]
-        }))
-}
 
 // --- Accounts, stores, policy -------------------------------------------------------------------
 
@@ -451,7 +419,7 @@ impl World {
                 "SELECT template_code, to_address, payload_json, status \
                  FROM aster_forge_mail_outbox \
                  WHERE template_code NOT IN ('password_changed', 'second_factor_removed', \
-                 'address_in_use', 'email_changed', 'email_code') \
+                 'address_in_use', 'email_changed', 'email_code', 'invitation') \
                  ORDER BY id",
             ))
             .await
@@ -885,8 +853,13 @@ mod email_change;
 mod email_change_more;
 #[path = "flows/email_codes.rs"]
 mod email_codes;
+#[path = "flows/events.rs"]
+mod events;
+use events::every_event;
 #[path = "flows/holds.rs"]
 mod holds;
+#[path = "flows/invitations.rs"]
+mod invitations;
 #[path = "flows/losses.rs"]
 mod losses;
 #[path = "flows/password.rs"]

@@ -222,15 +222,18 @@ fn nfd(text: &str) -> String {
         .into_owned()
 }
 
-/// Full upper or lower case in the root locale, through the same Unicode data as the rule.
-fn case(text: &str, upper: bool) -> String {
-    let mapper = icu_casemap::CaseMapperBorrowed::new();
-    let root = icu_locale_core::LanguageIdentifier::UNKNOWN;
-    if upper {
-        mapper.uppercase_to_string(text, &root).into_owned()
-    } else {
-        mapper.lowercase_to_string(text, &root).into_owned()
-    }
+/// Full upper case in the root locale, through the same Unicode data as the rule.
+fn upper(text: &str) -> String {
+    icu_casemap::CaseMapperBorrowed::new()
+        .uppercase_to_string(text, &icu_locale_core::LanguageIdentifier::UNKNOWN)
+        .into_owned()
+}
+
+/// Full lower case in the root locale, through the same Unicode data as the rule.
+fn lower(text: &str) -> String {
+    icu_casemap::CaseMapperBorrowed::new()
+        .lowercase_to_string(text, &icu_locale_core::LanguageIdentifier::UNKNOWN)
+        .into_owned()
 }
 
 proptest! {
@@ -249,10 +252,10 @@ proptest! {
     fn case_and_form_variants_are_one_name(name in cased_text()) {
         let folded = FoldedName::new(&name);
         for variant in [
-            case(&name, true),
-            case(&name, false),
-            nfd(&case(&name, true)),
-            nfc(&case(&name, false)),
+            upper(&name),
+            lower(&name),
+            nfd(&upper(&name)),
+            nfc(&lower(&name)),
         ] {
             prop_assert!(folded.matches(&variant), "{:?} {:?}", name, variant);
             prop_assert_eq!(FoldedName::new(&variant).key(), folded.key());

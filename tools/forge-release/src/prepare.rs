@@ -2,7 +2,7 @@
 
 use crate::{
     manifest::{ManifestWorkspace, PinUpdate},
-    model::{CrateVersion, RegistryVersions, ReleaseManifest, ReleasePlan, Workspace},
+    model::{CrateVersion, RegistryVersions, ReleaseManifest, ReleasePlan, RunMode, Workspace},
     registry::Registry,
 };
 use anyhow::{Context, Result, bail};
@@ -44,7 +44,7 @@ pub fn prepare(
     manifests: &mut ManifestWorkspace,
     packages: &[String],
     registry: &dyn Registry,
-    dry_run: bool,
+    mode: RunMode,
 ) -> Result<PrepareResult> {
     let plan = manifests.workspace.plan(packages, packages)?;
     for package in &plan.changed {
@@ -60,7 +60,7 @@ pub fn prepare(
     let pin_updates = manifests.update_pins(packages)?;
     // Check newly-versioned dev edges and cycles before writing any manifest.
     let mut plan = manifests.workspace.plan(packages, packages)?;
-    if !dry_run {
+    if mode == RunMode::Apply {
         manifests.write_manifests()?;
         manifests.reload_workspace()?;
         plan = manifests.workspace.plan(packages, packages)?;

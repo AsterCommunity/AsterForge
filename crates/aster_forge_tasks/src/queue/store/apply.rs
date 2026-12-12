@@ -4,14 +4,6 @@
 //! [`TaskEvent::Claim`], under the lane's lock and within its quota, and writes it through
 //! [`write_transition`]. Nothing that applies a change by id can claim a task.
 
-#![cfg_attr(
-    not(all(test, feature = "migrations")),
-    expect(
-        dead_code,
-        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
-    )
-)]
-
 use std::num::NonZeroU32;
 use std::time::Duration;
 
@@ -29,11 +21,16 @@ use super::entity::task::{
     Column, DISPLAY_NAME_WIDTH, ERROR_CODE_WIDTH, Entity, LAST_ERROR_MAX_BYTES, Model,
     STATUS_TEXT_WIDTH,
 };
+use super::quarantine::Quarantine;
 use super::row::{StoredTask, state_columns, written};
 use super::{
     Result, TaskField, TaskStore, TaskStoreError, check_json, database, operator_text, reading,
 };
-use crate::{ProcessingToken, TaskEffects, TaskEvent, TaskRefusal, TaskRetryClass, TaskTransition};
+use crate::queue::steps::restart_steps_json;
+use crate::{
+    ProcessingToken, TaskEffects, TaskEvent, TaskQuarantine, TaskRefusal, TaskRetryClass,
+    TaskTransition,
+};
 
 /// What a worker's progress writes besides renewing its lease, and what a success writes as the
 /// task's final progress.
@@ -119,14 +116,24 @@ pub(crate) enum TaskChange<'a> {
         /// The worker's claim.
         token: ProcessingToken,
     },
+    /// The worker's finishing transaction rolled back on an error of the kind's `on_finished_in`:
+    /// `failure` records it. One attempt counts; the task is claimable again after
+    /// `retry_delay`, or set aside once the attempts reach `max_attempts`.
+    FinishFailed {
+        /// The worker's claim.
+        token: ProcessingToken,
+        /// The kind's attempt budget.
+        max_attempts: NonZeroU32,
+        /// The delay before the next claim.
+        retry_delay: Duration,
+        /// What it records (its `steps_json` is not written: the steps stay as they were).
+        failure: FailureWrite<'a>,
+    },
     /// The product asks to cancel the task.
     RequestCancel,
-    /// An operator queues a failed task again: the run starts over, with the kind's initial
-    /// steps when it has steps.
-    ManualRetry {
-        /// The kind's initial steps.
-        steps_json: Option<&'a str>,
-    },
+    /// An operator queues a failed task again: the run starts over, and the stored steps start
+    /// over with it (the same keys and titles, the first one waiting for a worker).
+    ManualRetry,
 }
 
 impl TaskChange<'_> {
@@ -152,8 +159,18 @@ impl TaskChange<'_> {
             },
             Self::Release { token } => TaskEvent::Release { token },
             Self::AcknowledgeCancel { token } => TaskEvent::AcknowledgeCancel { token },
+            Self::FinishFailed {
+                token,
+                max_attempts,
+                retry_delay,
+                ..
+            } => TaskEvent::FinishFailed {
+                token,
+                max_attempts,
+                retry_delay,
+            },
             Self::RequestCancel => TaskEvent::RequestCancel,
-            Self::ManualRetry { .. } => TaskEvent::ManualRetry,
+            Self::ManualRetry => TaskEvent::ManualRetry,
         }
     }
 
@@ -175,11 +192,12 @@ impl TaskChange<'_> {
                 progress(p)
             }
             Self::Fail { failure, .. } => check_json(TaskField::Steps, failure.steps_json),
-            Self::ManualRetry { steps_json } => check_json(TaskField::Steps, *steps_json),
             Self::Heartbeat { .. }
             | Self::Release { .. }
             | Self::AcknowledgeCancel { .. }
-            | Self::RequestCancel => Ok(()),
+            | Self::FinishFailed { .. }
+            | Self::RequestCancel
+            | Self::ManualRetry => Ok(()),
         }
     }
 
@@ -220,9 +238,17 @@ impl TaskChange<'_> {
                 columns.run_ended();
                 columns.status_text(None);
             }
+            Self::FinishFailed { failure, .. } => {
+                columns.run_ended();
+                columns.status_text(None);
+                columns.error(
+                    Some(operator_text(failure.code, ERROR_CODE_WIDTH)),
+                    Some(FreeText::bytes(failure.message, LAST_ERROR_MAX_BYTES).into_string()),
+                );
+            }
             // An operator's retry starts the run over: no progress, start, result or failure
             // stands any more.
-            Self::ManualRetry { steps_json } => {
+            Self::ManualRetry => {
                 columns.run_ended();
                 columns.status_text(None);
                 columns.result(None);
@@ -233,8 +259,14 @@ impl TaskChange<'_> {
                     .push((Column::ProgressCurrent, Expr::value(0_i64)));
                 columns.row.started_at = None;
                 columns.set.push((Column::StartedAt, none_time()));
-                if let Some(steps) = steps_json {
-                    columns.steps(steps);
+                // Steps that do not decode (written outside the store) stay as they are.
+                let restarted = columns
+                    .row
+                    .steps_json
+                    .as_deref()
+                    .and_then(|steps| restart_steps_json(steps, now));
+                if let Some(steps) = restarted {
+                    columns.steps(&steps);
                 }
             }
             Self::RequestCancel => {}
@@ -493,6 +525,19 @@ pub(super) async fn write_transition(
         TaskTransition::Applied { state, effects } => {
             let mut set = state_columns(&state, now);
             set.extend(columns(&mut task.row));
+            match effects.quarantine {
+                TaskQuarantine::SetAside => {
+                    set.extend(Quarantine::Finish.columns(now));
+                    task.row.quarantined_at = Some(now);
+                    task.row.quarantined_for = Some(Quarantine::Finish.as_str().to_owned());
+                }
+                TaskQuarantine::Lift => {
+                    set.extend(Quarantine::lifted());
+                    task.row.quarantined_at = None;
+                    task.row.quarantined_for = None;
+                }
+                TaskQuarantine::No => {}
+            }
             #[expect(
                 clippy::disallowed_methods,
                 reason = "one task row by its primary key, which the executor's read locked"

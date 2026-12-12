@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use aster_forge_xml::{
-    BorrowedDocument, ElementRef, NodeRef, ParseOptions, XML_NAMESPACE_URI, XmlError,
+    BorrowedDocument, ElementRef, NodeRef, ParseOptions, Whitespace, XML_NAMESPACE_URI, XmlError,
     XmlSafetyError, XmlSafetyPolicy, XmlStreamWriter, is_valid_xml_local_name,
     is_valid_xml_namespace_name,
 };
@@ -645,7 +645,7 @@ fn webdav_parse_options() -> ParseOptions {
     ParseOptions::new()
         .max_elements(REQUEST_XML_MAX_ELEMENTS)
         .max_depth(REQUEST_XML_MAX_DEPTH)
-        .trim_whitespace(true)
+        .whitespace(Whitespace::Trimmed)
 }
 
 fn map_forge_xml_error(error: &XmlError) -> DavXmlError {

@@ -102,8 +102,11 @@ pub(crate) struct Model {
     pub(crate) created_at: DateTimeUtc,
     /// When the row last changed.
     pub(crate) updated_at: DateTimeUtc,
-    /// When the row was found unreadable and set aside; `None` while it is not.
+    /// When the row was set aside; `None` while it is not.
     pub(crate) quarantined_at: Option<DateTimeUtc>,
+    /// Why: `unreadable` or `finish` ([`super::super::quarantine::Quarantine`]).
+    #[sea_orm(column_type = "String(StringLen::N(16))")]
+    pub(crate) quarantined_for: Option<String>,
 }
 
 /// `SeaORM` relation marker; the entity defines no relations.
