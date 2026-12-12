@@ -129,11 +129,13 @@ async fn typed_tasks_round_trip(backend: Backend) {
     .await
     .expect("enqueue");
     assert_eq!(again, Enqueued::Deduplicated(view.clone()));
+    #[cfg(feature = "test-support")]
     let mut woken = queue.wakeup.observe();
     let first = queue
         .ensure(NewTask::<Thumbnail>::new("Thumb", "a.png".to_owned()).target("file:1"))
         .await
         .expect("ensure");
+    #[cfg(feature = "test-support")]
     assert!(woken.take(), "an ensure that queues wakes the consumers");
     let second = queue
         .ensure(NewTask::<Thumbnail>::new("Thumb", "a.png".to_owned()).target("file:1"))
