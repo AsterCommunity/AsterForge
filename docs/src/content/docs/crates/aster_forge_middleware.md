@@ -377,7 +377,7 @@ label 低基数。
 - `MetricsBasicAuth::authorize(&request)`：中间件内部用的同一次检查，返回 `#[must_use]` 的 `ScrapeAccess::{Allowed, Refused}`。产品自己拼抓取 handler 时才直接调用；挂中间件时不用。
 - realm 是 [Basic credentials](#basic-credentials) 的 `BasicRealm`；凭据的解析与上限也在那里（`BasicCredentials::parse`），challenge 是 `basic_challenge(realm)`。
 
-`metrics-auth` 只启用 `aster_forge_auth` 的 `password` feature。产品按自身会话需求启用 `tokens` 或 `accounts`。
+`metrics-auth` 只启用 `aster_forge_auth` 的 `password` feature。产品要会话时启用 `accounts`。
 
 ```toml
 aster_forge_middleware = { git = "https://github.com/AsterCommunity/AsterForge", features = ["metrics-auth"] }

@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 
 use super::{AccountEvent, AdminAction, Ask, Audit, Permission};
 
-#[cfg(all(test, feature = "flows"))]
+#[cfg(test)]
 pub(super) mod tests;
 
 /// An invitation as the lifecycle sees it.

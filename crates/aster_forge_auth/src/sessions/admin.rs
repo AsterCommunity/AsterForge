@@ -5,7 +5,6 @@ use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 
 use crate::accounts::{Account, AccountStore, AdminActor, AdminHeld, Held, Result};
-#[cfg(feature = "flows")]
 use crate::accounts::{DeletedAdminHeld, DeletedHeld};
 use crate::stage::{NoAccount, Open};
 use crate::{AccountId, AuthTxn};
@@ -38,7 +37,6 @@ enum Judged<T> {
 
 /// What [`AccountStore::lock_deleted_for_admin`](crate::accounts::AccountStore::lock_deleted_for_admin)
 /// found.
-#[cfg(feature = "flows")]
 #[derive(Debug)]
 #[must_use]
 pub enum DeletedAdminLock<'t> {
@@ -122,7 +120,6 @@ impl AccountStore {
     /// # Errors
     ///
     /// As [`Self::lock_deleted`].
-    #[cfg(feature = "flows")]
     pub async fn lock_deleted_for_admin<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
@@ -242,7 +239,6 @@ impl AccountStore {
     /// and be held by a transaction that waits for this one (`lock_for_admin` over both, say).
     /// The database breaks such a cycle and one side fails with a retryable error ("Waits outside
     /// the order" on [`AuthTxn`]).
-    #[cfg(feature = "flows")]
     pub(crate) async fn lock_actor_in(
         &self,
         auth: &AuthTxn<'_, Open, NoAccount>,
@@ -270,7 +266,6 @@ impl AccountStore {
 }
 
 /// What [`AccountStore::lock_actor_in`] found.
-#[cfg(feature = "flows")]
 pub(crate) enum ActorLock {
     /// The actor, locked ([`AdminActor::Offline`] for [`Actor::Offline`], which locks nothing).
     Locked(AdminActor),

@@ -38,17 +38,9 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         // key's limits: a reverse-DNS namespace, a name, and both with the `:`.
         .col(binary_key(backend, names::NAMESPACE, names::NAMESPACE_WIDTH).not_null())
         .col(binary_key(backend, names::NAME, names::NAME_WIDTH).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::DISPLAY_NAME))
-                .string_len(191)
-                .not_null(),
-        )
+        .col(short_text(names::DISPLAY_NAME, 191).not_null())
         .col(timestamp(backend, names::NEXT_RUN_AT).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::CLAIM_OWNER_ID))
-                .string_len(191)
-                .null(),
-        )
+        .col(short_text(names::CLAIM_OWNER_ID, 191).null())
         .col(timestamp(backend, names::CLAIM_EXPIRES_AT).null())
         .col(timestamp(backend, names::LAST_CLAIMED_AT).null())
         .col(timestamp(backend, names::LAST_FINISHED_AT).null())

@@ -70,6 +70,7 @@ pub enum FlowMail<'a> {
     /// wasn't you, …"): no link.
     PasswordChanged(NoticeMail<'a>),
     /// A notice that an administrator removed the account's second factors: no link.
+    #[cfg(feature = "mfa")]
     SecondFactorRemoved(NoticeMail<'a>),
     /// A notice to the owner of another address: someone tried to change an account's address
     /// to theirs ([`AddressNotice::to`]). No link; it names no account.
@@ -79,18 +80,22 @@ pub enum FlowMail<'a> {
     EmailChanged(AddressNotice<'a>),
     /// A sign-in's email code, to the account's address
     /// (`AccountFlows::send_email_code_in`, feature `mfa`).
+    #[cfg(feature = "mfa")]
     EmailCode(CodeMail<'a>),
     /// The link that confirms an address for a sign-in through an external provider, to that
     /// address (the external sign-in's mail step, `crate::external`): no account yet. It names
     /// the provider and the external account.
+    #[cfg(feature = "external")]
     ExternalMailStep(ExternalStepMail<'a>),
     /// A notice that an external provider's identity was linked to the account: a new way to sign
     /// in ("if this wasn't you, …"). No link.
+    #[cfg(feature = "external")]
     SignInMethodAdded(MethodNotice<'a>),
     /// An invitation's link, to the invited address
     /// ([`AccountFlows::issue_invitation_in`](super::AccountFlows::issue_invitation_in)): no
     /// account yet. The mail is the only way the link leaves Forge, which is why accepting the
     /// invitation proves the address.
+    #[cfg(feature = "invitations")]
     Invitation(InvitationMail<'a>),
 }
 
@@ -101,13 +106,17 @@ impl FlowMail<'_> {
     pub fn recipient(&self) -> &str {
         match self {
             Self::Link(mail) => mail.to,
-            Self::AddressTaken(notice)
-            | Self::PasswordChanged(notice)
-            | Self::SecondFactorRemoved(notice) => notice.account.email(),
+            Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.account.email(),
+            #[cfg(feature = "mfa")]
+            Self::SecondFactorRemoved(notice) => notice.account.email(),
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.to,
+            #[cfg(feature = "mfa")]
             Self::EmailCode(mail) => mail.account.email(),
+            #[cfg(feature = "external")]
             Self::SignInMethodAdded(notice) => notice.account.email(),
+            #[cfg(feature = "external")]
             Self::ExternalMailStep(mail) => mail.to,
+            #[cfg(feature = "invitations")]
             Self::Invitation(mail) => mail.to,
         }
     }
@@ -118,13 +127,17 @@ impl FlowMail<'_> {
     pub const fn idempotency_key(&self) -> &IdempotencyKey {
         match self {
             Self::Link(mail) => mail.key,
-            Self::AddressTaken(notice)
-            | Self::PasswordChanged(notice)
-            | Self::SecondFactorRemoved(notice) => notice.key,
+            Self::AddressTaken(notice) | Self::PasswordChanged(notice) => notice.key,
+            #[cfg(feature = "mfa")]
+            Self::SecondFactorRemoved(notice) => notice.key,
             Self::AddressInUse(notice) | Self::EmailChanged(notice) => notice.key,
+            #[cfg(feature = "mfa")]
             Self::EmailCode(mail) => mail.key,
+            #[cfg(feature = "external")]
             Self::SignInMethodAdded(notice) => notice.key,
+            #[cfg(feature = "external")]
             Self::ExternalMailStep(mail) => mail.key,
+            #[cfg(feature = "invitations")]
             Self::Invitation(mail) => mail.key,
         }
     }
@@ -136,17 +149,19 @@ impl FlowMail<'_> {
     #[must_use]
     pub const fn supersede(&self) -> MailSupersede {
         match self {
-            Self::Link(_)
-            | Self::AddressTaken(_)
-            | Self::AddressInUse(_)
-            | Self::EmailCode(_)
-            | Self::ExternalMailStep(_)
+            Self::Link(_) | Self::AddressTaken(_) | Self::AddressInUse(_) => MailSupersede::Unsent,
+            #[cfg(feature = "mfa")]
+            Self::EmailCode(_) => MailSupersede::Unsent,
+            #[cfg(feature = "external")]
+            Self::ExternalMailStep(_) => MailSupersede::Unsent,
             // A newer invitation to the address revoked the older one with its link.
-            | Self::Invitation(_) => MailSupersede::Unsent,
-            Self::PasswordChanged(_)
-            | Self::SecondFactorRemoved(_)
-            | Self::EmailChanged(_)
-            | Self::SignInMethodAdded(_) => MailSupersede::Never,
+            #[cfg(feature = "invitations")]
+            Self::Invitation(_) => MailSupersede::Unsent,
+            Self::PasswordChanged(_) | Self::EmailChanged(_) => MailSupersede::Never,
+            #[cfg(feature = "mfa")]
+            Self::SecondFactorRemoved(_) => MailSupersede::Never,
+            #[cfg(feature = "external")]
+            Self::SignInMethodAdded(_) => MailSupersede::Never,
         }
     }
 }
@@ -191,6 +206,7 @@ impl AddressNotice<'_> {
 }
 
 /// An invitation's link, for [`FlowMail::Invitation`]. `Debug` hides the link and the address.
+#[cfg(feature = "invitations")]
 pub struct InvitationMail<'a> {
     pub(super) to: &'a str,
     pub(super) origin: &'a PublicOrigin,
@@ -199,6 +215,7 @@ pub struct InvitationMail<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "invitations")]
 impl InvitationMail<'_> {
     /// The invited address the link goes to.
     #[must_use]
@@ -222,6 +239,7 @@ impl InvitationMail<'_> {
     }
 }
 
+#[cfg(feature = "invitations")]
 impl std::fmt::Debug for InvitationMail<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -233,6 +251,7 @@ impl std::fmt::Debug for InvitationMail<'_> {
 
 /// The external mail step's link, for [`FlowMail::ExternalMailStep`]. `Debug` hides the link and
 /// the address.
+#[cfg(feature = "external")]
 pub struct ExternalStepMail<'a> {
     pub(super) to: &'a str,
     pub(super) origin: &'a PublicOrigin,
@@ -244,6 +263,7 @@ pub struct ExternalStepMail<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "external")]
 impl ExternalStepMail<'_> {
     /// The address the link goes to, and confirms.
     #[must_use]
@@ -280,6 +300,7 @@ impl ExternalStepMail<'_> {
     }
 }
 
+#[cfg(feature = "external")]
 impl std::fmt::Debug for ExternalStepMail<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -291,6 +312,7 @@ impl std::fmt::Debug for ExternalStepMail<'_> {
 }
 
 /// A notice of a new way to sign in, for [`FlowMail::SignInMethodAdded`].
+#[cfg(feature = "external")]
 #[derive(Debug)]
 pub struct MethodNotice<'a> {
     pub(super) account: &'a Account,
@@ -299,6 +321,7 @@ pub struct MethodNotice<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "external")]
 impl MethodNotice<'_> {
     /// The account, as read under its lock: its address gets the notice.
     #[must_use]
@@ -320,6 +343,7 @@ impl MethodNotice<'_> {
 }
 
 /// A sign-in's email code, for [`FlowMail::EmailCode`]. `Debug` hides the code.
+#[cfg(feature = "mfa")]
 pub struct CodeMail<'a> {
     pub(super) account: &'a Account,
     pub(super) code: &'a str,
@@ -327,6 +351,7 @@ pub struct CodeMail<'a> {
     pub(super) key: &'a IdempotencyKey,
 }
 
+#[cfg(feature = "mfa")]
 impl CodeMail<'_> {
     /// The account, as read under its lock; the code goes to its address.
     #[must_use]
@@ -347,6 +372,7 @@ impl CodeMail<'_> {
     }
 }
 
+#[cfg(feature = "mfa")]
 impl std::fmt::Debug for CodeMail<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -477,17 +503,20 @@ pub enum AuditedAccount<'a> {
     /// The address a refused invitation would have invited
     /// ([`AccountEvent::AdministrationRefused`] with `AdminAction::Invite`): no account has it;
     /// name it by the address.
+    #[cfg(feature = "invitations")]
     NotInvited(&'a NormalizedEmail),
 }
 
 impl AuditedAccount<'_> {
-    /// The internal id; `None` for [`Self::NotCreated`] and [`Self::NotInvited`].
+    /// The internal id; `None` for [`Self::NotCreated`] and `NotInvited` (feature `invitations`).
     #[must_use]
     pub const fn id(&self) -> Option<AccountId> {
         match self {
             Self::Live(account) => Some(account.id()),
             Self::Deleted(account) => Some(account.id()),
-            Self::NotCreated(_) | Self::NotInvited(_) => None,
+            Self::NotCreated(_) => None,
+            #[cfg(feature = "invitations")]
+            Self::NotInvited(_) => None,
         }
     }
 }
@@ -533,6 +562,7 @@ pub enum AdminRequest<'a> {
     },
     /// Invite `email` (`AccountFlows::issue_invitation_in`). Revoking an invitation asks nothing:
     /// it only takes access away, so the product's route guard is enough.
+    #[cfg(feature = "invitations")]
     Invite {
         /// The address to invite.
         email: &'a NormalizedEmail,
@@ -734,6 +764,7 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// An external provider created `account` (the external sign-in, `crate::external`), held:
     /// write the product's profile row for it (its role, say), in the creating transaction, with
     /// the provider's `display_name` if it reported one. Called before the identity is linked.
+    #[cfg(feature = "external")]
     fn account_created_in(
         &self,
         txn: TransactionRef<'_>,

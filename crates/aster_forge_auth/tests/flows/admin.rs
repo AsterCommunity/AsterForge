@@ -2,7 +2,9 @@
 //! the session version, the reset links, the notices and the audit.
 
 use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
+#[cfg(feature = "mfa")]
+use std::num::NonZeroU64;
 use std::pin::Pin;
 
 use aster_forge_auth::accounts::AccountStoreError;
@@ -11,17 +13,20 @@ use aster_forge_auth::credentials::{
     NewPasswordError, NewPasswordHash, PasswordRejected, PasswordRuleViolation,
 };
 use aster_forge_auth::flows::{AdminOutcome, FlowError};
+#[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{RecoveryCodeCount, SecondFactorBudget};
 use aster_forge_auth::sessions::{
     Actor, AdminLock, PasswordChangeProof, Recency, SessionProof, SessionTokens, Sessions,
 };
-use aster_forge_auth::sign_in::{
-    FirstFactor, PasskeyVerification, SecondFactorInput, SignInDecision, SignInLock,
-};
+#[cfg(feature = "mfa")]
+use aster_forge_auth::sign_in::SignInDecision;
+use aster_forge_auth::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
 use aster_forge_auth::tokens::{
     JwtDomain, JwtKey, JwtLeeway, JwtVerifier, Restriction, TokenLifetime, TokenLifetimes,
 };
+#[cfg(feature = "mfa")]
 use aster_forge_cache::{GcraFallback, GcraLimitConfig, GcraLimiter, RedisEvictionPolicy};
+#[cfg(feature = "mfa")]
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_validation::identity::username::UsernamePolicy;
 
@@ -49,6 +54,7 @@ pub(super) async fn sessions(world: &World) -> Sessions {
         .expect("sessions")
 }
 
+#[cfg(feature = "mfa")]
 pub(super) async fn budget(world: &World) -> SecondFactorBudget {
     let limiter = GcraLimiter::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
@@ -71,6 +77,7 @@ pub(super) async fn budget(world: &World) -> SecondFactorBudget {
 
 /// The second-factor step as a product runs it: the test product's flows say whether email codes
 /// are a second factor of the account, then the MFA store decides.
+#[cfg(feature = "mfa")]
 pub(super) async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
     world: &World,
     store: &MfaStore,
@@ -85,26 +92,48 @@ pub(super) async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
         .await
 }
 
+#[cfg(feature = "mfa")]
 pub(super) fn mfa(world: &World) -> MfaStore {
     MfaStore::connect(&world.ready, MfaSecretKeys::new(master())).expect("mfa")
+}
+
+/// Completes `pending`, which needs no code, through the world's second-factor step: the MFA
+/// store with feature `mfa`, `NoSecondFactors` without (the products' two shapes).
+pub(super) async fn complete<'t>(
+    world: &World,
+    pending: aster_forge_auth::sign_in::PendingSignIn<'t, aster_forge_auth::stage::Account>,
+) -> aster_forge_auth::sessions::SignedIn<'t> {
+    match &world.second_factors {
+        #[cfg(feature = "mfa")]
+        SecondFactors::Mfa(store) => {
+            let budget = budget(world).await;
+            let SignInDecision::Completed(signed_in) =
+                step(world, store, pending, SecondFactorInput::None, &budget)
+                    .await
+                    .expect("second factor")
+            else {
+                panic!("no code is asked for");
+            };
+            signed_in
+        }
+        SecondFactors::None(steps) => steps
+            .sign_in(pending, SecondFactorInput::None)
+            .await
+            .expect("second factor")
+            .expect("signs in without a second factor"),
+    }
 }
 
 /// Signs `id` in with a passkey (both factors): its access token, and the restriction.
 pub(super) async fn sign_in(world: &World, sessions: &Sessions, id: i64) -> (String, Restriction) {
     let account = find_account(world, id).await;
     let factor = FirstFactor::passkey(&account, PasskeyVerification::UserVerified);
-    let (store, budget, accounts) = (mfa(world), budget(world).await, world.accounts.clone());
+    let accounts = world.accounts.clone();
     let issued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("the account may sign in");
         };
-        let SignInDecision::Completed(signed_in) =
-            step(world, &store, pending, SecondFactorInput::None, &budget)
-                .await
-                .expect("second factor")
-        else {
-            panic!("a passkey with user verification signs in");
-        };
+        let signed_in = complete(world, pending).await;
         Ok::<_, AccountStoreError>(sessions.issue_in(signed_in, LIFETIMES).await?.1)
     })
     .await
@@ -584,42 +613,53 @@ pub(super) async fn activation_by_an_administrator_ends_the_window(backend: Back
 }
 
 /// Removing the second factors deletes the TOTP secret and the recovery codes, ends the sessions
-/// and mails the notice; with none, nothing to do (no version bump, no mail).
+/// and mails the notice; with none, nothing to do (no version bump, no mail). Without feature
+/// `mfa` the product has none (`NoSecondFactors`): only the second half runs, through the
+/// executor's and the batch's arms for it.
 pub(super) async fn removing_second_factors_ends_sessions(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
     seed(&world.db, 6, "proven", "active").await;
-    let store = mfa(&world);
-    let accounts = world.accounts.clone();
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let held = hold(&accounts, auth, AccountId::new(6)).await;
-        store
-            .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>())
-            .await
-            .map(|_| ())
-    })
-    .await
-    .expect("recovery codes");
     let (flows, _worker) = world.flows();
-    assert_eq!(
-        administer(&world, &flows, 6, AdminChange::RemoveSecondFactor).await,
-        (AdminOutcome::Done, true)
-    );
-    assert_eq!(
-        store
-            .status(AccountId::new(6))
-            .await
-            .expect("status")
-            .recovery_codes_remaining,
-        0
-    );
-    assert_eq!(find_account(&world, 6).await.session_version().value(), 2);
-    assert_eq!(notices(&world, "second_factor_removed").await, 1);
+    #[cfg(feature = "mfa")]
+    {
+        let store = mfa(&world);
+        let accounts = world.accounts.clone();
+        with_transaction(&AuthConnection::new(&world.db), async |auth| {
+            let held = hold(&accounts, auth, AccountId::new(6)).await;
+            store
+                .replace_recovery_codes_in(held, RecoveryCodeCount::new::<2>())
+                .await
+                .map(|_| ())
+        })
+        .await
+        .expect("recovery codes");
+        assert_eq!(
+            administer(&world, &flows, 6, AdminChange::RemoveSecondFactor).await,
+            (AdminOutcome::Done, true)
+        );
+        assert_eq!(
+            store
+                .status(AccountId::new(6))
+                .await
+                .expect("status")
+                .recovery_codes_remaining,
+            0
+        );
+        assert_eq!(find_account(&world, 6).await.session_version().value(), 2);
+        assert_eq!(notices(&world, "second_factor_removed").await, 1);
+    }
+    let version = find_account(&world, 6).await.session_version().value();
+    let mailed = notices(&world, "second_factor_removed").await;
     assert_eq!(
         administer(&world, &flows, 6, AdminChange::RemoveSecondFactor).await,
         (AdminOutcome::NothingToDo, false)
     );
-    assert_eq!(find_account(&world, 6).await.session_version().value(), 2);
+    assert_eq!(
+        find_account(&world, 6).await.session_version().value(),
+        version
+    );
+    assert_eq!(notices(&world, "second_factor_removed").await, mailed);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

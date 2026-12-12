@@ -1,4 +1,4 @@
-//! The Forge migrations of the auth domain (features `verification` and `migrations`): the frozen
+//! The Forge migrations of the auth domain (features `accounts` and `migrations`): the frozen
 //! entries that create `aster_forge_auth_verification_tokens` and
 //! `aster_forge_auth_verification_cooldowns`.
 //!

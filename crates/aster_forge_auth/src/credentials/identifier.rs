@@ -3,7 +3,7 @@
 //! account name in a product namespace, matched exactly as stored).
 //!
 //! Both implement the sealed [`CredentialIdentifier`], which is what [`LoginBackoffKey`] buckets
-//! and what `CredentialVerifier` (feature `credentials`) hands to the product's lookup. The
+//! and what `CredentialVerifier` (feature `accounts`) hands to the product's lookup. The
 //! trait is sealed because the bucket encoding must stay injective across every kind: no product
 //! type can choose key material that collides with another kind's bucket.
 //!
@@ -24,7 +24,7 @@ const FIELD: &str = "identifier";
 /// A parsed identifier a credential is checked under.
 ///
 /// [`login_key`](Self::login_key) is the one value the product looks the account up by and the
-/// value `CredentialAccount::login_key` (feature `credentials`) must equal byte
+/// value `CredentialAccount::login_key` (feature `accounts`) must equal byte
 /// for byte. Sealed: Forge implements it for [`LoginIdentifier`] and [`ExactIdentifier`] only.
 pub trait CredentialIdentifier: sealed::Sealed + Send + Sync {
     /// The key the account is looked up by and compared with, byte for byte: a
@@ -68,7 +68,7 @@ impl sealed::Sealed for LoginIdentifier {
 /// format character (Unicode category Cf, such as zero-width spaces and bidi controls, which the
 /// username and email parsers refuse too). A product with stricter rules (Drive's `WebDAV`
 /// accounts are 1–64 bytes of visible ASCII without `:`, as RFC 7617 requires of a Basic user-id)
-/// checks them before constructing it, in its `IdentifierParser` (feature `credentials`) when it
+/// checks them before constructing it, in its `IdentifierParser` (feature `accounts`) when it
 /// verifies passwords.
 ///
 /// The namespace keeps backoff buckets apart: the same value in two namespaces, or equal to a
