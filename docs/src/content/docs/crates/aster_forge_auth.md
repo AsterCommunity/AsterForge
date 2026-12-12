@@ -1415,24 +1415,13 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
-cargo test -p aster_forge_auth --no-default-features --features tokens --all-targets
-cargo test -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets
-cargo clippy -p aster_forge_auth --no-default-features --features password --all-targets -- -D warnings
-cargo clippy -p aster_forge_auth --no-default-features --features tokens,credentials --all-targets -- -D warnings
-cargo test -p aster_forge_auth --no-default-features --features credentials --all-targets
-cargo test -p aster_forge_auth --features login-backoff-redis-tests --test login_backoff_redis   # 需要 Docker
-cargo test -p aster_forge_auth --no-default-features --features accounts,migrations,test-support --lib --test accounts --test sessions --test txn
-cargo test -p aster_forge_auth --no-default-features --features accounts,migrations --doc
-cargo test -p aster_forge_auth --no-default-features --features mfa,migrations --lib --test mfa
-cargo test -p aster_forge_auth --no-default-features --features mfa,verification,migrations,test-support --lib --test verification --test cooldown --test decision_events --test account_import
-cargo test -p aster_forge_auth --no-default-features --features flows,mfa,migrations,test-support --lib --test flows
-cargo test -p aster_forge_auth --no-default-features --features database-container-tests --lib --test accounts --test sessions --test mfa --test verification --test cooldown --test account_import --test flows   # 需要 Docker
+python3 scripts/ci/crate-test-plan.py --run aster_forge_auth password accounts mfa external server-external server-mfa-invitations
+python3 scripts/ci/crate-test-plan.py --run aster_forge_auth containers login-backoff-redis   # 需要 Docker
+cargo clippy -p aster_forge_auth --all-targets --all-features -- -D warnings
 bash scripts/test-auth-features.sh
-cargo check --workspace
-cargo test --workspace
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 的 Linux/macOS/Windows 执行：`tokens`（tests、doctests、Clippy）、`tokens` + `credentials`（tests、doctests、Clippy、rustdoc）、不启用 token 的 `credentials`（tests、Clippy）、`accounts` + `migrations`（账号、会话和锁序见证的 tests、doctests、example、Clippy、rustdoc）、`mfa`、`accounts` + `mfa` + `verification` + `migrations`、`flows` + `migrations`（tests、doctests、Clippy、rustdoc）；`accounts`、`mfa`、`verification`、`flows` 各自不带 `migrations` 的 runtime-only 组合做 Clippy 和 rustdoc；`containers` 在 PostgreSQL 和 MySQL 上跑账号、会话、MFA、verification 与 flows 的表、schema 快照和账号导入；隔离的 feature consumer 脚本再分别单独构建每个 capability 并检查依赖树。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `tokens` + `credentials` + `accounts` + `mfa` + `verification` + `flows` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 上执行，每个测试集对应产品选择的一种 feature 组合（#692）：`password`（Linux/macOS/Windows，tests、doctests、Clippy、rustdoc）；`accounts` + `migrations` + `test-support`（Linux/macOS/Windows，账号、会话、锁序见证和登录退避的 tests、example、doctests、Clippy、rustdoc）；`mfa` + `invitations` + `migrations` + `test-support`（Linux/macOS/Windows，MFA、verification、冷却、决策事件、账号导入和账号流程）；`external` + `migrations` + `test-support`（外部登录 kernel 和不带第二因子的账号流程）；`server-external`（`external`）和 `server-mfa-invitations`（`mfa` + `invitations`）是两个产品服务端构建的组合，不带迁移和测试支持，只做 Clippy 和 rustdoc；`login-backoff-redis` 在 Redis 上跑登录退避；`containers` 在 PostgreSQL 和 MySQL 上跑账号、会话、MFA、verification、冷却、账号导入、账号流程和外部登录；`runtime-isolation` 检查 `accounts` 单独和带 `mfa` 时不编译迁移 crate；`feature-consumers` 用隔离的 consumer 分别构建 `password` 和 `accounts` 并检查依赖树；隐式的 `feature-builds` 单独检查每个 feature。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `accounts` + `mfa` + `external` + `invitations` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 
@@ -1449,4 +1438,4 @@ Drive 账号 generation 使用同事务的原子递增，改密、账号级撤�
 
 AsterGate 后续同样以 `AccountPublicId` 为 subject，使用独立 issuer/audience/key，保留自己的实体、即时撤销、system permissions、step-up 和 audit；不能照搬 Drive 的 access 到期窗口。
 
-`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；HMAC 只由 `tokens` 通过 `aster_forge_crypto/hmac` 引入。
+`password` 在 alpha.2 feature 拆分中仅启用 `aster_forge_crypto/password`，不再隐式编译 SHA-256/HMAC/secret-envelope；HMAC 只由 `accounts` 通过 `aster_forge_crypto/hmac` 引入。
