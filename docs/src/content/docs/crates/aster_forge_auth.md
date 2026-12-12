@@ -1310,7 +1310,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O48 | 通过 provider A 关联的身份经 provider B 登录（同一 namespace 和 subject） | 防 | 身份行的 provider 栅栏：拒绝 | `a_linked_identity_is_judged` |
 | O49 | 地址不在 provider 的域名列表里 | 防 | 拒绝，新身份和已关联的身份都一样；没有地址的已关联身份照常登录（m9）。解析不了的 `email` 声明当作没有地址，所以已关联身份报一个畸形地址也照常登录（m9 的同一取舍） | `a_new_identity_is_judged`、`a_linked_identity_is_judged` |
 | O50 | 用旧的或别人的声明静默证明地址 | 防 | 只认这次登录的声明里 provider 权威的地址，并且等于锁下读到的账号地址；非权威域名的已核实地址、和账号不同的权威地址都不证明 | `a_linked_identity_is_judged` |
-| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里。产品给每个登录的 cookie 不同的名字（固定一个名字时第二次开始会覆盖第一次，第一次的回调被拒）；纯 HTTP 上 cookie 不能带 `__Host-` 前缀，失去它的保证，只用于开发 | `a_callback_is_taken_once_in_its_browser` |
+| O51 | 重放回调、CSRF、登录固定 | 防 | state 的哈希加上 `__Host-` 浏览器绑定 cookie，只能消费一次，只在发起的浏览器里。Forge 给每个登录的 cookie 一个随机后缀的名字（`__Host-aster-forge-external-sign-in-<随机>`），一次登录不会覆盖另一次；产品只渲染 Forge 的 cookie intent。纯 HTTP 上 cookie 不能带 `__Host-` 前缀，失去这层保证，只用于开发 | `a_callback_is_taken_once_in_its_browser`、`https_cookies_are_host_prefixed_and_secure` |
 | O52 | 通过外部登录得知一个经 provider 核实的地址是否已注册 | 接受 | "登录你的账号再关联"会告诉这个 provider 账号的主人他的地址在这里有账号；他已经向 provider 证明了这个地址（设计 §3.5） | 文档 |
 | O53 | 两个首次回调同时建账号，或抢占用户名 | 防 | 唯一索引加重试：后一个等前一个未提交的地址，之后得到"登录再关联"，不会出错；建账号期间身份被别的回调关联了，回滚并经那个关联登录；用户名最多试 5 个，都被占用回答"再试一次"，什么都不写。MySQL 上一个建号事务未结束时，另一个无关的建号会等它：影响吞吐，不影响正确性，#663 跟踪 | `two_first_callbacks_create_one_account`、`an_identity_linked_meanwhile_signs_in_through_the_link`（PostgreSQL、MySQL，等待由锁视图确认）、`exhausted_usernames_answer_try_again` |
 | O54 | 已删除或已停用账号的身份 | 防 | 回答 `AccountUnavailable`，什么都不写 | `a_linked_identity_of_an_unavailable_account_is_refused`（待激活、停用、已删除） |
@@ -1331,6 +1331,7 @@ with_transaction(&AuthConnection::new(&db), async |auth| {
 | O69 | 用邀请淹没一个地址 | 防 | 每个地址每分钟 1 封、每天 5 封，不管谁签发；产品提交时，回答 `EmailTaken` 的签发也占一个名额 | `five_invitations_a_day`、`taken_expired_and_allowance` |
 | O70 | 接受已撤销、已被取代、已过期或已被接受的邀请 | 防 | 在邀请行的锁下由邀请生命周期判断（过期按锁之后读的时钟），并在同一个事务里消费链接；结束了就 `InvitationEndedMeanwhile`，连同新账号回滚；同一链接的两个接受只建一个账号，后一个得到 `EmailTaken` | `a_revocation_meanwhile_rolls_the_acceptance_back`、`an_invitation_expiring_while_awaited_is_not_accepted`、`two_acceptances_of_one_link_create_one_account` |
 | O71 | 谁能以哪个操作者签发、撤销、列出邀请（列表暴露受邀地址） | **不防** | 签发由产品的 `may_administer_in`（`AdminRequest::Invite`）在操作者的锁下决定：拒绝只记 `AdministrationRefused(Invite)` 审计（带地址），不占地址额度。规则本身是产品的。撤销只收回访问，列出什么都不改，两者由产品路由决定，不问 hook。`Actor::Session` 证明的是存活的会话，不是管理员；产品在请求路径上构造 `Actor::Offline` 的误用同 O67 | `the_product_decides_who_may_invite`、`an_accepted_invitation_proves_the_address` |
+| O72 | 待定登录的 token 被放到 cookie 以外的地方（URL、请求体、非 HttpOnly 的 cookie），或者 cookie 的名字、寿命不对 | 防 | cookie 由 Forge 决定：名字 `__Host-aster-forge-pending-sign-in-<id>`，值是 token，`HttpOnly`、`SameSite=Lax`、`Path=/`、`Secure`，`Max-Age` = `PENDING_SIGN_IN_LIFETIME`。token 只存在于 `CookieIntent` 里（`Debug` 会隐藏），产品只能经 `CookieTransport::render` 渲染。读取时只看请求原样 `Cookie` 头里这种 cookie 的最新 8 个，从新到旧。纯 HTTP（`PlainHttpDevelopment`）去掉 `Secure` 和 `__Host-`，只用于开发，第一次渲染记 WARN | `a_pending_sign_in_completes_once`、`https_cookies_are_host_prefixed_and_secure`、`plain_http_development_cookies_have_neither`、`the_last_cookies_of_the_request_are_checked` |
 
 ### 4. 数据库只读泄漏（A5）
 
