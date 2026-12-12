@@ -11,6 +11,11 @@
 //! - **Reruns**: until the table is moved, every run copies it again; one interrupted at any step
 //!   leaves a state a rerun completes.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test fixture tables: raw column types on purpose (#713)"
+)]
+
 mod database_support;
 
 use std::sync::Arc;

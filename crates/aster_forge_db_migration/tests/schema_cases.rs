@@ -18,6 +18,10 @@
     clippy::indexing_slicing,
     reason = "test code: a panic fails the test"
 )]
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test fixture tables: raw column types on purpose (#713)"
+)]
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db_migration::ForgeMigrations;
