@@ -415,12 +415,12 @@ impl JwtVerifier {
         let now = unix_seconds(&*self.clock)?;
         let leeway = self.leeway.as_secs();
         // Widen arithmetic: expiry near i64::MAX cannot wrap when combined with clock skew.
-        let latest = i128::from(now) + i128::from(leeway);
+        let latest = i128::from(now).saturating_add(i128::from(leeway));
         if i128::from(claims.iat) > latest || claims.nbf.is_some_and(|nbf| i128::from(nbf) > latest)
         {
             return Err(AuthError::NotYetValid);
         }
-        if i128::from(now) >= i128::from(claims.exp) + i128::from(leeway) {
+        if i128::from(now) >= i128::from(claims.exp).saturating_add(i128::from(leeway)) {
             return Err(AuthError::Expired);
         }
         Ok(VerifiedToken(claims))
@@ -552,6 +552,11 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for ObjectOnly<T> {
 }
 
 /// Parses `bytes` as one JSON object of type `T`; anything else is [`AuthError::InvalidToken`].
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a token is refused with one error whatever part failed: the cause is not an oracle \
+              for crafting tokens"
+)]
 fn from_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
     serde_json::from_slice::<ObjectOnly<T>>(bytes)
         .map(|ObjectOnly(value)| value)
@@ -559,6 +564,11 @@ fn from_json_object<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
 }
 
 // The caller enforces the size budget and the configured algorithm's key length first.
+#[expect(
+    clippy::map_err_ignore,
+    reason = "a token is refused with one error whatever part failed: which decode or the tag \
+              check failed is not an oracle for crafting tokens"
+)]
 fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<Vec<u8>> {
     let (signing_input, tag) = token.rsplit_once('.').ok_or(AuthError::InvalidToken)?;
     let (header, payload) = signing_input
@@ -575,7 +585,18 @@ fn verify_compact(token: &str, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<
         alg if alg == JwsAlgorithm::from(algorithm) => {}
         JwsAlgorithm::Unknown => return Err(AuthError::InvalidToken),
         // A known algorithm, but not the configured one: refused without being tried.
-        _ => return Err(AuthError::AlgorithmMismatch),
+        JwsAlgorithm::Hs256
+        | JwsAlgorithm::Hs384
+        | JwsAlgorithm::Hs512
+        | JwsAlgorithm::Rs256
+        | JwsAlgorithm::Rs384
+        | JwsAlgorithm::Rs512
+        | JwsAlgorithm::Ps256
+        | JwsAlgorithm::Ps384
+        | JwsAlgorithm::Ps512
+        | JwsAlgorithm::Es256
+        | JwsAlgorithm::Es384
+        | JwsAlgorithm::EdDsa => return Err(AuthError::AlgorithmMismatch),
     }
     let tag = URL_SAFE_NO_PAD
         .decode(tag)

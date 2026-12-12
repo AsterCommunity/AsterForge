@@ -2,6 +2,8 @@
 //! provisioning URI, recovery-code generation and hashing, and redaction. The store, the budget
 //! and the tables are tested through the public API in `tests/mfa.rs`.
 
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use super::recovery::{RecoveryCodeHash, RecoveryCodes, normalize};
 use super::totp::{TotpSecret, matching_step, parse_code, parse_code_chars, provisioning_uri};
 use super::{MAX_TOTP_LABEL_BYTES, MAX_TOTP_SECRET_BYTES, RECOVERY_CODE_CHARS, TOTP_STEP_SECONDS};
