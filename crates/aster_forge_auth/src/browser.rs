@@ -146,7 +146,8 @@ impl BrowserSessions {
     }
 
     /// The name of the CSRF cookie, for the page's script, which reads it and sends its value
-    /// back in [`CSRF_HEADER`].
+    /// back in [`CSRF_HEADER`]: the product hands it to its frontend (the one name rule stays
+    /// Forge's).
     #[must_use]
     pub fn csrf_cookie_name(&self) -> String {
         self.policy.transport.stem(CSRF)
@@ -187,7 +188,11 @@ impl BrowserSessions {
     }
 
     /// Whether `request` comes from a trusted source, for an unsafe request no session
-    /// authenticates (a sign-in form: [`RequestSourceMode::Required`]).
+    /// authenticates, so neither [`Self::authenticate`] nor [`Self::refresh`] sees it: the
+    /// password and passkey sign-in and the second-factor step
+    /// ([`RequestSourceMode::OptionalWhenPresent`], Drive's `login`, `mfa`, `passkeys`), a step
+    /// of the external sign-in started from a page ([`RequestSourceMode::Required`], Ygg's
+    /// external password link, Drive's `start_login`).
     ///
     /// # Errors
     ///
@@ -229,8 +234,10 @@ impl BrowserSessions {
         ))
     }
 
-    /// The intents that clear the session's three cookies: the current session revoked, or the
-    /// account deleted.
+    /// The intents that clear the session's three cookies, for the one answer that ends the
+    /// browser's session outside this type: the product revoking the session the request itself
+    /// runs in (Ygg's and Drive's `DELETE /auth/sessions/{id}` on the current one). A refused
+    /// refresh and a sign-out carry them already.
     #[must_use]
     pub fn cleared(&self) -> Vec<CookieIntent> {
         vec![ACCESS.clear(None), REFRESH.clear(None), CSRF.clear(None)]
