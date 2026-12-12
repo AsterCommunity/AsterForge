@@ -161,6 +161,8 @@ struct Record {
     refuse_rename: std::sync::atomic::AtomicBool,
     /// What `may_administer_in` was asked: the actor and the action.
     admin_asked: Mutex<Vec<(AdminActor, AdminAction)>>,
+    /// `may_administer_in` makes a plain read first, as a product reading its own rows does.
+    admin_reads: std::sync::atomic::AtomicBool,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.

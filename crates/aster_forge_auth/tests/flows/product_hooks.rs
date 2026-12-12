@@ -195,11 +195,11 @@ impl AccountHooks for Hooks {
     }
 
     /// Records what it was asked (the actor and the action); refuses everything while
-    /// `refuse_admin` is set, and renames while `refuse_rename` is. A product's one rule for
-    /// every request, as a `match`.
+    /// `refuse_admin` is set, and renames while `refuse_rename` is; reads the invitations first
+    /// while `admin_reads` is. A product's one rule for every request, as a `match`.
     fn may_administer_in(
         &self,
-        _txn: TransactionRef<'_>,
+        txn: TransactionRef<'_>,
         actor: AdminActor,
         request: AdminRequest<'_>,
     ) -> impl Future<Output = Result<Permission, HookFailed>> + Send {
@@ -223,7 +223,18 @@ impl AccountHooks for Hooks {
                     ..
                 }
             ) && self.0.refuse_rename.load(Ordering::SeqCst));
-        std::future::ready(Ok(permission(!refused)))
+        let reads = self.0.admin_reads.load(Ordering::SeqCst);
+        async move {
+            if reads {
+                txn.query_one_raw(Statement::from_string(
+                    txn.get_database_backend(),
+                    "SELECT COUNT(*) FROM aster_forge_auth_invitations",
+                ))
+                .await
+                .map_err(|_| HookFailed { retryable: false })?;
+            }
+            Ok(permission(!refused))
+        }
     }
 
     /// Refuses every new address while `refuse_address` is set.
