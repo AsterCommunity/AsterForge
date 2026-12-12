@@ -172,10 +172,10 @@ async fn an_enqueue_rolled_back_leaves_nothing(backend: Backend) {
         .await;
     assert!(result.is_err());
     let listed = store
-        .list(&NAMESPACE, &TaskListFilter::default(), None, 10)
+        .list(&NAMESPACE, &TaskListFilter::default(), None, page(10))
         .await
         .expect("list")
-        .tasks;
+        .tasks();
     assert!(listed.is_empty(), "{listed:?}");
     tasks.close().await;
 }
@@ -322,6 +322,23 @@ async fn ensure_follows_the_state_contract(backend: Backend) {
     tasks.close().await;
 }
 
+/// Claims the one cancellation of `kind` waiting to be finished at `now`, as the cancellation
+/// consumer does.
+pub(super) async fn claim_cancellation_one(
+    tasks: &Tasks,
+    now: DateTime<Utc>,
+    kind: &str,
+) -> StoredTask {
+    let mut claimed = tasks
+        .at(now)
+        .claim_cancellations(&NAMESPACE, &[kind], 1, LeaseTtl::secs::<60>())
+        .await
+        .expect("claim")
+        .into_tasks();
+    assert_eq!(claimed.len(), 1, "{claimed:?}");
+    claimed.pop().expect("one task")
+}
+
 /// Claims the one due task of `kind` at `now`.
 pub(super) async fn claim_one(tasks: &Tasks, now: DateTime<Utc>, kind: &str) -> StoredTask {
     let mut claimed = tasks
@@ -335,7 +352,8 @@ pub(super) async fn claim_one(tasks: &Tasks, now: DateTime<Utc>, kind: &str) -> 
             lease_ttl: LeaseTtl::secs::<60>(),
         })
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert_eq!(claimed.len(), 1, "{claimed:?}");
     claimed.pop().expect("one task")
 }

@@ -36,8 +36,7 @@ impl TaskWakeup {
 
     /// Test support (feature `test-support`, `[dev-dependencies]` only): an observer that
     /// reports what a runner subscribed now would see, so a product test can assert that its
-    /// code woke consumers (for example the
-    /// [`ensure_active_task`](crate::ensure_active_task) wake contract).
+    /// code woke consumers (for example after `TaskQueue::wake`).
     ///
     /// Like a runner's subscription, it sees only notifications made after this call.
     ///

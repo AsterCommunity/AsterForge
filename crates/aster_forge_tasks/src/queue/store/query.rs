@@ -1,17 +1,10 @@
 //! Reads (one task, a page of tasks) and retention.
 
-#![cfg_attr(
-    not(all(test, feature = "migrations")),
-    expect(
-        dead_code,
-        reason = "the queue handle (#695 PR 2) is the store's caller; until then only the tests are"
-    )
-)]
-
+use std::num::NonZeroU64;
 use std::time::Duration;
 
 use aster_forge_db::clock::WaitBound;
-use aster_forge_db::transaction::with_transaction;
+use aster_forge_db::transaction::{with_read_snapshot, with_transaction};
 use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::{
@@ -25,25 +18,29 @@ use super::quarantine::recheck;
 use super::row::{ReadRow, StoredTask, UndecodableTask, status_str};
 use super::walk::Candidates;
 use super::{Result, TaskStore, TaskStoreError, database};
-use crate::{TaskEvent, TaskLifecycleState};
+use crate::{TaskEvent, TaskStatus};
 
 /// The ceiling on one [`TaskStore::list`] page: an overflow guard, not a page size. A product
 /// pages with its own smaller limit (`AsterDrive`'s `task_list_max_limit` setting, at most 1000;
 /// `AsterYggdrasil`'s 100), and a larger `limit` is cut to this.
-pub(crate) const TASK_LIST_LIMIT_CEILING: u64 = 1_000;
+pub(crate) const TASK_LIST_LIMIT_CEILING: NonZeroU64 = match NonZeroU64::new(1_000) {
+    Some(ceiling) => ceiling,
+    None => NonZeroU64::MIN,
+};
 
 /// A page of tasks ([`TaskStore::list`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TaskListing {
-    /// The tasks, newest first.
-    pub(crate) tasks: Vec<StoredTask>,
-    /// The tasks of the page that do not decode (written outside the store), newest first.
-    pub(crate) undecodable: Vec<UndecodableTask>,
-    /// The `before` of the next page: the last id read, when the page was full.
+    /// The page's tasks, newest first; a task that does not decode (written outside the store)
+    /// in its place.
+    pub(crate) entries: Vec<std::result::Result<StoredTask, UndecodableTask>>,
+    /// How many tasks match the filter, whatever the cursor, read in the page's snapshot.
+    pub(crate) total: u64,
+    /// The `before` of the next page: the last id of this one, when another page follows.
     pub(crate) next_before: Option<i64>,
 }
 
-/// Which tasks a listing returns.
+/// Which tasks a listing returns or a purge deletes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TaskListFilter<'a> {
     /// Only this kind.
@@ -51,8 +48,36 @@ pub(crate) struct TaskListFilter<'a> {
     /// Only this subject.
     pub(crate) subject: Option<&'a str>,
     /// Only these statuses (all when empty).
-    pub(crate) statuses: &'a [TaskLifecycleState],
+    pub(crate) statuses: &'a [TaskStatus],
 }
+
+impl TaskListFilter<'_> {
+    /// The tasks of `namespace` with this filter's kind and subject and, when `statuses` is set,
+    /// one of them (none when it is empty). Without it, a row whose status does not decode
+    /// matches too.
+    fn condition(&self, namespace: &ReverseDns, statuses: Option<&[TaskStatus]>) -> Condition {
+        let mut condition = Condition::all().add(Column::Namespace.eq(namespace.as_str()));
+        if let Some(kind) = self.kind {
+            condition = condition.add(Column::Kind.eq(kind));
+        }
+        if let Some(subject) = self.subject {
+            condition = condition.add(Column::Subject.eq(subject));
+        }
+        match statuses {
+            Some(statuses) => {
+                condition.add(Column::Status.is_in(statuses.iter().copied().map(status_str)))
+            }
+            None => condition,
+        }
+    }
+}
+
+/// The statuses a purge deletes.
+const FINISHED: [TaskStatus; 3] = [
+    TaskStatus::Succeeded,
+    TaskStatus::Failed,
+    TaskStatus::Canceled,
+];
 
 impl TaskStore {
     /// The task `id` of `namespace`, as stored now.
@@ -75,9 +100,10 @@ impl TaskStore {
 
     /// Up to `limit` tasks (at most [`TASK_LIST_LIMIT_CEILING`]) of `namespace` matching
     /// `filter`, newest first, with ids below `before` when it is set
-    /// ([`TaskListing::next_before`] of the previous page), read in one statement. A task that
-    /// does not decode (also one the driver cannot read) is not in [`TaskListing::tasks`]: it is
-    /// reported in [`TaskListing::undecodable`], and the page goes on.
+    /// ([`TaskListing::next_before`] of the previous page), and how many match in all: the count
+    /// and the page are read in one read-only snapshot, so they describe the same committed
+    /// state. A task that does not decode (also one the driver cannot read) is on the page as
+    /// its [`UndecodableTask`], and the page goes on.
     ///
     /// # Errors
     ///
@@ -87,47 +113,38 @@ impl TaskStore {
         namespace: &ReverseDns,
         filter: &TaskListFilter<'_>,
         before: Option<i64>,
-        limit: u64,
+        limit: NonZeroU64,
     ) -> Result<TaskListing> {
         let limit = limit.min(TASK_LIST_LIMIT_CEILING);
-        let mut query = Entity::find().filter(Column::Namespace.eq(namespace.as_str()));
-        if let Some(kind) = filter.kind {
-            query = query.filter(Column::Kind.eq(kind));
-        }
-        if let Some(subject) = filter.subject {
-            query = query.filter(Column::Subject.eq(subject));
-        }
-        if !filter.statuses.is_empty() {
-            query =
-                query.filter(Column::Status.is_in(filter.statuses.iter().copied().map(status_str)));
-        }
+        let statuses = (!filter.statuses.is_empty()).then_some(filter.statuses);
+        let mut query = Entity::find().filter(filter.condition(namespace, statuses));
+        let counted = query.clone();
         if let Some(before) = before {
             query = query.filter(Column::Id.lt(before));
         }
-        let rows = query
+        let page = query
             .order_by_desc(Column::Id)
-            .limit(limit)
-            .into_model::<ReadRow>()
-            .all(&self.db)
-            .await
-            .map_err(database)?;
-        let full = u64::try_from(rows.len()).is_ok_and(|read| read == limit);
-        let last = rows.last().map(ReadRow::id);
-        let mut listing = TaskListing {
-            next_before: last.filter(|_| full),
-            ..TaskListing::default()
-        };
-        for row in rows {
-            match row.decode() {
-                Ok(task) => listing.tasks.push(task),
-                Err(undecodable) => listing.undecodable.push(undecodable),
-            }
-        }
-        Ok(listing)
+            .limit(limit.get().saturating_add(1))
+            .into_model::<ReadRow>();
+        let (total, mut rows) = with_read_snapshot(&self.db, async |snapshot| {
+            let total = counted.count(snapshot).await.map_err(database)?;
+            let rows = page.all(snapshot).await.map_err(database)?;
+            Ok::<_, TaskStoreError>((total, rows))
+        })
+        .await?;
+        let keep = usize::try_from(limit.get()).unwrap_or(usize::MAX);
+        let more = rows.len() > keep;
+        rows.truncate(keep);
+        Ok(TaskListing {
+            total,
+            next_before: rows.last().map(ReadRow::id).filter(|_| more),
+            entries: rows.into_iter().map(ReadRow::decode).collect(),
+        })
     }
 
-    /// Deletes up to `limit` tasks of `namespace` that finished more than `retention` ago,
-    /// oldest first: each through the lifecycle's `Purge`, under its row lock taken with
+    /// Deletes up to `limit` tasks of `namespace` matching `filter` (its statuses narrowed to the
+    /// finished ones; all finished ones when it names none) that finished more than `retention`
+    /// ago, oldest first: each through the lifecycle's `Purge`, under its row lock taken with
     /// `SKIP LOCKED`. Returns how many were deleted. Product rows referencing a task
     /// (`ON DELETE CASCADE`) go with it.
     ///
@@ -154,6 +171,7 @@ impl TaskStore {
     pub(crate) async fn purge_finished(
         &self,
         namespace: &ReverseDns,
+        filter: &TaskListFilter<'_>,
         retention: Duration,
         limit: u64,
     ) -> Result<u64> {
@@ -167,17 +185,18 @@ impl TaskStore {
             .ok()
             .and_then(|retention| now.checked_sub_signed(retention))
             .unwrap_or(DateTime::<Utc>::MIN_UTC);
-        let terminal = [
-            TaskLifecycleState::Succeeded,
-            TaskLifecycleState::Failed,
-            TaskLifecycleState::Canceled,
-        ]
-        .map(status_str);
+        let statuses: Vec<TaskStatus> = if filter.statuses.is_empty() {
+            FINISHED.to_vec()
+        } else {
+            FINISHED
+                .into_iter()
+                .filter(|status| filter.statuses.contains(status))
+                .collect()
+        };
         let (purged, quarantined) = with_transaction(&self.db, async |txn| {
             let mut candidates = Candidates::new(
-                Condition::all()
-                    .add(Column::Namespace.eq(namespace.as_str()))
-                    .add(Column::Status.is_in(terminal))
+                filter
+                    .condition(namespace, Some(&statuses))
                     .add(Column::FinishedAt.lt(finished_before)),
                 Column::FinishedAt,
                 now,
@@ -210,6 +229,39 @@ impl TaskStore {
             );
         }
         Ok(purged)
+    }
+
+    /// How many of `namespace`'s tasks are queued (pending or due for a retry, not set aside),
+    /// and how long the oldest of them has been queued, read for the consumers' metrics.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`].
+    pub(crate) async fn backlog(&self, namespace: &ReverseDns) -> Result<(u64, Duration)> {
+        let queued = Entity::find()
+            .filter(Column::Namespace.eq(namespace.as_str()))
+            .filter(Column::Status.is_in([
+                status_str(TaskStatus::Pending),
+                status_str(TaskStatus::Retry),
+            ]))
+            .filter(Column::QuarantinedAt.is_null());
+        let pending = queued.clone().count(&self.db).await.map_err(database)?;
+        let oldest: Option<DateTime<Utc>> = queued
+            .select_only()
+            .column(Column::CreatedAt)
+            .order_by_asc(Column::CreatedAt)
+            .into_tuple()
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(TaskStoreError::Clock)?;
+        let age = oldest
+            .and_then(|oldest| now.signed_duration_since(oldest).to_std().ok())
+            .unwrap_or_default();
+        Ok((pending, age))
     }
 
     /// Rechecks a batch of `namespace`'s quarantined tasks, then counts and reports them.

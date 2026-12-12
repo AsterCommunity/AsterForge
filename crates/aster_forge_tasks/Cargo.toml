@@ -31,12 +31,11 @@ script = "scripts/ci/check-db-runtime-isolation.py"
 toolchain = "msrv"
 
 # The table and its migrations sit behind `store` and `migrations`, which the default-feature
-# run leaves off; the table tests also read rows through `test-support`, and the ensure wake
-# contract is asserted through its `WakeObserver`.
+# run leaves off; the table tests also read rows through `test-support`.
 [[package.metadata.aster-forge.test]]
 name = "migrations"
 features = ["migrations", "test-support"]
-tests = ["lib", "scheduled_task_table", "ensure_wakeup"]
+tests = ["lib", "scheduled_task_table"]
 checks = ["test", "doctest"]
 
 # What a runtime-only consumer builds: `store` alone, linted and documented (rustdoc with
@@ -65,10 +64,11 @@ openapi = ["dep:utoipa"]
 # The runners read the product's `aster_forge_db::clock::Clock` (#404).
 runtime = ["dep:aster_forge_config", "dep:aster_forge_db", "dep:aster_forge_runtime", "dep:uuid"]
 runtime-component = ["runtime"]
-# The `aster_forge_scheduled_tasks` table: `ScheduledTaskDbStore` (a `ForgeStore`), and the
-# leased scheduled group over it and the runtime lease table (`LeasedScheduledRuntimeConfig`).
-# Runtime-only consumers enable this alone.
-store = ["runtime", "dep:aster_forge_db", "dep:sea-orm", "aster_forge_runtime/store"]
+# The task queue's tables and the product API over them (`TaskQueue`, its handlers and its
+# lane consumers, mounted on a `BackgroundTaskComponent`); the `aster_forge_scheduled_tasks`
+# table: `ScheduledTaskDbStore` (a `ForgeStore`), and the leased scheduled group over it and the
+# runtime lease table (`LeasedScheduledRuntimeConfig`). Runtime-only consumers enable this alone.
+store = ["runtime-component", "dep:aster_forge_api", "dep:aster_forge_db", "dep:sea-orm", "aster_forge_runtime/store"]
 # The table's Forge migration set (`migrations()`) and its legacy import, for the
 # component that runs the migrations.
 migrations = ["store", "dep:aster_forge_db_migration", "dep:sea-orm-migration"]
@@ -82,6 +82,8 @@ test-support = ["store", "aster_forge_db/test-support"]
 database-container-tests = ["migrations", "test-support"]
 
 [dependencies]
+# `CursorPage` and `IdCursor`, the page a task listing returns.
+aster_forge_api = { workspace = true, optional = true }
 aster_forge_config = { workspace = true, optional = true }
 # Never a database TLS backend: the product selects one on `aster_forge_db` (RFC 0001).
 aster_forge_db = { workspace = true, optional = true }
@@ -125,11 +127,6 @@ uuid = { workspace = true, features = ["v4"] }
 name = "scheduled_task_table"
 path = "tests/scheduled_task_table.rs"
 required-features = ["migrations", "test-support"]
-
-[[test]]
-name = "ensure_wakeup"
-path = "tests/ensure_wakeup.rs"
-required-features = ["test-support"]
 
 [[example]]
 name = "consumer_wakeup"

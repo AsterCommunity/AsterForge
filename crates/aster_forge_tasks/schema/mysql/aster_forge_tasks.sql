@@ -34,6 +34,7 @@ item `processing_token` bigint NOT NULL
 item `progress_current` bigint NOT NULL
 item `progress_total` bigint NOT NULL
 item `quarantined_at` datetime(6) DEFAULT NULL
+item `quarantined_for` varchar(16) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin DEFAULT NULL
 item `result_json` mediumtext
 item `started_at` datetime(6) DEFAULT NULL
 item `state_json` mediumtext

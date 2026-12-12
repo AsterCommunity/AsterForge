@@ -82,6 +82,35 @@ fn new_task_step(
     }
 }
 
+/// Stored steps (`json`) as they stand before a new run: the same keys and titles, the first one
+/// active and waiting for a worker from `at`, the rest pending, no progress or detail. `None` when
+/// `json` does not decode as steps (written outside Forge): the caller keeps it as it is.
+#[cfg(feature = "store")]
+pub(crate) fn restart_steps_json(json: &str, at: DateTime<Utc>) -> Option<String> {
+    let steps: Vec<TaskStepInfo> = serde_json::from_str(json).ok()?;
+    let restarted: Vec<TaskStepInfo> = steps
+        .into_iter()
+        .enumerate()
+        .map(|(index, step)| {
+            let first = index == 0;
+            TaskStepInfo {
+                status: if first {
+                    TaskStepStatus::Active
+                } else {
+                    TaskStepStatus::Pending
+                },
+                progress_current: 0,
+                progress_total: 0,
+                detail: first.then(|| "Waiting for worker".to_owned()),
+                started_at: first.then_some(at),
+                finished_at: None,
+                ..step
+            }
+        })
+        .collect();
+    serde_json::to_string(&restarted).ok()
+}
+
 /// Creates initial task step state from static specs; the first step starts at `at`.
 #[must_use]
 pub fn initial_task_steps_from_specs(

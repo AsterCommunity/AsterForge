@@ -137,11 +137,11 @@ impl BackgroundTaskComponent {
             // The runner logs to the dispatcher the component was added under.
             tasks.push(
                 async move {
-                    let consumer_name = consumer.name();
+                    let consumer_name = consumer.name().to_owned();
                     if let Err(error) = run_task_consumer(consumer, stop, config, status).await {
                         // Unreachable: the budget was checked above. Logged rather than dropped.
                         aster_forge_logging::error!(
-                            consumer = consumer_name,
+                            consumer = consumer_name.as_str(),
                             error = &error as &dyn std::error::Error,
                             "task consumer refused to start"
                         );

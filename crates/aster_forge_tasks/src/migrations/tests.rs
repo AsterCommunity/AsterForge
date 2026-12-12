@@ -72,6 +72,7 @@ const TASK_COLUMNS: &[&str] = &[
     task_names::CREATED_AT,
     task_names::UPDATED_AT,
     task_names::QUARANTINED_AT,
+    task_names::QUARANTINED_FOR,
 ];
 
 /// Every lane column, in table order.
@@ -348,6 +349,7 @@ fn tasks_table() -> EntityTable {
         .binary_key(SUBJECT)
         .binary_key(CLAIMED_BY)
         .binary_key(FAILURE_RETRY)
+        .binary_key(task_names::QUARANTINED_FOR)
         .large_text(task_names::PAYLOAD_JSON)
         .large_text(task_names::RESULT_JSON)
         .large_text(task_names::STATE_JSON)

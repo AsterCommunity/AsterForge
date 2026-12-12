@@ -78,6 +78,23 @@ pub struct TaskEffects {
     /// The task ended: the kind's `on_finished_in` runs in the transaction, and the lease's
     /// scratch directory is removed after the commit.
     pub outcome: Option<TaskOutcome>,
+    /// Whether the store sets the task aside, so no claim takes it again.
+    pub quarantine: TaskQuarantine,
+}
+
+/// Whether a transition sets the task aside ([`TaskEvent::FinishFailed`] once the attempts are
+/// spent): the store marks it quarantined, claims skip it, and its `on_finished_in` does not run
+/// again. It stays, unpurged and listed, until an operator deals with it.
+///
+/// [`TaskEvent::FinishFailed`]: crate::TaskEvent::FinishFailed
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskQuarantine {
+    /// The task stays claimable as its phase says.
+    No,
+    /// The task is set aside.
+    SetAside,
+    /// The mark is lifted: an operator's retry readmitted the task.
+    Lift,
 }
 
 /// What a transition does to the worker's lease.

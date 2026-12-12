@@ -65,6 +65,9 @@ pub(crate) const UPDATED_AT: &str = "updated_at";
 /// is not). Claims and purges skip a quarantined task; each purge rechecks some and clears the
 /// mark of a row that reads again.
 pub(crate) const QUARANTINED_AT: &str = "quarantined_at";
+/// Why a quarantined task was set aside: `unreadable` (a purge's recheck clears the mark once it
+/// reads again) or `finish` (finishing failed on every attempt; only an operator clears it).
+pub(crate) const QUARANTINED_FOR: &str = "quarantined_for";
 /// A consumer's scan for due tasks.
 pub(crate) const DUE_INDEX: &str = "idx_aster_forge_tasks_due";
 /// A consumer's scan for leases that ended, and the lane's running count.

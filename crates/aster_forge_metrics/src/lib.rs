@@ -32,6 +32,8 @@ mod db;
 mod infrastructure;
 mod instruments;
 mod provider;
+#[cfg(feature = "tasks")]
+mod tasks;
 #[cfg(feature = "cache")]
 pub use cache::CacheClientMetrics;
 pub use config::*;
@@ -40,6 +42,8 @@ pub use db::DbClientMetrics;
 pub use infrastructure::{InfrastructureMetricsRecorder, normalized_http_method};
 pub use instruments::*;
 pub use provider::*;
+#[cfg(feature = "tasks")]
+pub use tasks::TaskQueueMetrics;
 
 /// Stable profile schema token shared by all Aster product metrics exporters.
 pub const METRICS_PROFILE_VERSION: &str = "astercosm-metrics/v1";
