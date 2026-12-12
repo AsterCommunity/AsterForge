@@ -151,6 +151,9 @@ struct Record {
     purge_batch: AtomicU32,
     /// Purge batches that fail after deleting their rows, retryably, before the next succeeds.
     failing_purges: AtomicU32,
+    /// Purge batches that fail after deleting their rows, not retryably (before the retryable
+    /// ones).
+    fatal_purges: AtomicU32,
     /// Each purge batch's deleted ids, with whether its transaction committed, as its effects
     /// saw them.
     purged: Mutex<Vec<(Vec<i64>, bool)>>,
@@ -956,6 +959,8 @@ use cookie_support::{https, pending_header};
 mod events;
 #[path = "flows/purge.rs"]
 mod purge;
+#[path = "flows/purge_reconcile.rs"]
+mod purge_reconcile;
 use events::every_event;
 #[path = "flows/holds.rs"]
 mod holds;

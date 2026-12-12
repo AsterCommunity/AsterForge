@@ -6,7 +6,6 @@
 //! only reads that see one.
 
 use aster_forge_db::clock::Clock;
-use aster_forge_db::lock::KeyOrdered;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
@@ -16,8 +15,8 @@ use aster_forge_validation::identity::login::LoginIdentifier;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{
-    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QuerySelect as _,
-    QueryTrait as _, Select, Set,
+    ColumnTrait as _, ConnectionTrait, EntityTrait as _, QueryFilter as _, QueryOrder as _,
+    QuerySelect as _, QueryTrait as _, Select, Set,
 };
 
 use super::error::{AccountStoreError, Result};
@@ -207,17 +206,7 @@ pub(in crate::accounts) async fn remove(txn: &impl InTransaction, id: AccountId)
     Ok(removed == 1)
 }
 
-/// What [`lock_deleted`] found under the lock.
-pub(crate) enum DeletedRow {
-    /// The account is deleted: what is left of it, and the clock read after the lock.
-    Deleted(DeletedAccount, DateTime<Utc>),
-    /// The account is live.
-    Live,
-    /// No account has the id.
-    Gone,
-}
-
-/// Locks the account `id` and reads the clock after the lock when it is deleted. The row is locked
+/// Locks the account `id` if it is deleted, and reads the clock after the lock. The row is locked
 /// whatever its state and judged afterwards, so a deletion that commits while the lock waits is
 /// seen on every backend (`PostgreSQL` would skip a row whose old version fails a filter, without
 /// waiting for it).
@@ -225,19 +214,43 @@ pub(crate) async fn lock_deleted(
     txn: &impl InTransaction,
     clock: &Clock,
     id: AccountId,
-) -> Result<DeletedRow> {
+) -> Result<Option<(DeletedAccount, DateTime<Utc>)>> {
     let LockedOne::Found(row) = Entity::find()
         .filter(Column::Id.eq(id.get()))
         .one_for_update(txn)
         .await?
     else {
-        return Ok(DeletedRow::Gone);
+        return Ok(None);
     };
     if row.deleted_at.is_none() {
-        return Ok(DeletedRow::Live);
+        return Ok(None);
     }
     let now = clock.now(&row).map_err(AccountStoreError::Clock)?;
-    Ok(DeletedRow::Deleted(row.into_row().try_into()?, now))
+    Ok(Some((row.into_row().try_into()?, now)))
+}
+
+/// Up to `limit` deleted accounts whose purge has not finished (no `purged_at`), with ids above
+/// `after`, in id order: what the purge's reconcile looks at.
+pub(crate) async fn unpurged(
+    db: &impl ConnectionTrait,
+    after: Option<AccountId>,
+    limit: u64,
+) -> Result<Vec<AccountId>> {
+    let mut select = Entity::find()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::DeletedAt.is_not_null())
+        .filter(Column::PurgedAt.is_null());
+    if let Some(after) = after {
+        select = select.filter(Column::Id.gt(after.get()));
+    }
+    let ids: Vec<i64> = select
+        .order_by_asc(Column::Id)
+        .limit(limit)
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(ids.into_iter().map(AccountId::new).collect())
 }
 
 /// What [`insert`] did.
@@ -318,6 +331,7 @@ fn new_row(
         must_change_password: Set(new.must_change_password),
         session_version: Set(1),
         deleted_at: Set(None),
+        purged_at: Set(None),
         created_at: Set(DateTime::UNIX_EPOCH),
         updated_at: Set(DateTime::UNIX_EPOCH),
         registration_expires_at: Set(registration_ends),
@@ -421,38 +435,6 @@ pub(crate) async fn set_session_version(
         .col_expr(Column::UpdatedAt, Expr::value(now))
         .filter(Column::Id.eq(id.get()))
         .exec(txn)
-        .await?;
-    Ok(())
-}
-
-/// Sets the password of an account the transaction holds by a reset at `now`: the hash, no
-/// password change due, no pending address, the address proven (an account awaiting activation leaves its window),
-/// and the access review due. The session version is the caller's (`bump_session_version`).
-pub(super) async fn set_reset_password(
-    txn: &impl InTransaction,
-    id: AccountId,
-    hash: &PasswordHash,
-    now: DateTime<Utc>,
-) -> Result<()> {
-    let hash = hash.as_str().to_owned();
-    KeyOrdered::rows(Entity::find_by_id(id.get()))
-        .update(txn, |update| {
-            update
-                .col_expr(Column::PasswordHash, Expr::value(hash.clone()))
-                .col_expr(Column::MustChangePassword, Expr::value(false))
-                .col_expr(Column::PendingEmail, Expr::value(Option::<String>::None))
-                .col_expr(
-                    Column::EmailStanding,
-                    Expr::value(super::list::StandingKind::Proven.as_str()),
-                )
-                .col_expr(Column::EmailProvenAt, Expr::value(now))
-                .col_expr(
-                    Column::RegistrationExpiresAt,
-                    Expr::value(Option::<DateTime<Utc>>::None),
-                )
-                .col_expr(Column::AccessReviewDue, Expr::value(true))
-                .col_expr(Column::UpdatedAt, Expr::value(now))
-        })
         .await?;
     Ok(())
 }

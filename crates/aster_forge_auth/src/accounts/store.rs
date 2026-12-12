@@ -121,9 +121,8 @@ impl AccountStore {
         })
     }
 
-    /// Locks a deleted account, for one batch of the purge of its content. A live account is
-    /// [`DeletedLock::Live`] and an unknown id [`DeletedLock::Gone`]: a purge never runs for a live
-    /// account.
+    /// Locks a deleted account, for one batch of the account purge (`AccountPurge`). A live or
+    /// unknown id is [`DeletedLock::NotDeleted`]: a purge never runs for a live account.
     ///
     /// # Errors
     ///
@@ -132,18 +131,17 @@ impl AccountStore {
     /// account, [`AccountStoreError::Clock`] or
     /// [`AccountStoreError::Database`]; nothing was
     /// written.
-    pub async fn lock_deleted<'t>(
+    pub(crate) async fn lock_deleted<'t>(
         &self,
         auth: AuthTxn<'t, Open, NoAccount>,
         id: AccountId,
     ) -> Result<DeletedLock<'t>> {
         Ok(
             match rows::lock_deleted(&auth.transaction(), &self.clock, id).await? {
-                rows::DeletedRow::Deleted(account, now) => {
+                Some((account, now)) => {
                     DeletedLock::Held(DeletedHeld::new(auth.account_locked(id), account, now))
                 }
-                rows::DeletedRow::Live => DeletedLock::Live,
-                rows::DeletedRow::Gone => DeletedLock::Gone,
+                None => DeletedLock::NotDeleted,
             },
         )
     }

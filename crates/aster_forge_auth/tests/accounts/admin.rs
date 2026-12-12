@@ -1,7 +1,6 @@
 //! `lock_for_admin` and `lock_deleted`: who acts on whom, and the lock a purge takes.
 
-use aster_forge_auth::accounts::DeletedLock;
-use aster_forge_auth::sessions::{Actor, AdminLock};
+use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock};
 #[cfg(feature = "database-container-tests")]
 pub(super) use waits::{
     a_deletion_that_commits_while_the_purge_waits_is_held,
@@ -130,50 +129,43 @@ pub(super) async fn an_administrator_is_judged_and_the_target_held(backend: Back
     close(database, db).await;
 }
 
-/// The lock of a purge: a deleted account is held with what is left of it; a live account is
-/// `Live` and an unknown id `Gone`; a deleted row that still holds a live account's values is
-/// `CorruptRow`.
+/// The lock of a deleted account (the purge's and an administrator's, one row lock): a deleted
+/// account is held with what is left of it; a live or unknown id is `NotDeleted`; a deleted row
+/// that still holds a live account's values is `CorruptRow`.
 pub(super) async fn a_purge_locks_deleted_accounts_only(backend: Backend) {
     let (database, db, store, clock) = open(backend).await;
     let alice = alice(&db, &store).await;
-    let answer = async |id: AccountId| {
-        with_transaction(&AuthConnection::new(&db), async |auth| {
-            store.lock_deleted(auth, id).await.map(|lock| match lock {
-                DeletedLock::Held(_) => "held",
-                DeletedLock::Live => "live",
-                DeletedLock::Gone => "gone",
-            })
-        })
-        .await
-    };
     let purge = async |id: AccountId| {
         with_transaction(&AuthConnection::new(&db), async |auth| {
-            store.lock_deleted(auth, id).await.map(|lock| match lock {
-                DeletedLock::Held(held) => {
-                    assert_eq!(held.auth().account(), id, "the witness names the row");
-                    Some((held.account().clone(), held.locked_at()))
-                }
-                DeletedLock::Live | DeletedLock::Gone => None,
-            })
+            store
+                .lock_deleted_for_admin(auth, &Actor::Offline, id, Recency::Any)
+                .await
+                .map(|lock| match lock {
+                    DeletedAdminLock::Held(held) => {
+                        assert_eq!(held.auth().account(), id, "the witness names the row");
+                        Some(held.target().clone())
+                    }
+                    DeletedAdminLock::NotDeleted => None,
+                    DeletedAdminLock::SignInAgain => panic!("the command line has no session"),
+                })
         })
         .await
     };
-    assert_eq!(answer(alice.id()).await.expect("live"), "live");
+    assert_eq!(purge(alice.id()).await.expect("live"), None, "live");
     assert_eq!(
-        answer(AccountId::new(alice.id().get() + 100))
+        purge(AccountId::new(alice.id().get() + 100))
             .await
             .expect("unknown"),
-        "gone"
+        None
     );
 
     mark_deleted(&db, alice.id()).await;
     clock.set(at(T0 + 9));
-    let (deleted, locked_at) = purge(alice.id()).await.expect("deleted").expect("held");
+    let deleted = purge(alice.id()).await.expect("deleted").expect("held");
     assert_eq!(deleted.id(), alice.id());
     assert_eq!(deleted.public_id(), alice.public_id());
     assert_eq!(deleted.username(), "alice", "the name stays taken");
     assert_eq!(deleted.created_at(), alice.created_at());
-    assert_eq!(locked_at, at(T0 + 9), "the clock is read at the lock");
     assert!(
         !format!("{deleted:?}").contains("alice"),
         "Debug hides the name"

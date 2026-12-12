@@ -262,18 +262,16 @@ impl<'t, S> AdminHeld<'t, S> {
 /// What [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) found.
 #[derive(Debug)]
 #[must_use]
-pub enum DeletedLock<'t> {
+pub(crate) enum DeletedLock<'t> {
     /// The deleted account, locked.
     Held(DeletedHeld<'t>),
-    /// The account is live (it stays locked until the transaction ends). Nothing was written.
-    Live,
-    /// No account has the id. Nothing was written.
-    Gone,
+    /// The id is live or unknown. Nothing was written.
+    NotDeleted,
 }
 
-/// A deleted account this transaction locked: the only proof a product's purge of its content
-/// takes, so a purge never runs for a live account. Only
-/// [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) makes one:
+/// A deleted account this transaction locked: the proof the account purge and the release of a
+/// deleted account's name take, so neither runs for a live account. Only Forge's locks of a
+/// deleted account make one:
 ///
 /// ```compile_fail,E0451
 /// # use aster_forge_auth::accounts::{DeletedAccount, DeletedHeld};

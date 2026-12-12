@@ -35,7 +35,7 @@ impl TaskLaneSettings for Lanes {
 }
 
 /// Runs every due purge now, as the product's consumers would, and returns how many attempts ran.
-async fn run_purges(world: &World, flows: &AccountFlows<Hooks>) -> usize {
+pub(super) async fn run_purges(world: &World, flows: &AccountFlows<Hooks>) -> usize {
     world
         .tasks
         .consumers(
@@ -55,7 +55,7 @@ async fn run_purges(world: &World, flows: &AccountFlows<Hooks>) -> usize {
 }
 
 /// The purge tasks' status and result, by id.
-async fn purges(world: &World) -> Vec<(String, Option<String>)> {
+pub(super) async fn purges(world: &World) -> Vec<(String, Option<String>)> {
     world
         .db
         .query_all_raw(Statement::from_string(
@@ -76,7 +76,7 @@ async fn purges(world: &World) -> Vec<(String, Option<String>)> {
 }
 
 /// The product's content table, with `rows` (id, account) in it.
-async fn content(world: &World, rows: &[(i64, i64)]) {
+pub(super) async fn content(world: &World, rows: &[(i64, i64)]) {
     world
         .db
         .execute_sql(
@@ -93,6 +93,16 @@ async fn content(world: &World, rows: &[(i64, i64)]) {
             .await
             .expect("content row");
     }
+}
+
+/// Whether the account `id`'s purge is recorded as finished (`purged_at`).
+pub(super) async fn purged(world: &World, id: i64) -> bool {
+    count(
+        world,
+        &format!("SELECT COUNT(*) FROM {ACCOUNTS_TABLE} WHERE id = {id} AND purged_at IS NOT NULL"),
+    )
+    .await
+        == 1
 }
 
 /// The ids each purge batch deleted, with whether it committed.
@@ -145,6 +155,8 @@ pub(super) async fn the_purge_runs_the_products_batches_until_done(backend: Back
         1,
         "another account's stays"
     );
+    assert!(purged(&world, 31).await, "recorded with the last batch");
+    assert!(!purged(&world, 32).await, "a live account has no record");
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -211,6 +223,7 @@ pub(super) async fn a_failing_batch_rolls_back_and_is_retried(backend: Backend) 
         3,
         "the failed batch rolled back"
     );
+    assert!(!purged(&world, 34).await, "nothing recorded");
 
     world.clock.set(at(T0 + 3600));
     assert_eq!(run_purges(&world, &flows).await, 1);
@@ -228,4 +241,71 @@ pub(super) async fn a_failing_batch_rolls_back_and_is_retried(backend: Backend) 
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// A product error that no retry cures ends the purge `failed` at once, rolled back, with the
+/// product's error in its text; nothing is recorded as purged.
+pub(super) async fn a_fatal_batch_ends_the_purge_failed(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    content(&world, &[(1, 35), (2, 35)]).await;
+    world.hooks.0.purge_batch.store(2, Ordering::SeqCst);
+    world.hooks.0.fatal_purges.store(1, Ordering::SeqCst);
+    seed(&world.db, 35, "proven", "active").await;
+    let (flows, _worker) = world.flows();
+    let _deleted = deleted_now(&world, &flows, 35, NameAfterDeletion::Reserve).await;
+
+    assert_eq!(run_purges(&world, &flows).await, 1);
+    assert_eq!(purges(&world).await, [("failed".to_owned(), None)]);
+    assert_eq!(
+        last_error(&world).await,
+        "the product's purge failed: the test hook failed"
+    );
+    assert_eq!(batches(&world), [(vec![1, 2], false)]);
+    assert!(!purged(&world, 35).await);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A retryable product error is tried again, five attempts in all (the clock passing each
+/// retry's delay), and the fifth failure is final.
+pub(super) async fn five_retryable_failures_end_the_purge_failed(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    content(&world, &[(1, 36)]).await;
+    world.hooks.0.purge_batch.store(2, Ordering::SeqCst);
+    world.hooks.0.failing_purges.store(5, Ordering::SeqCst);
+    seed(&world.db, 36, "proven", "active").await;
+    let (flows, _worker) = world.flows();
+    let _deleted = deleted_now(&world, &flows, 36, NameAfterDeletion::Reserve).await;
+
+    for attempt in 1..=5 {
+        world.clock.set(at(T0 + 3600 * attempt));
+        assert_eq!(run_purges(&world, &flows).await, 1, "attempt {attempt}");
+        let status = if attempt < 5 { "retry" } else { "failed" };
+        assert_eq!(
+            purges(&world).await,
+            [(status.to_owned(), None)],
+            "attempt {attempt}"
+        );
+    }
+    assert!(!purged(&world, 36).await);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// The purge task's last error text.
+async fn last_error(world: &World) -> String {
+    world
+        .db
+        .query_one_raw(Statement::from_string(
+            world.db.get_database_backend(),
+            "SELECT last_error FROM aster_forge_tasks \
+             WHERE kind = 'com.astercosm.forge.auth.account_purge'",
+        ))
+        .await
+        .expect("task")
+        .expect("a row")
+        .try_get_by_index::<String>(0)
+        .expect("text")
 }

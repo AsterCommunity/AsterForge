@@ -26,7 +26,12 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// - the verification links and codes that expired;
     /// - the allowance slots that are free again;
     /// - the registrations that were never activated within their window (the product's
-    ///   [`AccountHooks::remove_unactivated_in`] decides each), and the names they held.
+    ///   [`AccountHooks::remove_unactivated_in`] decides each), and the names they held;
+    ///
+    /// and then gives every deleted account whose purge has not finished a live purge task, a
+    /// bounded batch per run ([`AccountPurge`](super::AccountPurge)): a purge that failed for good
+    /// is retried, and one an operator canceled is queued again, so a deleted account's content
+    /// always goes.
     ///
     /// Every step runs whatever the earlier ones did; the run fails with the first failing
     /// step's code. Each table's rows carry their own expiry, so no retention setting applies.
@@ -68,6 +73,12 @@ impl<H: AccountHooks> AccountFlows<H> {
                             .saturating_add(removed.holds)
                             .saturating_add(removed.placeholders)
                     }),
+                );
+                // What it queued is logged; the summary counts deletions only.
+                steps.record(
+                    "account purges",
+                    "account_purge",
+                    flows.reconcile_purges().await.map(|_queued| 0),
                 );
                 steps.outcome()
             }

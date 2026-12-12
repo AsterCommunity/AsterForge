@@ -2,6 +2,7 @@
 //! (#695). A kind is declared once and enqueued, listed and decoded through it before any handler
 //! runs it.
 
+use aster_forge_utils::reverse_dns::is_reverse_dns;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -10,10 +11,11 @@ use crate::TaskStepSpec;
 /// The longest kind or lane name, in bytes: the width of the task table's `kind` column.
 const NAME_MAX_BYTES: usize = 64;
 
-/// A task kind's wire value, stored in every task row of the kind: one or more segments joined
-/// by `.`, each lowercase ASCII letters, digits and `_` starting with a letter, at most 64 bytes in
-/// all. A product's kinds are one segment (`texture_preview_generate`); a Forge domain's are
-/// reverse-DNS (`com.astercosm.forge.auth.account_purge`), so they never collide with a product's.
+/// A task kind's wire value, stored in every task row of the kind, at most 64 bytes: a product's
+/// kind is one segment of lowercase ASCII letters, digits and `_` starting with a letter
+/// (`texture_preview_generate`); a Forge domain's is a reverse-DNS identifier
+/// (`com.astercosm.forge.auth.account_purge`, the rules of `aster_forge_utils::reverse_dns`), so
+/// the two never collide.
 /// Checked when the constant is built, so a bad name does not compile:
 ///
 /// ```compile_fail,E0080
@@ -37,8 +39,8 @@ impl TaskKindName {
     #[must_use]
     pub const fn new(name: &'static str) -> Self {
         assert!(
-            is_kind_name(name),
-            "a task kind name is segments joined by '.', each lowercase ASCII, digits and '_' starting with a letter, at most 64 bytes"
+            is_wire_name(name) || (name.len() <= NAME_MAX_BYTES && is_reverse_dns(name)),
+            "a task kind name is one segment of lowercase ASCII, digits and '_' starting with a letter, or a reverse-DNS identifier, at most 64 bytes"
         );
         Self(name)
     }
@@ -86,31 +88,6 @@ impl TaskLaneName {
     pub const fn as_str(self) -> &'static str {
         self.0
     }
-}
-
-/// Whether `name` is a kind name: at most [`NAME_MAX_BYTES`], one or more segments joined by `.`,
-/// each a lowercase ASCII letter first, then lowercase ASCII letters, digits and `_`.
-const fn is_kind_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.len() > NAME_MAX_BYTES {
-        return false;
-    }
-    let mut rest = bytes;
-    // At a segment's first byte: a letter, never a `.` or the end.
-    let mut segment_start = true;
-    while let Some((byte, tail)) = rest.split_first() {
-        let fits = if segment_start {
-            byte.is_ascii_lowercase()
-        } else {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'_' || *byte == b'.'
-        };
-        if !fits {
-            return false;
-        }
-        segment_start = *byte == b'.';
-        rest = tail;
-    }
-    !segment_start
 }
 
 /// Whether `name` is a wire name: non-empty, at most [`NAME_MAX_BYTES`], a lowercase ASCII letter

@@ -64,7 +64,7 @@ impl<E> From<NoOrigin> for FlowError<E> {
 /// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
 /// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
 /// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Outbox`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `Hook` |
-/// | `delete_account_in` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Tasks`, `Hook`, `LifecycleMismatch` |
+/// | `delete_account_in` | `Accounts`, `Mfa` (feature `mfa`), `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Tasks`, `Hook`, `LifecycleMismatch` |
 #[derive(Debug, thiserror::Error)]
 pub enum FlowError<E> {
     /// The account store failed.

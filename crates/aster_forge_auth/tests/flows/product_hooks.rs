@@ -384,14 +384,10 @@ impl AccountHooks for Hooks {
 
     async fn account_deleted_in(
         &self,
-        txn: TransactionRef<'_>,
+        _txn: TransactionRef<'_>,
         account: &Account,
     ) -> Result<(), HookFailed> {
         self.0.deleted.lock().expect("deleted").push(account.id());
-        // A write of the product's in the deletion's transaction, rolled back with it.
-        txn.execute_sql("SELECT 1")
-            .await
-            .map_err(|_| HookFailed { retryable: false })?;
         if self.0.fail_deletion.load(Ordering::SeqCst) {
             return Err(HookFailed { retryable: false });
         }
@@ -438,10 +434,15 @@ impl AccountHooks for Hooks {
                 .map_err(failed)?;
         }
         effects.ids.clone_from(&ids);
-        let failing = self.0.failing_purges.load(Ordering::SeqCst);
-        if failing > 0 {
-            self.0.failing_purges.store(failing - 1, Ordering::SeqCst);
-            return Err(HookFailed { retryable: true });
+        for (left, retryable) in [
+            (&self.0.fatal_purges, false),
+            (&self.0.failing_purges, true),
+        ] {
+            let failures = left.load(Ordering::SeqCst);
+            if failures > 0 {
+                left.store(failures - 1, Ordering::SeqCst);
+                return Err(HookFailed { retryable });
+            }
         }
         let left = txn
             .query_one_raw(Statement::from_string(

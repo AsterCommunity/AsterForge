@@ -149,9 +149,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `AccountHooks::purge_deleted_in(txn, &DeletedAccount, &mut Self::PurgeEffects) -> PurgeStep`
   (`More` or `Done`), with the effects it records for after each batch's commit
   (`type PurgeEffects: TransactionEffects`, `purge_effects()`; `()` when it has none). Each batch
-  runs in a transaction of its own under `AccountStore::lock_deleted`; a live or unknown account
-  runs no batch. Database and retryable product errors retry by themselves (five attempts). The
-  task's output is `AccountPurged { batches }`. Task kind names may be reverse-DNS
+  runs in a transaction of its own under the deleted account's lock; a live or unknown account
+  runs no batch. The batch that answers `Done` records the purge as finished (the account row's
+  new `purged_at`, in the unreleased accounts entry) in its own transaction, so the content's last
+  removal and the record commit together. Database and retryable product errors retry by
+  themselves (five attempts); the operator's text carries the product error's source chain. The
+  task is named after its account and targets it (`account:<id>`). The account flows' upkeep
+  reconciles on every run: up to 64 deleted accounts without `purged_at`, in id order, each get a
+  live purge task through the queue's `ensure` (a final failure is retried with `retry_in`), so a
+  purge that failed for good or that an operator canceled (a cancellation only pauses it) is
+  queued again. The task's output is `AccountPurged { batches }`, the last attempt's. Task kind names may be reverse-DNS
   (`TaskKindName`, segments joined by `.`), so a Forge domain's kinds never collide with a
   product's.
 
@@ -2257,8 +2264,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 - **A deletion's purge is Forge's (breaking, `aster_forge_auth`, #706)** — `AccountFlows::new`
   takes the product's `TaskQueue` (where a deletion queues `AccountPurge`), `AccountHooks` gains
   `type PurgeEffects`, `purge_effects` and `purge_deleted_in`, and `account_deleted_in` no longer
-  queues the product's purge task (it only closes public access). `AccountStore::lock_deleted`
-  answers `DeletedLock::{Held, Live, Gone}` (was `NotDeleted` for both). `FlowError::Tasks` is
+  queues the product's purge task (it only closes public access). `AccountStore::lock_deleted` and
+  `DeletedLock` are crate-private: the purge is Forge's, and no product locks a deleted account
+  for it any more. `FlowError::Tasks` is
   the task queue's error when queuing the purge fails. The `accounts` feature now enables
   `aster_forge_tasks/store`. A product's queued legacy purge rows keep their own kind: Yggdrasil's
   adoption rewrites `account_purge` to `com.astercosm.forge.auth.account_purge` in its own

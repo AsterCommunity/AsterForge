@@ -6,7 +6,7 @@ use aster_forge_auth::accounts::lifecycle::NameAfterDeletion;
 use aster_forge_auth::verification::ExpiredRows as _;
 use std::num::NonZeroU32;
 
-use aster_forge_auth::accounts::{AccountStatus, DeletedAccount, DeletedLock};
+use aster_forge_auth::accounts::{AccountStatus, DeletedAccount};
 use aster_forge_auth::flows::{AccountDeletion, FlowError, NameRelease, PasswordReset};
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::RecoveryCodeCount;
@@ -284,17 +284,21 @@ pub(super) async fn a_deletion_leaves_nothing_that_reaches_the_account(backend: 
     database.cleanup().await;
 }
 
-/// The deleted account `id` as `lock_deleted` reads it: its name and when it was deleted.
+/// The deleted account `id` as Forge's lock of a deleted account reads it: its name and when it
+/// was deleted.
 async fn deleted(world: &World, id: i64) -> Option<(String, DateTime<Utc>)> {
     let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         Ok::<_, aster_forge_auth::accounts::AccountStoreError>(
-            match accounts.lock_deleted(auth, AccountId::new(id)).await? {
-                DeletedLock::Held(held) => Some((
-                    held.account().username().to_owned(),
-                    held.account().deleted_at(),
+            match accounts
+                .lock_deleted_for_admin(auth, &Actor::Offline, AccountId::new(id), Recency::Any)
+                .await?
+            {
+                DeletedAdminLock::Held(held) => Some((
+                    held.target().username().to_owned(),
+                    held.target().deleted_at(),
                 )),
-                DeletedLock::Live | DeletedLock::Gone => None,
+                DeletedAdminLock::NotDeleted | DeletedAdminLock::SignInAgain => None,
             },
         )
     })

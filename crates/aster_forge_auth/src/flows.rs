@@ -383,6 +383,8 @@ pub(crate) struct Inner<H: AccountHooks> {
     mail_wakeup: TaskWakeup,
     /// The product's task queue: a deletion queues the account purge in it.
     tasks: TaskQueue,
+    /// Where the purge's reconcile looks next: after this account, or from the first.
+    purge_cursor: std::sync::Mutex<Option<crate::AccountId>>,
     hooks: H,
     policy: RwLock<Arc<FlowPolicy>>,
     queue: Queue<H::Context>,
@@ -493,6 +495,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             second_factors: stores.second_factors,
             mail_wakeup,
             tasks,
+            purge_cursor: std::sync::Mutex::new(None),
             hooks,
             policy: RwLock::new(Arc::new(policy)),
             queue: Queue::new(),

@@ -124,6 +124,12 @@ fn deletion_and_password(backend: Backend) -> Pin<Box<impl Future<Output = ()>>>
         ))
         .await;
         Box::pin(purge::a_failing_batch_rolls_back_and_is_retried(backend)).await;
+        Box::pin(purge::a_fatal_batch_ends_the_purge_failed(backend)).await;
+        Box::pin(purge::five_retryable_failures_end_the_purge_failed(backend)).await;
+        Box::pin(purge_reconcile::a_failed_purge_is_retried_until_it_finishes(backend)).await;
+        Box::pin(purge_reconcile::a_canceled_purge_is_queued_again(backend)).await;
+        Box::pin(purge_reconcile::a_live_purge_is_not_duplicated(backend)).await;
+        Box::pin(purge_reconcile::the_reconcile_is_bounded(backend)).await;
         Box::pin(deletion::a_kept_name_is_released_on_demand(backend)).await;
         Box::pin(deletion::nothing_deletes_or_hands_over_an_account_by_itself(backend)).await;
         Box::pin(deletion::ids_are_never_reused(backend)).await;

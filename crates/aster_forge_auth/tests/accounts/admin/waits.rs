@@ -38,10 +38,13 @@ pub(crate) async fn a_deletion_that_commits_while_the_purge_waits_is_held(backen
         let (store, waiter, id) = (store.clone(), waiter.clone(), alice.id());
         async move {
             with_transaction(&AuthConnection::new(&waiter), async |auth| {
-                store.lock_deleted(auth, id).await.map(|lock| match lock {
-                    DeletedLock::Held(held) => Some(held.account().id()),
-                    DeletedLock::Live | DeletedLock::Gone => None,
-                })
+                store
+                    .lock_deleted_for_admin(auth, &Actor::Offline, id, Recency::Any)
+                    .await
+                    .map(|lock| match lock {
+                        DeletedAdminLock::Held(held) => Some(held.target().id()),
+                        DeletedAdminLock::NotDeleted | DeletedAdminLock::SignInAgain => None,
+                    })
             })
             .await
         }

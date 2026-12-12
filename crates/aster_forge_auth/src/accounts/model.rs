@@ -306,7 +306,7 @@ impl std::fmt::Debug for LoginAccount {
     }
 }
 
-/// A deleted account, as [`AccountStore::lock_deleted`](super::AccountStore::lock_deleted) read
+/// A deleted account, as Forge's lock of a deleted account (the purge's, an administrator's) read
 /// it: what is left of it. It has no address, standing, hash or session, and converts to nothing
 /// that signs in. `Debug` hides the username.
 #[derive(Clone, PartialEq, Eq)]
