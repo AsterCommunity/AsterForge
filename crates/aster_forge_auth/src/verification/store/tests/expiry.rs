@@ -3,8 +3,9 @@
 use super::*;
 
 /// An account subject needs the transaction to hold that account: another account or none is
-/// refused before anything is written. Flow subjects work without an account. (Codes are an
-/// account's only: their entries take an `AccountHeld` transaction.)
+/// refused before anything is written. Flow subjects work without an account. Codes are an
+/// account's only: their entries take an `AccountHeld` transaction, and another account's is
+/// refused too.
 pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
@@ -23,6 +24,44 @@ pub(super) async fn account_subjects_need_their_account_held(backend: Backend) {
         matches!(error, VerificationStoreError::AccountNotHeld),
         "{error:?}"
     );
+    #[cfg(feature = "mfa")]
+    {
+        let error = as_account!(&db, BOB, |_bob, token| store.reissue_code_in(
+            token,
+            &EMAIL_CODE,
+            &alice,
+            &code_target(),
+            policy(5)
+        ))
+        .expect_err("Bob's transaction issues Alice's code");
+        assert!(
+            matches!(error, VerificationStoreError::AccountNotHeld),
+            "{error:?}"
+        );
+        let code = issue_code(&db, &store, ALICE, 5).await;
+        let error = as_account!(&db, BOB, |_bob, token| store.consume_account_code_in(
+            token,
+            &EMAIL_CODE,
+            &alice,
+            code.code()
+        ))
+        .expect_err("Bob's transaction checks Alice's code");
+        assert!(
+            matches!(error, VerificationStoreError::AccountNotHeld),
+            "{error:?}"
+        );
+        assert_eq!(
+            attempts_left(&store, &alice).await,
+            Some(5),
+            "the refused check spent nothing"
+        );
+        as_account!(&db, ALICE, |subject, token| store.revoke_in(
+            token,
+            &EMAIL_CODE,
+            &subject
+        ))
+        .expect("revoke");
+    }
     assert_eq!(row_count(&db).await, 0, "nothing written");
 
     let link = issue_link(&db, &store, ALICE, &RESET, None).await;

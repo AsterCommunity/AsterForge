@@ -40,9 +40,9 @@ mod secret;
 pub(crate) mod store;
 mod subject;
 
-pub use crate::shared::setting::{
-    CodeAttempts, CodeAttemptsBounds, CodeDigits, CodeDigitsBounds, TokenTtl, TokenTtlBounds,
-};
+#[cfg(feature = "mfa")]
+pub use crate::shared::setting::{CodeAttempts, CodeAttemptsBounds, CodeDigits, CodeDigitsBounds};
+pub use crate::shared::setting::{TokenTtl, TokenTtlBounds};
 #[cfg(feature = "test-support")]
 pub use cooldown::AllowanceSlotSnapshot;
 pub use cooldown::{
@@ -56,9 +56,13 @@ pub use error::{VerificationField, VerificationFieldProblem, VerificationStoreEr
 pub use expiry::ExpiredRows;
 #[cfg(feature = "migrations")]
 pub use migrations::migrations;
-pub use policy::{CodePolicy, Lifetime};
+#[cfg(feature = "mfa")]
+pub use policy::CodePolicy;
+pub use policy::Lifetime;
+#[cfg(feature = "mfa")]
+pub use secret::CODE_HASH_KEY_LABEL;
 pub(crate) use secret::LinkSecret;
-pub use secret::{CODE_HASH_KEY_LABEL, LINK_KEY_LABEL, TokenKeys};
+pub use secret::{LINK_KEY_LABEL, TokenKeys};
 #[cfg(feature = "mfa")]
 pub(crate) use store::CodeVerdict;
 pub use store::VERIFICATION_DOMAIN;

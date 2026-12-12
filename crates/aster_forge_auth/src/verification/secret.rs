@@ -1,6 +1,6 @@
 //! Secrets and their hashes: link secrets and the key they are derived with ([`LinkSecret`],
-//! [`LinkKey`]), codes and the key they are hashed with ([`CodeHashKey`]), both keys together
-//! ([`TokenKeys`]), and the per-issue fence ([`IssueId`]).
+//! [`LinkKey`]), codes and the key they are hashed with (`CodeHashKey`, feature `mfa`), the keys
+//! together ([`TokenKeys`]), and the per-issue fence ([`IssueId`]).
 
 use aster_forge_crypto::{HmacSha256Key, MasterKey, bytes_to_hex, sha256_hex};
 use data_encoding::BASE64URL_NOPAD;
@@ -39,7 +39,9 @@ pub(crate) const LINK_SECRET_CHARS: usize = 43;
 /// The HKDF label the link key is derived with ([`TokenKeys::derive`]); versioned, so another derivation is a new label.
 pub const LINK_KEY_LABEL: &str = "aster-forge/verification-link/v1";
 
-/// The HKDF label the code key is derived with ([`TokenKeys::derive`]); versioned, so another derivation is a new label.
+/// The HKDF label the code key is derived with ([`TokenKeys::derive`], feature `mfa`); versioned,
+/// so another derivation is a new label.
+#[cfg(feature = "mfa")]
 pub const CODE_HASH_KEY_LABEL: &str = "aster-forge/verification-code-hash/v1";
 
 /// The secret of a link token: HMAC-SHA-256 under the link key ([`TokenKeys`]) over the purpose, the subject
@@ -186,9 +188,9 @@ impl std::fmt::Debug for LinkKey {
     }
 }
 
-/// The two keys of the verification tokens, which the account flows are built with: codes are
-/// hashed with the code key, links derived with the link key. Both are derived from the master
-/// key, the only way to build them.
+/// The keys of the verification tokens, which the account flows are built with: links are
+/// derived with the link key, and with feature `mfa` codes are hashed with the code key. Each is
+/// derived from the master key, the only way to build them.
 #[derive(Clone, Debug)]
 pub struct TokenKeys {
     /// Hashes codes; only the email codes (feature `mfa`) have any.
@@ -198,8 +200,8 @@ pub struct TokenKeys {
 }
 
 impl TokenKeys {
-    /// Both keys derived from `master`, by HKDF-SHA256 with [`CODE_HASH_KEY_LABEL`] and
-    /// [`LINK_KEY_LABEL`].
+    /// The keys derived from `master` by HKDF-SHA256: the link key with [`LINK_KEY_LABEL`], and
+    /// with feature `mfa` the code key with `CODE_HASH_KEY_LABEL`.
     #[must_use]
     pub fn derive(master: &MasterKey) -> Self {
         Self {

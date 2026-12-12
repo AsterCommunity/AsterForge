@@ -204,7 +204,14 @@ pub(super) async fn a_key_change_issues_a_new_link(backend: Backend) {
         "the new key does not derive the live link"
     );
     assert_ne!(mailed.secret().expose(), first.secret().expose());
-    assert_ne!(mailed.secret().expose(), first.secret().expose());
+    assert!(
+        rotated
+            .find_link(&RESET, first.secret())
+            .await
+            .expect("find")
+            .is_none(),
+        "the new issue superseded the link of the old key"
+    );
     assert!(
         confirm_link(&db, &rotated, &RESET, mailed.secret().expose())
             .await

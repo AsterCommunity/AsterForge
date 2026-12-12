@@ -115,7 +115,16 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
     let (database, db) = backend.open().await;
     let clock = ManualClock::at(T0);
     let store = ready_store(&db, clock.clone()).await;
-    let issued = issue_code(&db, &store, ALICE, 5).await;
+    let target = code_target();
+    let issued = as_account!(&db, ALICE, |subject, token| store.reissue_code_in(
+        token,
+        &EMAIL_CODE,
+        &subject,
+        &target,
+        policy(5)
+    ))
+    .expect("issue code")
+    .expect("a new target");
     let code = issued.code().to_owned();
     assert_eq!(code.len(), 6);
     assert_eq!(
@@ -145,7 +154,7 @@ pub(super) async fn codes_are_keyed_and_single_use(backend: Backend) {
     let CodeVerdict::Accepted(record) = consume_code(&db, &store, ALICE, &code).await else {
         panic!("the right code is accepted");
     };
-    assert_eq!(record.expires_at, issued.expires_at());
+    assert_eq!(record.target.as_ref(), Some(&target), "the code's target");
     assert_eq!(
         consume_code(&db, &store, ALICE, &code).await,
         CodeVerdict::Rejected,

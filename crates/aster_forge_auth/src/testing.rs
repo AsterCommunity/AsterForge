@@ -50,11 +50,11 @@ impl Backend {
     /// On `SQLite` the pool is a single connection, as the stores' writer pool is in a product.
     pub(crate) async fn open(self) -> (TestDatabase, DatabaseConnection) {
         let database = match self {
-            Self::Sqlite => TestDatabase::sqlite("external-auth-tables"),
+            Self::Sqlite => TestDatabase::sqlite("auth-store-tables"),
             #[cfg(feature = "database-container-tests")]
-            Self::Postgres => TestDatabase::postgres(suite(), "external").await,
+            Self::Postgres => TestDatabase::postgres(suite(), "stores").await,
             #[cfg(feature = "database-container-tests")]
-            Self::MySql => TestDatabase::mysql(suite(), "external").await,
+            Self::MySql => TestDatabase::mysql(suite(), "stores").await,
         };
         let db = database.connect().await;
         (database, db)
@@ -65,9 +65,8 @@ impl Backend {
 fn suite() -> &'static aster_forge_test::suite::TestContainerSuite {
     static SUITE: std::sync::OnceLock<aster_forge_test::suite::TestContainerSuite> =
         std::sync::OnceLock::new();
-    SUITE.get_or_init(|| {
-        aster_forge_test::suite::TestContainerSuite::new("aster-forge-external-auth")
-    })
+    SUITE
+        .get_or_init(|| aster_forge_test::suite::TestContainerSuite::new("aster-forge-auth-stores"))
 }
 
 /// `n` connections for transactions that race. On `PostgreSQL` and `MySQL` they are
@@ -122,7 +121,7 @@ impl MigratorTrait for NoProduct {
 }
 
 pub(crate) fn lock() -> MigrationLockOptions {
-    MigrationLockOptions::new("aster-forge-external-auth-test")
+    MigrationLockOptions::new("aster-forge-auth-store-test")
 }
 
 /// The product startup with the external auth domain extended, its stores reading `clock`.
