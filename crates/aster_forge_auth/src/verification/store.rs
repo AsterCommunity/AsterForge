@@ -12,7 +12,8 @@ use aster_forge_utils::time::{TimestampProblem, storable};
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait as _, QueryFilter as _,
+    ColumnTrait as _, Condition, DatabaseConnection, DeleteMany, EntityTrait as _,
+    QueryFilter as _, UpdateMany,
 };
 
 use super::error::{
@@ -164,6 +165,35 @@ fn key(subject: &VerificationSubject, purpose: &VerificationPurpose) -> Conditio
         .add(token::Column::Purpose.eq(purpose.as_str()))
 }
 
+/// The `UPDATE` of the token row of `subject` and `purpose`, by its full primary key, to which a
+/// caller adds its columns. #543's one-row exemption: every caller runs it in its auth transaction
+/// on the row `ensure_locked` or `lock_existing` locked, so it locks no other row.
+fn update_locked(
+    subject: &VerificationSubject,
+    purpose: &VerificationPurpose,
+) -> UpdateMany<token::Entity> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one token row by its full primary key, under the row lock `ensure_locked` or `lock_existing` took"
+    )]
+    let update = token::Entity::update_many();
+    update.filter(key(subject, purpose))
+}
+
+/// The `DELETE` of the token row of `subject` and `purpose`, by its full primary key. #543's
+/// one-row exemption, as [`update_locked`]: the caller holds the row's lock.
+fn delete_locked(
+    subject: &VerificationSubject,
+    purpose: &VerificationPurpose,
+) -> DeleteMany<token::Entity> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one token row by its full primary key, under the row lock `lock_existing` took"
+    )]
+    let delete = token::Entity::delete_many();
+    delete.filter(key(subject, purpose))
+}
+
 /// Whether the row's token still verifies at `now`.
 fn live(row: &token::Model, now: DateTime<Utc>) -> bool {
     row.consumed_at.is_none() && now < row.expires_at && row.attempts_left > 0
@@ -230,11 +260,7 @@ async fn write_issue(
         .target
         .and_then(VerificationTarget::binding)
         .map(str::to_owned);
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-    )]
-    token::Entity::update_many()
+    update_locked(issue.subject, issue.purpose)
         .col_expr(token::Column::Kind, Expr::value(issue.kind))
         .col_expr(token::Column::TokenHash, Expr::value(token_hash))
         .col_expr(token::Column::Target, Expr::value(target))
@@ -247,7 +273,6 @@ async fn write_issue(
             token::Column::ConsumedAt,
             Expr::value(Option::<DateTime<Utc>>::None),
         )
-        .filter(key(issue.subject, issue.purpose))
         .exec(db)
         .await
         .map_err(database)?;
