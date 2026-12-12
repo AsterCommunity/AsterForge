@@ -30,7 +30,7 @@ async fn disabled_backoff_always_allows() {
     assert!(!guard.is_enabled());
     let alice = LoginBackoffKey::new(
         &login_backoff_support::support_id("alice"),
-        "198.51.100.7".parse().unwrap(),
+        login_backoff_support::client("198.51.100.7"),
     );
     for _ in 0..20 {
         assert_eq!(
@@ -149,7 +149,7 @@ async fn noop_cache_always_allows() {
         );
         let alice = LoginBackoffKey::new(
             &login_backoff_support::support_id("alice"),
-            "198.51.100.7".parse().unwrap(),
+            login_backoff_support::client("198.51.100.7"),
         );
         for _ in 0..20 {
             assert_eq!(

@@ -182,12 +182,12 @@ let backoff = LoginBackoff::new(
     time_source.clone(),
 );
 
-// 请求里：来源是客户端地址中间件解析好的 ClientAddress（与 IP 限流同一个，#735）。
-let source = client.ip(); // client: web::ReqData<aster_forge_utils::net::ClientAddress>
+// 请求里：来源是客户端地址中间件解析好的 ClientAddress（与 IP 限流同一个，#735），原样传入。
+let client: ClientAddress = *client; // client: web::ReqData<aster_forge_utils::net::ClientAddress>
 // 标识符先解析成 CredentialIdentifier：登录用 LoginIdentifier（用户名或 NormalizedEmail），
 // WebDAV 账号这类独立命名空间用 ExactIdentifier；查账号用的也是同一个值。
 let identifier = aster_forge_validation::identity::login::LoginIdentifier::parse(input, &USERNAMES)?;
-let key = LoginBackoffKey::new(&identifier, source);
+let key = LoginBackoffKey::new(&identifier, client);
 if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&key).await {
     return product_429(retry_after_seconds); // 状态码、Retry-After、错误码由产品决定
 }
@@ -199,7 +199,7 @@ if let LoginBackoffDecision::Backoff { retry_after_seconds } = backoff.check(&ke
 
 - 桶 = 产品解析出的标识符（密封 trait `CredentialIdentifier`，只有下面两种）+ 来源，原始字符串拿不到 key，解析失败的输入也拿不到：
   - `LoginIdentifier` 用规范形式（`Username` 或 `NormalizedEmail`，见 `aster_forge_validation`）。key 只对规范形式做哈希，自己不去空白、不转小写（#157）；能解析成同一个标识符的拼写共用一个桶。
-  - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（`login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
+  - `ExactIdentifier`（#379）用命名空间（`ReverseDns`，例如 `com.astercosm.drive.webdav`）+ 原样的值：不去空白、不转大小写、不做 Unicode 规范化，`My.Dav` 与 `my.dav` 是两个桶。摘要输入是 `exact`、命名空间、值、来源四行；`LoginIdentifier` 的输入只有规范形式和来源两行（用户名和邮箱都不含控制字符），所以同一个值在两个命名空间里、或者和某个用户名相同，都不会共用桶。`LoginIdentifier` 的摘要输入与之前的版本相同，升级不会清空正在进行的退避。IPv4 用完整地址；IPv4-mapped IPv6（`::ffff:a.b.c.d`）按 IPv4 处理；其他 IPv6 按 /64 归组（crate 私有的 `login_backoff_source`）。缓存键是二者的 SHA-256，明文标识符和地址不进入缓存。
 - 策略：`LoginBackoffPolicy` 没有 `Default`，产品用 `LoginBackoffPolicy::new(threshold, window, initial, max, AttemptBucket)` 选每一个值。两个产品共用的时间表是 `DEFAULT_LOGIN_BACKOFF_*` 四个常量：15 分钟窗口内第 3 次失败起退避 2s，之后每次失败翻倍（4/8/16/32），上限 60s。各值的范围在类型里（`BackoffThreshold`、`BackoffSeconds`），最大延迟小于初始延迟或超过初始延迟 2^16 倍时返回 `AuthError::InvalidPolicy`。`BackoffSeconds` 不超过 30 天，保证作为缓存 TTL 时任何后端都能表示，不会因溢出立即过期而让退避静默失效。
 - **计数窗口**：失败按注入的 `Arc<dyn aster_forge_utils::time::TimeSource>`（`LoginBackoff::new` 的最后一个参数，整秒；#443 起没有自带系统时钟的构造函数）的窗口长度 epoch（`now / window`）计数，在自己所在的 epoch 和下一个 epoch 内有效，即 1 到 2 个窗口：持续失败的来源跨窗口保持上限，两个窗口内不再失败的来源从零开始。
 - `check` 报告退避时产品不得再记录这次尝试：被拦截的尝试不计数，也不延长退避。恰好到截止时间的尝试放行；`retry_after_seconds` 至少为 1，且不超过策略最大延迟（即使截止时间由时钟偏快的实例写入）。
@@ -235,8 +235,8 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 // 启动时：复用产品的 PasswordHashRuntime 与 LoginBackoff（关闭限流时用 LoginBackoff::disabled()）。
 let verifier = CredentialVerifier::new(password_hash_runtime, backoff, UsernamePolicy::ASCII_4_TO_16).await?;
 
-// 请求里：source 是请求的 ClientAddress（aster_forge_middleware::client_ip）。
-let attempt = CredentialAttempt { identifier, password, source: client.ip() };
+// 请求里：source 是请求的 ClientAddress（aster_forge_middleware::client_ip），不是 IpAddr。
+let attempt = CredentialAttempt { identifier, password, source: *client };
 match verifier.verify(attempt, |identifier| repo.find_by_login(identifier.login_key())).await? {
     CredentialOutcome::Accepted(verified) => {
         // 密码已匹配，这里才看账号状态（禁用、待激活）、MFA，再签发会话；

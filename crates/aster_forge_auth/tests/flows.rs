@@ -976,6 +976,7 @@ mod holds;
 mod losses;
 #[path = "flows/password.rs"]
 mod password;
+use password::client;
 #[path = "flows/password_others.rs"]
 mod password_others;
 #[path = "flows/product_hooks.rs"]

@@ -60,7 +60,7 @@ pub(super) async fn signs_in(world: &World, name: &str, password: &str) -> bool 
             CredentialAttempt {
                 identifier: name,
                 password,
-                source: "192.0.2.1".parse().expect("address"),
+                source: client("192.0.2.1"),
             },
             |identifier: &LoginIdentifier| {
                 let identifier = identifier.clone();

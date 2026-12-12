@@ -17,6 +17,11 @@ use aster_forge_utils::time::ManualClock;
 
 use crate::credentials::{AttemptBucket, LoginBackoffPolicy, PasswordHashConcurrency};
 
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+pub(super) fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
+
 const NOW: i64 = 1_800_000_000;
 const SOURCE: &str = "198.51.100.7";
 
@@ -224,7 +229,7 @@ impl Fixture {
                 CredentialAttempt {
                     identifier,
                     password,
-                    source: source.parse().unwrap(),
+                    source: client(source),
                 },
                 |identifier: &LoginIdentifier| {
                     lookups.fetch_add(1, Ordering::SeqCst);
