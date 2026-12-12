@@ -5,13 +5,6 @@
     clippy::indexing_slicing,
     reason = "test code: a panic fails the test"
 )]
-#![cfg_attr(
-    feature = "database-container-tests",
-    expect(
-        clippy::wildcard_enum_match_arm,
-        reason = "test code: a panic fails the test"
-    )
-)]
 
 use super::*;
 
