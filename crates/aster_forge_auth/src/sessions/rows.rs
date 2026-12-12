@@ -1,6 +1,6 @@
 //! The session rows as the account's locks and the session store read and write them.
 
-use aster_forge_db::lock::{LockedOne, LockingSelect as _};
+use aster_forge_db::lock::{KeyOrdered, LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
@@ -167,10 +167,11 @@ pub(super) enum LiveOf<'a> {
     AllBut(&'a SessionId),
 }
 
-/// Revokes `which` of the live sessions of `account` at `now`, under the account's lock. The cleanup takes an account's lock before its rows and skips a held account, so
-/// the two never wait for each other.
+/// Revokes `which` of the live sessions of `account` at `now`, under the account's lock, one key at
+/// a time in key order, each written only while it still matches (#543). The cleanup takes an
+/// account's lock before its rows and skips a held account, so the two never wait for each other.
 pub(super) async fn revoke_live(
-    conn: &impl ConnectionTrait,
+    txn: &impl InTransaction,
     account: AccountId,
     now: DateTime<Utc>,
     which: LiveOf<'_>,
@@ -190,14 +191,12 @@ pub(super) async fn revoke_live(
             live = live.add(Column::Id.ne(except.as_str()));
         }
     }
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "pending #543 PR2: an auth store write to convert to KeyOrdered or a one-row helper"
-    )]
-    let revoked = session::Entity::update_many()
-        .col_expr(Column::RevokedAt, Expr::value(Some(now)))
-        .filter(live)
-        .exec(conn)
-        .await?;
-    Ok(revoked.rows_affected)
+    Ok(
+        KeyOrdered::rows(session::Entity::find().filter(live.clone()))
+            .recheck(live)
+            .update(txn, |update| {
+                update.col_expr(Column::RevokedAt, Expr::value(Some(now)))
+            })
+            .await?,
+    )
 }
