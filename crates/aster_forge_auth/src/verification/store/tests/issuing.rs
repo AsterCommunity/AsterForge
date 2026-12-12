@@ -183,7 +183,7 @@ pub(super) async fn issuing_again_supersedes(backend: Backend) {
     clock.advance(301);
     let second = issue_link(&db, &store, ALICE, &RESET, None).await;
     assert_ne!(first.secret().expose(), second.secret().expose());
-    assert!(!second.is_repeat(), "a new issue");
+    assert_eq!(second.mailing(), Mailing::New, "a new issue");
     assert!(
         store
             .find_link(&RESET, &first_secret)
@@ -273,7 +273,11 @@ pub(super) async fn a_consumed_token_is_issued_again(backend: Backend) {
     );
     clock.advance(1);
     let again = issue_link(&db, &store, ALICE, &RESET, None).await;
-    assert!(!again.is_repeat(), "a consumed link is never mailed again");
+    assert_eq!(
+        again.mailing(),
+        Mailing::New,
+        "a consumed link is never mailed again"
+    );
     let record = confirm_link(&db, &store, &RESET, again.secret().expose())
         .await
         .expect("the new link works");

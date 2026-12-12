@@ -9,7 +9,8 @@
 #![cfg(feature = "secret-envelope")]
 
 use aster_forge_crypto::{
-    CryptoError, MasterKey, MasterKeyProblem, SecretContext, SecretSealer, decrypt_secret,
+    CryptoError, MasterKey, MasterKeyProblem, SealedWith, SecretContext, SecretSealer,
+    decrypt_secret,
 };
 
 /// Both products' `random_hex_secret` shape: 32 random bytes as lowercase hex.
@@ -134,8 +135,9 @@ fn every_legacy_envelope_opens_with_its_key_and_context() {
             .open(fixture.aad.as_bytes(), fixture.envelope)
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.name));
         assert_eq!(opened.plaintext(), fixture.plaintext, "{}", fixture.name);
-        assert!(
-            !opened.needs_reseal(),
+        assert_eq!(
+            opened.sealed_with(),
+            SealedWith::Current,
             "{}: opened by the current key",
             fixture.name
         );
@@ -151,14 +153,24 @@ fn legacy_envelopes_open_through_the_previous_key_and_ask_for_a_reseal() {
             .open(fixture.aad.as_bytes(), fixture.envelope)
             .unwrap_or_else(|error| panic!("{}: {error}", fixture.name));
         assert_eq!(opened.plaintext(), fixture.plaintext, "{}", fixture.name);
-        assert!(opened.needs_reseal(), "{}", fixture.name);
+        assert_eq!(
+            opened.sealed_with(),
+            SealedWith::Previous,
+            "{}",
+            fixture.name
+        );
 
         let resealed = rotated
             .seal(fixture.aad.as_bytes(), opened.plaintext())
             .unwrap();
         let reopened = rotated.open(fixture.aad.as_bytes(), &resealed).unwrap();
         assert_eq!(reopened.plaintext(), fixture.plaintext, "{}", fixture.name);
-        assert!(!reopened.needs_reseal(), "{}", fixture.name);
+        assert_eq!(
+            reopened.sealed_with(),
+            SealedWith::Current,
+            "{}",
+            fixture.name
+        );
     }
 }
 
@@ -336,5 +348,5 @@ fn an_envelope_of_a_refused_key_migrates_through_decrypt_secret() {
     let migrated = sealer.seal(b"mfa_factor:7:totp", &plaintext).unwrap();
     let opened = sealer.open(b"mfa_factor:7:totp", &migrated).unwrap();
     assert_eq!(opened.plaintext(), b"JBSWY3DPEHPK3PXP");
-    assert!(!opened.needs_reseal());
+    assert_eq!(opened.sealed_with(), SealedWith::Current);
 }

@@ -136,7 +136,10 @@ pub(super) async fn concurrent_issues_all_complete(backend: Backend) {
         );
     }
     assert_eq!(
-        issued.iter().filter(|link| !link.is_repeat()).count(),
+        issued
+            .iter()
+            .filter(|link| link.mailing() == Mailing::New)
+            .count(),
         1,
         "issued once, mailed again seven times"
     );
@@ -207,7 +210,7 @@ pub(super) async fn the_clock_is_read_after_the_lock(backend: Backend) {
         1,
         "only the plan reads the clock while the row lock is held elsewhere"
     );
-    assert!(!issued.is_repeat(), "another target: a new link");
+    assert_eq!(issued.mailing(), Mailing::New, "another target: a new link");
     assert_eq!(
         issued.expires_at(),
         at(T0 + 7 + 600),
