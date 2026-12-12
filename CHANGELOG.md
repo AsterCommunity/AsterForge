@@ -2122,6 +2122,26 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **Every local password attempt takes from the identifier's attempt bucket (breaking, #733)** —
+  `CredentialVerifier::verify` takes one attempt from a GCRA bucket keyed by the parsed identifier
+  alone (the backoff's canonical form or exact value, without the source), after the
+  identifier-and-source backoff admitted it and before the password is looked at, any lookup or
+  hash, whatever the attempt's result, so every local password entry bounds guessing one account
+  from many sources. An empty bucket answers the existing `CredentialOutcome::Backoff {
+  retry_after_seconds }` (429), recording nothing; the DEBUG event says which limit answered
+  (`cause`), and empty buckets log at most one WARN a minute per process, with a count. Many sources
+  together can keep an identifier's password sign-in refused while an attack lasts; that is
+  accepted (O65, #745 for trusted ranges). `LoginBackoff::new(cache, limiter, namespace, policy,
+  clock)` takes the product's one `GcraLimiter` (on the same cache).
+  `LoginBackoffPolicy::new(threshold, window, initial, max, attempts)` takes an `AttemptBucket {
+  limit, fallback }`: the product's auth tier and what decides while Redis is down (`Local`
+  multiplies the guessing budget by the instances during the outage, `Refuse` refuses password
+  sign-in). `LoginBackoffPolicy` has no `Default` any more: products build it, with the shared
+  schedule in `DEFAULT_LOGIN_BACKOFF_THRESHOLD`, `DEFAULT_LOGIN_BACKOFF_WINDOW`,
+  `DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY` and `DEFAULT_LOGIN_BACKOFF_MAX_DELAY`, and
+  `LoginBackoff::policy()` is removed. Products drop their own per-username buckets in front of
+  password entries.
+
 - **A task lease lasts at most one day (breaking, `aster_forge_tasks`, #695)** —
   `LeaseTtl::secs::<N>()` does not compile past 86,400, and `LeaseTtl::from_secs` returns
   `Result<LeaseTtl, LeaseTooLong>` (refuse the setting at startup). Products lease tasks for

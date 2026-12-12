@@ -158,8 +158,23 @@ async fn outdated_hashes_ask_for_a_rehash_after_acceptance() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(16)),
         LoginBackoff::new(
             cache,
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-            LoginBackoffPolicy::default(),
+            crate::credentials::LoginBackoffPolicy::new(
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+                crate::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+                crate::credentials::AttemptBucket {
+                    limit: aster_forge_cache::GcraLimitConfig::new(
+                        std::num::NonZeroU64::MIN,
+                        std::num::NonZeroU32::new(1000).unwrap(),
+                    )
+                    .unwrap(),
+                    fallback: aster_forge_cache::GcraFallback::Local,
+                },
+            )
+            .unwrap(),
             Arc::new(fixed(NOW)),
         ),
         UsernamePolicy::ASCII_4_TO_16,
@@ -238,12 +253,14 @@ async fn a_queued_attempt_of_a_burst_never_learns_its_result_after_the_bucket_ba
         });
         let backoff = LoginBackoff::new(
             cache,
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<3>(),
                 crate::credentials::BackoffSeconds::secs::<900>(),
                 crate::credentials::BackoffSeconds::secs::<2>(),
                 crate::credentials::BackoffSeconds::secs::<60>(),
+                roomy_bucket(),
             )
             .unwrap(),
             Arc::new(fixed(NOW)),
