@@ -1,6 +1,14 @@
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
+
 use std::net::IpAddr;
 
-use super::{TrustedProxies, TrustedProxyError, is_loopback_host, real_ip_from_forwarded_for};
+use aster_forge_logging::Level;
+use aster_forge_logging::test_support::CapturedLogs;
+
+use super::{
+    ClientIpSource, TrustedProxies, TrustedProxyError, is_loopback_host,
+    real_ip_from_forwarded_for, resolve,
+};
 
 fn proxies(entries: &[&str]) -> TrustedProxies {
     TrustedProxies::parse(entries).unwrap()
@@ -286,5 +294,181 @@ mod serde {
                 "{json}"
             );
         }
+    }
+}
+
+fn addr(value: &str) -> IpAddr {
+    value.parse().unwrap()
+}
+
+#[test]
+fn the_source_says_which_rule_picked_the_address() {
+    let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
+    for (peer, values, expected, source) in [
+        (
+            "198.51.100.2",
+            vec![Some("203.0.113.10")],
+            "198.51.100.2",
+            ClientIpSource::Peer,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10, 10.0.0.9")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), Some("10.0.0.9")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        ("10.0.0.5", vec![], "10.0.0.5", ClientIpSource::PeerFallback),
+        (
+            "10.0.0.5",
+            vec![Some("10.0.0.8, 10.0.0.9")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("not-an-ip")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), Some(" ")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        (
+            "10.0.0.5",
+            vec![Some("203.0.113.10"), None],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+    ] {
+        assert_eq!(
+            resolve(values.clone(), addr(peer), &trusted),
+            (addr(expected), source),
+            "peer={peer}, values={values:?}"
+        );
+    }
+}
+
+#[test]
+fn the_trace_event_carries_the_source_and_never_an_address() {
+    let trusted = proxies(&["10.0.0.0/8"]);
+    let logs = CapturedLogs::new();
+    let resolved =
+        logs.capture(|| trusted.client_address(addr("10.0.0.5"), [Some("203.0.113.10")]));
+    assert_eq!(resolved.ip(), addr("203.0.113.10"));
+
+    let events = logs.events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].level, Level::Trace);
+    assert_eq!(events[0].field("source"), Some("forwarded_for"));
+    let text = logs.text();
+    assert!(!text.contains("203.0.113.10"));
+    assert!(!text.contains("10.0.0.5"));
+}
+
+/// `Debug` hides the address from `?` log fields.
+#[test]
+fn debug_hides_the_address() {
+    let resolved = proxies(&[]).client_address(addr("2001:db8::1"), []);
+    assert_eq!(resolved.ip(), addr("2001:db8::1"));
+    assert_eq!(format!("{resolved:?}"), "ClientAddress(..)");
+}
+
+/// A dual-stack listener reports IPv4 peers and hops as IPv4-mapped IPv6 addresses (#748): a
+/// mapped peer matches an IPv4 entry and its chain is walked, a mapped hop is recognised as a
+/// listed proxy, and the client is returned in canonical (IPv4) form.
+#[test]
+fn ipv4_mapped_peers_and_hops_are_read_as_ipv4() {
+    let trusted = TrustedProxies::parse(&["10.0.0.0/8"]).unwrap();
+    assert!(trusted.contains(addr("::ffff:10.0.0.5")));
+    assert!(!trusted.contains(addr("::ffff:11.0.0.5")));
+    for (peer, values, expected, source) in [
+        // A mapped trusted peer: its chain names the client.
+        (
+            "::ffff:10.0.0.5",
+            vec![Some("203.0.113.10")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        // A mapped trusted hop is skipped; the mapped client is returned as IPv4.
+        (
+            "10.0.0.5",
+            vec![Some("::ffff:203.0.113.10, ::ffff:10.0.0.9")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        // The same in the socket-address form a proxy may append.
+        (
+            "10.0.0.5",
+            vec![Some("[::ffff:203.0.113.10]:443, [::ffff:10.0.0.9]:80")],
+            "203.0.113.10",
+            ClientIpSource::ForwardedFor,
+        ),
+        // A chain of mapped trusted hops only leaves the peer, as IPv4.
+        (
+            "::ffff:10.0.0.5",
+            vec![Some("::ffff:10.0.0.9")],
+            "10.0.0.5",
+            ClientIpSource::PeerFallback,
+        ),
+        // An untrusted mapped peer is the client, as IPv4; its headers are ignored.
+        (
+            "::ffff:198.51.100.2",
+            vec![Some("203.0.113.10")],
+            "198.51.100.2",
+            ClientIpSource::Peer,
+        ),
+    ] {
+        assert_eq!(
+            resolve(values.clone(), addr(peer), &trusted),
+            (addr(expected), source),
+            "peer={peer}, values={values:?}"
+        );
+    }
+    assert_eq!(
+        trusted
+            .client_address(addr("::ffff:10.0.0.5"), [Some("203.0.113.10")])
+            .ip(),
+        addr("203.0.113.10")
+    );
+    // A real IPv6 address is untouched.
+    assert_eq!(
+        trusted.client_address(addr("2001:db8::1"), []).ip(),
+        addr("2001:db8::1")
+    );
+}
+
+/// An entry inside `::ffff:0:0/96` would never match once peers and hops are read as IPv4, so
+/// it is refused, naming its position; a wider IPv6 network that covers the mapped range stays
+/// valid.
+#[test]
+fn parse_refuses_an_ipv4_mapped_entry() {
+    for entry in [
+        "::ffff:10.0.0.5",
+        "::ffff:10.0.0.0/104",
+        "::ffff:0:0/96",
+        "::ffff:10.0.0.5/128",
+    ] {
+        assert_eq!(
+            refused(&["10.0.0.0/8", entry]),
+            TrustedProxyError::Ipv4Mapped { position: 2 },
+            "{entry:?}"
+        );
+    }
+    assert_eq!(
+        refused(&["::ffff:10.0.0.5"]).to_string(),
+        "trusted proxy entry 1 is an IPv4-mapped IPv6 address or network; write it as IPv4, \
+         such as 10.0.0.5 or 10.0.0.0/8"
+    );
+    for entry in ["::/0", "::/95", "2001:db8::/32", "::1"] {
+        assert!(TrustedProxies::parse(&[entry]).is_ok(), "{entry:?}");
     }
 }

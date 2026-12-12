@@ -21,7 +21,7 @@ async fn an_unusable_stored_hash_is_a_counted_rejection() {
                 CredentialAttempt {
                     identifier: "alice",
                     password: "anything",
-                    source: SOURCE.parse().unwrap(),
+                    source: client(SOURCE),
                 },
                 |_: &LoginIdentifier| {
                     let account = account.clone();
@@ -66,7 +66,7 @@ async fn an_account_stored_under_another_spelling_is_unknown() {
                 CredentialAttempt {
                     identifier: "alice",
                     password: "right horse",
-                    source: SOURCE.parse().unwrap(),
+                    source: client(SOURCE),
                 },
                 |_: &LoginIdentifier| {
                     let account = account.clone();
@@ -102,7 +102,7 @@ async fn verify_stored(
             CredentialAttempt {
                 identifier: "alice",
                 password,
-                source: SOURCE.parse().unwrap(),
+                source: client(SOURCE),
             },
             |_: &LoginIdentifier| async move { Ok::<_, Infallible>(Some(account)) },
         ),
@@ -212,12 +212,14 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<2>(), policy(8)),
         LoginBackoff::new(
             cache,
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<3>(),
                 crate::credentials::BackoffSeconds::secs::<900>(),
                 crate::credentials::BackoffSeconds::secs::<2>(),
                 crate::credentials::BackoffSeconds::secs::<60>(),
+                roomy_bucket(),
             )
             .unwrap(),
             Arc::new(clock.clone()),
@@ -241,7 +243,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
                     CredentialAttempt {
                         identifier: "alice",
                         password,
-                        source: SOURCE.parse().unwrap(),
+                        source: client(SOURCE),
                     },
                     |_: &LoginIdentifier| async move { Ok::<_, Infallible>(Some(alice)) },
                 )
@@ -249,7 +251,7 @@ async fn a_success_exactly_at_the_backoff_deadline_clears_the_bucket() {
                 .unwrap()
         }
     };
-    let key = LoginBackoffKey::new(&parsed("alice"), SOURCE.parse().unwrap());
+    let key = LoginBackoffKey::new(&parsed("alice"), client(SOURCE));
     let failures_until_backoff = || async {
         for attempt in 1..=3 {
             assert_eq!(
@@ -303,12 +305,14 @@ async fn an_unparsable_identifier_touches_no_bucket() {
         PasswordHashRuntime::with_policy(PasswordHashConcurrency::new::<1>(), policy(8)),
         LoginBackoff::new(
             cache,
+            limiter(fixed(NOW)).await,
             aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
             LoginBackoffPolicy::new(
                 crate::credentials::BackoffThreshold::new::<1>(),
                 crate::credentials::BackoffSeconds::secs::<900>(),
                 crate::credentials::BackoffSeconds::secs::<2>(),
                 crate::credentials::BackoffSeconds::secs::<60>(),
+                roomy_bucket(),
             )
             .unwrap(),
             Arc::new(fixed(NOW)),

@@ -39,13 +39,12 @@ use std::sync::{Arc, Mutex};
 
 use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, DeletedAccount};
+use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, AdminActor};
 use aster_forge_auth::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
+    AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
     EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicy,
     PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
@@ -64,6 +63,7 @@ use aster_forge_crypto::{
 };
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+use aster_forge_db::transaction::TransactionRef;
 use aster_forge_db::transaction::with_transaction;
 use aster_forge_db_migration::{ForgeMigrations, run_product_migrations};
 use aster_forge_mail::{MailOutboxCreate, MailSupersede, MailTemplateCode};
@@ -155,12 +155,12 @@ struct Record {
     refuse_address: std::sync::atomic::AtomicBool,
     /// What `account_recovered_in` was told: the account, and whether its credentials went.
     recovered: Mutex<Vec<(AccountId, bool)>>,
-    /// `may_administer_in` refuses every change.
+    /// `may_administer_in` refuses every request.
     refuse_admin: std::sync::atomic::AtomicBool,
     /// `may_administer_in` refuses renames.
     refuse_rename: std::sync::atomic::AtomicBool,
     /// What `may_administer_in` was asked: the actor and the action.
-    admin_asked: Mutex<Vec<(Option<AccountId>, AdminAction)>>,
+    admin_asked: Mutex<Vec<(AdminActor, AdminAction)>>,
 }
 
 /// A hook's failure: retryable (a deadlock in the product's statements, say) or not.
@@ -202,7 +202,7 @@ const FLOWS: [MailFlow; 4] = [
     MailFlow::EmailChange,
 ];
 
-const EVENTS: [AccountEvent; 20] = [
+const EVENTS: [AccountEvent; 19] = [
     AccountEvent::ResetMailed,
     AccountEvent::ActivationMailed,
     AccountEvent::AddressTakenNoticed,
@@ -222,7 +222,6 @@ const EVENTS: [AccountEvent; 20] = [
     AccountEvent::CreatedThroughProvider,
     AccountEvent::ProvenThroughProvider,
     AccountEvent::IdentityLinked,
-    AccountEvent::CreatedByAdministrator,
 ];
 
 /// Every event, the administrative ones of each action included.
@@ -341,12 +340,32 @@ fn hasher() -> PasswordHashRuntime {
 /// The product's verifier: the default backoff (three failures, then a wait) on a memory cache,
 /// reading `clock`.
 async fn verifier(clock: &Arc<ManualClock>) -> CredentialVerifier<UsernamePolicy> {
-    let backoff = LoginBackoff::new(
-        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
-        clock.clone() as Arc<dyn TimeSource>,
+    use aster_forge_auth::credentials as c;
+    let cache: Arc<dyn aster_forge_cache::CacheBackend> =
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
+    let limiter = aster_forge_cache::GcraLimiter::new(
+        Arc::clone(&cache),
+        aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(aster_forge_utils::time::SystemClock),
     );
+    // A bucket these flows never empty.
+    let roomy = aster_forge_cache::GcraLimitConfig::new(
+        std::num::NonZeroU64::MIN,
+        std::num::NonZeroU32::new(1000).unwrap(),
+    );
+    let policy = c::LoginBackoffPolicy::new(
+        c::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        c::DEFAULT_LOGIN_BACKOFF_WINDOW,
+        c::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        c::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+        c::AttemptBucket {
+            limit: roomy.unwrap(),
+            fallback: aster_forge_cache::GcraFallback::Local,
+        },
+    );
+    let namespace = aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login");
+    let limiter = limiter.await.unwrap();
+    let backoff = LoginBackoff::new(cache, limiter, namespace, policy.unwrap(), clock.clone());
     CredentialVerifier::new(hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)
         .await
         .expect("verifier")
@@ -957,6 +976,7 @@ mod holds;
 mod losses;
 #[path = "flows/password.rs"]
 mod password;
+use password::client;
 #[path = "flows/password_others.rs"]
 mod password_others;
 #[path = "flows/product_hooks.rs"]

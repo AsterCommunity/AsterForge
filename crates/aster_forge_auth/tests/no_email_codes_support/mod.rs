@@ -4,18 +4,18 @@
 //! every other hook refuses (no profile, not admitted, may not), and composing a mail or an audit
 //! entry is unreachable.
 
-use aster_forge_auth::accounts::lifecycle::{AdminChange, ExpiredRegistration, Permission};
+use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::Arc;
 
 use aster_forge_audit::AuditLogCreate;
-use aster_forge_auth::accounts::{Account, DeletedAccount};
+use aster_forge_auth::AuthTxn;
+use aster_forge_auth::accounts::{Account, AdminActor};
 use aster_forge_auth::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
-    AccountFlows, AccountHooks, EmailCodePolicy, FlowAudit, FlowError, FlowMail, FlowPolicy,
-    FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
+    AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
+    FlowPolicy, FlowStores, MailFlow, MailPolicy, PasswordSignIn, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
@@ -24,13 +24,13 @@ use aster_forge_auth::verification::{
     Allowance, AllowanceCount, AllowanceWindow, CodeAttempts, CodeDigits, CodePolicy, CooldownKey,
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
-use aster_forge_auth::{AccountId, AuthTxn};
 use aster_forge_cache::{CacheMetrics, MemoryCache};
 use aster_forge_crypto::MasterKey;
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
 };
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
+use aster_forge_db::transaction::TransactionRef;
 use aster_forge_db_migration::ForgeMigrations;
 use aster_forge_mail::MailOutboxCreate;
 use aster_forge_tasks::TaskWakeup;
@@ -151,30 +151,11 @@ impl AccountHooks for NoEmailCodes {
         std::future::ready(Ok(false))
     }
 
-    fn may_delete_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-    ) -> impl Future<Output = Result<Permission, Never>> + Send {
-        std::future::ready(Ok(Permission::Refused))
-    }
-
-    fn may_release_name_in(
-        &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &DeletedAccount,
-    ) -> impl Future<Output = Result<Permission, Never>> + Send {
-        std::future::ready(Ok(Permission::Refused))
-    }
-
     fn may_administer_in(
         &self,
-        _txn: &AuthTxn<'_, AccountStage>,
-        _actor: Option<AccountId>,
-        _target: &Account,
-        _change: &AdminChange<'_>,
+        _txn: TransactionRef<'_>,
+        _actor: AdminActor,
+        _request: AdminRequest<'_>,
     ) -> impl Future<Output = Result<Permission, Never>> + Send {
         std::future::ready(Ok(Permission::Refused))
     }
@@ -217,8 +198,32 @@ pub async fn flows(
     .expect("flow stores");
     let backoff = LoginBackoff::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        aster_forge_auth::credentials::LoginBackoffPolicy::new(
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+            aster_forge_auth::credentials::AttemptBucket {
+                limit: aster_forge_cache::GcraLimitConfig::new(
+                    std::num::NonZeroU64::MIN,
+                    std::num::NonZeroU32::new(1000).unwrap(),
+                )
+                .unwrap(),
+                fallback: aster_forge_cache::GcraFallback::Local,
+            },
+        )
+        .unwrap(),
         clock,
     );
     let hasher = PasswordHashRuntime::with_policy(

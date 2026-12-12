@@ -1,9 +1,9 @@
 //! Network address helpers.
 //!
 //! The module centralizes small network parsing rules shared by Aster services: loopback host
-//! detection, the validated trusted proxy list ([`TrustedProxies`]), and real-client-IP selection
-//! from `X-Forwarded-For`.
-//! Header-framework adapters stay in application crates; this module accepts plain strings and
+//! detection, the validated trusted proxy list ([`TrustedProxies`]), and the one resolved client
+//! address of a request ([`ClientAddress`]).
+//! The framework adapters live in `aster_forge_middleware::client_ip`; this module accepts plain strings and
 //! standard address types so it remains independent of Actix, Axum, or Hyper.
 
 use std::net::{IpAddr, SocketAddr};
@@ -53,11 +53,115 @@ impl TrustedProxies {
             .map(Self)
     }
 
-    /// Returns whether `ip` lies in one of the trusted networks.
+    /// Returns whether `ip` lies in one of the trusted networks. An IPv4-mapped IPv6 address
+    /// (`::ffff:10.0.0.5`) is compared as the IPv4 address it maps (#748).
     #[must_use]
     pub fn contains(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
         self.0.iter().any(|net| net.contains(&ip))
     }
+
+    /// The client address of a request whose connection peer is `peer` and whose
+    /// `X-Forwarded-For` fields are `forwarded_for` (`None` for a field that is not visible
+    /// ASCII). `peer` must be the connection's peer, never a header. Forge's client-address
+    /// middleware calls this once per request; products read the result from the request
+    /// (`aster_forge_middleware::client_ip`), not from here.
+    ///
+    /// The peer and every hop are compared and returned in canonical form (#748): a dual-stack
+    /// listener reports an IPv4 client or proxy as an IPv4-mapped IPv6 address
+    /// (`::ffff:10.0.0.5`), which is read as the IPv4 address it maps, so it matches an IPv4
+    /// entry and the [`ClientAddress`] is the same whichever socket the request came through.
+    ///
+    /// - A peer that is not a trusted proxy is the client; its headers are ignored.
+    /// - Behind a trusted peer the chain is walked from the right, skipping trusted hops; the
+    ///   first untrusted hop is the client. A non-text, blank or malformed field, or a chain of
+    ///   trusted hops only, leaves the peer.
+    #[must_use]
+    pub fn client_address<'a>(
+        &self,
+        peer: IpAddr,
+        forwarded_for: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> ClientAddress {
+        let (ip, source) = resolve(forwarded_for, peer, self);
+        aster_forge_logging::trace!(source = source.as_str(), "client address resolved");
+        ClientAddress(ip)
+    }
+}
+
+/// The client a request comes from, resolved once per request from the trusted proxies given
+/// at startup. It is the only address Forge's login backoff, rate limits and audits accept, so a
+/// forwarding header from an untrusted peer can never reach them. The only entry is the resolver,
+/// [`TrustedProxies::client_address`], whose `peer` must be the connection's peer.
+///
+/// `Debug` hides the address, so a `?` field in a log event does not record it; an audit row
+/// stores `ip().to_string()`.
+#[derive(Clone, Copy)]
+pub struct ClientAddress(IpAddr);
+
+impl ClientAddress {
+    /// The address.
+    #[must_use]
+    pub const fn ip(self) -> IpAddr {
+        self.0
+    }
+}
+
+impl std::fmt::Debug for ClientAddress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("ClientAddress(..)")
+    }
+}
+
+/// Which rule picked the client, for the TRACE event (never the address itself).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClientIpSource {
+    /// The direct peer is not a trusted proxy.
+    Peer,
+    /// A trusted proxy's `X-Forwarded-For` chain named the client.
+    ForwardedFor,
+    /// A trusted proxy sent no usable chain (missing, malformed or entirely trusted).
+    PeerFallback,
+}
+
+impl ClientIpSource {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Peer => "peer",
+            Self::ForwardedFor => "forwarded_for",
+            Self::PeerFallback => "peer_fallback",
+        }
+    }
+}
+
+fn resolve<'a>(
+    forwarded_for: impl IntoIterator<Item = Option<&'a str>>,
+    peer: IpAddr,
+    trusted: &TrustedProxies,
+) -> (IpAddr, ClientIpSource) {
+    let peer = peer.to_canonical();
+    if !trusted.contains(peer) {
+        return (peer, ClientIpSource::Peer);
+    }
+    let mut chain = String::new();
+    for value in forwarded_for {
+        // Do not join malformed or empty fields into a seemingly valid proxy chain.
+        let Some(value) = value.filter(|value| !value.trim().is_empty()) else {
+            return (peer, ClientIpSource::PeerFallback);
+        };
+        if !chain.is_empty() {
+            chain.push(',');
+        }
+        chain.push_str(value);
+    }
+    let ip = real_ip_from_forwarded_for(Some(&chain), peer, trusted);
+    // A hop equal to the trusted peer is itself trusted and skipped, so only a fallback returns
+    // the peer.
+    let source = if ip == peer {
+        ClientIpSource::PeerFallback
+    } else {
+        ClientIpSource::ForwardedFor
+    };
+    (ip, source)
 }
 
 /// A trusted proxy entry that is not an IP address or CIDR network. Positions count from 1; the
@@ -78,6 +182,18 @@ pub enum TrustedProxyError {
         /// The entry's position in the list, from 1.
         position: usize,
     },
+    /// The entry is an IPv4-mapped IPv6 address or a network inside `::ffff:0:0/96`. Peers and
+    /// hops are compared as the IPv4 addresses they map (#748), so such an entry would never
+    /// match: write it as IPv4 (`::ffff:10.0.0.5` as `10.0.0.5`, `::ffff:10.0.0.0/104` as
+    /// `10.0.0.0/8`).
+    #[error(
+        "trusted proxy entry {position} is an IPv4-mapped IPv6 address or network; write it as \
+         IPv4, such as 10.0.0.5 or 10.0.0.0/8"
+    )]
+    Ipv4Mapped {
+        /// The entry's position in the list, from 1.
+        position: usize,
+    },
     /// The entry has no `/` and is not an IP address.
     #[error(
         "trusted proxy entry {position} is not an IP address such as 192.0.2.1, or a CIDR \
@@ -90,6 +206,17 @@ pub enum TrustedProxyError {
 }
 
 fn parse_entry(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError> {
+    let net = parse_net(position, entry)?;
+    match net {
+        // Inside `::ffff:0:0/96` only mapped addresses match, and none is ever compared.
+        IpNet::V6(v6) if v6.prefix_len() >= 96 && v6.network().to_ipv4_mapped().is_some() => {
+            Err(TrustedProxyError::Ipv4Mapped { position })
+        }
+        IpNet::V4(_) | IpNet::V6(_) => Ok(net),
+    }
+}
+
+fn parse_net(position: usize, entry: &str) -> Result<IpNet, TrustedProxyError> {
     if entry.trim().is_empty() {
         return Err(TrustedProxyError::Empty { position });
     }
@@ -149,8 +276,7 @@ impl<'de> serde::Deserialize<'de> for TrustedProxies {
 /// is the client as attested by the trusted proxies; everything further to its
 /// left is client-supplied and must never win. Without this right-to-left walk
 /// a client behind one untrusted proxy could plant an arbitrary address.
-#[must_use]
-pub fn real_ip_from_forwarded_for(
+fn real_ip_from_forwarded_for(
     x_forwarded_for: Option<&str>,
     peer: IpAddr,
     trusted: &TrustedProxies,
@@ -182,6 +308,7 @@ fn parse_forwarded_ip(value: &str) -> Option<IpAddr> {
         .parse::<IpAddr>()
         .or_else(|_| value.parse::<SocketAddr>().map(|address| address.ip()))
         .ok()
+        .map(|ip| ip.to_canonical())
 }
 
 #[cfg(test)]

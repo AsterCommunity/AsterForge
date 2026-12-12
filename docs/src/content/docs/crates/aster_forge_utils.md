@@ -207,14 +207,19 @@ WOPI 或其他协议所需的状态码和响应体。
 - `is_loopback_host(host)`
 - `TrustedProxies::parse(entries)` / `TrustedProxies::contains(ip)`
 - `TrustedProxyError`
-- `real_ip_from_forwarded_for(x_forwarded_for, peer, &trusted)`
+- `TrustedProxies::client_address(peer, forwarded_for) -> ClientAddress`：唯一的解析入口，`peer` 必须是连接的对端，从不来自 header；产品不直接调用，由 `aster_forge_middleware::client_ip` 的中间件每个请求调用一次（#735）
+- `ClientAddress`：解析出的客户端地址，`ip()` 取地址；`Debug` 不显示地址；审计行写 `ip().to_string()`
 
 适合反向代理、真实客户端 IP 和 loopback http 判断。产品侧仍要决定 trusted proxy 配置来源。
 
 `TrustedProxies` 是校验过的可信代理列表，每个条目是 CIDR 网段（`10.0.0.0/8`）或单个 IP
 （`192.0.2.1`），条目不 trim。只能经 `parse` 或反序列化（feature `serde`，从字符串数组）构造，
 默认值不信任任何代理。任何一个条目为空或不是地址都会拒绝整个列表，返回 `TrustedProxyError`
-（`Empty` / `InvalidNetwork` / `InvalidAddress`，带从 1 开始的位置，不带条目原文），不会跳过。产品把配置字段
+（`Empty` / `InvalidNetwork` / `InvalidAddress` / `Ipv4Mapped`，带从 1 开始的位置，不带条目原文），不会跳过。
+IPv4 映射的 IPv6 地址（`::ffff:10.0.0.5`）一律按它映射的 IPv4 地址比较和返回（#748）：双栈监听把 IPv4 的
+peer 和代理报告成这种形式，规范化之后才能匹配 IPv4 条目，`ClientAddress` 也不随监听的 socket 变化。所以
+落在 `::ffff:0:0/96` 里的条目永远匹配不到，解析时以 `Ipv4Mapped` 拒绝，要写成 IPv4（`10.0.0.5`、
+`10.0.0.0/8`）；覆盖范围更大的 IPv6 网段（如 `::/0`）照常接受。产品把配置字段
 声明为 `TrustedProxies`，非法条目在加载配置时就让服务拒绝启动；否则一个拼错的 CIDR 会让该代理后面的
 所有客户端都被识别为代理自身地址，共用一个限流桶和审计 IP。序列化时单地址网段写回裸地址。
 
@@ -293,8 +298,8 @@ use aster_forge_utils::time::{SystemClock, TimeSource};
 let time_source: Arc<dyn TimeSource> = Arc::new(SystemClock);
 let clock = Clock::new(time_source.clone());
 let ready = run_product_migrations::<Migrator>(&db, forge, &lock, clock.clone()).await?;
-let backoff = LoginBackoff::new(cache.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
-let limiter = GcraLimiter::new(cache, cfg.rate_limit.redis_eviction, time_source.clone()).await?;
+let limiter = GcraLimiter::new(cache.clone(), cfg.rate_limit.redis_eviction, time_source.clone()).await?;
+let backoff = LoginBackoff::new(cache, limiter.clone(), ReverseDns::new("com.example.product.login"), policy, time_source.clone());
 let verifier = JwtVerifier::new(key, jwt_policy, JwtLeeway::secs::<0>(), time_source);
 let tokens = SessionTokens::new(verifier.clone())?; // signs with the verifier's key and domain
 ```

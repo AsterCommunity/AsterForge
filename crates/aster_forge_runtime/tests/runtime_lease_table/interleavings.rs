@@ -228,11 +228,12 @@ pub(super) async fn same_owner_reacquisitions_hand_out_each_generation_once(back
 
     for stale in [1, 2] {
         let stale_fence = fence("node-a", stale);
-        assert!(
-            !store
+        assert_eq!(
+            store
                 .renew(&stale_fence, later, later + chrono::Duration::seconds(60))
                 .await
                 .expect("renew"),
+            FencedWrite::Fenced,
             "generation {stale} does not renew generation 3"
         );
         store.release(&stale_fence, later).await.expect("release");
@@ -278,11 +279,12 @@ pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend
     let scenario = Scenario::new();
     let after_read = scenario.arm(AFTER_READ).expect("arm");
     let takeover = Claimant::read(&scenario, &after_read, &store, "takeover", "node-b", now).await;
-    assert!(
+    assert_eq!(
         store
             .renew(&fence("node-a", 1), now, renewed_until)
             .await
             .expect("renew"),
+        FencedWrite::Applied,
         "the holder renews its expired, untaken lease"
     );
     assert_eq!(
@@ -307,11 +309,12 @@ pub(super) async fn a_renewal_and_a_takeover_exclude_each_other(backend: Backend
         takeover.finish().await,
         RuntimeLeaseAcquire::Acquired { generation: 2 }
     );
-    assert!(
-        !store
+    assert_eq!(
+        store
             .renew(&fence("node-a", 1), now, renewed_until)
             .await
             .expect("renew"),
+        FencedWrite::Fenced,
         "the renewal after the takeover finds its fence superseded"
     );
     assert_eq!(held(&db).await, holding("node-b", 2, claimed_until(now)));
@@ -593,8 +596,8 @@ pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Ba
         "a renewed lease is not taken over by an owner id differing only in case"
     );
 
-    assert!(
-        !store
+    assert_eq!(
+        store
             .renew(
                 &fence("node-a", 1),
                 later,
@@ -602,6 +605,7 @@ pub(super) async fn owner_ids_differing_in_case_are_different_owners(backend: Ba
             )
             .await
             .expect("renew"),
+        FencedWrite::Fenced,
         "another owner's fence does not renew"
     );
     store

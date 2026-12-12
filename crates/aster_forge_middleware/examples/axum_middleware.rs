@@ -4,6 +4,7 @@ use aster_forge_cache::{
     CacheBackendFailurePolicy, CacheConfig, CacheMetrics, GcraFallback, GcraLimiter,
     RedisEvictionPolicy, create_cache,
 };
+use aster_forge_middleware::client_ip::axum::client_address;
 use aster_forge_middleware::cors::axum::{RuntimeCorsConfig, runtime_cors};
 use aster_forge_middleware::cors::{
     CorsAllowedOrigins, CorsMiddlewareErrorKind, RuntimeCorsPolicy,
@@ -81,31 +82,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     let limiter = GcraLimiter::new(cache, RedisEvictionPolicy::RequireNoEviction, source).await?;
-    let ip_config = IpRateLimitConfig::new(
-        aster_forge_middleware::rate_limit::RateLimitEnforcement::Enforced,
-        &limiter,
-        RateLimitTier::new(
-            ReverseDns::new("com.example.service.rate-limit.api"),
-            // A product deserializes this from its `[rate_limit]` tiers.
-            GcraLimitConfig::new(
-                NonZeroU64::new(1).ok_or("invalid quota period")?,
-                NonZeroU32::new(20).ok_or("invalid burst")?,
-            )?,
-            // Abuse protection: degrade to this instance's bucket while Redis is unavailable.
-            GcraFallback::Local,
-            RateLimitMetrics::disabled(),
-        ),
-        // A product deserializes this from its configuration; an invalid entry refuses startup.
-        TrustedProxies::default(),
-        |rejection| {
-            let wait = rejection.retry_after_seconds();
-            let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
-            if let Ok(value) = HeaderValue::from_str(&wait.to_string()) {
-                response.headers_mut().insert("retry-after", value);
-            }
-            response
-        },
-    );
+    let ip_config = ip_limit(&limiter)?;
     let router = Router::new()
         .route(
             "/api/demo",
@@ -116,7 +93,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .layer(middleware::from_fn_with_state(ip_config, ip_rate_limit))
         .layer(middleware::from_fn_with_state(cors_config, runtime_cors))
         .layer(middleware::from_fn(security_headers))
-        .layer(middleware::from_fn(request_id));
+        .layer(middleware::from_fn(request_id))
+        .layer(middleware::from_fn_with_state(
+            TrustedProxies::default(),
+            client_address,
+        ));
     #[cfg(feature = "metrics")]
     let router = router
         .layer(middleware::from_fn(
@@ -130,4 +111,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )
     .await?;
     Ok(())
+}
+
+/// The API's IP limit on the product's GCRA `limiter`.
+fn ip_limit(limiter: &GcraLimiter) -> Result<IpRateLimitConfig, Box<dyn std::error::Error>> {
+    Ok(IpRateLimitConfig::new(
+        aster_forge_middleware::rate_limit::RateLimitEnforcement::Enforced,
+        limiter,
+        RateLimitTier::new(
+            ReverseDns::new("com.example.service.rate-limit.api"),
+            // A product deserializes this from its `[rate_limit]` tiers.
+            GcraLimitConfig::new(
+                NonZeroU64::new(1).ok_or("invalid quota period")?,
+                NonZeroU32::new(20).ok_or("invalid burst")?,
+            )?,
+            // Abuse protection: degrade to this instance's bucket while Redis is unavailable.
+            GcraFallback::Local,
+            RateLimitMetrics::disabled(),
+        ),
+        |rejection| {
+            let wait = rejection.retry_after_seconds();
+            let mut response = StatusCode::TOO_MANY_REQUESTS.into_response();
+            if let Ok(value) = HeaderValue::from_str(&wait.to_string()) {
+                response.headers_mut().insert("retry-after", value);
+            }
+            response
+        },
+    ))
 }

@@ -20,6 +20,7 @@
 )]
 
 #[cfg(any(feature = "actix", feature = "axum"))]
+pub mod basic_auth;
 pub mod client_ip;
 pub mod cors;
 pub mod csrf;

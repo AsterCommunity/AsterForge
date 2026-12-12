@@ -1,11 +1,11 @@
 //! The activation of an account awaiting it: [`AccountFlows::confirm_activation`].
 
 use crate::accounts::lifecycle::AccountEvent;
-use std::net::IpAddr;
 use std::time::Duration;
 
 use aster_forge_db::retry::RetryConfig;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
+use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::deliver::fresh_key;
@@ -131,7 +131,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         &self,
         secret: &str,
         password: &str,
-        source: IpAddr,
+        source: ClientAddress,
         context: &H::Context,
     ) -> Result<Activation, FlowError<H::Error>> {
         let inner = &self.inner;
@@ -218,7 +218,7 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         account: &Account,
         password: &str,
-        source: IpAddr,
+        source: ClientAddress,
     ) -> Result<PasswordCheck, FlowError<H::Error>> {
         let attempt = CredentialAttempt {
             identifier: account.username(),

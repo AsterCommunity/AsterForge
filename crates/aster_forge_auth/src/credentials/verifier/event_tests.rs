@@ -1,7 +1,6 @@
 //! The DEBUG event of every [`CredentialVerifier::verify`] outcome (#294): its classification
 //! fields, never the identifier, the password or the source.
 
-use std::net::IpAddr;
 use std::sync::Arc;
 
 use aster_forge_cache::{CacheBackend, CacheMetrics, MemoryCache};
@@ -14,6 +13,11 @@ use aster_forge_utils::time::ManualClock;
 
 use super::*;
 use crate::credentials::{LoginBackoffPolicy, PasswordHashConcurrency};
+
+/// `value` as a request's resolved client address (no trusted proxies: the peer is the client).
+fn client(value: &str) -> aster_forge_utils::net::ClientAddress {
+    aster_forge_utils::net::TrustedProxies::default().client_address(value.parse().unwrap(), [])
+}
 
 const PASSWORD: &str = "canary horse";
 
@@ -45,12 +49,14 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
+        super::tests::limiter(super::tests::fixed(1_800_000_000)).await,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),
             crate::credentials::BackoffSeconds::secs::<2>(),
             crate::credentials::BackoffSeconds::secs::<60>(),
+            super::tests::roomy_bucket(),
         )
         .unwrap(),
         Arc::new(ManualClock::new(
@@ -67,7 +73,7 @@ async fn verifier() -> CredentialVerifier<UsernamePolicy> {
 async fn every_outcome_is_one_debug_event_without_the_credential() {
     let verifier = verifier().await;
     let hash = hash_password(PASSWORD, &policy()).unwrap();
-    let source: IpAddr = "198.51.100.77".parse().unwrap();
+    let source = client("198.51.100.77");
     let attempt = |identifier, password| CredentialAttempt {
         identifier,
         password,
@@ -133,7 +139,8 @@ async fn every_outcome_is_one_debug_event_without_the_credential() {
                 event
                     .field("reason")
                     .or(event.field("error_kind"))
-                    .or(event.field("needs_rehash")),
+                    .or(event.field("needs_rehash"))
+                    .or(event.field("cause")),
             )
         })
         .collect();
@@ -143,7 +150,7 @@ async fn every_outcome_is_one_debug_event_without_the_credential() {
             ("accepted", Some("false")),
             ("rejected", Some("malformed_identifier")),
             ("rejected", Some("wrong_password")),
-            ("backoff", None),
+            ("backoff", Some("source_backoff")),
             ("error", Some("lookup")),
         ]
     );
@@ -164,7 +171,7 @@ async fn a_verified_credential_hides_the_account_and_identifier_in_debug() {
             CredentialAttempt {
                 identifier: "canary@example.com",
                 password: PASSWORD,
-                source: "198.51.100.77".parse().unwrap(),
+                source: client("198.51.100.77"),
             },
             // A derived `Debug` that prints the login and the hash.
             |_| {
@@ -213,12 +220,14 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
     let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(3_600, CacheMetrics::disabled()));
     let backoff = LoginBackoff::new(
         cache,
+        super::tests::limiter(super::tests::fixed(1_800_000_000)).await,
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
         LoginBackoffPolicy::new(
             crate::credentials::BackoffThreshold::new::<1>(),
             crate::credentials::BackoffSeconds::secs::<900>(),
             crate::credentials::BackoffSeconds::secs::<2>(),
             crate::credentials::BackoffSeconds::secs::<60>(),
+            super::tests::roomy_bucket(),
         )
         .unwrap(),
         Arc::new(ManualClock::new(
@@ -230,7 +239,7 @@ async fn exact_outcomes_are_the_same_debug_events_without_the_credential() {
         .await
         .unwrap();
     let hash = hash_password(PASSWORD, &policy()).unwrap();
-    let source: IpAddr = "198.51.100.77".parse().unwrap();
+    let source = client("198.51.100.77");
     let attempt = |identifier, password| CredentialAttempt {
         identifier,
         password,

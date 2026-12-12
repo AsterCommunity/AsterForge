@@ -19,8 +19,14 @@ use crate::accounts::{AccountStatus, NewAccount};
 /// transition to the executor, which alone writes.
 pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> {
     match (state, event) {
-        (State::Absent, Event::Create(new)) => create(new),
-        (State::Live(_) | State::Deleted(_), Event::Create(_)) => refused(Reason::AccountExists),
+        (State::Absent, Event::Create { new, allowed }) => match *allowed {
+            None => Decision::Need(Need::MayCreate(Ask::new(allowed))),
+            Some(Permission::Refused) => refused_by_product(AdminAction::Create),
+            Some(Permission::Allowed) => create(new),
+        },
+        (State::Live(_) | State::Deleted(_), Event::Create { .. }) => {
+            refused(Reason::AccountExists)
+        }
         (State::Live(live), Event::Administer(batch)) => admin::administer(live, batch),
         (State::Live(_), Event::Delete { name, allowed }) => match *allowed {
             None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
@@ -139,7 +145,7 @@ fn create<'a>(new: &'a NewAccount<'a>) -> Decision<'static, 'a> {
             writes: vec![Write::Create {
                 must_change_password: new.must_change_password,
             }],
-            audits: vec![Audit::of(AccountEvent::CreatedByAdministrator)],
+            audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
             ..Effects::default()
         },
     })

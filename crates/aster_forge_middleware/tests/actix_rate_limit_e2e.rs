@@ -9,10 +9,11 @@
 #![cfg(feature = "actix")]
 
 use actix_web::{App, HttpResponse, HttpServer, web};
+use aster_forge_middleware::client_ip::actix::ClientAddressMiddleware;
 use aster_forge_middleware::cors::actix::{RuntimeCors, RuntimeCorsConfig};
 use aster_forge_middleware::cors::{CorsAllowedOrigins, RuntimeCorsPolicy};
 use aster_forge_middleware::rate_limit::actix::{
-    RateLimit, RateLimiterConfig, TrustedProxyIpKeyExtractor,
+    ClientAddressKeyExtractor, RateLimit, RateLimiterConfig,
 };
 use aster_forge_middleware::request_id::actix::RequestIdMiddleware;
 use aster_forge_middleware::security_headers::actix::default_headers;
@@ -59,7 +60,7 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
     let limit = RateLimiterConfig::with_clock(
         &memory_limiter().await,
         tier(),
-        TrustedProxyIpKeyExtractor::new(TrustedProxies::default()).with_rejection_response(
+        ClientAddressKeyExtractor::default().with_rejection_response(
             move |rejection, mut response| {
                 let retry_after = rejection.retry_after_seconds();
                 response.body(format!("retry in {retry_after}s"))
@@ -88,6 +89,7 @@ async fn rate_limit_rejection_keeps_outer_http_middleware_headers() {
             .wrap(RuntimeCors::new(cors))
             .wrap(default_headers())
             .wrap(RequestIdMiddleware)
+            .wrap(ClientAddressMiddleware::new(TrustedProxies::default()))
             .route(
                 "/limited",
                 web::get().to(|| async { HttpResponse::Ok().body("ok") }),
@@ -152,7 +154,7 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
     let limit = RateLimiterConfig::new(
         &memory_limiter().await,
         tier(),
-        TrustedProxyIpKeyExtractor::new(TrustedProxies::default()),
+        ClientAddressKeyExtractor::default(),
     );
     let cors = RuntimeCorsConfig::new(
         |_| {
@@ -174,13 +176,17 @@ async fn rate_limit_wraps_body_transforming_cors_middleware() {
             .wrap(aster_forge_middleware::rate_limit::actix::RateLimit::new(
                 &limit,
             ))
+            .wrap(ClientAddressMiddleware::new(TrustedProxies::default()))
             .route("/", web::get().to(|| async { HttpResponse::Ok().finish() })),
     )
     .await;
 
     let response = actix_web::test::call_service(
         &app,
-        actix_web::test::TestRequest::get().uri("/").to_request(),
+        actix_web::test::TestRequest::get()
+            .uri("/")
+            .peer_addr("127.0.0.1:1".parse().unwrap())
+            .to_request(),
     )
     .await;
     assert_eq!(response.status(), actix_web::http::StatusCode::OK);
