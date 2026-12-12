@@ -134,51 +134,18 @@ impl LeasedScheduledRuntimeConfig {
 /// Lease-scoped task group used by product registration closures.
 ///
 /// A value of this type exists only while Forge is building the worker group
-/// for one lease acquisition. Use [`Self::register`] for scheduled tasks, which coordinate each
-/// firing through the scheduled task catalog, and [`Self::singleton_worker`] for workers that
-/// should run only on the active owner.
+/// for one lease acquisition: [`Self::register`] adds a scheduled task, which runs only on the
+/// lease holder and coordinates each firing through the scheduled task catalog.
 pub struct ScheduledRuntimeTaskGroup<'a> {
     tasks: &'a mut BackgroundTasks,
     namespace: ReverseDns,
     owner_id: RuntimeId,
-    lease_fence: aster_forge_runtime::RuntimeLeaseFence,
     claim_ttl: Duration,
     shutdown_token: CancellationToken,
     store: ScheduledTaskDbStore,
 }
 
 impl ScheduledRuntimeTaskGroup<'_> {
-    /// Spawns one lease-scoped singleton worker into this group.
-    pub fn singleton_worker<WorkerFn, WorkerFut>(&mut self, worker: WorkerFn)
-    where
-        WorkerFn: FnOnce(CancellationToken) -> WorkerFut,
-        WorkerFut: Future<Output = ()> + Send + 'static,
-    {
-        self.tasks.push(worker(self.shutdown_token.clone()));
-    }
-
-    /// Returns a clone of the lease-scoped shutdown token.
-    ///
-    /// It is cancelled when the lease is lost, its local deadline passes, or the
-    /// process shuts down. Long task bodies can capture it to stop early.
-    #[must_use]
-    pub fn shutdown_token(&self) -> CancellationToken {
-        self.shutdown_token.clone()
-    }
-
-    /// Returns the fence of the lease acquisition this group runs under.
-    ///
-    /// Capture it in task closures with destructive side effects and pass it
-    /// to `aster_forge_runtime::RuntimeLeaseDbStore::check_fence_in` inside the
-    /// transaction that commits them; a stale former leader's transaction is
-    /// then rejected, and the returned witness dates the writes
-    /// (`clock.now(&fenced)`). The group is rebuilt on every acquisition, so the fence
-    /// captured here always belongs to the workers it is handed to.
-    #[must_use]
-    pub fn lease_fence(&self) -> aster_forge_runtime::RuntimeLeaseFence {
-        self.lease_fence.clone()
-    }
-
     /// Registers one scheduled task in the lease-scoped worker group: the leader runs it every
     /// interval, claiming each firing in the catalog, and records each run's outcome as the
     /// task's run status. Registration cannot fail: the name is a valid
@@ -241,14 +208,13 @@ async fn run_leased_scheduled_runtime_tasks<ConfigureFn>(
         lease,
         &lease_health,
         shutdown_token,
-        move |leased_shutdown_token, lease_fence| {
+        move |leased_shutdown_token, _lease_fence| {
             let mut tasks = BackgroundTasks::with_shutdown_token(leased_shutdown_token);
             let group_shutdown_token = tasks.shutdown_token();
             let mut group = ScheduledRuntimeTaskGroup {
                 tasks: &mut tasks,
                 namespace: namespace.clone(),
                 owner_id: owner_id.clone(),
-                lease_fence,
                 claim_ttl,
                 shutdown_token: group_shutdown_token,
                 store: schedule_store.clone(),
