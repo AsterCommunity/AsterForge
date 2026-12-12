@@ -33,10 +33,10 @@ pub(super) async fn reshape(
                 what,
             });
         }
-        let mut drop_indexes = String::new();
-        for index in &dropped {
-            drop_indexes.push_str(&format!("DROP INDEX {}, ", quoted(BACKEND, index)));
-        }
+        let drop_indexes: String = dropped
+            .iter()
+            .map(|index| format!("DROP INDEX {}, ", quoted(BACKEND, index)))
+            .collect();
         execute(
             conn,
             &format!(

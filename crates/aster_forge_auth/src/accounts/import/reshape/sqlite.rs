@@ -108,14 +108,16 @@ async fn rebuild(conn: &impl ConnectionTrait, pending: &Pending) -> Result<(), A
             if column.name == "id" {
                 return format!("{} INTEGER NOT NULL PRIMARY KEY", quoted(BACKEND, "id"));
             }
-            let mut definition = format!("{} {}", quoted(BACKEND, &column.name), column.kind);
-            if column.not_null {
-                definition.push_str(" NOT NULL");
-            }
-            if let Some(default) = &column.default {
-                definition.push_str(&format!(" DEFAULT {default}"));
-            }
-            definition
+            let not_null = if column.not_null { " NOT NULL" } else { "" };
+            let default = column
+                .default
+                .as_ref()
+                .map_or_else(String::new, |default| format!(" DEFAULT {default}"));
+            format!(
+                "{} {}{not_null}{default}",
+                quoted(BACKEND, &column.name),
+                column.kind
+            )
         })
         .collect();
     for key in &keys {
