@@ -47,8 +47,8 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
-    FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy, PASSWORD_RESET,
-    PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
+    FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy,
+    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
