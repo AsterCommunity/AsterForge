@@ -41,8 +41,7 @@ use account_support::hold;
 use aster_forge_audit::AuditLogCreate;
 use aster_forge_auth::accounts::{Account, AccountStatus, AccountStore, AdminActor};
 use aster_forge_auth::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
@@ -341,12 +340,32 @@ fn hasher() -> PasswordHashRuntime {
 /// The product's verifier: the default backoff (three failures, then a wait) on a memory cache,
 /// reading `clock`.
 async fn verifier(clock: &Arc<ManualClock>) -> CredentialVerifier<UsernamePolicy> {
-    let backoff = LoginBackoff::new(
-        Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
-        aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
-        clock.clone() as Arc<dyn TimeSource>,
+    use aster_forge_auth::credentials as c;
+    let cache: Arc<dyn aster_forge_cache::CacheBackend> =
+        Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
+    let limiter = aster_forge_cache::GcraLimiter::new(
+        Arc::clone(&cache),
+        aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+        Arc::new(aster_forge_utils::time::SystemClock),
     );
+    // A bucket these flows never empty.
+    let roomy = aster_forge_cache::GcraLimitConfig::new(
+        std::num::NonZeroU64::MIN,
+        std::num::NonZeroU32::new(1000).unwrap(),
+    );
+    let policy = c::LoginBackoffPolicy::new(
+        c::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        c::DEFAULT_LOGIN_BACKOFF_WINDOW,
+        c::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        c::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+        c::AttemptBucket {
+            limit: roomy.unwrap(),
+            fallback: aster_forge_cache::GcraFallback::Local,
+        },
+    );
+    let namespace = aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login");
+    let limiter = limiter.await.unwrap();
+    let backoff = LoginBackoff::new(cache, limiter, namespace, policy.unwrap(), clock.clone());
     CredentialVerifier::new(hasher(), backoff, UsernamePolicy::ASCII_4_TO_16)
         .await
         .expect("verifier")

@@ -3,14 +3,16 @@
 //! mails nothing, and writes the audit entries the flows name; its hooks answer at once.
 
 use std::error::Error;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::Arc;
 
 use aster_forge_audit::{AuditLogCreate, AuditLogStore};
 use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use aster_forge_auth::accounts::{Account, AdminActor};
 use aster_forge_auth::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    AttemptBucket, CredentialVerifier, DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+    DEFAULT_LOGIN_BACKOFF_MAX_DELAY, DEFAULT_LOGIN_BACKOFF_THRESHOLD, DEFAULT_LOGIN_BACKOFF_WINDOW,
+    LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowMail, FlowPolicy,
@@ -23,7 +25,10 @@ use aster_forge_auth::verification::{
     CooldownPeriod, Lifetime, TokenKeys, TokenTtl,
 };
 use aster_forge_auth::{AccountId, AuthTxn};
-use aster_forge_cache::{CacheMetrics, MemoryCache};
+use aster_forge_cache::{
+    CacheBackend, CacheMetrics, GcraFallback, GcraLimitConfig, GcraLimiter, MemoryCache,
+    RedisEvictionPolicy,
+};
 use aster_forge_crypto::MasterKey;
 use aster_forge_db::DbHandles;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
@@ -197,12 +202,37 @@ pub async fn flows(
         SecondFactors::None(no_second),
     )?;
     let hasher = PasswordHashRuntime::new(PasswordHashConcurrency::new::<1>());
+    let cache: Arc<dyn CacheBackend> = Arc::new(MemoryCache::new(60, CacheMetrics::disabled()));
+    // The product's one GCRA limiter on the same cache, which also holds each identifier's
+    // attempt bucket.
+    let limiter = GcraLimiter::new(
+        Arc::clone(&cache),
+        RedisEvictionPolicy::RequireNoEviction,
+        Arc::clone(&source),
+    )
+    .await?;
+    // The product's `[rate_limit]` auth tier, and its choice for a Redis outage: availability.
+    let auth_tier = GcraLimitConfig::new(
+        NonZeroU64::new(2).ok_or("zero")?,
+        NonZeroU32::new(5).ok_or("zero")?,
+    )?;
+    let backoff_policy = LoginBackoffPolicy::new(
+        DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+        DEFAULT_LOGIN_BACKOFF_WINDOW,
+        DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+        DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+        AttemptBucket {
+            limit: auth_tier,
+            fallback: GcraFallback::Local,
+        },
+    )?;
     let credentials = CredentialVerifier::new(
         hasher.clone(),
         LoginBackoff::new(
-            Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+            cache,
+            limiter,
             ReverseDns::new("com.example.product.login"),
-            LoginBackoffPolicy::default(),
+            backoff_policy,
             source,
         ),
         UsernamePolicy::ASCII_4_TO_16,

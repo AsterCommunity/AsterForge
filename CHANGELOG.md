@@ -2133,6 +2133,52 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **One public Basic credentials parser and challenge (breaking, `aster_forge_middleware`, #738)** —
+  `basic_auth::actix::BasicCredentials::parse(headers)` (exactly one header, a case-insensitive
+  scheme, the 8 KiB header and field caps, no control characters; `username()`, `password()`,
+  `Debug` shows neither) and `basic_auth::actix::basic_challenge(realm)` are public, and metrics
+  auth uses them. The challenge now carries `charset="UTF-8"` (RFC 7617 §2.1), so the metrics
+  scrape's `WWW-Authenticate` is `Basic realm="<realm>", charset="UTF-8"`. `metrics_auth::actix::
+  MetricsRealm` is `basic_auth::actix::BasicRealm`, and `MAX_AUTHORIZATION_HEADER_LEN`,
+  `MAX_USERNAME_LEN` and `MAX_PASSWORD_LEN` move to `basic_auth::actix`.
+- **One client address per request (breaking, `aster_forge_utils`, `aster_forge_middleware`,
+  #735)** — `aster_forge_utils::net::ClientAddress` is the request's client; the only entry is
+  `TrustedProxies::client_address(peer, forwarded_for)`, whose `peer` is the connection's peer.
+  `ip()` gives the address and `Debug` hides it. `aster_forge_middleware::client_ip::actix::
+  ClientAddressMiddleware::new(trusted_proxies)` and `client_ip::axum::client_address` (with
+  `from_fn_with_state(trusted_proxies, ..)`) store it in the request's extensions; handlers read it
+  with `web::ReqData<ClientAddress>` / `Extension<ClientAddress>`, which fail with a 500 without the
+  middleware. A request without a connection peer is refused with a 500 and an ERROR (before, it
+  shared one `127.0.0.1` bucket). Removed: `client_ip::{actix, axum}::{client_ip,
+  real_ip_from_headers, direct_peer}`, `client_ip::MISSING_PEER_KEY`,
+  `aster_forge_utils::net::real_ip_from_forwarded_for`, and `build_ip_rate_limit_config` (use
+  `build_ip_rate_limit_config_with_rejection_response`). The IP rate limiters key by the stored
+  address and no longer take `TrustedProxies`: `TrustedProxyIpKeyExtractor::new(trusted)` is
+  `ClientAddressKeyExtractor::default()`, `build_ip_rate_limit_config_with_rejection_response` and
+  `IpRateLimitConfig::{new, with_clock}` lose their `trusted` argument, and the axum
+  `peer_resolver` is gone (no product used it). Install the client-address middleware outermost;
+  without it an enforced IP limit answers 500 with an ERROR.
+
+- **Every local password attempt takes from the identifier's attempt bucket (breaking, #733)** —
+  `CredentialVerifier::verify` takes one attempt from a GCRA bucket keyed by the parsed identifier
+  alone (the backoff's canonical form or exact value, without the source), after the
+  identifier-and-source backoff admitted it and before the password is looked at, any lookup or
+  hash, whatever the attempt's result, so every local password entry bounds guessing one account
+  from many sources. An empty bucket answers the existing `CredentialOutcome::Backoff {
+  retry_after_seconds }` (429), recording nothing; the DEBUG event says which limit answered
+  (`cause`), and empty buckets log at most one WARN a minute per process, with a count. Many sources
+  together can keep an identifier's password sign-in refused while an attack lasts; that is
+  accepted (O65, #745 for trusted ranges). `LoginBackoff::new(cache, limiter, namespace, policy,
+  clock)` takes the product's one `GcraLimiter` (on the same cache).
+  `LoginBackoffPolicy::new(threshold, window, initial, max, attempts)` takes an `AttemptBucket {
+  limit, fallback }`: the product's auth tier and what decides while Redis is down (`Local`
+  multiplies the guessing budget by the instances during the outage, `Refuse` refuses password
+  sign-in). `LoginBackoffPolicy` has no `Default` any more: products build it, with the shared
+  schedule in `DEFAULT_LOGIN_BACKOFF_THRESHOLD`, `DEFAULT_LOGIN_BACKOFF_WINDOW`,
+  `DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY` and `DEFAULT_LOGIN_BACKOFF_MAX_DELAY`, and
+  `LoginBackoff::policy()` is removed. Products drop their own per-username buckets in front of
+  password entries.
+
 - **A task lease lasts at most one day (breaking, `aster_forge_tasks`, #695)** —
   `LeaseTtl::secs::<N>()` does not compile past 86,400, and `LeaseTtl::from_secs` returns
   `Result<LeaseTtl, LeaseTooLong>` (refuse the setting at startup). Products lease tasks for

@@ -14,10 +14,14 @@ use aster_forge_crypto::{
 use futures::FutureExt;
 
 use super::*;
+use crate::basic_auth::actix::{MAX_PASSWORD_LEN, MAX_USERNAME_LEN};
+use actix_web::HttpRequest;
+use actix_web::dev::ServiceResponse;
+use base64::{Engine, prelude::BASE64_STANDARD};
 
 const USER: &str = "prometheus";
 const PASSWORD: &str = "pass:with:colons";
-const REALM: MetricsRealm = MetricsRealm::new("Forge test metrics");
+const REALM: BasicRealm = BasicRealm::new("Forge test metrics");
 
 fn hash(password: &str) -> String {
     let policy = PasswordHashPolicy::new(
@@ -59,11 +63,6 @@ fn request_with(value: Option<&str>) -> HttpRequest {
     builder.to_http_request()
 }
 
-fn parse(value: &str) -> Option<(String, String)> {
-    BasicCredentials::parse(request_with(Some(value)).headers())
-        .map(|credentials| (credentials.username, credentials.password))
-}
-
 /// Scrape-shaped app: the downstream handler counts calls and sets its own cache policy and
 /// content type, so tests can prove that rejected requests never reach it and that accepted
 /// responses keep the downstream body and content type while gaining `no-store`.
@@ -94,7 +93,7 @@ async fn assert_challenge(response: ServiceResponse<impl MessageBody>) {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     assert_eq!(
         response.headers().get(header::WWW_AUTHENTICATE).unwrap(),
-        "Basic realm=\"Forge test metrics\""
+        "Basic realm=\"Forge test metrics\", charset=\"UTF-8\""
     );
     assert_eq!(
         response.headers().get(header::CACHE_CONTROL).unwrap(),
@@ -270,79 +269,6 @@ async fn disabled_auth_is_a_passthrough_that_still_forces_no_store() {
     assert!(!MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), REALM).enabled());
 }
 
-#[test]
-fn parser_keeps_password_colons_and_accepts_an_empty_pair() {
-    assert_eq!(
-        parse(&basic(USER, PASSWORD)),
-        Some((USER.to_owned(), PASSWORD.to_owned()))
-    );
-    // Config validation rejects a colon in the username, so every later colon is password.
-    assert_eq!(
-        parse(&basic("us:er", "pass")),
-        Some(("us".to_owned(), "er:pass".to_owned()))
-    );
-    assert_eq!(parse("Basic Og=="), Some((String::new(), String::new())));
-    // Only canonical padded Base64 decodes.
-    assert_eq!(
-        parse("Basic YTpiYw=="),
-        Some(("a".to_owned(), "bc".to_owned()))
-    );
-    assert!(parse("Basic YTpiYw").is_none());
-    // One or more spaces may separate the scheme from the token; other whitespace may not.
-    assert_eq!(
-        parse("Basic    YTpiYw=="),
-        Some(("a".to_owned(), "bc".to_owned()))
-    );
-    assert!(parse("Basic \tYTpiYw==").is_none());
-    assert!(parse("Basic YTpi Yw==").is_none());
-    assert!(parse("Basic    ").is_none());
-}
-
-#[test]
-fn authorization_header_cap_is_inclusive_at_the_limit() {
-    let at_limit = format!("Basic {}", "A".repeat(MAX_AUTHORIZATION_HEADER_LEN - 6));
-    let over_limit = format!("{at_limit}A");
-    assert_eq!(at_limit.len(), MAX_AUTHORIZATION_HEADER_LEN);
-    assert!(single_bounded_authorization(request_with(Some(&at_limit)).headers()).is_some());
-    assert!(single_bounded_authorization(request_with(Some(&over_limit)).headers()).is_none());
-    // The largest credential the field caps allow still fits well inside the header cap.
-    let largest = basic(&"u".repeat(MAX_USERNAME_LEN), &"p".repeat(MAX_PASSWORD_LEN));
-    assert!(largest.len() < MAX_AUTHORIZATION_HEADER_LEN);
-    assert!(parse(&largest).is_some());
-}
-
-#[test]
-fn field_caps_are_inclusive_and_count_bytes() {
-    let user_at = "u".repeat(MAX_USERNAME_LEN);
-    let password_at = "p".repeat(MAX_PASSWORD_LEN);
-    assert!(parse(&basic(&user_at, "x")).is_some());
-    assert!(parse(&basic(&format!("{user_at}u"), "x")).is_none());
-    assert!(parse(&basic("u", &password_at)).is_some());
-    assert!(parse(&basic("u", &format!("{password_at}p"))).is_none());
-    // 86 three-byte characters are 258 bytes: over the cap although only 86 characters.
-    assert!(parse(&basic(&"猫".repeat(86), "x")).is_none());
-    assert!(parse(&basic(&"猫".repeat(85), "x")).is_some());
-    assert!(parse(&basic("u", &"猫".repeat(MAX_PASSWORD_LEN / 3 + 1))).is_none());
-}
-
-#[test]
-fn control_characters_in_either_field_are_rejected() {
-    for control in [
-        '\0', '\t', '\n', '\r', '\u{1b}', '\u{7f}', '\u{85}', '\u{9f}',
-    ] {
-        assert!(
-            parse(&basic(&format!("pro{control}metheus"), PASSWORD)).is_none(),
-            "username with {control:?}"
-        );
-        assert!(
-            parse(&basic(USER, &format!("pass{control}word"))).is_none(),
-            "password with {control:?}"
-        );
-    }
-    // Non-control Unicode is ordinary credential text.
-    assert!(parse(&basic("普罗米修斯", "密码 with spaces")).is_some());
-}
-
 #[actix_web::test]
 async fn caps_hold_end_to_end_for_a_credential_at_the_limits() {
     let user = "u".repeat(MAX_USERNAME_LEN);
@@ -397,55 +323,19 @@ async fn malformed_stored_hash_fails_closed() {
     );
 }
 
+/// The checker answers with its realm's Basic challenge.
 #[test]
-fn realm_must_fit_an_unescaped_quoted_string() {
-    const DRIVE: MetricsRealm = MetricsRealm::new("AsterDrive metrics");
-    // A `const` refuses these at compile time (the `compile_fail` doctest on `MetricsRealm`);
-    // evaluated at run time, the same check panics.
-    for realm in [
-        "",
-        "quote\"realm",
-        "back\\slash",
-        "line\nbreak",
-        "tab\there",
-        "nul\0byte",
-        "unit\u{1f}separator",
-        "del\u{7f}",
-        "猫 metrics",
-        "caf\u{e9}",
-    ] {
-        assert!(
-            std::panic::catch_unwind(|| MetricsRealm::new(realm)).is_err(),
-            "{realm:?}"
-        );
-    }
-    // The printable ASCII bounds and every punctuation mark but `"` and `\` are accepted.
-    for realm in [
-        " ",
-        "~",
-        " ~!#$%&'()*+,-./:;<=>?@[]^_`{|}",
-        "AsterDrive metrics",
-    ] {
-        assert_eq!(MetricsRealm::new(realm).as_str(), realm);
-    }
-    let auth = MetricsBasicAuth::new(MetricsBasicAuthConfig::default(), DRIVE);
+fn the_challenge_names_the_product_realm() {
+    let auth = MetricsBasicAuth::new(
+        MetricsBasicAuthConfig::default(),
+        BasicRealm::new("AsterDrive metrics"),
+    );
     assert_eq!(
         auth.unauthorized()
             .headers()
             .get(header::WWW_AUTHENTICATE)
             .unwrap(),
-        "Basic realm=\"AsterDrive metrics\""
-    );
-    let edge = MetricsBasicAuth::new(
-        MetricsBasicAuthConfig::default(),
-        MetricsRealm::new(" ~!#$%&'()*+,-./:;<=>?@[]^_`{|}"),
-    );
-    assert_eq!(
-        edge.unauthorized()
-            .headers()
-            .get(header::WWW_AUTHENTICATE)
-            .unwrap(),
-        "Basic realm=\" ~!#$%&'()*+,-./:;<=>?@[]^_`{|}\""
+        "Basic realm=\"AsterDrive metrics\", charset=\"UTF-8\""
     );
 }
 
@@ -578,7 +468,7 @@ async fn missing_registration_fails_closed_with_a_generic_challenge() {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         assert_eq!(
             response.headers().get(header::WWW_AUTHENTICATE).unwrap(),
-            "Basic realm=\"metrics\""
+            "Basic realm=\"metrics\", charset=\"UTF-8\""
         );
         assert_eq!(
             response.headers().get(header::CACHE_CONTROL).unwrap(),

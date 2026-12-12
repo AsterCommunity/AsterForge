@@ -11,8 +11,7 @@ use aster_forge_audit::AuditLogCreate;
 use aster_forge_auth::AuthTxn;
 use aster_forge_auth::accounts::{Account, AdminActor};
 use aster_forge_auth::credentials::{
-    CredentialVerifier, LoginBackoff, LoginBackoffPolicy, PasswordHashConcurrency,
-    PasswordHashRuntime,
+    CredentialVerifier, LoginBackoff, PasswordHashConcurrency, PasswordHashRuntime,
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
@@ -199,8 +198,32 @@ pub async fn flows(
     .expect("flow stores");
     let backoff = LoginBackoff::new(
         Arc::new(MemoryCache::new(60, CacheMetrics::disabled())),
+        aster_forge_cache::GcraLimiter::new(
+            std::sync::Arc::new(aster_forge_cache::MemoryCache::new(
+                60,
+                aster_forge_cache::CacheMetrics::disabled(),
+            )),
+            aster_forge_cache::RedisEvictionPolicy::RequireNoEviction,
+            std::sync::Arc::new(aster_forge_utils::time::SystemClock),
+        )
+        .await
+        .unwrap(),
         aster_forge_utils::reverse_dns::ReverseDns::new("com.example.test.login"),
-        LoginBackoffPolicy::default(),
+        aster_forge_auth::credentials::LoginBackoffPolicy::new(
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_THRESHOLD,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_WINDOW,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
+            aster_forge_auth::credentials::DEFAULT_LOGIN_BACKOFF_MAX_DELAY,
+            aster_forge_auth::credentials::AttemptBucket {
+                limit: aster_forge_cache::GcraLimitConfig::new(
+                    std::num::NonZeroU64::MIN,
+                    std::num::NonZeroU32::new(1000).unwrap(),
+                )
+                .unwrap(),
+                fallback: aster_forge_cache::GcraFallback::Local,
+            },
+        )
+        .unwrap(),
         clock,
     );
     let hasher = PasswordHashRuntime::with_policy(
