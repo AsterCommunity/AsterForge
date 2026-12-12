@@ -2,7 +2,6 @@
 //! from the catalog, so a rerun continues after any of them.
 
 use std::collections::BTreeMap;
-use std::fmt::Write as _;
 
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
@@ -36,7 +35,7 @@ pub(super) async fn reshape(
         }
         let mut drop_indexes = String::new();
         for index in &dropped {
-            let _ = write!(drop_indexes, "DROP INDEX {}, ", quoted(BACKEND, index));
+            drop_indexes.push_str(&format!("DROP INDEX {}, ", quoted(BACKEND, index)));
         }
         execute(
             conn,

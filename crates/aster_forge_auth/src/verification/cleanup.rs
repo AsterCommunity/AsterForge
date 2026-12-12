@@ -51,11 +51,11 @@ pub(super) async fn delete_fenced<E: EntityTrait, R: TryGetableMany>(
             .exec(db)
             .await?
             .rows_affected;
-        deleted += removed;
+        deleted = deleted.saturating_add(removed);
         if found < batch {
             break;
         }
-        remaining -= found;
+        remaining = remaining.saturating_sub(found);
     }
     Ok(deleted)
 }

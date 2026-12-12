@@ -2,8 +2,6 @@
 //! (the caller's: `run_product_migrations` turns it off for product migrations) and
 //! `legacy_alter_table` off, so the final rename updates the keys of the product's other tables.
 
-use std::fmt::Write as _;
-
 use aster_forge_db::transaction::with_transaction;
 use sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
 use sea_orm_migration::SchemaManagerConnection;
@@ -115,7 +113,7 @@ async fn rebuild(conn: &impl ConnectionTrait, pending: &Pending) -> Result<(), A
                 definition.push_str(" NOT NULL");
             }
             if let Some(default) = &column.default {
-                let _ = write!(definition, " DEFAULT {default}");
+                definition.push_str(&format!(" DEFAULT {default}"));
             }
             definition
         })

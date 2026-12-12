@@ -30,6 +30,11 @@ pub(super) async fn legacy_next_id(
     )
     .await?
     .unwrap_or(1);
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm \
+                  adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     let counter = match backend {
         DatabaseBackend::Postgres => {
             // `pg_sequence_last_value` is NULL before the first `nextval`.
@@ -84,6 +89,11 @@ pub(super) async fn set_next_id(
     next: i64,
 ) -> Result<(), AccountImportError> {
     let backend = conn.get_database_backend();
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "`DatabaseBackend` is `#[non_exhaustive]`: SQLite takes the arm a backend sea-orm \
+                  adds later takes, which `match_same_arms` keeps from being listed twice"
+    )]
     match backend {
         DatabaseBackend::MySql => {}
         DatabaseBackend::Postgres => {
@@ -107,14 +117,14 @@ pub(super) async fn set_next_id(
                 .execute_raw(Statement::from_sql_and_values(
                     backend,
                     "UPDATE sqlite_sequence SET seq = MAX(seq, ?) WHERE name = ?",
-                    [(next - 1).into(), names::TABLE.into()],
+                    [next.saturating_sub(1).into(), names::TABLE.into()],
                 ))
                 .await?;
             if raised.rows_affected() == 0 {
                 conn.execute_raw(Statement::from_sql_and_values(
                     backend,
                     "INSERT INTO sqlite_sequence (name, seq) VALUES (?, ?)",
-                    [names::TABLE.into(), (next - 1).into()],
+                    [names::TABLE.into(), next.saturating_sub(1).into()],
                 ))
                 .await?;
             }
@@ -201,6 +211,11 @@ async fn scalar(
 
 /// `name` quoted for `backend`; names are checked plain identifiers.
 /// `name` quoted for `backend`, the quote character doubled inside (catalog names can hold it).
+#[expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "`DatabaseBackend` is `#[non_exhaustive]`: `PostgreSQL` and `SQLite` take the arm a \
+              backend sea-orm adds later takes, which `match_same_arms` keeps from being listed twice"
+)]
 pub(super) fn quoted(backend: DatabaseBackend, name: &str) -> String {
     match backend {
         DatabaseBackend::MySql => format!("`{}`", name.replace('`', "``")),

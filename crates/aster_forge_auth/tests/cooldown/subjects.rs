@@ -268,7 +268,7 @@ pub(super) async fn the_clock_stays_within_what_backends_store(backend: Backend)
     )
     .await;
     assert!(
-        matches!(refused, Err(CooldownStoreError::Clock)),
+        matches!(refused, Err(CooldownStoreError::Clock(_))),
         "{refused:?}"
     );
     clock.set(STORED_MAX - 60);
@@ -294,7 +294,7 @@ pub(super) async fn the_clock_stays_within_what_backends_store(backend: Backend)
     )
     .await;
     assert!(
-        matches!(refused, Err(CooldownStoreError::Clock)),
+        matches!(refused, Err(CooldownStoreError::Clock(_))),
         "{refused:?}"
     );
     assert_eq!(row_count(&db).await, 1, "the refusals rolled back");

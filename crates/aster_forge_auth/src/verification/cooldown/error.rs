@@ -1,6 +1,7 @@
 //! The errors of the cooldown store: typed fields, fixed `Display` texts.
 
 use aster_forge_db::DbError;
+use aster_forge_utils::time::TimestampProblem;
 
 use crate::verification::VerificationFieldProblem;
 
@@ -45,7 +46,7 @@ pub enum CooldownStoreError {
     /// before the epoch, after [`aster_forge_utils::time::LATEST_STORABLE`], or inside a leap
     /// second); or the end of a slot taken now would pass that.
     #[error("the clock is outside the range cooldowns can use")]
-    Clock,
+    Clock(#[source] TimestampProblem),
     /// A database operation failed. The [`DbError`] (its `source()`) carries Forge's
     /// classification.
     #[error("the cooldown database operation failed")]

@@ -169,7 +169,9 @@ impl VerificationTokenStore {
     ) -> bool {
         let same_target = row.target.as_deref() == target.map(VerificationTarget::value)
             && row.binding.as_deref() == target.and_then(VerificationTarget::binding);
-        let more_than_half_left = row.expires_at - now > (row.expires_at - row.issued_at) / 2;
+        let lifetime = row.expires_at.signed_duration_since(row.issued_at);
+        let more_than_half_left =
+            row.expires_at.signed_duration_since(now) > lifetime.checked_div(2).unwrap_or(lifetime);
         let issue_id = IssueId::stored(row.issue_id.clone());
         row.kind == LINK
             && live(row, now)
