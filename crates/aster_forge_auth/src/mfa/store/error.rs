@@ -125,8 +125,11 @@ impl From<crate::accounts::AccountStoreError> for MfaStoreError {
             | crate::accounts::AccountStoreError::AfterInsert(_)
             | crate::accounts::AccountStoreError::ClaimLost
             | crate::accounts::AccountStoreError::LifecycleMismatch
-            | crate::accounts::AccountStoreError::CorruptInvitation { .. }
             | crate::accounts::AccountStoreError::Signing(_)) => {
+                Self::EmailCode(EmailCodeError::Accounts(other))
+            }
+            #[cfg(feature = "invitations")]
+            other @ crate::accounts::AccountStoreError::CorruptInvitation { .. } => {
                 Self::EmailCode(EmailCodeError::Accounts(other))
             }
         }

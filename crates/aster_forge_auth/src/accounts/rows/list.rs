@@ -138,9 +138,10 @@ fn readable<T>(
                     | AccountStoreError::AfterInsert(_)
                     | AccountStoreError::ClaimLost
                     | AccountStoreError::LifecycleMismatch
-                    | AccountStoreError::CorruptInvitation { .. }
                     | AccountStoreError::Database(_)
                     | AccountStoreError::Signing(_) => "row",
+                    #[cfg(feature = "invitations")]
+                    AccountStoreError::CorruptInvitation { .. } => "row",
                 };
                 aster_forge_logging::warn!(
                     account = id.get(),
