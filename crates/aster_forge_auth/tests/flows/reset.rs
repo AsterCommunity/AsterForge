@@ -518,7 +518,7 @@ async fn confirm_while_held(
     let holder = connections.pop().expect("holder");
     let ready = ready_on(&confirm_db, &world.clock).await;
     let (confirming, _worker) = AccountFlows::new(
-        flow_stores(&ready, &confirm_db),
+        flow_stores(&ready, &confirm_db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
@@ -621,7 +621,7 @@ pub(super) async fn two_confirmations_of_one_link_reset_once(backend: Backend) {
     for confirm_db in connections {
         let ready = ready_on(&confirm_db, &world.clock).await;
         let (confirming, _worker) = AccountFlows::new(
-            flow_stores(&ready, &confirm_db),
+            flow_stores(&ready, &confirm_db, &world.second_factors),
             world.credentials.clone(),
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),

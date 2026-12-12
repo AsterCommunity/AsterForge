@@ -54,26 +54,34 @@ toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
 # With external sign-in and no second factors (as AsterYggdrasil builds it): the kernel, its
-# tables and their migrations on SQLite (#230).
+# tables and their migrations on SQLite (#230), and the account flows without second factors
+# (the `NoSecondFactors` arms).
 [[package.metadata.aster-forge.test]]
 name = "external"
 no-default-features = true
 features = ["external", "migrations", "test-support"]
-tests = ["lib"]
+tests = ["lib", "flows"]
 toolchain = "msrv"
 checks = ["test", "doctest", "clippy", "doc"]
 
-# What a product's server builds: every runtime feature, without the migration crate or the
-# test support, linted and documented (rustdoc with `-D warnings` catches links to items that
-# exist only with `migrations`). The implicit `feature-builds` set checks each feature alone.
+# What each product's server builds, without the migration crate or the test support, linted
+# and documented (rustdoc with `-D warnings` catches links to items that exist only with another
+# feature or with `migrations`): AsterYggdrasil's `accounts` + `external`, AsterDrive's
+# `accounts` + `mfa` + `invitations`. The implicit `feature-builds` set checks each feature alone.
 [[package.metadata.aster-forge.test]]
-name = "runtime"
+name = "server-external"
 no-default-features = true
-features = ["mfa", "external", "invitations"]
+features = ["external"]
 toolchain = "msrv"
 checks = ["clippy", "doc"]
 
-# The login backoff contract against a Redis container.
+[[package.metadata.aster-forge.test]]
+name = "server-mfa-invitations"
+no-default-features = true
+features = ["mfa", "invitations"]
+toolchain = "msrv"
+checks = ["clippy", "doc"]
+
 [[package.metadata.aster-forge.test]]
 name = "login-backoff-redis"
 features = ["login-backoff-redis-tests"]
@@ -294,7 +302,7 @@ required-features = ["mfa", "migrations", "test-support"]
 [[test]]
 name = "flows"
 path = "tests/flows.rs"
-required-features = ["mfa", "migrations", "test-support"]
+required-features = ["accounts", "migrations", "test-support"]
 
 [[test]]
 name = "verification"

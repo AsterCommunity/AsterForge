@@ -31,7 +31,7 @@ async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
     let holder = connections.pop().expect("holder");
     let ready = ready_on(&acceptor_db, &world.clock).await;
     let (acceptor, _acceptor_worker) = AccountFlows::new(
-        flow_stores(&ready, &acceptor_db),
+        flow_stores(&ready, &acceptor_db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
@@ -93,7 +93,7 @@ async fn a_revocation_meanwhile_rolls_the_acceptance_back(backend: Backend) {
 async fn acceptor_on(world: &World, db: &DatabaseConnection) -> AccountFlows<Hooks> {
     let ready = ready_on(db, &world.clock).await;
     AccountFlows::new(
-        flow_stores(&ready, db),
+        flow_stores(&ready, db, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),

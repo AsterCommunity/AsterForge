@@ -452,6 +452,7 @@ pub(super) fn generous_policy() -> FlowPolicy {
         mail(),
         mail(),
         mail(),
+        #[cfg(feature = "mfa")]
         email_codes(),
         allowance(&[(10, 3600)]),
     )
@@ -548,7 +549,7 @@ pub(super) async fn an_address_taken_during_the_confirmation_spends_the_link(bac
     let session = Session::of(&confirming).await.unwrap().expect("not SQLite");
     let ready = ready_on(&confirming, &world.clock).await;
     let (on_confirming, _worker) = AccountFlows::new(
-        flow_stores(&ready, &confirming),
+        flow_stores(&ready, &confirming, &world.second_factors),
         world.credentials.clone(),
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),

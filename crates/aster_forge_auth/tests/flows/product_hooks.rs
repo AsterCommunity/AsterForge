@@ -91,9 +91,10 @@ impl AccountHooks for Hooks {
             }),
             FlowMail::AddressTaken(_)
             | FlowMail::PasswordChanged(_)
-            | FlowMail::SecondFactorRemoved(_)
             | FlowMail::AddressInUse(_)
             | FlowMail::EmailChanged(_) => serde_json::json!({}),
+            #[cfg(feature = "mfa")]
+            FlowMail::SecondFactorRemoved(_) => serde_json::json!({}),
             #[cfg(feature = "external")]
             FlowMail::SignInMethodAdded(_) => serde_json::json!({}),
             #[cfg(feature = "external")]
@@ -106,6 +107,7 @@ impl AccountHooks for Hooks {
                 "link": invitation.link().expose(),
                 "expires_at": invitation.expires_at().timestamp(),
             }),
+            #[cfg(feature = "mfa")]
             FlowMail::EmailCode(code) => serde_json::json!({
                 "code": code.code(),
                 "expires_at": code.expires_at().timestamp(),
@@ -115,9 +117,11 @@ impl AccountHooks for Hooks {
             FlowMail::Link(link) => template(link.flow()),
             FlowMail::AddressTaken(_) => template(MailFlow::AddressTaken),
             FlowMail::PasswordChanged(_) => PASSWORD_CHANGED,
+            #[cfg(feature = "mfa")]
             FlowMail::SecondFactorRemoved(_) => SECOND_FACTOR_REMOVED,
             FlowMail::AddressInUse(_) => MailTemplateCode::new("address_in_use"),
             FlowMail::EmailChanged(_) => MailTemplateCode::new("email_changed"),
+            #[cfg(feature = "mfa")]
             FlowMail::EmailCode(_) => MailTemplateCode::new("email_code"),
             #[cfg(feature = "external")]
             FlowMail::ExternalMailStep(_) => MailTemplateCode::new("external_mail_step"),
@@ -256,6 +260,7 @@ impl AccountHooks for Hooks {
     }
 
     /// Whether the account is in `email_codes`.
+    #[cfg(feature = "mfa")]
     fn email_code_factor_in(
         &self,
         _txn: &AuthTxn<'_, aster_forge_auth::stage::Flow>,
