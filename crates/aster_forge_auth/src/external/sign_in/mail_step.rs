@@ -23,6 +23,7 @@ use super::callback::PendingLink;
 use super::create::usernames;
 use super::start::BrowserProofs;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
+use crate::cookies::{Answered, CookieHeaders};
 use crate::external::store::flows::{FlowHash, FlowLifetime, PendingFlow};
 use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
 
@@ -172,10 +173,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     pub async fn request_email_verification(
         &self,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
+        cookies: CookieHeaders<'_>,
         email: &str,
         context: &H::Context,
     ) -> Result<MailStepRequest, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let Ok(address) = NormalizedEmail::parse(email) else {
             return Ok(MailStepRequest::InvalidAddress);
         };
@@ -215,7 +217,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
         address: &NormalizedEmail,
         context: &H::Context,
     ) -> Result<(bool, crate::external::store::ProviderId), Abort<H::Error>> {
@@ -303,7 +305,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
     ) -> Result<(PendingFlow, DateTime<Utc>), Abort<H::Error>> {
         let (step, cap) = (
             FlowLifetime::from_secs(STEP_SECS)?,
@@ -346,10 +348,33 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         secret: &str,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
+        cookies: CookieHeaders<'_>,
+        context: &H::Context,
+    ) -> Result<Answered<MailStepConfirmation>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
+        let flow_hash = FlowHash::of(link.as_str());
+        let answer = self.confirm(secret, &flow_hash, browser, context).await?;
+        // Signed in, or refused: the sign-in ended. "Sign in to link" goes on to the link page,
+        // and "paste it in the starting window" waits for the right browser.
+        let cookies = match answer {
+            MailStepConfirmation::SignedIn { .. } | MailStepConfirmation::Rejected(_) => {
+                self.cookie_of(&flow_hash, browser).await?
+            }
+            MailStepConfirmation::SignInToLink { .. }
+            | MailStepConfirmation::PasteInStartingWindow => Vec::new(),
+        };
+        Ok(Answered::new(answer, cookies))
+    }
+
+    /// [`Self::confirm_email_verification`]'s decision.
+    async fn confirm(
+        &self,
+        secret: &str,
+        flow_hash: &FlowHash,
+        browser: &BrowserProofs<'_>,
         context: &H::Context,
     ) -> Result<MailStepConfirmation, ExternalFlowError<H::Error>> {
-        let flow_hash = FlowHash::of(link.as_str());
+        let flow_hash = flow_hash.clone();
         let Some(found) = self.found_link(secret, &flow_hash).await? else {
             return Ok(MailStepConfirmation::PasteInStartingWindow);
         };
@@ -429,7 +454,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         found: &FoundLink,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
     ) -> Result<Option<(PendingFlow, NormalizedEmail)>, ExternalFlowError<H::Error>> {
         let Some(address) = found
             .target()
@@ -454,7 +479,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         found: &FoundLink,
         flow: &PendingFlow,
         address: &NormalizedEmail,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
         context: &H::Context,
     ) -> Result<MailStepConfirmation, Abort<H::Error>> {
         let hints = [
@@ -545,7 +570,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
     ) -> Result<bool, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
             if self

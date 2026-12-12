@@ -10,6 +10,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use super::policy::{AccountCreation, ProviderPolicy};
 use super::start::{LoginCallback, random_token};
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
+use crate::cookies::Answered;
 use crate::external::store::flows::{FlowHash, FlowLifetime, LoginFlow, PendingIdentity};
 use crate::external::store::identities::link::{ProfileSnapshot, SignIn};
 use crate::external::store::{ExternalIdentity, IdentityNamespace, IdentitySubject};
@@ -212,6 +213,25 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         callback: LoginCallback,
         profile: &ExternalAuthProfile,
         context: &H::Context,
+    ) -> Result<Answered<ExternalSignIn>, ExternalFlowError<H::Error>> {
+        let answer = self.decide(&callback.flow, profile, context).await?;
+        // Signed in, or refused: the sign-in ended, and its cookie with it. A pending flow (the
+        // link page, the mail step) still checks it.
+        let cookies = match answer {
+            ExternalSignIn::SignedIn { .. } | ExternalSignIn::Rejected(_) => callback.clear,
+            ExternalSignIn::SignInToLink { .. } | ExternalSignIn::VerificationRequired { .. } => {
+                Vec::new()
+            }
+        };
+        Ok(Answered::new(answer, cookies))
+    }
+
+    /// [`Self::finish_callback`]'s decision.
+    async fn decide(
+        &self,
+        flow: &LoginFlow,
+        profile: &ExternalAuthProfile,
+        context: &H::Context,
     ) -> Result<ExternalSignIn, ExternalFlowError<H::Error>> {
         let claims = Claims {
             namespace: IdentityNamespace::new(profile.identity_namespace.clone())?,
@@ -222,7 +242,6 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 .and_then(|email| NormalizedEmail::parse(email).ok()),
             profile,
         };
-        let flow = &callback.flow;
         if let Some(identity) = self
             .stores
             .identities

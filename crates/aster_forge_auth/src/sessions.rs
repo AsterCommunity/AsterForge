@@ -612,16 +612,20 @@ impl Sessions {
         cleanup::delete_expired(&self.db, &self.clock, limit).await
     }
 
-    /// The pending sign-in of `token` (the second request of a sign-in), read without a lock on
-    /// this store's connection, before the transaction that continues it
+    /// The pending sign-in the request's cookies carry (the second request of a sign-in: the
+    /// request's raw `Cookie` headers, `cookies`), read without a lock on this store's
+    /// connection, before the transaction that continues it
     /// ([`AccountStore::continue_sign_in`](crate::accounts::AccountStore::continue_sign_in)): look
-    /// up outside, lock first inside. `None` for an unknown token.
+    /// up outside, lock first inside. `None` when no cookie names a pending sign-in.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Database`].
-    pub async fn find_pending(&self, token: &str) -> Result<Option<PendingLookup>> {
-        Ok(pending::find(&self.db, token).await?)
+    pub async fn find_pending(
+        &self,
+        cookies: crate::cookies::CookieHeaders<'_>,
+    ) -> Result<Option<PendingLookup>> {
+        Ok(pending::find(&self.db, cookies).await?)
     }
 
     const fn tokens(&self) -> &SessionTokens {

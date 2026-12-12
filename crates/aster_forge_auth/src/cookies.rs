@@ -140,7 +140,7 @@ impl std::fmt::Debug for SetCookie {
 /// The request's raw `Cookie` header values, exactly as the request carries them and in its
 /// order (one value per header line; a browser sends one), read under the product's
 /// [`CookieTransport`]: over HTTPS only `__Host-` cookies count. Forge picks its own cookies of a
-/// kind from them and checks the **last** [`MAX_COOKIES_CHECKED`]: browsers send older cookies
+/// kind from them and checks the **last** eight: browsers send older cookies
 /// first (RFC 6265 §5.4), so the newest sign-in is always checked, however many older ones the
 /// browser still keeps. Reordering the values breaks that.
 #[derive(Clone, Copy, Debug)]
@@ -184,7 +184,7 @@ impl<'a> CookieHeaders<'a> {
 }
 
 /// The most cookies of one kind a step checks: the last ones of the request.
-pub const MAX_COOKIES_CHECKED: usize = 8;
+pub(crate) const MAX_COOKIES_CHECKED: usize = 8;
 
 /// A kind of cookie: its name base and lifetime. Each domain defines its kinds next to the
 /// mechanism they serve.

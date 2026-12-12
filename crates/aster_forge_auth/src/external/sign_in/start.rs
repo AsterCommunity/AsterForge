@@ -4,6 +4,7 @@
 use std::time::Duration;
 
 use crate::AuthConnection;
+use crate::cookies::{Answered, CookieHeaders, CookieIntent, CookieKind, FoundCookie};
 use crate::stage::Flow;
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use rand::RngExt as _;
@@ -24,7 +25,7 @@ pub(super) const LOGIN_FLOW_SECS: u32 = 600;
 /// link and the link page check the same cookie: 70 minutes.
 const BROWSER_PROOF_SECS: u32 = LOGIN_FLOW_SECS.saturating_add(super::mail_step::STEP_CAP_SECS);
 
-/// [`LoginStart::cookie_max_age`].
+/// How long the external sign-in cookie lives (`EXTERNAL_SIGN_IN`).
 pub(super) const COOKIE_MAX_AGE: Duration = Duration::from_secs(widen(BROWSER_PROOF_SECS));
 
 /// `secs` as a `u64`, in a constant (`u64::from` is not `const`; u32 to u64 loses nothing).
@@ -32,72 +33,42 @@ const fn widen(secs: u32) -> u64 {
     secs as u64
 }
 
-/// The most browser cookies a step is checked against: the last ones the product passes. A
-/// browser with several sign-ins started keeps one cookie each, so the product names each
-/// sign-in's cookie apart (a suffix per flow); with one fixed name, a second start overwrites
-/// the first, whose callback is then refused.
-pub const MAX_BROWSER_PROOFS: usize = 8;
+/// The external sign-in's browser cookie: one per sign-in started, living
+/// [`COOKIE_MAX_AGE`].
+pub(super) const EXTERNAL_SIGN_IN: CookieKind = CookieKind::new("external-sign-in", COOKIE_MAX_AGE);
 
-/// A started sign-in: send the browser to `authorization_url`, with `browser_secret` in a new
-/// `HttpOnly`, `SameSite=Lax`, `__Host-` cookie that lives `cookie_max_age`. On plain HTTP the
-/// cookie can't carry the `__Host-` prefix, and loses its guarantee (no subdomain or other path
-/// can set it): a development setup only. `Debug` hides the secret.
+/// A started sign-in: send the browser to `authorization_url`, with the cookie
+/// [`ExternalFlows::start_login`] answered with ([`Answered::cookies`]), which only this browser
+/// carries back.
+#[derive(Debug)]
 pub struct LoginStart {
     /// Where to send the browser.
     pub authorization_url: String,
-    /// The cookie's value: only this browser continues the sign-in.
-    pub browser_secret: String,
-    /// The cookie's `Max-Age`, the one lifetime to give it: it covers every step that checks the
-    /// cookie, the callback (the login flow waits 10 minutes for it) and the pending sign-in after
-    /// it (the mail step, its mailed link and the link page, at most 60 minutes after the
-    /// callback): 70 minutes. Forge bounds the sign-in itself, so a cookie that outlives it
-    /// continues nothing; a shorter one fails the later steps.
-    pub cookie_max_age: Duration,
 }
 
-impl std::fmt::Debug for LoginStart {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("LoginStart")
-            .field("cookie_max_age", &self.cookie_max_age)
-            .finish_non_exhaustive()
-    }
-}
-
-/// The browser's sign-in cookie values, of which the last [`MAX_BROWSER_PROOFS`] are checked (the
-/// earlier ones are ignored).
-///
-/// Pass them in the order of the request's `Cookie` header: browsers send older cookies first
-/// (RFC 6265 §5.4), so the newest sign-in is always among those checked, however many older
-/// sign-in cookies the browser still keeps. Clear a sign-in's cookie once it ended (signed in,
-/// refused, or "start again") where the product can name it, as one named after the sign-in's
-/// `state` can be at its callback; any other expires after [`LoginStart::cookie_max_age`].
-#[derive(Clone, Copy)]
-pub struct BrowserProofs<'a>(&'a [&'a str]);
+/// The external sign-in cookies a request carried, the last eight in the request's order: one per
+/// sign-in the browser started.
+pub(super) struct BrowserProofs<'a>(Vec<FoundCookie<'a>>);
 
 impl<'a> BrowserProofs<'a> {
-    /// The cookie values the request carried, in its `Cookie` header's order.
-    #[must_use]
-    pub const fn new(values: &'a [&'a str]) -> Self {
-        Self(values)
+    /// The external sign-in cookies of `cookies`.
+    pub(super) fn read(cookies: CookieHeaders<'a>) -> Self {
+        Self(cookies.of(EXTERNAL_SIGN_IN))
     }
 
-    /// The bindings of the last [`MAX_BROWSER_PROOFS`] values: the newest cookies.
-    pub(super) fn bindings(self) -> impl Iterator<Item = BrowserBinding> + 'a {
-        let older = self.0.len().saturating_sub(MAX_BROWSER_PROOFS);
+    /// Each cookie's binding, in order.
+    pub(super) fn bindings(&self) -> impl Iterator<Item = BrowserBinding> + '_ {
+        self.0.iter().map(|found| BrowserBinding::of(found.value()))
+    }
+
+    /// The intent that clears the cookie bound to `binding`, when the request carried it: a
+    /// sign-in ended (signed in, refused or spent), and its cookie is of no more use.
+    pub(super) fn clear_of(&self, binding: &BrowserBinding) -> Vec<CookieIntent> {
         self.0
             .iter()
-            .skip(older)
-            .map(|value| BrowserBinding::of(value))
-    }
-}
-
-impl std::fmt::Debug for BrowserProofs<'_> {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("BrowserProofs")
-            .field("count", &self.0.len())
-            .finish()
+            .filter(|found| BrowserBinding::of(found.value()) == *binding)
+            .map(FoundCookie::clear)
+            .collect()
     }
 }
 
@@ -107,6 +78,9 @@ impl std::fmt::Debug for BrowserProofs<'_> {
 #[derive(Debug)]
 pub struct LoginCallback {
     pub(super) flow: LoginFlow,
+    /// The intents that clear the cookie the callback was taken with, for an answer that ends the
+    /// sign-in.
+    pub(super) clear: Vec<CookieIntent>,
 }
 
 impl LoginCallback {
@@ -138,7 +112,8 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     /// Starts a sign-in through `provider` with `driver`: the authorization URL for
     /// `redirect_uri`, the login flow (the state's hash, the browser's binding, the nonce and
     /// PKCE verifier, `return_path`, already normalized by the product) for 10 minutes, and the
-    /// browser cookie's lifetime ([`LoginStart::cookie_max_age`]).
+    /// browser cookie that binds the sign-in to this browser (`__Host-`, 70 minutes: the callback
+    /// and every pending step after it), in [`Answered::cookies`].
     ///
     /// # Errors
     ///
@@ -149,7 +124,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         driver: &dyn ExternalAuthProviderDriver,
         redirect_uri: &str,
         return_path: &str,
-    ) -> Result<LoginStart, ExternalFlowError<H::Error>> {
+    ) -> Result<Answered<LoginStart>, ExternalFlowError<H::Error>> {
         let started = driver.start_authorization(provider, redirect_uri).await?;
         let browser_secret = random_token();
         let (state, binding) = (
@@ -181,16 +156,18 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             |error: &ExternalFlowError<H::Error>| error.is_retryable(|_| false),
         )
         .await?;
-        Ok(LoginStart {
-            authorization_url: started.authorization_url,
-            browser_secret,
-            cookie_max_age: COOKIE_MAX_AGE,
-        })
+        let cookie = EXTERNAL_SIGN_IN.set(&random_suffix(), &browser_secret);
+        Ok(Answered::new(
+            LoginStart {
+                authorization_url: started.authorization_url,
+            },
+            vec![cookie],
+        ))
     }
 
-    /// Takes the callback of `state` in the browser that started it (one of `browser`'s
-    /// cookies): consumes its login flow, once. `None` for an unknown, used or expired flow, or
-    /// another browser's: "start again".
+    /// Takes the callback of `state` in the browser that started it (one of its sign-in cookies
+    /// among `cookies`, the request's `Cookie` headers): consumes its login flow, once. `None` for
+    /// an unknown, used or expired flow, or another browser's: "start again".
     ///
     /// # Errors
     ///
@@ -198,8 +175,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     pub async fn begin_callback(
         &self,
         state: &str,
-        browser: BrowserProofs<'_>,
+        cookies: CookieHeaders<'_>,
     ) -> Result<Option<LoginCallback>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let state = StateHash::of(state);
         let flows = &self.stores.flows;
         let found = with_transaction_retrying(
@@ -220,8 +198,18 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             |error: &ExternalFlowError<H::Error>| error.is_retryable(|_| false),
         )
         .await?;
-        Ok(found.map(|flow| LoginCallback { flow }))
+        Ok(found.map(|flow| LoginCallback {
+            clear: browser.clear_of(flow.binding()),
+            flow,
+        }))
     }
+}
+
+/// A random 64-bit cookie name suffix, as lowercase hex: one cookie per sign-in.
+fn random_suffix() -> String {
+    let mut bytes = [0_u8; 8];
+    rand::rng().fill(&mut bytes);
+    aster_forge_crypto::bytes_to_hex(&bytes)
 }
 
 /// A random 256-bit token, as lowercase hex: a browser secret or a pending flow's token.

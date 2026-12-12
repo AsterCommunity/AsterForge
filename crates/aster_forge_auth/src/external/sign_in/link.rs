@@ -12,6 +12,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use super::callback::PendingLink;
 use super::start::BrowserProofs;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
+use crate::cookies::{Answered, CookieHeaders, CookieIntent};
 use crate::external::store::ProviderId;
 use crate::external::store::flows::{FlowHash, PendingFlow};
 use crate::external::store::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot};
@@ -119,8 +120,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         by: &SessionProof,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
+        cookies: CookieHeaders<'_>,
     ) -> Result<Option<LinkDescription>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
         let accounts = self.accounts.account_store();
         let hooks = self.accounts.hooks();
@@ -184,9 +186,10 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         by: &SessionProof,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
+        cookies: CookieHeaders<'_>,
         context: &H::Context,
-    ) -> Result<LinkCompletion, ExternalFlowError<H::Error>> {
+    ) -> Result<Answered<LinkCompletion>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
         let hooks = self.accounts.hooks();
         let linked = with_transaction_retrying(
@@ -199,18 +202,26 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             },
         )
         .await;
-        match linked {
+        let answer = match linked {
             Ok(LinkCompletion::Linked) => {
                 self.accounts.mail_wakeup().notify();
-                Ok(LinkCompletion::Linked)
+                LinkCompletion::Linked
             }
-            Ok(answer) => Ok(answer),
+            Ok(answer) => answer,
             Err(Abort::NotLinked(NotLinked::Expired)) => {
-                self.already_linked(by, &flow_hash, browser).await
+                self.already_linked(by, &flow_hash, browser).await?
             }
-            Err(Abort::NotLinked(why)) => Ok(LinkCompletion::NotLinked(why)),
-            Err(Abort::Failed(error)) => Err(error),
-        }
+            Err(Abort::NotLinked(why)) => LinkCompletion::NotLinked(why),
+            Err(Abort::Failed(error)) => return Err(error),
+        };
+        // The sign-in ends with every answer but "sign in again" (the session, not the flow).
+        let cookies = match answer {
+            LinkCompletion::SignInAgain => Vec::new(),
+            LinkCompletion::Linked
+            | LinkCompletion::AlreadyLinked
+            | LinkCompletion::NotLinked(_) => self.cookie_of(&flow_hash, browser).await?,
+        };
+        Ok(Answered::new(answer, cookies))
     }
 
     /// The link's transaction.
@@ -219,7 +230,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         auth: AuthTxn<'_, Open, NoAccount>,
         by: &SessionProof,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
         context: &H::Context,
     ) -> Result<LinkCompletion, Abort<H::Error>> {
         let SessionLock::Held(held) = self
@@ -302,7 +313,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         by: &SessionProof,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
     ) -> Result<LinkCompletion, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
             if let Some(flow) = self.stores.flows.find_pending(flow_hash, &binding).await? {
@@ -331,8 +342,9 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     pub async fn decline_link(
         &self,
         link: &PendingLink,
-        browser: BrowserProofs<'_>,
-    ) -> Result<(), ExternalFlowError<H::Error>> {
+        cookies: CookieHeaders<'_>,
+    ) -> Result<Answered<()>, ExternalFlowError<H::Error>> {
+        let browser = &BrowserProofs::read(cookies);
         let flow_hash = FlowHash::of(link.as_str());
         let hooks = self.accounts.hooks();
         with_transaction_retrying(
@@ -350,7 +362,32 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 error.is_retryable(|hook| hooks.is_retryable(hook))
             },
         )
-        .await
+        .await?;
+        Ok(Answered::new(
+            (),
+            self.cookie_of(&flow_hash, browser).await?,
+        ))
+    }
+
+    /// The intents that clear the cookie of `browser` bound to the pending flow `flow_hash`, live
+    /// or spent (a plain read after the step): the sign-in ended.
+    pub(super) async fn cookie_of(
+        &self,
+        flow_hash: &FlowHash,
+        browser: &BrowserProofs<'_>,
+    ) -> Result<Vec<CookieIntent>, ExternalFlowError<H::Error>> {
+        for binding in browser.bindings() {
+            if self
+                .stores
+                .flows
+                .find_pending(flow_hash, &binding)
+                .await?
+                .is_some()
+            {
+                return Ok(browser.clear_of(&binding));
+            }
+        }
+        Ok(Vec::new())
     }
 
     /// The live flow `flow_hash` in one of `browser`'s cookies, locked.
@@ -358,7 +395,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         &self,
         auth: &AuthTxn<'_, Flow, S>,
         flow_hash: &FlowHash,
-        browser: BrowserProofs<'_>,
+        browser: &BrowserProofs<'_>,
     ) -> Result<Option<PendingFlow>, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
             if let Some(flow) = self

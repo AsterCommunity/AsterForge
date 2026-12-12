@@ -39,7 +39,7 @@ pub use callback::{ExternalRejection, ExternalSignIn, PendingLink, SignedInHow};
 pub use link::{LinkCompletion, LinkDescription, NotLinked};
 pub use mail_step::{EXTERNAL_MAIL_STEP, MailStepConfirmation, MailStepRejection, MailStepRequest};
 pub use policy::{AccountCreation, ProviderPolicy};
-pub use start::{BrowserProofs, LoginCallback, LoginStart, MAX_BROWSER_PROOFS};
+pub use start::{LoginCallback, LoginStart};
 
 /// The product's part of the external sign-in, beside its account hooks (one implementation).
 /// Like every async hook, it can be written as an `async fn` in the product's impl.

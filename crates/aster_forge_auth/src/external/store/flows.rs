@@ -98,6 +98,11 @@ impl LoginFlow {
         self.expires_at
     }
 
+    /// The binding of the browser that started it.
+    pub(crate) const fn binding(&self) -> &BrowserBinding {
+        &self.binding
+    }
+
     pub(crate) fn nonce(&self) -> Option<&str> {
         self.nonce.as_deref()
     }
