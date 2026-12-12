@@ -56,7 +56,6 @@ impl MailOutboxRetention for MailOutboxStore {
             .collect();
         delete_in_batches::<Entity>(
             &self.db,
-            Column::Id,
             &[Column::Id],
             || {
                 Condition::all()

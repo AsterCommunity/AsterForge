@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sea_orm::{
-    ColumnTrait, Condition, DatabaseConnection, EntityTrait, PrimaryKeyTrait, QueryFilter,
-    QueryOrder, QuerySelect,
+    Condition, DatabaseConnection, EntityTrait, PrimaryKeyTrait, QueryFilter, QueryOrder,
+    QuerySelect,
 };
 
 use crate::DbError;
@@ -32,24 +32,24 @@ pub fn cutoff(now: DateTime<Utc>, retention: Duration) -> Option<DateTime<Utc>> 
 }
 
 /// Deletes up to `limit` rows of `E` that match `expired`, oldest first (`oldest_first`, the
-/// columns the rows are ordered by, ascending), and returns how many it deleted.
+/// columns the rows are ordered by, ascending), and returns how many it deleted. Any primary key
+/// works: the rows go by their keys, read by [`KeyOrdered`].
 ///
-/// The rows go in batches of at most [`DELETE_BATCH`], one transaction each: a batch reads the
-/// keys (`id`) of its oldest matching rows, then deletes them through [`KeyOrdered`] (#543), one
-/// key at a time in key order, skipping a row another transaction holds (`SKIP LOCKED`, left for
-/// the next call) and deleting only a row that still matches `expired` under its lock. The call
-/// ends when a batch reads fewer rows than it asked for (none left), when a batch deletes nothing
-/// (another cleanup holds it whole: reading it again would only spend the budget), or when the
-/// budget is spent. So it never waits for another transaction on `PostgreSQL` or `MySQL` and
-/// never locks a range; on `SQLite` each batch begins with `BEGIN IMMEDIATE` and waits for the
-/// writer lock like any other write.
+/// The rows go in batches of at most [`DELETE_BATCH`], one transaction each: [`KeyOrdered`] (#543)
+/// reads the keys of the batch's oldest matching rows, then deletes them one key at a time in key
+/// order, skipping a row another transaction holds (`SKIP LOCKED`, left for the next call) and
+/// deleting only a row that still matches `expired` under its lock. The call ends at a batch that
+/// deleted nothing (none left, or every row of it held: they wait for the next call) or when the
+/// budget is spent. A batch with a held row goes on to the next, which reads past it, so one
+/// held row doesn't stop the rest; the cost is one last batch that finds nothing. So it never waits for another transaction on `PostgreSQL` or
+/// `MySQL` and never locks a range; on `SQLite` each batch begins with `BEGIN IMMEDIATE` and
+/// waits for the writer lock like any other write.
 ///
 /// # Errors
 ///
 /// [`DbError`] when a statement fails; batches committed before it stay deleted.
 pub async fn delete_in_batches<E>(
     db: &DatabaseConnection,
-    id: E::Column,
     oldest_first: &[E::Column],
     expired: impl Fn() -> Condition + Send + Sync,
     limit: NonZeroU32,
@@ -62,33 +62,23 @@ where
     let mut left = limit.get();
     while left > 0 {
         let batch = left.min(DELETE_BATCH);
-        let (read, removed) = with_transaction(db, async |txn| -> Result<(u32, u64), DbError> {
-            let mut select = E::find()
-                .select_only()
-                .column(id)
-                .filter(expired())
-                .limit(u64::from(batch));
+        let removed = with_transaction(db, async |txn| -> Result<u64, DbError> {
+            let mut matching = E::find().filter(expired()).limit(u64::from(batch));
             for column in oldest_first {
-                select = select.order_by_asc(*column);
+                matching = matching.order_by_asc(*column);
             }
-            let ids: Vec<i64> = select.into_tuple().all(txn).await?;
-            if ids.is_empty() {
-                return Ok((0, 0));
-            }
-            let read = u32::try_from(ids.len()).unwrap_or(batch);
-            let removed = KeyOrdered::rows(E::find().filter(id.is_in(ids)))
+            Ok(KeyOrdered::rows(matching)
                 .skip_locked()
                 .recheck(expired())
                 .delete(txn)
-                .await?;
-            Ok((read, removed))
+                .await?)
         })
         .await?;
         deleted = deleted.saturating_add(removed);
-        if read < batch || removed == 0 {
+        if removed == 0 {
             break;
         }
-        left = left.saturating_sub(read);
+        left = left.saturating_sub(u32::try_from(removed).unwrap_or(batch));
     }
     Ok(deleted)
 }

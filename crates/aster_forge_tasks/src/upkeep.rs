@@ -149,14 +149,13 @@ impl<R: Send + Sync + 'static> UpkeepSettings<R> {
         Run: Fn() -> BoxFuture<'static, ScheduledRunOutcome> + Send + Sync + 'static,
     {
         let settings = self.clone();
-        let unreadable = Arc::clone(&self.interval_unreadable);
         ScheduledTask {
             name,
             display_name,
             interval: move || {
                 let interval = match settings.interval.read(&*settings.config) {
                     Ok(interval) => {
-                        if unreadable.recovered() == Recovery::RunEnded {
+                        if settings.interval_unreadable.recovered() == Recovery::RunEnded {
                             aster_forge_logging::info!(
                                 key = settings.interval.key(),
                                 "the upkeep interval reads again"
@@ -165,7 +164,7 @@ impl<R: Send + Sync + 'static> UpkeepSettings<R> {
                         interval
                     }
                     Err(error) => {
-                        if unreadable.failed() == FailureRun::Started {
+                        if settings.interval_unreadable.failed() == FailureRun::Started {
                             aster_forge_logging::warn!(
                                 key = settings.interval.key(),
                                 error = &error as &dyn std::error::Error,

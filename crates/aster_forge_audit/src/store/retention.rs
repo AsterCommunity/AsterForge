@@ -51,7 +51,6 @@ impl AuditLogRetention for AuditLogStore {
         };
         delete_in_batches::<Entity>(
             &self.db,
-            Column::Id,
             &[Column::CreatedAt, Column::Id],
             || Condition::all().add(Column::CreatedAt.lt(cutoff)),
             limit,

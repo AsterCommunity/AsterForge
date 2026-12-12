@@ -72,14 +72,8 @@ impl ScheduledTaskDbStore {
                 .add(Column::Namespace.eq(namespace.as_str()))
                 .add(Column::FinishedAt.lt(cutoff))
         };
-        delete_in_batches::<Entity>(
-            &self.db,
-            Column::Id,
-            &[Column::FinishedAt, Column::Id],
-            expired,
-            limit,
-        )
-        .await
-        .map_err(ScheduledTaskStoreError::from)
+        delete_in_batches::<Entity>(&self.db, &[Column::FinishedAt, Column::Id], expired, limit)
+            .await
+            .map_err(ScheduledTaskStoreError::from)
     }
 }
