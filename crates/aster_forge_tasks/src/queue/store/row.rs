@@ -4,13 +4,40 @@
 use aster_forge_db::is_row_decode_failure;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
-use sea_orm::{DbErr, FromQueryResult, QueryResult};
+use sea_orm::{
+    ColumnTrait as _, DbErr, DeleteMany, EntityTrait as _, FromQueryResult, QueryFilter as _,
+    QueryResult, UpdateMany,
+};
 
 use super::TaskStoreError;
-use super::entity::task::{Column, Model};
+use super::entity::task::{Column, Entity, Model};
 use super::quarantine::Quarantine;
 use crate::queue::lease::MAX_LEASE_SECS;
 use crate::{ProcessingToken, TaskFailureRetry, TaskPhase, TaskSetAside, TaskState, TaskStatus};
+
+/// The `UPDATE` of the one task row `id`, by its full primary key, to which a caller adds its
+/// columns. #543's one-row exemption: every caller runs it in its transaction on the row its own
+/// read locked first (the change's `one_for_update`, the walk's locking read, the reconcile's
+/// `one_for_update_skip_locked`), so it locks no other row.
+pub(super) fn update_locked(id: i64) -> UpdateMany<Entity> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one task row by its full primary key, under the row lock the caller's locking read took"
+    )]
+    let update = Entity::update_many();
+    update.filter(Column::Id.eq(id))
+}
+
+/// The `DELETE` of the one task row `id`, by its full primary key. #543's one-row exemption, as
+/// [`update_locked`]: the change that purges it holds the row's lock.
+pub(super) fn delete_locked(id: i64) -> DeleteMany<Entity> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one task row by its full primary key, under the row lock the change's locking read took"
+    )]
+    let delete = Entity::delete_many();
+    delete.filter(Column::Id.eq(id))
+}
 
 /// A task row as read, with the lifecycle state its columns hold.
 #[derive(Clone, Debug, PartialEq, Eq)]
