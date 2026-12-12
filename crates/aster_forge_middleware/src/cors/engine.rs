@@ -20,7 +20,6 @@ pub(crate) enum CorsDecision {
 pub(crate) fn evaluate(
     method: &str,
     headers: &HeaderMap,
-    request_origin: Option<&str>,
     policy: &RuntimeCorsPolicy,
     config: &CorsSettings,
 ) -> Result<CorsDecision, CorsMiddlewareError> {
@@ -57,7 +56,9 @@ pub(crate) fn evaluate(
             "invalid Origin header",
         )
     })?;
-    if request_origin == Some(origin.as_str()) {
+    // The product's own pages pass without a policy match: one of its configured public
+    // origins, never a comparison with the request's `Host`, which the client chooses.
+    if policy.public_origins.contains(&origin) {
         return Ok(CorsDecision::Pass);
     }
     if !policy.allows_origin(&origin) {
