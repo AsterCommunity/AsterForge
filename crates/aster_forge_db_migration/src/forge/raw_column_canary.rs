@@ -50,7 +50,7 @@ fn every_raw_column_type_is_refused() {
 }
 
 #[test]
-fn every_schema_shorthand_is_refused() {
+fn every_short_text_shorthand_is_refused() {
     #[expect(
         clippy::disallowed_methods,
         reason = "canary: the entry must stay valid"
@@ -111,6 +111,10 @@ fn every_schema_shorthand_is_refused() {
         reason = "canary: the entry must stay valid"
     )]
     let _string_uniq = schema::string_uniq(Alias::new("canary"));
+}
+
+#[test]
+fn every_large_text_shorthand_is_refused() {
     #[expect(
         clippy::disallowed_methods,
         reason = "canary: the entry must stay valid"
