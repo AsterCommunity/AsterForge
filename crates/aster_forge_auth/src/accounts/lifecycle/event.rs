@@ -80,7 +80,7 @@ pub enum SessionOrigin {
 /// (`AccountHooks::may_administer_in`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Permission {
-    /// The change may be made.
+    /// The request (a creation, a change, a deletion, a name's release) may be made.
     Allowed,
     /// The product refuses it: the refusal is audited.
     Refused,

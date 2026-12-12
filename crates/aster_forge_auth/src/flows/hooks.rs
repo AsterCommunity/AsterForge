@@ -13,7 +13,7 @@ use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
 use crate::stage::Account as AccountStage;
 use crate::stage::Identity as IdentityStage;
 use crate::verification::LinkSecret;
-use crate::{AccountId, AccountPublicId, AuthTxn};
+use crate::{AccountId, AuthTxn};
 use aster_forge_db::transaction::TransactionRef;
 
 /// The flow a deferred request runs.
@@ -429,16 +429,6 @@ impl AuditedAccount<'_> {
         match self {
             Self::Live(account) => Some(account.id()),
             Self::Deleted(account) => Some(account.id()),
-            Self::NotCreated(_) => None,
-        }
-    }
-
-    /// The public id; `None` for [`Self::NotCreated`].
-    #[must_use]
-    pub const fn public_id(&self) -> Option<AccountPublicId> {
-        match self {
-            Self::Live(account) => Some(account.public_id()),
-            Self::Deleted(account) => Some(account.public_id()),
             Self::NotCreated(_) => None,
         }
     }

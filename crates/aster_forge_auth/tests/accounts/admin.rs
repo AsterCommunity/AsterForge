@@ -1,6 +1,6 @@
 //! `lock_for_admin` and `lock_deleted`: who acts on whom, and the lock a purge takes.
 
-use aster_forge_auth::accounts::{AdminActor, DeletedLock};
+use aster_forge_auth::accounts::DeletedLock;
 use aster_forge_auth::sessions::{Actor, AdminLock};
 #[cfg(feature = "database-container-tests")]
 pub(super) use waits::{
@@ -18,11 +18,7 @@ use super::*;
 /// What [`AccountStore::lock_for_admin`] found, outside the transaction.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Admin {
-    Held {
-        target: Account,
-        actor: AdminActor,
-        witness: AccountId,
-    },
+    Held { target: Account, witness: AccountId },
     SignInAgain,
     NotFound,
 }
@@ -50,7 +46,6 @@ pub(super) async fn administer_with(
             match store.lock_for_admin(auth, by, target, recency).await? {
                 AdminLock::Held(held) => Admin::Held {
                     target: held.target().clone(),
-                    actor: held.actor(),
                     witness: held.auth().account(),
                 },
                 AdminLock::SignInAgain => Admin::SignInAgain,
@@ -74,22 +69,22 @@ pub(super) async fn an_administrator_is_judged_and_the_target_held(backend: Back
     let session = session_of(&db, &alice, T0).await;
     let bobs = session_of(&db, &bob, T0).await;
     let by_alice = Actor::Session(&session);
-    let held = |target: &Account, actor| Admin::Held {
+    // Who acts is what the product's hook is told: `admin_asked` in the flows' tests.
+    let held = |target: &Account| Admin::Held {
         target: target.clone(),
-        actor,
         witness: target.id(),
     };
     assert_eq!(
         administer(&db, &store, &by_alice, bob.id()).await,
-        held(&bob, AdminActor::Account(alice.id()))
+        held(&bob)
     );
     assert_eq!(
         administer(&db, &store, &Actor::Offline, bob.id()).await,
-        held(&bob, AdminActor::Offline)
+        held(&bob)
     );
     assert_eq!(
         administer(&db, &store, &by_alice, alice.id()).await,
-        held(&alice, AdminActor::Account(alice.id())),
+        held(&alice),
         "oneself, locked once"
     );
     let unknown = AccountId::new(bob.id().get() + 100);
@@ -254,7 +249,6 @@ pub(super) async fn administrators_lock_in_ascending_id_order(backend: Backend) 
         acting.await.expect("task"),
         Admin::Held {
             target: alice.clone(),
-            actor: AdminActor::Account(bob.id()),
             witness: alice.id(),
         }
     );
@@ -358,10 +352,7 @@ pub(super) async fn an_administrator_may_need_a_recent_sign_in(backend: Backend)
     );
     assert!(matches!(
         administer_with(&db, &store, &Actor::Offline, bob.id(), Recency::Recent).await,
-        Admin::Held {
-            actor: AdminActor::Offline,
-            ..
-        }
+        Admin::Held { .. }
     ));
     close(database, db).await;
 }

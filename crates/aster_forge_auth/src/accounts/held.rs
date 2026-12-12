@@ -98,7 +98,9 @@ pub enum Created<'t> {
     /// product asked, or it may no longer sign in. Nothing was written.
     SignInAgain,
     /// The product's `AccountHooks::may_administer_in` refused it (`AdminRequest::Create`):
-    /// audited, nothing else written (the name not claimed).
+    /// audited, nothing else written (the name not claimed). The audit is in the transaction:
+    /// commit it, then answer the refusal (`403`); returning an error from the transaction
+    /// instead rolls the audit back.
     Refused,
 }
 
@@ -191,13 +193,6 @@ impl AdminActor {
             Self::Offline => None,
         }
     }
-
-    pub(crate) const fn of(account: Option<AccountId>) -> Self {
-        match account {
-            Some(id) => Self::Account(id),
-            None => Self::Offline,
-        }
-    }
 }
 
 /// An administrative lock at stage `S` of the lock order: the target account held (the witness
@@ -237,13 +232,6 @@ impl<'t, S> AdminHeld<'t, S> {
     #[must_use]
     pub const fn target(&self) -> &Account {
         self.target.account()
-    }
-
-    /// Who acts: the acting account, still locked (read its profile, its role, by this id in the
-    /// same transaction), or the command line.
-    #[must_use]
-    pub const fn actor(&self) -> AdminActor {
-        self.actor
     }
 
     /// The witness, holding the target, for the stores of this stage and the product's own SQL
@@ -367,8 +355,7 @@ impl<'t> DeletedAdminHeld<'t> {
     }
 
     /// Who acts: the acting account, still locked, or the command line.
-    #[must_use]
-    pub const fn actor(&self) -> AdminActor {
+    pub(crate) const fn actor(&self) -> AdminActor {
         self.actor
     }
 

@@ -38,7 +38,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///    ([`AdminRequest::Create`]): who may create accounts is the product's rule (the
     ///    administrator's role, say). A refusal is [`Created::Refused`], audited
     ///    ([`AccountEvent::AdministrationRefused`] with [`AdminAction::Create`], naming
-    ///    [`AuditedAccount::NotCreated`]); nothing else is written, the name not claimed.
+    ///    [`AuditedAccount::NotCreated`]); nothing else is written, the name not claimed. The
+    ///    audit survives only if the product commits the transaction: commit, then answer the
+    ///    refusal (`403`), as for an administrator's refused change.
     /// 4. The username is claimed and the account inserted, without a read first:
     ///    [`Created::UsernameTaken`], [`Created::EmailTaken`].
     /// 5. The creation is audited ([`AccountEvent::Administered`] with [`AdminAction::Create`],

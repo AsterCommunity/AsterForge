@@ -1,6 +1,7 @@
 //! The audit events of the account flows and the administrative actions they name.
 
-/// Which administrative change, for the audit ([`AccountEvent::Administered`]).
+/// Which administrative request (a creation, a change, a deletion, a name's release), for the
+/// audit ([`AccountEvent::Administered`], [`AccountEvent::AdministrationRefused`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AdminAction {
     /// The account's creation (`AccountFlows::create_account_in`).

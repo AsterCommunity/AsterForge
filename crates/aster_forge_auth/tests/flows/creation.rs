@@ -142,6 +142,11 @@ async fn the_command_line_creates_an_assumed_account(backend: Backend) {
         panic!("carol is new");
     };
     assert!(locked, "the returned lock names the new account");
+    assert_eq!(
+        *world.hooks.0.admin_asked.lock().expect("asked"),
+        [(AdminActor::Offline, AdminAction::Create)],
+        "the command line's creation asks the product too"
+    );
     assert_eq!(carol.status(), AccountStatus::Active);
     assert_eq!(carol.standing(), EmailStanding::Assumed);
     assert_eq!(carol.registration_expires_at(), None);
@@ -359,10 +364,34 @@ async fn the_product_decides_who_may_create(backend: Backend) {
         admin_audits(&world).await,
         [(AccountEvent::AdministrationRefused(AdminAction::Create), 9)]
     );
+    // The command line is refused alike: audited with no actor and no account id.
+    let offline = create(
+        &world,
+        &flows,
+        &Actor::Offline,
+        Recency::Any,
+        "dave",
+        "dave@example.com",
+        false,
+    )
+    .await
+    .expect("answered");
+    assert!(matches!(offline, Made::Refused), "{offline:?}");
     assert_eq!(
-        refused_entity(&world).await,
-        (None, Some("carol".to_owned())),
-        "named by its username, no account id"
+        admin_audits(&world).await,
+        [
+            (AccountEvent::AdministrationRefused(AdminAction::Create), 9),
+            (AccountEvent::AdministrationRefused(AdminAction::Create), 0),
+        ],
+        "the audit row's user: the actor, else none (0)"
+    );
+    assert_eq!(
+        refused_entities(&world).await,
+        [
+            (None, Some("carol".to_owned())),
+            (None, Some("dave".to_owned())),
+        ],
+        "named by the username asked for, no account id"
     );
     world.hooks.0.refuse_admin.store(false, Ordering::SeqCst);
     let made = create(
@@ -381,25 +410,29 @@ async fn the_product_decides_who_may_create(backend: Backend) {
     database.cleanup().await;
 }
 
-/// The entity of the refused creation's audit row: its id and its name.
-async fn refused_entity(world: &World) -> (Option<i64>, Option<String>) {
-    let row = world
+/// The entities of the refused creations' audit rows, in order: their ids and names.
+async fn refused_entities(world: &World) -> Vec<(Option<i64>, Option<String>)> {
+    world
         .db
-        .query_one_raw(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             world.db.get_database_backend(),
             format!(
-                "SELECT entity_id, entity_name FROM aster_forge_audit_logs WHERE action = '{}'",
+                "SELECT entity_id, entity_name FROM aster_forge_audit_logs WHERE action = '{}' \
+                 ORDER BY id",
                 AccountEvent::AdministrationRefused(AdminAction::Create).as_str()
             ),
         ))
         .await
         .expect("query")
-        .expect("the refusal's row");
-    (
-        row.try_get_by_index::<Option<i64>>(0).expect("entity id"),
-        row.try_get_by_index::<Option<String>>(1)
-            .expect("entity name"),
-    )
+        .into_iter()
+        .map(|row| {
+            (
+                row.try_get_by_index::<Option<i64>>(0).expect("entity id"),
+                row.try_get_by_index::<Option<String>>(1)
+                    .expect("entity name"),
+            )
+        })
+        .collect()
 }
 
 /// While password sign-in is off there is no local creation, as there is no registration:

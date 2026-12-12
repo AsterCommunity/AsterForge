@@ -31,7 +31,7 @@ enum Judged<T> {
     /// `target` is `None` when it is not there; `locked_at` is `None` when neither account was.
     Locked {
         target: Option<T>,
-        actor: Option<AccountId>,
+        actor: AdminActor,
         locked_at: Option<DateTime<Utc>>,
     },
 }
@@ -107,7 +107,7 @@ impl AccountStore {
                 locked_at: Some(locked_at),
             } => AdminLock::Held(AdminHeld::new(
                 Held::new(auth.account_locked(target), account, locked_at),
-                AdminActor::of(actor),
+                actor,
             )),
             Judged::Locked { .. } => AdminLock::NotFound,
         })
@@ -149,7 +149,7 @@ impl AccountStore {
                 locked_at: Some(locked_at),
             } => DeletedAdminLock::Held(DeletedAdminHeld::new(
                 DeletedHeld::new(auth.account_locked(target), account, locked_at),
-                AdminActor::of(actor),
+                actor,
             )),
             Judged::Locked { .. } => DeletedAdminLock::NotDeleted,
         })
@@ -195,13 +195,13 @@ impl AccountStore {
                 Some(_) => Judged::SignInAgain,
                 None => Judged::Locked {
                     target: None,
-                    actor: None,
+                    actor: AdminActor::Offline,
                     locked_at: None,
                 },
             });
         };
         let actor = match session {
-            None => None,
+            None => AdminActor::Offline,
             Some(session) => {
                 let actor = match &actor_row {
                     Some((actor, _)) => Some(actor),
@@ -216,7 +216,7 @@ impl AccountStore {
                 if !session_holds(txn, actor, session, locked_at, recency).await? {
                     return Ok(Judged::SignInAgain);
                 }
-                Some(actor.id())
+                AdminActor::Account(actor.id())
             }
         };
         Ok(Judged::Locked {
@@ -272,7 +272,7 @@ impl AccountStore {
 /// What [`AccountStore::lock_actor_in`] found.
 #[cfg(feature = "flows")]
 pub(crate) enum ActorLock {
-    /// The actor, locked (none for [`Actor::Offline`]).
+    /// The actor, locked ([`AdminActor::Offline`] for [`Actor::Offline`], which locks nothing).
     Locked(AdminActor),
     /// The actor's session has ended, is not as recent as asked, or the actor may no longer sign
     /// in.
