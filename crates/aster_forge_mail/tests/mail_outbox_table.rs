@@ -616,6 +616,7 @@ async fn contract(backend: Backend) {
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
         retention::retention_skips_a_held_row(backend).await;
+        retention::retention_stops_at_a_batch_of_held_rows(backend).await;
     }
     supersede::an_enqueue_supersedes_the_unsent_mail_before_it(backend).await;
     supersede::a_mail_waiting_for_a_retry_is_superseded(backend).await;

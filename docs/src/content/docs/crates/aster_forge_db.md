@@ -1087,7 +1087,7 @@ TRACE 记录 begin、callback、commit/rollback 的单调毫秒数（`elapsed_ms
 源码：`src/retention.rs`
 
 - `cutoff(now, retention) -> Option<DateTime<Utc>>`：`now - retention`；减法溢出（如 `Duration::MAX`）或结果不晚于 Unix epoch 时是 `None`，调用方不发查询。所有存储的时间都晚于 epoch，而远早于它的时间 PostgreSQL 和 MySQL 绑定不了。
-- `delete_in_batches::<E>(db, oldest_first, expired, limit)`：删除至多 `limit` 行匹配 `expired` 的行，按 `oldest_first` 升序，每个事务最多 `DELETE_BATCH`（256）行：`KeyOrdered` 直接拿这一批的选择（过滤、排序、limit）读主键，按主键顺序逐个删，`SKIP LOCKED` 跳过别的事务持有的行，锁下再判断一次 `expired`。任何主键类型都行（不假设 `i64`，复合主键也不会多删）。一批什么都没删（没有剩下的，或整批都被别的事务持有）或预算用完时结束；有被持有的行时继续下一批，下一批会越过它，代价是最后多一个什么都没删的批次。PostgreSQL 和 MySQL 上从不等别的事务、不锁范围；SQLite 上每批以 `BEGIN IMMEDIATE` 开始。出错时之前已提交的批次保留。
+- `delete_in_batches::<E>(db, oldest_first, expired, limit)`：删除至多 `limit` 行匹配 `expired` 的行，按 `oldest_first` 升序，每个事务最多 `DELETE_BATCH`（256）行：`KeyOrdered` 直接拿这一批的选择（过滤、排序、limit）读主键，按主键顺序逐个删，`SKIP LOCKED` 跳过别的事务持有的行，锁下再判断一次 `expired`。任何主键类型都行（不假设 `i64`，复合主键也不会多删）。一批什么都没删（没有剩下的，或整批都被别的事务持有）或预算用完时结束；有被持有的行时继续下一批：下一批重新选最旧的行（被持有的也在内），只要每批至少放掉一行就继续；如果选出的整批都被持有（最旧的头部被持有），立刻结束，不会反复选同一批。代价是最后多一个什么都没删的批次。PostgreSQL 和 MySQL 上从不等别的事务、不锁范围；SQLite 上每批以 `BEGIN IMMEDIATE` 开始。出错时之前已提交的批次保留。
 - 用在 scheduled task 事件、audit 和 mail outbox 的保留期上。tasks 的 `purge_finished` 按 `Candidates` 遍历（要经 lifecycle 的 `Purge` 并隔离解不开的行），循环形状不同，只共用 `cutoff` 和批大小。
 
 ## Store 的构造：ForgeReady 与 ForgeStore

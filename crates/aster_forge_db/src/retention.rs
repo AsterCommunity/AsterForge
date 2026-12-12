@@ -40,8 +40,11 @@ pub fn cutoff(now: DateTime<Utc>, retention: Duration) -> Option<DateTime<Utc>> 
 /// order, skipping a row another transaction holds (`SKIP LOCKED`, left for the next call) and
 /// deleting only a row that still matches `expired` under its lock. The call ends at a batch that
 /// deleted nothing (none left, or every row of it held: they wait for the next call) or when the
-/// budget is spent. A batch with a held row goes on to the next, which reads past it, so one
-/// held row doesn't stop the rest; the cost is one last batch that finds nothing. So it never waits for another transaction on `PostgreSQL` or
+/// budget is spent. A batch with a held row goes on to the next, which selects the oldest rows
+/// again, held ones included: progress goes on as long as each batch frees at least one row, so
+/// one held row doesn't stop the rest, and a batch of only held rows (the head of the selection
+/// held) ends the call at once rather than selecting that head again. The cost is one last batch
+/// that finds nothing. So it never waits for another transaction on `PostgreSQL` or
 /// `MySQL` and never locks a range; on `SQLite` each batch begins with `BEGIN IMMEDIATE` and
 /// waits for the writer lock like any other write.
 ///
