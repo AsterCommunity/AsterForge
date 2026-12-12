@@ -5,7 +5,8 @@ use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::schema::{ForgeStore as _, TableSpec};
 use aster_forge_db_migration::legacy::{LegacyImportError, LegacyImportOutcome};
 use aster_forge_db_migration::testing::{
-    EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
+    EntityTable, assert_columns_compare_bytes, assert_forge_identifiers,
+    assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{
     ForgeForeignKey, ForgeMigrations, ForgeTableName, run_product_migrations,
@@ -129,7 +130,8 @@ fn entity_tables() -> [EntityTable; 3] {
                 &[pending_flows::EXPIRES_AT],
             )
             .binary_key(pending_flows::FLOW_HASH)
-            .binary_key(pending_flows::BROWSER_BINDING_HASH),
+            .binary_key(pending_flows::BROWSER_BINDING_HASH)
+            .binary_key(pending_flows::IDENTITY_NAMESPACE),
     ]
 }
 
@@ -156,6 +158,12 @@ async fn schema_equals_entity(backend: Backend) {
     let (expected, expected_db) = backend.open().await;
     migrate(&migrated_db).await;
     assert_schema_equals_entities(&migrated_db, &expected_db, required(), entity_tables()).await;
+    assert_columns_compare_bytes(
+        &migrated_db,
+        pending_flows::TABLE,
+        &[pending_flows::IDENTITY_NAMESPACE],
+    )
+    .await;
     migrated_db.close().await.expect("close");
     migrated.cleanup().await;
     expected_db.close().await.expect("close");

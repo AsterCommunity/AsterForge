@@ -7,7 +7,8 @@ use std::fmt::Write;
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
 use aster_forge_db_migration::testing::{
-    EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
+    EntityTable, assert_columns_compare_bytes, assert_forge_identifiers,
+    assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_test::database::TestDatabase;
@@ -163,6 +164,8 @@ fn mail_outbox_table() -> EntityTable {
         .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
         .binary_key(IDEMPOTENCY_KEY)
         .binary_key(names::CLAIMED_BY)
+        .binary_key(STATUS)
+        .binary_key(names::TEMPLATE_CODE)
         .index(DUE_INDEX, &[STATUS, NEXT_ATTEMPT_AT, CREATED_AT])
         .index(PROCESSING_INDEX, &[STATUS, CLAIM_STALE_AT, CREATED_AT])
         .index(SENT_AT_INDEX, &[SENT_AT])
@@ -198,6 +201,12 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         &expected_db,
         ForgeMigrations::new(),
         [mail_outbox_table()],
+    )
+    .await;
+    assert_columns_compare_bytes(
+        &migrated_db,
+        names::TABLE,
+        &[names::STATUS, names::TEMPLATE_CODE],
     )
     .await;
     migrated_db.close().await.expect("close");

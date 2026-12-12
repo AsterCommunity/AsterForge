@@ -64,7 +64,7 @@ use sea_orm_migration::sea_orm::{
 };
 
 pub use crate::forge::product_steps::ProductMigrationStop;
-pub use byte_exact::assert_byte_exact_keys;
+pub use byte_exact::{assert_byte_exact_keys, assert_columns_compare_bytes};
 pub use capture::{SchemaCapture, capture_schema};
 pub use expand::assert_expand_only;
 pub use expected::EntityTable;

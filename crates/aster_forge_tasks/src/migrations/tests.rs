@@ -12,7 +12,8 @@ use std::fmt::Write;
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
 use aster_forge_db_migration::testing::{
-    EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
+    EntityTable, assert_columns_compare_bytes, assert_forge_identifiers,
+    assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_test::database::TestDatabase;
@@ -363,6 +364,7 @@ fn scheduled_tasks_table() -> EntityTable {
         .binary_key(ID)
         .binary_key(NAMESPACE)
         .binary_key(NAME)
+        .binary_key(names::CLAIM_OWNER_ID)
 }
 
 /// The task table as the entity describes it, plus the indexes its entry creates.
@@ -452,6 +454,7 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         ],
     )
     .await;
+    assert_columns_compare_bytes(&migrated_db, names::TABLE, &[names::CLAIM_OWNER_ID]).await;
     migrated_db.close().await.expect("close");
     expected_db.close().await.expect("close");
     migrated.cleanup().await;

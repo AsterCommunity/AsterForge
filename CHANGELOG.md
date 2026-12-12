@@ -2318,6 +2318,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `features` (a migration crate: the server's features plus `migrations`); add `invitations` if
   the product issues invitations; drop `email_codes` from `FlowPolicy::new` without `mfa`; delete
   the mail, request and audit-event arms of features it doesn't enable.
+- **Compared text columns are byte-exact on MySQL (breaking schema, unreleased tables, #713)** — `ddl::binary_key` replaces `short_text` for six columns that queries compare. On MySQL they used the table's default collation, which ignores case and trailing spaces:
+  - mail outbox `status` and `template_code`;
+  - audit `action` and `entity_type`;
+  - scheduled tasks `claim_owner_id`;
+  - external sign-in pending flows `identity_namespace`.
+
+  The tables are unreleased, so their original migration entries change in place, and the schema snapshots are regenerated on all three backends. Each schema test checks, through the new `aster_forge_db_migration::testing::assert_columns_compare_bytes`, that on MySQL a value differing only in case or trailing spaces no longer compares equal.
+
 - **Clippy refuses sea-query's raw column type builders in Forge (#713)** — `ColumnDef::{text, string, string_len, char, char_len, json, json_binary}` and sea-orm-migration's `schema` shorthands that call them (`string`, `text`, `char`, `json`, `json_binary` with their `_len`/`_null`/`_uniq` forms) are Forge-local `disallowed-methods` entries, with a canary test in `aster_forge_db_migration` (`raw_column_canary`) that fails clippy if an entry stops resolving. A column's type comes from an `aster_forge_db_migration::ddl` helper.
   - The unreleased Forge entries that used `string_len` (audit, mail, config, tasks' scheduled tasks, auth's verification tokens and external sign-in tables) now use `ddl::short_text`. Their DDL is unchanged: the schema snapshots are identical on all three backends.
   - Three columns keep `text` under an `#[expect]` that names the cap holding them within it:

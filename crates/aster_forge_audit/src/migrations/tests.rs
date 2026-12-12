@@ -4,7 +4,8 @@
 
 use aster_forge_db::schema::{ForgeStore, TableSpec};
 use aster_forge_db_migration::testing::{
-    EntityTable, assert_forge_identifiers, assert_schema_equals_entities,
+    EntityTable, assert_columns_compare_bytes, assert_forge_identifiers,
+    assert_schema_equals_entities,
 };
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use aster_forge_test::database::TestDatabase;
@@ -127,7 +128,7 @@ fn every_identifier_fits_the_postgres_limit() {
 }
 
 /// The table as the entity describes it, plus the indexes the entry creates and the byte-wise
-/// idempotency key.
+/// columns: the idempotency key, and the compared action and entity type.
 fn audit_table() -> EntityTable {
     use names::{
         ACTION, ACTION_CREATED_ID_INDEX, ACTION_CREATED_USER_INDEX, ACTION_INDEX, CREATED_AT,
@@ -137,6 +138,8 @@ fn audit_table() -> EntityTable {
     EntityTable::of::<entity::Entity>()
         .unique_index(IDEMPOTENCY_KEY_INDEX, &[IDEMPOTENCY_KEY])
         .binary_key(IDEMPOTENCY_KEY)
+        .binary_key(ACTION)
+        .binary_key(ENTITY_TYPE)
         .index(CREATED_AT_INDEX, &[CREATED_AT])
         .index(ACTION_INDEX, &[ACTION])
         .index(USER_ID_INDEX, &[USER_ID])
@@ -175,6 +178,12 @@ async fn schema_equals_entity(migrated: TestDatabase, expected: TestDatabase) {
         &expected_db,
         ForgeMigrations::new(),
         [audit_table()],
+    )
+    .await;
+    assert_columns_compare_bytes(
+        &migrated_db,
+        names::TABLE,
+        &[names::ACTION, names::ENTITY_TYPE],
     )
     .await;
     migrated_db.close().await.expect("close");

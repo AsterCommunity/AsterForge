@@ -67,3 +67,55 @@ pub async fn assert_byte_exact_keys(db: &DatabaseConnection, allowed: &[(&str, &
          any more (remove them): {stale:?}"
     );
 }
+
+/// Asserts that on `MySQL` each of `table`'s `columns` compares values that differ only in letter
+/// case, or only in trailing spaces, as different under the collation the migration gave it: what
+/// a column declared with `ddl::binary_key` does, and what a default-collation `varchar` does not.
+/// The collation is read from the catalog, then each pair compared with it. Does nothing on
+/// `SQLite` and `PostgreSQL`, whose default collations already compare bytes.
+///
+/// # Panics
+///
+/// Names each column whose collation folds case or pads trailing spaces, or that the catalog does
+/// not list; also when a query fails.
+pub async fn assert_columns_compare_bytes(db: &DatabaseConnection, table: &str, columns: &[&str]) {
+    if db.get_database_backend() != DatabaseBackend::MySql {
+        return;
+    }
+    for column in columns {
+        let collation: String = db
+            .query_one_raw(Statement::from_sql_and_values(
+                DatabaseBackend::MySql,
+                "SELECT COLLATION_NAME FROM information_schema.COLUMNS \
+                 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?",
+                [(*table).into(), (*column).into()],
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("{table}.{column}'s collation: {error}"))
+            .unwrap_or_else(|| panic!("{table}.{column} is not in the catalog"))
+            .try_get_by_index(0)
+            .unwrap_or_else(|error| panic!("{table}.{column}'s collation: {error}"));
+        // The collation name comes from the catalog, never from input.
+        let row = db
+            .query_one_raw(Statement::from_string(
+                DatabaseBackend::MySql,
+                format!(
+                    "SELECT ('Sent' COLLATE {collation}) = 'sent', \
+                     ('sent ' COLLATE {collation}) = 'sent'"
+                ),
+            ))
+            .await
+            .unwrap_or_else(|error| panic!("{table}.{column} under {collation}: {error}"))
+            .unwrap_or_else(|| panic!("{table}.{column} under {collation}: no row"));
+        let read = |index| {
+            row.try_get_by_index::<i64>(index)
+                .unwrap_or_else(|error| panic!("{table}.{column} under {collation}: {error}"))
+        };
+        assert_eq!(
+            (read(0), read(1)),
+            (0, 0),
+            "{table}.{column} ({collation}) folds case or pads trailing spaces: declare it with \
+             ddl::binary_key"
+        );
+    }
+}
