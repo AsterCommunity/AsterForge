@@ -13,8 +13,9 @@ use chrono::{DateTime, Utc};
 use super::link_page::{LinkPage, link_url};
 use crate::AccountId;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
+use super::purge::PurgeStep;
 use crate::verification::LinkSecret;
-use aster_forge_db::transaction::TransactionRef;
+use aster_forge_db::transaction::{TransactionEffects, TransactionRef};
 
 /// The flow a deferred request runs.
 /// Exhaustive on purpose: a product's `flow_mail` and `flow_audit` match every flow and event, so
@@ -603,6 +604,10 @@ pub trait AccountHooks: Send + Sync + 'static {
     type Profile: Send + Sync;
     /// What a request carries to the audit (the client address, say).
     type Context: Clone + Send + Sync + 'static;
+    /// What one batch of the account purge records for after its commit
+    /// ([`TransactionEffects`]: a stored object released only once the commit is confirmed),
+    /// built for each batch by [`Self::purge_effects`]. `()` when the product's purge has none.
+    type PurgeEffects: TransactionEffects + Send;
 
     /// Locks and reads the product's profile row of `account` (`FOR UPDATE`): `None` when there
     /// is none, and nothing is mailed.
@@ -708,18 +713,44 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// ([`AccountFlows::delete_account_in`](super::AccountFlows::delete_account_in)), after every
     /// Forge lock of it, after Forge's rows of it and the product's credentials
     /// ([`Self::remove_credentials_in`]) are gone and before its row is marked deleted: revoke
-    /// public access (Drive's shares, Yggdrasil's public texture URLs) and insert the product's
-    /// purge task, in this transaction, so the task and the deletion commit together, or neither
-    /// does. The product's own locks (a namespace guard, say) are taken here, after the
-    /// account's. **No content work here**: the purge task removes the content later, in batches, each
-    /// under `AccountStore::lock_deleted`, and deletes the profile row last (design §2.9). An error
-    /// rolls the whole deletion back. The lock-order rule of [`Self::remove_credentials_in`]
-    /// applies.
+    /// public access (Drive's shares, Yggdrasil's public texture URLs), in this transaction. The
+    /// product's own locks (a namespace guard, say) are taken here, after the account's. **No
+    /// content work here**: Forge queues the account purge in the same transaction
+    /// ([`AccountPurge`](super::AccountPurge)), which removes the content later through
+    /// [`Self::purge_deleted_in`] (design §2.9). An error rolls the whole deletion back. The
+    /// lock-order rule of [`Self::remove_credentials_in`] applies.
     fn account_deleted_in(
         &self,
         txn: TransactionRef<'_>,
         account: &Account,
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
+
+    /// The effects one batch of the account purge records into ([`Self::purge_deleted_in`]),
+    /// applied once its transaction ends, by its outcome.
+    fn purge_effects(&self) -> Self::PurgeEffects;
+
+    /// One batch of the purge of the deleted `account`'s content
+    /// ([`AccountPurge`](super::AccountPurge), the task a deletion queues), in a transaction of
+    /// its own that holds the deleted account's lock (`AccountStore::lock_deleted`): delete the
+    /// product's rows of the account (its content, its profile row last), and record in `effects`
+    /// what goes only after the commit (a stored object to release). Answer
+    /// [`PurgeStep::More`](super::PurgeStep::More) to have the next batch run in a new
+    /// transaction, [`PurgeStep::Done`](super::PurgeStep::Done) when nothing is left. Forge has
+    /// nothing of the account left to delete: its row stays, as a deletion's, for the keys that
+    /// point at it. A batch runs at least once, not exactly once (a task may run again after a
+    /// lost lease or a crash): find what is left, never assume where the last batch stopped. The
+    /// lock-order rule of [`Self::remove_credentials_in`] applies.
+    ///
+    /// # Errors
+    ///
+    /// The product's error; the batch rolls back, and [`Self::is_retryable`] decides whether the
+    /// task tries again by itself.
+    fn purge_deleted_in(
+        &self,
+        txn: TransactionRef<'_>,
+        account: &DeletedAccount,
+        effects: &mut Self::PurgeEffects,
+    ) -> impl Future<Output = Result<PurgeStep, Self::Error>> + Send;
 
     /// Whether `account` may change its address to `address` (an email change asked for, or
     /// confirmed): the product's address policy (blocked domains, an allowed-domains list), read

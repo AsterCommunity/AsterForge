@@ -226,6 +226,14 @@ impl<H: AccountHooks> Inner<H> {
                 }
                 .map_err(FlowError::Hook)?;
             }
+            if effects.purge == Purge::Queue {
+                self.tasks
+                    .enqueue_in(
+                        &identity.auth().transaction(),
+                        purge::task(identity.account().id()),
+                    )
+                    .await?;
+            }
             let mut mailed = false;
             if !effects.audits.is_empty() {
                 let context = context.ok_or(FlowError::LifecycleMismatch)?;

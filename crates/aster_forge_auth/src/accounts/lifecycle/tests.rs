@@ -422,6 +422,14 @@ fn transition_invariants(
             context()
         );
     }
+    // The purge is queued exactly by a deletion: every live account a deletion marks deleted
+    // has its content purged, and nothing else queues one.
+    assert_eq!(
+        effects.purge == Purge::Queue,
+        matches!(effects.end, End::MarkDeleted { .. }),
+        "{}",
+        context()
+    );
     // Only an event the owner makes in a session carries that session over: the end of the
     // access review in the session the reset opened; and it always does, so its other sessions,
     // restricted to it, end. No other session finishes the review.

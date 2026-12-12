@@ -4,6 +4,7 @@ use aster_forge_audit::AuditLogStoreError;
 use aster_forge_db::DbError;
 use aster_forge_db::lock::StampError;
 use aster_forge_mail::MailOutboxStoreError;
+use aster_forge_tasks::TaskStoreError;
 use aster_forge_utils::idempotency_key::IdempotencyKeyError;
 
 use crate::accounts::AccountStoreError;
@@ -63,6 +64,7 @@ impl<E> From<NoOrigin> for FlowError<E> {
 /// | `confirm_activation` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `PasswordWork`, `Hook` |
 /// | `delete_unactivated` | `Accounts`, `Tokens`, `Cooldowns`, `Database`, `Hook` |
 /// | a deferred request (logged) | `Accounts`, `Tokens`, `Cooldowns`, `Outbox`, `Audit`, `DeliveryKey`, `KeyTaken`, `Database`, `Hook` |
+/// | `delete_account_in` | `Accounts`, `Tokens`, `Cooldowns`, `Audit`, `DeliveryKey`, `KeyTaken`, `Tasks`, `Hook`, `LifecycleMismatch` |
 #[derive(Debug, thiserror::Error)]
 pub enum FlowError<E> {
     /// The account store failed.
@@ -80,6 +82,9 @@ pub enum FlowError<E> {
     /// The audit log store failed.
     #[error("the audit log store failed")]
     Audit(#[from] AuditLogStoreError),
+    /// The task queue failed: queuing a deletion's account purge.
+    #[error("the task queue failed")]
+    Tasks(#[from] TaskStoreError),
     /// The fresh idempotency key of a mail or an audit row was refused.
     #[error("the delivery's idempotency key was refused")]
     DeliveryKey(#[from] IdempotencyKeyError),
@@ -148,11 +153,13 @@ impl<E> FlowError<E> {
                 AuditLogStoreError::Database(error)
                 | AuditLogStoreError::AfterInsert(StampError::Database(error)),
             )
+            | Self::Tasks(TaskStoreError::Database(error))
             | Self::Database(error) => error.is_retryable(),
             Self::Tokens(_)
             | Self::Cooldowns(_)
             | Self::Outbox(_)
             | Self::Audit(_)
+            | Self::Tasks(_)
             | Self::DeliveryKey(_)
             | Self::KeyTaken
             | Self::PasswordWork(_)

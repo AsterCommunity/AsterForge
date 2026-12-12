@@ -105,6 +105,8 @@ pub struct Effects<'a> {
     pub links: Vec<Links>,
     /// The product's hooks, in order.
     pub hooks: Vec<Hook>,
+    /// Whether the account purge is queued, after the product's hooks.
+    pub purge: Purge,
     /// Audit entries, each with its notice, in order.
     pub audits: Vec<Audit>,
     /// How the account's row ends the transition.
@@ -218,6 +220,18 @@ pub enum Hook {
     AccountDeleted,
 }
 
+/// Whether a transition queues the purge of the account's content
+/// (`AccountPurge`, the task the product's `purge_deleted_in` runs in).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Purge {
+    /// No purge.
+    #[default]
+    NotQueued,
+    /// The purge is queued in the transition's transaction: it commits with the deletion, or
+    /// neither does.
+    Queue,
+}
+
 /// An audit entry, with the notice mailed under the same key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Audit {
@@ -278,6 +292,7 @@ impl Effects<'_> {
             && self.allowances == Allowances::Keep
             && self.links.is_empty()
             && self.hooks.is_empty()
+            && self.purge == Purge::NotQueued
             && self.end == End::Keep
     }
 }

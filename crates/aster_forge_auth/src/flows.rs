@@ -122,7 +122,13 @@
 //!     SecondFactors::Mfa(mfa_store), // or SecondFactors::None(NoSecondFactors::connect(&ready).await?)
 //! )?;
 //! // The wakeup the product's `MailOutboxConsumer` was built with.
-//! let (flows, worker) = AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone());
+//! let (flows, worker) =
+//!     AccountFlows::new(stores, credentials, hooks, policy, mail_wakeup.clone(), task_queue.clone());
+//! // The account purge a deletion queues, on the product's consumers.
+//! let consumers = task_queue
+//!     .consumers(run_config, lane_settings)
+//!     .lane(TaskLaneName::MAINTENANCE)
+//!     .handler(flows.account_purge());
 //! tokio::spawn(worker.run(shutdown_signal()));
 //! // In the handler of POST /password/reset/request:
 //! match flows.request_password_reset(&body.email, request_info) {
@@ -212,7 +218,7 @@ use std::sync::{Arc, RwLock};
 use aster_forge_audit::AuditLogStore;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _, StoreNotReady};
 use aster_forge_mail::MailOutboxStore;
-use aster_forge_tasks::TaskWakeup;
+use aster_forge_tasks::{TaskQueue, TaskWakeup};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::url::{PublicOrigin, RequestOrigin};
 use aster_forge_validation::email::NormalizedEmail;
@@ -243,6 +249,7 @@ mod password;
 mod policy;
 #[cfg(feature = "external")]
 mod provider;
+mod purge;
 mod queue;
 mod registration;
 mod reset;
@@ -275,6 +282,7 @@ pub use hooks::{ExternalStepMail, MethodNotice};
 pub use invitation::{FoundInvitation, InvitationAcceptance, InvitationIssue, InvitationRevoke};
 pub use link_page::LinkPage;
 pub use password::{PasswordChange, PasswordChangeRequest};
+pub use purge::{AccountPurge, AccountPurgeError, AccountPurgePayload, AccountPurged, PurgeStep};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
     EMAIL_CHANGE, FlowPolicy, MailPolicies, MailPolicy, PASSWORD_RESET, PasswordSignIn,
@@ -373,6 +381,8 @@ pub(crate) struct Inner<H: AccountHooks> {
     second_factors: SecondFactors,
     /// The outbox consumer's wakeup: notified after a delivery committed its mail.
     mail_wakeup: TaskWakeup,
+    /// The product's task queue: a deletion queues the account purge in it.
+    tasks: TaskQueue,
     hooks: H,
     policy: RwLock<Arc<FlowPolicy>>,
     queue: Queue<H::Context>,
@@ -462,13 +472,16 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// ([`DeferredMailWorker::run`]); requests are refused until it runs. `mail_wakeup` is the
     /// [`TaskWakeup`] the product's `MailOutboxConsumer` was built with: a delivery notifies it
     /// once its mail committed, so the mail is sent at once instead of at the consumer's next
-    /// poll.
+    /// poll. `tasks` is the product's task queue: a deletion queues the account purge in it
+    /// ([`AccountPurge`], whose handler the product registers on its consumers,
+    /// [`Self::account_purge`]); the product wakes it after the deletion commits.
     pub fn new(
         stores: FlowStores,
         credentials: CredentialVerifier<UsernamePolicy>,
         hooks: H,
         policy: FlowPolicy,
         mail_wakeup: TaskWakeup,
+        tasks: TaskQueue,
     ) -> (Self, DeferredMailWorker<H>) {
         let inner = Arc::new(Inner {
             credentials,
@@ -479,6 +492,7 @@ impl<H: AccountHooks> AccountFlows<H> {
             audit: stores.audit,
             second_factors: stores.second_factors,
             mail_wakeup,
+            tasks,
             hooks,
             policy: RwLock::new(Arc::new(policy)),
             queue: Queue::new(),

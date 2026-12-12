@@ -4,7 +4,7 @@ mod admin;
 
 use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
-use super::effect::{Reason, Refusal, Sessions, Transition, Write};
+use super::effect::{Purge, Reason, Refusal, Sessions, Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Event, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{
@@ -44,6 +44,7 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
                     allowances: Allowances::Delete,
                     links: vec![Links::All],
                     hooks: vec![Hook::RemoveCredentials, Hook::AccountDeleted],
+                    purge: Purge::Queue,
                     // The audit names the account as it was: who was deleted.
                     audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Delete))],
                     end: End::MarkDeleted {

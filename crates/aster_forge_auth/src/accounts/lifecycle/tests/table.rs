@@ -401,6 +401,9 @@ fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
             if !effects.hooks.is_empty() {
                 parts.push(format!("hooks {:?}", effects.hooks));
             }
+            if effects.purge == Purge::Queue {
+                parts.push("purge queued".to_owned());
+            }
             for audit in &effects.audits {
                 match audit.notice {
                     Some(notice) => parts.push(format!(
