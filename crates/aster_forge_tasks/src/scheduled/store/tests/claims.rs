@@ -150,16 +150,13 @@ async fn completing_claim_advances_next_run_and_clears_claim() {
     let finished_at = now + ChronoDuration::seconds(5);
     let completed_at = now + ChronoDuration::seconds(20);
 
-    assert!(
+    assert_eq!(
         store
             .at(completed_at)
-            .complete_scheduled_task(ScheduledTaskCompletion {
-                claim,
-                finished_at,
-                interval: std::time::Duration::from_hours(1),
-            })
+            .complete_scheduled_task(completion(claim, finished_at, std::time::Duration::from_hours(1)))
             .await
-            .expect("completion should succeed")
+            .expect("completion should succeed"),
+        FencedWrite::Applied
     );
     let row = stored_task(&store).await;
     let next_run_at = completed_at + ChronoDuration::hours(1);
@@ -221,16 +218,13 @@ async fn a_sub_microsecond_interval_rounds_up() {
         .expect("claim should succeed")
         .expect("task should be due");
 
-    assert!(
+    assert_eq!(
         store
             .at(now)
-            .complete_scheduled_task(ScheduledTaskCompletion {
-                claim,
-                finished_at: now,
-                interval: std::time::Duration::from_nanos(1_500),
-            })
+            .complete_scheduled_task(completion(claim, now, std::time::Duration::from_nanos(1_500)))
             .await
-            .expect("completion should succeed")
+            .expect("completion should succeed"),
+        FencedWrite::Applied
     );
     assert_eq!(
         stored_task(&store).await.next_run_at,
@@ -260,28 +254,22 @@ async fn complete_claim_requires_matching_owner_and_claim_timestamp() {
 
     let mut wrong_owner = claim.clone();
     wrong_owner.owner_id = owner("runtime-b");
-    assert!(
-        !store
-            .complete_scheduled_task(ScheduledTaskCompletion {
-                claim: wrong_owner,
-                finished_at: now + ChronoDuration::seconds(5),
-                interval: std::time::Duration::from_hours(1),
-            })
+    assert_eq!(
+        store
+            .complete_scheduled_task(completion(wrong_owner, now + ChronoDuration::seconds(5), std::time::Duration::from_hours(1)))
             .await
-            .expect("wrong owner completion should query")
+            .expect("wrong owner completion should query"),
+        FencedWrite::Fenced
     );
 
     let mut wrong_claim_time = claim;
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
-    assert!(
-        !store
-            .complete_scheduled_task(ScheduledTaskCompletion {
-                claim: wrong_claim_time,
-                finished_at: now + ChronoDuration::seconds(5),
-                interval: std::time::Duration::from_hours(1),
-            })
+    assert_eq!(
+        store
+            .complete_scheduled_task(completion(wrong_claim_time, now + ChronoDuration::seconds(5), std::time::Duration::from_hours(1)))
             .await
-            .expect("wrong claim timestamp completion should query")
+            .expect("wrong claim timestamp completion should query"),
+        FencedWrite::Fenced
     );
 }
 
@@ -314,11 +302,7 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
         async move {
             store
                 .at(reading)
-                .complete_scheduled_task(ScheduledTaskCompletion {
-                    claim,
-                    finished_at: now + ChronoDuration::seconds(5),
-                    interval,
-                })
+                .complete_scheduled_task(completion(claim, now + ChronoDuration::seconds(5), interval))
                 .await
                 .expect_err("non-advancing next run should be rejected")
         }
@@ -349,11 +333,7 @@ async fn complete_claim_rejects_next_run_that_does_not_advance_schedule() {
 
     let error = store
         .at(now)
-        .complete_scheduled_task(ScheduledTaskCompletion {
-            claim,
-            finished_at: now,
-            interval: std::time::Duration::MAX,
-        })
+        .complete_scheduled_task(completion(claim, now, std::time::Duration::MAX))
         .await
         .expect_err("an interval past the storable range should be rejected");
     assert!(matches!(error, ScheduledTaskStoreError::NextRunOverflow));
@@ -385,7 +365,7 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
         .expect("task should be due");
 
     // Renew near the end of the original window: expiry moves to now+55.
-    assert!(
+    assert_eq!(
         store
             .at(now + ChronoDuration::seconds(25))
             .renew_scheduled_task_claim(ScheduledTaskClaimRenewal {
@@ -393,7 +373,8 @@ async fn renew_claim_extends_expiry_and_blocks_reclaim_while_fresh() {
                 claim_ttl: std::time::Duration::from_secs(30),
             })
             .await
-            .expect("renewal should succeed")
+            .expect("renewal should succeed"),
+        FencedWrite::Applied
     );
 
     // Past the original expiry, the renewed claim still blocks other runtimes.
@@ -449,15 +430,16 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
     let mut wrong_claim_time = claim.clone();
     wrong_claim_time.claimed_at += ChronoDuration::seconds(1);
     for stale in [&wrong_owner, &wrong_claim_time] {
-        assert!(
-            !store
+        assert_eq!(
+            store
                 .at(now)
                 .release_scheduled_task_claim(stale)
                 .await
-                .expect("release")
+                .expect("release"),
+            FencedWrite::Fenced
         );
     }
-    assert!(
+    assert_eq!(
         store
             .at(now)
             .claim_scheduled_task(request(&runtime_b))
@@ -472,7 +454,8 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
             .at(now)
             .release_scheduled_task_claim(&claim)
             .await
-            .expect("release")
+            .expect("release"),
+        FencedWrite::Applied
     );
     let row = Entity::find_by_id(claim.key.id())
         .one(&store.db)
@@ -491,12 +474,13 @@ async fn release_claim_requires_ownership_and_keeps_the_firing_due() {
         .expect("released firing is claimable");
     assert_eq!(taken.scheduled_at, claim.scheduled_at);
     // The old owner's late release cannot clear the new claim.
-    assert!(
-        !store
+    assert_eq!(
+        store
             .at(now)
             .release_scheduled_task_claim(&claim)
             .await
-            .expect("release")
+            .expect("release"),
+        FencedWrite::Fenced
     );
 }
 
@@ -520,7 +504,7 @@ impl ScheduledTaskStore for CancelDuringClaim {
     async fn ensure_scheduled_task(
         &self,
         entry: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<ScheduledTaskEnsured, Self::Error> {
         self.inner.ensure_scheduled_task(entry).await
     }
 
@@ -536,21 +520,21 @@ impl ScheduledTaskStore for CancelDuringClaim {
     async fn renew_scheduled_task_claim(
         &self,
         renewal: ScheduledTaskClaimRenewal<'_>,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<FencedWrite, Self::Error> {
         self.inner.renew_scheduled_task_claim(renewal).await
     }
 
     async fn release_scheduled_task_claim(
         &self,
         claim: &crate::ScheduledTaskClaim,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<FencedWrite, Self::Error> {
         self.inner.release_scheduled_task_claim(claim).await
     }
 
     async fn complete_scheduled_task(
         &self,
         completion: ScheduledTaskCompletion,
-    ) -> Result<bool, Self::Error> {
+    ) -> Result<FencedWrite, Self::Error> {
         self.inner.complete_scheduled_task(completion).await
     }
 }
@@ -558,55 +542,37 @@ impl ScheduledTaskStore for CancelDuringClaim {
 #[tokio::test]
 async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner() {
     use std::sync::Arc;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use crate::RecordedTaskHooks;
+    use crate::ScheduledRunOutcome;
     use crate::scheduled::schedule::{ScheduledPeriodicTask, run_scheduled_periodic_task};
     use tokio_util::sync::CancellationToken;
 
     let store = sqlite_store().await;
-    // The runners date bodies with the store's own clock (ScheduledTaskStore::clock).
     let runs: Arc<std::sync::Mutex<Vec<&'static str>>> = Arc::default();
 
-    let task =
-        |name: &'static str, shutdown: CancellationToken, store, completed: Arc<AtomicUsize>| {
-            let runs = runs.clone();
-            ScheduledPeriodicTask {
-                name: "audit-cleanup",
-                key: KEY.clone(),
-                display_name: "Audit cleanup",
-                owner_id: owner(name),
-                claim_ttl: std::time::Duration::from_secs(30),
-                interval_fn: |(): &()| std::time::Duration::from_mins(1),
-                jitter_cap: None,
-                shutdown_token: shutdown.clone(),
-                state: (),
-                store,
-                hooks: RecordedTaskHooks::new(
-                    move |()| {
-                        let runs = runs.clone();
-                        async move {
-                            runs.lock().expect("runs").push(name);
-                            "ok"
-                        }
-                    },
-                    |_| "panic",
-                    move |(), _name, _claim, _started, _finished, _outcome| {
-                        let completed = completed.clone();
-                        let shutdown = shutdown.clone();
-                        async move {
-                            completed.fetch_add(1, Ordering::SeqCst);
-                            shutdown.cancel();
-                        }
-                    },
-                ),
-            }
-        };
+    let task = |name: &'static str, shutdown: CancellationToken, store| {
+        let runs = runs.clone();
+        let body_shutdown = shutdown.clone();
+        ScheduledPeriodicTask {
+            key: KEY.clone(),
+            display_name: "Audit cleanup",
+            owner_id: owner(name),
+            claim_ttl: std::time::Duration::from_secs(30),
+            interval: || std::time::Duration::from_mins(1),
+            jitter_cap: None,
+            shutdown_token: shutdown,
+            store,
+            run: move || {
+                runs.lock().expect("runs").push(name);
+                body_shutdown.cancel();
+                futures::future::ready(ScheduledRunOutcome::Idle)
+            },
+        }
+    };
 
     // Runner A claims the firing, then sees its runtime cancelled before
     // the body starts.
     let shutdown_a = CancellationToken::new();
-    let completed_a = Arc::new(AtomicUsize::new(0));
     run_scheduled_periodic_task(task(
         "runtime-a",
         shutdown_a.clone(),
@@ -614,18 +580,17 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
             inner: store.store.clone(),
             token: shutdown_a,
         },
-        completed_a.clone(),
     ))
     .await;
     assert!(
         runs.lock().expect("runs").is_empty(),
         "A never started the body"
     );
+    assert_eq!(stored_task(&store).await.last_finished_at, None);
 
     // Runner B, the next leader, runs the same firing immediately instead
     // of waiting 30s for A's claim to expire (bounded well below that TTL;
     // otherwise B would sleep its interval and the claim would expire).
-    let completed_b = Arc::new(AtomicUsize::new(0));
     let runner_b = run_scheduled_periodic_task(task(
         "runtime-b",
         CancellationToken::new(),
@@ -634,74 +599,13 @@ async fn a_firing_claimed_just_before_shutdown_is_picked_up_by_the_next_runner()
             inner: store.store.clone(),
             token: CancellationToken::new(),
         },
-        completed_b.clone(),
     ));
     tokio::time::timeout(std::time::Duration::from_secs(5), runner_b)
         .await
         .expect("B runs the released firing without waiting for the claim TTL");
     assert_eq!(*runs.lock().expect("runs"), vec!["runtime-b"]);
-    assert_eq!(completed_a.load(Ordering::SeqCst), 0);
-    assert_eq!(completed_b.load(Ordering::SeqCst), 1);
-}
-
-/// The outcome hook runs between the body's end and the completion. However long it takes, the
-/// completion is dated when the store completes it: `updated_at` is that reading and the next run
-/// is the reading plus the interval, while `last_finished_at` is when the body finished.
-#[tokio::test]
-async fn a_slow_outcome_hook_does_not_make_the_completion_stale() {
-    use crate::RecordedTaskHooks;
-    use crate::scheduled::schedule::{ScheduledPeriodicTask, run_scheduled_periodic_task};
-    use tokio_util::sync::CancellationToken;
-
-    let store = sqlite_store().await;
-    let start = Utc.with_ymd_and_hms(2026, 6, 26, 1, 0, 0).unwrap();
-    let clock = store.clock.clone();
-    clock.set(start);
-    let shutdown = CancellationToken::new();
-    let (body_clock, hook_clock, hook_shutdown) = (clock.clone(), clock.clone(), shutdown.clone());
-
-    run_scheduled_periodic_task(ScheduledPeriodicTask {
-        name: "audit-cleanup",
-        key: KEY.clone(),
-        display_name: "Audit cleanup",
-        owner_id: owner("runtime-a"),
-        claim_ttl: std::time::Duration::from_secs(30),
-        interval_fn: |(): &()| std::time::Duration::from_mins(1),
-        jitter_cap: None,
-        shutdown_token: shutdown.clone(),
-        state: (),
-        // The runner reads the store's own clock (`ScheduledTaskStore::clock`), the one `clock`
-        // moves.
-        store: store.store.clone(),
-        hooks: RecordedTaskHooks::new(
-            move |()| {
-                let clock = body_clock.clone();
-                async move {
-                    clock.set(start + ChronoDuration::seconds(5));
-                    "ok"
-                }
-            },
-            |_| "panic",
-            move |(), _name, _claim, _started, finished, _outcome| {
-                let clock = hook_clock.clone();
-                let shutdown = hook_shutdown.clone();
-                async move {
-                    assert_eq!(finished, start + ChronoDuration::seconds(5));
-                    clock.set(finished + ChronoDuration::minutes(10));
-                    shutdown.cancel();
-                }
-            },
-        ),
-    })
-    .await;
-
-    let row = stored_task(&store).await;
-    let completed_at = start + ChronoDuration::seconds(5) + ChronoDuration::minutes(10);
-    assert_eq!(
-        row.last_finished_at,
-        Some(start + ChronoDuration::seconds(5))
+    assert!(
+        stored_task(&store).await.last_finished_at.is_some(),
+        "B completed the firing"
     );
-    assert_eq!(row.updated_at, completed_at);
-    assert_eq!(row.next_run_at, completed_at + ChronoDuration::minutes(1));
-    assert_eq!(row.claim_owner_id, None);
 }

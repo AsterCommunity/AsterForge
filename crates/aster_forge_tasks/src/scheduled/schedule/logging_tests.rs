@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::CapturedLogs;
+use aster_forge_runtime::FencedWrite;
 use tokio_util::sync::CancellationToken;
 
 use super::tests::{owner, test_start};
@@ -17,7 +18,7 @@ use super::{
     ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest, ScheduledTaskCompletion,
     ScheduledTaskStore, run_scheduled_periodic_task,
 };
-use crate::{RecordedTaskHooks, ScheduledTaskKey, ScheduledTaskName};
+use crate::{ScheduledRunOutcome, ScheduledTaskEnsured, ScheduledTaskKey, ScheduledTaskName};
 use aster_forge_utils::reverse_dns::ReverseDns;
 
 const FAILED: &str = "scheduled task tick failed; retrying next tick";
@@ -41,8 +42,8 @@ impl ScheduledTaskStore for FlakyStore {
     async fn ensure_scheduled_task(
         &self,
         _: ScheduledTaskCatalogEntry<'_>,
-    ) -> Result<bool, Self::Error> {
-        Ok(false)
+    ) -> Result<ScheduledTaskEnsured, Self::Error> {
+        Ok(ScheduledTaskEnsured::Present)
     }
 
     async fn claim_scheduled_task(
@@ -59,22 +60,22 @@ impl ScheduledTaskStore for FlakyStore {
     async fn renew_scheduled_task_claim(
         &self,
         _: ScheduledTaskClaimRenewal<'_>,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<FencedWrite, Self::Error> {
+        Ok(FencedWrite::Applied)
     }
 
     async fn release_scheduled_task_claim(
         &self,
         _: &ScheduledTaskClaim,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<FencedWrite, Self::Error> {
+        Ok(FencedWrite::Applied)
     }
 
     async fn complete_scheduled_task(
         &self,
         _: ScheduledTaskCompletion,
-    ) -> Result<bool, Self::Error> {
-        Ok(true)
+    ) -> Result<FencedWrite, Self::Error> {
+        Ok(FencedWrite::Applied)
     }
 }
 
@@ -90,7 +91,6 @@ async fn tick_failures_warn_once_per_task_and_recovery_logs_info() {
     };
     let logs = CapturedLogs::new();
     logs.capture_future(run_scheduled_periodic_task(ScheduledPeriodicTask {
-        name: "cleanup",
         key: ScheduledTaskKey::new(
             ReverseDns::new("com.astercosm.test"),
             ScheduledTaskName::new("cleanup"),
@@ -98,16 +98,11 @@ async fn tick_failures_warn_once_per_task_and_recovery_logs_info() {
         display_name: "Cleanup",
         owner_id: owner("runtime-a"),
         claim_ttl: Duration::from_secs(30),
-        interval_fn: |(): &()| Duration::from_secs(1),
+        interval: || Duration::from_secs(1),
         jitter_cap: None,
         shutdown_token: shutdown,
-        state: (),
         store: store.clone(),
-        hooks: RecordedTaskHooks::new(
-            |()| async { "ok" },
-            |_| "panic",
-            |(), _name: &str, _claim, _started_at, _finished_at, _outcome| async {},
-        ),
+        run: || async { ScheduledRunOutcome::Idle },
     }))
     .await;
     assert_eq!(store.claims.load(Ordering::SeqCst), 4);

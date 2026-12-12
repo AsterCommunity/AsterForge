@@ -8,6 +8,7 @@ use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
 use sea_orm::{ConnectOptions, Database, DatabaseConnection, EntityTrait};
 
 use aster_forge_db::schema::ForgeStore;
+use aster_forge_runtime::FencedWrite;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
@@ -17,8 +18,9 @@ use super::{
 };
 use crate::scheduled::schedule::ScheduledTaskStore;
 use crate::{
-    ScheduledTaskCatalogEntry, ScheduledTaskClaimRenewal, ScheduledTaskClaimRequest,
-    ScheduledTaskCompletion, ScheduledTaskKey, ScheduledTaskName,
+    ScheduledRunOutcome, ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRenewal,
+    ScheduledTaskClaimRequest, ScheduledTaskCompletion, ScheduledTaskEnsured, ScheduledTaskKey,
+    ScheduledTaskName,
 };
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::ManualClock;
@@ -102,6 +104,22 @@ fn entry() -> ScheduledTaskCatalogEntry<'static> {
     }
 }
 
+/// An idle run of `claim` that finished at `finished_at` (and started then), due again
+/// `interval` after the store's reading.
+fn completion(
+    claim: ScheduledTaskClaim,
+    finished_at: DateTime<Utc>,
+    interval: std::time::Duration,
+) -> ScheduledTaskCompletion {
+    ScheduledTaskCompletion {
+        claim,
+        outcome: ScheduledRunOutcome::Idle,
+        started_at: finished_at,
+        finished_at,
+        interval,
+    }
+}
+
 /// The runtime id of test owner `name`: `runtime-`, the hex of `name`'s bytes, zero-padded to 32
 /// digits (names up to 16 bytes), so distinct names are distinct ids.
 fn owner(name: &str) -> aster_forge_utils::id::RuntimeId {
@@ -130,3 +148,4 @@ fn rendered(error: &(dyn std::error::Error + 'static)) -> String {
 mod claims;
 mod ensure;
 mod renewal;
+mod status;

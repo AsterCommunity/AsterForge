@@ -37,8 +37,8 @@ where
 {
     let first = !*catalogued;
     if first {
-        // Due at once when added, and claimed below either way.
-        let _ = ensure_catalogued(task, tick_failures).await?;
+        // Added (due at once) or present, the task is claimed below either way.
+        ensure_catalogued(task, tick_failures).await?;
         *catalogued = true;
         if task.shutdown_token.is_cancelled() {
             return Err(TickEnded);

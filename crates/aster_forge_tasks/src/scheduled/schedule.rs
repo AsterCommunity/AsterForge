@@ -38,7 +38,6 @@ pub struct ScheduledTaskCatalogEntry<'a> {
 
 /// Whether an ensure added the task to the catalog.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[must_use = "a task the ensure added is due at once"]
 pub enum ScheduledTaskEnsured {
     /// The catalog did not hold the task; it does now, due at once.
     Added,
