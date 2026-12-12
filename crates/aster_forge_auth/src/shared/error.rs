@@ -4,7 +4,7 @@
 pub type Result<T> = std::result::Result<T, AuthError>;
 
 /// Errors produced by the product-neutral authentication mechanism.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum AuthError {
     /// The HMAC key has fewer bytes than required by the configured algorithm.
     #[error("authentication signing key is too short for the configured algorithm")]
@@ -39,7 +39,8 @@ pub enum AuthError {
     /// The audience does not match the configured policy.
     #[error("authentication token audience mismatch")]
     AudienceMismatch,
-    /// Token creation failed without exposing secret material.
+    /// Token creation failed without exposing secret material; the source says which step.
+    #[cfg(feature = "accounts")]
     #[error("authentication token creation failed")]
-    Encoding,
+    Encoding(#[source] crate::tokens::TokenEncodingError),
 }

@@ -498,18 +498,37 @@ fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> 
         typ: JwtType::Jwt,
         alg: algorithm.into(),
     })
-    .map_err(|_| AuthError::Encoding)?;
-    let payload = serde_json::to_vec(claims).map_err(|_| AuthError::Encoding)?;
+    .map_err(|error| AuthError::Encoding(EncodingStep::Serialize(error).into()))?;
+    let payload = serde_json::to_vec(claims)
+        .map_err(|error| AuthError::Encoding(EncodingStep::Serialize(error).into()))?;
     let mut token = format!(
         "{}.{}",
         URL_SAFE_NO_PAD.encode(header),
         URL_SAFE_NO_PAD.encode(payload),
     );
-    let tag =
-        hmac_sign(algorithm.into(), &key.0, token.as_bytes()).map_err(|_| AuthError::Encoding)?;
+    let tag = hmac_sign(algorithm.into(), &key.0, token.as_bytes())
+        .map_err(|error| AuthError::Encoding(EncodingStep::Sign(error).into()))?;
     token.push('.');
     token.push_str(&URL_SAFE_NO_PAD.encode(tag.as_bytes()));
     Ok(token)
+}
+
+/// Why a token could not be made: serializing its header or claims, or signing them. The steps
+/// are this crate's own, so the type is opaque; `source()` is the serializer's or the HMAC
+/// primitive's error. Neither carries key or claim material.
+#[cfg(feature = "accounts")]
+#[derive(Debug, thiserror::Error)]
+#[error(transparent)]
+pub struct TokenEncodingError(#[from] EncodingStep);
+
+/// The step that failed, behind [`TokenEncodingError`].
+#[cfg(feature = "accounts")]
+#[derive(Debug, thiserror::Error)]
+enum EncodingStep {
+    #[error("serializing the token's header or claims failed")]
+    Serialize(#[source] serde_json::Error),
+    #[error("signing the token failed")]
+    Sign(#[source] aster_forge_crypto::CryptoError),
 }
 
 /// A `T` read only from a JSON object, in one pass. Derived `Deserialize` impls also read a

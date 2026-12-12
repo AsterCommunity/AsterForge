@@ -2217,6 +2217,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **`AuthError::Encoding` carries its cause; `AuthError` is no longer `Copy`, `Clone` or
+  `PartialEq` (breaking, `aster_forge_auth`, #688)** — token creation fails with
+  `Encoding(TokenEncodingError)`, whose `source()` is the serializer's or the HMAC primitive's
+  error, instead of a unit variant that dropped it; the variant is behind `accounts`, the only
+  feature that makes tokens. Without `PartialEq`, compare with `matches!(result,
+  Err(AuthError::Expired))` where `assert_eq!(result, Err(AuthError::Expired))` stood.
+- **An `AuthTxn` witness is `Send` and `Sync` at every stage (`aster_forge_auth`, #688)** — the stage
+  marker is `PhantomData<fn() -> S>` and `stage::Holder` and `accounts::HoldsAccount` require
+  `Sync`, so the store and flow futures that borrow a witness are `Send` on a multi-threaded runtime
+  without the caller naming bounds.
 - **Forge builds the URLs of mailed links, on the origin the request named (breaking,
   `aster_forge_auth`, `aster_forge_utils`, #737)**:
   - `LinkMail`, `ExternalStepMail` and `InvitationMail` lose `link()` (and

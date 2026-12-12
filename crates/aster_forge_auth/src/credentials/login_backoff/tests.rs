@@ -91,7 +91,7 @@ fn policy(
         attempt_bucket(),
     )
     .map_err(|error| {
-        assert_eq!(error, AuthError::InvalidPolicy);
+        assert!(matches!(error, AuthError::InvalidPolicy));
         Refusal::Policy
     })
 }

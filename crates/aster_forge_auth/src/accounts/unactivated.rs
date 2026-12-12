@@ -86,7 +86,7 @@ impl AccountStore {
     /// Deletes the hold on `username`, which the transaction locked
     /// ([`Self::lock_expired_hold`]): the name is free from the commit on, unless an account
     /// has it.
-    pub(crate) async fn delete_hold_in<S, A>(
+    pub(crate) async fn delete_hold_in<S, A: crate::stage::Holder>(
         auth: &AuthTxn<'_, S, A>,
         username: &str,
     ) -> Result<()> {

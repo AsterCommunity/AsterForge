@@ -13,5 +13,5 @@ pub(crate) use jwt::JwtSigner;
 pub(crate) use jwt::PairClaims;
 pub use jwt::{
     AuthTokenPair, AuthTokenType, JwtAlgorithm, JwtDomain, JwtKey, JwtVerifier, Restriction,
-    TokenClaims, TokenLifetimes, VerifiedToken,
+    TokenClaims, TokenEncodingError, TokenLifetimes, VerifiedToken,
 };

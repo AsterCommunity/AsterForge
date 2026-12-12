@@ -367,7 +367,7 @@ impl<'t> DeletedAdminHeld<'t> {
 
 /// A lock that holds one live account a store may write: [`Held`] or [`AdminHeld`] (the target),
 /// at any stage. Not [`DeletedHeld`]: a deleted account has no sessions to end. Sealed.
-pub trait HoldsAccount: sealed::HoldsAccount {}
+pub trait HoldsAccount: sealed::HoldsAccount + Sync {}
 
 impl<S> HoldsAccount for Held<'_, S> {}
 impl<S> HoldsAccount for AdminHeld<'_, S> {}

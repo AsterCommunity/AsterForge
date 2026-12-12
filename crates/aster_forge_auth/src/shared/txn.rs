@@ -58,8 +58,9 @@ pub mod stage {
     pub struct AccountHeld(pub(super) super::AccountId);
 
     /// Who holds the account in an [`super::AuthTxn`]: [`NoAccount`] or [`AccountHeld`].
-    /// Store methods that anonymous flows also call are generic over it. Sealed.
-    pub trait Holder: super::sealed::Holder {}
+    /// Store methods that anonymous flows also call are generic over it. Sealed. Both holders are
+    /// `Sync`, so a future borrowing a witness is `Send` whichever one it holds.
+    pub trait Holder: super::sealed::Holder + Sync {}
 
     impl Holder for NoAccount {}
     impl Holder for AccountHeld {}
@@ -339,7 +340,9 @@ impl Precedes<Identity> for Provider {}
 pub struct AuthTxn<'t, S, H = AccountHeld> {
     txn: TransactionRef<'t>,
     holder: H,
-    stage: std::marker::PhantomData<S>,
+    /// The stage is a type-level marker only: `fn() -> S` keeps the witness `Send` and `Sync`
+    /// whatever `S` is.
+    stage: std::marker::PhantomData<fn() -> S>,
 }
 
 impl<'t> AuthTxn<'t, Open, NoAccount> {
