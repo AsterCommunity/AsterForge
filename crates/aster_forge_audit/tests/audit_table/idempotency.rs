@@ -234,20 +234,7 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
     let other = second_connection(&database).await;
-    let other_store = AuditLogStore::connect(
-        &SchemaPreflight::new(
-            &other,
-            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
-                aster_forge_utils::time::SystemClock,
-            )),
-        )
-        .require::<AuditLogStore>()
-        .run()
-        .await
-        .expect("preflight"),
-        aster_forge_db::DbHandles::single(other.clone()),
-    )
-    .expect("other store");
+    let other_store = store_on(&other).await;
     let entry = AuditLogCreate {
         idempotency_key: key("snapshot:1"),
         ..request("snapshot")
@@ -335,6 +322,25 @@ pub(super) async fn a_retry_in_an_older_snapshot(backend: Backend) {
     other.close().await.expect("close");
     db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// The audit store on `db`, a connection of its own, on the system clock.
+#[cfg(feature = "database-container-tests")]
+async fn store_on(db: &DatabaseConnection) -> AuditLogStore {
+    AuditLogStore::connect(
+        &SchemaPreflight::new(
+            db,
+            aster_forge_db::clock::Clock::new(std::sync::Arc::new(
+                aster_forge_utils::time::SystemClock,
+            )),
+        )
+        .require::<AuditLogStore>()
+        .run()
+        .await
+        .expect("preflight"),
+        aster_forge_db::DbHandles::single(db.clone()),
+    )
+    .expect("other store")
 }
 
 /// A retryable serialization failure, what `PostgreSQL` reports for a retry in an old snapshot.
