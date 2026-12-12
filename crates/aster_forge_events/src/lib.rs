@@ -4,6 +4,18 @@
 //! raw payload delivery. Products own payload schemas, authorization, origin filtering, and the
 //! local event semantics built on top of the transport.
 
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::unwrap_used,
+        clippy::unreachable,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::unimplemented,
+        clippy::todo
+    )
+)]
+
 mod supervisor;
 mod transient_bus;
 

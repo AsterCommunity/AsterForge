@@ -6,6 +6,12 @@
 //! reclaim the exited processes of the current nextest run too (`MySQL` off the test's path, #484);
 //! Redis and Mailpit leave the current run's entries to a later run.
 
+#![expect(
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use crate::suite::TestContainerSuite;
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};

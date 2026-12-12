@@ -1,5 +1,10 @@
 //! Test-suite identity shared by container helpers.
 
+#![expect(
+    clippy::panic,
+    reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+
 use crate::reap::{CHECKOUT_LABEL, SUITE_LABEL};
 use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
