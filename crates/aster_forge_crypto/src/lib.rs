@@ -46,7 +46,9 @@ pub use envelope::{
     MasterKeyProblem,
 };
 #[cfg(feature = "secret-envelope")]
-pub use envelope::{OpenedSecret, SecretContext, SecretSealer, decrypt_secret, encrypt_secret};
+pub use envelope::{
+    OpenedSecret, SealedWith, SecretContext, SecretSealer, decrypt_secret, encrypt_secret,
+};
 #[cfg(feature = "hmac")]
 pub use hmac::{HmacAlgorithm, HmacSha256Key, HmacTag, hmac_sign, hmac_verify};
 #[cfg(feature = "password")]

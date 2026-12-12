@@ -370,7 +370,7 @@ impl<H: AccountHooks> Inner<H> {
                 event,
                 account: AuditedAccount::Live(account),
                 actor: None,
-                repeat: false,
+                mailing: None,
                 key: &key,
             },
             context,

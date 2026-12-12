@@ -11,7 +11,7 @@ use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
 use crate::verification::CodePolicy;
 #[cfg(feature = "invitations")]
 use crate::verification::TokenTtl;
-use crate::verification::{Allowance, Lifetime, LinkPlan, VerificationPurpose};
+use crate::verification::{Allowance, Lifetime, LinkPlan, Mailing, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
@@ -96,10 +96,9 @@ impl MailPolicy {
 
     /// The allowance `plan` takes: the repeats' for the live link again, else the new links'.
     pub(super) const fn allowance(&self, plan: &LinkPlan) -> &Allowance {
-        if plan.is_repeat() {
-            &self.repeats
-        } else {
-            &self.new_links
+        match plan.mailing() {
+            Mailing::Again => &self.repeats,
+            Mailing::New => &self.new_links,
         }
     }
 }

@@ -66,7 +66,7 @@ pub use secret::{LINK_KEY_LABEL, TokenKeys};
 #[cfg(feature = "mfa")]
 pub(crate) use store::CodeVerdict;
 pub use store::VERIFICATION_DOMAIN;
-pub(crate) use store::{FoundLink, LinkPlan, VerificationTokenStore};
+pub(crate) use store::{FoundLink, LinkPlan, Mailing, VerificationTokenStore};
 pub use subject::{
     MAX_SUBJECT_BYTES, MAX_TARGET_BYTES, VerificationPurpose, VerificationSubject,
     VerificationTarget,

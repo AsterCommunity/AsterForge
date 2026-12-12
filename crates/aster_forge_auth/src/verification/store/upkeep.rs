@@ -4,43 +4,35 @@
 use aster_forge_db::lock::{KeyOrdered, LockedOne};
 use sea_orm::{ColumnTrait as _, EntityTrait as _, QueryFilter as _};
 
-use super::super::error::{Result, VerificationStoreError};
+use super::super::error::Result;
 use super::super::subject::{VerificationPurpose, VerificationSubject};
-use super::{
-    VerificationTokenStore, check_holder, database, delete_locked, live, lock_existing, token,
-};
+use super::{VerificationTokenStore, check_holder, database, delete_locked, lock_existing, token};
 use crate::AuthTxn;
 use crate::stage::{Holder, Token};
 
 impl VerificationTokenStore {
     /// Revokes the token of `purpose` and `subject` (a cancelled email change, say): its row is
-    /// removed. Returns whether a live token was revoked.
+    /// removed, live or not.
     ///
     /// # Errors
     ///
     /// [`VerificationStoreError::AccountNotHeld`](crate::verification::VerificationStoreError::AccountNotHeld) for an account subject the transaction does
-    /// not hold; [`VerificationStoreError::Clock`](crate::verification::VerificationStoreError::Clock) and [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
+    /// not hold; [`VerificationStoreError::Database`](crate::verification::VerificationStoreError::Database).
     pub(crate) async fn revoke_in<H: Holder>(
         &self,
         txn: &AuthTxn<'_, Token, H>,
         purpose: &VerificationPurpose,
         subject: &VerificationSubject,
-    ) -> Result<bool> {
+    ) -> Result<()> {
         check_holder(txn, subject)?;
         let db = &txn.transaction();
-        let LockedOne::Found(row) = lock_existing(db, purpose, subject).await? else {
-            return Ok(false);
-        };
-        let now = self
-            .clock
-            .now(&row)
-            .map_err(VerificationStoreError::Clock)?;
-        let row = row.into_row();
-        delete_locked(subject, purpose)
-            .exec(db)
-            .await
-            .map_err(database)?;
-        Ok(live(&row, now))
+        if let LockedOne::Found(_) = lock_existing(db, purpose, subject).await? {
+            delete_locked(subject, purpose)
+                .exec(db)
+                .await
+                .map_err(database)?;
+        }
+        Ok(())
     }
 
     /// Deletes every token of the account the transaction holds, of every purpose, live or not,

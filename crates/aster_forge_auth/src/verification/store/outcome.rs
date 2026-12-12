@@ -8,13 +8,23 @@ use zeroize::Zeroizing;
 use super::super::secret::{IssueId, LinkSecret};
 use super::super::subject::{VerificationPurpose, VerificationSubject, VerificationTarget};
 
-/// A link to mail: the secret and its expiry, and whether it is a live link
+/// Whether a mail is a new one or the live link mailed again: what the allowance takes and the
+/// delivery logs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Mailing {
+    /// A new link (or a notice, which is never mailed again).
+    New,
+    /// The live link mailed again: same secret and issue, an expiry never later.
+    Again,
+}
+
+/// A link to mail: the secret and its expiry, and whether it is a new link or the live one
 /// mailed again ([`VerificationTokenStore::mail_link_in`](super::VerificationTokenStore::mail_link_in)). `Debug` hides the secret.
 #[derive(Debug)]
 pub(crate) struct IssuedLink {
     pub(super) secret: LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
-    pub(super) repeat: bool,
+    pub(super) mailing: Mailing,
 }
 
 impl IssuedLink {
@@ -31,10 +41,10 @@ impl IssuedLink {
         self.expires_at
     }
 
-    /// Whether this is the live link mailed again (`true`) or a new issue (`false`).
+    /// A new issue, or the live link mailed again.
     #[must_use]
-    pub(crate) const fn is_repeat(&self) -> bool {
-        self.repeat
+    pub(crate) const fn mailing(&self) -> Mailing {
+        self.mailing
     }
 }
 
@@ -111,15 +121,15 @@ pub(crate) struct LinkPlan {
     pub(super) purpose: VerificationPurpose,
     pub(super) subject: VerificationSubject,
     pub(super) target: Option<VerificationTarget>,
-    pub(super) repeat: bool,
+    pub(super) mailing: Mailing,
 }
 
 impl LinkPlan {
-    /// Whether the live link would be mailed again (a repeat for the allowance); otherwise a new
-    /// one would be issued. The mail decides on the locked row ([`IssuedLink::is_repeat`]).
+    /// Whether the live link would be mailed again (a repeat for the allowance) or a new one
+    /// issued. The mail decides on the locked row ([`IssuedLink::mailing`]).
     #[must_use]
-    pub(crate) const fn is_repeat(&self) -> bool {
-        self.repeat
+    pub(crate) const fn mailing(&self) -> Mailing {
+        self.mailing
     }
 }
 

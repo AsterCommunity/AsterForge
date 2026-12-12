@@ -14,7 +14,7 @@ use super::link_page::{LinkPage, link_url};
 use crate::AccountId;
 use crate::accounts::lifecycle::ResetCredentials;
 use crate::accounts::{Account, AdminActor, DeletedAccount, NewAccount};
-use crate::verification::LinkSecret;
+use crate::verification::{LinkSecret, Mailing};
 use aster_forge_db::transaction::TransactionRef;
 
 /// The flow a deferred request runs.
@@ -392,7 +392,7 @@ pub struct LinkMail<'a> {
     pub(super) origin: &'a PublicOrigin,
     pub(super) link: &'a LinkSecret,
     pub(super) expires_at: DateTime<Utc>,
-    pub(super) repeat: bool,
+    pub(super) mailing: Mailing,
     pub(super) key: &'a IdempotencyKey,
 }
 
@@ -434,7 +434,7 @@ impl LinkMail<'_> {
     /// Whether the live link is mailed again (`true`) or a new one (`false`).
     #[must_use]
     pub const fn is_repeat(&self) -> bool {
-        self.repeat
+        matches!(self.mailing, Mailing::Again)
     }
 }
 
@@ -445,7 +445,8 @@ pub struct FlowAudit<'a> {
     pub(super) event: AccountEvent,
     pub(super) account: AuditedAccount<'a>,
     pub(super) actor: Option<AccountId>,
-    pub(super) repeat: bool,
+    /// How the link was mailed, for a mailed link's event; `None` for every other event.
+    pub(super) mailing: Option<Mailing>,
     pub(super) key: &'a IdempotencyKey,
 }
 
@@ -479,7 +480,7 @@ impl FlowAudit<'_> {
     /// other event.
     #[must_use]
     pub const fn is_repeat(&self) -> bool {
-        self.repeat
+        matches!(self.mailing, Some(Mailing::Again))
     }
 
     /// The audit row's idempotency key: this event's own. Use it as
@@ -528,7 +529,7 @@ impl std::fmt::Debug for LinkMail<'_> {
             .debug_struct("LinkMail")
             .field("flow", &self.flow)
             .field("expires_at", &self.expires_at)
-            .field("repeat", &self.repeat)
+            .field("mailing", &self.mailing)
             .finish_non_exhaustive()
     }
 }

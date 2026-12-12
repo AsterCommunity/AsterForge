@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// `revoke_in` removes one purpose's token and says whether it was live; `delete_account_in`
+/// `revoke_in` removes one purpose's token, live or not; `delete_account_in`
 /// removes every token of the held account and no other.
 pub(super) async fn revocation_removes_tokens(backend: Backend) {
     let (database, db) = backend.open().await;
@@ -13,10 +13,9 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
     issue_link(&db, &store, ALICE, &EMAIL_CODE, None).await;
     let bob = issue_link(&db, &store, BOB, &RESET, None).await;
 
-    let revoked = as_account!(&db, ALICE, |subject, token| store
+    as_account!(&db, ALICE, |subject, token| store
         .revoke_in(token, &RESET, &subject))
     .expect("revoke");
-    assert!(revoked, "a live token was revoked");
     assert!(
         store
             .find_link(&RESET, reset.secret())
@@ -24,19 +23,17 @@ pub(super) async fn revocation_removes_tokens(backend: Backend) {
             .expect("find")
             .is_none()
     );
-    let again = as_account!(&db, ALICE, |subject, token| store
+    as_account!(&db, ALICE, |subject, token| store
         .revoke_in(token, &RESET, &subject))
-    .expect("revoke");
-    assert!(!again, "nothing left to revoke");
+    .expect("nothing left to revoke");
     assert!(
         confirm_link(&db, &store, &RESET, bob.secret().expose())
             .await
             .is_some()
     );
-    let spent = as_account!(&db, BOB, |subject, token| store
+    as_account!(&db, BOB, |subject, token| store
         .revoke_in(token, &RESET, &subject))
-    .expect("revoke");
-    assert!(!spent, "a consumed token is not live");
+    .expect("a consumed token goes too");
 
     let removed = as_account!(&db, ALICE, |_subject, token| store.delete_account_in(token))
         .expect("delete account");
@@ -265,7 +262,7 @@ async fn deletion_beside(backend: Backend, holding: AccountId, other: AccountId)
     let others = others.unwrap_or_else(|error| {
         panic!("account {other}'s link waited for account {holding}'s open deletion: {error:?}")
     });
-    assert!(!others.is_repeat(), "a new link");
+    assert_eq!(others.mailing(), Mailing::New, "a new link");
     contender.close().await.expect("close");
     holder.close().await.expect("close");
     db.close().await.expect("close");

@@ -20,6 +20,6 @@ pub use master_key::{
     MasterKeyProblem,
 };
 #[cfg(feature = "secret-envelope")]
-pub use sealer::{OpenedSecret, SecretContext, SecretSealer};
+pub use sealer::{OpenedSecret, SealedWith, SecretContext, SecretSealer};
 #[cfg(feature = "secret-envelope")]
 pub use secret_envelope::{decrypt_secret, encrypt_secret};

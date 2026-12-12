@@ -254,7 +254,7 @@ impl<H: AccountHooks> Inner<H> {
                         event: audit.event,
                         account: AuditedAccount::Live(account),
                         actor,
-                        repeat: false,
+                        mailing: None,
                         key: &key,
                     };
                     self.audit_in(identity.auth(), &entry, context).await?;
@@ -455,7 +455,7 @@ impl<H: AccountHooks> Inner<H> {
                     event: audit.event,
                     account: AuditedAccount::Deleted(held.target()),
                     actor: held.actor().account(),
-                    repeat: false,
+                    mailing: None,
                     key: &key,
                 };
                 self.audit_in(held.auth(), &entry, context).await?;
@@ -492,7 +492,7 @@ impl<H: AccountHooks> Inner<H> {
             event: audit.event,
             account: AuditedAccount::NotCreated(new),
             actor: actor.account(),
-            repeat: false,
+            mailing: None,
             key: &key,
         };
         self.audit_in(auth, &entry, context).await
