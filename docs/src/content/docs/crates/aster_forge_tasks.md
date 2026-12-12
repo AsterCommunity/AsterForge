@@ -370,12 +370,43 @@ scheduled runner 不公开（`run_scheduled_periodic_task`、`ScheduledPeriodicT
 产品的维护页面读：
 
 - `ScheduledTaskDbStore::statuses(&namespace) -> Vec<ScheduledTaskStatus>`：每个任务一行，名字、注册时的 display name、`state`（health 和 `last_worked_at`）、`last_run_at`、`last_summary`、失败时的错误码和文本、`next_run_at`。
-- `ScheduledTaskDbStore::events(&namespace, limit, cursor) -> CursorPage<ScheduledTaskEvent, IdCursor>`：新的在前，`total` 和页在同一个快照里读，`limit` 夹到 1..=1000。事件的保留期由 tasks 自己的 upkeep 负责（#706）。
+- `ScheduledTaskDbStore::events(&namespace, limit, cursor) -> CursorPage<ScheduledTaskEvent, IdCursor>`：新的在前，`total` 和页在同一个快照里读，`limit` 夹到 1..=1000。事件的保留期由 tasks 自己的 upkeep（`TaskQueue::upkeep`，见下文「领域 upkeep」）负责。
 
 已知限制（不改代码，记录在此）：
 
 - 事件按 id 翻页。PostgreSQL 上 id 在插入时分配、提交可能乱序，一个先拿到较小 id 却晚提交的事件可能落在已经翻过的页之前，翻页时看不到（下次从头读能看到）。事件是给运维看的历史，不是要逐条消费的队列。
 - `statuses()` 列出 catalog 里该 namespace 的所有行，包括产品已经不再注册的任务（行不会自动删除）；产品按自己当前的任务名过滤或展示为已停用。
+
+### 领域 upkeep（#706）
+
+Forge 各领域自带的清理以“每个领域一个 scheduled task”的形式交付，产品像注册自己的任务一样注册它们，不再自己写这些清理（源码 `src/upkeep.rs`，feature `runtime`）：
+
+```rust
+// The product declares the keys in its own config groups (its stored key names and defaults).
+const UPKEEP_INTERVAL: ConfigKey<UpkeepInterval, Product> = /* define_config_group! */;
+const AUDIT_LOG_RETENTION_DAYS: ConfigKey<RetentionDays, Product> = /* ... */;
+
+let upkeep = UpkeepSettings::new(runtime_config.clone(), &UPKEEP_INTERVAL);
+config
+    .run(shutdown_token, move |group| {
+        group.register(task_queue.upkeep(schedule_store.clone(), &upkeep, &TASK_RETENTION_DAYS));
+        group.register(audit_store.upkeep(&upkeep, &AUDIT_LOG_RETENTION_DAYS));
+        group.register(outbox_store.upkeep(&upkeep, &MAIL_OUTBOX_RETENTION_DAYS));
+        group.register(account_flows.upkeep(&sessions, &upkeep));
+        group.register(external_stores.upkeep(&upkeep));
+    })
+    .await;
+```
+
+- **设置是值类型，key 由产品声明**：`UpkeepInterval`（1 分钟到 1 天，秒）和 `RetentionDays`（0 到 36,500 天，0 表示永久保留）。产品在自己的 config group 里声明 key（沿用原来的 key 名和默认值），把 key 交给领域；每次运行都重新读，运维改了值下一次运行就生效。
+- **读不出来时不删**：`RetentionDays` 解析时拒绝负数，所以产品的写入校验会拒绝它。表外写进去的负数、文本或越界值读作永久保留，每个失败段只 WARN 一次，读回正常时 INFO 一次；从不退回默认值（默认值可能删掉运维想留的行）。interval 读不出来时用 key 的默认值（interval 不删东西）。
+- **一次运行多个步骤**（`UpkeepSteps`）：每一步都会跑，不管前面的步骤是否失败；有失败时结果是 `Failed`，带第一个失败步骤的 code；有删除时是 `Worked`，summary 列出每步删了多少；否则是 `Idle`。每步最多删 `UPKEEP_BATCH`（10,000）行，积压留给之后的运行。
+- **各领域**：
+  - tasks：`TaskQueue::upkeep(schedules, &settings, &retention)`，名字 `com.astercosm.forge.tasks.upkeep`。按保留期删已结束的任务（保留期为永久时仍调用 `purge_finished`，它负责复查 quarantine）和 scheduled task 事件（`aster_forge_scheduled_task_events`，按 `(namespace, finished_at)` 索引、`KeyOrdered` 加 `skip_locked` 分批删）。任务的临时目录仍由产品清理。
+  - audit：`AuditLogStore::upkeep`（feature `tasks`），`com.astercosm.forge.audit.upkeep`。
+  - mail：`MailOutboxStore::upkeep`（feature `runtime-component`），`com.astercosm.forge.mail.upkeep`。投递器仍是独立组件（#605）。
+  - auth：`AccountFlows::upkeep(&sessions, &settings)`（feature `flows`），`com.astercosm.forge.auth.upkeep`：结束的 session 和 pending sign-in、过期的验证链接和验证码、重新空闲的发送额度名额、过了窗口仍未激活的注册。`ExternalStores::upkeep(&settings)`（feature `external`），`com.astercosm.forge.auth.external.upkeep`：过期的登录和待关联流程。这些行各自带过期时间，没有保留期设置。
+- **清理方法只给测试**：audit、mail 的 `delete_expired` 和验证 token、发送额度的 `delete_expired` 改为各 crate 内部的 trait（`AuditLogRetention`、`MailOutboxRetention`、`ExpiredRows`），只在 `test-support` 下导出，给需要自己传 `limit` 的测试用。产品只注册 upkeep。
 
 ### Scheduled task 表
 

@@ -57,6 +57,8 @@ aster_forge_audit = { git = "https://github.com/AsterCommunity/AsterForge", feat
 | （默认） | 只有 lifecycle component，不依赖数据库。 |
 | `store` | `aster_forge_audit_logs` 表：`AuditLogStore`（`ForgeStore`）、facade 类型、缓冲 `AuditWriter` 和流式 CSV 导出（`AuditLogStore::export_csv`）。只读写、不跑迁移的消费方只开这个，依赖树里没有 `aster_forge_db_migration` 和 `sea-orm-migration`（CI 的 `check-db-runtime-isolation.py` 检查）。 |
 | `migrations` | 依赖 `store`；本领域的迁移集合 `migrations()` 和旧表导入 `legacy`。 |
+| `tasks` | 依赖 `store`；审计日志的 upkeep `AuditLogStore::upkeep`（#706），一个产品注册进 leased group 的 scheduled task。 |
+| `test-support` | 测试专用：保留期删除本身 `AuditLogRetention`，给需要自己传 `limit` 的测试。 |
 | `database-container-tests` | 测试专用：PostgreSQL / MySQL 容器测试，产品不要启用。 |
 
 两个 feature 都不选数据库 TLS 后端（RFC 0001 未决问题 1）：产品在 `aster_forge_db` 上选一次（默认 `rustls`），Cargo 的 feature 合并会让整棵树用上它。这个 crate 不依赖 `aster_forge_mail`：关机顺序由产品显式传入（见下节）。
@@ -213,7 +215,7 @@ aster_forge_db::transaction::with_transaction(&db, async |txn| {
 | `count_created_between(start, end)` | 统计 `[start, end)` 内的行。 |
 | `count_created_between_with_actions` | 同上，限定 action；action 列表为空返回 0。 |
 | `count_distinct_users_created_between_with_actions` | 统计正数 user id 的去重数（系统事件 `0` 不计）。 |
-| `delete_expired(retention, limit)` | 按保留期删除：先读 store 的时钟（`now_unlocked(NoLock)`），删除 `created_at < 读数 - retention` 的行，最旧的先删，每次调用最多 `limit` 行，返回删除数（#412）。`limit` 是一次维护 tick 的预算：产品每个 tick 调用一次，积压超过预算时由之后的 tick 逐步清完。按每批最多 256 行分批，每批一个事务，先读出最旧的一批主键，再经 `lock::KeyOrdered` 按主键顺序逐行删除，`skip_locked`：别的事务持有的行留到下一个 tick（#543）。某一批读到的行少于请求数（已经没有过期行）、某一批一行也没删掉（被另一个清理持有）或预算用完时结束。在 PostgreSQL、MySQL 上从不等待产品事务，也不锁范围；SQLite 上每批事务以 `BEGIN IMMEDIATE` 开始，和其他写一样等写锁，也不会跳过任何行。产品只给保留期，不再自己算截止时间。保留期往回超过 Unix epoch 时什么都不删、不碰数据库；保留期为零删除读数之前的所有行，允许运维关闭保留期的产品自己跳过调用。读数不可存返回 `Clock`，什么都没删。 |
+| `upkeep(&settings, &retention)`（feature `tasks`，#706） | 审计日志的 upkeep：一个 scheduled task，产品注册进 leased group；每次运行读产品配置里的保留期（`RetentionDays`，0 表示永久保留，读不出来也按永久），最多删 10,000 行。删除本身（`AuditLogRetention::delete_expired`，只在 `test-support` 下导出给测试）：先读 store 的时钟（`now_unlocked(NoLock)`），删除 `created_at < 读数 - retention` 的行，最旧的先删，每次调用最多 `limit` 行，返回删除数（#412）。`limit` 是一次维护 tick 的预算：产品每个 tick 调用一次，积压超过预算时由之后的 tick 逐步清完。按每批最多 256 行分批，每批一个事务，先读出最旧的一批主键，再经 `lock::KeyOrdered` 按主键顺序逐行删除，`skip_locked`：别的事务持有的行留到下一个 tick（#543）。某一批读到的行少于请求数（已经没有过期行）、某一批一行也没删掉（被另一个清理持有）或预算用完时结束。在 PostgreSQL、MySQL 上从不等待产品事务，也不锁范围；SQLite 上每批事务以 `BEGIN IMMEDIATE` 开始，和其他写一样等写锁，也不会跳过任何行。产品只给保留期，不再自己算截止时间。保留期往回超过 Unix epoch 时什么都不删、不碰数据库；保留期为零删除读数之前的所有行，允许运维关闭保留期的产品自己跳过调用。读数不可存返回 `Clock`，什么都没删。 |
 | `find_with_filters_cursor(AuditLogQuery { filter, order, limit, cursor })` | 按 `order`（`AuditLogOrder`，与 CSV 导出相同的七个排序 key、两个方向，默认 `CreatedAt` 倒序）keyset 分页，`filter` 是与 CSV 导出共用的 `AuditLogFilter`，`limit` 限制在 `1..=200`，返回 `aster_forge_api::CursorPage<AuditLogEntry, AuditLogCursor>`（`items`、`total`、夹过的 `limit`、`next_cursor`，#728）；错误是 `AuditLogQueryError`。 |
 | `find_created_between(start, end, after, limit)` | 按 `(created_at, id)` 正序扫描 `[start, end)` 内的行，从 `after`（上一页的最后一条，第一页传 `None`）之后开始，至多 `limit` 条（限制在 `1..=1000`），空页表示结束。用于有界内存地聚合一个时间段：不计数、不开快照。 |
 | `export_csv(filter, order, layout, product)` | 流式 CSV 导出，见下文“CSV 导出”。 |
@@ -318,7 +320,7 @@ direct slot 仅允许一个未确认记录，两条 lane 由同一 worker 公平
 每批一个事务，批次大小不超过一条语句能带的行数。任何写入失败都保留整批、退避重写，直到成功（#457；退避、减半、
 60 s 时限、告警和 drain 见 `aster_forge_runtime` 的 Buffered Batch Writer），产品不需要调用任何方法：
 
-- **可以无限重写**：每条记录带幂等 key，`COMMIT` 应答丢失后重写会找到已提交的行，不会写第二遍。保留期清理（`delete_expired`）在重试之前删掉的行会按原来的时间重新写入，下次清理再删掉。极少见的例外：条目已存在派生的 key 下但应答丢失，而占用原 key 的行恰好在重试前被清理，这条会再按原来的 key 存一次。
+- **可以无限重写**：每条记录带幂等 key，`COMMIT` 应答丢失后重写会找到已提交的行，不会写第二遍。保留期清理（upkeep）在重试之前删掉的行会按原来的时间重新写入，下次清理再删掉。极少见的例外：条目已存在派生的 key 下但应答丢失，而占用原 key 的行恰好在重试前被清理，这条会再按原来的 key 存一次。
 - **key 被另一个条目占用**：存到派生的 key 下，计入 `snapshot().key_conflicts`，第一次以及之后至多每五分钟一条 ERROR。
 - **不隔离记录**：表能不能存下记录在 admission 就校验过，所以写入被拒绝是数据库的状态。给审计表加会拒绝某些记录的触发器或约束，会让 batch lane 停到它被撤销为止。
 - **故障切换**：writer 的连接仍连着已降级的只读服务器时，要等连接被替换（sqlx 默认最长 30 分钟）才会恢复，见 #467。

@@ -131,16 +131,32 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
   `AccountStoreError::CorruptInvitation`.
 
-- **A retention for the mail outbox: `MailOutboxStore::delete_expired(retention, limit)` (#749)**
-  — finished rows (sent, failed, superseded) were kept forever. The call deletes the ones that
-  finished (`updated_at`) more than `retention` ago, at most `limit` per call (one maintenance
-  tick's budget), through `KeyOrdered` batches of 256 that skip a row another transaction holds,
-  as `AuditLogStore::delete_expired` does. `DEFAULT_MAIL_OUTBOX_RETENTION` is 90 days; products
-  may pass another age. A pending, retry or processing row is never deleted. A row's payload is
-  still cleared the moment it is sent, fails for good or is superseded; the retention bounds how
-  long its metadata (recipient, template code, delivery fields) stays. Products call it from
-  their maintenance task. The auth threat model's §4 now says a link mail's payload holds the
-  link in clear until the mail is sent.
+- **A retention for the mail outbox (#749, #706)** — finished rows (sent, failed, superseded) were
+  kept forever. The outbox's upkeep (`MailOutboxStore::upkeep`, below) deletes the ones that
+  finished (`updated_at`) longer ago than the product's retention, through `KeyOrdered` batches of
+  256 that skip a row another transaction holds. A pending, retry or processing row is never
+  deleted. A row's payload is still cleared the moment it is sent, fails for good or is
+  superseded; the retention bounds how long its metadata (recipient, template code, delivery
+  fields) stays. The auth threat model's §4 now says a link mail's payload holds the link in
+  clear until the mail is sent.
+
+- **Forge domains ship their upkeep as scheduled tasks (`aster_forge_tasks`, `aster_forge_audit`,
+  `aster_forge_mail`, `aster_forge_auth`, #706)** — each domain builds one `ScheduledTask` the
+  product registers in its leased group, so no product schedules Forge's cleanups itself:
+  `TaskQueue::upkeep` (finished tasks and the scheduled task events past the retention; the
+  events table had no retention before), `AuditLogStore::upkeep` (new feature `tasks`),
+  `MailOutboxStore::upkeep` (feature `runtime-component`), `AccountFlows::upkeep(&sessions, ..)`
+  (ended sessions and pending sign-ins, expired verification links and codes, free allowance
+  slots, expired unactivated registrations; Yggdrasil's adoption scheduled no verification
+  cleanup, so those rows grew) and `ExternalStores::upkeep` (expired login and pending flows). The
+  settings are value types the product declares keys for in its own config groups, read on every
+  run through `UpkeepSettings`: `UpkeepInterval` (1 minute to 1 day) and `RetentionDays` (0 to
+  36,500 days; 0 keeps forever). A stored retention that does not read (a negative value written
+  outside the product's check, which the type's parse refuses) keeps every row, with one WARN,
+  never the default. Every step of a run runs; the run is `Failed` with the first failing step's
+  code, `Worked` with what each step deleted, or `Idle` (`UpkeepSteps`). Each step deletes at
+  most `UPKEEP_BATCH` (10,000) rows per run. `TaskLaneName::MAINTENANCE` stays for the account
+  purge kind of #706's second part.
 
 - **`aster_forge_db::is_row_decode_failure` (#695)** — whether a `DbErr` is a row value the driver
   could not read into its Rust type (out of range, an unparsable time, `PostgreSQL`'s `infinity`)
@@ -2216,6 +2232,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **Forge's retention and expiry cleanups are its upkeep's (breaking, `aster_forge_audit`,
+  `aster_forge_mail`, `aster_forge_auth`, #706)** — `AuditLogStore::delete_expired`,
+  `MailOutboxStore::delete_expired`, `VerificationTokenStore::delete_expired` and
+  `CooldownStore::delete_expired` are now methods of crate-internal traits (`AuditLogRetention`,
+  `MailOutboxRetention`, `verification::ExpiredRows`) exported only with `test-support`, for tests
+  that pass their own budget; products register the domains' upkeep instead.
+  `DEFAULT_MAIL_OUTBOX_RETENTION` is removed: the retention's default is the product's key
+  default. `Sessions::delete_expired`, `AccountFlows::delete_unactivated` and
+  `ExternalStores::delete_expired_flows` stay public until the open auth changes that touch their
+  files land, then follow.
+- **Unreadable rustdoc links under `runtime` (`aster_forge_tasks`, #706)** — `TaskStatus` and
+  `EnsuredTask` name the store-only `TaskFilter::statuses` and `TaskQueue::ensure` in text.
 
 - **The leased scheduled group registers `ScheduledTask`s and keeps their outcomes (breaking,
   `aster_forge_tasks`, #695)** — `LeasedScheduledRuntimeConfig::new(namespace, lease,
