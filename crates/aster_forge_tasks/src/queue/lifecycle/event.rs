@@ -60,9 +60,24 @@ pub enum TaskEvent {
         /// The worker's claim.
         token: ProcessingToken,
     },
+    /// The worker's finishing transaction (its outcome with the kind's `on_finished_in`) rolled
+    /// back on a hook error: one attempt counts, and the task waits `retry_delay` to be claimed
+    /// again (a requested cancellation stays requested, for the next claim to finish). Once the
+    /// attempts reach `max_attempts` it is set aside instead ([`TaskQuarantine::SetAside`]).
+    ///
+    /// [`TaskQuarantine::SetAside`]: super::TaskQuarantine::SetAside
+    FinishFailed {
+        /// The worker's claim.
+        token: ProcessingToken,
+        /// The kind's attempt budget.
+        max_attempts: NonZeroU32,
+        /// How long after the failure the task is claimable again.
+        retry_delay: Duration,
+    },
     /// The product asks to cancel the task.
     RequestCancel,
-    /// An operator queues a permanently failed task again, its attempts reset.
+    /// An operator queues a permanently failed task again, its attempts reset; for a task set
+    /// aside for its finish, it readmits it.
     ManualRetry,
     /// Retention removes a task that finished before `finished_before`.
     Purge {
@@ -83,6 +98,7 @@ impl TaskEvent {
             Self::Fail { .. } => "fail",
             Self::Release { .. } => "release",
             Self::AcknowledgeCancel { .. } => "acknowledge_cancel",
+            Self::FinishFailed { .. } => "finish_failed",
             Self::RequestCancel => "request_cancel",
             Self::ManualRetry => "manual_retry",
             Self::Purge { .. } => "purge",

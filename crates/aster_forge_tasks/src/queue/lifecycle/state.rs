@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Utc};
 
-use crate::{TaskLifecycleState, TaskRetryClass};
+use crate::{TaskRetryClass, TaskStatus};
 
 /// The token a claim writes on a task: a worker's writes count only while the stored token is
 /// still the one its claim wrote. Only a claim changes it, by exactly one.
@@ -63,8 +63,8 @@ impl TaskFailureRetry {
     }
 }
 
-/// Where a task is in its lifecycle, with the times that status reads. A lease exists exactly
-/// while a worker holds the task (`Processing`, `Canceling`), and a finish time exactly once the
+/// Where a task is in its lifecycle, with the times that status reads. A lease time exists
+/// exactly while the task is `Processing` or `Canceling`, and a finish time exactly once the
 /// task ended: the shape makes any other combination unrepresentable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskPhase {
@@ -83,9 +83,12 @@ pub enum TaskPhase {
         /// When another consumer may reclaim it.
         lease_expires_at: DateTime<Utc>,
     },
-    /// Claimed, and a cancellation was requested: the worker stops and acknowledges it.
+    /// A cancellation was requested: the worker holding the task stops and acknowledges it, or,
+    /// once no worker holds it (it was queued, its worker's lease ended, or finishing failed),
+    /// the next claim finishes it without running the handler.
     Canceling {
-        /// When another consumer may reclaim it (to acknowledge the cancellation).
+        /// When a consumer may claim it to finish the cancellation: the end of its worker's
+        /// lease, the request's time for a queued task, or after a failed finish's delay.
         lease_expires_at: DateTime<Utc>,
     },
     /// Finished successfully.
@@ -110,15 +113,15 @@ pub enum TaskPhase {
 impl TaskPhase {
     /// The phase's status, as stored and shown.
     #[must_use]
-    pub const fn status(self) -> TaskLifecycleState {
+    pub const fn status(self) -> TaskStatus {
         match self {
-            Self::Pending { .. } => TaskLifecycleState::Pending,
-            Self::Retry { .. } => TaskLifecycleState::Retry,
-            Self::Processing { .. } => TaskLifecycleState::Processing,
-            Self::Canceling { .. } => TaskLifecycleState::Canceling,
-            Self::Succeeded { .. } => TaskLifecycleState::Succeeded,
-            Self::Failed { .. } => TaskLifecycleState::Failed,
-            Self::Canceled { .. } => TaskLifecycleState::Canceled,
+            Self::Pending { .. } => TaskStatus::Pending,
+            Self::Retry { .. } => TaskStatus::Retry,
+            Self::Processing { .. } => TaskStatus::Processing,
+            Self::Canceling { .. } => TaskStatus::Canceling,
+            Self::Succeeded { .. } => TaskStatus::Succeeded,
+            Self::Failed { .. } => TaskStatus::Failed,
+            Self::Canceled { .. } => TaskStatus::Canceled,
         }
     }
 
@@ -163,6 +166,20 @@ pub struct TaskState {
     /// Finished attempts that counted: failures since it was queued. A release, a lost lease and
     /// a cancellation do not count.
     pub attempts: u32,
+    /// Whether it is set aside because finishing it failed on every attempt: claims skip it
+    /// until an operator's retry readmits it.
+    pub set_aside: TaskSetAside,
+}
+
+/// Whether a task is set aside for its finish ([`TaskQuarantine::SetAside`]).
+///
+/// [`TaskQuarantine::SetAside`]: crate::TaskQuarantine::SetAside
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TaskSetAside {
+    /// It is claimable as its phase says.
+    No,
+    /// Finishing it failed on every attempt; an operator's retry readmits it.
+    ForFinish,
 }
 
 impl TaskState {
@@ -173,6 +190,7 @@ impl TaskState {
             phase: TaskPhase::Pending { due },
             token: ProcessingToken::new(0),
             attempts: 0,
+            set_aside: TaskSetAside::No,
         }
     }
 }

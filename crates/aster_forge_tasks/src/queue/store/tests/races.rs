@@ -72,9 +72,10 @@ async fn two_claims_share_one_cluster_quota(backend: Backend) {
     tasks.close().await;
 }
 
-/// A heartbeat that waits for a cancellation's row lock sees the cancellation once it commits,
-/// and is refused: a requested cancellation is never lost to a racing renewal.
-async fn a_heartbeat_waiting_for_a_cancellation_is_refused(backend: Backend) {
+/// A heartbeat that waits for a cancellation's row lock sees the cancellation once it commits:
+/// it renews the lease of the handler that has not stopped yet, and the task stays `Canceling`
+/// (a requested cancellation is never lost to a racing renewal).
+async fn a_heartbeat_waiting_for_a_cancellation_keeps_it(backend: Backend) {
     let tasks = Tasks::open(backend).await;
     let queued = tasks.enqueue(at(0), task("render")).await;
     let claimed = claim_one(&tasks, at(1), "render").await;
@@ -114,16 +115,12 @@ async fn a_heartbeat_waiting_for_a_cancellation_is_refused(backend: Backend) {
         matches!(&canceled, Applied::Written { task, .. } if matches!(task.state.phase, TaskPhase::Canceling { .. })),
         "{canceled:?}"
     );
-    let refused = heartbeat.await.expect("heartbeat");
+    // The heartbeat renews the lease of the handler that has not stopped yet, and the
+    // cancellation stands.
+    let renewed = heartbeat.await.expect("heartbeat");
     assert!(
-        matches!(
-            refused,
-            Applied::Refused {
-                refusal: TaskRefusal::CancellationRequested,
-                ..
-            }
-        ),
-        "{refused:?}"
+        matches!(&renewed, Applied::Written { task, .. } if matches!(task.state.phase, TaskPhase::Canceling { .. })),
+        "{renewed:?}"
     );
     other_db.close().await.expect("close");
     tasks.close().await;
@@ -153,7 +150,8 @@ async fn a_fence_holds_off_reclaims_and_cancellations(backend: Backend) {
     let reclaimed = other
         .claim(&lane(&["render"], 1, None))
         .await
-        .expect("claim");
+        .expect("claim")
+        .into_tasks();
     assert!(
         reclaimed.is_empty(),
         "no reclaim while the fence holds the row: {reclaimed:?}"
@@ -177,10 +175,17 @@ async fn a_fence_holds_off_reclaims_and_cancellations(backend: Backend) {
         matches!(&canceled, Applied::Written { task, .. } if matches!(task.state.phase, TaskPhase::Canceling { .. })),
         "{canceled:?}"
     );
-    let after = other
+    // Now `Canceling` with an ended lease: the cancellation consumer's to finish, not a lane's.
+    let lane_claim = other
         .claim(&lane(&["render"], 1, None))
         .await
         .expect("claim");
+    assert!(lane_claim.is_empty(), "{lane_claim:?}");
+    let after = other
+        .claim_cancellations(&namespace, &["render"], 1, LeaseTtl::secs::<60>())
+        .await
+        .expect("claim")
+        .into_tasks();
     assert_eq!(after.len(), 1, "reclaimed once the fence ended: {after:?}");
     other_db.close().await.expect("close");
     tasks.close().await;
@@ -267,7 +272,8 @@ async fn a_claim_passes_over_a_task_another_transaction_holds(backend: Backend) 
     )
     .await
     .expect("the claim does not wait for the held task")
-    .expect("claim");
+    .expect("claim")
+    .into_tasks();
     assert_eq!(
         claimed.iter().map(|task| task.row.id).collect::<Vec<_>>(),
         [next.row.id]
@@ -323,7 +329,7 @@ async fn two_first_claims_of_a_lane_do_not_deadlock(backend: Backend) {
 #[tokio::test]
 async fn postgres_races() {
     two_claims_share_one_cluster_quota(Backend::Postgres).await;
-    a_heartbeat_waiting_for_a_cancellation_is_refused(Backend::Postgres).await;
+    a_heartbeat_waiting_for_a_cancellation_keeps_it(Backend::Postgres).await;
     a_fence_holds_off_reclaims_and_cancellations(Backend::Postgres).await;
     a_release_waiting_for_a_cancellation_is_refused(Backend::Postgres).await;
     a_claim_passes_over_a_task_another_transaction_holds(Backend::Postgres).await;
@@ -333,7 +339,7 @@ async fn postgres_races() {
 async fn mysql_races() {
     two_first_claims_of_a_lane_do_not_deadlock(Backend::MySql).await;
     two_claims_share_one_cluster_quota(Backend::MySql).await;
-    a_heartbeat_waiting_for_a_cancellation_is_refused(Backend::MySql).await;
+    a_heartbeat_waiting_for_a_cancellation_keeps_it(Backend::MySql).await;
     a_fence_holds_off_reclaims_and_cancellations(Backend::MySql).await;
     a_release_waiting_for_a_cancellation_is_refused(Backend::MySql).await;
     a_claim_passes_over_a_task_another_transaction_holds(Backend::MySql).await;

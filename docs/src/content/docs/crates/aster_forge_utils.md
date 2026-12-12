@@ -241,7 +241,7 @@ peer 和代理报告成这种形式，规范化之后才能匹配 IPv4 条目，
 
 这些函数处理的是运行时路径，不负责 object storage key 安全。临时目录下的文件路径直接用
 `join_path(temp_dir, name)`，没有单独的别名。领域自己的目录布局不放在这里：任务临时目录
-（`task_temp_dir` / `task_token_temp_dir`）属于 `aster_forge_tasks`，上传会话的分片目录由产品自己用
+（`task_temp_dir`，每次尝试的目录是 `TaskContext::temp_dir()`）属于 `aster_forge_tasks`，上传会话的分片目录由产品自己用
 `join_path` 拼（#183）。
 
 ### reverse_dns

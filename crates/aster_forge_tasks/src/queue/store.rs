@@ -135,6 +135,16 @@ pub enum TaskStoreError {
         /// The column, when the lifecycle refused its value.
         column: Option<&'static str>,
     },
+    /// A task's payload, output, saved state or steps did not serialize, or a stored one did not
+    /// decode as its kind's type. The text of `serde_json`'s error stays out of `Display`.
+    #[error("{field} is not the kind's JSON")]
+    Json {
+        /// The value.
+        field: TaskField,
+        /// The codec's failure.
+        #[source]
+        source: aster_forge_utils::json::JsonCodecError,
+    },
     /// A database operation failed. The driver's text stays in the source, with Forge's
     /// classification ([`DbError::is_retryable`], [`DbError::database_error_kind`]).
     #[error("the task database operation failed")]
@@ -146,6 +156,18 @@ impl TaskStoreError {
     /// serialization failure, which a new transaction may not meet.
     pub(crate) fn is_retryable(&self) -> bool {
         matches!(self, Self::Database(error) if error.is_retryable())
+    }
+
+    /// The stable name logged as a consumer's `error_kind`.
+    pub(crate) const fn kind(&self) -> &'static str {
+        match self {
+            Self::InvalidEntry { .. } => "invalid_entry",
+            Self::Clock(_) => "clock",
+            Self::AfterInsert(_) => "after_insert",
+            Self::CorruptRow { .. } => "corrupt_row",
+            Self::Json { .. } => "json",
+            Self::Database(_) => "database",
+        }
     }
 }
 
@@ -196,7 +218,7 @@ fn reading(id: i64) -> impl FnOnce(sea_orm::DbErr) -> TaskStoreError {
 /// ```
 #[derive(Clone, Debug)]
 pub struct TaskStore {
-    db: DatabaseConnection,
+    pub(crate) db: DatabaseConnection,
     /// Read after the row or lane lock each write takes (D1).
     clock: Clock,
     /// This process's runtime instance, written to `claimed_by` by every claim.
@@ -245,6 +267,11 @@ struct NamespaceReport {
 }
 
 impl TaskStore {
+    /// The store's clock, for the queue handle's readings of times shown to operators.
+    pub(crate) const fn clock(&self) -> &Clock {
+        &self.clock
+    }
+
     /// Logs, after a claim or purge committed, the tasks of `namespace` it quarantined (one WARN
     /// per claim or purge), and adds them to the namespace's reported count, so the purge's count
     /// does not report them again.
