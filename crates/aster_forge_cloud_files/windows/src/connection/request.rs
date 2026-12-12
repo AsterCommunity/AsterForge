@@ -9,6 +9,8 @@ use super::NativeCompletionAuthority;
 use super::{FetchTerminalGate, validate_request_generation};
 #[cfg(windows)]
 use crate::WindowsFetchDataFailure;
+#[cfg(windows)]
+use crate::native::connection::PreflightVerdict;
 use crate::{
     Result, WindowsCallbackInfoSnapshot, WindowsCallbackLease, WindowsCallbackRange,
     WindowsCancelFetchDataSnapshot, WindowsFetchDataRequest, WindowsFetchDataSnapshot,
@@ -145,7 +147,7 @@ impl WindowsPreflightRequest {
     /// acknowledgement.
     #[cfg(windows)]
     pub fn approve(mut self) -> Result<()> {
-        self.acknowledge_inner(WindowsFetchDataFailure::Unsuccessful, true)
+        self.acknowledge_inner(PreflightVerdict::Approve)
     }
 
     /// Denies the local platform effect with a structured CFAPI failure classification.
@@ -156,21 +158,17 @@ impl WindowsPreflightRequest {
     /// acknowledgement.
     #[cfg(windows)]
     pub fn deny(mut self, failure: WindowsFetchDataFailure) -> Result<()> {
-        self.acknowledge_inner(failure, false)
+        self.acknowledge_inner(PreflightVerdict::Deny(failure))
     }
 
     #[cfg(windows)]
-    pub(crate) fn acknowledge_inner(
-        &mut self,
-        failure: WindowsFetchDataFailure,
-        approved: bool,
-    ) -> Result<()> {
+    pub(crate) fn acknowledge_inner(&mut self, verdict: PreflightVerdict) -> Result<()> {
         self.completion_authority.require_native()?;
         if self.acknowledged {
             return Ok(());
         }
         self.acknowledged = true;
-        crate::native::connection::complete_preflight(&self.snapshot, failure, approved)
+        crate::native::connection::complete_preflight(&self.snapshot, verdict)
     }
 }
 
@@ -184,7 +182,9 @@ impl Drop for WindowsPreflightRequest {
                     reason = "drop has no caller to report to; CFAPI times the request out when \
                               this completion fails"
                 )]
-                let _ = self.acknowledge_inner(WindowsFetchDataFailure::ProviderTerminated, false);
+                let _ = self.acknowledge_inner(PreflightVerdict::Deny(
+                    WindowsFetchDataFailure::ProviderTerminated,
+                ));
             }
         }
     }

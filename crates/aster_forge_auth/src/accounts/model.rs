@@ -6,7 +6,7 @@ use chrono::{DateTime, Utc};
 
 use super::lifecycle::Password;
 use super::list::StandingKind;
-use crate::credentials::{CredentialAccount, PasswordHash};
+use crate::credentials::{CredentialAccount, NewPasswordHash, PasswordHash};
 use crate::{AccountId, AccountPublicId, SessionVersion};
 
 /// Whether an administrator lets the account be used.
@@ -108,8 +108,9 @@ pub struct NewAccount<'a> {
     pub username: &'a Username,
     /// The address, unique among live accounts.
     pub email: &'a NormalizedEmail,
-    /// The password's hash.
-    pub password: &'a PasswordHash,
+    /// The password, checked and hashed by `CredentialVerifier::hash_new_password` (feature
+    /// `flows`).
+    pub password: &'a NewPasswordHash,
     /// Whether the user has to choose a new password first (an administrator set this one).
     pub must_change_password: bool,
 }
@@ -130,7 +131,7 @@ impl<'a> From<NewAccount<'a>> for NewRow<'a> {
         Self {
             username: new.username,
             email: new.email,
-            password: Some(new.password),
+            password: Some(new.password.hash()),
             standing: RowStanding::Assumed,
             must_change_password: new.must_change_password,
         }

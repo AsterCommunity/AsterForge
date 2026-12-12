@@ -15,8 +15,8 @@ use self::namespaces::StreamNamespaces;
 use crate::fragment::FragmentBuilder;
 use crate::namespaces::{NamespaceTable, UnboundPrefix};
 use crate::syntax::{
-    check_character_data, check_declaration_is_first, check_text_outside_root, configure_reader,
-    content_outside_root, decode_reference, map_quick_xml_error, unbound_prefix,
+    ElementTag, check_character_data, check_declaration_is_first, check_text_outside_root,
+    configure_reader, content_outside_root, decode_reference, map_quick_xml_error, unbound_prefix,
 };
 use crate::{
     XmlDataProblem, XmlError, XmlFragment, XmlSafetyError, XmlSafetyPolicy, XmlSyntaxError,
@@ -338,13 +338,6 @@ pub enum XmlStreamEvent<'a> {
     Eof,
 }
 
-/// What kind of element the most recently read event opened.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CurrentElement {
-    Start,
-    Empty,
-}
-
 struct StreamState {
     policy: XmlSafetyPolicy,
     max_input_bytes_u64: u64,
@@ -356,7 +349,7 @@ struct StreamState {
     events: usize,
     root_seen: bool,
     root_complete: bool,
-    current_element: Option<CurrentElement>,
+    current_element: Option<ElementTag>,
     finished: bool,
 }
 
@@ -442,7 +435,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 &mut self.state,
                 &mut self.namespaces,
                 start,
-                false,
+                ElementTag::Start,
                 &mut self.cached_attribute_values,
             )
             .map(XmlStreamEvent::Start),
@@ -450,7 +443,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 &mut self.state,
                 &mut self.namespaces,
                 start,
-                true,
+                ElementTag::Empty,
                 &mut self.cached_attribute_values,
             )
             .map(XmlStreamEvent::Empty),
@@ -504,7 +497,7 @@ impl<R: BufRead> XmlStreamReader<R> {
                 text_event(&mut self.state, value, self.namespaces.table())
             }
             Event::Decl(_) => {
-                check_declaration_is_first(self.state.events == 1)?;
+                check_declaration_is_first(self.state.events)?;
                 Ok(XmlStreamEvent::Declaration)
             }
             // Every document type declaration is refused ([`XmlSafetyError::ExternalEntity`]).
@@ -597,7 +590,7 @@ impl<R: BufRead> XmlStreamReader<R> {
             max_input_bytes: max_bytes,
             ..self.state.policy
         };
-        let mut builder = FragmentBuilder::new(policy, self.namespaces.has_outer_bindings());
+        let mut builder = FragmentBuilder::new(policy, self.namespaces.outer_bindings());
         let mut event_reader = Reader::from_reader(self.buffer.as_slice());
         let (Event::Start(start) | Event::Empty(start)) =
             event_reader.read_event().map_err(map_quick_xml_error)?
@@ -605,7 +598,7 @@ impl<R: BufRead> XmlStreamReader<R> {
             return Err(XmlDataProblem::IncompleteStartBuffer.into());
         };
         builder.start(&start, outer(self.namespaces.table()))?;
-        if current == CurrentElement::Empty {
+        if current == ElementTag::Empty {
             builder.end(start.name().into_inner())?;
         }
         let language = self.namespaces.language().map(str::to_owned);
@@ -640,7 +633,7 @@ impl<R: BufRead> XmlStreamReader<R> {
     }
 
     fn require_current_start(&self) -> Result<(), XmlError> {
-        if self.state.current_element == Some(CurrentElement::Start) {
+        if self.state.current_element == Some(ElementTag::Start) {
             Ok(())
         } else {
             Err(XmlDataProblem::NotAtStart.into())
@@ -686,7 +679,7 @@ fn begin_element<'a>(
     state: &mut StreamState,
     namespaces: &'a mut StreamNamespaces,
     start: BytesStart<'a>,
-    empty: bool,
+    tag: ElementTag,
     cached_attribute_values: &'a mut Vec<CachedAttributeValue>,
 ) -> Result<StreamStart<'a>, XmlError> {
     if state.depth == 0 && state.root_complete {
@@ -701,22 +694,22 @@ fn begin_element<'a>(
     }
     state.elements = state.elements.saturating_add(1);
     namespaces.open_element(&start, state.policy.max_attributes_per_element)?;
-    if empty {
+    if tag == ElementTag::Empty {
         namespaces.close_after_event();
     }
     let namespaces = &*namespaces;
     let namespace = namespaces.check_element(&start, cached_attribute_values)?;
 
     state.root_seen = true;
-    if empty {
-        state.current_element = Some(CurrentElement::Empty);
-        if state.depth == 0 {
-            state.root_complete = true;
+    match tag {
+        ElementTag::Empty => {
+            if state.depth == 0 {
+                state.root_complete = true;
+            }
         }
-    } else {
-        state.depth = depth;
-        state.current_element = Some(CurrentElement::Start);
+        ElementTag::Start => state.depth = depth,
     }
+    state.current_element = Some(tag);
     Ok(StreamStart {
         raw: start,
         namespace,

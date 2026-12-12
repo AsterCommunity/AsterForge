@@ -177,15 +177,11 @@ pub(crate) async fn wait_direct(child: &mut dyn ChildWrapper) -> io::Result<Exit
         .wait()
         .await
 }
-/// Reap the direct child before waiting until the Job has no active processes.
+/// Wait until the Job has no active processes; the direct child is reaped already.
 pub(crate) async fn wait_tree(
     child: &mut dyn ChildWrapper,
     _identity: TreeIdentity,
-    direct_exited: bool,
 ) -> io::Result<()> {
-    if !direct_exited {
-        let _ = wait_direct(child).await?;
-    }
     child.wait().await.map(|_| ())
 }
 

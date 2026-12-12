@@ -81,6 +81,30 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **Invitations as a Forge account flow (`aster_forge_auth`, feature `flows`, #683)** — an
+  administrator invites an address, Forge mails the link, and accepting it creates the account with
+  the address proven: the mail is the only way the link leaves Forge (47's option A: no invitation
+  URL). `AccountFlows::issue_invitation_in(auth, &by, &email, ctx) -> InvitationIssue`,
+  `revoke_invitation_in(auth, &by, id) -> InvitationRevoke`, `find_invitation(token) ->
+  Option<FoundInvitation>` and `accept_invitation_in(auth, found, &username, &password, ctx) ->
+  InvitationAcceptance`; `AccountStore::invitation_page(limit, cursor) -> CursorPage<Invitation,
+  DateTimeIdCursor>` (one snapshot for the page and its total). The invitation is a row of the new table
+  `aster_forge_auth_invitations` (entry `com.astercosm.forge.auth.accounts/m20261212_000001_invitations`),
+  its own lifecycle (`accounts::lifecycle::invitation`, pure `next`, deciding in the account
+  lifecycle's shape: `Decision`, `Need` for the product's decision and the address's owner, `Refusal`
+  with its audits); the account an acceptance
+  creates is the account lifecycle's `Event::AcceptInvitation` (`Write::Create`, then the new
+  `Write::Prove`, audited `AccountEvent::CreatedThroughInvitation`). `FlowPolicy::with_invitation_lifetime`
+  (default seven days); one invitation mail a minute and five a day
+  per address. Who may invite is the product's `may_administer_in` (`AdminRequest::Invite`): a refusal is
+  `InvitationIssue::Refused`, audited (`AdministrationRefused(AdminAction::Invite)`, naming the
+  address through `AuditedAccount::NotInvited`), and spends no allowance slot. Revoking asks
+  nothing: it only takes access away, so the product's route guard decides. Breaking for
+  products' exhaustive matches: `FlowMail::Invitation(InvitationMail)`, `AdminRequest::Invite`,
+  `AdminAction::Invite` (`AdminAction::ALL` has 14), `AuditedAccount::NotInvited`,
+  `AccountEvent::CreatedThroughInvitation`, `FlowError::InvitationEndedMeanwhile`, and
+  `AccountStoreError::CorruptInvitation`.
+
 - **A retention for the mail outbox: `MailOutboxStore::delete_expired(retention, limit)` (#749)**
   — finished rows (sent, failed, superseded) were kept forever. The call deletes the ones that
   finished (`updated_at`) more than `retention` ago, at most `limit` per call (one maintenance
@@ -2167,6 +2191,48 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The Linux and Windows cloud files adapters take enums, not `bool` (breaking,
+  `aster_forge_cloud_files_linux`, `aster_forge_cloud_files_windows`, #687)**:
+  - Linux: `LinuxMountConfig::with_kernel_threads(threads, LinuxFuseDevice::{Shared,
+    ClonedPerWorker})`, and its `clone_fd()` getter becomes `fuse_device()`.
+    `LinuxWritebackStore::sync` and `LinuxWritableEngine::sync_file` take
+    `LinuxSyncScope::{DataAndMetadata, DataOnly}` where they took `data_only`.
+    `LinuxWritableEngine::rename` and `LinuxRenameRequest::new` take
+    `LinuxRenameMode::{Replace, NoReplace}`, and the `no_replace()` getter becomes `mode()`.
+  - Windows: `set_placeholder_in_sync(path, WindowsInSyncState::{InSync, NotInSync})` and
+    `dehydrate_placeholder(path, range, WindowsDehydrateMode::{Foreground, Background})`.
+  - A product implementing `LinuxWritebackStore` changes the type of `sync`'s second parameter.
+- **A password policy, enforced where Forge hashes a new password (breaking, #736)** —
+  `aster_forge_auth::credentials::PasswordPolicy` is Forge's floor, always enforced: 8 to 128
+  printable ASCII characters (`0x20` to `0x7E`; control characters and anything outside ASCII
+  are refused), then the product's one optional rule, given at startup with
+  `CredentialVerifier::with_password_rule(fn(&str) -> Result<(), PasswordRuleViolation>)` (a
+  stable code the product maps to its message). A refusal is `PasswordRejected::Floor { min, max
+  }` or `PasswordRejected::Rule(PasswordRuleViolation)`. The password is hashed and verified as
+  typed, and sign-in applies no rule: stored passwords set before it (non-ASCII, longer) still
+  sign in. Request validators check with `CredentialVerifier::password_policy()`, the one way to
+  reach the floor and the rule. `CredentialVerifier::hash_new_password(password)` checks it and
+  now returns `Result<NewPasswordHash, NewPasswordError>`, with
+  `NewPasswordError::{Rejected(PasswordRejected), Work(PasswordWorkError)}` (was
+  `Result<Option<NewPasswordHash>, PasswordWorkError>`, `None` over the byte limit; a policy
+  password is at most 128 bytes, well inside the 1024-byte sign-in cap).
+  `NewRegistration::password` and `NewAccount::password` are `&NewPasswordHash` (were
+  `&PasswordHash`), so registration and administrator creation can no longer skip the policy;
+  tests make one with `accounts::test_support::new_password_hash`. `PasswordChange` and
+  `PasswordReset` answer `PasswordRejected(PasswordRejected)` instead of `PasswordTooLong`.
+  Products delete their own byte-counting length checks, pre-check with
+  `verifier.password_policy().check(..)`, and map `PasswordRejected` to their codes. Removed:
+  `CredentialLimits` and `CredentialVerifier::with_limits` (no product set other limits; the
+  verifier always uses `DEFAULT_MAX_IDENTIFIER_BYTES` and `DEFAULT_MAX_PASSWORD_BYTES`).
+
+- **XML options take enums, not `bool` (breaking, `aster_forge_xml`, #687)** — `ParseOptions`'s
+  `trim_whitespace: bool` field and setter become `whitespace: Whitespace` and
+  `ParseOptions::whitespace(Whitespace::{Kept, Trimmed})` (default `Kept`), and `XmlWriteOptions`'s
+  `write_document_declaration: bool` becomes `document_declaration: DocumentDeclaration` with
+  `XmlWriteOptions::document_declaration(DocumentDeclaration::{Omitted, Written})` (default
+  `Omitted`). Both enums are at the crate root. Write `.whitespace(Whitespace::Trimmed)` where
+  `.trim_whitespace(true)` stood and `.document_declaration(DocumentDeclaration::Written)` where
+  `.write_document_declaration(true)` stood.
 - **The product-implemented task traits are gone (breaking, `aster_forge_tasks`, #695)** —
   replaced by the API above, with no shims: `ClaimedTaskExecutionStore`,
   `ClaimedTaskExecutionConfig`, `process_claimed_task`, `run_claimed_task_batch_with_store`,

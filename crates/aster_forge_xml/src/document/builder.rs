@@ -119,7 +119,7 @@ impl<'a> DocumentBuilder<'a> {
                 Event::GeneralRef(reference) => {
                     self.push_text(Cow::Owned(decode_reference(&reference)?.into_owned()))?;
                 }
-                Event::Decl(_) => check_declaration_is_first(self.event_count == 1)?,
+                Event::Decl(_) => check_declaration_is_first(self.event_count)?,
                 // Every document type declaration is refused ([`XmlSafetyError::ExternalEntity`]).
                 Event::DocType(_) => return Err(XmlSafetyError::ExternalEntity.into()),
                 Event::Eof => {
@@ -418,17 +418,17 @@ impl<'a> DocumentBuilder<'a> {
     }
 
     /// Ends the current run of character data: it becomes one text node, trimmed once if
-    /// [`ParseOptions::trim_whitespace`] is set.
+    /// [`ParseOptions::whitespace`] is [`Whitespace::Trimmed`](crate::Whitespace::Trimmed).
     fn flush_text(&mut self) -> Result<(), XmlError> {
         let Some(value) = self.pending_text.take() else {
             return Ok(());
         };
-        self.content_node(value, false)
+        self.content_node(value, NodeKind::Text)
     }
 
     fn cdata_node(&mut self, value: Cow<'_, str>) -> Result<(), XmlError> {
         self.count_text(value.len())?;
-        self.content_node(value, true)
+        self.content_node(value, NodeKind::CData)
     }
 
     fn count_text(&mut self, length: usize) -> Result<(), XmlError> {
@@ -442,8 +442,13 @@ impl<'a> DocumentBuilder<'a> {
         Ok(())
     }
 
-    fn content_node(&mut self, value: Cow<'_, str>, cdata: bool) -> Result<(), XmlError> {
-        let value = if self.options.trim_whitespace {
+    /// Adds a text or CDATA node, `node` being [`NodeKind::Text`] or [`NodeKind::CData`].
+    fn content_node(
+        &mut self,
+        value: Cow<'_, str>,
+        node: fn(ValueRef) -> NodeKind,
+    ) -> Result<(), XmlError> {
+        let value = if self.options.whitespace == crate::Whitespace::Trimmed {
             match value {
                 Cow::Borrowed(value) => Cow::Borrowed(trim_xml_whitespace(value)),
                 Cow::Owned(value) => Cow::Owned(trim_xml_whitespace(&value).to_owned()),
@@ -456,11 +461,7 @@ impl<'a> DocumentBuilder<'a> {
             return Ok(());
         }
         let value = self.cow_value(value)?;
-        self.push_content(if cdata {
-            NodeKind::CData(value)
-        } else {
-            NodeKind::Text(value)
-        })?;
+        self.push_content(node(value))?;
         Ok(())
     }
 

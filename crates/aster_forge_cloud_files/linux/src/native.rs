@@ -187,7 +187,7 @@ where
 {
     let mut options = Config::default();
     options.n_threads = config.kernel_threads();
-    options.clone_fd = config.clone_fd();
+    options.clone_fd = config.fuse_device() == crate::LinuxFuseDevice::ClonedPerWorker;
     options.mount_options.extend([
         MountOption::RO,
         MountOption::DefaultPermissions,
@@ -220,7 +220,7 @@ where
 {
     let mut options = Config::default();
     options.n_threads = config.kernel_threads();
-    options.clone_fd = config.clone_fd();
+    options.clone_fd = config.fuse_device() == crate::LinuxFuseDevice::ClonedPerWorker;
     options.mount_options.extend([
         MountOption::RO,
         MountOption::DefaultPermissions,
@@ -254,7 +254,7 @@ where
 {
     let mut options = Config::default();
     options.n_threads = config.kernel_threads();
-    options.clone_fd = config.clone_fd();
+    options.clone_fd = config.fuse_device() == crate::LinuxFuseDevice::ClonedPerWorker;
     options.mount_options.extend([
         MountOption::DefaultPermissions,
         MountOption::NoDev,
@@ -287,7 +287,7 @@ where
 {
     let mut options = Config::default();
     options.n_threads = config.kernel_threads();
-    options.clone_fd = config.clone_fd();
+    options.clone_fd = config.fuse_device() == crate::LinuxFuseDevice::ClonedPerWorker;
     options.mount_options.extend([
         MountOption::DefaultPermissions,
         MountOption::NoDev,
@@ -309,9 +309,8 @@ where
 fn check_creation_privileges(
     policy: &crate::LinuxAttributePolicy,
     owner: Owner,
-    kill_suid_gid: bool,
 ) -> std::result::Result<(), Errno> {
-    if kill_suid_gid || owner.uid != policy.uid() || owner.gid != policy.gid() {
+    if owner.uid != policy.uid() || owner.gid != policy.gid() {
         return Err(Errno::ENOSYS);
     }
     Ok(())
@@ -329,14 +328,10 @@ mod tests {
             uid: 1000,
             gid: 1001,
         };
-        assert_eq!(check_creation_privileges(&policy, owner, false), Ok(()));
-        for (owner, kill) in [
-            (owner, true),
-            (Owner { uid: 0, ..owner }, false),
-            (Owner { gid: 0, ..owner }, false),
-        ] {
+        assert_eq!(check_creation_privileges(&policy, owner), Ok(()));
+        for owner in [Owner { uid: 0, ..owner }, Owner { gid: 0, ..owner }] {
             assert_eq!(
-                check_creation_privileges(&policy, owner, kill),
+                check_creation_privileges(&policy, owner),
                 Err(Errno::ENOSYS)
             );
         }

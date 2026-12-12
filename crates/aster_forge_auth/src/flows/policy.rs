@@ -5,11 +5,15 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
-use crate::verification::{Allowance, CodePolicy, Lifetime, VerificationPurpose};
+use crate::verification::{Allowance, CodePolicy, Lifetime, TokenTtl, VerificationPurpose};
 
 /// The purpose of password reset links and their allowance.
 pub const PASSWORD_RESET: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.password-reset"));
+/// The purpose of invitation links, and of the allowance of invitation mails per address.
+/// Crate-private: no product names it (the invitation flows are its only users).
+pub(crate) const INVITATION: VerificationPurpose =
+    VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.invitation"));
 /// The purpose of activation links and their allowance.
 pub const ACTIVATION: VerificationPurpose =
     VerificationPurpose::new(ReverseDns::new("com.astercosm.forge.auth.activation"));
@@ -132,10 +136,14 @@ pub struct FlowPolicy {
     address_taken_notices: Allowance,
     delivery_deadline: DeliveryDeadline,
     registration_window: RegistrationWindow,
+    invitation_lifetime: TokenTtl,
 }
 
 /// The delivery deadline of a [`FlowPolicy`] that does not set one: 10 seconds.
 pub const DEFAULT_DELIVERY_DEADLINE: DeliveryDeadline = DeliveryDeadline::secs::<10>();
+
+/// The invitation lifetime of a [`FlowPolicy`] that does not set one: seven days.
+pub(crate) const DEFAULT_INVITATION_LIFETIME: TokenTtl = TokenTtl::secs::<604_800>();
 
 /// The registration window of a [`FlowPolicy`] that does not set one: one day.
 pub const DEFAULT_REGISTRATION_WINDOW: RegistrationWindow = RegistrationWindow::secs::<86_400>();
@@ -166,6 +174,7 @@ impl FlowPolicy {
             address_taken_notices,
             delivery_deadline: DEFAULT_DELIVERY_DEADLINE,
             registration_window: DEFAULT_REGISTRATION_WINDOW,
+            invitation_lifetime: DEFAULT_INVITATION_LIFETIME,
         }
     }
 
@@ -178,6 +187,19 @@ impl FlowPolicy {
     pub fn with_registration_window(mut self, window: RegistrationWindow) -> Self {
         self.registration_window = window;
         self
+    }
+
+    /// This policy with another invitation lifetime (seven days otherwise):
+    /// how long an invitation, and its link, wait for the invitee. An issue takes the lifetime
+    /// of the policy at its moment; a later change leaves the end it was given.
+    #[must_use]
+    pub fn with_invitation_lifetime(mut self, lifetime: TokenTtl) -> Self {
+        self.invitation_lifetime = lifetime;
+        self
+    }
+
+    pub(super) const fn invitation_lifetime(&self) -> TokenTtl {
+        self.invitation_lifetime
     }
 
     pub(super) const fn registration_window(&self) -> RegistrationWindow {

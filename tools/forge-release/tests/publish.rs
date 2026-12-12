@@ -4,7 +4,7 @@
 )]
 mod support;
 use forge_release::{
-    model::ReleaseManifest,
+    model::{ReleaseManifest, RunMode},
     publish::{PublishStatus, publish_release},
 };
 use support::*;
@@ -31,12 +31,15 @@ fn whole_batch_is_staged_by_cargo_and_preserves_topology() {
         &manifest,
         &FakeRegistry::default(),
         &mut publisher,
-        false,
+        RunMode::DryRun,
     )
     .unwrap();
     assert_eq!(
         publisher.batches,
-        vec![(vec!["zbase".to_owned(), "aconsumer".to_owned()], true)]
+        vec![(
+            vec!["zbase".to_owned(), "aconsumer".to_owned()],
+            RunMode::DryRun
+        )]
     );
     assert!(result.iter().all(|r| r.status == PublishStatus::DryRun));
 }
@@ -52,11 +55,11 @@ fn successful_upload_and_partial_success_resume_use_only_pending_packages() {
             ..Default::default()
         },
         &mut publisher,
-        true,
+        RunMode::Apply,
     )
     .unwrap();
     assert_eq!(publisher.batches[0].0, ["zbase", "aconsumer"]);
-    assert!(!publisher.batches[0].1);
+    assert_eq!(publisher.batches[0].1, RunMode::Apply);
     let mut registry = FakeRegistry {
         visible_after_publish: true,
         ..Default::default()
@@ -65,14 +68,28 @@ fn successful_upload_and_partial_success_resume_use_only_pending_packages() {
         .versions
         .insert("zbase".into(), versions(&["1.0.0"]));
     publisher.batches.clear();
-    let results = publish_release(&workspace, &manifest, &registry, &mut publisher, true).unwrap();
+    let results = publish_release(
+        &workspace,
+        &manifest,
+        &registry,
+        &mut publisher,
+        RunMode::Apply,
+    )
+    .unwrap();
     assert_eq!(results[0].status, PublishStatus::AlreadyPublished);
     assert_eq!(publisher.batches[0].0, ["aconsumer"]);
     registry
         .versions
         .insert("aconsumer".into(), versions(&["1.0.0"]));
     publisher.batches.clear();
-    publish_release(&workspace, &manifest, &registry, &mut publisher, true).unwrap();
+    publish_release(
+        &workspace,
+        &manifest,
+        &registry,
+        &mut publisher,
+        RunMode::Apply,
+    )
+    .unwrap();
     assert!(publisher.batches.is_empty());
 }
 #[test]
@@ -81,12 +98,30 @@ fn missing_unselected_dependency_and_yanked_version_fail_before_upload() {
     manifest.plan = workspace.plan(&["aconsumer".into()], &[]).unwrap();
     let mut publisher = FakePublisher::default();
     let mut registry = FakeRegistry::default();
-    assert!(publish_release(&workspace, &manifest, &registry, &mut publisher, true).is_err());
+    assert!(
+        publish_release(
+            &workspace,
+            &manifest,
+            &registry,
+            &mut publisher,
+            RunMode::Apply
+        )
+        .is_err()
+    );
     assert!(publisher.batches.is_empty());
     let mut yanked = versions(&["1.0.0"]);
     yanked.1.insert("1.0.0".parse().unwrap());
     registry.versions.insert("zbase".into(), yanked);
-    assert!(publish_release(&workspace, &manifest, &registry, &mut publisher, true).is_err());
+    assert!(
+        publish_release(
+            &workspace,
+            &manifest,
+            &registry,
+            &mut publisher,
+            RunMode::Apply
+        )
+        .is_err()
+    );
     assert!(publisher.batches.is_empty());
 }
 #[test]
@@ -100,7 +135,7 @@ fn stale_forged_and_unknown_field_plans_are_rejected() {
             &manifest,
             &FakeRegistry::default(),
             &mut publisher,
-            true
+            RunMode::Apply
         )
         .is_err()
     );
@@ -122,7 +157,7 @@ fn private_crate_registry_outage_and_cargo_failure_propagate() {
                 ..Default::default()
             },
             &mut publisher,
-            true
+            RunMode::Apply
         )
         .is_err()
     );
@@ -134,7 +169,7 @@ fn private_crate_registry_outage_and_cargo_failure_propagate() {
             &manifest,
             &FakeRegistry::default(),
             &mut publisher,
-            true
+            RunMode::Apply
         )
         .is_err()
     );
@@ -151,7 +186,7 @@ fn private_crate_registry_outage_and_cargo_failure_propagate() {
             &manifest,
             &FakeRegistry::default(),
             &mut publisher,
-            true
+            RunMode::Apply
         )
         .is_err()
     );
@@ -164,7 +199,16 @@ fn yanked_selected_version_is_never_silently_reported_as_completed() {
     yanked.1.insert("1.0.0".parse().unwrap());
     registry.versions.insert("aconsumer".into(), yanked);
     let mut publisher = FakePublisher::default();
-    assert!(publish_release(&workspace, &manifest, &registry, &mut publisher, true).is_err());
+    assert!(
+        publish_release(
+            &workspace,
+            &manifest,
+            &registry,
+            &mut publisher,
+            RunMode::Apply
+        )
+        .is_err()
+    );
     assert!(publisher.batches.is_empty());
 }
 
@@ -177,7 +221,7 @@ fn upload_success_without_registry_visibility_is_not_reported_as_completed() {
         &manifest,
         &FakeRegistry::default(),
         &mut publisher,
-        true,
+        RunMode::Apply,
     )
     .unwrap_err();
     assert!(error.to_string().contains("not available"));
@@ -201,7 +245,7 @@ fn unpublished_versioned_dev_dependency_is_validated_before_upload() {
             &manifest,
             &FakeRegistry::default(),
             &mut publisher,
-            true
+            RunMode::Apply
         )
         .is_err()
     );

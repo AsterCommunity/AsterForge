@@ -27,14 +27,16 @@ use tracing_subscriber::fmt::time::{FormatTime as _, SystemTime as WallClock};
 use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormattedFields};
 use tracing_subscriber::registry::{LookupSpan, SpanRef};
 
+use super::SourceLocation;
+
 /// The JSON event format of the `fmt` output.
 pub(crate) struct JsonLines {
     /// Whether to write `filename` and `line_number`: debug builds point at the call site.
-    location: bool,
+    location: SourceLocation,
 }
 
 impl JsonLines {
-    pub(crate) fn new(location: bool) -> Self {
+    pub(crate) fn new(location: SourceLocation) -> Self {
         Self { location }
     }
 }
@@ -65,7 +67,7 @@ where
             map.serialize_entry("level", metadata.level().as_str())?;
             map.serialize_entry("fields", &EventFields(event))?;
             map.serialize_entry("target", metadata.target())?;
-            if self.location {
+            if self.location == SourceLocation::Written {
                 if let Some(file) = metadata.file() {
                     map.serialize_entry("filename", file)?;
                 }

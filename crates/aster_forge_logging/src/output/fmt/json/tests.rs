@@ -9,6 +9,7 @@ use tracing_subscriber::fmt::format::JsonFields;
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use super::JsonLines;
+use crate::output::fmt::SourceLocation;
 use crate::{Instrument as _, span};
 
 /// The bytes every writer made from it appends to.
@@ -57,7 +58,7 @@ fn both(action: impl Fn()) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
             .with_writer(ours.clone())
             .with_ansi(false)
             .fmt_fields(JsonFields::new())
-            .event_format(JsonLines::new(true)),
+            .event_format(JsonLines::new(SourceLocation::Written)),
     );
     tracing::subscriber::with_default(subscriber, &action);
 

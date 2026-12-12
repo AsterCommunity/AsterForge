@@ -223,7 +223,7 @@ impl LinuxWritebackStore for MemoryWritebackStore {
     async fn sync(
         &self,
         session: &LinuxWriteSessionId,
-        _data_only: bool,
+        _scope: LinuxSyncScope,
     ) -> StoreResult<Option<LinuxWriteCommit>> {
         let state = lock(&self.state);
         Self::require_active_session(&state, session)?;

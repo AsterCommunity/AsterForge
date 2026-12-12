@@ -136,3 +136,26 @@ pub(crate) const FIRST_ACCOUNT_TABLE: &str = "aster_forge_auth_first_account";
 pub(crate) const FIRST_ACCOUNT_ID: &str = "id";
 /// When the first account was created.
 pub(crate) const FIRST_ACCOUNT_CREATED_AT: &str = "created_at";
+
+/// The invitation table (#683): one row per invitation an administrator issued.
+pub(crate) const INVITATIONS_TABLE: &str = "aster_forge_auth_invitations";
+/// The invitation's id (primary key).
+pub(crate) const INVITATION_ID: &str = "id";
+/// The invited address, normalized; `NULL` once accepted (the account has it then).
+pub(crate) const INVITATION_EMAIL: &str = "email";
+/// `pending`, `accepted` or `revoked` (an expiry is judged, not stored).
+pub(crate) const INVITATION_STATUS: &str = "status";
+/// The account that issued it; `NULL` for the server's command line.
+pub(crate) const INVITATION_ISSUED_BY: &str = "issued_by";
+/// The account its acceptance created.
+pub(crate) const INVITATION_ACCEPTED_ACCOUNT_ID: &str = "accepted_account_id";
+/// When it was issued.
+pub(crate) const INVITATION_ISSUED_AT: &str = "issued_at";
+/// When its link stops working.
+pub(crate) const INVITATION_EXPIRES_AT: &str = "expires_at";
+/// When it was accepted or revoked.
+pub(crate) const INVITATION_ENDED_AT: &str = "ended_at";
+/// The pending invitations of an address, for an issue's supersede.
+pub(crate) const INVITATIONS_EMAIL_INDEX: &str = "idx_aster_forge_auth_invitations_email";
+/// Invitations newest first, for an administrator's list.
+pub(crate) const INVITATIONS_ISSUED_INDEX: &str = "idx_aster_forge_auth_invitations_issued";

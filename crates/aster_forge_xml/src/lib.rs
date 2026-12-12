@@ -32,7 +32,9 @@ pub use error::{
     XmlSyntaxProblem,
 };
 pub use fragment::XmlFragment;
-pub use parser::{ParseOptions, XmlSafetyPolicy, validate_xml_input, xml_root_local_name};
+pub use parser::{
+    ParseOptions, Whitespace, XmlSafetyPolicy, validate_xml_input, xml_root_local_name,
+};
 pub use stream::{
     StreamAttribute, StreamAttributes, StreamCData, StreamComment, StreamEnd, StreamName,
     StreamProcessingInstruction, StreamStart, StreamText, XmlStreamEvent, XmlStreamReader,
@@ -41,7 +43,7 @@ pub use syntax::{
     XML_NAMESPACE_URI, is_valid_xml_local_name, is_valid_xml_namespace_name, is_xml_char,
     is_xml_whitespace,
 };
-pub use writer::{XmlStreamWriter, XmlWriteAttribute, XmlWriteOptions};
+pub use writer::{DocumentDeclaration, XmlStreamWriter, XmlWriteAttribute, XmlWriteOptions};
 
 /// The default maximum nesting depth accepted from untrusted XML.
 pub const DEFAULT_XML_MAX_DEPTH: usize = 128;

@@ -7,7 +7,7 @@ use quick_xml::writer::Writer;
 
 use crate::namespaces::{NamespaceId, NamespaceTable, has_duplicate_name};
 use crate::syntax::{
-    check_namespace_binding, namespace_declaration_prefix, qualified_name_parts,
+    ElementTag, check_namespace_binding, namespace_declaration_prefix, qualified_name_parts,
     split_qualified_name, validate_xml_text,
 };
 use crate::{
@@ -31,7 +31,17 @@ pub struct XmlWriteOptions {
     /// Maximum namespace declarations simultaneously in scope.
     pub max_namespace_bindings: usize,
     /// Whether a complete document starts with an XML declaration.
-    pub write_document_declaration: bool,
+    pub document_declaration: DocumentDeclaration,
+}
+
+/// Whether [`XmlStreamWriter`] starts a complete document with an XML declaration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DocumentDeclaration {
+    /// The document starts with its root element.
+    #[default]
+    Omitted,
+    /// The document starts with `<?xml version="1.0" encoding="UTF-8"?>`.
+    Written,
 }
 
 impl XmlWriteOptions {
@@ -43,7 +53,7 @@ impl XmlWriteOptions {
             max_depth: DEFAULT_MAX_DEPTH,
             max_attributes_per_element: DEFAULT_MAX_ATTRIBUTES_PER_ELEMENT,
             max_namespace_bindings: 128,
-            write_document_declaration: false,
+            document_declaration: DocumentDeclaration::Omitted,
         }
     }
 
@@ -75,10 +85,10 @@ impl XmlWriteOptions {
         self
     }
 
-    /// Controls whether a complete document starts with an XML declaration.
+    /// Sets whether a complete document starts with an XML declaration.
     #[must_use]
-    pub const fn write_document_declaration(mut self, value: bool) -> Self {
-        self.write_document_declaration = value;
+    pub const fn document_declaration(mut self, value: DocumentDeclaration) -> Self {
+        self.document_declaration = value;
         self
     }
 
@@ -166,7 +176,7 @@ impl<W: Write> XmlStreamWriter<W> {
             bindings: NamespaceTable::new(options.max_namespace_bindings),
             instruction: String::new(),
         };
-        if options.write_document_declaration {
+        if options.document_declaration == DocumentDeclaration::Written {
             output.write_event(Event::Decl(BytesDecl::new("1.0", Some("UTF-8"), None)))?;
         }
         Ok(output)
@@ -183,7 +193,7 @@ impl<W: Write> XmlStreamWriter<W> {
         I: IntoIterator<Item = A>,
         A: Into<XmlWriteAttribute<'a>>,
     {
-        self.write_element(name, attributes, false)
+        self.write_element(name, attributes, ElementTag::Start)
     }
 
     /// Writes an empty element with attributes.
@@ -197,7 +207,7 @@ impl<W: Write> XmlStreamWriter<W> {
         I: IntoIterator<Item = A>,
         A: Into<XmlWriteAttribute<'a>>,
     {
-        self.write_element(name, attributes, true)
+        self.write_element(name, attributes, ElementTag::Empty)
     }
 
     /// Starts a non-empty element without attributes.
@@ -407,7 +417,7 @@ impl<W: Write> XmlStreamWriter<W> {
         &mut self,
         name: &str,
         attributes: I,
-        empty: bool,
+        tag: ElementTag,
     ) -> Result<(), XmlError>
     where
         I: IntoIterator<Item = A>,
@@ -471,37 +481,39 @@ impl<W: Write> XmlStreamWriter<W> {
             return Err(error);
         }
 
-        let event = if empty {
-            Event::Empty(start)
-        } else {
-            Event::Start(start)
+        let event = match tag {
+            ElementTag::Empty => Event::Empty(start),
+            ElementTag::Start => Event::Start(start),
         };
         if let Err(error) = self.write_event(event) {
             self.bindings.close(binding_start);
             return Err(error);
         }
         self.root_seen = true;
-        if empty {
-            self.bindings.close(binding_start);
-            if self.depth == 0 {
-                self.root_complete = true;
+        match tag {
+            ElementTag::Empty => {
+                self.bindings.close(binding_start);
+                if self.depth == 0 {
+                    self.root_complete = true;
+                }
             }
-        } else {
-            // The slot at `depth` exists or is the next one: only this branch adds slots, one at
-            // a time, before the depth grows by one. Slots above `depth` keep their buffers for
-            // reuse.
-            if let Some(slot) = self.open_names.get_mut(self.depth) {
-                slot.clear();
-                slot.push_str(name);
-            } else {
-                self.open_names.push(name.to_owned());
+            ElementTag::Start => {
+                // The slot at `depth` exists or is the next one: only this branch adds slots, one
+                // at a time, before the depth grows by one. Slots above `depth` keep their buffers
+                // for reuse.
+                if let Some(slot) = self.open_names.get_mut(self.depth) {
+                    slot.clear();
+                    slot.push_str(name);
+                } else {
+                    self.open_names.push(name.to_owned());
+                }
+                if let Some(slot) = self.binding_starts.get_mut(self.depth) {
+                    *slot = binding_start;
+                } else {
+                    self.binding_starts.push(binding_start);
+                }
+                self.depth = next_depth;
             }
-            if let Some(slot) = self.binding_starts.get_mut(self.depth) {
-                *slot = binding_start;
-            } else {
-                self.binding_starts.push(binding_start);
-            }
-            self.depth = next_depth;
         }
         Ok(())
     }

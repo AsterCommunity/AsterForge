@@ -9,7 +9,8 @@
 use std::sync::Arc;
 
 use aster_forge_xml::{
-    BorrowedDocument, NodeRef, ParseOptions, XmlDocument, XmlSafetyError, is_xml_whitespace,
+    BorrowedDocument, NodeRef, ParseOptions, Whitespace, XmlDocument, XmlSafetyError,
+    is_xml_whitespace,
 };
 
 fn inside(source: &[u8], value: &[u8]) -> bool {
@@ -53,8 +54,8 @@ fn decoded_entities_use_the_owned_value_pool_only_when_needed() {
 #[test]
 fn a_run_of_character_data_is_one_node() {
     let source = "<r> Tom &amp; Jerry&#32;<b/> &#x20; <![CDATA[ c ]]> d<!--x-->e </r>";
-    let nodes = |trim| {
-        let options = ParseOptions::new().trim_whitespace(trim);
+    let nodes = |whitespace| {
+        let options = ParseOptions::new().whitespace(whitespace);
         let document = BorrowedDocument::parse_with_options(source.as_bytes(), &options)
             .expect("document should parse");
         document
@@ -70,7 +71,7 @@ fn a_run_of_character_data_is_one_node() {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        nodes(false),
+        nodes(Whitespace::Kept),
         [
             r#"text " Tom & Jerry ""#,
             "<b>",
@@ -82,7 +83,7 @@ fn a_run_of_character_data_is_one_node() {
         ]
     );
     assert_eq!(
-        nodes(true),
+        nodes(Whitespace::Trimmed),
         [
             r#"text "Tom & Jerry""#,
             "<b>",
@@ -99,7 +100,7 @@ fn a_run_of_character_data_is_one_node() {
 fn trimming_removes_only_xml_white_space() {
     let document = BorrowedDocument::parse_with_options(
         "<r> \t\r\n\u{a0}x\u{2003} </r>".as_bytes(),
-        &ParseOptions::new().trim_whitespace(true),
+        &ParseOptions::new().whitespace(Whitespace::Trimmed),
     )
     .expect("document should parse");
     assert_eq!(document.root().text().as_deref(), Some("\u{a0}x\u{2003}"));

@@ -57,6 +57,7 @@ impl AccountStore {
             Write::Email { address, standing } => {
                 return self.set_email_in(held, address, *standing).await;
             }
+            Write::Prove => self.prove_address_in(held).await?,
             Write::FinishAccessReview => {
                 let (id, at) = (held.held().id(), held.read_at());
                 crate::accounts::rows::clear_access_review(&held.transaction(), id, at).await?;
