@@ -322,6 +322,8 @@ async fn contract(backend: Backend) {
         a_callback_reads_the_clock_after_the_lock(backend).await;
         a_login_insert_reads_the_clock_after_the_insert(backend).await;
         a_pending_insert_reads_the_clock_after_the_insert(backend).await;
+        #[cfg(feature = "database-container-tests")]
+        sweep::concurrent_cleanups_skip_held_flows(backend).await;
     }
     a_consumption_rolls_back_with_the_transaction(backend).await;
     pending_flows_follow_their_browser(backend).await;
@@ -355,6 +357,8 @@ async fn mysql_flows() {
 mod cleanup;
 mod login;
 mod pending;
+#[cfg(feature = "database-container-tests")]
+mod sweep;
 
 use cleanup::{
     a_failed_pending_read_keeps_the_login_cleanup,

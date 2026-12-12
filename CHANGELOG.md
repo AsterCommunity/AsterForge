@@ -355,7 +355,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   and never in a caller's transaction, so it locks that row only (`aster_forge_mail`'s claim and
   marks, `aster_forge_runtime`'s lease writes); one row by its full primary key under a lock the
   caller already holds in the documented order; a migration-time write. The sites still to
-  convert carry `reason = "pending #543 PR2|PR3: …"` (`aster_forge_auth` and `aster_forge_tasks`),
+  convert carry `reason = "pending #543 PR2: …"` (`aster_forge_auth`),
   each removal deleting its `expect`. Raw SQL stays a review item.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
   (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
@@ -2281,6 +2281,15 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   call `BrowserSessions` instead of `ensure_double_submit_token`, `ensure_request_source_allowed`
   or `CsrfConfig`. **Users sign in once after the upgrade**: the old cookie names and the refresh
   cookie's old path (`Path=/` now, which `__Host-` requires) are simply ignored.
+
+- **The external sign-in's flow cleanup skips held rows, and its identity deletes lock in key
+  order (`aster_forge_auth`, #543)** — `ExternalStores::delete_expired_flows` deletes each batch's
+  login flows, then its pending flows, in a transaction each through `lock::KeyOrdered` with
+  `skip_locked` and the recheck `expires_at <= now`: a flow a sign-in step holds is left for the
+  next run instead of waited for. Deleting a provider's identities and an account's identities
+  goes one primary key at a time in key order, so the two never deadlock over the same rows.
+  Consuming a login or pending flow, extending a pending flow, unlinking an identity and recording
+  a sign-in are one-row writes under the lock their step already holds.
 
 - **Forge's retention and expiry cleanups are its upkeep's (breaking, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — `AuditLogStore::delete_expired`,
