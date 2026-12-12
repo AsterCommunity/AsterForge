@@ -162,15 +162,13 @@ impl CooldownStore {
     /// allowance"). Returns how many slot rows it deleted.
     ///
     /// It reads the subjects' slot rows, then locks them in key order like a take (one
-    /// primary-key lookup each: a record lock, or on `MySQL` a gap lock at a key whose row is gone
-    /// since the read; waiting for a take that holds one), and
+    /// primary-key lookup each: a record lock, waiting for a take that holds one), and
     /// deletes by primary key those it locked. So it never waits in a cycle with a take, and a
     /// take of the same rows that comes later waits and then finds them free. Which takes it
     /// orders against depends on the subject:
     ///
     /// - an account, alone or in a pair, needs the account held: every take for that account
-    ///   holds it too, so the clear is ordered against all of them (lock the account as the
-    ///   transaction's first statement, so `MySQL`'s snapshot of the read is current);
+    ///   holds it too, so the clear is ordered against all of them;
     /// - a flow is ordered by the lock the product holds for it (the `Flow` stage, before
     ///   `Cooldown`);
     /// - an address alone is ordered only by its rows: a concurrent take that adds a slot row

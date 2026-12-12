@@ -41,10 +41,7 @@ type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 /// 1 + n statements, and 1 + 2n with `skip_locked` on `PostgreSQL` and `MySQL`, where `DELETE`
 /// and `UPDATE` have no `SKIP LOCKED` of their own.
 ///
-/// A row deleted since step 1 is no longer written. On `MySQL` (repeatable read) the statement
-/// for such a key takes a gap lock there until the transaction ends, and a waiting-mode
-/// statement keeps the lock on a row that failed the recheck to the end of the transaction too
-/// (`PostgreSQL` does not); neither changes the order locks are taken in.
+/// A row deleted since step 1 is no longer written.
 ///
 /// Key order is Rust's order of the key values. Another writer that locks the same rows with
 /// SQL `ORDER BY` agrees with it where the database orders keys as Rust does: integers, UUIDs

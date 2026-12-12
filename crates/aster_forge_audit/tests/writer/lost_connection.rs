@@ -68,9 +68,7 @@ async fn forward(
             }
             read = server.read(&mut answer) => {
                 let Ok(length @ 1..) = read else { return };
-                let cut = message
-                    .windows(cut_at.len())
-                    .any(|window| window == cut_at.as_bytes());
+                let cut = contains_word(&message, cut_at);
                 if cut && armed.swap(false, Ordering::SeqCst) {
                     return;
                 }

@@ -305,9 +305,8 @@ pub(super) async fn a_create_cancelled_before_its_stamp_commits_an_epoch_row(bac
     database.cleanup().await;
 }
 
-/// A retry inside a transaction whose snapshot predates the row: `MySQL`'s repeatable read would
-/// hide the row from a plain read, although the insert already found its key taken. The read
-/// after a conflict is a locking read, which sees the latest committed row. (`SQLite` has one
+/// A retry inside a transaction that read before the row was committed elsewhere: the insert finds
+/// its key taken, and the read after the conflict sees the committed row. (`SQLite` has one
 /// writer: the other connection could not commit while this transaction reads.)
 #[cfg(feature = "database-container-tests")]
 pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend) {
@@ -330,7 +329,7 @@ pub(super) async fn a_retry_in_an_older_snapshot_finds_the_row(backend: Backend)
     };
     let other = second_connection(&database).await;
     let txn = transaction::begin_write(&db).await.expect("begin");
-    // The first read starts the transaction's snapshot, before the row exists.
+    // A read before the row exists.
     assert_eq!(count_rows(&txn, TABLE).await, 0);
     let created = enqueue(&store, &other, mail.clone())
         .await

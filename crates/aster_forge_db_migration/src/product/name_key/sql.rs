@@ -174,8 +174,8 @@ impl NameKeyTable {
     }
 
     /// The fill's read of the stored names of the rows `ids`, in its transaction: on `MySQL`
-    /// `FOR UPDATE`, since its plain reads see the transaction's first snapshot, not the locked
-    /// rows.
+    /// `FOR UPDATE`, which holds off updates and deletes of these rows until the fill commits
+    /// (`PostgreSQL`'s `LOCK TABLE` already holds every writer off).
     pub(super) async fn names_for_fill(
         &self,
         txn: &impl InTransaction,

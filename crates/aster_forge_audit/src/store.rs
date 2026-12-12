@@ -321,10 +321,11 @@ impl AuditLogStore {
     /// what a later read returns, on every backend (the clock's reading is in stored form:
     /// microseconds, outside a leap second).
     ///
-    /// Inside a product transaction whose snapshot predates the row holding the key, the
-    /// backends differ: `MySQL`'s repeatable read finds the row through the locking read, while
-    /// `PostgreSQL` at repeatable read or serializable refuses the insert itself with a
-    /// retryable serialization failure, and the product reruns its transaction.
+    /// Forge's write transactions read each statement fresh (`READ COMMITTED` on `PostgreSQL` and
+    /// `MySQL`, #799). Only a `PostgreSQL` transaction the product set to repeatable read or
+    /// serializable can have a snapshot that predates the row holding the key: there the insert
+    /// itself is refused with a retryable serialization failure, and the product reruns its
+    /// transaction.
     ///
     /// # Errors
     ///
