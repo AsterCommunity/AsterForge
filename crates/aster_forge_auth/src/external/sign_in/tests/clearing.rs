@@ -52,13 +52,16 @@ pub(super) async fn a_replayed_callback_clears_only_a_spent_cookie(backend: Back
     let ExternalSignIn::VerificationRequired { link, .. } = answered.answer else {
         panic!("the mail step, not {:?}", answered.answer);
     };
-    assert!(answered.cookies.is_empty(), "the mail step checks the cookie");
+    assert!(
+        answered.cookies.is_empty(),
+        "the mail step checks the cookie"
+    );
     assert!(
         replay(&world, &state, browser()).await.is_empty(),
         "the pending flow the callback left keeps the cookie"
     );
-    assert!(replay(&world, &state, other_browser()).await.is_empty());
-    assert!(replay(&world, "unknown", browser()).await.is_empty());
+    assert_eq!(replay(&world, &state, other_browser()).await, []);
+    assert_eq!(replay(&world, "unknown", browser()).await, []);
 
     let declined = world
         .flows
@@ -67,7 +70,7 @@ pub(super) async fn a_replayed_callback_clears_only_a_spent_cookie(backend: Back
         .expect("decline");
     assert_clears_the_browser(&declined.cookies);
     assert_clears_the_browser(&replay(&world, &state, browser()).await);
-    assert!(replay(&world, &state, other_browser()).await.is_empty());
+    assert_eq!(replay(&world, &state, other_browser()).await, []);
 
     // A callback that signed in left nothing on its binding.
     let signed = start(&world, PROVIDER).await;
@@ -149,8 +152,11 @@ pub(super) async fn steps_that_wrote_nothing_clear_only_a_spent_flow(backend: Ba
     let link = super::mail_step::pending(&world, "p1", "pia@mail.example").await;
     let (sent, cookies) = ask(&world, &link, browser()).await;
     assert_eq!(sent, MailStepRequest::Sent);
-    assert!(cookies.is_empty());
-    let secret = mails(&world).pop().and_then(|mail| mail.link).expect("a link");
+    assert_eq!(cookies, []);
+    let secret = mails(&world)
+        .pop()
+        .and_then(|mail| mail.link)
+        .expect("a link");
 
     // Live: another browser's steps clear nothing.
     assert_eq!(
@@ -158,8 +164,11 @@ pub(super) async fn steps_that_wrote_nothing_clear_only_a_spent_flow(backend: Ba
         (MailStepRequest::StartAgain, Vec::new())
     );
     let (answer, cookies) = confirm(&world, &secret, &link, other_browser()).await;
-    assert!(matches!(answer, MailStepConfirmation::PasteInStartingWindow));
-    assert!(cookies.is_empty());
+    assert!(matches!(
+        answer,
+        MailStepConfirmation::PasteInStartingWindow
+    ));
+    assert_eq!(cookies, []);
 
     // Spent (declined): the starting browser's cookie clears, another browser's never.
     let declined = world
@@ -172,7 +181,10 @@ pub(super) async fn steps_that_wrote_nothing_clear_only_a_spent_flow(backend: Ba
     assert_eq!(answer, MailStepRequest::StartAgain);
     assert_clears_the_browser(&cookies);
     let (answer, cookies) = confirm(&world, &secret, &link, browser()).await;
-    assert!(matches!(answer, MailStepConfirmation::PasteInStartingWindow));
+    assert!(matches!(
+        answer,
+        MailStepConfirmation::PasteInStartingWindow
+    ));
     assert_clears_the_browser(&cookies);
     assert_eq!(
         ask(&world, &link, other_browser()).await,
@@ -202,13 +214,16 @@ pub(super) async fn steps_that_wrote_nothing_clear_only_a_spent_flow(backend: Ba
         .await
         .expect("decline");
     assert_clears_the_browser(&declined.cookies);
-    let spent = world
+    let after_decline = world
         .flows
         .complete_link(&by, &to_link, browser(), &"link")
         .await
         .expect("complete");
-    assert_eq!(spent.answer, LinkCompletion::NotLinked(NotLinked::Expired));
-    assert_clears_the_browser(&spent.cookies);
+    assert_eq!(
+        after_decline.answer,
+        LinkCompletion::NotLinked(NotLinked::Expired)
+    );
+    assert_clears_the_browser(&after_decline.cookies);
     world.db.close().await.expect("close");
     database.cleanup().await;
 }

@@ -296,7 +296,8 @@ pub(super) async fn a_provider_deleted_during_a_sign_in_keeps_no_identity(backen
     let signed_in = sign_in
         .await
         .expect("sign-in")
-        .expect("an answer, not an error");
+        .expect("an answer, not an error")
+        .answer;
     assert!(
         matches!(signed_in, ExternalSignIn::SignedIn { .. }),
         "{signed_in:?}"

@@ -65,10 +65,7 @@ pub(super) async fn the_started_cookie_is_forges_and_each_start_names_its_own(ba
         let [cookie] = answered.cookies.as_slice() else {
             panic!("one cookie: {:?}", answered.cookies);
         };
-        let rendered = CookieTransport::Https
-            .render(cookie)
-            .as_str()
-            .to_owned();
+        let rendered = CookieTransport::Https.render(cookie).as_str().to_owned();
         let (pair, attributes) = rendered.split_once("; ").expect("attributes");
         assert_eq!(
             attributes,
@@ -90,17 +87,21 @@ pub(super) async fn the_started_cookie_is_forges_and_each_start_names_its_own(ba
         let state = state_of(&answered.answer.authorization_url);
         let taken = world
             .flows
-            .begin_callback(
-                &state,
-                CookieHeaders::new(&[pair], CookieTransport::Https),
-            )
+            .begin_callback(&state, CookieHeaders::new(&[pair], CookieTransport::Https))
             .await
             .expect("callback");
         assert!(taken.answer.is_some());
-        assert!(taken.cookies.is_empty(), "taking the callback clears nothing yet");
+        assert!(
+            taken.cookies.is_empty(),
+            "taking the callback clears nothing yet"
+        );
         names.push(name.to_owned());
     }
-    assert_ne!(names.first(), names.last(), "each start names its own cookie");
+    assert_ne!(
+        names.first(),
+        names.last(),
+        "each start names its own cookie"
+    );
     world.db.clone().close().await.expect("close");
     database.cleanup().await;
 }

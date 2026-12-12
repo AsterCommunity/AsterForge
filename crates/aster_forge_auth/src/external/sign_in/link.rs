@@ -376,7 +376,12 @@ impl<H: ExternalHooks> ExternalFlows<H> {
         browser: &BrowserProofs<'_>,
     ) -> Result<Option<CookieIntent>, ExternalFlowError<H::Error>> {
         for binding in browser.bindings() {
-            if self.stores.flows.pending_cookie_spent(flow_hash, &binding).await? {
+            if self
+                .stores
+                .flows
+                .pending_cookie_spent(flow_hash, &binding)
+                .await?
+            {
                 return Ok(browser.clear_of(&binding));
             }
         }

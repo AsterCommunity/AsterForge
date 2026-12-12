@@ -73,11 +73,9 @@ async fn confirm(world: &World, secret: &str, link: &PendingLink) -> MailStepCon
         .expect("confirm");
     match answered.answer {
         MailStepConfirmation::SignedIn { .. } => assert_clears_the_browser(&answered.cookies),
-        MailStepConfirmation::SignInToLink { .. } => {
-            assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
-        }
-        // A refusal rolls back: the flow runs, and its cookie stays.
-        MailStepConfirmation::Rejected(_) => {
+        // "Sign in to link" goes on to the link page; a refusal rolls back. The flow runs either
+        // way, and its cookie stays.
+        MailStepConfirmation::SignInToLink { .. } | MailStepConfirmation::Rejected(_) => {
             assert!(answered.cookies.is_empty(), "{:?}", answered.answer);
         }
         // Clears once the flow is spent (`clearing.rs`), only this browser's cookie.

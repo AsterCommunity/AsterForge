@@ -590,7 +590,10 @@ async fn take_callback(world: &World, state: &str) -> Option<LoginCallback> {
         .await
         .expect("callback");
     if answered.answer.is_some() {
-        assert!(answered.cookies.is_empty(), "taking a callback clears nothing");
+        assert!(
+            answered.cookies.is_empty(),
+            "taking a callback clears nothing"
+        );
     }
     answered.answer
 }
@@ -1009,9 +1012,15 @@ async fn contract(backend: Backend) {
     .await;
     Box::pin(start::the_started_cookie_is_forges_and_each_start_names_its_own(backend)).await;
     Box::pin(cookie::a_creation_past_the_deadline_starts_again(backend)).await;
-    Box::pin(clearing::a_replayed_callback_clears_only_a_spent_cookie(backend)).await;
+    Box::pin(clearing::a_replayed_callback_clears_only_a_spent_cookie(
+        backend,
+    ))
+    .await;
     Box::pin(clearing::an_expired_login_flow_clears_its_cookie(backend)).await;
-    Box::pin(clearing::steps_that_wrote_nothing_clear_only_a_spent_flow(backend)).await;
+    Box::pin(clearing::steps_that_wrote_nothing_clear_only_a_spent_flow(
+        backend,
+    ))
+    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
