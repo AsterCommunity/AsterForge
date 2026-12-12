@@ -2,6 +2,11 @@
 //! nothing, no secret in any error, and the import from `AsterDrive`'s own legacy tables, decrypted
 //! with a stand-in for its key.
 
+#![expect(
+    clippy::disallowed_methods,
+    reason = "test fixture tables: raw column types on purpose (#713)"
+)]
+
 use aster_forge_auth::mfa::TotpRefusal;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{

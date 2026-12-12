@@ -50,6 +50,7 @@ use crate::external::testing::{Backend, NoProduct, lock, seed_accounts};
 use aster_forge_external_auth::flow::ExternalAuthProfile;
 use aster_forge_external_auth::provider::ExternalAuthProviderKind;
 
+mod callback;
 mod cookie;
 mod deletion;
 mod judged;
@@ -878,50 +879,6 @@ async fn a_linked_identity_is_judged(backend: Backend) {
     database.cleanup().await;
 }
 
-/// A callback is taken once, and only in a browser that started it.
-async fn a_callback_is_taken_once_in_its_browser(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let world = world_on(db).await;
-    let state = super::start::random_token();
-    let flows = world.flows.stores.flows.clone();
-    let state_hash = StateHash::of(&state);
-    with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        flows
-            .insert_login_in(
-                &auth.advance::<Flow>(),
-                NewLoginFlow {
-                    state: &state_hash,
-                    binding: &BrowserBinding::of("browser"),
-                    provider: PROVIDER,
-                    nonce: None,
-                    pkce_verifier: None,
-                    redirect_uri: "https://app.example/callback",
-                    return_path: "/",
-                },
-                FlowLifetime::from_secs(super::start::LOGIN_FLOW_SECS).expect("lifetime"),
-            )
-            .await
-    })
-    .await
-    .expect("login flow");
-    let take = |proofs: &'static [&'static str]| {
-        let flows = world.flows.clone();
-        let state = state.clone();
-        async move {
-            flows
-                .begin_callback(&state, BrowserProofs::new(proofs))
-                .await
-                .expect("callback")
-                .is_some()
-        }
-    };
-    assert!(!take(&["another browser"]).await);
-    assert!(take(&["browser"]).await);
-    assert!(!take(&["browser"]).await, "once");
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
 /// `Debug` of the flows and their stores names the parts and nothing they hold, for hooks without
 /// `Debug` (#708): a product type holding them derives it.
 async fn debug_shows_no_state(backend: Backend) {
@@ -956,7 +913,7 @@ async fn contract(backend: Backend) {
     Box::pin(a_new_identity_is_judged(backend)).await;
     Box::pin(a_linked_identity_is_judged(backend)).await;
     Box::pin(judged::a_linked_identity_of_an_unavailable_account_is_refused(backend)).await;
-    Box::pin(a_callback_is_taken_once_in_its_browser(backend)).await;
+    Box::pin(callback::a_callback_is_taken_once_in_its_browser(backend)).await;
     Box::pin(judged::the_creation_judges_again(backend)).await;
     Box::pin(judged::a_taken_address_is_judged_again(backend)).await;
     Box::pin(judged::exhausted_usernames_answer_try_again(backend)).await;

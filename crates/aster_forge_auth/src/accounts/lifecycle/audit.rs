@@ -153,12 +153,15 @@ pub enum AccountEvent {
     /// An external provider created the account (the external sign-in, `crate::external`),
     /// without a password: proven when the provider is authoritative for the address, else
     /// assumed.
+    #[cfg(feature = "external")]
     CreatedThroughProvider,
     /// A sign-in through a provider authoritative for the account's address, reporting it in this
     /// sign-in's claims, proved it.
+    #[cfg(feature = "external")]
     ProvenThroughProvider,
     /// An external provider's identity was linked to the account, on the link page after a recent
     /// sign-in (the external sign-in, `crate::external`): a new way to sign in, noticed by mail.
+    #[cfg(feature = "external")]
     IdentityLinked,
     /// An invitation was accepted (`AccountFlows::accept_invitation_in`): the account was
     /// created with the invited address, proven by the mailbox the invitation went to.
@@ -166,6 +169,7 @@ pub enum AccountEvent {
     CreatedThroughInvitation,
     /// A sign-in's email code was mailed
     /// (`AccountFlows::send_email_code_in`).
+    #[cfg(feature = "mfa")]
     EmailCodeSent,
     /// An email change's link was refused under the lock (the account has another address or
     /// change pending now, or the new address was taken meanwhile).
@@ -200,9 +204,13 @@ impl AccountEvent {
             Self::EmailChangeCancelled => "email_change_cancelled",
             Self::EmailChanged => "email_changed",
             Self::EmailChangeRefused => "email_change_refused",
+            #[cfg(feature = "mfa")]
             Self::EmailCodeSent => "email_code_sent",
+            #[cfg(feature = "external")]
             Self::CreatedThroughProvider => "created_through_provider",
+            #[cfg(feature = "external")]
             Self::ProvenThroughProvider => "proven_through_provider",
+            #[cfg(feature = "external")]
             Self::IdentityLinked => "identity_linked",
             #[cfg(feature = "invitations")]
             Self::CreatedThroughInvitation => "created_through_invitation",

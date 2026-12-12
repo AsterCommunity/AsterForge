@@ -1,7 +1,7 @@
 //! Frozen: creates `aster_forge_auth_verification_tokens` and its indexes. A later change is a
 //! new entry.
 
-use aster_forge_db_migration::ddl::{binary_key, timestamp};
+use aster_forge_db_migration::ddl::{binary_key, short_text, timestamp};
 use aster_forge_db_migration::{CreateForgeTable, ForgeIndex, ForgeTableName};
 use sea_orm_migration::prelude::*;
 use sea_orm_migration::sea_orm::DatabaseBackend;
@@ -31,16 +31,8 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
         .col(binary_key(backend, names::PURPOSE, 128).not_null())
         .col(binary_key(backend, names::KIND, 8).not_null())
         .col(binary_key(backend, names::TOKEN_HASH, 64).not_null())
-        .col(
-            ColumnDef::new(Alias::new(names::TARGET))
-                .string_len(320)
-                .null(),
-        )
-        .col(
-            ColumnDef::new(Alias::new(names::BINDING))
-                .string_len(320)
-                .null(),
-        )
+        .col(short_text(names::TARGET, 320).null())
+        .col(short_text(names::BINDING, 320).null())
         .col(
             ColumnDef::new(Alias::new(names::ATTEMPTS_LEFT))
                 .small_integer()

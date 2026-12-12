@@ -22,7 +22,7 @@
 //!   lock order, in a transaction of an [`AuthConnection`](crate::AuthConnection), so the
 //!   product's own writes and the token's commit or roll back together. An account subject is built only from a
 //!   transaction that holds the account ([`VerificationSubject::account_of`]), which only the account
-//!   store's locks give (feature `accounts`, which `verification` implies).
+//!   store's locks give (feature `accounts`, which this module is part of).
 //! - Deleting an account deletes both its tokens and its allowance slots in the deleting transaction
 //!   ([`CooldownStore::delete_account_in`], then [`VerificationTokenStore::delete_account_in`]):
 //!   a later account with the same id would inherit what is left.

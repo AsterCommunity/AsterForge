@@ -19,9 +19,13 @@ const EVENTS: &[AccountEvent] = &[
     AccountEvent::EmailChangeCancelled,
     AccountEvent::EmailChanged,
     AccountEvent::EmailChangeRefused,
+    #[cfg(feature = "mfa")]
     AccountEvent::EmailCodeSent,
+    #[cfg(feature = "external")]
     AccountEvent::CreatedThroughProvider,
+    #[cfg(feature = "external")]
     AccountEvent::ProvenThroughProvider,
+    #[cfg(feature = "external")]
     AccountEvent::IdentityLinked,
     #[cfg(feature = "invitations")]
     AccountEvent::CreatedThroughInvitation,
