@@ -11,7 +11,7 @@ column created_at timestamp with time zone NOT NULL
 column display_name character varying(255)
 column expires_at timestamp with time zone NOT NULL
 column flow_hash character varying(64) NOT NULL COLLATE "C"
-column identity_namespace character varying(512) NOT NULL
+column identity_namespace character varying(512) NOT NULL COLLATE "C"
 column preferred_username character varying(255)
 column provider_email character varying(255)
 column provider_id bigint NOT NULL

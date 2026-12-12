@@ -16,9 +16,9 @@ column processing_started_at timestamp with time zone
 column request_digest bytea NOT NULL
 column sent_at timestamp with time zone
 column state_version bigint NOT NULL DEFAULT 0
-column status character varying(16) NOT NULL
+column status character varying(16) NOT NULL COLLATE "C"
 column supersede_key bytea
-column template_code character varying(64) NOT NULL
+column template_code character varying(64) NOT NULL COLLATE "C"
 column to_address character varying(255) NOT NULL
 column to_name character varying(255)
 column updated_at timestamp with time zone NOT NULL
