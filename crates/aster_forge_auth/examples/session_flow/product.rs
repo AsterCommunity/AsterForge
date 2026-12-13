@@ -9,7 +9,7 @@ use std::sync::Arc;
 use aster_forge_audit::{AuditLogCreate, AuditLogStore};
 use aster_forge_auth::AccountId;
 use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
-use aster_forge_auth::accounts::{Account, AdminActor};
+use aster_forge_auth::accounts::{Account, AdminActor, DeletedAccount};
 use aster_forge_auth::credentials::{
     AttemptBucket, CredentialVerifier, DEFAULT_LOGIN_BACKOFF_INITIAL_DELAY,
     DEFAULT_LOGIN_BACKOFF_MAX_DELAY, DEFAULT_LOGIN_BACKOFF_THRESHOLD, DEFAULT_LOGIN_BACKOFF_WINDOW,
@@ -19,7 +19,7 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, SecondFactors,
+    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::verification::{
@@ -37,7 +37,7 @@ use aster_forge_db::DbHandles;
 use aster_forge_db::schema::{ForgeReady, ForgeStore as _};
 use aster_forge_db::transaction::TransactionRef;
 use aster_forge_mail::MailOutboxCreate;
-use aster_forge_tasks::TaskWakeup;
+use aster_forge_tasks::{TaskQueue, TaskStore, TaskWakeup};
 use aster_forge_utils::id::RuntimeId;
 use aster_forge_utils::reverse_dns::ReverseDns;
 use aster_forge_utils::time::TimeSource;
@@ -60,6 +60,7 @@ impl AccountHooks for Product {
     type Error = NoMail;
     type Profile = ();
     type Context = Request;
+    type PurgeEffects = ();
 
     fn lock_profile_in(
         &self,
@@ -128,6 +129,17 @@ impl AccountHooks for Product {
         _account: &Account,
     ) -> impl Future<Output = Result<(), NoMail>> + Send {
         std::future::ready(Ok(()))
+    }
+
+    fn purge_effects(&self) {}
+
+    fn purge_deleted_in(
+        &self,
+        _txn: TransactionRef<'_>,
+        _account: &DeletedAccount,
+        (): &mut (),
+    ) -> impl Future<Output = Result<PurgeStep, NoMail>> + Send {
+        std::future::ready(Ok(PurgeStep::Done))
     }
 
     fn admits_new_address_in(
@@ -248,6 +260,11 @@ pub async fn flows(
         Product,
         policy()?,
         TaskWakeup::default(),
+        // The product's task queue: a deletion queues the account purge in it.
+        TaskQueue::new(
+            TaskStore::connect(ready, RuntimeId::generate())?,
+            ReverseDns::new("com.example.product"),
+        ),
     );
     Ok((flows, credentials))
 }

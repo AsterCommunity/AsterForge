@@ -20,6 +20,17 @@ aster_forge_config::define_config_group! {
     const INTERVAL: UpkeepInterval = ("upkeep_interval_secs", UpkeepInterval::secs::<3600>);
 }
 
+/// One run of the account flows' upkeep with `flows`, as the product's leased group runs it.
+pub(super) async fn run_upkeep(world: &World, flows: &AccountFlows<Hooks>) -> ScheduledRunOutcome {
+    let sessions = sessions(world).await;
+    let config: Arc<SyncRuntimeConfig<Product>> =
+        SyncRuntimeConfig::load_at_startup(Vec::new()).into_config();
+    (flows
+        .upkeep(&sessions, &UpkeepSettings::new(config, &INTERVAL))
+        .run)()
+    .await
+}
+
 /// Before the registration window ends the run removes no registration; once it has ended, the
 /// run removes it and its name, and says so.
 pub(super) async fn the_account_upkeep_removes_an_expired_registration(backend: Backend) {

@@ -9,6 +9,7 @@ use super::holds::{self, Claim};
 use super::lifecycle::DeletedName;
 use super::rows::flow_writes as rows;
 use super::{AccountStore, DeletedAccount, DeletedHeld, Held, Result};
+use crate::AccountId;
 
 /// What a rename did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -88,6 +89,27 @@ impl AccountStore {
             created_at: target.created_at(),
             deleted_at: at,
         })
+    }
+
+    /// Up to `limit` deleted accounts whose purge has not finished, with ids above `after`, in id
+    /// order: the purge's reconcile.
+    pub(crate) async fn unpurged(
+        &self,
+        after: Option<AccountId>,
+        limit: u64,
+    ) -> Result<Vec<AccountId>> {
+        super::rows::unpurged(self.connection(), after, limit).await
+    }
+
+    /// Records, in the transaction of the account purge's last batch, that the purge of the
+    /// deleted account `held` locks finished: the purge's reconcile no longer queues it.
+    pub(crate) async fn mark_purged_in(&self, held: &DeletedHeld<'_>) -> Result<()> {
+        rows::mark_purged(
+            &held.auth().transaction(),
+            held.account().id(),
+            held.locked_at(),
+        )
+        .await
     }
 
     /// Releases the name of a deleted account (the account flows' `release_deleted_name_in`, which

@@ -4,7 +4,7 @@ mod admin;
 
 use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
-use super::effect::{Notice, Purpose, Reason, Refusal, ResetCredentials, Sessions};
+use super::effect::{Notice, Purge, Purpose, Reason, Refusal, ResetCredentials, Sessions};
 use super::effect::{Transition, Write};
 use super::event::{Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Delivery, Event, MailedLink, NameAfterDeletion, Need, SessionOrigin};
@@ -162,7 +162,8 @@ fn release_name<'a>(name: DeletedName, allowed: &mut Option<Permission>) -> Deci
 }
 
 /// A deletion, once the product allows it: the account marked deleted, its name reserved or
-/// released, every session, second factor, allowance and link gone, the product told.
+/// released, every session, second factor, allowance and link gone, the product told, and the
+/// account purge queued.
 fn delete<'a>(name: NameAfterDeletion, allowed: &mut Option<Permission>) -> Decision<'_, 'a> {
     match *allowed {
         None => Decision::Need(Need::MayDelete(Ask::new(allowed))),
@@ -178,6 +179,7 @@ fn delete<'a>(name: NameAfterDeletion, allowed: &mut Option<Permission>) -> Deci
                 allowances: Allowances::Delete,
                 links: vec![Links::All],
                 hooks: vec![Hook::RemoveCredentials, Hook::AccountDeleted],
+                purge: Purge::Queue,
                 // The audit names the account as it was: who was deleted.
                 audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Delete))],
                 end: End::MarkDeleted(match name {

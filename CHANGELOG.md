@@ -140,6 +140,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   fields) stays. The auth threat model's §4 now says a link mail's payload holds the link in
   clear until the mail is sent.
 
+- **Forge purges a deleted account's content (`aster_forge_auth`, `aster_forge_tasks`, #706)** —
+  a deletion queues the account purge in its own transaction (`AccountPurge`, kind
+  `com.astercosm.forge.auth.account_purge`, in the product's task queue), so no product writes
+  its own purge task: the lifecycle's deletion transition carries a `Purge::Queue` effect, which
+  the executor applies after the product's hooks. The product registers `flows.account_purge()`
+  on its consumers (`TaskLaneName::MAINTENANCE`) and implements one batch of it,
+  `AccountHooks::purge_deleted_in(txn, &DeletedAccount, &mut Self::PurgeEffects) -> PurgeStep`
+  (`More` or `Done`), with the effects it records for after each batch's commit
+  (`type PurgeEffects: TransactionEffects`, `purge_effects()`; `()` when it has none). Each batch
+  runs in a transaction of its own under the deleted account's lock; a live or unknown account
+  runs no batch. The batch that answers `Done` records the purge as finished (the account row's
+  new `purged_at`, in the unreleased accounts entry) in its own transaction, so the content's last
+  removal and the record commit together. Database and retryable product errors retry by
+  themselves (five attempts); the operator's text carries the product error's source chain. The
+  task is named after its account and targets it (`account:<id>`). The account flows' upkeep
+  reconciles on every run: up to 64 deleted accounts without `purged_at`, in id order, each get a
+  live purge task through the queue's `ensure` (a final failure is retried with `retry_in`), so a
+  purge that failed for good or that an operator canceled (a cancellation only pauses it) is
+  queued again. The task's output is `AccountPurged { batches }`, the last attempt's. Task kind names may be reverse-DNS
+  (`TaskKindName`, segments joined by `.`), so a Forge domain's kinds never collide with a
+  product's.
+
 - **Forge domains ship their upkeep as scheduled tasks (`aster_forge_tasks`, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — each domain builds one `ScheduledTask` the
   product registers in its leased group, so no product schedules Forge's cleanups itself:
@@ -2239,6 +2261,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **A deletion's purge is Forge's (breaking, `aster_forge_auth`, #706)** — `AccountFlows::new`
+  takes the product's `TaskQueue` (where a deletion queues `AccountPurge`), `AccountHooks` gains
+  `type PurgeEffects`, `purge_effects` and `purge_deleted_in`, and `account_deleted_in` no longer
+  queues the product's purge task (it only closes public access). `AccountStore::lock_deleted` and
+  `DeletedLock` are crate-private: the purge is Forge's, and no product locks a deleted account
+  for it any more. `FlowError::Tasks` is
+  the task queue's error when queuing the purge fails. The `accounts` feature now enables
+  `aster_forge_tasks/store`. A product's queued legacy purge rows keep their own kind: Yggdrasil's
+  adoption rewrites `account_purge` to `com.astercosm.forge.auth.account_purge` in its own
+  migration before Forge's task import runs (or drains them first).
 - **An accepted password hands out its account only through the admission, which replaces an
   outdated hash (breaking, `aster_forge_auth`, #801)** — `CredentialVerifier::admit(accepted,
   &store)` is the one way from a `VerifiedCredential` to its account; the credential itself is

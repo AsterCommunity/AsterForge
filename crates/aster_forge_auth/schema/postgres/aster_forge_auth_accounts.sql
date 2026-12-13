@@ -19,6 +19,7 @@ column must_change_password boolean NOT NULL
 column password_hash character varying(255) COLLATE "C"
 column pending_email character varying(254) COLLATE "C"
 column public_id character varying(36) NOT NULL COLLATE "C"
+column purged_at timestamp with time zone
 column registration_expires_at timestamp with time zone
 column session_version bigint NOT NULL
 column status character varying(16) NOT NULL COLLATE "C"

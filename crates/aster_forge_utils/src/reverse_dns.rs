@@ -178,6 +178,13 @@ impl ReverseDnsError {
     }
 }
 
+/// Whether `value` is a valid reverse-DNS identifier (the rules of [`ReverseDns`]), for `const`
+/// checks of names built on it.
+#[must_use]
+pub const fn is_reverse_dns(value: &str) -> bool {
+    validate(value.as_bytes()).is_ok()
+}
+
 /// Checks every rule, the total length first so no work depends on an unbounded input.
 const fn validate(bytes: &[u8]) -> Result<(), ReverseDnsError> {
     if bytes.len() > REVERSE_DNS_MAX_LEN {

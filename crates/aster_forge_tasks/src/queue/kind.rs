@@ -2,6 +2,7 @@
 //! (#695). A kind is declared once and enqueued, listed and decoded through it before any handler
 //! runs it.
 
+use aster_forge_utils::reverse_dns::is_reverse_dns;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -10,12 +11,19 @@ use crate::TaskStepSpec;
 /// The longest kind or lane name, in bytes: the width of the task table's `kind` column.
 const NAME_MAX_BYTES: usize = 64;
 
-/// A task kind's wire value, stored in every task row of the kind: lowercase ASCII letters,
-/// digits and `_`, starting with a letter, at most 64 bytes. Checked when the constant is built,
-/// so a bad name does not compile:
+/// A task kind's wire value, stored in every task row of the kind, at most 64 bytes: a product's
+/// kind is one segment of lowercase ASCII letters, digits and `_` starting with a letter
+/// (`texture_preview_generate`); a Forge domain's is a reverse-DNS identifier
+/// (`com.astercosm.forge.auth.account_purge`, the rules of `aster_forge_utils::reverse_dns`), so
+/// the two never collide.
+/// Checked when the constant is built, so a bad name does not compile:
 ///
 /// ```compile_fail,E0080
 /// const BAD: aster_forge_tasks::TaskKindName = aster_forge_tasks::TaskKindName::new("Bad-Name");
+/// ```
+///
+/// ```compile_fail,E0080
+/// const BAD: aster_forge_tasks::TaskKindName = aster_forge_tasks::TaskKindName::new("com..forge");
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TaskKindName(&'static str);
@@ -31,8 +39,8 @@ impl TaskKindName {
     #[must_use]
     pub const fn new(name: &'static str) -> Self {
         assert!(
-            is_wire_name(name),
-            "a task kind name is lowercase ASCII, digits and '_', starting with a letter, at most 64 bytes"
+            is_wire_name(name) || (name.len() <= NAME_MAX_BYTES && is_reverse_dns(name)),
+            "a task kind name is one segment of lowercase ASCII, digits and '_' starting with a letter, or a reverse-DNS identifier, at most 64 bytes"
         );
         Self(name)
     }

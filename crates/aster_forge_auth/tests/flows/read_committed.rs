@@ -132,6 +132,7 @@ pub(super) async fn a_release_after_its_plain_read_removes_rows_written_meanwhil
         world.hooks.clone(),
         policy(PasswordSignIn::Enabled),
         world.mail_wakeup.clone(),
+        world.tasks.clone(),
     );
     let session = Session::of(&removal_db).await.unwrap().expect("not SQLite");
     let mut task = tokio::spawn(async move { removing.delete_unactivated(limit()).await });

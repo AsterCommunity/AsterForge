@@ -74,9 +74,10 @@ pub(crate) use rows::live_ids;
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
 pub use held::DeletedAdminHeld;
+pub(crate) use held::DeletedLock;
 pub use held::{
-    AccountLock, AdminActor, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount,
-    NewlyCreated, TakenAddress,
+    AccountLock, AdminActor, AdminHeld, Created, DeletedHeld, Held, HoldsAccount, NewlyCreated,
+    TakenAddress,
 };
 #[cfg(feature = "invitations")]
 pub(crate) use invitations::LockedInvitation;

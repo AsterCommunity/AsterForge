@@ -6,7 +6,7 @@ use aster_forge_auth::accounts::lifecycle::NameAfterDeletion;
 use aster_forge_auth::verification::ExpiredRows as _;
 use std::num::NonZeroU32;
 
-use aster_forge_auth::accounts::{AccountStatus, DeletedAccount, DeletedLock};
+use aster_forge_auth::accounts::{AccountStatus, DeletedAccount};
 use aster_forge_auth::flows::{AccountDeletion, FlowError, NameRelease, PasswordReset};
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::RecoveryCodeCount;
@@ -21,7 +21,7 @@ use super::reset::confirm_reset;
 use super::*;
 
 /// Deletes `id` from the server's command line, in its own transaction.
-async fn delete(
+pub(super) async fn delete(
     world: &World,
     flows: &AccountFlows<Hooks>,
     id: i64,
@@ -42,7 +42,7 @@ async fn delete(
 }
 
 /// Deletes `id`, which the product allows.
-async fn deleted_now(
+pub(super) async fn deleted_now(
     world: &World,
     flows: &AccountFlows<Hooks>,
     id: i64,
@@ -71,7 +71,7 @@ async fn release(world: &World, flows: &AccountFlows<Hooks>, id: i64) -> NameRel
     .expect("release")
 }
 
-async fn count(world: &World, sql: &str) -> i64 {
+pub(super) async fn count(world: &World, sql: &str) -> i64 {
     let row = world
         .db
         .query_one_raw(Statement::from_string(world.db.get_database_backend(), sql))
@@ -284,17 +284,21 @@ pub(super) async fn a_deletion_leaves_nothing_that_reaches_the_account(backend: 
     database.cleanup().await;
 }
 
-/// The deleted account `id` as `lock_deleted` reads it: its name and when it was deleted.
+/// The deleted account `id` as Forge's lock of a deleted account reads it: its name and when it
+/// was deleted.
 async fn deleted(world: &World, id: i64) -> Option<(String, DateTime<Utc>)> {
     let accounts = world.accounts.clone();
     with_transaction(&AuthConnection::new(&world.db), async |auth| {
         Ok::<_, aster_forge_auth::accounts::AccountStoreError>(
-            match accounts.lock_deleted(auth, AccountId::new(id)).await? {
-                DeletedLock::Held(held) => Some((
-                    held.account().username().to_owned(),
-                    held.account().deleted_at(),
+            match accounts
+                .lock_deleted_for_admin(auth, &Actor::Offline, AccountId::new(id), Recency::Any)
+                .await?
+            {
+                DeletedAdminLock::Held(held) => Some((
+                    held.target().username().to_owned(),
+                    held.target().deleted_at(),
                 )),
-                DeletedLock::NotDeleted => None,
+                DeletedAdminLock::NotDeleted | DeletedAdminLock::SignInAgain => None,
             },
         )
     })
@@ -302,17 +306,12 @@ async fn deleted(world: &World, id: i64) -> Option<(String, DateTime<Utc>)> {
     .expect("lock deleted")
 }
 
-/// The product's step 1 records its purge task in the deletion's transaction: the task and the
-/// deletion commit together, and a failing hook rolls both back with everything else.
+/// Forge queues the account purge in the deletion's transaction (`AccountPurge`, in the product's
+/// task queue): the task and the deletion commit together, and a failing hook rolls both back with
+/// everything else.
 pub(super) async fn the_purge_task_commits_with_the_deletion(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
-    world
-        .db
-        .execute_sql("CREATE TABLE product_purge_tasks (account_id BIGINT NOT NULL PRIMARY KEY)")
-        .await
-        .expect("purge tasks");
-    world.hooks.0.purge_table.store(true, Ordering::SeqCst);
     let sessions = sessions(&world).await;
     seed(&world.db, 23, "proven", "active").await;
     sign_in(&world, &sessions, 23).await;
@@ -320,7 +319,9 @@ pub(super) async fn the_purge_task_commits_with_the_deletion(backend: Backend) {
     world.hooks.0.fail_deletion.store(true, Ordering::SeqCst);
     let failed = delete(&world, &flows, 23, NameAfterDeletion::Release).await;
     assert!(matches!(failed, Err(FlowError::Hook(_))));
-    let tasks = "SELECT COUNT(*) FROM product_purge_tasks";
+    let tasks = "SELECT COUNT(*) FROM aster_forge_tasks \
+        WHERE kind = 'com.astercosm.forge.auth.account_purge' \
+        AND namespace = 'com.example.test' AND payload_json LIKE '%\"account_id\":23%'";
     assert_eq!(
         count(&world, tasks).await,
         0,
