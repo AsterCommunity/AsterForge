@@ -11,7 +11,16 @@ use aster_forge_crypto::{HmacAlgorithm, hmac_sign};
 use aster_forge_utils::time::ManualClock;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde_json::{Value, json};
+use std::mem::{Discriminant, discriminant};
 use std::sync::Arc;
+
+/// `result` with its error reduced to its variant: `AuthError` has no `PartialEq` (`Encoding`
+/// carries its cause), and these checks compare the variant.
+fn by_variant<T>(
+    result: std::result::Result<T, AuthError>,
+) -> std::result::Result<T, Discriminant<AuthError>> {
+    result.map_err(|error| discriminant(&error))
+}
 
 /// A signer whose pairs are issued at `at` (Unix seconds): the clock the session store's row
 /// gives in production.
@@ -288,7 +297,11 @@ fn strict_namespace_and_claim_types_prevent_cross_product_or_cross_protocol_use(
     ] {
         let mut value = claims();
         value[field] = bad;
-        assert_eq!(verify(&value), Err(error), "{field}");
+        assert_eq!(
+            by_variant(verify(&value)),
+            Err(discriminant(&error)),
+            "{field}"
+        );
     }
     let old = json!({"sub":"42","user_id":42,"session_version":7,"token_type":"refresh","password_change":false,"jti":"old","exp":NOW+600});
     assert!(verify(&old).is_err());
@@ -457,10 +470,12 @@ fn malformed_and_oversized_tokens_fail_before_unbounded_parsing() {
         (token.len() + 1, Ok(())),
     ] {
         assert_eq!(
-            verifier_with_budget(limit)
-                .verify(&token, AuthTokenType::Refresh)
-                .map(drop),
-            expected,
+            by_variant(
+                verifier_with_budget(limit)
+                    .verify(&token, AuthTokenType::Refresh)
+                    .map(drop)
+            ),
+            by_variant(expected),
             "{limit}"
         );
     }
@@ -506,7 +521,7 @@ fn a_pair_over_the_size_budget_is_not_issued() {
     let budget = |bytes: usize| TokenBytes::try_from(u64::try_from(bytes).unwrap()).unwrap();
     let exact = budget(pair.refresh_token.len());
     assert_eq!(
-        issue(long.clone().with_max_token_bytes(exact)),
+        by_variant(issue(long.clone().with_max_token_bytes(exact))),
         Ok(pair.clone())
     );
     let one_less = budget(pair.refresh_token.len() - 1);
@@ -669,8 +684,8 @@ fn the_header_is_exactly_the_one_forge_issues() {
         let header = URL_SAFE_NO_PAD.encode(raw_header);
         let token = sign_input(&format!("{header}.{payload}"), algorithm);
         assert_eq!(
-            verifier(NOW).verify(&token, AuthTokenType::Refresh),
-            Err(expected),
+            by_variant(verifier(NOW).verify(&token, AuthTokenType::Refresh)),
+            Err(discriminant(&expected)),
             "{raw_header}"
         );
     }
@@ -714,7 +729,9 @@ fn access_cannot_carry_a_refresh_identity_and_generation_failures_do_not_leak_pa
     struct FailedIds;
     impl IdSource for FailedIds {
         fn next_id(&self) -> Result<RefreshJti> {
-            Err(AuthError::Encoding(_))
+            Err(AuthError::Encoding(super::TokenEncodingError::from(
+                super::EncodingStep::Serialize(serde::de::Error::custom("no id")),
+            )))
         }
     }
     let mut value = claims();
@@ -769,12 +786,12 @@ fn a_bad_signature_is_invalid_before_any_claim_is_read() {
         value_claims[field] = json!(value);
         let token = signed(&value_claims);
         assert_eq!(
-            verify(&value_claims),
-            Err(if field == "iss" {
+            by_variant(verify(&value_claims)),
+            Err(discriminant(&if field == "iss" {
                 AuthError::IssuerMismatch
             } else {
                 AuthError::AudienceMismatch
-            }),
+            })),
             "a correctly signed {field} is classified"
         );
         let (input, tag) = token.rsplit_once('.').unwrap();
