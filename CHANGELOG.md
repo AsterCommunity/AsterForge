@@ -2260,6 +2260,16 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The workspace denies the #688 lints, and aster-automation is pinned to v0.1.8 (#688)** —
+  `[workspace.lints.clippy]` denies `arithmetic_side_effects`, `indexing_slicing` and
+  `string_slice` (the aster-automation lint floor), and `map_err_ignore`,
+  `wildcard_enum_match_arm`, `future_not_send`, `let_underscore_must_use`,
+  `significant_drop_in_scrutinee`, `iter_over_hash_type`, `let_underscore_future`,
+  `unused_result_ok` and `exit`. Every crate's `cfg_attr(not(test), deny(...))` list is the same
+  panic list (the per-crate `indexing_slicing` in `aster_forge_auth` and `allow_attributes` in
+  `aster_forge_webdav` are now workspace lints). Every aster-automation caller is pinned to the
+  v0.1.8 commit (it carries v0.1.7's floor and the clippy contract `clippy.toml` already
+  matches), and `validate-repository` checks the floor (`workspaceLintFloor`).
 - **The external sign-in's flow cleanup skips held rows, and its identity deletes lock in key
   order (`aster_forge_auth`, #543)** — `ExternalStores::delete_expired_flows` deletes the expired
   login flows, then the pending flows, through `aster_forge_db::retention::delete_in_batches`
