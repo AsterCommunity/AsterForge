@@ -309,6 +309,7 @@ impl<H: AccountHooks> Inner<H> {
             | Need::MayReleaseName(_)
             | Need::RemoveUnactivated(_)
             | Need::Admits(_)
+            | Need::AdmitsNewAddress { .. }
             | Need::NewPasswordHash(_) => return Err(FlowError::LifecycleMismatch),
         }
         Ok(())

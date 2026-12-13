@@ -5,7 +5,7 @@
 
 use crate::accounts::lifecycle::{
     self, AccountEvent, AddressCheck, Decision, Effects, Event, Live, MailedLink, Need, Permission,
-    Reason, State, Transition,
+    Reason, Refusal, State, Transition,
 };
 use std::time::Duration;
 
@@ -21,6 +21,7 @@ use super::hooks::{
 };
 use super::policy::{FlowPolicy, purpose};
 use super::{AccountFlows, Inner};
+use crate::accounts::Held;
 use crate::sessions::{HeldSession, Recency, SessionLock, SessionProof};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
@@ -374,24 +375,16 @@ impl<H: AccountHooks> Inner<H> {
         self.send_in(held, &address, policy, origin, context).await
     }
 
-    /// The request's writes and mail, for `address`, under the session's lock.
-    async fn send_in(
+    /// [`Event::RequestEmailChange`] (`event`) decided for the account `lock` holds in `state`,
+    /// the product asked whether it admits the address when it needs it: the transition, or the
+    /// refusal.
+    async fn decide_request_in<'a>(
         &self,
-        held: HeldSession<'_>,
-        address: &NormalizedEmail,
-        policy: &FlowPolicy,
-        origin: &PublicOrigin,
-        context: &H::Context,
-    ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
-        let lock = held.held();
-        let own = lock.account().email() == address.as_str();
-        let state = State::Live(Live::of(lock.account(), lock.locked_at()));
-        let mut event = Event::RequestEmailChange {
-            address,
-            own,
-            admitted: None,
-        };
-        let decision = loop {
+        lock: &Held<'_>,
+        state: State,
+        mut event: Event<'a>,
+    ) -> Result<Result<Transition<'a>, Refusal>, FlowError<H::Error>> {
+        loop {
             match lifecycle::next(state, &mut event) {
                 Decision::Need(Need::AdmitsNewAddress { address, ask }) => ask.answer(
                     if self
@@ -405,16 +398,36 @@ impl<H: AccountHooks> Inner<H> {
                         Permission::Refused
                     },
                 ),
-                decision => break decision,
+                Decision::Next(transition) => return Ok(Ok(transition)),
+                Decision::Refused(refusal) => return Ok(Err(refusal)),
+                Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
             }
+        }
+    }
+
+    /// The request's writes and mail, for `address`, under the session's lock.
+    async fn send_in(
+        &self,
+        held: HeldSession<'_>,
+        address: &NormalizedEmail,
+        policy: &FlowPolicy,
+        origin: &PublicOrigin,
+        context: &H::Context,
+    ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
+        let lock = held.held();
+        let own = lock.account().email() == address.as_str();
+        let state = State::Live(Live::of(lock.account(), lock.locked_at()));
+        let event = Event::RequestEmailChange {
+            address,
+            own,
+            admitted: None,
         };
-        let pending = match decision {
-            Decision::Next(transition) => transition,
-            Decision::Refused(refusal) if refusal.reason == Reason::NothingToDo => {
+        let pending = match self.decide_request_in(lock, state, event).await? {
+            Ok(transition) => transition,
+            Err(refusal) if refusal.reason == Reason::NothingToDo => {
                 return Ok(EmailChangeRequest::SameAddress);
             }
-            Decision::Refused(refusal) => {
-                let held = held.into_held();
+            Err(refusal) => {
                 let refused = Transition {
                     state,
                     effects: Effects {
@@ -422,15 +435,14 @@ impl<H: AccountHooks> Inner<H> {
                         ..Effects::default()
                     },
                 };
-                return match self.execute_in(held, None, refused, Some(context)).await? {
-                    Executed::Kept { .. } => Ok(EmailChangeRequest::Refused),
-                    Executed::Deleted(_)
-                    | Executed::Removed
-                    | Executed::Gone
-                    | Executed::LinkGone => Err(FlowError::LifecycleMismatch),
+                let held = held.into_held();
+                let Executed::Kept { .. } =
+                    self.execute_in(held, None, refused, Some(context)).await?
+                else {
+                    return Err(FlowError::LifecycleMismatch);
                 };
+                return Ok(EmailChangeRequest::Refused);
             }
-            Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         };
         let mail = policy.email_change();
         let flow_purpose = purpose(MailFlow::EmailChange);

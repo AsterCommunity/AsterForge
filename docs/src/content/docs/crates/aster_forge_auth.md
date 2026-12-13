@@ -864,7 +864,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(must_change_password: false); audit admin_created |
+| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(Assumed, must_change_password: false); audit admin_created |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -873,7 +873,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(must_change_password: true); audit admin_created |
+| Absent | → live: Active, Assumed, Temporary, email change None, access review Done; write Create(Assumed, must_change_password: true); audit admin_created |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
@@ -882,10 +882,48 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 | State | Outcome |
 | --- | --- |
-| Absent | → live: Active, Proven, Set, email change None, access review Done; write Create(must_change_password: false), Prove; audit created_through_invitation |
+| Absent | → live: Active, Proven, Set, email change None, access review Done; write Create(Assumed, must_change_password: false), Prove; audit created_through_invitation |
 | Deleted(Released) | refused: AccountExists |
 | Deleted(Reserved) | refused: AccountExists |
 | any live | refused: AccountExists |
+
+#### Create through a provider authoritative for the address
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, Proven, None, email change None, access review Done; write Create(Assumed, must_change_password: false), Prove; hooks [AccountCreated { display_name: None }]; audit created_through_provider |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Create through a provider that reports the address verified
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, Assumed, None, email change None, access review Done; write Create(Assumed, must_change_password: false); hooks [AccountCreated { display_name: None }]; audit created_through_provider |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Prove the address through a provider
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed | → Proven; write Prove; audit proven_through_provider |
+| live: Proven | refused: NothingToDo |
+
+#### Prove the address by an email code
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Assumed | → Proven; write Prove; audit proven_by_email_code |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Proven | refused: NothingToDo |
 
 #### Create, declined by the product
 
@@ -1003,6 +1041,53 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: NoAccount |
 | any live | refused: LinkNotValid; audit activation_refused |
 
+#### A wrong password on an activation link
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: Active, AwaitingActivation(Ended) / Unchecked / Assumed / Proven | refused: LinkNotValid |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(None) | state unchanged; audit activation_failed |
+| live: Disabled | refused: LinkNotValid |
+
+#### A wrong password on an activation link, the link's address not the account's
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid |
+
+#### Register, awaiting activation
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, AwaitingActivation(Open), Set, email change None, access review Done; write Create(AwaitingActivation(Open), must_change_password: false) |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Register, assumed
+
+| State | Outcome |
+| --- | --- |
+| Absent | → live: Active, Assumed, Set, email change None, access review Done; write Create(Assumed, must_change_password: false) |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
+#### Register, password sign-in off
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: PasswordSignInOff |
+| Deleted(Released) | refused: AccountExists |
+| Deleted(Reserved) | refused: AccountExists |
+| any live | refused: AccountExists |
+
 #### Deliver a reset link, admitted
 
 | State | Outcome |
@@ -1045,6 +1130,86 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Deleted(Reserved) | refused: NoAccount |
 | live: AwaitingActivation(Ended) | refused: NotEligible |
 | live: AwaitingActivation(Open) / AwaitingActivation(None) / Unchecked / Assumed / Proven | state unchanged |
+
+#### Request an email change, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: email change None | → email change Pending; write PendingEmail(the new address) |
+| live: email change Pending | state unchanged; write PendingEmail(the new address) |
+
+#### Request an email change, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: ProductRefused; audit email_change_refused |
+
+#### Request an email change to the own address, admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed, email change None | → email change Pending; write PendingEmail(the new address) |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed, email change Pending | state unchanged; write PendingEmail(the new address) |
+| live: Proven | refused: NothingToDo |
+
+#### Cancel an email change
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: email change None | refused: NothingToDo |
+| live: email change Pending | → email change None; write PendingEmail(none); links [EmailChange]; audit email_change_cancelled |
+
+#### Confirm an email change, admitted, the address free
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed, email change Pending | → Proven, → email change None; write Email(Proven); allowance EmailChange cleared; link spent; audit email_changed with notice EmailChanged |
+| live: Proven, email change Pending | → email change None; write Email(Proven); allowance EmailChange cleared; link spent; audit email_changed with notice EmailChanged |
+| live: email change None | refused: LinkNotValid; audit email_change_refused |
+
+#### Confirm an email change, admitted, the address taken meanwhile
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: email change None | refused: LinkNotValid; audit email_change_refused |
+| live: email change Pending | → email change None; write PendingEmail(none); link spent; audit email_change_refused |
+
+#### Confirm an email change, not admitted
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| live: email change None | refused: LinkNotValid; audit email_change_refused |
+| live: email change Pending | refused: ProductRefused; audit email_change_refused |
+
+#### Confirm an email change, the link's address not the pending one
+
+| State | Outcome |
+| --- | --- |
+| Absent | refused: NoAccount |
+| Deleted(Released) | refused: NoAccount |
+| Deleted(Reserved) | refused: NoAccount |
+| any live | refused: LinkNotValid; audit email_change_refused |
 
 #### Administer: PasswordChange(Required)
 

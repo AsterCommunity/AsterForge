@@ -236,25 +236,7 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
             });
         }
     }
-    events.push(Event::CancelEmailChange);
-    for address_matches in [false, true] {
-        events.push(Event::FailActivation { address_matches });
-    }
-    for own in [false, true] {
-        events.push(Event::RequestEmailChange {
-            address: &inputs.address,
-            own,
-            admitted: None,
-        });
-    }
-    for address in [None, Some(&inputs.address)] {
-        events.push(Event::ConfirmEmailChange {
-            link: MailedLink(&inputs.link),
-            address,
-            admitted: None,
-            check: None,
-        });
-    }
+    events.extend(owner_events(inputs));
     for awaits_activation in [false, true] {
         for password_sign_in in [false, true] {
             events.push(Event::Register {
@@ -283,6 +265,31 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
         events.push(Event::RemoveUnactivated {
             holder,
             remove: None,
+        });
+    }
+    events
+}
+
+/// The owner's email change and a wrong activation password, each way their facts go.
+fn owner_events(inputs: &Inputs) -> Vec<Event<'_>> {
+    let mut events = Vec::new();
+    events.push(Event::CancelEmailChange);
+    for address_matches in [false, true] {
+        events.push(Event::FailActivation { address_matches });
+    }
+    for own in [false, true] {
+        events.push(Event::RequestEmailChange {
+            address: &inputs.address,
+            own,
+            admitted: None,
+        });
+    }
+    for address in [None, Some(&inputs.address)] {
+        events.push(Event::ConfirmEmailChange {
+            link: MailedLink(&inputs.link),
+            address,
+            admitted: None,
+            check: None,
         });
     }
     events
@@ -639,6 +646,9 @@ async fn a_dead_link_refuses_before_any_hash() {
     }
 }
 
+/// A change slipped into a transition's effects.
+type Slip = fn(&mut Effects<'_>);
+
 /// `execute_at` applies a transition at the stage a flow holds the account at, and refuses it,
 /// before writing anything, when any effect is bound to another stage (`Effects::stay_at_stage`):
 /// each such effect slipped into a transition it applies is refused.
@@ -662,7 +672,7 @@ async fn a_stage_bound_effect_is_refused_at_the_held_stage() {
     };
     let applied = transition.effects;
     assert!(applied.stay_at_stage());
-    let slipped: [(&str, fn(&mut Effects<'_>)); 9] = [
+    let slipped: [(&str, Slip); 9] = [
         ("an insert", |effects| {
             effects.writes.insert(
                 0,

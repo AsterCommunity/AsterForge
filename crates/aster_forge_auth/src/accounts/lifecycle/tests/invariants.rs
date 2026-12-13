@@ -77,21 +77,8 @@ pub(super) fn transition_invariants(
     let (State::Live(before), State::Live(after)) = (state, transition.state) else {
         return;
     };
-    #[cfg(any(feature = "external", feature = "mfa"))]
-    if let Some(proved) = proof_of(event) {
-        return proof_invariants(proved, before, after, effects, context);
-    }
-    if let Event::FailActivation { address_matches } = *event {
-        return failed_activation_invariants(address_matches, before, after, effects, context);
-    }
-    if let Event::RequestEmailChange { .. }
-    | Event::CancelEmailChange
-    | Event::ConfirmEmailChange { .. } = event
-    {
-        return email_change_invariants(event, before, after, effects, context);
-    }
-    if link_event(event).is_some() {
-        return link_invariants(event, before, after, effects, context);
+    if checked_whole(event, before, after, effects, context) {
+        return;
     }
     let changes = batch_of(event);
     let wrote = |pick: fn(&Write<'_>) -> bool| effects.writes.iter().any(pick);
@@ -135,6 +122,36 @@ pub(super) fn transition_invariants(
     batch_invariants(event, effects, context);
     review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// The events whose every effect one rule checks whole, from a live account to a live one: the
+/// proofs of the address, a wrong activation password, the owner's email change and the events
+/// a link brings. `true` when `event` is one (and its rule held).
+fn checked_whole(
+    event: &Event<'_>,
+    before: Live,
+    after: Live,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) -> bool {
+    #[cfg(any(feature = "external", feature = "mfa"))]
+    if let Some(proved) = proof_of(event) {
+        proof_invariants(proved, before, after, effects, context);
+        return true;
+    }
+    match event {
+        Event::FailActivation { .. } => {
+            failed_activation_invariants(event, before, after, effects, context);
+        }
+        Event::RequestEmailChange { .. }
+        | Event::CancelEmailChange
+        | Event::ConfirmEmailChange { .. } => {
+            email_change_invariants(event, before, after, effects, context);
+        }
+        _ if link_event(event).is_some() => link_invariants(event, before, after, effects, context),
+        _ => return false,
+    }
+    true
 }
 
 /// Only a reset, an activation or an email change's confirmation spends a link: the one it came
@@ -382,13 +399,22 @@ fn provider_creation_invariants(
 /// activation (a confirmation's rule: active, awaiting it with no window or one still running,
 /// the link to its own address), and nothing but the record is written.
 fn failed_activation_invariants(
-    address_matches: bool,
+    event: &Event<'_>,
     before: Live,
     after: Live,
     effects: &Effects<'_>,
     context: &dyn Fn() -> String,
 ) {
-    assert!(address_matches, "{}", context());
+    assert!(
+        matches!(
+            event,
+            Event::FailActivation {
+                address_matches: true
+            }
+        ),
+        "{}",
+        context()
+    );
     assert_eq!(before.status, AccountStatus::Active, "{}", context());
     assert!(
         matches!(

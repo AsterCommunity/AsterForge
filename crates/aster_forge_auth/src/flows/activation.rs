@@ -1,7 +1,7 @@
 //! The activation of an account awaiting it: [`AccountFlows::confirm_activation`].
 
 use crate::accounts::lifecycle::{
-    self, AccountEvent, Decision, Effects, Event, Live, MailedLink, Need, State, Transition,
+    self, Decision, Effects, Event, Live, MailedLink, Need, State, Transition,
 };
 use std::time::Duration;
 
@@ -113,8 +113,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// since the password passed, its address still the link's), the product's profile and
     /// admission are asked, the address is proven, the activation allowance cleared, the link
     /// consumed and the activation recorded. A
-    /// refused link is recorded ([`AccountEvent::ActivationRefused`]) with nothing else written,
-    /// and a wrong password on a live link too ([`AccountEvent::ActivationFailed`], in a short
+    /// refused link is recorded ([`AccountEvent::ActivationRefused`](lifecycle::AccountEvent::ActivationRefused)) with nothing else written,
+    /// and a wrong password on a live link too ([`AccountEvent::ActivationFailed`](lifecycle::AccountEvent::ActivationFailed), in a short
     /// transaction of its own under the account's lock), only while the account would take the
     /// activation by that link: active, awaiting it with no window or one still running, the link
     /// to its own address (the confirmation's rule); nothing otherwise.
