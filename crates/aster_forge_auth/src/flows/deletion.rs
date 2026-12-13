@@ -195,6 +195,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                             Reason::ConflictingChanges
                             | Reason::LinkNotValid
                             | Reason::NotEligible
+                            | Reason::PasswordSignInOff
                             | Reason::NothingToDo
                             | Reason::UsernameTaken
                             | Reason::EmailTaken

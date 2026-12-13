@@ -12,7 +12,7 @@ use super::hooks::AuditedAccount;
 use super::hooks::{AccountHooks, AdminRequest};
 use super::policy::PasswordSignIn;
 use crate::AuthTxn;
-use crate::accounts::lifecycle::{self, Decision, Event, Need, Reason, State, Write};
+use crate::accounts::lifecycle::{self, Decision, Event, Need, Reason, Standing, State, Write};
 #[cfg(doc)]
 use crate::accounts::lifecycle::{AccountEvent, AdminAction};
 use crate::accounts::{Created, CreatedRow, NewAccount, NewRow, NewlyCreated};
@@ -132,6 +132,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 // writes the rest under: the row as `next` decided it.
                 let &[
                     Write::Create {
+                        standing: Standing::Assumed,
                         must_change_password,
                     },
                 ] = transition.effects.writes.as_slice()

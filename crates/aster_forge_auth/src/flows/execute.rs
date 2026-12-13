@@ -1,6 +1,8 @@
 //! The executor: the only code that writes what the lifecycle decided ([`Effects`], a
-//! refusal's audits). It runs the effects stage by stage in the lock order, as [`Effects`] lays
-//! them out, so no transition can write out of order.
+//! refusal's audits), but for the email-code step of a sign-in, which has none and applies its
+//! proof under the same check as [`Inner::execute_at`] (`Effects::stay_at_stage`). It runs the
+//! effects stage by stage in the lock order, as [`Effects`] lays them out, so no transition can
+//! write out of order.
 
 use std::future::Future;
 
@@ -217,7 +219,13 @@ impl<H: AccountHooks> Inner<H> {
             let effects = &run.effects;
             let expected = run.state;
             for hook in &effects.hooks {
-                self.hook_in(&identity, *hook).await?;
+                // Forge's credentials of the account first: its external identities, at this
+                // stage's lock.
+                #[cfg(feature = "external")]
+                if *hook == Hook::RemoveCredentials {
+                    crate::external::store::delete_account_identities_in(identity.auth()).await?;
+                }
+                self.hook_in(&identity, hook, context).await?;
             }
             if effects.purge == Purge::Queue {
                 let purge = AccountPurge::<H>::task(identity.account().id());
@@ -296,18 +304,82 @@ impl<H: AccountHooks> Inner<H> {
         }
     }
 
-    /// Runs the product's `hook` for the account `identity` holds, at its last lock.
-    async fn hook_in(
+    /// Writes `run`'s effects for the account `held` locks at the stage it is held at, without
+    /// moving it: the row's writes, the check of the state the decision named, the product's
+    /// hooks, the audits (the owner acting). The rule: a flow whose stage order does not fit a
+    /// full run applies its decision with this: the email change takes its allowance (a later
+    /// stage) before the pending address, the silent proof holds the account at the identity
+    /// stage already, and the provider's creation goes on to the provider's lock and the flow
+    /// after it (a full run would pass them).
+    ///
+    /// # Errors
+    ///
+    /// A store's or a hook's error; [`FlowError::AddressTakenMeanwhile`] as
+    /// [`Self::write_account_in`]; [`FlowError::LifecycleMismatch`] before anything is written
+    /// when an effect is bound to another stage (`Effects::stay_at_stage`), or after the writes
+    /// when the account is not in the decided state.
+    #[expect(
+        clippy::manual_async_fn,
+        reason = "an `async fn` keeps each argument twice in its future; measured in tests/flows/stack.rs"
+    )]
+    pub(super) fn execute_at<'f, 't: 'f, S: 'f>(
+        &'f self,
+        held: &'f mut Held<'t, S>,
+        run: &'f Transition<'_>,
+        context: &'f H::Context,
+    ) -> impl Future<Output = Result<(), FlowError<H::Error>>> + 'f {
+        // A plain `fn` around an `async move` block, as `finish_in`.
+        async move {
+            let effects = &run.effects;
+            if !effects.stay_at_stage() {
+                return Err(FlowError::LifecycleMismatch);
+            }
+            for write in &effects.writes {
+                if self.accounts.write_in(held, write).await? == AddressWrite::Taken {
+                    return Err(FlowError::AddressTakenMeanwhile);
+                }
+            }
+            if run.state != State::Live(Live::of(held.account(), held.locked_at())) {
+                return Err(FlowError::LifecycleMismatch);
+            }
+            for hook in &effects.hooks {
+                self.hook_in(held, hook, Some(context)).await?;
+            }
+            let account = held.account();
+            for audit in &effects.audits {
+                let key = fresh_key(audit.event.as_str())?;
+                let entry = FlowAudit {
+                    event: audit.event,
+                    account: AuditedAccount::Live(account),
+                    actor: None,
+                    mailing: None,
+                    key: &key,
+                };
+                self.audit_in(held.auth(), &entry, context).await?;
+            }
+            Ok(())
+        }
+    }
+
+    /// Runs the product's `hook` for the account `held` locks (`context`, the product's, for the
+    /// hooks that take it): the product's rows only; Forge's part of a hook is the caller's
+    /// ([`Self::finish_in`] removes the external identities of [`Hook::RemoveCredentials`]).
+    async fn hook_in<S>(
         &self,
-        identity: &Held<'_, Identity>,
-        hook: Hook,
+        held: &Held<'_, S>,
+        hook: &Hook<'_>,
+        #[cfg_attr(
+            not(feature = "external"),
+            expect(
+                unused_variables,
+                reason = "only the external provider's hook takes it"
+            )
+        )]
+        context: Option<&H::Context>,
     ) -> Result<(), FlowError<H::Error>> {
-        let (auth, account) = (identity.auth(), identity.account());
-        match hook {
+        let (auth, account) = (held.auth(), held.account());
+        match *hook {
             Hook::RemoveCredentials => {
-                // Forge's credentials of the account first: its external identities.
-                #[cfg(feature = "external")]
-                crate::external::store::delete_account_identities_in(auth).await?;
                 self.hooks
                     .remove_credentials_in(auth.transaction(), account)
                     .await
@@ -322,6 +394,16 @@ impl<H: AccountHooks> Inner<H> {
                     .account_recovered_in(auth.transaction(), account, credentials)
                     .await
             }
+            #[cfg(feature = "external")]
+            Hook::AccountCreated { display_name } => {
+                let context = context.ok_or(FlowError::LifecycleMismatch)?;
+                self.hooks
+                    .account_created_in(auth.transaction(), account, display_name, context)
+                    .await
+            }
+            // Without external providers nothing creates one, so no hook is asked.
+            #[cfg(not(feature = "external"))]
+            Hook::AccountCreated { .. } => return Err(FlowError::LifecycleMismatch),
         }
         .map_err(FlowError::Hook)
     }

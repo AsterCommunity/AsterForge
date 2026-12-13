@@ -171,6 +171,7 @@ impl<H: AccountHooks> Inner<H> {
                     | Reason::ConflictingChanges
                     | Reason::LinkNotValid
                     | Reason::NotEligible
+                    | Reason::PasswordSignInOff
                     | Reason::ProductRefused
                     | Reason::UsernameTaken
                     | Reason::EmailTaken

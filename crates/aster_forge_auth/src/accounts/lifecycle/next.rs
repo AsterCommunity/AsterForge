@@ -1,6 +1,9 @@
 //! The transition function: the only place that decides what an event does to an account.
 
 mod admin;
+mod owner;
+#[cfg(any(feature = "external", feature = "mfa"))]
+mod proof;
 
 use super::audit::{AccountEvent, AdminAction};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
@@ -29,6 +32,20 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (State::Live(_) | State::Deleted(_), Event::Create { .. }) => {
             refused(Reason::AccountExists)
         }
+        (
+            state,
+            event @ (Event::Register { .. }
+            | Event::FailActivation { .. }
+            | Event::RequestEmailChange { .. }
+            | Event::CancelEmailChange
+            | Event::ConfirmEmailChange { .. }),
+        ) => owner::next(state, event),
+        #[cfg(feature = "external")]
+        (state, event @ (Event::CreateThroughProvider { .. } | Event::ProveThroughProvider)) => {
+            proof::next(state, event)
+        }
+        #[cfg(feature = "mfa")]
+        (state, event @ Event::ProveByEmailCode) => proof::next(state, event),
         #[cfg(feature = "invitations")]
         (state, Event::AcceptInvitation) => accept_invitation(state),
         (State::Live(live), Event::Administer(batch)) => admin::administer(live, batch),
@@ -123,10 +140,7 @@ fn deliver<'a>(
     let window_ended = live.standing == Standing::AwaitingActivation(Window::Ended);
     let eligible = match delivery {
         Delivery::PasswordReset => live.status == AccountStatus::Active,
-        Delivery::Activation => {
-            live.status == AccountStatus::Active
-                && matches!(live.standing, Standing::AwaitingActivation(_))
-        }
+        Delivery::Activation => takes_activation(live),
         Delivery::AddressTaken => true,
     };
     if window_ended || !eligible {
@@ -210,6 +224,7 @@ fn create<'e, 'a>(new: &'a NewAccount<'a>) -> Decision<'e, 'a> {
         }),
         effects: Effects {
             writes: vec![Write::Create {
+                standing: Standing::Assumed,
                 must_change_password: new.must_change_password,
             }],
             audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
@@ -237,6 +252,7 @@ fn accept_invitation<'e, 'a>(state: State) -> Decision<'e, 'a> {
         effects: Effects {
             writes: vec![
                 Write::Create {
+                    standing: Standing::Assumed,
                     must_change_password: false,
                 },
                 Write::Prove,
@@ -454,11 +470,7 @@ fn confirm_activation<'e, 'a>(
     link: MailedLink<'a>,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {
-    let awaits = matches!(
-        live.standing,
-        Standing::AwaitingActivation(Window::Open | Window::None)
-    );
-    if live.status != AccountStatus::Active || !awaits {
+    if !takes_activation(live) {
         return refused_activation(Reason::LinkNotValid);
     }
     match *admitted {
@@ -479,6 +491,18 @@ fn confirm_activation<'e, 'a>(
             ..Effects::default()
         },
     })
+}
+
+/// Whether the account takes an activation by a link to its own address: active, awaiting
+/// activation with no window or one still running. The one rule of a confirmation
+/// ([`Event::ConfirmActivation`]) and of the record of a wrong password
+/// ([`Event::FailActivation`]).
+fn takes_activation(live: Live) -> bool {
+    live.status == AccountStatus::Active
+        && matches!(
+            live.standing,
+            Standing::AwaitingActivation(Window::Open | Window::None)
+        )
 }
 
 /// A refused activation: audited, nothing else written.

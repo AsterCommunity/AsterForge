@@ -171,6 +171,11 @@ pub enum AccountEvent {
     /// (`AccountFlows::send_email_code_in`).
     #[cfg(feature = "mfa")]
     EmailCodeSent,
+    /// A sign-in's email code, mailed to the account's assumed address, passed the second-factor
+    /// step (`MfaStore::second_factor_in`): the code reached that mailbox, so the address is
+    /// proven. Not written when the address was proven already.
+    #[cfg(feature = "mfa")]
+    ProvenByEmailCode,
     /// An email change's link was refused under the lock (the account has another address or
     /// change pending now, or the new address was taken meanwhile).
     EmailChangeRefused,
@@ -206,6 +211,8 @@ impl AccountEvent {
             Self::EmailChangeRefused => "email_change_refused",
             #[cfg(feature = "mfa")]
             Self::EmailCodeSent => "email_code_sent",
+            #[cfg(feature = "mfa")]
+            Self::ProvenByEmailCode => "proven_by_email_code",
             #[cfg(feature = "external")]
             Self::CreatedThroughProvider => "created_through_provider",
             #[cfg(feature = "external")]

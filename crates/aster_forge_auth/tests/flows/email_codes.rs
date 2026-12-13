@@ -89,7 +89,7 @@ async fn start_from(
         else {
             panic!("the account may sign in");
         };
-        let email_codes = flows.email_codes_in(&pending).await?;
+        let email_codes = flows.email_codes_in(&pending, &"sign-in").await?;
         let decision = store
             .second_factor_in(pending, input, &budget, &email_codes)
             .await
@@ -161,7 +161,7 @@ async fn verify(
         else {
             return Ok("gone");
         };
-        let email_codes = flows.email_codes_in(&pending).await?;
+        let email_codes = flows.email_codes_in(&pending, &"sign-in").await?;
         let decision = store
             .second_factor_in(
                 pending,
@@ -210,7 +210,8 @@ fn wrong(code: &str) -> String {
 
 /// An account without TOTP whose second factors include email codes needs a code: the step asks
 /// for one, a code is mailed to its address, a wrong one is rejected (and committed), the right
-/// one signs in and proves the assumed address; the sign-in is then spent.
+/// one signs in and proves the assumed address, audited once; the sign-in is then spent, and a
+/// later code of the proven address proves (and audits) nothing.
 pub(super) async fn a_code_signs_in_and_proves_an_assumed_address(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -241,12 +242,33 @@ pub(super) async fn a_code_signs_in_and_proves_an_assumed_address(backend: Backe
         "gone",
         "the sign-in completed once"
     );
+    world.clock.set(at(T0 + 61));
+    let again = start(&world, &flows, 61).await.1.expect("pending");
+    assert!(matches!(
+        send(&world, &flows, &sessions, &again).await,
+        Some(EmailCodeSend::Sent { .. })
+    ));
+    let code = last_code(&world, "user61@example.com").await;
+    assert_eq!(
+        verify(&world, &flows, &sessions, &again, &code, &budget).await,
+        "completed"
+    );
+    let audits = world.audits().await;
     assert!(
-        world
-            .audits()
-            .await
+        audits
             .iter()
             .any(|(event, id, _)| { *event == AccountEvent::EmailCodeSent && id.get() == 61 })
+    );
+    let proofs: Vec<_> = audits
+        .iter()
+        .filter(|(event, _, _)| *event == AccountEvent::ProvenByEmailCode)
+        .collect();
+    assert_eq!(proofs.len(), 1, "the proof is audited once: {proofs:?}");
+    assert!(
+        proofs
+            .iter()
+            .all(|(_, id, context)| id.get() == 61 && *context == "sign-in"),
+        "{proofs:?}"
     );
     world.db.close().await.expect("close");
     database.cleanup().await;
@@ -291,7 +313,7 @@ pub(super) async fn codes_go_only_to_vouched_addresses(backend: Backend) {
         else {
             panic!("a live session");
         };
-        Ok::<_, FlowError<HookFailed>>(flows.email_codes_in(&pending).await?.offered())
+        Ok::<_, FlowError<HookFailed>>(flows.email_codes_in(&pending, &"sign-in").await?.offered())
     })
     .await
     .expect("reverify");
@@ -483,6 +505,14 @@ pub(super) async fn a_code_to_a_former_address_is_refused(backend: Backend) {
         find_account(&world, 65).await.standing(),
         aster_forge_auth::accounts::EmailStanding::Assumed
     );
+    assert!(
+        !world
+            .audits()
+            .await
+            .iter()
+            .any(|(event, _, _)| *event == AccountEvent::ProvenByEmailCode),
+        "no proof, no audit"
+    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -615,7 +645,9 @@ async fn answer<'f>(
         else {
             panic!("the account may sign in");
         };
-        flows.email_codes_in(&pending.advance::<Flow>()).await
+        flows
+            .email_codes_in(&pending.advance::<Flow>(), &"sign-in")
+            .await
     })
     .await
     .expect("answer")

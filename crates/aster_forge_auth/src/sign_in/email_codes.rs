@@ -5,6 +5,7 @@ use super::SignInId;
 use crate::AccountId;
 use crate::accounts::AccountStore;
 use crate::verification::VerificationTokenStore;
+use aster_forge_audit::{AuditLogCreate, AuditLogStore};
 
 /// Whether an email code may pass a sign-in's second-factor step, as
 /// [`MfaStore::second_factor_in`](crate::mfa::MfaStore::second_factor_in) takes it.
@@ -43,10 +44,25 @@ pub struct EmailCodes<'a> {
     offered: Option<Offered<'a>>,
 }
 
-/// Email codes offered: the stores that check and prove them.
+/// Email codes offered: the stores that check and prove them, and the audit of the proof.
 pub(crate) struct Offered<'a> {
     pub(crate) tokens: &'a VerificationTokenStore,
     pub(crate) accounts: &'a AccountStore,
+    pub(crate) audit: &'a AuditLogStore,
+    /// The proof's audit entry (`AccountEvent::ProvenByEmailCode`), written only when a code
+    /// proves the address.
+    pub(crate) proof: ProofAudit,
+}
+
+/// The audit entry of an email code's proof, as `AccountFlows::email_codes_in` left it.
+pub(crate) enum ProofAudit {
+    /// No code proves anything here (the address is not assumed): none was composed, and a
+    /// decision to prove is the lifecycle's and the offer's rules apart.
+    NoProof,
+    /// The product audits no such entry (`AccountHooks::flow_audit` answered `None`).
+    NotAudited,
+    /// The entry the product composed, under its own key.
+    Entry(AuditLogCreate),
 }
 
 impl<'a> EmailCodes<'a> {
@@ -61,17 +77,12 @@ impl<'a> EmailCodes<'a> {
     }
 
     /// Email codes offered for the sign-in `sign_in` of `account`, checked and proven through
-    /// these stores.
-    pub(crate) const fn offer(
-        account: AccountId,
-        sign_in: SignInId,
-        tokens: &'a VerificationTokenStore,
-        accounts: &'a AccountStore,
-    ) -> Self {
+    /// `offered`.
+    pub(crate) fn offer(account: AccountId, sign_in: SignInId, offered: Offered<'a>) -> Self {
         Self {
             account,
             sign_in,
-            offered: Some(Offered { tokens, accounts }),
+            offered: Some(offered),
         }
     }
 

@@ -247,6 +247,7 @@ fn outcome_of<'a, E>(
         Reason::AlreadyReleased
         | Reason::LinkNotValid
         | Reason::NotEligible
+        | Reason::PasswordSignInOff
         | Reason::Skipped
         | Reason::Kept
         | Reason::NoAccount
@@ -310,6 +311,7 @@ impl<H: AccountHooks> Inner<H> {
             | Need::MayReleaseName(_)
             | Need::RemoveUnactivated(_)
             | Need::Admits(_)
+            | Need::AdmitsNewAddress { .. }
             | Need::NewPasswordHash(_) => return Err(FlowError::LifecycleMismatch),
         }
         Ok(())

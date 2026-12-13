@@ -46,7 +46,7 @@
 //!         return Ok(Answer::SignInAgain);
 //!     };
 //!     let input = SecondFactorInput::Totp(&code); // or `None` on the first request
-//!     let email_codes = flows.email_codes_in(&pending).await?;
+//!     let email_codes = flows.email_codes_in(&pending, &context).await?;
 //!     Ok(match store.second_factor_in(pending, input, &login_budget, &email_codes).await? {
 //!         SignInDecision::Completed(signed_in) => {
 //!             let (_held, issued) = sessions.issue_in(signed_in, lifetimes).await?;

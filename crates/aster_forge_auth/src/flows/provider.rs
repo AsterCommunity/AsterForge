@@ -2,7 +2,9 @@
 //! [`AccountFlows::create_from_provider_in`] and [`AccountFlows::prove_through_provider_in`],
 //! crate-private, so only the kernel, which judged the provider under its lock, calls them.
 
-use crate::accounts::lifecycle::{AccountEvent, Write};
+use crate::accounts::lifecycle::{
+    self, AccountEvent, Decision, Event, Live, Reason, Standing, State, Write,
+};
 use aster_forge_utils::url::PublicOrigin;
 use aster_forge_validation::email::NormalizedEmail;
 use aster_forge_validation::identity::username::Username;
@@ -12,7 +14,7 @@ use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::hooks::{AccountHooks, ExternalStepMail, FlowMail, MethodNotice};
 use crate::AuthTxn;
-use crate::accounts::{CreatedRow, EmailStanding, Held, NewRow, RowStanding};
+use crate::accounts::{CreatedRow, Held, NewRow, RowStanding};
 use crate::stage::{NoAccount, Open};
 use crate::verification::LinkSecret;
 use chrono::{DateTime, Utc};
@@ -55,11 +57,13 @@ pub(crate) enum ProviderCreated<'t> {
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// Creates the account an external provider vouches for (`new`), without a password, in the
-    /// external flows' transaction: assumed, then proven at once for
-    /// [`ProviderEvidence::Authoritative`]; the product's profile row
+    /// external flows' transaction, as [`Event::CreateThroughProvider`] decides: assumed, then
+    /// proven at once for [`ProviderEvidence::Authoritative`]; the product's profile row
     /// ([`AccountHooks::account_created_in`]); the audit
-    /// ([`AccountEvent::CreatedThroughProvider`]). The external sign-in calls it, having judged
-    /// the evidence under the provider's lock.
+    /// ([`AccountEvent::CreatedThroughProvider`]).
+    /// The external sign-in calls it, having judged the evidence under the provider's lock; the
+    /// rest is written at the account stage (`Inner::execute_at`), right after the insert and
+    /// before the sign-in takes the provider's lock again.
     ///
     /// # Errors
     ///
@@ -71,12 +75,34 @@ impl<H: AccountHooks> AccountFlows<H> {
         context: &H::Context,
     ) -> Result<ProviderCreated<'t>, FlowError<H::Error>> {
         let inner = &self.inner;
+        let mut event = Event::CreateThroughProvider {
+            authoritative: new.evidence == ProviderEvidence::Authoritative,
+            display_name: new.display_name,
+        };
+        let Decision::Next(mut transition) = lifecycle::next(State::Absent, &mut event) else {
+            return Err(FlowError::LifecycleMismatch);
+        };
+        // The first write is the insert, which gives the lock the rest is written under: the row
+        // as `next` decided it.
+        let Some(Write::Create {
+            standing: Standing::Assumed,
+            must_change_password,
+        }) = transition.effects.writes.first().copied()
+        else {
+            return Err(FlowError::LifecycleMismatch);
+        };
+        transition.effects.writes.remove(0);
+        // The rest goes at the account stage (`Inner::execute_at`): checked before the insert, so
+        // a transition bound to another stage writes nothing.
+        if !transition.effects.stay_at_stage() {
+            return Err(FlowError::LifecycleMismatch);
+        }
         let row = NewRow {
             username: new.username,
             email: new.email,
             password: None,
             standing: RowStanding::Assumed,
-            must_change_password: false,
+            must_change_password,
         };
         let mut held = match inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => created.into_held(),
@@ -85,34 +111,15 @@ impl<H: AccountHooks> AccountFlows<H> {
                 return Ok(ProviderCreated::EmailTaken(taken.into_auth()));
             }
         };
-        if new.evidence == ProviderEvidence::Authoritative {
-            inner.accounts.write_in(&mut held, &Write::Prove).await?;
-        }
-        let account = held.account().clone();
-        inner
-            .hooks
-            .account_created_in(
-                held.auth().transaction(),
-                &account,
-                new.display_name,
-                context,
-            )
-            .await
-            .map_err(FlowError::Hook)?;
-        inner
-            .audit_owner_in(
-                held.auth(),
-                AccountEvent::CreatedThroughProvider,
-                &account,
-                context,
-            )
-            .await?;
+        inner.execute_at(&mut held, &transition, context).await?;
         Ok(ProviderCreated::Held(held))
     }
 
     /// Proves the held account's address because a provider authoritative for it reported it in
-    /// this sign-in's claims, equal to the address as read under the lock (the silent proof):
-    /// proven now, audited ([`AccountEvent::ProvenThroughProvider`]). Nothing when it is proven
+    /// this sign-in's claims, equal to the address as read under the lock (the silent proof), as
+    /// [`Event::ProveThroughProvider`] decides: proven now, audited
+    /// ([`AccountEvent::ProvenThroughProvider`]),
+    /// at the stage the sign-in holds it at (`Inner::execute_at`). Nothing when it is proven
     /// already.
     ///
     /// # Errors
@@ -123,20 +130,20 @@ impl<H: AccountHooks> AccountFlows<H> {
         held: &mut Held<'_, S>,
         context: &H::Context,
     ) -> Result<(), FlowError<H::Error>> {
-        if matches!(held.account().standing(), EmailStanding::Proven { .. }) {
-            return Ok(());
+        let state = State::Live(Live::of(held.account(), held.locked_at()));
+        match lifecycle::next(state, &mut Event::ProveThroughProvider) {
+            Decision::Next(transition) => self.inner.execute_at(held, &transition, context).await,
+            // Proven already, or awaiting activation (which the sign-in refused before this).
+            Decision::Refused(refusal)
+                if matches!(
+                    refusal.reason,
+                    Reason::NothingToDo | Reason::AwaitsActivation
+                ) =>
+            {
+                Ok(())
+            }
+            Decision::Refused(_) | Decision::Need(_) => Err(FlowError::LifecycleMismatch),
         }
-        let inner = &self.inner;
-        inner.accounts.write_in(held, &Write::Prove).await?;
-        let account = held.account().clone();
-        inner
-            .audit_owner_in(
-                held.auth(),
-                AccountEvent::ProvenThroughProvider,
-                &account,
-                context,
-            )
-            .await
     }
 }
 

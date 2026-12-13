@@ -333,7 +333,7 @@ impl<H: AccountHooks> Inner<H> {
         // What the reset decided for the product's credentials, which it tells the product.
         let credentials = transition.effects.hooks.iter().find_map(|hook| match hook {
             Hook::AccountRecovered(credentials) => Some(*credentials),
-            Hook::RemoveCredentials | Hook::AccountDeleted => None,
+            Hook::RemoveCredentials | Hook::AccountDeleted | Hook::AccountCreated { .. } => None,
         });
         match self
             .execute_in(held, None, transition, Some(context))

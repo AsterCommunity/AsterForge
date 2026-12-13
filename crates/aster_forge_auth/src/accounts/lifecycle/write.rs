@@ -44,26 +44,11 @@ impl AccountStore {
             Write::Rename(to) => RowWrite::Rename(to.as_str()),
             Write::Email { address, standing } => email_row(address, *standing, at),
             Write::Prove => RowWrite::Prove,
+            Write::PendingEmail(address) => {
+                RowWrite::PendingEmail(address.map(NormalizedEmail::as_str))
+            }
             Write::FinishAccessReview => RowWrite::FinishAccessReview,
         };
-        if write_row(held, &row).await? == AddressWrite::Taken {
-            return Ok(AddressWrite::Taken);
-        }
-        row.apply(held.held_mut(), at);
-        Ok(AddressWrite::Done)
-    }
-
-    /// Gives the held account `address`, nothing pending, with `standing` (proven now, assumed,
-    /// or kept awaiting activation). [`AddressWrite::Taken`] when the address's unique index
-    /// refuses it: another account took it meanwhile.
-    pub(crate) async fn set_email_in<H: HoldsAccount>(
-        &self,
-        held: &mut H,
-        address: &NormalizedEmail,
-        standing: AddressStanding,
-    ) -> Result<AddressWrite> {
-        let at = held.read_at();
-        let row = email_row(address, standing, at);
         if write_row(held, &row).await? == AddressWrite::Taken {
             return Ok(AddressWrite::Taken);
         }

@@ -849,7 +849,10 @@ async fn sign_in_by_with_code(
         };
         // Continued at the `Flow` stage: the product's email-code answer, then the code.
         let (flows, _worker) = world.flows();
-        let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
+        let email_codes = flows
+            .email_codes_in(&pending, &"sign-in")
+            .await
+            .expect("email codes");
         let SignInDecision::Completed(signed_in) = store
             .second_factor_in(
                 pending,

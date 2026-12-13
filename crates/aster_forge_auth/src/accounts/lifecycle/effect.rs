@@ -9,7 +9,7 @@ use aster_forge_validation::identity::username::Username;
 
 use super::audit::AccountEvent;
 use super::event::{MailedLink, Need};
-use super::state::{DeletedName, Password, State};
+use super::state::{DeletedName, Password, Standing, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
 
@@ -67,7 +67,8 @@ pub enum Reason {
     UsernameTaken,
     /// An email change's address is another live account's.
     EmailTaken,
-    /// A rename of an account inside its registration window.
+    /// A rename of an account inside its registration window, or a provider's proof of an
+    /// address awaiting activation (only the activation link or a reset ends that wait).
     AwaitsActivation,
     /// The account takes no such change: a temporary password for an account that stays
     /// disabled.
@@ -83,6 +84,9 @@ pub enum Reason {
     NoAccount,
     /// A creation ([`super::Event::Create`]) of an account that is there already.
     AccountExists,
+    /// A registration ([`super::Event::Register`]) while the policy lets no account sign in with
+    /// a password.
+    PasswordSignInOff,
     /// The account may not sign in (disabled, or awaiting activation): a sign-in
     /// ([`super::Event::SignIn`]) opens no session, and an event its owner makes in a session
     /// ([`super::Event::FinishAccessReview`]) has no session to go on.
@@ -117,7 +121,7 @@ pub struct Effects<'a> {
     /// Links and codes of the account end, in order, after the spent one.
     pub links: Vec<Links>,
     /// The product's hooks, in order.
-    pub hooks: Vec<Hook>,
+    pub hooks: Vec<Hook<'a>>,
     /// Whether the account purge is queued, after the product's hooks.
     pub purge: Purge,
     /// Audit entries, each with its notice, in order.
@@ -167,9 +171,12 @@ pub enum Purpose {
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
-    /// The account's row inserted, active and assumed, with the creation's name, address and
-    /// password: the first write of a creation, which gives the lock every later one takes.
+    /// The account's row inserted, active, with the creation's name, address and password: the
+    /// first write of a creation, which gives the lock every later one takes.
     Create {
+        /// The standing it is inserted with: assumed, or awaiting activation in a window that
+        /// runs (a registration that mails its activation).
+        standing: Standing,
         /// Whether a change of the password is due (`Temporary`), or not (`Set`).
         must_change_password: bool,
     },
@@ -201,6 +208,9 @@ pub enum Write<'a> {
         /// Its standing.
         standing: AddressStanding,
     },
+    /// The address an email change awaits confirmation for, or none (the change cancelled, or
+    /// ended by a taken address).
+    PendingEmail(Option<&'a NormalizedEmail>),
     /// The access review is done.
     FinishAccessReview,
     /// The address proven now: its mailbox confirmed it (an activation or invitation link, an
@@ -244,7 +254,7 @@ pub enum Links {
 
 /// A product hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hook {
+pub enum Hook<'a> {
     /// `remove_credentials_in`: what gives access without a sign-in.
     RemoveCredentials,
     /// `account_deleted_in`.
@@ -252,6 +262,12 @@ pub enum Hook {
     /// `account_recovered_in`: the product's own pending changes go, told what the reset did with
     /// its credentials.
     AccountRecovered(ResetCredentials),
+    /// `account_created_in`: an external provider created the account; the product writes its
+    /// profile row, with the provider's display name if it reported one (feature `external`).
+    AccountCreated {
+        /// The provider's display name.
+        display_name: Option<&'a str>,
+    },
 }
 
 /// What a password reset does with what gives access without a sign-in.
@@ -335,6 +351,29 @@ impl Effects<'_> {
             && self.links.is_empty()
             && self.hooks.is_empty()
             && self.purge == Purge::NotQueued
+            && self.end == End::Keep
+    }
+
+    /// Whether every effect applies at whatever stage the account is held at: the row's writes
+    /// (not the insert, which gives the lock), the product's hooks (not
+    /// [`Hook::RemoveCredentials`], whose removal of the external identities takes the identity
+    /// stage), and audits without a notice (whose outbox wake-up only a full run reports); no
+    /// session, second factor, allowance, link, purge or end of the row. The check of the executor's `execute_at`, before it writes
+    /// anything, and of the email-code proof, which has no executor.
+    #[must_use]
+    pub(crate) fn stay_at_stage(&self) -> bool {
+        !self
+            .writes
+            .iter()
+            .any(|write| matches!(write, Write::Create { .. }))
+            && self.sessions.is_none()
+            && self.second_factors == FactorRemoval::Keep
+            && self.allowances == Allowances::Keep
+            && self.spend_link.is_none()
+            && self.links.is_empty()
+            && !self.hooks.contains(&Hook::RemoveCredentials)
+            && self.purge == Purge::NotQueued
+            && self.audits.iter().all(|audit| audit.notice.is_none())
             && self.end == End::Keep
     }
 }

@@ -3,8 +3,10 @@
 //! [`AccountFlows::request_email_change`], [`AccountFlows::resend_email_change`],
 //! [`AccountFlows::cancel_email_change`], [`AccountFlows::confirm_email_change`].
 
-use crate::accounts::lifecycle::AccountEvent;
-use crate::accounts::lifecycle::AddressStanding;
+use crate::accounts::lifecycle::{
+    self, AccountEvent, AddressCheck, Decision, Effects, Event, Live, MailedLink, Need, Permission,
+    Reason, Refusal, State, Transition,
+};
 use std::time::Duration;
 
 use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
@@ -13,12 +15,13 @@ use aster_forge_validation::email::NormalizedEmail;
 
 use super::deliver::fresh_key;
 use super::error::FlowError;
+use super::execute::Executed;
 use super::hooks::{
     AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow,
 };
 use super::policy::{FlowPolicy, purpose};
 use super::{AccountFlows, Inner};
-use crate::accounts::{Account, AddressWrite};
+use crate::accounts::Held;
 use crate::sessions::{HeldSession, Recency, SessionLock, SessionProof};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
@@ -372,6 +375,40 @@ impl<H: AccountHooks> Inner<H> {
         self.send_in(held, &address, policy, origin, context).await
     }
 
+    /// [`Event::RequestEmailChange`] (`event`) decided for the account `lock` holds in `state`,
+    /// the product asked whether it admits the address when it needs it: the transition (one that
+    /// stays at the stage it is applied at, `Effects::stay_at_stage`), or the refusal.
+    async fn decide_request_in<'a>(
+        &self,
+        lock: &Held<'_>,
+        state: State,
+        mut event: Event<'a>,
+    ) -> Result<Result<Transition<'a>, Refusal>, FlowError<H::Error>> {
+        loop {
+            match lifecycle::next(state, &mut event) {
+                Decision::Need(Need::AdmitsNewAddress { address, ask }) => ask.answer(
+                    if self
+                        .hooks
+                        .admits_new_address_in(lock.auth().transaction(), lock.account(), address)
+                        .await
+                        .map_err(FlowError::Hook)?
+                    {
+                        Permission::Allowed
+                    } else {
+                        Permission::Refused
+                    },
+                ),
+                // Applied at the allowance's stage (`Inner::execute_at`): checked now, before the
+                // allowance is taken, so a transition bound to another stage writes nothing.
+                Decision::Next(transition) if transition.effects.stay_at_stage() => {
+                    return Ok(Ok(transition));
+                }
+                Decision::Refused(refusal) => return Ok(Err(refusal)),
+                Decision::Next(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+            }
+        }
+    }
+
     /// The request's writes and mail, for `address`, under the session's lock.
     async fn send_in(
         &self,
@@ -381,26 +418,36 @@ impl<H: AccountHooks> Inner<H> {
         origin: &PublicOrigin,
         context: &H::Context,
     ) -> Result<EmailChangeRequest, FlowError<H::Error>> {
-        let account = held.held().account().clone();
-        let own = account.email() == address.as_str();
-        if own && account.standing().is_proven() {
-            return Ok(EmailChangeRequest::SameAddress);
-        }
-        if !self
-            .hooks
-            .admits_new_address_in(held.held().auth().transaction(), &account, address)
-            .await
-            .map_err(FlowError::Hook)?
-        {
-            self.audit_owner_in(
-                held.held().auth(),
-                AccountEvent::EmailChangeRefused,
-                &account,
-                context,
-            )
-            .await?;
-            return Ok(EmailChangeRequest::Refused);
-        }
+        let lock = held.held();
+        let own = lock.account().email() == address.as_str();
+        let state = State::Live(Live::of(lock.account(), lock.locked_at()));
+        let event = Event::RequestEmailChange {
+            address,
+            own,
+            admitted: None,
+        };
+        let pending = match self.decide_request_in(lock, state, event).await? {
+            Ok(transition) => transition,
+            Err(refusal) if refusal.reason == Reason::NothingToDo => {
+                return Ok(EmailChangeRequest::SameAddress);
+            }
+            Err(refusal) => {
+                let refused = Transition {
+                    state,
+                    effects: Effects {
+                        audits: refusal.audits,
+                        ..Effects::default()
+                    },
+                };
+                let held = held.into_held();
+                let Executed::Kept { .. } =
+                    self.execute_in(held, None, refused, Some(context)).await?
+                else {
+                    return Err(FlowError::LifecycleMismatch);
+                };
+                return Ok(EmailChangeRequest::Refused);
+            }
+        };
         let mail = policy.email_change();
         let flow_purpose = purpose(MailFlow::EmailChange);
         let subject = VerificationSubject::account_of(held.held().auth())?;
@@ -430,9 +477,8 @@ impl<H: AccountHooks> Inner<H> {
             Err(retry_after) => return Ok(EmailChangeRequest::Limited { retry_after }),
         };
         let mut linking = cooling.advance::<Token>();
-        self.accounts
-            .set_pending_email_in(&mut linking, Some(address))
-            .await?;
+        // After the account's allowance, so a used-up one writes nothing.
+        self.execute_at(&mut linking, &pending, context).await?;
         let account = linking.account().clone();
         let link = self
             .tokens
@@ -515,7 +561,8 @@ impl<H: AccountHooks> Inner<H> {
         Ok(Ok(address_open))
     }
 
-    /// The cancellation's transaction.
+    /// The cancellation's transaction: [`Event::CancelEmailChange`] decided under the session's
+    /// lock and executed.
     async fn cancel_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -529,28 +576,29 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(EmailChangeCancel::SignInAgain);
         };
-        if self.accounts.pending_email_in(held.held()).await?.is_none() {
-            return Ok(EmailChangeCancel::NothingPending);
+        let held = held.into_held();
+        let state = State::Live(Live::of(held.account(), held.locked_at()));
+        let transition = match lifecycle::next(state, &mut Event::CancelEmailChange) {
+            Decision::Next(transition) => transition,
+            Decision::Refused(refusal) if refusal.reason == Reason::NothingToDo => {
+                return Ok(EmailChangeCancel::NothingPending);
+            }
+            Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+        };
+        match self
+            .execute_in(held, None, transition, Some(context))
+            .await?
+        {
+            Executed::Kept { .. } => Ok(EmailChangeCancel::Cancelled),
+            Executed::Deleted(_) | Executed::Removed | Executed::Gone | Executed::LinkGone => {
+                Err(FlowError::LifecycleMismatch)
+            }
         }
-        let mut held = held.into_held();
-        self.accounts.set_pending_email_in(&mut held, None).await?;
-        let token = held.advance::<Cooldown>().advance::<Token>();
-        let subject = VerificationSubject::account_of(token.auth())?;
-        self.tokens
-            .revoke_in(token.auth(), purpose(MailFlow::EmailChange), &subject)
-            .await?;
-        let account = token.account().clone();
-        self.audit_owner_in(
-            token.auth(),
-            AccountEvent::EmailChangeCancelled,
-            &account,
-            context,
-        )
-        .await?;
-        Ok(EmailChangeCancel::Cancelled)
     }
 
-    /// The confirmation's transaction.
+    /// The confirmation's transaction: [`Event::ConfirmEmailChange`] decided under the session's
+    /// lock (the product's admission of the pending address, then whether another live account
+    /// has it, asked when it needs them) and executed. A refusal writes only its audit.
     async fn confirm_in(
         &self,
         auth: AuthTxn<'_, Open, NoAccount>,
@@ -565,119 +613,70 @@ impl<H: AccountHooks> Inner<H> {
         else {
             return Ok(EmailChangeConfirmation::SignInAgain);
         };
-        let mut held = held.into_held();
-        let account = held.account().clone();
+        let held = held.into_held();
         let target = found.target().map(VerificationTarget::value);
         let pending = self.accounts.pending_email_in(&held).await?;
         let address = pending.filter(|pending| target == Some(pending.as_str()));
-        let admitted = match &address {
-            Some(address) => self
-                .hooks
-                .admits_new_address_in(held.auth().transaction(), &account, address)
-                .await
-                .map_err(FlowError::Hook)?,
-            None => false,
+        let state = State::Live(Live::of(held.account(), held.locked_at()));
+        let mut event = Event::ConfirmEmailChange {
+            link: MailedLink(found),
+            address: address.as_ref(),
+            admitted: None,
+            check: None,
         };
-        let Some(address) = address.filter(|_| admitted) else {
-            self.audit_owner_in(
-                held.auth(),
-                AccountEvent::EmailChangeRefused,
-                &account,
-                context,
-            )
-            .await?;
-            return Ok(EmailChangeConfirmation::LinkNotValid);
-        };
-        if self.accounts.address_taken_in(&held, &address).await? {
-            self.accounts.set_pending_email_in(&mut held, None).await?;
-            let token = held.advance::<Cooldown>().advance::<Token>();
-            if self
-                .tokens
-                .consume_link_in(token.auth(), found.clone())
-                .await?
-                .is_none()
-            {
-                return Err(Abort::LinkGone);
+        let mut taken = false;
+        let decision = loop {
+            match lifecycle::next(state, &mut event) {
+                Decision::Need(Need::AdmitsNewAddress { address, ask }) => ask.answer(
+                    if self
+                        .hooks
+                        .admits_new_address_in(held.auth().transaction(), held.account(), address)
+                        .await
+                        .map_err(FlowError::Hook)?
+                    {
+                        Permission::Allowed
+                    } else {
+                        Permission::Refused
+                    },
+                ),
+                Decision::Need(Need::CheckAddress { address, ask }) => {
+                    taken = self.accounts.address_taken_in(&held, address).await?;
+                    ask.answer(if taken {
+                        AddressCheck::Taken
+                    } else {
+                        AddressCheck::Free
+                    });
+                }
+                decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
+                    break decision;
+                }
             }
-            self.audit_owner_in(
-                token.auth(),
-                AccountEvent::EmailChangeRefused,
-                &account,
-                context,
-            )
-            .await?;
-            return Ok(EmailChangeConfirmation::ChooseAnother);
+        };
+        let (transition, answer) = match decision {
+            Decision::Next(transition) if taken => {
+                (transition, EmailChangeConfirmation::ChooseAnother)
+            }
+            Decision::Next(transition) => (transition, EmailChangeConfirmation::Changed),
+            Decision::Refused(refusal) => (
+                Transition {
+                    state,
+                    effects: Effects {
+                        audits: refusal.audits,
+                        ..Effects::default()
+                    },
+                },
+                EmailChangeConfirmation::LinkNotValid,
+            ),
+            Decision::Need(_) => return Err(FlowError::LifecycleMismatch.into()),
+        };
+        match self.execute_in(held, None, transition, Some(context)).await {
+            Ok(Executed::Kept { .. }) => Ok(answer),
+            Ok(Executed::LinkGone) => Err(Abort::LinkGone),
+            Err(FlowError::AddressTakenMeanwhile) => Err(Abort::Taken),
+            Ok(Executed::Deleted(_) | Executed::Removed | Executed::Gone) => {
+                Err(FlowError::LifecycleMismatch.into())
+            }
+            Err(error) => Err(error.into()),
         }
-        let former = account.email().to_owned();
-        if self
-            .accounts
-            .set_email_in(&mut held, &address, AddressStanding::Proven)
-            .await?
-            == AddressWrite::Taken
-        {
-            return Err(Abort::Taken);
-        }
-        let subject = VerificationSubject::account_of(held.auth())?;
-        let cooling = held.advance::<Cooldown>();
-        self.cooldowns
-            .clear_in(
-                cooling.auth(),
-                purpose(MailFlow::EmailChange),
-                &[CooldownSubject::Subject(&subject)],
-            )
-            .await?;
-        let token = cooling.advance::<Token>();
-        if self
-            .tokens
-            .consume_link_in(token.auth(), found.clone())
-            .await?
-            .is_none()
-        {
-            return Err(Abort::LinkGone);
-        }
-        let account = token.account().clone();
-        let key = fresh_key(AccountEvent::EmailChanged.as_str())?;
-        let notice = FlowMail::EmailChanged(AddressNotice {
-            account: &account,
-            to: &former,
-            key: &key,
-        });
-        self.queue_mail_in(token.auth(), &notice, context).await?;
-        self.audit_in(
-            token.auth(),
-            &FlowAudit {
-                event: AccountEvent::EmailChanged,
-                account: AuditedAccount::Live(&account),
-                actor: None,
-                mailing: None,
-                key: &key,
-            },
-            context,
-        )
-        .await?;
-        Ok(EmailChangeConfirmation::Changed)
-    }
-
-    /// Audits `event` of `account`, caused by its owner, under its own key.
-    pub(super) async fn audit_owner_in<S>(
-        &self,
-        auth: &AuthTxn<'_, S>,
-        event: AccountEvent,
-        account: &Account,
-        context: &H::Context,
-    ) -> Result<(), FlowError<H::Error>> {
-        let key = fresh_key(event.as_str())?;
-        self.audit_in(
-            auth,
-            &FlowAudit {
-                event,
-                account: AuditedAccount::Live(account),
-                actor: None,
-                mailing: None,
-                key: &key,
-            },
-            context,
-        )
-        .await
     }
 }

@@ -7,8 +7,9 @@
     reason = "test code: a panic fails the test"
 )]
 
+mod happens;
 mod invariants;
-#[cfg(feature = "invitations")]
+#[cfg(all(feature = "invitations", feature = "external", feature = "mfa"))]
 mod table;
 
 use std::sync::Arc;
@@ -206,6 +207,20 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
         Event::ReleaseName { allowed: None },
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation,
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider {
+            authoritative: true,
+            display_name: Some("A Display Name"),
+        },
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider {
+            authoritative: false,
+            display_name: None,
+        },
+        #[cfg(feature = "external")]
+        Event::ProveThroughProvider,
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode,
     ];
     for address_matches in [false, true] {
         for password_sign_in in [false, true] {
@@ -225,6 +240,15 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
                 address_matches,
                 version_matches,
                 admitted: None,
+            });
+        }
+    }
+    events.extend(owner_events(inputs));
+    for awaits_activation in [false, true] {
+        for password_sign_in in [false, true] {
+            events.push(Event::Register {
+                awaits_activation,
+                password_sign_in,
             });
         }
     }
@@ -248,6 +272,31 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
         events.push(Event::RemoveUnactivated {
             holder,
             remove: None,
+        });
+    }
+    events
+}
+
+/// The owner's email change and a wrong activation password, each way their facts go.
+fn owner_events(inputs: &Inputs) -> Vec<Event<'_>> {
+    let mut events = Vec::new();
+    events.push(Event::CancelEmailChange);
+    for address_matches in [false, true] {
+        events.push(Event::FailActivation { address_matches });
+    }
+    for own in [false, true] {
+        events.push(Event::RequestEmailChange {
+            address: &inputs.address,
+            own,
+            admitted: None,
+        });
+    }
+    for address in [None, Some(&inputs.address)] {
+        events.push(Event::ConfirmEmailChange {
+            link: MailedLink(&inputs.link),
+            address,
+            admitted: None,
+            check: None,
         });
     }
     events
@@ -299,7 +348,8 @@ fn answer(need: Need<'_, '_>, choice: usize, administer: &[Permission]) -> bool 
         Need::MayCreate(ask)
         | Need::MayDelete(ask)
         | Need::MayReleaseName(ask)
-        | Need::Admits(ask) => pick(ask, &permissions, choice),
+        | Need::Admits(ask)
+        | Need::AdmitsNewAddress { ask, .. } => pick(ask, &permissions, choice),
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -398,18 +448,60 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         | Event::ChangeOwnPassword { .. }
         | Event::ConfirmReset { .. }
         | Event::ConfirmActivation { .. }
-        | Event::Deliver { .. } => Vec::new(),
+        | Event::FailActivation { .. }
+        | Event::Deliver { .. }
+        | Event::Register { .. }
+        | Event::RequestEmailChange { .. }
+        | Event::CancelEmailChange
+        | Event::ConfirmEmailChange { .. } => Vec::new(),
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => Vec::new(),
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider { .. } | Event::ProveThroughProvider => Vec::new(),
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode => Vec::new(),
     }
 }
 
-/// The link `event` came by: a reset's or an activation's.
+/// The link `event` came by: a reset's, an activation's or an email change's.
 fn link_event<'a>(event: &Event<'a>) -> Option<MailedLink<'a>> {
     match event {
-        Event::ConfirmReset { link, .. } | Event::ConfirmActivation { link, .. } => Some(*link),
+        Event::ConfirmReset { link, .. }
+        | Event::ConfirmActivation { link, .. }
+        | Event::ConfirmEmailChange { link, .. } => Some(*link),
         _ => None,
     }
+}
+
+/// The audits a refusal of an owner's event writes: a reset's, an activation's or an email
+/// change's own refusal, once, when there is an account (a request for the own proven address,
+/// or a cancellation with nothing pending, writes none); `None` for the other events.
+fn refusal_audits(state: State, event: &Event<'_>, reason: Reason) -> Option<Vec<Audit>> {
+    let refused = match event {
+        Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
+        Event::ConfirmActivation { .. } => AccountEvent::ActivationRefused,
+        Event::RequestEmailChange { .. } | Event::ConfirmEmailChange { .. }
+            if !matches!(reason, Reason::NothingToDo | Reason::MayNotSignIn) =>
+        {
+            AccountEvent::EmailChangeRefused
+        }
+        Event::ConfirmEmailChange { .. } => return Some(Vec::new()),
+        Event::RequestEmailChange { .. }
+        | Event::CancelEmailChange
+        | Event::FailActivation { .. } => return Some(Vec::new()),
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider { .. } | Event::ProveThroughProvider => {
+            return Some(Vec::new());
+        }
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode => return Some(Vec::new()),
+        _ => return None,
+    };
+    Some(if matches!(state, State::Live(_)) {
+        vec![Audit::of(refused)]
+    } else {
+        Vec::new()
+    })
 }
 
 fn batch_of<'e, 'a>(event: &'e Event<'a>) -> &'e [AdminChange<'a>] {
@@ -435,19 +527,15 @@ async fn invariants_hold_for_every_state_and_event() {
     let count = every(&changes, &creations, &inputs, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
         match decision {
-            Decision::Refused(refusal) if link_event(event).is_some() => {
-                // A refused reset or activation audits its refusal, once, when there is an
-                // account.
-                let refused = match event {
-                    Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
-                    _ => AccountEvent::ActivationRefused,
-                };
-                let audits = if matches!(state, State::Live(_)) {
-                    vec![Audit::of(refused)]
-                } else {
-                    Vec::new()
-                };
-                assert_eq!(refusal.audits, audits, "{}", context());
+            Decision::Refused(refusal)
+                if refusal_audits(state, event, refusal.reason).is_some() =>
+            {
+                assert_eq!(
+                    Some(refusal.audits.clone()),
+                    refusal_audits(state, event, refusal.reason),
+                    "{}",
+                    context()
+                );
             }
             Decision::Refused(refusal) => {
                 // A refusal mails nothing, and audits only refusals of the batch's own
@@ -567,8 +655,83 @@ async fn a_dead_link_refuses_before_any_hash() {
     }
 }
 
+/// A change slipped into a transition's effects.
+type Slip = fn(&mut Effects<'_>);
+
+/// `Effects::stay_at_stage`, the one check `execute_at` (and the email-code step) makes before
+/// writing anything, refuses every effect bound to another stage than the held account's: each
+/// one slipped into a transition `execute_at` applies is refused, and the product's own hooks
+/// pass.
+#[tokio::test]
+async fn stay_at_stage_refuses_every_stage_bound_effect() {
+    let inputs = inputs().await;
+    let live = Live {
+        status: AccountStatus::Active,
+        standing: Standing::Assumed,
+        password: Password::Set,
+        email_change: EmailChange::None,
+        access_review: AccessReview::Done,
+    };
+    let mut event = Event::RequestEmailChange {
+        address: &inputs.address,
+        own: false,
+        admitted: Some(Permission::Allowed),
+    };
+    let Decision::Next(transition) = next(State::Live(live), &mut event) else {
+        panic!("an admitted request is decided");
+    };
+    let applied = transition.effects;
+    assert!(applied.stay_at_stage());
+    let slipped: [(&str, Slip); 9] = [
+        ("an insert", |effects| {
+            effects.writes.insert(
+                0,
+                Write::Create {
+                    standing: Standing::Assumed,
+                    must_change_password: false,
+                },
+            );
+        }),
+        ("the sessions", |effects| {
+            effects.sessions = Some(Sessions::Every);
+        }),
+        ("the second factors", |effects| {
+            effects.second_factors = FactorRemoval::Remove;
+        }),
+        ("an allowance", |effects| {
+            effects.allowances = Allowances::Clear(Purpose::EmailChange);
+        }),
+        ("a link", |effects| effects.links.push(Links::All)),
+        ("the external identities", |effects| {
+            effects.hooks.push(Hook::RemoveCredentials);
+        }),
+        ("the purge", |effects| effects.purge = Purge::Queue),
+        ("a notice", |effects| {
+            effects.audits.push(Audit {
+                event: AccountEvent::EmailChanged,
+                notice: Some(Notice::EmailChanged),
+            });
+        }),
+        ("the end of the row", |effects| effects.end = End::Remove),
+    ];
+    for (name, slip) in slipped {
+        let mut effects = applied.clone();
+        slip(&mut effects);
+        assert!(!effects.stay_at_stage(), "{name} stays at the stage");
+    }
+    let mut spent = applied.clone();
+    spent.spend_link = Some(MailedLink(&inputs.link));
+    assert!(!spent.stay_at_stage(), "a spent link stays at the stage");
+    // The product's own hooks stay.
+    let mut hooked = applied;
+    hooked
+        .hooks
+        .push(Hook::AccountCreated { display_name: None });
+    assert!(hooked.stay_at_stage());
+}
+
 /// The page shows every event, so the table is checked with every one of them compiled in.
-#[cfg(feature = "invitations")]
+#[cfg(all(feature = "invitations", feature = "external", feature = "mfa"))]
 #[test]
 fn the_table_in_the_docs_is_the_code_s() {
     let runtime = tokio::runtime::Builder::new_current_thread()

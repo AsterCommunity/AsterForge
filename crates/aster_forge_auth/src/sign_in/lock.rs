@@ -113,6 +113,7 @@ impl AccountStore {
                         Reason::ConflictingChanges
                         | Reason::LinkNotValid
                         | Reason::NotEligible
+                        | Reason::PasswordSignInOff
                         | Reason::ProductRefused
                         | Reason::NothingToDo
                         | Reason::UsernameTaken
@@ -211,6 +212,7 @@ impl AccountStore {
                 | Reason::ConflictingChanges
                 | Reason::LinkNotValid
                 | Reason::NotEligible
+                | Reason::PasswordSignInOff
                 | Reason::ProductRefused
                 | Reason::NothingToDo
                 | Reason::UsernameTaken

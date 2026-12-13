@@ -103,6 +103,7 @@ impl Answers {
             Need::RemoveSecondFactors(ask) => give(ask, self.removal, "RemoveSecondFactors"),
             Need::RemoveUnactivated(ask) => give(ask, self.unactivated, "RemoveUnactivated"),
             Need::Admits(ask) => give(ask, self.permission, "Admits"),
+            Need::AdmitsNewAddress { ask, .. } => give(ask, self.permission, "AdmitsNewAddress"),
             // Every row's reset carries its hash.
             Need::NewPasswordHash(_) => Err("NewPasswordHash"),
         }
@@ -138,6 +139,35 @@ fn events<'a>(
         Event::AcceptInvitation,
         Answers::default(),
     ));
+    for (authoritative, title) in [
+        (
+            true,
+            "Create through a provider authoritative for the address",
+        ),
+        (
+            false,
+            "Create through a provider that reports the address verified",
+        ),
+    ] {
+        events.push((
+            title.to_owned(),
+            Event::CreateThroughProvider {
+                authoritative,
+                display_name: None,
+            },
+            Answers::default(),
+        ));
+    }
+    events.push((
+        "Prove the address through a provider".to_owned(),
+        Event::ProveThroughProvider,
+        Answers::default(),
+    ));
+    events.push((
+        "Prove the address by an email code".to_owned(),
+        Event::ProveByEmailCode,
+        Answers::default(),
+    ));
     if let Some(new) = creations.first() {
         events.push((
             "Create, declined by the product".to_owned(),
@@ -146,6 +176,7 @@ fn events<'a>(
         ));
     }
     events.extend(link_rows(inputs));
+    events.extend(email_change_rows(inputs));
     events.extend(administered(changes));
     events.extend(upkeep());
     events
@@ -231,13 +262,117 @@ fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
             answers,
         ));
     }
+    for (address_matches, title) in [
+        (true, "A wrong password on an activation link"),
+        (
+            false,
+            "A wrong password on an activation link, the link's address not the account's",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::FailActivation { address_matches },
+            Answers::default(),
+        ));
+    }
     rows.extend(delivery_rows());
     rows
 }
 
-/// The deliveries of the queued mails, each way the product answers.
+/// The owner's email change: the request, the cancellation and the confirmation by its link,
+/// each way the link, the product and the address answer.
+fn email_change_rows(inputs: &Inputs) -> Vec<Row<'_>> {
+    let mut rows = Vec::new();
+    for (own, answers, title) in [
+        (
+            false,
+            Answers::allowed(),
+            "Request an email change, admitted",
+        ),
+        (
+            false,
+            Answers::refused(),
+            "Request an email change, not admitted",
+        ),
+        (
+            true,
+            Answers::allowed(),
+            "Request an email change to the own address, admitted",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::RequestEmailChange {
+                address: &inputs.address,
+                own,
+                admitted: None,
+            },
+            answers,
+        ));
+    }
+    rows.push((
+        "Cancel an email change".to_owned(),
+        Event::CancelEmailChange,
+        Answers::default(),
+    ));
+    let checked = |address| Answers {
+        address: Some(address),
+        ..Answers::allowed()
+    };
+    for (pending, answers, title) in [
+        (
+            true,
+            checked(AddressCheck::Free),
+            "Confirm an email change, admitted, the address free",
+        ),
+        (
+            true,
+            checked(AddressCheck::Taken),
+            "Confirm an email change, admitted, the address taken meanwhile",
+        ),
+        (
+            true,
+            Answers::refused(),
+            "Confirm an email change, not admitted",
+        ),
+        (
+            false,
+            Answers::allowed(),
+            "Confirm an email change, the link's address not the pending one",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::ConfirmEmailChange {
+                link: MailedLink(&inputs.link),
+                address: pending.then_some(&inputs.address),
+                admitted: None,
+                check: None,
+            },
+            answers,
+        ));
+    }
+    rows
+}
+
+/// The registrations, each way the policy answers, and the deliveries of the queued mails, each
+/// way the product answers.
 fn delivery_rows<'a>() -> Vec<Row<'a>> {
     let mut rows = Vec::new();
+    for (awaits_activation, password_sign_in, title) in [
+        (true, true, "Register, awaiting activation"),
+        (false, true, "Register, assumed"),
+        (true, false, "Register, password sign-in off"),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::Register {
+                awaits_activation,
+                password_sign_in,
+            },
+            Answers::default(),
+        ));
+    }
     for (delivery, answers, title) in [
         (
             Delivery::PasswordReset,
@@ -568,13 +703,16 @@ fn outcome(before: State, decision: &Decision<'_, '_>) -> String {
 fn write_name(write: &Write<'_>) -> String {
     match write {
         Write::Create {
+            standing,
             must_change_password,
-        } => format!("Create(must_change_password: {must_change_password})"),
+        } => format!("Create({standing:?}, must_change_password: {must_change_password})"),
         Write::TemporaryPassword(_) => "TemporaryPassword".to_owned(),
         Write::Password(_) => "Password".to_owned(),
         Write::Reset(_) => "Reset".to_owned(),
         Write::Rename(_) => "Rename".to_owned(),
         Write::Email { standing, .. } => format!("Email({standing:?})"),
+        Write::PendingEmail(Some(_)) => "PendingEmail(the new address)".to_owned(),
+        Write::PendingEmail(None) => "PendingEmail(none)".to_owned(),
         other => format!("{other:?}"),
     }
 }

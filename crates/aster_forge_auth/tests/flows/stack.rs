@@ -201,7 +201,10 @@ async fn second_factor_size(world: &World, flows: &AccountFlows<Hooks>) -> usize
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("account 2 may sign in");
         };
-        let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
+        let email_codes = flows
+            .email_codes_in(&pending, &"sign-in")
+            .await
+            .expect("email codes");
         let step = store.second_factor_in(pending, SecondFactorInput::None, &budget, &email_codes);
         Ok::<_, aster_forge_auth::accounts::AccountStoreError>(std::mem::size_of_val(&step))
     })

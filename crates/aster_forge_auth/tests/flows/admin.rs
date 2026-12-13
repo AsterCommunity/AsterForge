@@ -90,7 +90,10 @@ pub(super) async fn step<'t, P: aster_forge_auth::sign_in::SignInPurpose>(
     budget: &SecondFactorBudget,
 ) -> Result<SignInDecision<'t, P>, aster_forge_auth::mfa::MfaStoreError> {
     let (flows, _worker) = world.flows();
-    let email_codes = flows.email_codes_in(&pending).await.expect("email codes");
+    let email_codes = flows
+        .email_codes_in(&pending, &"sign-in")
+        .await
+        .expect("email codes");
     store
         .second_factor_in(pending, input, budget, &email_codes)
         .await

@@ -12,6 +12,9 @@ use super::hooks::{AccountHooks, MailFlow};
 use super::policy::PasswordSignIn;
 use super::queue::Target;
 use crate::AuthTxn;
+use crate::accounts::lifecycle::{
+    self, Decision, Effects, Event, Live, Reason, Standing, State, Write,
+};
 use crate::accounts::{AccountStore, CreatedRow, NewRow, NewlyCreated, RowStanding};
 use crate::credentials::NewPasswordHash;
 use crate::sign_in::FirstFactor;
@@ -160,27 +163,54 @@ impl<H: AccountHooks> AccountFlows<H> {
         new: NewRegistration<'_>,
     ) -> Result<Registration<'t>, FlowError<H::Error>> {
         let policy = self.inner.policy();
-        if policy.password_sign_in() == PasswordSignIn::Disabled {
-            return Err(FlowError::Disabled);
+        let mut event = Event::Register {
+            awaits_activation: new.standing == NewStanding::AwaitingActivation,
+            password_sign_in: policy.password_sign_in() == PasswordSignIn::Enabled,
+        };
+        let mut transition = match lifecycle::next(State::Absent, &mut event) {
+            Decision::Next(transition) => transition,
+            Decision::Refused(refusal) if refusal.reason == Reason::PasswordSignInOff => {
+                return Err(FlowError::Disabled);
+            }
+            Decision::Refused(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+        };
+        // The registration's one effect is the insert, the row as `next` decided it.
+        let &[
+            Write::Create {
+                standing,
+                must_change_password,
+            },
+        ] = transition.effects.writes.as_slice()
+        else {
+            return Err(FlowError::LifecycleMismatch);
+        };
+        transition.effects.writes.clear();
+        if transition.effects != Effects::default() {
+            return Err(FlowError::LifecycleMismatch);
         }
         // Refused alike whether the address is free or taken, before anything is written.
-        let (standing, origin) = match new.standing {
-            NewStanding::AwaitingActivation => (
+        let (standing, origin) = match standing {
+            Standing::AwaitingActivation(_) => (
                 RowStanding::AwaitingActivation(policy.registration_window()),
                 Some(policy.link_origin(new.request)?),
             ),
-            NewStanding::Assumed => (RowStanding::Assumed, None),
+            Standing::Assumed => (RowStanding::Assumed, None),
+            Standing::Unchecked | Standing::Proven => return Err(FlowError::LifecycleMismatch),
         };
         let row = NewRow {
             username: new.username,
             email: new.email,
             password: Some(new.password.hash()),
             standing,
-            must_change_password: false,
+            must_change_password,
         };
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {
                 let account = created.account();
+                // The insert left the account as `next` decided, as every creation checks.
+                if transition.state != State::Live(Live::of(account, created.locked_at())) {
+                    return Err(FlowError::LifecycleMismatch);
+                }
                 // The origin is the awaiting-activation arm's: such an account waits for its mail.
                 let then = match origin {
                     Some(origin) => AfterRegistration::Activation(RegistrationMail {
