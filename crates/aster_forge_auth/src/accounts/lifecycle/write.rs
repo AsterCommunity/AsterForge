@@ -5,7 +5,7 @@ use aster_forge_validation::email::NormalizedEmail;
 use chrono::{DateTime, Utc};
 
 use super::effect::{AddressStanding, Write};
-use crate::accounts::held::sealed::HoldsAccount;
+use crate::accounts::held::HoldsAccount;
 use crate::accounts::rows::row_write::{self as rows, RowWrite};
 use crate::accounts::{AccountStore, AccountStoreError, Result};
 

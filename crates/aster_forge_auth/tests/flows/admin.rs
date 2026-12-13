@@ -1,7 +1,6 @@
 //! Administration (§3.7): every change under the administrator's lock, with the product's say,
 //! the session version, the reset links, the notices and the audit.
 #![expect(
-    clippy::future_not_send,
     clippy::wildcard_enum_match_arm,
     reason = "test code: a panic fails the test"
 )]

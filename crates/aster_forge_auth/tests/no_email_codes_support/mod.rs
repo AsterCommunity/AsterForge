@@ -3,7 +3,6 @@
 //! `AccountFlows::email_codes_in` exactly as a product's does. The tests run no account flow:
 //! every other hook refuses (no profile, not admitted, may not), and composing a mail or an audit
 //! entry is unreachable.
-#![expect(clippy::future_not_send, reason = "test code: a panic fails the test")]
 
 use aster_forge_auth::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::Arc;

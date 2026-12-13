@@ -14,7 +14,6 @@
 //!   apart, and a full bucket map is "not admitted".
 #![expect(
     clippy::arithmetic_side_effects,
-    clippy::future_not_send,
     clippy::indexing_slicing,
     clippy::wildcard_enum_match_arm,
     reason = "test code: a panic fails the test"

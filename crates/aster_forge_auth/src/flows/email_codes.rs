@@ -171,7 +171,7 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Whether email codes are a second factor of `pending`'s account: an address someone vouched
     /// for, and the product's word.
-    async fn has_email_codes_in<S, P>(
+    async fn has_email_codes_in<S, P: SignInPurpose>(
         &self,
         pending: &PendingSignIn<'_, S, P>,
     ) -> Result<bool, FlowError<H::Error>> {

@@ -271,7 +271,7 @@ async fn lock_rows(
 /// returns how many it deleted. #543's one-row exemption: every caller (`clear_in`, the upkeep)
 /// runs it on rows [`lock_rows`] locked in key order, so each statement locks no other row.
 async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
-    let mut removed = 0;
+    let mut removed: u64 = 0;
     for key in keys {
         #[expect(
             clippy::disallowed_methods,

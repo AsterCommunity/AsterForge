@@ -2,7 +2,6 @@
 //! database on a hand-set clock, accounts created the real way, and sessions issued from a
 //! completed sign-in.
 #![expect(
-    clippy::future_not_send,
     clippy::wildcard_enum_match_arm,
     reason = "test code: a panic fails the test"
 )]

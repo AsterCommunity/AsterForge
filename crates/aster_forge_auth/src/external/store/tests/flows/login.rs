@@ -174,7 +174,9 @@ pub(super) async fn a_consumption_rolls_back_with_the_transaction(backend: Backe
             .consume_login_in(&flow_stage, &state, &binding)
             .await?;
         assert!(consumed.is_some());
-        Err(ExternalAuthStoreError::Clock(_))
+        Err(ExternalAuthStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999,
+        ))
     })
     .await;
     assert!(result.is_err());
