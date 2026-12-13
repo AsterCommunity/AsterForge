@@ -1,6 +1,7 @@
 //! Deciding a callback with the profile the driver returned: [`ExternalFlows::finish_callback`].
 
-use crate::accounts::AccountLock;
+use crate::accounts::lifecycle::{Live, Reason, SessionOrigin};
+use crate::accounts::{AccountLock, sign_in_refusal};
 use crate::sign_in::FirstFactor;
 use crate::stage::{Holder, Identity, NoAccount, Open, Provider};
 use crate::{AuthConnection, AuthTxn};
@@ -310,7 +311,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 ExternalRejection::AccountUnavailable,
             ));
         };
-        if !held.account().may_sign_in() {
+        // The account lifecycle's sign-in rule (`Event::SignIn`): an account that may not sign in
+        // is unavailable. A due access review is the session lock's answer, after this step
+        // (`AccountStore::lock_first_factor`), as for every first factor.
+        let state = Live::of(held.account(), held.locked_at());
+        if sign_in_refusal(state, SessionOrigin::SignIn)? == Some(Reason::MayNotSignIn) {
             return Ok(ExternalSignIn::Rejected(
                 ExternalRejection::AccountUnavailable,
             ));

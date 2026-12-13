@@ -44,6 +44,15 @@ pub(super) fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'
         }),
         // An activation the account would refuse anyway: nothing to record (47, #676 B2 Q1).
         (State::Live(_), Event::FailActivation { .. }) => refused(Reason::LinkNotValid),
+        // The owner changes their address in a session: an account that may not sign in has
+        // none (and an address change would end a wait for activation, which only the
+        // activation link or a reset does: 47, #676 Q4).
+        (
+            State::Live(live),
+            Event::RequestEmailChange { .. }
+            | Event::CancelEmailChange
+            | Event::ConfirmEmailChange { .. },
+        ) if !live.may_sign_in() => refused(Reason::MayNotSignIn),
         // The account's own address, proven already: nothing to ask for.
         (State::Live(live), Event::RequestEmailChange { own: true, .. })
             if live.standing == Standing::Proven =>

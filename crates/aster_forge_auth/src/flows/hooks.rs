@@ -664,6 +664,13 @@ pub trait AccountHooks: Send + Sync + 'static {
     /// account by its id; put the plaintext address into the entry's details only where the
     /// product needs it.
     ///
+    /// One entry is composed ahead of its event (feature `mfa`): `AccountEvent::ProvenByEmailCode`,
+    /// which `AccountFlows::email_codes_in` composes when it offers
+    /// email codes to an account whose address is assumed, from the account as locked then (its
+    /// address still assumed, before any proof). It is written only if a code then proves the
+    /// address, dated by the audit store when written, and often never is (the sign-in uses
+    /// another factor, or none passes).
+    ///
     /// # Errors
     ///
     /// The product's error, when it cannot compose the entry; the delivery rolls back.

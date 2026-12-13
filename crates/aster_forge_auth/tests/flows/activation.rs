@@ -199,7 +199,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
         world.db.execute_sql(change).await.expect("change");
         let wrong = confirm(&flows, &link, "wrong password").await;
         assert!(
-            matches!(wrong, Activation::WrongPassword | Activation::LinkNotValid),
+            matches!(wrong, Activation::WrongPassword),
             "{name}: {wrong:?}"
         );
         assert!(
@@ -210,14 +210,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
             "{name}: refused"
         );
     }
-    assert!(
-        !world
-            .audits()
-            .await
-            .iter()
-            .any(|(event, _, _)| *event == AccountEvent::ActivationFailed),
-        "no wrong password recorded for an activation the account refuses"
-    );
+
     registered(&world, "gina").await;
     let gina = last_link(&world, "gina@example.com").await;
     let gina_id = find(&world, "gina").await.expect("gina").id();
@@ -247,6 +240,7 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
         .filter(|(event, _, _)| *event == AccountEvent::ActivationRefused)
         .count();
     assert_eq!(refused, 4, "every refusal is recorded");
+    window_ended_records_no_wrong_password(&world, &flows).await;
     // The link was not spent: admitted again, it activates.
     world
         .hooks
@@ -261,6 +255,46 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
     ));
     world.db.close().await.expect("close");
     database.cleanup().await;
+}
+
+/// A wrong password on a link still live after the account's registration window ended (47,
+/// #676 Q4) records nothing, and no wrong password before it did either (the accounts of
+/// `a_live_link_is_refused_for_a_changed_account` would all refuse their activation).
+async fn window_ended_records_no_wrong_password(world: &World, flows: &AccountFlows<Hooks>) {
+    registered(world, "hank").await;
+    let hank = last_link(world, "hank@example.com").await;
+    let backend = world.db.get_database_backend();
+    let placeholder = if backend == DatabaseBackend::Postgres {
+        "$1"
+    } else {
+        "?"
+    };
+    world
+        .db
+        .execute_raw(Statement::from_sql_and_values(
+            backend,
+            format!(
+                "UPDATE {ACCOUNTS_TABLE} SET registration_expires_at = {placeholder} \
+                 WHERE username = 'hank'"
+            ),
+            [at(T0 + 5).into()],
+        ))
+        .await
+        .expect("an ended window");
+    world.clock.set(at(T0 + 10));
+    let wrong = confirm(flows, &hank, "wrong password").await;
+    assert!(
+        matches!(wrong, Activation::WrongPassword),
+        "hank: {wrong:?}"
+    );
+    assert!(
+        !world
+            .audits()
+            .await
+            .iter()
+            .any(|(event, _, _)| *event == AccountEvent::ActivationFailed),
+        "no wrong password recorded for an activation the account refuses"
+    );
 }
 
 /// With password sign-in off: no registration mail and no resend (`Disabled`), and a link mailed

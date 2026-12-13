@@ -852,7 +852,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 账号生命周期（`accounts::lifecycle`，#676）
 
-账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。所有账号流程都走 `next`（#676）：管理员建号（`create_account_in`）、注册（`register_in`）、邀请的接受和外部 provider 建号（从 `Absent` 出发，第一个写入 `Write::Create` 是插入，由流程交给 store 的建号写入，它给出后面写入要的锁）、管理员变更（`administer_in`）、删除账号、释放已删除账号的名字、清理未激活账号、完成访问复核（#689）、自己改密码、重置、激活（包括激活时输错密码的审计 `Event::FailActivation`，和确认激活是同一条规则）、投递排队的邮件、自己改邮箱（请求、取消、确认），以及地址的两种证明：provider 的声明（`Event::ProveThroughProvider`）和邮件验证码（`Event::ProveByEmailCode`，写 `ProvenByEmailCode` 审计）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。流程的锁序把决定放在比账号更晚的阶段之后时（改邮箱请求先占额度，provider 建号和静默证明在 provider 的锁之后），用执行器的 `execute_at` 在流程当前持有的阶段执行：只允许账号行的写入、产品的 hook 和不带通知的审计，任何属于别的阶段的效果（会话、二次因子、额度、链接、清理任务、结束行、`Hook::RemoveCredentials`）在写任何东西之前就是 `LifecycleMismatch`（`Effects::stay_at_stage`）。邮件验证码的第二因子步骤没有执行器（产品直接调用 `MfaStore::second_factor_in`），它先做同一个检查，再按 `next` 写 `Write::Prove`，审计行由 `email_codes_in(&pending, &context)` 在提供验证码时预先让产品组好，只有验证码真的证明了地址才写，时间是写入时审计库的时钟。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
+账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。所有账号流程都走 `next`（#676）：管理员建号（`create_account_in`）、注册（`register_in`）、邀请的接受和外部 provider 建号（从 `Absent` 出发，第一个写入 `Write::Create` 是插入，由流程交给 store 的建号写入，它给出后面写入要的锁）、管理员变更（`administer_in`）、删除账号、释放已删除账号的名字、清理未激活账号、完成访问复核（#689）、自己改密码、重置、激活（包括激活时输错密码的审计 `Event::FailActivation`，和确认激活是同一条规则）、投递排队的邮件、自己改邮箱（请求、取消、确认），以及地址的两种证明：provider 的声明（`Event::ProveThroughProvider`，只证明未核实或已假定的地址，不证明待激活的：结束等待只能靠激活链接、重置或管理员激活）和邮件验证码（`Event::ProveByEmailCode`，写 `ProvenByEmailCode` 审计）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。流程的锁序和执行器的完整执行对不上时（改邮箱请求先占额度、再写待确认地址；静默证明时账号已经在 identity 阶段；provider 建号在插入之后、还要再拿 provider 的锁和流程，完整执行会越过它们），用执行器的 `execute_at` 在流程当前持有的阶段执行：只允许账号行的写入、产品的 hook 和不带通知的审计，任何属于别的阶段的效果（会话、二次因子、额度、链接、清理任务、结束行、`Hook::RemoveCredentials`）在写任何东西之前就是 `LifecycleMismatch`（`Effects::stay_at_stage`）。邮件验证码的第二因子步骤没有执行器（产品直接调用 `MfaStore::second_factor_in`），它先做同一个检查，再按 `next` 写 `Write::Prove`，审计行由 `email_codes_in(&pending, &context)` 在提供验证码时预先让产品组好，只有验证码真的证明了地址才写，时间是写入时审计库的时钟。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
 
 测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；只有建号让账号从不存在变成存活，建出的账号可以登录、地址已假定、没有待办，唯一的写入是插入、唯一的审计是 `Administered(Create)`，产品拒绝时只审计 `AdministrationRefused(Create)`；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话；写入和新状态一致；没有事件证明地址），不证明没接入 `next` 的流程。
 
@@ -912,8 +912,9 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed | → Proven; write Prove; audit proven_through_provider |
+| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: AwaitsActivation |
 | live: Proven | refused: NothingToDo |
+| live: Unchecked / Assumed | → Proven; write Prove; audit proven_through_provider |
 
 #### Prove the address by an email code
 
@@ -1138,8 +1139,10 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: email change None | → email change Pending; write PendingEmail(the new address) |
-| live: email change Pending | state unchanged; write PendingEmail(the new address) |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, email change None | → email change Pending; write PendingEmail(the new address) |
+| live: Active, Unchecked / Assumed / Proven, email change Pending | state unchanged; write PendingEmail(the new address) |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Request an email change, not admitted
 
@@ -1148,7 +1151,9 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| any live | refused: ProductRefused; audit email_change_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven | refused: ProductRefused; audit email_change_refused |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Request an email change to the own address, admitted
 
@@ -1157,9 +1162,11 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed, email change None | → email change Pending; write PendingEmail(the new address) |
-| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed, email change Pending | state unchanged; write PendingEmail(the new address) |
-| live: Proven | refused: NothingToDo |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Proven | refused: NothingToDo |
+| live: Active, Unchecked / Assumed, email change None | → email change Pending; write PendingEmail(the new address) |
+| live: Active, Unchecked / Assumed, email change Pending | state unchanged; write PendingEmail(the new address) |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Cancel an email change
 
@@ -1168,8 +1175,10 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: email change None | refused: NothingToDo |
-| live: email change Pending | → email change None; write PendingEmail(none); links [EmailChange]; audit email_change_cancelled |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, email change None | refused: NothingToDo |
+| live: Active, Unchecked / Assumed / Proven, email change Pending | → email change None; write PendingEmail(none); links [EmailChange]; audit email_change_cancelled |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Confirm an email change, admitted, the address free
 
@@ -1178,9 +1187,11 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) / Unchecked / Assumed, email change Pending | → Proven, → email change None; write Email(Proven); allowance EmailChange cleared; link spent; audit email_changed with notice EmailChanged |
-| live: Proven, email change Pending | → email change None; write Email(Proven); allowance EmailChange cleared; link spent; audit email_changed with notice EmailChanged |
-| live: email change None | refused: LinkNotValid; audit email_change_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Proven, email change Pending | → email change None; write Email(Proven); allowance EmailChange cleared; link spent; audit email_changed with notice EmailChanged |
+| live: Active, Unchecked / Assumed / Proven, email change None | refused: LinkNotValid; audit email_change_refused |
+| live: Active, Unchecked / Assumed, email change Pending | → Proven, → email change None; write Email(Proven); allowance EmailChange cleared; link spent; audit email_changed with notice EmailChanged |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Confirm an email change, admitted, the address taken meanwhile
 
@@ -1189,8 +1200,10 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: email change None | refused: LinkNotValid; audit email_change_refused |
-| live: email change Pending | → email change None; write PendingEmail(none); link spent; audit email_change_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, email change None | refused: LinkNotValid; audit email_change_refused |
+| live: Active, Unchecked / Assumed / Proven, email change Pending | → email change None; write PendingEmail(none); link spent; audit email_change_refused |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Confirm an email change, not admitted
 
@@ -1199,8 +1212,10 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| live: email change None | refused: LinkNotValid; audit email_change_refused |
-| live: email change Pending | refused: ProductRefused; audit email_change_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven, email change None | refused: LinkNotValid; audit email_change_refused |
+| live: Active, Unchecked / Assumed / Proven, email change Pending | refused: ProductRefused; audit email_change_refused |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Confirm an email change, the link's address not the pending one
 
@@ -1209,7 +1224,9 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 | Absent | refused: NoAccount |
 | Deleted(Released) | refused: NoAccount |
 | Deleted(Reserved) | refused: NoAccount |
-| any live | refused: LinkNotValid; audit email_change_refused |
+| live: Active, AwaitingActivation(Open) / AwaitingActivation(Ended) / AwaitingActivation(None) | refused: MayNotSignIn |
+| live: Active, Unchecked / Assumed / Proven | refused: LinkNotValid; audit email_change_refused |
+| live: Disabled | refused: MayNotSignIn |
 
 #### Administer: PasswordChange(Required)
 

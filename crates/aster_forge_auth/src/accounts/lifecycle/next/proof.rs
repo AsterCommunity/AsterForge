@@ -37,10 +37,20 @@ pub(super) fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'
         (State::Live(_) | State::Deleted(_), Event::CreateThroughProvider { .. }) => {
             refused(Reason::AccountExists)
         }
-        // A provider authoritative for the address proves it, whatever vouched for it before.
+        // A provider authoritative for the address proves an address nobody or the instance's
+        // rules vouched for; never one awaiting activation (the proof would end its wait and its
+        // window, which only the activation link or a reset does: 47, #676 Q4).
         #[cfg(feature = "external")]
-        (State::Live(live), Event::ProveThroughProvider) if live.standing != Standing::Proven => {
+        (State::Live(live), Event::ProveThroughProvider)
+            if matches!(live.standing, Standing::Unchecked | Standing::Assumed) =>
+        {
             prove(live, AccountEvent::ProvenThroughProvider)
+        }
+        #[cfg(feature = "external")]
+        (State::Live(live), Event::ProveThroughProvider)
+            if matches!(live.standing, Standing::AwaitingActivation(_)) =>
+        {
+            refused(Reason::AwaitsActivation)
         }
         #[cfg(feature = "external")]
         (State::Live(_), Event::ProveThroughProvider) => refused(Reason::NothingToDo),

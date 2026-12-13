@@ -67,7 +67,8 @@ pub enum Reason {
     UsernameTaken,
     /// An email change's address is another live account's.
     EmailTaken,
-    /// A rename of an account inside its registration window.
+    /// A rename of an account inside its registration window, or a provider's proof of an
+    /// address awaiting activation (only the activation link or a reset ends that wait).
     AwaitsActivation,
     /// The account takes no such change: a temporary password for an account that stays
     /// disabled.
@@ -252,7 +253,7 @@ pub enum Links {
 }
 
 /// A product hook.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hook<'a> {
     /// `remove_credentials_in`: what gives access without a sign-in.
     RemoveCredentials,

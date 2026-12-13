@@ -62,7 +62,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// ([`AccountHooks::account_created_in`]); the audit
     /// ([`AccountEvent::CreatedThroughProvider`]).
     /// The external sign-in calls it, having judged the evidence under the provider's lock; the
-    /// rest is written at the account stage (`Inner::execute_at`), before the provider's.
+    /// rest is written at the account stage (`Inner::execute_at`), right after the insert and
+    /// before the sign-in takes the provider's lock again.
     ///
     /// # Errors
     ///
@@ -91,6 +92,11 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Err(FlowError::LifecycleMismatch);
         };
         transition.effects.writes.remove(0);
+        // The rest goes at the account stage (`Inner::execute_at`): checked before the insert, so
+        // a transition bound to another stage writes nothing.
+        if !transition.effects.stay_at_stage() {
+            return Err(FlowError::LifecycleMismatch);
+        }
         let row = NewRow {
             username: new.username,
             email: new.email,
@@ -127,7 +133,15 @@ impl<H: AccountHooks> AccountFlows<H> {
         let state = State::Live(Live::of(held.account(), held.locked_at()));
         match lifecycle::next(state, &mut Event::ProveThroughProvider) {
             Decision::Next(transition) => self.inner.execute_at(held, &transition, context).await,
-            Decision::Refused(refusal) if refusal.reason == Reason::NothingToDo => Ok(()),
+            // Proven already, or awaiting activation (which the sign-in refused before this).
+            Decision::Refused(refusal)
+                if matches!(
+                    refusal.reason,
+                    Reason::NothingToDo | Reason::AwaitsActivation
+                ) =>
+            {
+                Ok(())
+            }
             Decision::Refused(_) | Decision::Need(_) => Err(FlowError::LifecycleMismatch),
         }
     }

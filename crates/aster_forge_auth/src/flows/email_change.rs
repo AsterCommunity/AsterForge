@@ -376,8 +376,8 @@ impl<H: AccountHooks> Inner<H> {
     }
 
     /// [`Event::RequestEmailChange`] (`event`) decided for the account `lock` holds in `state`,
-    /// the product asked whether it admits the address when it needs it: the transition, or the
-    /// refusal.
+    /// the product asked whether it admits the address when it needs it: the transition (one that
+    /// stays at the stage it is applied at, `Effects::stay_at_stage`), or the refusal.
     async fn decide_request_in<'a>(
         &self,
         lock: &Held<'_>,
@@ -398,9 +398,13 @@ impl<H: AccountHooks> Inner<H> {
                         Permission::Refused
                     },
                 ),
-                Decision::Next(transition) => return Ok(Ok(transition)),
+                // Applied at the allowance's stage (`Inner::execute_at`): checked now, before the
+                // allowance is taken, so a transition bound to another stage writes nothing.
+                Decision::Next(transition) if transition.effects.stay_at_stage() => {
+                    return Ok(Ok(transition));
+                }
                 Decision::Refused(refusal) => return Ok(Err(refusal)),
-                Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+                Decision::Next(_) | Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
             }
         }
     }

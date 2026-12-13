@@ -473,10 +473,12 @@ fn refusal_audits(state: State, event: &Event<'_>, reason: Reason) -> Option<Vec
     let refused = match event {
         Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
         Event::ConfirmActivation { .. } => AccountEvent::ActivationRefused,
-        Event::ConfirmEmailChange { .. } => AccountEvent::EmailChangeRefused,
-        Event::RequestEmailChange { .. } if reason != Reason::NothingToDo => {
+        Event::RequestEmailChange { .. } | Event::ConfirmEmailChange { .. }
+            if !matches!(reason, Reason::NothingToDo | Reason::MayNotSignIn) =>
+        {
             AccountEvent::EmailChangeRefused
         }
+        Event::ConfirmEmailChange { .. } => return Some(Vec::new()),
         Event::RequestEmailChange { .. }
         | Event::CancelEmailChange
         | Event::FailActivation { .. } => return Some(Vec::new()),
@@ -609,6 +611,69 @@ async fn the_check_before_the_lock_is_the_locked_rule() {
     }
 }
 
+/// Where B2's events happen (some answer of what they ask lets them through), in every state,
+/// against each one's rule written out here: both directions, so a rule that refuses too much
+/// fails as surely as one that lets too much through.
+#[tokio::test]
+async fn each_owner_event_and_proof_happens_exactly_where_its_rule_says() {
+    let inputs = inputs().await;
+    let mut checked = 0_usize;
+    for state in states() {
+        for event in events(&inputs) {
+            let Some(expected) = expected_to_happen(state, &event) else {
+                continue;
+            };
+            let mut happens = false;
+            decide(state, event.clone(), &mut |_, decision| {
+                happens |= matches!(decision, Decision::Next(_));
+            });
+            assert_eq!(happens, expected, "{state:?} / {event:?}");
+            checked += 1;
+        }
+    }
+    assert!(checked > 0);
+}
+
+/// Whether B2's `event` happens in `state`, by its rule; `None` for the other events.
+fn expected_to_happen(state: State, event: &Event<'_>) -> Option<bool> {
+    let live = match state {
+        State::Live(live) => Some(live),
+        State::Absent | State::Deleted(_) => None,
+    };
+    let takes_activation = |live: Live| {
+        live.status == AccountStatus::Active
+            && matches!(
+                live.standing,
+                Standing::AwaitingActivation(Window::Open | Window::None)
+            )
+    };
+    Some(match *event {
+        Event::Register {
+            password_sign_in, ..
+        } => state == State::Absent && password_sign_in,
+        // In a session: only an account that may sign in has one.
+        Event::RequestEmailChange { own, .. } => live
+            .is_some_and(|live| live.may_sign_in() && (!own || live.standing != Standing::Proven)),
+        Event::CancelEmailChange => {
+            live.is_some_and(|live| live.may_sign_in() && live.email_change == EmailChange::Pending)
+        }
+        Event::ConfirmEmailChange { address, .. } => live.is_some_and(|live| {
+            live.may_sign_in() && live.email_change == EmailChange::Pending && address.is_some()
+        }),
+        Event::FailActivation { address_matches } => {
+            address_matches && live.is_some_and(takes_activation)
+        }
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider { .. } => state == State::Absent,
+        #[cfg(feature = "external")]
+        Event::ProveThroughProvider => live
+            .is_some_and(|live| matches!(live.standing, Standing::Unchecked | Standing::Assumed)),
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode => live.is_some_and(|live| live.standing == Standing::Assumed),
+        _ => return None,
+    })
+}
+
 /// A reset without its hash asks for it exactly when nothing else refuses it, and is refused
 /// otherwise: a dead link refuses before any hash, and the check before the lock (which stops at
 /// the question) is the locked rule.
@@ -649,11 +714,12 @@ async fn a_dead_link_refuses_before_any_hash() {
 /// A change slipped into a transition's effects.
 type Slip = fn(&mut Effects<'_>);
 
-/// `execute_at` applies a transition at the stage a flow holds the account at, and refuses it,
-/// before writing anything, when any effect is bound to another stage (`Effects::stay_at_stage`):
-/// each such effect slipped into a transition it applies is refused.
+/// `Effects::stay_at_stage`, the one check `execute_at` (and the email-code step) makes before
+/// writing anything, refuses every effect bound to another stage than the held account's: each
+/// one slipped into a transition `execute_at` applies is refused, and the product's own hooks
+/// pass.
 #[tokio::test]
-async fn a_stage_bound_effect_is_refused_at_the_held_stage() {
+async fn stay_at_stage_refuses_every_stage_bound_effect() {
     let inputs = inputs().await;
     let live = Live {
         status: AccountStatus::Active,

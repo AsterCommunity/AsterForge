@@ -140,10 +140,7 @@ fn deliver<'a>(
     let window_ended = live.standing == Standing::AwaitingActivation(Window::Ended);
     let eligible = match delivery {
         Delivery::PasswordReset => live.status == AccountStatus::Active,
-        Delivery::Activation => {
-            live.status == AccountStatus::Active
-                && matches!(live.standing, Standing::AwaitingActivation(_))
-        }
+        Delivery::Activation => takes_activation(live),
         Delivery::AddressTaken => true,
     };
     if window_ended || !eligible {

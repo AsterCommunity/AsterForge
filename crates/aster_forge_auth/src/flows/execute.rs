@@ -306,9 +306,11 @@ impl<H: AccountHooks> Inner<H> {
 
     /// Writes `run`'s effects for the account `held` locks at the stage it is held at, without
     /// moving it: the row's writes, the check of the state the decision named, the product's
-    /// hooks, the audits (the owner acting). The rule: a flow whose stage order puts its decision
-    /// after a later stage than the account's (the provider's lock, the allowance an email change
-    /// takes first) applies it with this.
+    /// hooks, the audits (the owner acting). The rule: a flow whose stage order does not fit a
+    /// full run applies its decision with this: the email change takes its allowance (a later
+    /// stage) before the pending address, the silent proof holds the account at the identity
+    /// stage already, and the provider's creation goes on to the provider's lock and the flow
+    /// after it (a full run would pass them).
     ///
     /// # Errors
     ///

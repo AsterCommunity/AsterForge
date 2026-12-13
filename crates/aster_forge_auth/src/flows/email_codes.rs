@@ -15,7 +15,7 @@ use super::hooks::{AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
 use super::policy::EMAIL_CODE;
 use crate::Precedes;
 use crate::accounts::{Account, AccountStoreError, EmailStanding};
-use crate::sign_in::{Continued, EmailCodes, Offered, PendingSignIn, SignInPurpose};
+use crate::sign_in::{Continued, EmailCodes, Offered, PendingSignIn, ProofAudit, SignInPurpose};
 use crate::stage::{Cooldown, Flow, Mfa, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
@@ -98,16 +98,19 @@ impl<H: AccountHooks> AccountFlows<H> {
                 mailing: None,
                 key: &key,
             };
-            inner
+            match inner
                 .hooks
                 .flow_audit(&audit, context)
                 .map_err(FlowError::Hook)?
-                .map(|row| AuditLogCreate {
+            {
+                Some(row) => ProofAudit::Entry(AuditLogCreate {
                     idempotency_key: key.clone(),
                     ..row
-                })
+                }),
+                None => ProofAudit::NotAudited,
+            }
         } else {
-            None
+            ProofAudit::NoProof
         };
         Ok(EmailCodes::offer(
             id,

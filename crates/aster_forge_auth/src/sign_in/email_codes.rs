@@ -49,10 +49,20 @@ pub(crate) struct Offered<'a> {
     pub(crate) tokens: &'a VerificationTokenStore,
     pub(crate) accounts: &'a AccountStore,
     pub(crate) audit: &'a AuditLogStore,
-    /// The proof's audit entry (`AccountEvent::ProvenByEmailCode`), composed by the product when
-    /// offered for an assumed address: written only when a code proves it. `None` when no code
-    /// proves anything here, or the product audits no such entry.
-    pub(crate) proof: Option<AuditLogCreate>,
+    /// The proof's audit entry (`AccountEvent::ProvenByEmailCode`), written only when a code
+    /// proves the address.
+    pub(crate) proof: ProofAudit,
+}
+
+/// The audit entry of an email code's proof, as `AccountFlows::email_codes_in` left it.
+pub(crate) enum ProofAudit {
+    /// No code proves anything here (the address is not assumed): none was composed, and a
+    /// decision to prove is the lifecycle's and the offer's rules apart.
+    NoProof,
+    /// The product audits no such entry (`AccountHooks::flow_audit` answered `None`).
+    NotAudited,
+    /// The entry the product composed, under its own key.
+    Entry(AuditLogCreate),
 }
 
 impl<'a> EmailCodes<'a> {

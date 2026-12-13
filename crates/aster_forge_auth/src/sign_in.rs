@@ -95,7 +95,7 @@ use crate::sessions::SignedIn;
 #[cfg(feature = "mfa")]
 pub use email_codes::EmailCodes;
 #[cfg(feature = "mfa")]
-pub(crate) use email_codes::Offered;
+pub(crate) use email_codes::{Offered, ProofAudit};
 pub use factors::{FirstFactor, PasskeyVerification};
 pub use lock::{ContinuedLock, ReverifyLock, SignInLock};
 #[cfg(feature = "mfa")]

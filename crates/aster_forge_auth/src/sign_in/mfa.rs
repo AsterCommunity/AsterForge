@@ -191,6 +191,8 @@ async fn check_email_code<P: SignInPurpose>(
     email_codes: Option<&Offered<'_>>,
     code: &str,
 ) -> Result<SecondFactorOutcome> {
+    use super::ProofAudit;
+    use crate::accounts::AddressWrite;
     use crate::accounts::lifecycle::{self, AccountEvent, Decision, Event, Live, Reason, State};
     use crate::mfa::{EmailCodeError, MfaStoreError};
     use crate::verification::{CodeVerdict, VerificationSubject};
@@ -241,18 +243,29 @@ async fn check_email_code<P: SignInPurpose>(
         return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch));
     }
     for write in &effects.writes {
-        offered.accounts.write_in(held, write).await?;
+        // A proof writes no address, so no other account can hold one: `Taken` is a Forge bug.
+        if offered.accounts.write_in(held, write).await? == AddressWrite::Taken {
+            return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch));
+        }
     }
     if transition.state != State::Live(Live::of(held.account(), held.locked_at())) {
         return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch));
     }
     // The proof's audit was composed when the codes were offered, for that one event (none when
     // the product audits no such entry).
-    let proof = match effects.audits.as_slice() {
-        [] => None,
-        [audit] if audit.event == AccountEvent::ProvenByEmailCode && audit.notice.is_none() => {
-            offered.proof.clone()
+    let proof = match (effects.audits.as_slice(), &offered.proof) {
+        ([], _) => None,
+        ([audit], ProofAudit::Entry(row))
+            if audit.event == AccountEvent::ProvenByEmailCode && audit.notice.is_none() =>
+        {
+            Some(row.clone())
         }
+        ([audit], ProofAudit::NotAudited)
+            if audit.event == AccountEvent::ProvenByEmailCode && audit.notice.is_none() =>
+        {
+            None
+        }
+        // A proof the offer composed no entry for, or another audit: the rules apart.
         _ => return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch)),
     };
     if let Some(row) = proof

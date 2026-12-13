@@ -283,9 +283,7 @@ impl<H: AccountHooks> Inner<H> {
         let state = State::Live(Live::of(account, held.locked_at()));
         let mut event = Event::ConfirmActivation {
             link: MailedLink(found),
-            address_matches: found
-                .target()
-                .is_some_and(|target| target.value() == account.email()),
+            address_matches: to_own_address(found, account),
             version_matches: account.session_version() == version,
             admitted: None,
         };
@@ -347,9 +345,7 @@ impl<H: AccountHooks> Inner<H> {
                     let account = held.account();
                     let state = State::Live(Live::of(account, held.locked_at()));
                     let mut event = Event::FailActivation {
-                        address_matches: found
-                            .target()
-                            .is_some_and(|target| target.value() == account.email()),
+                        address_matches: to_own_address(found, account),
                     };
                     let transition = match lifecycle::next(state, &mut event) {
                         Decision::Next(transition) => transition,
@@ -372,4 +368,12 @@ impl<H: AccountHooks> Inner<H> {
         )
         .await
     }
+}
+
+/// Whether the activation link `found` goes to `account`'s address now: the fact both the
+/// confirmation and the record of a wrong password give the lifecycle.
+fn to_own_address(found: &FoundLink, account: &Account) -> bool {
+    found
+        .target()
+        .is_some_and(|target| target.value() == account.email())
 }

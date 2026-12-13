@@ -77,6 +77,7 @@ pub(super) fn transition_invariants(
     let (State::Live(before), State::Live(after)) = (state, transition.state) else {
         return;
     };
+    activation_end_invariants(event, before, after, context);
     if checked_whole(event, before, after, effects, context) {
         return;
     }
@@ -90,18 +91,6 @@ pub(super) fn transition_invariants(
         before.status == AccountStatus::Active && after.status == AccountStatus::Disabled;
     if stricter || disabled || wrote(|write| matches!(write, Write::TemporaryPassword(_))) {
         assert_eq!(effects.sessions, Some(Sessions::Every), "{}", context());
-    }
-    // Leaving the wait for activation is an activation.
-    if matches!(before.standing, Standing::AwaitingActivation(_))
-        && !matches!(after.standing, Standing::AwaitingActivation(_))
-    {
-        assert!(
-            changes
-                .iter()
-                .any(|change| matches!(change, AdminChange::Activate)),
-            "{}",
-            context()
-        );
     }
     // Nothing here proves an address.
     if after.standing == Standing::Proven {
@@ -122,6 +111,30 @@ pub(super) fn transition_invariants(
     batch_invariants(event, effects, context);
     review_invariants(before, after, event, effects, context);
     writes_invariants(before, after, effects, context);
+}
+
+/// An account leaves the wait for its activation only by its activation link, a reset, or an
+/// administrator's activation (47, #676 Q4): nothing else ends the wait and its window.
+fn activation_end_invariants(
+    event: &Event<'_>,
+    before: Live,
+    after: Live,
+    context: &dyn Fn() -> String,
+) {
+    if matches!(before.standing, Standing::AwaitingActivation(_))
+        && !matches!(after.standing, Standing::AwaitingActivation(_))
+    {
+        assert!(
+            matches!(
+                event,
+                Event::ConfirmActivation { .. } | Event::ConfirmReset { .. }
+            ) || batch_of(event)
+                .iter()
+                .any(|change| matches!(change, AdminChange::Activate)),
+            "{}",
+            context()
+        );
+    }
 }
 
 /// The events whose every effect one rule checks whole, from a live account to a live one: the
@@ -178,9 +191,9 @@ fn delivery_invariants(state: State, transition: &Transition<'_>, context: &dyn 
 
 /// The owner's email change, whole.
 ///
-/// A request's one effect is the pending address: the request's flow applies that write itself,
-/// after the account's allowance is taken (`AccountFlows::request_email_change`), and refuses any
-/// other shape at run time, so nothing else may ride along. A cancellation drops the pending
+/// A request's one effect is the pending address, which the request's flow applies at the stage
+/// of the account's allowance, after taking it (`execute_at`, which refuses anything bound to
+/// another stage), so nothing else may ride along. A cancellation drops the pending
 /// address and its link. A confirmation spends its link; another account holding the address
 /// meanwhile drops the pending address with the refusal audited, else the address changes,
 /// proven, with the allowance cleared and the former address told. No session, second factor,
@@ -192,6 +205,8 @@ fn email_change_invariants(
     effects: &Effects<'_>,
     context: &dyn Fn() -> String,
 ) {
+    // In a session: only an account that may sign in has one.
+    assert!(before.may_sign_in(), "{}", context());
     let (expected_after, expected_effects) = match *event {
         Event::RequestEmailChange {
             address,
@@ -295,8 +310,9 @@ fn proof_of(event: &Event<'_>) -> Option<AccountEvent> {
     }
 }
 
-/// A proof by a provider's claims proves any address not proven yet; one by an email code only
-/// an assumed one (the codes go to no other unproven address). Then the address is proven,
+/// A proof by a provider's claims proves an unchecked or assumed address, never one awaiting
+/// activation; one by an email code only an assumed one (the codes go to no other unproven
+/// address). Then the address is proven,
 /// nothing else changes, and the proof is audited; every effect stays at the stage the flow
 /// holds the account at (`execute_at`, the email-code step).
 #[cfg(any(feature = "external", feature = "mfa"))]
@@ -311,7 +327,11 @@ fn proof_invariants(
     if proved == AccountEvent::ProvenByEmailCode {
         assert_eq!(before.standing, Standing::Assumed, "{}", context());
     }
-    assert_ne!(before.standing, Standing::Proven, "{}", context());
+    assert!(
+        matches!(before.standing, Standing::Unchecked | Standing::Assumed),
+        "{}",
+        context()
+    );
     assert_eq!(
         after,
         Live {

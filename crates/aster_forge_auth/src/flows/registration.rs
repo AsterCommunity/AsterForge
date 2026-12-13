@@ -12,7 +12,9 @@ use super::hooks::{AccountHooks, MailFlow};
 use super::policy::PasswordSignIn;
 use super::queue::Target;
 use crate::AuthTxn;
-use crate::accounts::lifecycle::{self, Decision, Effects, Event, Reason, Standing, State, Write};
+use crate::accounts::lifecycle::{
+    self, Decision, Effects, Event, Live, Reason, Standing, State, Write,
+};
 use crate::accounts::{AccountStore, CreatedRow, NewRow, NewlyCreated, RowStanding};
 use crate::credentials::NewPasswordHash;
 use crate::sign_in::FirstFactor;
@@ -205,6 +207,10 @@ impl<H: AccountHooks> AccountFlows<H> {
         Ok(match self.inner.accounts.create_row(auth, row).await? {
             CreatedRow::Held(created) => {
                 let account = created.account();
+                // The insert left the account as `next` decided, as every creation checks.
+                if transition.state != State::Live(Live::of(account, created.locked_at())) {
+                    return Err(FlowError::LifecycleMismatch);
+                }
                 // The origin is the awaiting-activation arm's: such an account waits for its mail.
                 let then = match origin {
                     Some(origin) => AfterRegistration::Activation(RegistrationMail {
