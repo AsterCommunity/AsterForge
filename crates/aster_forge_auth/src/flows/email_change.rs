@@ -647,7 +647,9 @@ impl<H: AccountHooks> Inner<H> {
                         AddressCheck::Free
                     });
                 }
-                decision => break decision,
+                decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
+                    break decision;
+                }
             }
         };
         let (transition, answer) = match decision {
