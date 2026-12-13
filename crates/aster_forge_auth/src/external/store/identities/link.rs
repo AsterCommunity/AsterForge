@@ -222,10 +222,9 @@ impl ExternalIdentityStore {
         let outcome = async {
             profile.check()?;
             let db = &txn.transaction();
-            let by_id = identity::Column::Id.eq(found.id.get());
             // `SQLite` has no row lock: the transaction took the writer lock at `BEGIN IMMEDIATE`.
             let row = identity::Entity::find()
-                .filter(by_id.clone())
+                .filter(identity::Column::Id.eq(found.id.get()))
                 .one_for_update(db)
                 .await
                 .map_err(database)?;
@@ -244,24 +243,27 @@ impl ExternalIdentityStore {
                 .now(&row)
                 .map_err(|_| ExternalAuthStoreError::Clock)?;
             let row = row.into_row();
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR3: one identity by id"
-            )]
-            let mut update = identity::Entity::update_many()
-                .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
-                .col_expr(identity::Column::UpdatedAt, Expr::value(now));
             let mut identity = ExternalIdentity::from(row);
             // The email snapshot follows the provider: whatever address it reports now, `NULL`
             // when it reports none. Shown only; nothing compares it or finds an account by it.
             let email = profile.email.map(str::to_owned);
-            update = update.col_expr(identity::Column::EmailSnapshot, Expr::value(email.clone()));
-            identity.email_snapshot = email;
+            identity.email_snapshot.clone_from(&email);
             if let Some(name) = profile.display_name {
-                update = update.col_expr(identity::Column::DisplayNameSnapshot, Expr::value(name));
                 identity.display_name_snapshot = Some(name.to_owned());
             }
-            update.filter(by_id).exec(db).await.map_err(database)?;
+            super::update_locked(db, found.id, |update| {
+                let update = update
+                    .col_expr(identity::Column::LastLoginAt, Expr::value(Some(now)))
+                    .col_expr(identity::Column::UpdatedAt, Expr::value(now))
+                    .col_expr(identity::Column::EmailSnapshot, Expr::value(email));
+                match profile.display_name {
+                    Some(name) => {
+                        update.col_expr(identity::Column::DisplayNameSnapshot, Expr::value(name))
+                    }
+                    None => update,
+                }
+            })
+            .await?;
             identity.updated_at = now;
             identity.last_login_at = Some(now);
             Ok(SignIn::Recorded(identity))

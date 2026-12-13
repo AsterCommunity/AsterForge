@@ -376,9 +376,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   writing one row by its full primary key (optionally with a fence) run on its own, on the pool
   and never in a caller's transaction, so it locks that row only (`aster_forge_mail`'s claim and
   marks, `aster_forge_runtime`'s lease writes); one row by its full primary key under a lock the
-  caller already holds in the documented order; a migration-time write. The sites still to
-  convert carry `reason = "pending #543 PR2|PR3: …"` (`aster_forge_auth` and `aster_forge_tasks`),
-  each removal deleting its `expect`. Raw SQL stays a review item.
+  caller already holds in the documented order; a migration-time write. Every site is converted
+  (the external sign-in's store last, #543 PR3). Raw SQL stays a review item.
 - **`aster_forge_crypto::SecretEnvelope`, a secret envelope's format checked without a key
   (feature `secret-envelope-format`)** — a stored value can be refused when it is not an
   envelope (plaintext where a sealed value belongs) where no key is at hand, as the config
@@ -2260,6 +2259,21 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **The external sign-in's flow cleanup skips held rows, and its identity deletes lock in key
+  order (`aster_forge_auth`, #543)** — `ExternalStores::delete_expired_flows` deletes the expired
+  login flows, then the pending flows, through `aster_forge_db::retention::delete_in_batches`
+  (`lock::KeyOrdered` with `skip_locked` and the recheck `expires_at <= now`): a flow a sign-in
+  step or another cleanup holds is left for the next run instead of waited for. Deleting a
+  provider's identities and an account's identities goes one primary key at a time in key order,
+  so the two never deadlock over the same rows.
+  Consuming a login or pending flow, extending a pending flow, unlinking an identity and recording
+  a sign-in are one-row writes under the lock their step already holds.
+
+- **`ExternalIdentityStore::unlink_in` answers `Unlink` (breaking, `aster_forge_auth`, #687)** —
+  it returns `Unlink::Unlinked` or `Unlink::NotLinked` (unknown, another account's, already
+  unlinked) instead of a `bool`; a product answering "not found" for an identity the account does
+  not have matches `NotLinked`.
 
 - **A deletion's purge is Forge's (breaking, `aster_forge_auth`, #706)** — `AccountFlows::new`
   takes the product's `TaskQueue` (where a deletion queues `AccountPurge`), `AccountHooks` gains

@@ -20,7 +20,7 @@ use super::super::identities::link::{LinkOutcome, NewIdentity, ProfileSnapshot, 
 use crate::accounts::AccountStore;
 use crate::external::store::{
     ExternalAuthField, ExternalAuthStoreError, ExternalIdentity, ExternalIdentityStore, IdentityId,
-    IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId,
+    IdentityNamespace, IdentitySubject, MAX_IDENTITY_PAGE, ProviderId, Unlink,
 };
 use crate::testing::{
     Backend, NoProduct, SecondsClock, accounts_of, hold, independent_connections, lock,
@@ -139,7 +139,7 @@ async fn unlink(
     store: &ExternalIdentityStore,
     account: AccountId,
     identity: IdentityId,
-) -> Outcome<bool> {
+) -> Outcome<Unlink> {
     let accounts = accounts_of(db).await;
     with_transaction(&AuthConnection::new(db), async |auth| {
         let held = hold(&accounts, auth, account).await;
@@ -310,6 +310,8 @@ use fences::{
 };
 
 mod keys;
+#[cfg(feature = "database-container-tests")]
+mod order;
 use keys::{identity_keys_are_exact, key_lengths_are_limited};
 
 mod pages;
@@ -329,6 +331,8 @@ async fn contract(backend: Backend) {
     a_sign_in_waits_for_an_unlink(backend).await;
     if backend != Backend::Sqlite {
         a_sign_in_reads_the_clock_after_the_lock(backend).await;
+        #[cfg(feature = "database-container-tests")]
+        order::identity_deletes_queue_in_key_order(backend).await;
     }
     concurrent_links_of_one_identity(backend).await;
     a_waiting_link_reads_the_winner(backend).await;

@@ -8,6 +8,7 @@ use crate::stage::Flow;
 use aster_forge_db::clock::Clock;
 use aster_forge_db::clock::WaitBound;
 use aster_forge_db::lock::{Inserted, LockedOne, LockingSelect as _, insert_locked};
+use aster_forge_db::retention::delete_in_batches;
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -15,9 +16,9 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, QueryFilter as _, Set,
+    ColumnTrait as _, Condition, DatabaseConnection, EntityTrait, Iterable as _,
+    PrimaryKeyToColumn, PrimaryKeyTrait, QueryFilter as _, Set, UpdateMany,
 };
-use sea_orm::{QueryOrder as _, QuerySelect as _};
 
 use super::identifiers::{IdentityNamespace, IdentitySubject, ProviderId};
 use super::identities::link::SNAPSHOT_MAX_BYTES;
@@ -36,9 +37,6 @@ const NONCE_MAX_BYTES: usize = 512;
 const PKCE_VERIFIER_MAX_BYTES: usize = 256;
 /// The longest redirect URI or return path, in bytes.
 const URI_MAX_BYTES: usize = 2048;
-/// Rows [`ExternalAuthFlowStore::delete_expired`] deletes per statement.
-const DELETE_BATCH: u32 = 256;
-
 /// Logs one flow step at DEBUG (#294): the operation, the provider when the step knows it, and
 /// the outcome. Never a state, a flow token, a binding, a nonce, a verifier or a URI.
 fn log_flow(operation: &'static str, provider: Option<ProviderId>, outcome: &'static str) {
@@ -328,7 +326,7 @@ impl ExternalAuthFlowStore {
             .add(login_flow::Column::StateHash.eq(state.as_str()))
             .add(login_flow::Column::BrowserBindingHash.eq(binding.as_str()));
         let row = login_flow::Entity::find()
-            .filter(key.clone())
+            .filter(key)
             .one_for_update(db)
             .await
             .map_err(database)?;
@@ -350,17 +348,13 @@ impl ExternalAuthFlowStore {
             );
             return Ok(None);
         }
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one login flow by its key, fenced on consumed_at"
-        )]
-        login_flow::Entity::update_many()
-            .col_expr(login_flow::Column::ConsumedAt, Expr::value(Some(now)))
-            .filter(key)
-            .filter(login_flow::Column::ConsumedAt.is_null())
-            .exec(db)
-            .await
-            .map_err(database)?;
+        update_held::<login_flow::Entity>(
+            db,
+            &row.state_hash,
+            login_flow::Column::ConsumedAt,
+            |update| update.col_expr(login_flow::Column::ConsumedAt, Expr::value(Some(now))),
+        )
+        .await?;
         log_flow(
             "consume_login",
             Some(ProviderId::new(row.provider_id)),
@@ -380,12 +374,9 @@ impl ExternalAuthFlowStore {
     /// Creates the pending flow `flow` for the identity a callback reported, from the login flow
     /// `origin` that callback consumed: it copies the provider, the browser binding and the
     /// return path, so the flow continues only in the browser that started the sign-in. It
-    /// expires `lifetime` after the insert. At any stage, as the transaction's last write: the
-    /// row's key is a fresh 256-bit hash, but on `MySQL` the insert lands in ranges others lock
-    /// (the epoch placeholder `expires_at` inside the expiry sweep's next-key locks, a gap of the
-    /// primary key that a lookup of an unknown hash locks). Those lockers never wait on the
-    /// provider, a username claim or an account, so writing it last, after the provider's lock,
-    /// forms no cycle; at worst it waits behind one sweep batch.
+    /// expires `lifetime` after the insert. At any stage: the row's key is a fresh 256-bit hash,
+    /// and the expiry sweep and the lookups of an unknown hash lock rows by key, never a range
+    /// (Forge's write transactions take no gap locks, #799), so the insert waits for no one.
     ///
     /// # Errors
     ///
@@ -495,17 +486,13 @@ impl ExternalAuthFlowStore {
         let capped = row.created_at + TimeDelta::seconds(i64::from(cap.as_secs()));
         let expires_at = wanted.min(capped).max(row.expires_at);
         if expires_at != row.expires_at {
-            #[expect(
-                clippy::disallowed_methods,
-                reason = "pending #543 PR3: one pending flow by its flow hash, fenced on consumed_at"
-            )]
-            pending_flow::Entity::update_many()
-                .col_expr(pending_flow::Column::ExpiresAt, Expr::value(expires_at))
-                .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
-                .filter(pending_flow::Column::ConsumedAt.is_null())
-                .exec(db)
-                .await
-                .map_err(database)?;
+            update_held::<pending_flow::Entity>(
+                db,
+                flow.as_str(),
+                pending_flow::Column::ConsumedAt,
+                |update| update.col_expr(pending_flow::Column::ExpiresAt, Expr::value(expires_at)),
+            )
+            .await?;
         }
         Ok(Some(expires_at))
     }
@@ -626,42 +613,35 @@ impl ExternalAuthFlowStore {
             log_pending("consume_pending", None, "consumed");
             return Ok(None);
         };
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "pending #543 PR3: one pending flow by its flow hash, fenced on consumed_at"
-        )]
-        pending_flow::Entity::update_many()
-            .col_expr(pending_flow::Column::ConsumedAt, Expr::value(Some(now)))
-            .filter(pending_flow::Column::FlowHash.eq(flow.as_str()))
-            .filter(pending_flow::Column::ConsumedAt.is_null())
-            .exec(db)
-            .await
-            .map_err(database)?;
+        update_held::<pending_flow::Entity>(
+            db,
+            flow.as_str(),
+            pending_flow::Column::ConsumedAt,
+            |update| update.col_expr(pending_flow::Column::ConsumedAt, Expr::value(Some(now))),
+        )
+        .await?;
         let flow = pending(row);
         log_pending("consume_pending", Some(&flow), "consumed");
         Ok(Some(flow))
     }
 
-    /// Deletes up to `limit` login and pending flows that expired by now, login flows first, in
-    /// batches of at most 256 rows, and returns how many it deleted. Each delete commits on its
-    /// own, and a batch deletes its login flows before it reads the pending flows that fill the
-    /// rest of it.
+    /// Deletes up to `limit` login and pending flows that expired by now, login flows first, and
+    /// returns how many it deleted.
     /// Maintenance, outside any auth transaction (as `VerificationTokenStore::delete_expired`).
-    /// A delete can still wait for an auth transaction: a callback may lock a flow just before it
-    /// expires and hold it past that, and a step that finds an expired flow locks it before it
-    /// reads the clock. A delete of that row then waits for that transaction, for at most its
-    /// duration (on `SQLite`, every write transaction holds the writer lock, so any of them can
-    /// hold up a delete for its duration, within the busy timeout). It cannot deadlock with it or
-    /// invert the lock order: every statement here runs on its own and commits at once, and a
-    /// batch's login delete has committed before it reads the pending table, so cleanup never
-    /// holds a lock on one flow table while it waits for the other.
-    /// The delete repeats `expires_at <= now`: the select and the delete are separate statements
-    /// with no shared snapshot, and the delete may run after such a wait, so it removes only rows
-    /// the condition holds for when it runs, instead of trusting the keys an earlier statement
-    /// returned. It needs no fence beyond that: rows are insert-once under a fresh 256-bit key (a
-    /// taken key fails, never upserts) and later writes only set `consumed_at` or move
-    /// `expires_at` of a live row ([`Self::extend_pending_in`]), never of an expired one, so a row
-    /// selected as expired cannot be live again by the delete.
+    /// Each table goes through `aster_forge_db::retention::delete_in_batches` (#543): oldest
+    /// first, at most 256 rows per transaction, one primary key at a time in key order, each only
+    /// if no other transaction holds it (`SKIP LOCKED`) and it is still expired under its lock;
+    /// a batch that deletes nothing ends that table's part. So it never waits for a step that
+    /// holds a flow (a callback may lock one just before it expires, and a step that finds an
+    /// expired flow locks it before it reads the clock) or for another cleanup: what they hold
+    /// stays for a later run. On `SQLite` each batch waits for the writer lock instead, within
+    /// the busy timeout. The login flows' last transaction commits before the pending flows'
+    /// first begins, so cleanup never holds a lock on one flow table while it touches the other;
+    /// the pending flows get what the login flows left of `limit`.
+    /// The recheck `expires_at <= now` is the only fence a row needs: rows are insert-once under
+    /// a fresh 256-bit key (a taken key fails, never upserts) and later writes only set
+    /// `consumed_at` or move `expires_at` of a live row ([`Self::extend_pending_in`]), never of an
+    /// expired one, so a row selected as expired cannot be live again by the delete.
     /// Run it periodically: the tables are bounded only by the sign-ins started within the
     /// lifetimes plus what this has not removed yet.
     ///
@@ -672,72 +652,32 @@ impl ExternalAuthFlowStore {
     pub(crate) async fn delete_expired(&self, limit: NonZeroU32) -> Result<u64> {
         let now = self
             .clock
-            .now_unlocked(WaitBound::RowLocksOf(
-                "an external sign-in step that locked a flow before it expired",
-            ))
+            .now_unlocked(WaitBound::NoLock)
             .map_err(|_| ExternalAuthStoreError::Clock)?;
-        let mut remaining = limit.get();
-        let mut deleted = 0;
-        while remaining > 0 {
-            let batch = remaining.min(DELETE_BATCH);
-            // Login flows first, deleted (and committed) before the pending table is read: a
-            // failure there returns the error but keeps the login flows already removed.
-            let keys: Vec<String> = login_flow::Entity::find()
-                .select_only()
-                .column(login_flow::Column::StateHash)
-                .filter(login_flow::Column::ExpiresAt.lte(now))
-                .order_by_asc(login_flow::Column::ExpiresAt)
-                .limit(u64::from(batch))
-                .into_tuple()
-                .all(&self.db)
-                .await
-                .map_err(database)?;
-            let mut found = keys.len();
-            if !keys.is_empty() {
-                #[expect(
-                    clippy::disallowed_methods,
-                    reason = "pending #543 PR3: several rows: an expired batch by a key list"
-                )]
-                let removed = login_flow::Entity::delete_many()
-                    .filter(login_flow::Column::StateHash.is_in(keys))
-                    .filter(login_flow::Column::ExpiresAt.lte(now))
-                    .exec(&self.db)
-                    .await
-                    .map_err(database)?;
-                deleted += removed.rows_affected;
+        let login = delete_in_batches::<login_flow::Entity>(
+            &self.db,
+            &[login_flow::Column::ExpiresAt],
+            || Condition::all().add(login_flow::Column::ExpiresAt.lte(now)),
+            limit,
+        )
+        .await?;
+        let left = u32::try_from(login)
+            .ok()
+            .and_then(|login| limit.get().checked_sub(login))
+            .and_then(NonZeroU32::new);
+        let pending = match left {
+            Some(left) => {
+                delete_in_batches::<pending_flow::Entity>(
+                    &self.db,
+                    &[pending_flow::Column::ExpiresAt],
+                    || Condition::all().add(pending_flow::Column::ExpiresAt.lte(now)),
+                    left,
+                )
+                .await?
             }
-            if found < batch as usize {
-                // The rest of the batch's budget goes to pending flows.
-                let pending_keys: Vec<String> = pending_flow::Entity::find()
-                    .select_only()
-                    .column(pending_flow::Column::FlowHash)
-                    .filter(pending_flow::Column::ExpiresAt.lte(now))
-                    .order_by_asc(pending_flow::Column::ExpiresAt)
-                    .limit(u64::from(batch) - found as u64)
-                    .into_tuple()
-                    .all(&self.db)
-                    .await
-                    .map_err(database)?;
-                found += pending_keys.len();
-                if !pending_keys.is_empty() {
-                    #[expect(
-                        clippy::disallowed_methods,
-                        reason = "pending #543 PR3: several rows: an expired batch by a key list"
-                    )]
-                    let removed = pending_flow::Entity::delete_many()
-                        .filter(pending_flow::Column::FlowHash.is_in(pending_keys))
-                        .filter(pending_flow::Column::ExpiresAt.lte(now))
-                        .exec(&self.db)
-                        .await
-                        .map_err(database)?;
-                    deleted += removed.rows_affected;
-                }
-            }
-            if found < batch as usize {
-                break;
-            }
-            remaining -= batch;
-        }
+            None => 0,
+        };
+        let deleted = login.saturating_add(pending);
         aster_forge_logging::debug!(
             deleted,
             limit = limit.get(),
@@ -745,6 +685,41 @@ impl ExternalAuthFlowStore {
         );
         Ok(deleted)
     }
+}
+
+/// The condition `on` makes of the primary key of the flow table `E`, its one text column
+/// (`state_hash`, `flow_hash`; a `String` key is never a tuple).
+fn by_key<E: EntityTrait>(on: impl Fn(E::Column) -> Expr) -> Condition {
+    E::PrimaryKey::iter()
+        .map(PrimaryKeyToColumn::into_column)
+        .fold(Condition::all(), |condition, key| condition.add(on(key)))
+}
+
+/// Writes the one row of the flow table `E` whose primary key is `key`, if `unconsumed` is still
+/// `NULL`, with what `set` adds: for a step that already holds the row's lock (it locked the row
+/// to decide), so the write takes no lock in another order.
+async fn update_held<E>(
+    db: &impl InTransaction,
+    key: &str,
+    unconsumed: E::Column,
+    set: impl FnOnce(UpdateMany<E>) -> UpdateMany<E>,
+) -> Result<()>
+where
+    E: EntityTrait,
+    E::PrimaryKey: PrimaryKeyTrait<ValueType = String>,
+{
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "#543 one-row exemption: one flow by its full primary key, fenced on consumed_at, under the lock the caller holds"
+    )]
+    let update = E::update_many();
+    set(update)
+        .filter(by_key::<E>(|column| column.eq(key)))
+        .filter(unconsumed.is_null())
+        .exec(db)
+        .await
+        .map_err(database)?;
+    Ok(())
 }
 
 /// Locks the pending flow `flow` of the browser `binding`, reads the clock under that lock, and
