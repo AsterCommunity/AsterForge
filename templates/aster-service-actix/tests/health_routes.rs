@@ -381,7 +381,7 @@ async fn metrics_route_requires_the_configured_scrape_credential() {
         Some(concat!(
             "Basic realm=\"",
             env!("CARGO_PKG_NAME"),
-            " metrics\""
+            " metrics\", charset=\"UTF-8\""
         ))
     );
     assert!(test::read_body(denied).await.is_empty());

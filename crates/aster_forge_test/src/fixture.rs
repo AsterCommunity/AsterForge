@@ -9,8 +9,16 @@
 #![expect(
     clippy::expect_used,
     clippy::panic,
-    clippy::unwrap_used,
     reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+// The Unix private-directory paths unwrap a lock or state file's name, and the tests unwrap; the
+// other platforms' paths don't, so the expectation is Unix's and the tests'.
+#![cfg_attr(
+    any(unix, test),
+    expect(
+        clippy::unwrap_used,
+        reason = "test support: a broken test environment panics with a message (crate docs)"
+    )
 )]
 // TODO(AsterFS): use the shared AsterFS private-state/atomic-publication primitives for both
 // Unix and Windows; retain the cross-process fixture lock and fingerprint protocol here.
