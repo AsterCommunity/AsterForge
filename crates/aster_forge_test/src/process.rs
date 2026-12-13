@@ -11,6 +11,7 @@ use std::io::Read;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+#[cfg(unix)]
 use std::time::{Duration, Instant};
 
 use crate::temp::TestTempDir;
@@ -209,6 +210,7 @@ fn read_log_tail(path: &Path) -> String {
 mod tests {
     use super::{TestProcess, available_loopback_port};
     use std::process::Command;
+    #[cfg(unix)]
     use std::time::Duration;
 
     #[test]
