@@ -143,6 +143,7 @@ impl Sessions {
         )
         .map_err(AccountStoreError::Signing)?;
         let token = BearerToken::generate();
+        let refresh_expires_at = after(now, lifetime.get::<i64>())?;
         session::Entity::insert(session::ActiveModel {
             id: Set(session.as_str().to_owned()),
             account_id: Set(account.id().get()),
@@ -150,7 +151,7 @@ impl Sessions {
             restriction: Set(rows::restriction_name(Restriction::None).to_owned()),
             signed_in_at: Set(now),
             created_at: Set(now),
-            refresh_expires_at: Set(after(now, lifetime.get::<i64>())?),
+            refresh_expires_at: Set(refresh_expires_at),
             revoked_at: Set(None),
             kind: Set(rows::credential_name(SessionCredential::Bearer).to_owned()),
             token_hash: Set(Some(hash_of(token.as_str()))),
@@ -258,12 +259,10 @@ impl Sessions {
                 problem: CorruptValue::Unwritten,
             })?;
         let next = BearerToken::generate();
+        let refresh_expires_at = after(now, lifetime.get::<i64>())?;
         rows::update_locked(&row.id)
             .col_expr(Column::TokenHash, Expr::value(Some(hash_of(next.as_str()))))
-            .col_expr(
-                Column::RefreshExpiresAt,
-                Expr::value(after(now, lifetime.get::<i64>())?),
-            )
+            .col_expr(Column::RefreshExpiresAt, Expr::value(refresh_expires_at))
             .col_expr(Column::RotatedAt, Expr::value(Some(now)))
             .filter(Column::TokenHash.eq(presented.as_str()))
             .exec(&held.auth().transaction())

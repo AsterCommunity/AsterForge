@@ -125,17 +125,18 @@ pub(crate) async fn start(
         token: aster_forge_utils::id::new_short_token(),
     };
     let lifetime = chrono::TimeDelta::from_std(PENDING_SIGN_IN_LIFETIME).unwrap_or_default();
+    let expires_at = now.checked_add_signed(lifetime).ok_or_else(|| {
+        DbError::from(sea_orm::DbErr::Custom(
+            "the pending sign-in's expiry is past chrono's range".to_owned(),
+        ))
+    })?;
     entity::Entity::insert(entity::ActiveModel {
         id: Set(pending.id.clone()),
         token_hash: Set(hash_of(&pending.token)),
         account_id: Set(account.get()),
         session_version: Set(version),
         created_at: Set(now),
-        expires_at: Set(now.checked_add_signed(lifetime).ok_or_else(|| {
-            DbError::from(sea_orm::DbErr::Custom(
-                "the pending sign-in's expiry is past chrono's range".to_owned(),
-            ))
-        })?),
+        expires_at: Set(expires_at),
         opened_by_reset: Set(origin == crate::accounts::lifecycle::SessionOrigin::PasswordReset),
     })
     .exec_without_returning(txn)
