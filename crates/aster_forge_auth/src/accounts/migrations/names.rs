@@ -27,6 +27,9 @@ pub(crate) const MUST_CHANGE_PASSWORD: &str = "must_change_password";
 pub(crate) const SESSION_VERSION: &str = "session_version";
 /// When the account was deleted.
 pub(crate) const DELETED_AT: &str = "deleted_at";
+/// When the account purge of a deleted account finished (`AccountPurge`): `NULL` until then, and
+/// for every live account. The purge's reconcile looks for deleted accounts without it.
+pub(crate) const PURGED_AT: &str = "purged_at";
 /// When the account was created.
 pub(crate) const CREATED_AT: &str = "created_at";
 /// Last change.

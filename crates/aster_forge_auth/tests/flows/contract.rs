@@ -17,6 +17,7 @@ pub(super) fn cases(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
         activation_and_reset(backend).await;
         administration(backend).await;
         deletion_and_password(backend).await;
+        purges(backend).await;
         windows(backend).await;
     })
 }
@@ -107,6 +108,27 @@ fn administration(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
         Box::pin(admin_batch::a_batch_is_applied_in_order(backend)).await;
         Box::pin(admin_batch::a_refused_batch_writes_nothing(backend)).await;
         Box::pin(admin_batch::the_checks_read_the_batch_so_far(backend)).await;
+    })
+}
+
+/// The account purge a deletion queues, and its reconcile.
+fn purges(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
+    Box::pin(async move {
+        Box::pin(purge::the_purge_runs_the_products_batches_until_done(
+            backend,
+        ))
+        .await;
+        Box::pin(purge::a_purge_of_a_live_or_unknown_account_runs_no_batch(
+            backend,
+        ))
+        .await;
+        Box::pin(purge::a_failing_batch_rolls_back_and_is_retried(backend)).await;
+        Box::pin(purge::a_fatal_batch_ends_the_purge_failed(backend)).await;
+        Box::pin(purge::five_retryable_failures_end_the_purge_failed(backend)).await;
+        Box::pin(purge_reconcile::a_failed_purge_is_retried_until_it_finishes(backend)).await;
+        Box::pin(purge_reconcile::a_canceled_purge_is_queued_again(backend)).await;
+        Box::pin(purge_reconcile::a_live_purge_is_not_duplicated(backend)).await;
+        Box::pin(purge_reconcile::the_reconcile_is_bounded(backend)).await;
     })
 }
 

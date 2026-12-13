@@ -43,6 +43,7 @@
 //! [`AccountStore::find_many_in`]: crate::accounts::AccountStore::find_many_in
 
 mod admin;
+mod admission;
 mod email;
 pub(crate) mod entity;
 mod error;
@@ -64,6 +65,7 @@ pub mod test_support;
 mod unactivated;
 
 pub(crate) use admin::Renamed;
+pub(crate) use admission::sign_in_refusal;
 pub(crate) use holds::upkeep::ExpiredHold;
 pub(crate) use lifecycle::AddressWrite;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
@@ -72,9 +74,10 @@ pub(crate) use rows::live_ids;
 pub use error::AccountStoreError;
 pub(crate) use error::Result;
 pub use held::DeletedAdminHeld;
+pub(crate) use held::DeletedLock;
 pub use held::{
-    AccountLock, AdminActor, AdminHeld, Created, DeletedHeld, DeletedLock, Held, HoldsAccount,
-    NewlyCreated, TakenAddress,
+    AccountLock, AdminActor, AdminHeld, Created, DeletedHeld, Held, HoldsAccount, NewlyCreated,
+    TakenAddress,
 };
 #[cfg(feature = "invitations")]
 pub(crate) use invitations::LockedInvitation;
@@ -91,4 +94,4 @@ pub(crate) use model::NewRow;
 pub(crate) use model::RowStanding;
 pub use model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewAccount};
 pub(crate) use store::CreatedRow;
-pub use store::{ACCOUNTS_DOMAIN, AccountStore, Rehash};
+pub use store::{ACCOUNTS_DOMAIN, AccountStore};

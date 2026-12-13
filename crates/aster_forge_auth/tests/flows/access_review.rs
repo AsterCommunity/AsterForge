@@ -4,8 +4,8 @@
 //! finish, writes nothing.
 
 use aster_forge_auth::accounts::AccountStoreError;
-use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
-use aster_forge_auth::credentials::{CredentialAttempt, CredentialOutcome};
+use aster_forge_auth::accounts::lifecycle::{OtherWaysIn, Reason};
+use aster_forge_auth::credentials::{Admission, CredentialAttempt, CredentialOutcome};
 use aster_forge_auth::flows::{AccessReviewFinish, AdminOutcome, PasswordChange, PasswordReset};
 use aster_forge_auth::sessions::{
     AccessReviewProof, Actor, BearerIssue, BearerSessions, IssuedSession, PasswordChangeProof,
@@ -456,6 +456,7 @@ pub(super) async fn two_finishes_of_one_review_finish_once(backend: Backend) {
             world.hooks.clone(),
             policy(PasswordSignIn::Enabled),
             world.mail_wakeup.clone(),
+            world.tasks.clone(),
         );
         waiters.push(Session::of(&finish_db).await.unwrap().expect("not SQLite"));
         tasks.push((finishing, finish_db));
@@ -532,8 +533,13 @@ async fn nothing_finished(world: &World, id: i64, version: u64) {
     assert_eq!(finished(&world.audits().await, id), 0, "nothing audited");
 }
 
-/// The first factor of `id`'s password, as the product's verifier accepts it.
-pub(super) async fn password_factor(world: &World, id: i64, password: &str) -> FirstFactor {
+/// The first factor of `id`'s password once the product's verifier accepted it and admitted the
+/// login, or why the admission refused it (nothing hashed).
+pub(super) async fn password_factor(
+    world: &World,
+    id: i64,
+    password: &str,
+) -> Result<FirstFactor, Reason> {
     let name = format!("user{id}");
     let outcome = world
         .credentials
@@ -555,7 +561,15 @@ pub(super) async fn password_factor(world: &World, id: i64, password: &str) -> F
     let CredentialOutcome::Accepted(credential) = outcome else {
         panic!("the password is right");
     };
-    FirstFactor::password(&credential)
+    match world
+        .credentials
+        .admit(credential, &world.accounts)
+        .await
+        .expect("admitted or refused")
+    {
+        Admission::Admitted(admitted) => Ok(FirstFactor::password(&admitted)),
+        Admission::Refused(reason) => Err(reason),
+    }
 }
 
 /// What `lock_first_factor` decides for `factor`, by name; nothing is written either way (the
@@ -602,7 +616,6 @@ pub(super) async fn no_other_sign_in_while_the_review_is_due(backend: Backend) {
     let others = [
         FirstFactor::passkey(&account, PasskeyVerification::UserVerified),
         FirstFactor::passkey(&account, PasskeyVerification::PresenceOnly),
-        Box::pin(password_factor(&world, 46, RESET_TO)).await,
     ];
     for other in others {
         assert_eq!(
@@ -611,6 +624,11 @@ pub(super) async fn no_other_sign_in_while_the_review_is_due(backend: Backend) {
             "{other:?}"
         );
     }
+    // A password's admission refuses it by the same rule, before any hash.
+    assert_eq!(
+        Box::pin(password_factor(&world, 46, RESET_TO)).await,
+        Err(Reason::AccessReviewInProgress)
+    );
     nothing_finished(&world, 46, 2).await;
     assert_eq!(world.audits().await.len(), audited, "nothing audited");
     assert_eq!(
@@ -627,7 +645,9 @@ pub(super) async fn no_other_sign_in_while_the_review_is_due(backend: Backend) {
     let account = find_account(&world, 46).await;
     let others = [
         FirstFactor::passkey(&account, PasskeyVerification::UserVerified),
-        Box::pin(password_factor(&world, 46, RESET_TO)).await,
+        Box::pin(password_factor(&world, 46, RESET_TO))
+            .await
+            .expect("admitted after the review"),
     ];
     for other in others {
         assert_eq!(
@@ -922,7 +942,9 @@ pub(super) async fn a_temporary_password_ends_the_review(backend: Backend) {
         Box::pin(finish_by(&flows, &sessions, &proof)).await,
         AccessReviewFinish::SignInAgain
     ));
-    let password = Box::pin(password_factor(&world, 51, "temporary one")).await;
+    let password = Box::pin(password_factor(&world, 51, "temporary one"))
+        .await
+        .expect("admitted");
     let signed_in = Box::pin(sign_in_by(&world, &sessions, password))
         .await
         .into_tokens();
@@ -960,10 +982,9 @@ pub(super) async fn a_temporary_password_ends_the_review(backend: Backend) {
     );
     assert_eq!(restriction_of(&sessions, &review.access_token).await, None);
     nothing_finished(&world, 52, 3).await;
-    let password = Box::pin(password_factor(&world, 52, RESET_TO)).await;
     assert_eq!(
-        Box::pin(lock_by(&world, password)).await,
-        "access_review_in_progress",
+        Box::pin(password_factor(&world, 52, RESET_TO)).await,
+        Err(Reason::AccessReviewInProgress),
         "reset again"
     );
     world.db.close().await.expect("close");

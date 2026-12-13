@@ -20,7 +20,7 @@ use super::{AccountFlows, Inner};
 /// How the product's verifier judged a password the account flows check.
 pub(super) enum PasswordCheck {
     /// The account's password.
-    Verified(VerifiedCredential<LoginAccount, LoginIdentifier>),
+    Verified(Account),
     /// Not it (counted by the backoff).
     Wrong,
     /// The verifier's username policy does not parse the account's stored username.
@@ -28,10 +28,9 @@ pub(super) enum PasswordCheck {
     /// The account's bucket backs off.
     Backoff(Duration),
 }
-use crate::accounts::{Account, AccountLock, Held, LoginAccount};
+use crate::accounts::{Account, AccountLock, Held};
 use crate::credentials::{
     CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejectionReason,
-    VerifiedCredential,
 };
 use crate::sign_in::FirstFactor;
 use crate::stage::{NoAccount, Open, Token};
@@ -121,9 +120,8 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// With password sign-in off, a link mailed before still activates with the password, and
     /// the answer is [`Activation::ActivatedSignInAnotherWay`]. The policy is read once, at the
-    /// start. A hash due for a stronger one
-    /// ([`VerifiedCredential::needs_rehash`](crate::credentials::VerifiedCredential::needs_rehash)) is not
-    /// replaced here: the next password sign-in does it. An account whose stored username the
+    /// start. A hash due for a stronger one is not replaced here (the account awaited its
+    /// activation, so no login was admitted): the next password sign-in's admission does it. An account whose stored username the
     /// verifier's policy no longer parses cannot activate: [`Activation::LinkNotValid`], with a
     /// WARN.
     ///
@@ -175,11 +173,11 @@ impl<H: AccountHooks> AccountFlows<H> {
             }
             PasswordCheck::Backoff(retry_after) => return Ok(Activation::Backoff { retry_after }),
         };
-        if verified.account().account().id() != id {
+        if verified.id() != id {
             return Ok(Activation::LinkNotValid);
         }
-        let first_factor = FirstFactor::password(&verified);
-        let version = verified.account().account().session_version();
+        let first_factor = FirstFactor::established(&verified);
+        let version = verified.session_version();
         let activated = with_transaction_retrying(
             &AuthConnection::new(inner.db()),
             &retry,
@@ -245,7 +243,10 @@ impl<H: AccountHooks> Inner<H> {
                 CredentialError::PasswordWork(error) => FlowError::PasswordWork(error),
             })?;
         Ok(match outcome {
-            CredentialOutcome::Accepted(verified) => PasswordCheck::Verified(verified),
+            // Not a login: nothing is admitted, and the hash waits for the next sign-in's admission.
+            CredentialOutcome::Accepted(verified) => {
+                PasswordCheck::Verified(verified.account().account().clone())
+            }
             CredentialOutcome::Rejected(rejection)
                 if matches!(
                     rejection.reason(),

@@ -140,6 +140,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   fields) stays. The auth threat model's §4 now says a link mail's payload holds the link in
   clear until the mail is sent.
 
+- **Forge purges a deleted account's content (`aster_forge_auth`, `aster_forge_tasks`, #706)** —
+  a deletion queues the account purge in its own transaction (`AccountPurge`, kind
+  `com.astercosm.forge.auth.account_purge`, in the product's task queue), so no product writes
+  its own purge task: the lifecycle's deletion transition carries a `Purge::Queue` effect, which
+  the executor applies after the product's hooks. The product registers `flows.account_purge()`
+  on its consumers (`TaskLaneName::MAINTENANCE`) and implements one batch of it,
+  `AccountHooks::purge_deleted_in(txn, &DeletedAccount, &mut Self::PurgeEffects) -> PurgeStep`
+  (`More` or `Done`), with the effects it records for after each batch's commit
+  (`type PurgeEffects: TransactionEffects`, `purge_effects()`; `()` when it has none). Each batch
+  runs in a transaction of its own under the deleted account's lock; a live or unknown account
+  runs no batch. The batch that answers `Done` records the purge as finished (the account row's
+  new `purged_at`, in the unreleased accounts entry) in its own transaction, so the content's last
+  removal and the record commit together. Database and retryable product errors retry by
+  themselves (five attempts); the operator's text carries the product error's source chain. The
+  task is named after its account and targets it (`account:<id>`). The account flows' upkeep
+  reconciles on every run: up to 64 deleted accounts without `purged_at`, in id order, each get a
+  live purge task through the queue's `ensure` (a final failure is retried with `retry_in`), so a
+  purge that failed for good or that an operator canceled (a cancellation only pauses it) is
+  queued again. The task's output is `AccountPurged { batches }`, the last attempt's. Task kind names may be reverse-DNS
+  (`TaskKindName`, segments joined by `.`), so a Forge domain's kinds never collide with a
+  product's.
+
 - **Forge domains ship their upkeep as scheduled tasks (`aster_forge_tasks`, `aster_forge_audit`,
   `aster_forge_mail`, `aster_forge_auth`, #706)** — each domain builds one `ScheduledTask` the
   product registers in its leased group, so no product schedules Forge's cleanups itself:
@@ -2242,8 +2264,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   order (`aster_forge_auth`, #543)** — `ExternalStores::delete_expired_flows` deletes the expired
   login flows, then the pending flows, through `aster_forge_db::retention::delete_in_batches`
   (`lock::KeyOrdered` with `skip_locked` and the recheck `expires_at <= now`): a flow a sign-in
-  step or another cleanup holds is left for the next run instead of waited for. Deleting a provider's identities and an account's identities
-  goes one primary key at a time in key order, so the two never deadlock over the same rows.
+  step or another cleanup holds is left for the next run instead of waited for. Deleting a
+  provider's identities and an account's identities goes one primary key at a time in key order,
+  so the two never deadlock over the same rows.
   Consuming a login or pending flow, extending a pending flow, unlinking an identity and recording
   a sign-in are one-row writes under the lock their step already holds.
 
@@ -2251,6 +2274,44 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   it returns `Unlink::Unlinked` or `Unlink::NotLinked` (unknown, another account's, already
   unlinked) instead of a `bool`; a product answering "not found" for an identity the account does
   not have matches `NotLinked`.
+
+- **A deletion's purge is Forge's (breaking, `aster_forge_auth`, #706)** — `AccountFlows::new`
+  takes the product's `TaskQueue` (where a deletion queues `AccountPurge`), `AccountHooks` gains
+  `type PurgeEffects`, `purge_effects` and `purge_deleted_in`, and `account_deleted_in` no longer
+  queues the product's purge task (it only closes public access). `AccountStore::lock_deleted` and
+  `DeletedLock` are crate-private: the purge is Forge's, and no product locks a deleted account
+  for it any more. `FlowError::Tasks` is
+  the task queue's error when queuing the purge fails. The `accounts` feature now enables
+  `aster_forge_tasks/store`. A product's queued legacy purge rows keep their own kind: Yggdrasil's
+  adoption rewrites `account_purge` to `com.astercosm.forge.auth.account_purge` in its own
+  migration before Forge's task import runs (or drains them first).
+- **An accepted password hands out its account only through the admission, which replaces an
+  outdated hash (breaking, `aster_forge_auth`, #801)** — `CredentialVerifier::admit(accepted,
+  &store)` is the one way from a `VerifiedCredential` to its account; the credential itself is
+  opaque (no `account()`), so a product that skips the admission has no account to use. The
+  store decides first (`LoginStore::refusal`, a `Send` future, with every check the product
+  adds), and a refusal returns `Admission::Refused` with nothing hashed or written, so a refused
+  account's right password costs what a wrong one does. An admitted login whose stored hash is
+  outdated has the password that verified hashed again and stored, fenced on the hash the lookup
+  read (`LoginStore::replace_hash`), then comes back as `Admission::Admitted(Admitted)`; a failed
+  upgrade is logged at WARN (its kind only) and the login is admitted all the same, the next one
+  retrying. The credential keeps the submitted password in `Zeroizing` only when a rehash is
+  due; the product never passes it again. `AccountStore` implements `LoginStore<LoginAccount>`
+  with the locked sign-in's own rule (the lifecycle's `Event::SignIn`), read without the lock:
+  since `find_login_in` finds only accounts that may sign in, the refusal a login meets is
+  `Reason::AccessReviewInProgress`; `lock_first_factor` decides again under the lock. A password
+  first factor comes only from an admitted login: `FirstFactor::password(&Admitted)`.
+  - Removed: `VerifiedCredential::{account, identifier, into_account, needs_rehash}`,
+    `AccountStore::rehash` and `accounts::Rehash`. The password hash runtime's blocking jobs
+    hold their copy of the password in `Zeroizing` (feature `password` now enables `zeroize`).
+  - Adoption: put the product's own checks in a `LoginStore` (wrap `AccountStore` for Forge's
+    accounts; a table of the product's own, such as AsterDrive's `WebDAV` accounts, implements
+    it directly, `replace_hash` as a conditional update on the old hash), then call
+    `verifier.admit(accepted, &store).await?` and use `Admitted::into_account()` or
+    `FirstFactor::password(&admitted)`. Map `Admission::Refused` by its `Reason`:
+    `AccessReviewInProgress` keeps the access review's prompt (finish the review in the reset's
+    session, or reset again), as `SignInLock::AccessReviewInProgress` does; the others answer as
+    a wrong password does. Delete the product's own rehash calls.
 
 - **Forge's write transactions run at `READ COMMITTED` on `MySQL` and `PostgreSQL`, set explicitly
   (breaking, `aster_forge_db`, #799)** — `begin_write`, and so every boundary

@@ -2,9 +2,9 @@
 //! token, and a confirmation in place, each under the account's lock.
 
 use crate::AuthTxn;
-use crate::accounts::lifecycle::{
-    self, Decision, Effects, Event, Live, Reason, SessionOrigin, State,
-};
+#[cfg(doc)]
+use crate::accounts::lifecycle::Event;
+use crate::accounts::lifecycle::{Live, Reason, SessionOrigin};
 use crate::accounts::{AccountStore, AccountStoreError, Held, Result};
 use crate::cookies::CookieIntent;
 use crate::sessions::proof::sealed::Proven as _;
@@ -53,15 +53,7 @@ pub enum ContinuedLock<'t> {
 /// [`AccountStoreError::LifecycleMismatch`] when the lifecycle asks for a fact or writes
 /// something: a sign-in asks for none and writes nothing before its second factor.
 fn refusal_of<S>(held: &Held<'_, S>, origin: SessionOrigin) -> Result<Option<Reason>> {
-    let state = State::Live(Live::of(held.account(), held.locked_at()));
-    let mut event = Event::SignIn { origin };
-    match lifecycle::next(state, &mut event) {
-        Decision::Next(transition) if transition.effects == Effects::default() => Ok(None),
-        Decision::Refused(refusal) if refusal.audits.is_empty() => Ok(Some(refusal.reason)),
-        Decision::Next(_) | Decision::Refused(_) | Decision::Need(_) => {
-            Err(AccountStoreError::LifecycleMismatch)
-        }
-    }
+    crate::accounts::sign_in_refusal(Live::of(held.account(), held.locked_at()), origin)
 }
 
 /// What [`AccountStore::reverify`](crate::accounts::AccountStore::reverify) decided.

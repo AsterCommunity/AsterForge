@@ -46,6 +46,7 @@ const COLUMNS: &[&str] = &[
     names::SESSION_VERSION,
     names::REGISTRATION_EXPIRES_AT,
     names::DELETED_AT,
+    names::PURGED_AT,
     names::CREATED_AT,
     names::UPDATED_AT,
 ];

@@ -12,10 +12,11 @@ use super::hooks::{
     AccountHooks, AddressNotice, AuditedAccount, FlowAudit, FlowMail, MailFlow, NoticeMail,
 };
 use super::policy::purpose;
+use super::purge::AccountPurge;
 
 use crate::accounts::lifecycle::{
     AccountEvent, AdminAction, Allowances, DeletedName, Effects, End, FactorRemoval, Hook, Links,
-    Live, MailedLink, Notice, Purpose, Refusal, Sessions, State, Transition,
+    Live, MailedLink, Notice, Purge, Purpose, Refusal, Sessions, State, Transition,
 };
 use crate::accounts::{
     AccountStore, AddressWrite, AdminActor, DeletedAccount, DeletedAdminHeld, Held, NewAccount,
@@ -217,6 +218,11 @@ impl<H: AccountHooks> Inner<H> {
             let expected = run.state;
             for hook in &effects.hooks {
                 self.hook_in(&identity, *hook).await?;
+            }
+            if effects.purge == Purge::Queue {
+                let purge = AccountPurge::<H>::task(identity.account().id());
+                let txn = identity.auth().transaction();
+                let _queued = self.tasks.enqueue_in(&txn, purge).await?;
             }
             let mut mailed = false;
             if !effects.audits.is_empty() {

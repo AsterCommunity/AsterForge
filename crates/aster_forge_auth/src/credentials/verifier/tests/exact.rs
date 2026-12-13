@@ -193,13 +193,15 @@ async fn exact_identifiers_are_accepted_as_submitted_and_matched_byte_exactly() 
         else {
             panic!("{identifier}");
         };
-        assert_eq!(verified.account().id, id);
-        assert_eq!(verified.identifier().login_key(), identifier);
-        assert_eq!(verified.identifier().namespace(), &WEBDAV);
         assert_eq!(
             format!("{verified:?}"),
             "VerifiedCredential { account: \"<redacted>\", identifier: \"<redacted>\", needs_rehash: false }"
         );
+        let (admitted, hashes) = admit_counting(&surfaces.webdav, verified).await;
+        assert_eq!(admitted.account().id, id);
+        assert_eq!(admitted.identifier().login_key(), identifier);
+        assert_eq!(admitted.identifier().namespace(), &WEBDAV);
+        assert_eq!(hashes, 0, "a current hash");
     }
     assert_eq!(surfaces.looked_up(), ["My.Dav", "dav@host"]);
 
@@ -341,7 +343,8 @@ async fn exact_backoff_and_rehash_follow_the_login_flow() {
     else {
         panic!("accepted below the threshold");
     };
-    assert!(accepted.needs_rehash(), "stored with m=8, policy m=16");
+    let (_, hashes) = admit_counting(&surfaces.webdav, accepted).await;
+    assert_eq!(hashes, 1, "stored with m=8, policy m=16");
     // The acceptance reset the bucket: two more failures stay below the threshold.
     for _ in 0..2 {
         assert_eq!(

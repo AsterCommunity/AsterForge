@@ -16,7 +16,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{
     ColumnTrait as _, Condition, ConnectionTrait, EntityTrait as _, QueryFilter as _,
-    QuerySelect as _, QueryTrait as _, Select, Set,
+    QueryOrder as _, QuerySelect as _, QueryTrait as _, Select, Set,
 };
 
 use super::error::{AccountStoreError, Result};
@@ -224,6 +224,30 @@ pub(crate) async fn lock_deleted(
     Ok(Some((row.into_row().try_into()?, now)))
 }
 
+/// Up to `limit` deleted accounts whose purge has not finished (no `purged_at`), with ids above
+/// `after`, in id order: what the purge's reconcile looks at.
+pub(crate) async fn unpurged(
+    db: &impl ConnectionTrait,
+    after: Option<AccountId>,
+    limit: u64,
+) -> Result<Vec<AccountId>> {
+    let mut select = Entity::find()
+        .select_only()
+        .column(Column::Id)
+        .filter(Column::DeletedAt.is_not_null())
+        .filter(Column::PurgedAt.is_null());
+    if let Some(after) = after {
+        select = select.filter(Column::Id.gt(after.get()));
+    }
+    let ids: Vec<i64> = select
+        .order_by_asc(Column::Id)
+        .limit(limit)
+        .into_tuple()
+        .all(db)
+        .await?;
+    Ok(ids.into_iter().map(AccountId::new).collect())
+}
+
 /// What [`insert`] did.
 pub(super) enum Insert {
     /// The new row, locked, and the clock read after the insert.
@@ -302,6 +326,7 @@ fn new_row(
         must_change_password: Set(new.must_change_password),
         session_version: Set(1),
         deleted_at: Set(None),
+        purged_at: Set(None),
         created_at: Set(DateTime::UNIX_EPOCH),
         updated_at: Set(DateTime::UNIX_EPOCH),
         registration_expires_at: Set(registration_ends),

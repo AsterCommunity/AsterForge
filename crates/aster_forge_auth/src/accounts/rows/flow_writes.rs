@@ -91,6 +91,22 @@ pub(in crate::accounts) async fn release_name(
     Ok(written == 1)
 }
 
+/// Records that the account purge of the deleted account `id`, which the transaction holds,
+/// finished at `now`, in the transaction of its last batch.
+pub(in crate::accounts) async fn mark_purged(
+    txn: &impl InTransaction,
+    id: AccountId,
+    now: DateTime<Utc>,
+) -> Result<()> {
+    KeyOrdered::rows(Entity::find_by_id(id.get()))
+        .recheck(sea_orm::Condition::all().add(Column::DeletedAt.is_not_null()))
+        .update(txn, |update| {
+            update.col_expr(Column::PurgedAt, Expr::value(now))
+        })
+        .await?;
+    Ok(())
+}
+
 /// Deletes every session and pending sign-in of the account `id`, which the transaction holds:
 /// a deleted account has none (their rows would otherwise stay, keyed to it, until the cleanup).
 pub(in crate::accounts) async fn delete_sessions(

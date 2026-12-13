@@ -61,6 +61,7 @@ fn row(account: &ImportedAccount) -> ActiveModel {
         must_change_password: Set(account.must_change_password),
         session_version: Set(account.session_version),
         deleted_at: Set(None),
+        purged_at: Set(None),
         created_at: Set(account.created_at),
         updated_at: Set(account.updated_at),
         // An imported account is never removed for not activating (47, 2026-12-10): a legacy

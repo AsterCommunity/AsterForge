@@ -24,6 +24,7 @@ table def "must_change_password" "boolean" NOT NULL
 table def "password_hash" "varchar" ( 255 )
 table def "pending_email" "varchar" ( 254 )
 table def "public_id" "varchar" ( 36 ) NOT NULL
+table def "purged_at" "timestamp_with_timezone_text"
 table def "registration_expires_at" "timestamp_with_timezone_text"
 table def "session_version" "integer" NOT NULL
 table def "status" "varchar" ( 16 ) NOT NULL

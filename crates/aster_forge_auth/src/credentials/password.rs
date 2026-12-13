@@ -4,6 +4,7 @@ use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerification, hash_password, verify_password,
 };
 use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
 
 use aster_forge_crypto::CryptoError;
 
@@ -125,7 +126,8 @@ impl PasswordHashRuntime {
     /// Returns an error when the worker is closed, fails, or cannot hash the input.
     pub async fn hash_password(&self, password: &str) -> Result<PasswordHash> {
         let permit = self.acquire().await?;
-        let password = password.to_owned();
+        // The copy the blocking job owns is wiped when it ends.
+        let password = Zeroizing::new(password.to_owned());
         let policy = self.policy;
 
         tokio::task::spawn_blocking(move || {
@@ -203,7 +205,8 @@ impl PasswordHashRuntime {
         dummy_hash: &str,
     ) -> Result<StoredHashCheck> {
         let permit = self.acquire().await?;
-        let password = password.to_owned();
+        // The copy the blocking job owns is wiped when it ends.
+        let password = Zeroizing::new(password.to_owned());
         let stored_hash = stored_hash.map(str::to_owned);
         let dummy_hash = dummy_hash.to_owned();
         let policy = self.policy;
@@ -228,7 +231,8 @@ impl PasswordHashRuntime {
         stored_hash: &str,
         permit: tokio::sync::OwnedSemaphorePermit,
     ) -> Result<PasswordHashVerification> {
-        let password = password.to_owned();
+        // The copy the blocking job owns is wiped when it ends.
+        let password = Zeroizing::new(password.to_owned());
         let stored_hash = stored_hash.to_owned();
         let policy = self.policy;
 

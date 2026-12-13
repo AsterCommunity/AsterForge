@@ -47,6 +47,8 @@ pub(super) struct Model {
     pub(super) registration_expires_at: Option<DateTimeUtc>,
     /// When the account was deleted; `None` while it is live.
     pub(super) deleted_at: Option<DateTimeUtc>,
+    /// When the account purge finished; `None` until then, and while the account is live.
+    pub(super) purged_at: Option<DateTimeUtc>,
     /// When the account was created.
     pub(super) created_at: DateTimeUtc,
     /// Last change, rehashes aside.
