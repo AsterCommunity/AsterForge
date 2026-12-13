@@ -2,7 +2,7 @@
 //! them ([`AccountFlows::email_codes_in`], for `MfaStore::second_factor_in`), and mailing one
 //! ([`AccountFlows::send_email_code_in`]).
 
-use crate::accounts::lifecycle::AccountEvent;
+use crate::accounts::lifecycle::{self, AccountEvent, Event, Live, State};
 use std::time::Duration;
 
 use aster_forge_validation::email::NormalizedEmail;
@@ -15,11 +15,12 @@ use super::hooks::{AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
 use super::policy::EMAIL_CODE;
 use crate::Precedes;
 use crate::accounts::{Account, AccountStoreError, EmailStanding};
-use crate::sign_in::{Continued, EmailCodes, PendingSignIn, SignInPurpose};
+use crate::sign_in::{Continued, EmailCodes, Offered, PendingSignIn, SignInPurpose};
 use crate::stage::{Cooldown, Flow, Mfa, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, VerificationSubject, VerificationTarget,
 };
+use aster_forge_audit::AuditLogCreate;
 
 /// What [`AccountFlows::send_email_code_in`] did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,8 +58,14 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// step always runs with the product's answer: a product without email codes returns `false`
     /// from the hook.
     ///
+    /// Offered for an account whose address is assumed, it carries the audit of the proof an
+    /// accepted code makes ([`Event::ProveByEmailCode`], [`AccountEvent::ProvenByEmailCode`]),
+    /// composed now by [`AccountHooks::flow_audit`] with `context` from the account as locked
+    /// here (its address still assumed), and written, dated by the audit store, only when a code
+    /// passes the step and proves the address.
+    ///
     /// ```ignore
-    /// let email_codes = flows.email_codes_in(&pending).await?;
+    /// let email_codes = flows.email_codes_in(&pending, &context).await?;
     /// let decision = mfa
     ///     .second_factor_in(pending, input, &budget, &email_codes)
     ///     .await?;
@@ -66,23 +73,51 @@ impl<H: AccountHooks> AccountFlows<H> {
     ///
     /// # Errors
     ///
-    /// [`FlowError::Hook`] when the hook failed; return it so the transaction rolls back.
+    /// [`FlowError::Hook`] when a hook failed, [`FlowError::DeliveryKey`] when the proof's audit
+    /// key could not be made; return it so the transaction rolls back.
     pub async fn email_codes_in<S: Precedes<Mfa>, P: SignInPurpose>(
         &self,
         pending: &PendingSignIn<'_, S, P>,
+        context: &H::Context,
     ) -> Result<EmailCodes<'_>, FlowError<H::Error>> {
-        let (account, sign_in) = (pending.account().id(), pending.id());
+        let (id, sign_in) = (pending.account().id(), pending.id());
         if !PendingSignIn::<'_, S, P>::takes_email_codes()
             || !self.has_email_codes_in(pending).await?
         {
-            return Ok(EmailCodes::not_offered(account, sign_in));
+            return Ok(EmailCodes::not_offered(id, sign_in));
         }
         let inner = &self.inner;
+        let account = pending.account();
+        let state = State::Live(Live::of(account, pending.locked_at()));
+        let proof = if lifecycle::preview(state, &Event::ProveByEmailCode) {
+            let key = fresh_key(AccountEvent::ProvenByEmailCode.as_str())?;
+            let audit = FlowAudit {
+                event: AccountEvent::ProvenByEmailCode,
+                account: AuditedAccount::Live(account),
+                actor: None,
+                mailing: None,
+                key: &key,
+            };
+            inner
+                .hooks
+                .flow_audit(&audit, context)
+                .map_err(FlowError::Hook)?
+                .map(|row| AuditLogCreate {
+                    idempotency_key: key.clone(),
+                    ..row
+                })
+        } else {
+            None
+        };
         Ok(EmailCodes::offer(
-            account,
+            id,
             sign_in,
-            &inner.tokens,
-            &inner.accounts,
+            Offered {
+                tokens: &inner.tokens,
+                accounts: &inner.accounts,
+                audit: &inner.audit,
+                proof,
+            },
         ))
     }
 

@@ -10,10 +10,9 @@ use aster_forge_db::transaction::{Attempt, with_transaction_retrying};
 use aster_forge_utils::net::ClientAddress;
 use aster_forge_validation::identity::login::LoginIdentifier;
 
-use super::deliver::fresh_key;
 use super::error::FlowError;
 use super::execute::Executed;
-use super::hooks::{AccountHooks, AuditedAccount, FlowAudit, MailFlow};
+use super::hooks::{AccountHooks, MailFlow};
 use super::policy::{PasswordSignIn, purpose};
 use super::{AccountFlows, Inner};
 
@@ -28,12 +27,12 @@ pub(super) enum PasswordCheck {
     /// The account's bucket backs off.
     Backoff(Duration),
 }
-use crate::accounts::{Account, AccountLock, Held};
+use crate::accounts::{Account, AccountLock};
 use crate::credentials::{
     CredentialAttempt, CredentialError, CredentialOutcome, CredentialRejectionReason,
 };
 use crate::sign_in::FirstFactor;
-use crate::stage::{NoAccount, Open, Token};
+use crate::stage::{NoAccount, Open};
 use crate::verification::{FoundLink, LinkSecret};
 use crate::{AuthConnection, AuthTxn, SessionVersion};
 
@@ -116,7 +115,9 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// consumed and the activation recorded. A
     /// refused link is recorded ([`AccountEvent::ActivationRefused`]) with nothing else written,
     /// and a wrong password on a live link too ([`AccountEvent::ActivationFailed`], in a short
-    /// transaction of its own under the account's lock).
+    /// transaction of its own under the account's lock), only while the account would take the
+    /// activation by that link: active, awaiting it with no window or one still running, the link
+    /// to its own address (the confirmation's rule); nothing otherwise.
     ///
     /// With password sign-in off, a link mailed before still activates with the password, and
     /// the answer is [`Activation::ActivatedSignInAnotherWay`]. The policy is read once, at the
@@ -160,7 +161,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let verified = match inner.verify(&account, password, source).await? {
             PasswordCheck::Verified(verified) => verified,
             PasswordCheck::Wrong => {
-                inner.record_failed(id, context, &retry).await?;
+                inner.record_failed(&found, context, &retry).await?;
                 return Ok(Activation::WrongPassword);
             }
             PasswordCheck::Unparsable => {
@@ -323,14 +324,18 @@ impl<H: AccountHooks> Inner<H> {
         }
     }
 
-    /// Records a wrong password on a live activation link, in a transaction of its own under the
-    /// account's lock (nothing when the account is gone).
+    /// Records a wrong password on the live activation link `found`, in a transaction of its own
+    /// under the account's lock: [`Event::FailActivation`] decided and executed, so only while
+    /// the account would take that activation (nothing when it is gone, or would refuse it).
     async fn record_failed(
         &self,
-        id: crate::AccountId,
+        found: &FoundLink,
         context: &H::Context,
         retry: &RetryConfig,
     ) -> Result<(), FlowError<H::Error>> {
+        let Some(id) = found.subject().account() else {
+            return Ok(());
+        };
         with_transaction_retrying(
             &AuthConnection::new(self.db()),
             retry,
@@ -339,42 +344,31 @@ impl<H: AccountHooks> Inner<H> {
                     let AccountLock::Held(held) = self.accounts.lock(txn, id).await? else {
                         return Ok(());
                     };
-                    let account = held.account().clone();
-                    let token: Held<'_, Token> = held.advance();
-                    self.record_event_in(
-                        token.auth(),
-                        &account,
-                        AccountEvent::ActivationFailed,
-                        context,
-                    )
-                    .await
+                    let account = held.account();
+                    let state = State::Live(Live::of(account, held.locked_at()));
+                    let mut event = Event::FailActivation {
+                        address_matches: found
+                            .target()
+                            .is_some_and(|target| target.value() == account.email()),
+                    };
+                    let transition = match lifecycle::next(state, &mut event) {
+                        Decision::Next(transition) => transition,
+                        Decision::Refused(_) => return Ok(()),
+                        Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
+                    };
+                    match self
+                        .execute_in(held, None, transition, Some(context))
+                        .await?
+                    {
+                        Executed::Kept { .. } => Ok(()),
+                        Executed::Deleted(_)
+                        | Executed::Removed
+                        | Executed::Gone
+                        | Executed::LinkGone => Err(FlowError::LifecycleMismatch),
+                    }
                 })
             },
             |error: &FlowError<H::Error>| error.is_retryable(|hook| self.hooks.is_retryable(hook)),
-        )
-        .await
-    }
-
-    /// Writes the audit row of `event` for `account`, composed by the product
-    /// ([`AccountHooks::flow_audit`]), in `txn` under the event's own key.
-    pub(super) async fn record_event_in<S>(
-        &self,
-        txn: &AuthTxn<'_, S>,
-        account: &Account,
-        event: AccountEvent,
-        context: &H::Context,
-    ) -> Result<(), FlowError<H::Error>> {
-        let key = fresh_key(event.as_str())?;
-        self.audit_in(
-            txn,
-            &FlowAudit {
-                event,
-                account: AuditedAccount::Live(account),
-                actor: None,
-                mailing: None,
-                key: &key,
-            },
-            context,
         )
         .await
     }

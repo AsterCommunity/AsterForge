@@ -168,7 +168,9 @@ pub(super) async fn the_activation_clears_the_allowance(backend: Backend) {
 }
 
 /// A live link is refused, recorded and nothing else written, when the account is disabled, has
-/// another address, is no longer awaiting activation, or the product does not admit it.
+/// another address, is no longer awaiting activation, or the product does not admit it; a wrong
+/// password on it then records nothing (47, #676 B2 Q1: only an activation the account would take
+/// records its wrong passwords).
 pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -195,6 +197,11 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
         registered(&world, name).await;
         let link = last_link(&world, &format!("{name}@example.com")).await;
         world.db.execute_sql(change).await.expect("change");
+        let wrong = confirm(&flows, &link, "wrong password").await;
+        assert!(
+            matches!(wrong, Activation::WrongPassword | Activation::LinkNotValid),
+            "{name}: {wrong:?}"
+        );
         assert!(
             matches!(
                 confirm(&flows, &link, PASSWORD).await,
@@ -203,6 +210,14 @@ pub(super) async fn a_live_link_is_refused_for_a_changed_account(backend: Backen
             "{name}: refused"
         );
     }
+    assert!(
+        !world
+            .audits()
+            .await
+            .iter()
+            .any(|(event, _, _)| *event == AccountEvent::ActivationFailed),
+        "no wrong password recorded for an activation the account refuses"
+    );
     registered(&world, "gina").await;
     let gina = last_link(&world, "gina@example.com").await;
     let gina_id = find(&world, "gina").await.expect("gina").id();

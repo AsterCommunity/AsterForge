@@ -120,7 +120,7 @@ pub struct Effects<'a> {
     /// Links and codes of the account end, in order, after the spent one.
     pub links: Vec<Links>,
     /// The product's hooks, in order.
-    pub hooks: Vec<Hook>,
+    pub hooks: Vec<Hook<'a>>,
     /// Whether the account purge is queued, after the product's hooks.
     pub purge: Purge,
     /// Audit entries, each with its notice, in order.
@@ -252,8 +252,8 @@ pub enum Links {
 }
 
 /// A product hook.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Hook {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Hook<'a> {
     /// `remove_credentials_in`: what gives access without a sign-in.
     RemoveCredentials,
     /// `account_deleted_in`.
@@ -261,6 +261,12 @@ pub enum Hook {
     /// `account_recovered_in`: the product's own pending changes go, told what the reset did with
     /// its credentials.
     AccountRecovered(ResetCredentials),
+    /// `account_created_in`: an external provider created the account; the product writes its
+    /// profile row, with the provider's display name if it reported one (feature `external`).
+    AccountCreated {
+        /// The provider's display name.
+        display_name: Option<&'a str>,
+    },
 }
 
 /// What a password reset does with what gives access without a sign-in.
@@ -344,6 +350,29 @@ impl Effects<'_> {
             && self.links.is_empty()
             && self.hooks.is_empty()
             && self.purge == Purge::NotQueued
+            && self.end == End::Keep
+    }
+
+    /// Whether every effect applies at whatever stage the account is held at: the row's writes
+    /// (not the insert, which gives the lock), the product's hooks (not
+    /// [`Hook::RemoveCredentials`], whose removal of the external identities takes the identity
+    /// stage), and audits without a notice (whose outbox wake-up only a full run reports); no
+    /// session, second factor, allowance, link, purge or end of the row. The check of the executor's `execute_at`, before it writes
+    /// anything, and of the email-code proof, which has no executor.
+    #[must_use]
+    pub(crate) fn stay_at_stage(&self) -> bool {
+        !self
+            .writes
+            .iter()
+            .any(|write| matches!(write, Write::Create { .. }))
+            && self.sessions.is_none()
+            && self.second_factors == FactorRemoval::Keep
+            && self.allowances == Allowances::Keep
+            && self.spend_link.is_none()
+            && self.links.is_empty()
+            && !self.hooks.contains(&Hook::RemoveCredentials)
+            && self.purge == Purge::NotQueued
+            && self.audits.iter().all(|audit| audit.notice.is_none())
             && self.end == End::Keep
     }
 }

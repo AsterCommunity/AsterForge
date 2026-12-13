@@ -21,6 +21,8 @@ const EVENTS: &[AccountEvent] = &[
     AccountEvent::EmailChangeRefused,
     #[cfg(feature = "mfa")]
     AccountEvent::EmailCodeSent,
+    #[cfg(feature = "mfa")]
+    AccountEvent::ProvenByEmailCode,
     #[cfg(feature = "external")]
     AccountEvent::CreatedThroughProvider,
     #[cfg(feature = "external")]

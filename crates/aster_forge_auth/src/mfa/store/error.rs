@@ -99,6 +99,31 @@ pub enum EmailCodeError {
     /// Proving the address failed.
     #[error("the address could not be marked proven")]
     Accounts(#[source] crate::accounts::AccountStoreError),
+    /// Writing the proof's audit entry failed otherwise than in the database.
+    #[error("the address proof could not be audited")]
+    Audit(#[source] aster_forge_audit::AuditLogStoreError),
+    /// The proof's audit key was taken already: a product bug, or a retry that reused the
+    /// `EmailCodes` of an attempt that wrote it. Roll back.
+    #[error("the address proof's audit key is taken")]
+    KeyTaken,
+    /// The account lifecycle's decision on the proof is not one this step applies: a Forge bug.
+    /// Nothing was written that the rollback keeps.
+    #[error("the address proof does not match the account lifecycle")]
+    LifecycleMismatch,
+}
+
+impl From<aster_forge_audit::AuditLogStoreError> for MfaStoreError {
+    fn from(error: aster_forge_audit::AuditLogStoreError) -> Self {
+        match error {
+            aster_forge_audit::AuditLogStoreError::Database(error) => Self::Database(error),
+            other @ (aster_forge_audit::AuditLogStoreError::InvalidEntry { .. }
+            | aster_forge_audit::AuditLogStoreError::IdempotencyConflict
+            | aster_forge_audit::AuditLogStoreError::Clock(_)
+            | aster_forge_audit::AuditLogStoreError::AfterInsert(_)) => {
+                Self::EmailCode(EmailCodeError::Audit(other))
+            }
+        }
+    }
 }
 
 impl From<crate::verification::VerificationStoreError> for MfaStoreError {

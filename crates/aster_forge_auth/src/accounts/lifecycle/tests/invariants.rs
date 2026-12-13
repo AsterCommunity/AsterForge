@@ -22,6 +22,10 @@ pub(super) fn transition_invariants(
         }
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => return acceptance_invariants(state, transition, context),
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider { .. } => {
+            return provider_creation_invariants(state, event, transition, context);
+        }
         _ => {}
     }
     // No other event makes an account live from none, none makes a deleted one live, and only a
@@ -73,6 +77,13 @@ pub(super) fn transition_invariants(
     let (State::Live(before), State::Live(after)) = (state, transition.state) else {
         return;
     };
+    #[cfg(any(feature = "external", feature = "mfa"))]
+    if let Some(proved) = proof_of(event) {
+        return proof_invariants(proved, before, after, effects, context);
+    }
+    if let Event::FailActivation { address_matches } = *event {
+        return failed_activation_invariants(address_matches, before, after, effects, context);
+    }
     if let Event::RequestEmailChange { .. }
     | Event::CancelEmailChange
     | Event::ConfirmEmailChange { .. } = event
@@ -171,9 +182,10 @@ fn email_change_invariants(
             admitted,
         } => {
             // The own address, proven already, is nothing to ask for; else only what the
-            // product admits.
+            // product admits. Applied after the allowance, at that stage (`execute_at`).
             assert!(!own || before.standing != Standing::Proven, "{}", context());
             assert_eq!(admitted, Some(Permission::Allowed), "{}", context());
+            assert!(effects.stay_at_stage(), "{}", context());
             (
                 Live {
                     email_change: EmailChange::Pending,
@@ -251,6 +263,151 @@ fn email_change_invariants(
     };
     assert_eq!(after, expected_after, "{}", context());
     assert_eq!(*effects, expected_effects, "{}", context());
+}
+
+/// The audit of a proof of the address by `event` (a provider's claims, an email code); `None`
+/// for any other event.
+#[cfg(any(feature = "external", feature = "mfa"))]
+fn proof_of(event: &Event<'_>) -> Option<AccountEvent> {
+    match event {
+        #[cfg(feature = "external")]
+        Event::ProveThroughProvider => Some(AccountEvent::ProvenThroughProvider),
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode => Some(AccountEvent::ProvenByEmailCode),
+        _ => None,
+    }
+}
+
+/// A proof by a provider's claims proves any address not proven yet; one by an email code only
+/// an assumed one (the codes go to no other unproven address). Then the address is proven,
+/// nothing else changes, and the proof is audited; every effect stays at the stage the flow
+/// holds the account at (`execute_at`, the email-code step).
+#[cfg(any(feature = "external", feature = "mfa"))]
+fn proof_invariants(
+    proved: AccountEvent,
+    before: Live,
+    after: Live,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    #[cfg(feature = "mfa")]
+    if proved == AccountEvent::ProvenByEmailCode {
+        assert_eq!(before.standing, Standing::Assumed, "{}", context());
+    }
+    assert_ne!(before.standing, Standing::Proven, "{}", context());
+    assert_eq!(
+        after,
+        Live {
+            standing: Standing::Proven,
+            ..before
+        },
+        "{}",
+        context()
+    );
+    assert_eq!(
+        *effects,
+        Effects {
+            writes: vec![Write::Prove],
+            audits: vec![Audit::of(proved)],
+            ..Effects::default()
+        },
+        "{}",
+        context()
+    );
+    assert!(effects.stay_at_stage(), "{}", context());
+}
+
+/// An external provider's creation: from no account only, password sign-in on or off alike (the
+/// event has no such fact), to an active account without a password, proven when the provider is
+/// authoritative for the address and assumed otherwise, nothing pending; the insert (assumed, as
+/// every insert), the proof for a proven one, the product's profile row with the provider's
+/// display name, the creation's audit; after the insert, every effect stays at the account stage
+/// (`execute_at`).
+#[cfg(feature = "external")]
+fn provider_creation_invariants(
+    state: State,
+    event: &Event<'_>,
+    transition: &Transition<'_>,
+    context: &dyn Fn() -> String,
+) {
+    let Event::CreateThroughProvider {
+        authoritative,
+        display_name,
+    } = *event
+    else {
+        unreachable!("not a provider's creation: {}", context());
+    };
+    assert_eq!(state, State::Absent, "{}", context());
+    let standing = if authoritative {
+        Standing::Proven
+    } else {
+        Standing::Assumed
+    };
+    assert_eq!(
+        transition.state,
+        State::Live(Live {
+            status: AccountStatus::Active,
+            standing,
+            password: Password::None,
+            email_change: EmailChange::None,
+            access_review: AccessReview::Done,
+        }),
+        "{}",
+        context()
+    );
+    let mut writes = vec![Write::Create {
+        standing: Standing::Assumed,
+        must_change_password: false,
+    }];
+    if authoritative {
+        writes.push(Write::Prove);
+    }
+    assert_eq!(
+        transition.effects,
+        Effects {
+            writes,
+            hooks: vec![Hook::AccountCreated { display_name }],
+            audits: vec![Audit::of(AccountEvent::CreatedThroughProvider)],
+            ..Effects::default()
+        },
+        "{}",
+        context()
+    );
+    let mut rest = transition.effects.clone();
+    rest.writes.remove(0);
+    assert!(rest.stay_at_stage(), "{}", context());
+}
+
+/// A wrong password on an activation link is recorded only while the account would take that
+/// activation (a confirmation's rule: active, awaiting it with no window or one still running,
+/// the link to its own address), and nothing but the record is written.
+fn failed_activation_invariants(
+    address_matches: bool,
+    before: Live,
+    after: Live,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    assert!(address_matches, "{}", context());
+    assert_eq!(before.status, AccountStatus::Active, "{}", context());
+    assert!(
+        matches!(
+            before.standing,
+            Standing::AwaitingActivation(Window::Open | Window::None)
+        ),
+        "{}",
+        context()
+    );
+    assert_eq!(after, before, "{}", context());
+    assert_eq!(
+        *effects,
+        Effects {
+            audits: vec![Audit::of(AccountEvent::ActivationFailed)],
+            ..Effects::default()
+        },
+        "{}",
+        context()
+    );
 }
 
 /// An event that comes by a mailed link: a reset or an activation.

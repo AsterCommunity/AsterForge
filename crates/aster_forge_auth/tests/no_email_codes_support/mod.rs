@@ -285,7 +285,7 @@ pub async fn second_factor_in<
     input: P::Input<'_>,
     budget: &SecondFactorBudget,
 ) -> Result<SignInDecision<'t, P>, MfaStoreError> {
-    let email_codes = match flows.email_codes_in(&pending).await {
+    let email_codes = match flows.email_codes_in(&pending, &()).await {
         Ok(email_codes) => email_codes,
         Err(FlowError::Hook(never)) => match never {},
         Err(error) => panic!("email codes: {error}"),

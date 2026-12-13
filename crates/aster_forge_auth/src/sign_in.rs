@@ -37,7 +37,7 @@
 //! // (`pending.auth().transaction()`), and whether email codes are a second factor of the account
 //! // (the product's hook answers; `false` without email codes). Forge moves the lock order on
 //! // itself: the product passes the sign-in as it holds it.
-//! let email_codes = flows.email_codes_in(&pending).await?;
+//! let email_codes = flows.email_codes_in(&pending, &context).await?;
 //! let signed_in = match mfa.second_factor_in(pending, input, &budget, &email_codes).await? {
 //!     SignInDecision::Completed(signed_in) => signed_in,
 //!     // A pending sign-in started: send its token in a `__Host-` cookie and ask for the code.
@@ -62,7 +62,7 @@
 //!     return Ok(SignIn::Again);
 //! };
 //! let return_path = read_sign_in_extras(&pending.auth().transaction(), pending.pending_id()).await?;
-//! let email_codes = flows.email_codes_in(&pending).await?;
+//! let email_codes = flows.email_codes_in(&pending, &context).await?;
 //! let decision = mfa
 //!     .second_factor_in(pending, SecondFactorInput::Totp(&code), &budget, &email_codes)
 //!     .await?;
@@ -94,6 +94,8 @@ mod tests;
 use crate::sessions::SignedIn;
 #[cfg(feature = "mfa")]
 pub use email_codes::EmailCodes;
+#[cfg(feature = "mfa")]
+pub(crate) use email_codes::Offered;
 pub use factors::{FirstFactor, PasskeyVerification};
 pub use lock::{ContinuedLock, ReverifyLock, SignInLock};
 #[cfg(feature = "mfa")]

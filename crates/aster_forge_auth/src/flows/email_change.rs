@@ -5,7 +5,7 @@
 
 use crate::accounts::lifecycle::{
     self, AccountEvent, AddressCheck, Decision, Effects, Event, Live, MailedLink, Need, Permission,
-    Reason, State, Transition, Write,
+    Reason, State, Transition,
 };
 use std::time::Duration;
 
@@ -21,7 +21,6 @@ use super::hooks::{
 };
 use super::policy::{FlowPolicy, purpose};
 use super::{AccountFlows, Inner};
-use crate::accounts::{Account, AddressWrite};
 use crate::sessions::{HeldSession, Recency, SessionLock, SessionProof};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
@@ -159,11 +158,6 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// address, unproven, gets a link to itself. Audited
     /// ([`AccountEvent::EmailChangeRequested`]). Nothing pending holds the address: another
     /// account may still take it until the change is confirmed.
-    ///
-    /// The account lifecycle decides it ([`Event::RequestEmailChange`]): the refusals, and the
-    /// pending address as the decision's one write. That write is the one the flow applies itself,
-    /// not the executor, through the executor's own write path: the account's allowance is a
-    /// cooldown-stage write that must come before it, so a used-up allowance writes nothing.
     ///
     /// # Errors
     ///
@@ -415,7 +409,7 @@ impl<H: AccountHooks> Inner<H> {
             }
         };
         let pending = match decision {
-            Decision::Next(transition) => pending_write(transition)?,
+            Decision::Next(transition) => transition,
             Decision::Refused(refusal) if refusal.reason == Reason::NothingToDo => {
                 return Ok(EmailChangeRequest::SameAddress);
             }
@@ -467,12 +461,8 @@ impl<H: AccountHooks> Inner<H> {
             Err(retry_after) => return Ok(EmailChangeRequest::Limited { retry_after }),
         };
         let mut linking = cooling.advance::<Token>();
-        // The one exception to "the executor applies what `next` decided": the pending address is
-        // written here, after the account's allowance (a cooldown-stage write) was taken, so a
-        // used-up allowance writes nothing; through the executor's own write path.
-        if self.accounts.write_in(&mut linking, &pending).await? != AddressWrite::Done {
-            return Err(FlowError::LifecycleMismatch);
-        }
+        // After the account's allowance, so a used-up one writes nothing.
+        self.execute_at(&mut linking, &pending, context).await?;
         let account = linking.account().clone();
         let link = self
             .tokens
@@ -670,39 +660,5 @@ impl<H: AccountHooks> Inner<H> {
             }
             Err(error) => Err(error.into()),
         }
-    }
-
-    /// Audits `event` of `account`, caused by its owner, under its own key.
-    pub(super) async fn audit_owner_in<S>(
-        &self,
-        auth: &AuthTxn<'_, S>,
-        event: AccountEvent,
-        account: &Account,
-        context: &H::Context,
-    ) -> Result<(), FlowError<H::Error>> {
-        let key = fresh_key(event.as_str())?;
-        self.audit_in(
-            auth,
-            &FlowAudit {
-                event,
-                account: AuditedAccount::Live(account),
-                actor: None,
-                mailing: None,
-                key: &key,
-            },
-            context,
-        )
-        .await
-    }
-}
-
-/// The one write an email-change request's decision may carry, the pending address
-/// ([`Event::RequestEmailChange`]): any other shape is the lifecycle's and the flow's rules apart.
-fn pending_write<E>(transition: Transition<'_>) -> Result<Write<'_>, FlowError<E>> {
-    let Transition { mut effects, .. } = transition;
-    let writes = std::mem::take(&mut effects.writes);
-    match writes.as_slice() {
-        &[write @ Write::PendingEmail(Some(_))] if effects == Effects::default() => Ok(write),
-        _ => Err(FlowError::LifecycleMismatch),
     }
 }

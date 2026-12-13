@@ -139,6 +139,35 @@ fn events<'a>(
         Event::AcceptInvitation,
         Answers::default(),
     ));
+    for (authoritative, title) in [
+        (
+            true,
+            "Create through a provider authoritative for the address",
+        ),
+        (
+            false,
+            "Create through a provider that reports the address verified",
+        ),
+    ] {
+        events.push((
+            title.to_owned(),
+            Event::CreateThroughProvider {
+                authoritative,
+                display_name: None,
+            },
+            Answers::default(),
+        ));
+    }
+    events.push((
+        "Prove the address through a provider".to_owned(),
+        Event::ProveThroughProvider,
+        Answers::default(),
+    ));
+    events.push((
+        "Prove the address by an email code".to_owned(),
+        Event::ProveByEmailCode,
+        Answers::default(),
+    ));
     if let Some(new) = creations.first() {
         events.push((
             "Create, declined by the product".to_owned(),
@@ -231,6 +260,19 @@ fn link_rows(inputs: &Inputs) -> Vec<Row<'_>> {
                 admitted: None,
             },
             answers,
+        ));
+    }
+    for (address_matches, title) in [
+        (true, "A wrong password on an activation link"),
+        (
+            false,
+            "A wrong password on an activation link, the link's address not the account's",
+        ),
+    ] {
+        rows.push((
+            title.to_owned(),
+            Event::FailActivation { address_matches },
+            Answers::default(),
         ));
     }
     rows.extend(delivery_rows());

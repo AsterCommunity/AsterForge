@@ -7,7 +7,6 @@ use super::email_codes::Offered;
 use super::purpose::Plan;
 use super::{EmailCodes, NewSession, PendingSignIn, SecondFactorInput, SignInPurpose};
 use crate::Precedes;
-use crate::accounts::lifecycle::Write;
 use crate::mfa::{MfaStore, Result, SecondFactorBudget, SecondFactorOutcome, lock_factor};
 use crate::stage::Mfa;
 use aster_forge_db::lock::LockedOne;
@@ -180,7 +179,10 @@ impl MfaStore {
 /// Checks an email code for the sign-in's account: one attempt of `budget` first, then the live
 /// code of [`EMAIL_CODE`](crate::flows::EMAIL_CODE) (a wrong one spends one of its attempts: the
 /// caller commits). Accepted only when it was mailed for this pending sign-in, to the account's
-/// current address, which it then proves if it was assumed. Without email codes offered, or for
+/// current address, which it then proves if it was assumed ([`Event::ProveByEmailCode`]: the
+/// proof, then its audit, which `email_codes_in` composed; both at this stage, there is no
+/// executor here, so its check, `Effects::stay_at_stage`, is made first). Without email codes
+/// offered, or for
 /// a new session (no code was mailed for a sign-in that has no pending row yet), rejected after
 /// the attempt.
 async fn check_email_code<P: SignInPurpose>(
@@ -189,8 +191,10 @@ async fn check_email_code<P: SignInPurpose>(
     email_codes: Option<&Offered<'_>>,
     code: &str,
 ) -> Result<SecondFactorOutcome> {
-    use crate::accounts::EmailStanding;
+    use crate::accounts::lifecycle::{self, AccountEvent, Decision, Event, Live, Reason, State};
+    use crate::mfa::{EmailCodeError, MfaStoreError};
     use crate::verification::{CodeVerdict, VerificationSubject};
+    use aster_forge_audit::AuditLogCreateOutcome;
 
     let account = pending.held.account().id();
     if let Some(limited) = crate::mfa::admit(budget, account).await? {
@@ -221,11 +225,43 @@ async fn check_email_code<P: SignInPurpose>(
     if !mailed_for_this {
         return Ok(SecondFactorOutcome::Rejected);
     }
-    if matches!(pending.held.account().standing(), EmailStanding::Assumed) {
-        offered
-            .accounts
-            .write_in(&mut pending.held, &Write::Prove)
-            .await?;
+    let held = &mut pending.held;
+    let state = State::Live(Live::of(held.account(), held.locked_at()));
+    let transition = match lifecycle::next(state, &mut Event::ProveByEmailCode) {
+        Decision::Next(transition) => transition,
+        Decision::Refused(refusal) if refusal.reason == Reason::NothingToDo => {
+            return Ok(SecondFactorOutcome::Accepted);
+        }
+        Decision::Refused(_) | Decision::Need(_) => {
+            return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch));
+        }
+    };
+    let effects = &transition.effects;
+    if !effects.stay_at_stage() || !effects.hooks.is_empty() {
+        return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch));
+    }
+    for write in &effects.writes {
+        offered.accounts.write_in(held, write).await?;
+    }
+    if transition.state != State::Live(Live::of(held.account(), held.locked_at())) {
+        return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch));
+    }
+    // The proof's audit was composed when the codes were offered, for that one event (none when
+    // the product audits no such entry).
+    let proof = match effects.audits.as_slice() {
+        [] => None,
+        [audit] if audit.event == AccountEvent::ProvenByEmailCode && audit.notice.is_none() => {
+            offered.proof.clone()
+        }
+        _ => return Err(MfaStoreError::EmailCode(EmailCodeError::LifecycleMismatch)),
+    };
+    if let Some(row) = proof
+        && let AuditLogCreateOutcome::AlreadyPresent(_) = offered
+            .audit
+            .create_in(&held.auth().transaction(), row)
+            .await?
+    {
+        return Err(MfaStoreError::EmailCode(EmailCodeError::KeyTaken));
     }
     Ok(SecondFactorOutcome::Accepted)
 }

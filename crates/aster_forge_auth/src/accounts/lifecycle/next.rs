@@ -49,6 +49,46 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         }
         #[cfg(feature = "invitations")]
         (state, Event::AcceptInvitation) => accept_invitation(state),
+        #[cfg(feature = "external")]
+        (
+            State::Absent,
+            Event::CreateThroughProvider {
+                authoritative: true,
+                display_name,
+            },
+        ) => create_through_provider(Standing::Proven, *display_name),
+        #[cfg(feature = "external")]
+        (
+            State::Absent,
+            Event::CreateThroughProvider {
+                authoritative: false,
+                display_name,
+            },
+        ) => create_through_provider(Standing::Assumed, *display_name),
+        #[cfg(feature = "external")]
+        (State::Live(_) | State::Deleted(_), Event::CreateThroughProvider { .. }) => {
+            refused(Reason::AccountExists)
+        }
+        // A provider authoritative for the address proves it, whatever vouched for it before.
+        #[cfg(feature = "external")]
+        (State::Live(live), Event::ProveThroughProvider) if live.standing != Standing::Proven => {
+            prove(live, AccountEvent::ProvenThroughProvider)
+        }
+        #[cfg(feature = "external")]
+        (State::Live(_), Event::ProveThroughProvider) => refused(Reason::NothingToDo),
+        #[cfg(feature = "external")]
+        (State::Absent | State::Deleted(_), Event::ProveThroughProvider) => {
+            refused(Reason::NoAccount)
+        }
+        // An email code proves only an assumed address: the codes go to no other unproven one.
+        #[cfg(feature = "mfa")]
+        (State::Live(live), Event::ProveByEmailCode) if live.standing == Standing::Assumed => {
+            prove(live, AccountEvent::ProvenByEmailCode)
+        }
+        #[cfg(feature = "mfa")]
+        (State::Live(_), Event::ProveByEmailCode) => refused(Reason::NothingToDo),
+        #[cfg(feature = "mfa")]
+        (State::Absent | State::Deleted(_), Event::ProveByEmailCode) => refused(Reason::NoAccount),
         (State::Live(live), Event::Administer(batch)) => admin::administer(live, batch),
         (State::Live(live), Event::ChangeOwnPassword { password }) => {
             change_own_password(live, password)
@@ -79,6 +119,20 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (State::Live(_), Event::ConfirmActivation { .. }) => {
             refused_activation(Reason::LinkNotValid)
         }
+        (
+            State::Live(live),
+            Event::FailActivation {
+                address_matches: true,
+            },
+        ) if takes_activation(live) => Decision::Next(Transition {
+            state: State::Live(live),
+            effects: Effects {
+                audits: vec![Audit::of(AccountEvent::ActivationFailed)],
+                ..Effects::default()
+            },
+        }),
+        // An activation the account would refuse anyway: nothing to record (47, #676 B2 Q1).
+        (State::Live(_), Event::FailActivation { .. }) => refused(Reason::LinkNotValid),
         // The account's own address, proven already: nothing to ask for.
         (State::Live(live), Event::RequestEmailChange { own: true, .. })
             if live.standing == Standing::Proven =>
@@ -135,6 +189,7 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             | Event::ChangeOwnPassword { .. }
             | Event::ConfirmReset { .. }
             | Event::ConfirmActivation { .. }
+            | Event::FailActivation { .. }
             | Event::RequestEmailChange { .. }
             | Event::CancelEmailChange
             | Event::ConfirmEmailChange { .. }
@@ -310,6 +365,56 @@ fn accept_invitation<'e, 'a>(state: State) -> Decision<'e, 'a> {
                 Write::Prove,
             ],
             audits: vec![Audit::of(AccountEvent::CreatedThroughInvitation)],
+            ..Effects::default()
+        },
+    })
+}
+
+/// An external provider's creation, from no account only, ending at `standing` (proven when the
+/// provider is authoritative for the address, else assumed): the insert without a password,
+/// assumed as every creation inserts, then the proof for a proven one; the product's profile
+/// row; audited. Password sign-in on or off alike: the provider is how the account signs in.
+#[cfg(feature = "external")]
+fn create_through_provider<'e, 'a>(
+    standing: Standing,
+    display_name: Option<&'a str>,
+) -> Decision<'e, 'a> {
+    let mut writes = vec![Write::Create {
+        standing: Standing::Assumed,
+        must_change_password: false,
+    }];
+    if standing == Standing::Proven {
+        writes.push(Write::Prove);
+    }
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            status: AccountStatus::Active,
+            standing,
+            password: Password::None,
+            email_change: EmailChange::None,
+            access_review: AccessReview::Done,
+        }),
+        effects: Effects {
+            writes,
+            hooks: vec![Hook::AccountCreated { display_name }],
+            audits: vec![Audit::of(AccountEvent::CreatedThroughProvider)],
+            ..Effects::default()
+        },
+    })
+}
+
+/// A proof of the account's address by `proved` (a provider's claims, an email code), which
+/// [`next`] reaches only for an address it proves: proven now, audited; nothing else.
+#[cfg(any(feature = "external", feature = "mfa"))]
+fn prove<'e, 'a>(live: Live, proved: AccountEvent) -> Decision<'e, 'a> {
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            standing: Standing::Proven,
+            ..live
+        }),
+        effects: Effects {
+            writes: vec![Write::Prove],
+            audits: vec![Audit::of(proved)],
             ..Effects::default()
         },
     })
@@ -522,11 +627,7 @@ fn confirm_activation<'e, 'a>(
     link: MailedLink<'a>,
     admitted: &'e mut Option<Permission>,
 ) -> Decision<'e, 'a> {
-    let awaits = matches!(
-        live.standing,
-        Standing::AwaitingActivation(Window::Open | Window::None)
-    );
-    if live.status != AccountStatus::Active || !awaits {
+    if !takes_activation(live) {
         return refused_activation(Reason::LinkNotValid);
     }
     match *admitted {
@@ -547,6 +648,18 @@ fn confirm_activation<'e, 'a>(
             ..Effects::default()
         },
     })
+}
+
+/// Whether the account takes an activation by a link to its own address: active, awaiting
+/// activation with no window or one still running. The one rule of a confirmation
+/// ([`Event::ConfirmActivation`]) and of the record of a wrong password
+/// ([`Event::FailActivation`]).
+fn takes_activation(live: Live) -> bool {
+    live.status == AccountStatus::Active
+        && matches!(
+            live.standing,
+            Standing::AwaitingActivation(Window::Open | Window::None)
+        )
 }
 
 /// A refused activation: audited, nothing else written.

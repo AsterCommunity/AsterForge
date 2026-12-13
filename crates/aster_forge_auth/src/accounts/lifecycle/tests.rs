@@ -2,7 +2,7 @@
 //! second copy of the table), and the documentation's table, rendered from [`next`].
 
 mod invariants;
-#[cfg(feature = "invitations")]
+#[cfg(all(feature = "invitations", feature = "external", feature = "mfa"))]
 mod table;
 
 use std::sync::Arc;
@@ -200,6 +200,20 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
         Event::ReleaseName { allowed: None },
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation,
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider {
+            authoritative: true,
+            display_name: Some("A Display Name"),
+        },
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider {
+            authoritative: false,
+            display_name: None,
+        },
+        #[cfg(feature = "external")]
+        Event::ProveThroughProvider,
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode,
     ];
     for address_matches in [false, true] {
         for password_sign_in in [false, true] {
@@ -223,6 +237,9 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
         }
     }
     events.push(Event::CancelEmailChange);
+    for address_matches in [false, true] {
+        events.push(Event::FailActivation { address_matches });
+    }
     for own in [false, true] {
         events.push(Event::RequestEmailChange {
             address: &inputs.address,
@@ -417,6 +434,7 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         | Event::ChangeOwnPassword { .. }
         | Event::ConfirmReset { .. }
         | Event::ConfirmActivation { .. }
+        | Event::FailActivation { .. }
         | Event::Deliver { .. }
         | Event::Register { .. }
         | Event::RequestEmailChange { .. }
@@ -424,6 +442,10 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         | Event::ConfirmEmailChange { .. } => Vec::new(),
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => Vec::new(),
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider { .. } | Event::ProveThroughProvider => Vec::new(),
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode => Vec::new(),
     }
 }
 
@@ -448,7 +470,15 @@ fn refusal_audits(state: State, event: &Event<'_>, reason: Reason) -> Option<Vec
         Event::RequestEmailChange { .. } if reason != Reason::NothingToDo => {
             AccountEvent::EmailChangeRefused
         }
-        Event::RequestEmailChange { .. } | Event::CancelEmailChange => return Some(Vec::new()),
+        Event::RequestEmailChange { .. }
+        | Event::CancelEmailChange
+        | Event::FailActivation { .. } => return Some(Vec::new()),
+        #[cfg(feature = "external")]
+        Event::CreateThroughProvider { .. } | Event::ProveThroughProvider => {
+            return Some(Vec::new());
+        }
+        #[cfg(feature = "mfa")]
+        Event::ProveByEmailCode => return Some(Vec::new()),
         _ => return None,
     };
     Some(if matches!(state, State::Live(_)) {
@@ -609,8 +639,79 @@ async fn a_dead_link_refuses_before_any_hash() {
     }
 }
 
+/// `execute_at` applies a transition at the stage a flow holds the account at, and refuses it,
+/// before writing anything, when any effect is bound to another stage (`Effects::stay_at_stage`):
+/// each such effect slipped into a transition it applies is refused.
+#[tokio::test]
+async fn a_stage_bound_effect_is_refused_at_the_held_stage() {
+    let inputs = inputs().await;
+    let live = Live {
+        status: AccountStatus::Active,
+        standing: Standing::Assumed,
+        password: Password::Set,
+        email_change: EmailChange::None,
+        access_review: AccessReview::Done,
+    };
+    let mut event = Event::RequestEmailChange {
+        address: &inputs.address,
+        own: false,
+        admitted: Some(Permission::Allowed),
+    };
+    let Decision::Next(transition) = next(State::Live(live), &mut event) else {
+        panic!("an admitted request is decided");
+    };
+    let applied = transition.effects;
+    assert!(applied.stay_at_stage());
+    let slipped: [(&str, fn(&mut Effects<'_>)); 9] = [
+        ("an insert", |effects| {
+            effects.writes.insert(
+                0,
+                Write::Create {
+                    standing: Standing::Assumed,
+                    must_change_password: false,
+                },
+            );
+        }),
+        ("the sessions", |effects| {
+            effects.sessions = Some(Sessions::Every);
+        }),
+        ("the second factors", |effects| {
+            effects.second_factors = FactorRemoval::Remove;
+        }),
+        ("an allowance", |effects| {
+            effects.allowances = Allowances::Clear(Purpose::EmailChange);
+        }),
+        ("a link", |effects| effects.links.push(Links::All)),
+        ("the external identities", |effects| {
+            effects.hooks.push(Hook::RemoveCredentials);
+        }),
+        ("the purge", |effects| effects.purge = Purge::Queue),
+        ("a notice", |effects| {
+            effects.audits.push(Audit {
+                event: AccountEvent::EmailChanged,
+                notice: Some(Notice::EmailChanged),
+            });
+        }),
+        ("the end of the row", |effects| effects.end = End::Remove),
+    ];
+    for (name, slip) in slipped {
+        let mut effects = applied.clone();
+        slip(&mut effects);
+        assert!(!effects.stay_at_stage(), "{name} stays at the stage");
+    }
+    let mut spent = applied.clone();
+    spent.spend_link = Some(MailedLink(&inputs.link));
+    assert!(!spent.stay_at_stage(), "a spent link stays at the stage");
+    // The product's own hooks stay.
+    let mut hooked = applied;
+    hooked
+        .hooks
+        .push(Hook::AccountCreated { display_name: None });
+    assert!(hooked.stay_at_stage());
+}
+
 /// The page shows every event, so the table is checked with every one of them compiled in.
-#[cfg(feature = "invitations")]
+#[cfg(all(feature = "invitations", feature = "external", feature = "mfa"))]
 #[test]
 fn the_table_in_the_docs_is_the_code_s() {
     let runtime = tokio::runtime::Builder::new_current_thread()

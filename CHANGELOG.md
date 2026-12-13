@@ -2386,6 +2386,36 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
     `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
 
+- **Registration, the owner's email change, the email-code and provider proofs and a wrong
+  activation password decide in the account lifecycle (breaking, `aster_forge_auth`, #676 part
+  2)** — `accounts::lifecycle::next` now decides every account flow; the flows keep no checks of
+  their own.
+  - New events: `Event::Register` (refused with the new `Reason::PasswordSignInOff` while password
+    sign-in is off; `AccountFlows::register_in` still answers `FlowError::Disabled`),
+    `Event::RequestEmailChange`, `Event::CancelEmailChange`, `Event::ConfirmEmailChange`,
+    `Event::FailActivation`, `Event::CreateThroughProvider` and `Event::ProveThroughProvider`
+    (feature `external`), and `Event::ProveByEmailCode` (feature `mfa`).
+  - New need `Need::AdmitsNewAddress` (the product's `admits_new_address_in`). New effects:
+    `Write::PendingEmail`, `Hook::AccountCreated { display_name }`; `Write::Create` names the
+    standing it inserts. `Hook` takes a lifetime and is no longer `Copy`.
+  - Audit changes: `AccountEvent::ActivationFailed` is written only while the account would take
+    the activation by that link (active, awaiting it with no window or one still running, the
+    link to its own address: the confirmation's rule); a wrong password on a link the account
+    would refuse writes nothing now (47, #676 B2 Q1). The new `AccountEvent::ProvenByEmailCode`
+    (`proven_by_email_code`) is written when an email code proves an assumed address, nothing
+    when it was proven (47, #676 B2 Q2).
+  - `AccountFlows::email_codes_in(&pending, &context)` takes the product's context: offered for
+    an assumed address, it composes the proof's audit (`AccountHooks::flow_audit`), which the
+    second-factor step writes only when a code proves the address. `EmailCodeError` gains
+    `Audit`, `KeyTaken` and `LifecycleMismatch`.
+  - The executor applies a decision at the stage a flow holds the account at when the flow's
+    stage order puts the decision after a later stage than the account's (the email change's
+    allowance, the provider's lock): only the row's writes, the product's hooks and audits
+    without a notice; anything bound to another stage is refused before anything is written.
+  - Adoption: pass the context to `email_codes_in`; products that match the lifecycle's `Event`,
+    `Need`, `Hook`, `Write`, `Reason` or `AccountEvent` add the new variants; a product that
+    numbers audit actions gives `proven_by_email_code` its own.
+
 - **Forge owns the browser session's transport (breaking, `aster_forge_auth`,
   `aster_forge_middleware`, #734, #732)** — `aster_forge_auth::browser::BrowserSessions` sets and
   reads a browser session's `<prefix>-access`, `<prefix>-refresh` (`HttpOnly`) and `<prefix>-csrf`

@@ -5,6 +5,7 @@ use super::SignInId;
 use crate::AccountId;
 use crate::accounts::AccountStore;
 use crate::verification::VerificationTokenStore;
+use aster_forge_audit::{AuditLogCreate, AuditLogStore};
 
 /// Whether an email code may pass a sign-in's second-factor step, as
 /// [`MfaStore::second_factor_in`](crate::mfa::MfaStore::second_factor_in) takes it.
@@ -43,10 +44,15 @@ pub struct EmailCodes<'a> {
     offered: Option<Offered<'a>>,
 }
 
-/// Email codes offered: the stores that check and prove them.
+/// Email codes offered: the stores that check and prove them, and the audit of the proof.
 pub(crate) struct Offered<'a> {
     pub(crate) tokens: &'a VerificationTokenStore,
     pub(crate) accounts: &'a AccountStore,
+    pub(crate) audit: &'a AuditLogStore,
+    /// The proof's audit entry (`AccountEvent::ProvenByEmailCode`), composed by the product when
+    /// offered for an assumed address: written only when a code proves it. `None` when no code
+    /// proves anything here, or the product audits no such entry.
+    pub(crate) proof: Option<AuditLogCreate>,
 }
 
 impl<'a> EmailCodes<'a> {
@@ -61,17 +67,12 @@ impl<'a> EmailCodes<'a> {
     }
 
     /// Email codes offered for the sign-in `sign_in` of `account`, checked and proven through
-    /// these stores.
-    pub(crate) const fn offer(
-        account: AccountId,
-        sign_in: SignInId,
-        tokens: &'a VerificationTokenStore,
-        accounts: &'a AccountStore,
-    ) -> Self {
+    /// `offered`.
+    pub(crate) fn offer(account: AccountId, sign_in: SignInId, offered: Offered<'a>) -> Self {
         Self {
             account,
             sign_in,
-            offered: Some(Offered { tokens, accounts }),
+            offered: Some(offered),
         }
     }
 

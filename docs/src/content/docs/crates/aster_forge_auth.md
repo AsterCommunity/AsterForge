@@ -393,7 +393,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| {
         return Ok(SignIn::Refused);
     };
     // 产品自己的行（如果有）在账号锁之后，经 `pending.auth().transaction()`；邮件验证码是否可用由产品的 hook 回答
-    let email_codes = flows.email_codes_in(&pending).await?;
+    let email_codes = flows.email_codes_in(&pending, &context).await?;
     let signed_in = match mfa.second_factor_in(pending, input, &budget, &email_codes).await? {
         SignInDecision::Completed(signed_in) => signed_in,
         SignInDecision::SecondFactorNeeded => return Ok(SignIn::AskForTheCode),
@@ -540,7 +540,7 @@ let answer = with_transaction(&AuthConnection::new(&db), async |auth| {
         return Ok(Answer::SignInAgain);
     };
     let input = SecondFactorInput::Totp(&code); // 第一次请求是 SecondFactorInput::None
-    let email_codes = flows.email_codes_in(&pending).await?;
+    let email_codes = flows.email_codes_in(&pending, &context).await?;
     Ok(match store.second_factor_in(pending, input, &login_budget, &email_codes).await? {
         SignInDecision::Completed(signed_in) => Answer::Session(sessions.issue_in(signed_in, lifetimes).await?.1),
         SignInDecision::SecondFactorNeeded(pending_token) => Answer::AskForCode(pending_token),
@@ -767,7 +767,7 @@ AsterYggdrasil（`accounts` + `external`）实现 12 个方法和 `ExternalHooks
 
 ### 邮件验证码（第二因子，`mfa`，K6b，设计 §3.4）
 
-- **谁有**：`AccountFlows::email_codes_in(&pending) -> EmailCodes`（按产品手里的登录接收）在账号锁下判断：只对新会话和继续的登录（在原地确认身份不提供，47 待定的默认）、只对地址已假定（`Assumed`）或已证明（`Proven`）的账号（R10：未核实或待激活的地址永远不寄验证码）、并且产品的 `email_code_factor_in(txn, account)` 说是。`EmailCodes` 绑定到算出它的账号和那次待完成登录（不论提供与否），第二因子步骤拿到别的账号或更早那次登录的回答时报错（`EmailCodeError::AnotherSignIn`），不会当成"不提供"；它只能由 `email_codes_in` 得到（crate 外构造不了，`compile_fail` 文档测试为证），所以第二因子步骤总是带着产品自己的回答：没有邮件验证码的产品让 hook 返回 `false`，照样调用 `email_codes_in`，得到"不提供"。`mfa` 因此蕴含 `flows`。只测 TOTP 和恢复码的测试也走这条路：测试产品的 hook 返回 `false`（`tests/no_email_codes_support`），生产类型上没有给测试用的构造函数。
+- **谁有**：`AccountFlows::email_codes_in(&pending, &context) -> EmailCodes`（按产品手里的登录接收）在账号锁下判断：只对新会话和继续的登录（在原地确认身份不提供，47 待定的默认）、只对地址已假定（`Assumed`）或已证明（`Proven`）的账号（R10：未核实或待激活的地址永远不寄验证码）、并且产品的 `email_code_factor_in(txn, account)` 说是。`EmailCodes` 绑定到算出它的账号和那次待完成登录（不论提供与否），第二因子步骤拿到别的账号或更早那次登录的回答时报错（`EmailCodeError::AnotherSignIn`），不会当成"不提供"；它只能由 `email_codes_in` 得到（crate 外构造不了，`compile_fail` 文档测试为证），所以第二因子步骤总是带着产品自己的回答：没有邮件验证码的产品让 hook 返回 `false`，照样调用 `email_codes_in`，得到"不提供"。`mfa` 因此蕴含 `flows`。只测 TOTP 和恢复码的测试也走这条路：测试产品的 hook 返回 `false`（`tests/no_email_codes_support`），生产类型上没有给测试用的构造函数。
 - **第二因子步骤**：`MfaStore::second_factor_in(pending, input, &budget, &email_codes)` 仍是唯一的步骤。邮件验证码可用时：没有 TOTP 的新登录给 `None` 会被要求验证码（`SecondFactorNeeded`），不再直接完成；继续的登录没有 TOTP 也不会被要求重新登录。`SecondFactorInput::EmailCode(code)` 先扣共享的 `SecondFactorBudget` 一次（`Limited` 时什么都不读），再查 `EMAIL_CODE` 目的的有效验证码（令牌表里的带密钥 HMAC）：错了扣这条验证码自己的一次尝试并回答 `Rejected`，**提交事务**；对了，但验证码不是为这次待完成登录寄的（新登录还没有待完成的行，所以从不接受验证码），或寄去的地址已经不是账号现在的地址，也拒绝；对了而且地址是已假定的，就把它记为已证明（验证码到了那个邮箱）。邮件验证码不可用时，`EmailCode` 扣一次尝试后拒绝，和没有 TOTP 时给 TOTP 验证码一样。
 - **寄验证码**：`AccountFlows::send_email_code_in(PendingSignIn<Flow, Continued>, ctx) -> EmailCodeSend::{Sent { expires_at }, Limited { retry_after }, NotOffered, SignInAgain}`，在产品的事务里，只接受继续的登录：客户端要带着待完成登录的 token（`__Host-` cookie），新的第一因子本身不会触发寄验证码。账号和它的地址的额度（`EmailCodePolicy`，同一次判断，任何一个用完都什么不写），一条新的验证码（目标是这个地址和这次待完成登录，替换旧的，且和旧的不同；同一次登录重寄时沿用旧验证码剩下的尝试次数，用完回答 `SignInAgain`，不寄，这次请求的额度槽照样占用），邮件 `FlowMail::EmailCode(CodeMail)`（`supersede: Unsent`，替换还没寄出的旧验证码邮件），记 `EmailCodeSent` 审计。提交后产品唤醒发信（同 `administer_in`）。
 - **锁顺序**：验证码在 `Mfa` 阶段检查，然后在同一阶段完成登录（`SignedIn` 持有 `Held<Mfa>`）。账号主体的令牌行只会在持有这个账号锁时被锁（每个 store 都检查持有者），所以它在锁顺序里的位置不会让两个事务死锁。
@@ -852,7 +852,7 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 
 ## 账号生命周期（`accounts::lifecycle`，#676）
 
-账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。现在走 `next` 的是：管理员建号（`create_account_in`，从 `Absent` 出发，唯一的写入 `Write::Create` 是插入，由流程交给 store 的建号写入，之后的审计照常交给执行器）、管理员变更（`administer_in`）、删除账号（`delete_account_in`）、释放已删除账号的名字（`release_deleted_name_in`）、清理未激活账号（`delete_unactivated`）和完成访问复核（`AccountFlows::finish_access_review`，#689）；注册、激活、重置、改邮箱和外部登录还没接入，仍由各自的流程代码写（#676 第二部分）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
+账号的状态（`State`：不存在、存活、已删除；存活账号的 status、standing 和注册窗口、密码、待确认邮箱 `EmailChange`、访问复核 `AccessReview`）和改变它的事件（`Event`）由一个纯函数 `lifecycle::next(state, &mut event)` 决定，它是这些事件转移表唯一的一份。所有账号流程都走 `next`（#676）：管理员建号（`create_account_in`）、注册（`register_in`）、邀请的接受和外部 provider 建号（从 `Absent` 出发，第一个写入 `Write::Create` 是插入，由流程交给 store 的建号写入，它给出后面写入要的锁）、管理员变更（`administer_in`）、删除账号、释放已删除账号的名字、清理未激活账号、完成访问复核（#689）、自己改密码、重置、激活（包括激活时输错密码的审计 `Event::FailActivation`，和确认激活是同一条规则）、投递排队的邮件、自己改邮箱（请求、取消、确认），以及地址的两种证明：provider 的声明（`Event::ProveThroughProvider`）和邮件验证码（`Event::ProveByEmailCode`，写 `ProvenByEmailCode` 审计）。流程只做四件事：加锁、读状态（`Live::of(&account, locked_at)`）、调用 `next`（它要的事实，如产品的回答、名字是否被占，用 `Decision::Need` 一次问一个，按流程必须得知的顺序）、把 `Transition` 交给执行器。`Need` 带着事件里存答案那一格的可变借用（`Ask`），`ask.answer(值)` 只能写进被问的那一格、只能是那一种类型（`Permission`、`NameClaim`、`AddressCheck`、`SecondFactorsRemoval`、`ExpiredRegistration`）：答到别的变更、别的事件或答错类型在编译期就写不出来，没有下标，也没有运行时的"答错了"错误。所以 `next` 拿 `&mut Event`，但除了被问的那一格什么都不改。除了学事实时的两处写入（`Need::ClaimName` 先认领名字的保留行，`Need::RemoveSecondFactors` 删除二次因子并回答删了没有，都与旧代码相同），执行器是唯一的写入者；它执行完后核对账号的状态就是 `next` 给的状态，不是就 `LifecycleMismatch` 回滚。它按锁序（账号行、会话、二次因子、额度、链接、产品的行、审计、结束）执行 `Effects`；`Effects` 的字段就是这个顺序，转移写不出乱序。拒绝（`Refusal`）只写审计。流程的锁序把决定放在比账号更晚的阶段之后时（改邮箱请求先占额度，provider 建号和静默证明在 provider 的锁之后），用执行器的 `execute_at` 在流程当前持有的阶段执行：只允许账号行的写入、产品的 hook 和不带通知的审计，任何属于别的阶段的效果（会话、二次因子、额度、链接、清理任务、结束行、`Hook::RemoveCredentials`）在写任何东西之前就是 `LifecycleMismatch`（`Effects::stay_at_stage`）。邮件验证码的第二因子步骤没有执行器（产品直接调用 `MfaStore::second_factor_in`），它先做同一个检查，再按 `next` 写 `Write::Prove`，审计行由 `email_codes_in(&pending, &context)` 在提供验证码时预先让产品组好，只有验证码真的证明了地址才写，时间是写入时审计库的时钟。产品可以读这台机器（比如管理页问某个操作是否可行），只有执行器写；预览得到的 `Decision`（包括 `Need`，以及在锁外读的状态上得到的 `Next`）不是授权：只有流程在自己的锁下、问过产品之后的决定才算。
 
 测试 `invariants_hold_for_every_state_and_event` 对上面这些事件检查不变量（不是表的第二份）：每个状态（存活状态的每个维度取每个值），每个没有批的事件，每批一到三项不同变更的每种顺序，每个事实取每种回答。它检查的是这些组合上的性质（拒绝不寄信、只审计批里被拒的变更；只有建号让账号从不存在变成存活，建出的账号可以登录、地址已假定、没有待办，唯一的写入是插入、唯一的审计是 `Administered(Create)`，产品拒绝时只审计 `AdministrationRefused(Create)`；已删除的账号不会复活，只有删除让账号变成已删除；结束方式和新状态一致；限制变严、停用或新密码时结束所有会话；写入和新状态一致；没有事件证明地址），不证明没接入 `next` 的流程。
 

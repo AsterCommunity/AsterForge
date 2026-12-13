@@ -30,6 +30,26 @@ pub enum Event<'a> {
     /// lifecycle of its own ([`super::invitation`]).
     #[cfg(feature = "invitations")]
     AcceptInvitation,
+    /// An external provider creates the account for an identity it reported (the external
+    /// sign-in, `crate::external`), without a password, from [`super::State::Absent`] only;
+    /// password sign-in on or off. Assumed, then proven at once when the provider is
+    /// authoritative for the address's domain.
+    #[cfg(feature = "external")]
+    CreateThroughProvider {
+        /// Whether the provider is authoritative for the address (else it reported the address
+        /// verified, which assumes it).
+        authoritative: bool,
+        /// The provider's display name for the product's profile, if it reported one.
+        display_name: Option<&'a str>,
+    },
+    /// A sign-in through a provider authoritative for the account's address, reporting it in this
+    /// sign-in's claims (the silent proof, `crate::external`), under the account's lock.
+    #[cfg(feature = "external")]
+    ProveThroughProvider,
+    /// A sign-in's email code mailed to the account's address passed the second-factor step
+    /// (`MfaStore::second_factor_in`), under the account's lock: the code reached that mailbox.
+    #[cfg(feature = "mfa")]
+    ProveByEmailCode,
     /// A batch of administrative changes (`AccountFlows::administer_in`).
     Administer(AdminBatch<'a>),
     /// The owner changes their own password (`AccountFlows::change_password`), in the session the
@@ -67,6 +87,13 @@ pub enum Event<'a> {
         version_matches: bool,
         /// The product's admission, once asked.
         admitted: Option<Permission>,
+    },
+    /// A wrong password on a live activation link (`AccountFlows::confirm_activation`), under the
+    /// account's lock: audited only while the account would take the activation the link names
+    /// (the rule [`Event::ConfirmActivation`] keeps), nothing written otherwise.
+    FailActivation {
+        /// Whether the link's address is the account's now.
+        address_matches: bool,
     },
     /// A queued mail of `delivery` goes out to the account (the account flows' delivery), under
     /// the account's lock: whether the account's state takes it, and the product's admission
