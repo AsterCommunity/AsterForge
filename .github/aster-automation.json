@@ -373,6 +373,7 @@
     ]
   },
   "testOnlyFeatureGuard": {},
+  "workspaceLintFloor": {},
   "forgeAdoption": {
     "releasePlan": "release-plan.json",
     "changelog": "CHANGELOG.md",

@@ -40,8 +40,7 @@
         clippy::expect_used,
         clippy::panic,
         clippy::unimplemented,
-        clippy::todo,
-        clippy::indexing_slicing
+        clippy::todo
     )
 )]
 

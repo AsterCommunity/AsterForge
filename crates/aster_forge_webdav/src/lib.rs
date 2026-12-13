@@ -25,9 +25,7 @@
         clippy::expect_used,
         clippy::panic,
         clippy::unimplemented,
-        clippy::todo,
-        clippy::allow_attributes,
-        clippy::allow_attributes_without_reason
+        clippy::todo
     )
 )]
 
