@@ -34,7 +34,8 @@ use crate::accounts::lifecycle::invitation::{
     self, AddressOwner, Decision, Effect, Ended, Need, Reason, Refusal, State,
 };
 use crate::accounts::lifecycle::{
-    self, AccountEvent, AdminAction, Allowances, Effects, End, Event, FactorRemoval, Write,
+    self, AccountEvent, AdminAction, Allowances, Effects, End, Event, FactorRemoval, Standing,
+    Write,
 };
 use crate::accounts::{
     AdminActor, CreatedRow, Held, Invitation, InvitationId, LockedInvitation, NewRow, NewlyCreated,
@@ -527,6 +528,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                 }
                 // The first write is the insert, which gives the lock the rest is written under.
                 let Some(Write::Create {
+                    standing: Standing::Assumed,
                     must_change_password,
                 }) = transition.effects.writes.first().copied()
                 else {

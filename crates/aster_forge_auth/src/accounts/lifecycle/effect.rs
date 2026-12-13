@@ -9,7 +9,7 @@ use aster_forge_validation::identity::username::Username;
 
 use super::audit::AccountEvent;
 use super::event::{MailedLink, Need};
-use super::state::{DeletedName, Password, State};
+use super::state::{DeletedName, Password, Standing, State};
 use crate::accounts::AccountStatus;
 use crate::credentials::PasswordHash;
 
@@ -83,6 +83,9 @@ pub enum Reason {
     NoAccount,
     /// A creation ([`super::Event::Create`]) of an account that is there already.
     AccountExists,
+    /// A registration ([`super::Event::Register`]) while the policy lets no account sign in with
+    /// a password.
+    PasswordSignInOff,
     /// The account may not sign in (disabled, or awaiting activation): a sign-in
     /// ([`super::Event::SignIn`]) opens no session, and an event its owner makes in a session
     /// ([`super::Event::FinishAccessReview`]) has no session to go on.
@@ -167,9 +170,12 @@ pub enum Purpose {
 /// A write of the account's row: exactly what the store writes, nothing it decides itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Write<'a> {
-    /// The account's row inserted, active and assumed, with the creation's name, address and
-    /// password: the first write of a creation, which gives the lock every later one takes.
+    /// The account's row inserted, active, with the creation's name, address and password: the
+    /// first write of a creation, which gives the lock every later one takes.
     Create {
+        /// The standing it is inserted with: assumed, or awaiting activation in a window that
+        /// runs (a registration that mails its activation).
+        standing: Standing,
         /// Whether a change of the password is due (`Temporary`), or not (`Set`).
         must_change_password: bool,
     },
@@ -201,6 +207,9 @@ pub enum Write<'a> {
         /// Its standing.
         standing: AddressStanding,
     },
+    /// The address an email change awaits confirmation for, or none (the change cancelled, or
+    /// ended by a taken address).
+    PendingEmail(Option<&'a NormalizedEmail>),
     /// The access review is done.
     FinishAccessReview,
     /// The address proven now: its mailbox confirmed it (an activation or invitation link, an

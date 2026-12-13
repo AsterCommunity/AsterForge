@@ -245,6 +245,7 @@ fn outcome_of<'a, E>(
         Reason::AlreadyReleased
         | Reason::LinkNotValid
         | Reason::NotEligible
+        | Reason::PasswordSignInOff
         | Reason::Skipped
         | Reason::Kept
         | Reason::NoAccount

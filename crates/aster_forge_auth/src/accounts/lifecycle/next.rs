@@ -3,16 +3,17 @@
 mod admin;
 
 use super::audit::{AccountEvent, AdminAction};
+use super::effect::{AddressStanding, Transition, Write};
 use super::effect::{Allowances, Audit, Decision, Effects, End, FactorRemoval, Hook, Links};
 use super::effect::{Notice, Purge, Purpose, Reason, Refusal, ResetCredentials, Sessions};
-use super::effect::{Transition, Write};
-use super::event::{Ask, ExpiredRegistration, Holder, Permission};
+use super::event::{AddressCheck, Ask, ExpiredRegistration, Holder, Permission};
 use super::event::{Delivery, Event, MailedLink, NameAfterDeletion, Need, SessionOrigin};
 use super::state::{
     AccessReview, DeletedName, EmailChange, Live, Password, Standing, State, Window,
 };
 use crate::accounts::{AccountStatus, NewAccount};
 use crate::credentials::NewPasswordHash;
+use aster_forge_validation::email::NormalizedEmail;
 
 /// What `event` does to an account in `state`: a transition (the new state and every effect), a
 /// refusal (and the audits it writes), or the fact it still needs, with the event's slot for the
@@ -26,7 +27,24 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             Some(Permission::Refused) => refused_by_product(AdminAction::Create),
             Some(Permission::Allowed) => create(new),
         },
-        (State::Live(_) | State::Deleted(_), Event::Create { .. }) => {
+        (
+            State::Absent,
+            Event::Register {
+                password_sign_in: false,
+                ..
+            },
+        ) => refused(Reason::PasswordSignInOff),
+        (
+            State::Absent,
+            Event::Register {
+                awaits_activation, ..
+            },
+        ) => register(if *awaits_activation {
+            Standing::AwaitingActivation(Window::Open)
+        } else {
+            Standing::Assumed
+        }),
+        (State::Live(_) | State::Deleted(_), Event::Create { .. } | Event::Register { .. }) => {
             refused(Reason::AccountExists)
         }
         #[cfg(feature = "invitations")]
@@ -61,6 +79,28 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
         (State::Live(_), Event::ConfirmActivation { .. }) => {
             refused_activation(Reason::LinkNotValid)
         }
+        // The account's own address, proven already: nothing to ask for.
+        (State::Live(live), Event::RequestEmailChange { own: true, .. })
+            if live.standing == Standing::Proven =>
+        {
+            refused(Reason::NothingToDo)
+        }
+        (
+            State::Live(live),
+            Event::RequestEmailChange {
+                address, admitted, ..
+            },
+        ) => request_email_change(live, *address, admitted),
+        (State::Live(live), Event::CancelEmailChange) => cancel_email_change(live),
+        (
+            State::Live(live),
+            Event::ConfirmEmailChange {
+                link,
+                address,
+                admitted,
+                check,
+            },
+        ) => confirm_email_change(live, *link, *address, admitted, check),
         (State::Live(live), Event::Deliver { delivery, admitted }) => {
             deliver(live, *delivery, admitted)
         }
@@ -95,6 +135,9 @@ pub fn next<'e, 'a>(state: State, event: &'e mut Event<'a>) -> Decision<'e, 'a> 
             | Event::ChangeOwnPassword { .. }
             | Event::ConfirmReset { .. }
             | Event::ConfirmActivation { .. }
+            | Event::RequestEmailChange { .. }
+            | Event::CancelEmailChange
+            | Event::ConfirmEmailChange { .. }
             | Event::Deliver { .. }
             | Event::Delete { .. }
             | Event::FinishAccessReview { .. }
@@ -210,9 +253,33 @@ fn create<'e, 'a>(new: &'a NewAccount<'a>) -> Decision<'e, 'a> {
         }),
         effects: Effects {
             writes: vec![Write::Create {
+                standing: Standing::Assumed,
                 must_change_password: new.must_change_password,
             }],
             audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
+            ..Effects::default()
+        },
+    })
+}
+
+/// A registration, from no account only, password sign-in on ([`next`] refuses it otherwise):
+/// the insert, active with its password set, with `standing` (awaiting its activation mail in a
+/// window that runs, or assumed at once). Nothing is audited: a registration answers alike
+/// whether its address is free or taken.
+fn register<'e, 'a>(standing: Standing) -> Decision<'e, 'a> {
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            status: AccountStatus::Active,
+            standing,
+            password: Password::Set,
+            email_change: EmailChange::None,
+            access_review: AccessReview::Done,
+        }),
+        effects: Effects {
+            writes: vec![Write::Create {
+                standing,
+                must_change_password: false,
+            }],
             ..Effects::default()
         },
     })
@@ -237,6 +304,7 @@ fn accept_invitation<'e, 'a>(state: State) -> Decision<'e, 'a> {
         effects: Effects {
             writes: vec![
                 Write::Create {
+                    standing: Standing::Assumed,
                     must_change_password: false,
                 },
                 Write::Prove,
@@ -486,5 +554,129 @@ fn refused_activation<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
     Decision::Refused(Refusal {
         reason,
         audits: vec![Audit::of(AccountEvent::ActivationRefused)],
+    })
+}
+
+/// The owner's request to change their address (not their own address already proven: [`next`]
+/// refuses that). Refused, with the refusal audited, unless the product admits the address; then
+/// it awaits confirmation: the decision's one effect is the pending address. The allowances, the
+/// link, the mail and the request's audit are the request's own (`AccountFlows`), which applies
+/// that one write after the account's allowance is taken, so a used-up allowance writes nothing.
+fn request_email_change<'e, 'a>(
+    live: Live,
+    address: &'a NormalizedEmail,
+    admitted: &'e mut Option<Permission>,
+) -> Decision<'e, 'a> {
+    match *admitted {
+        None => Decision::Need(Need::AdmitsNewAddress {
+            address,
+            ask: Ask::new(admitted),
+        }),
+        Some(Permission::Refused) => refused_email_change(Reason::ProductRefused),
+        Some(Permission::Allowed) => Decision::Next(Transition {
+            state: State::Live(Live {
+                email_change: EmailChange::Pending,
+                ..live
+            }),
+            effects: Effects {
+                writes: vec![Write::PendingEmail(Some(address))],
+                ..Effects::default()
+            },
+        }),
+    }
+}
+
+/// The owner's cancellation of a pending email change: nothing pending is nothing to do; else
+/// the pending address goes, its link ends, and the cancellation is audited.
+fn cancel_email_change<'e, 'a>(live: Live) -> Decision<'e, 'a> {
+    if live.email_change == EmailChange::None {
+        return refused(Reason::NothingToDo);
+    }
+    Decision::Next(Transition {
+        state: State::Live(Live {
+            email_change: EmailChange::None,
+            ..live
+        }),
+        effects: Effects {
+            writes: vec![Write::PendingEmail(None)],
+            links: vec![Links::Of(Purpose::EmailChange)],
+            audits: vec![Audit::of(AccountEvent::EmailChangeCancelled)],
+            ..Effects::default()
+        },
+    })
+}
+
+/// The owner's confirmation of a pending email change by its link. Refused, with the refusal
+/// audited and the link kept, unless the pending address is the link's and the product admits
+/// it. Then, another live account having the address meanwhile, the change ends: the pending
+/// address goes, the link is spent, the refusal audited (the owner chooses another). Else the
+/// address changes, proven by its mailbox, the email-change allowance is cleared, the link
+/// spent, and the former address hears of it with the audit. No session or other link ends: the
+/// owner's own change keeps them (47, #676 Q2).
+fn confirm_email_change<'e, 'a>(
+    live: Live,
+    link: MailedLink<'a>,
+    address: Option<&'a NormalizedEmail>,
+    admitted: &'e mut Option<Permission>,
+    check: &'e mut Option<AddressCheck>,
+) -> Decision<'e, 'a> {
+    let Some(address) = address.filter(|_| live.email_change == EmailChange::Pending) else {
+        return refused_email_change(Reason::LinkNotValid);
+    };
+    match *admitted {
+        None => {
+            return Decision::Need(Need::AdmitsNewAddress {
+                address,
+                ask: Ask::new(admitted),
+            });
+        }
+        Some(Permission::Refused) => return refused_email_change(Reason::ProductRefused),
+        Some(Permission::Allowed) => {}
+    }
+    match *check {
+        None => Decision::Need(Need::CheckAddress {
+            address,
+            ask: Ask::new(check),
+        }),
+        Some(AddressCheck::Taken) => Decision::Next(Transition {
+            state: State::Live(Live {
+                email_change: EmailChange::None,
+                ..live
+            }),
+            effects: Effects {
+                writes: vec![Write::PendingEmail(None)],
+                spend_link: Some(link),
+                audits: vec![Audit::of(AccountEvent::EmailChangeRefused)],
+                ..Effects::default()
+            },
+        }),
+        Some(AddressCheck::Same | AddressCheck::Free) => Decision::Next(Transition {
+            state: State::Live(Live {
+                standing: Standing::Proven,
+                email_change: EmailChange::None,
+                ..live
+            }),
+            effects: Effects {
+                writes: vec![Write::Email {
+                    address,
+                    standing: AddressStanding::Proven,
+                }],
+                allowances: Allowances::Clear(Purpose::EmailChange),
+                spend_link: Some(link),
+                audits: vec![Audit {
+                    event: AccountEvent::EmailChanged,
+                    notice: Some(Notice::EmailChanged),
+                }],
+                ..Effects::default()
+            },
+        }),
+    }
+}
+
+/// A refused email-change confirmation: audited, nothing else written.
+fn refused_email_change<'e, 'a>(reason: Reason) -> Decision<'e, 'a> {
+    Decision::Refused(Refusal {
+        reason,
+        audits: vec![Audit::of(AccountEvent::EmailChangeRefused)],
     })
 }

@@ -1,10 +1,9 @@
-//! The account store's side of an address change (feature `accounts`): the pending address of a
-//! self-service change, and the new address, written under the account's lock. The account flows
-//! decide when (`AccountFlows::request_email_change`, `confirm_email_change`, an administrator's
-//! `AdminChange::Email`).
+//! The account store's reads for an address change (feature `accounts`): whether another account
+//! has the address, and the pending address of a self-service change, under the account's lock.
+//! The writes are the lifecycle's (`Write::PendingEmail`, `Write::Email`), through
+//! `AccountStore::write_in`.
 
 use super::rows::flow_writes as rows;
-use super::rows::row_write::{self, RowWrite};
 use super::{AccountStore, HoldsAccount, Result};
 use aster_forge_validation::email::NormalizedEmail;
 
@@ -28,19 +27,6 @@ impl AccountStore {
         address: &NormalizedEmail,
     ) -> Result<bool> {
         rows::address_in_use(&held.transaction(), held.held().id(), address.as_str()).await
-    }
-
-    /// Sets (or clears) the address an email change of the held account awaits confirmation for.
-    pub(crate) async fn set_pending_email_in<H: HoldsAccount>(
-        &self,
-        held: &mut H,
-        address: Option<&NormalizedEmail>,
-    ) -> Result<()> {
-        let (id, at) = (held.held().id(), held.read_at());
-        let write = RowWrite::PendingEmail(address.map(NormalizedEmail::as_str));
-        row_write::write(&held.transaction(), id, &write, at).await?;
-        write.apply(held.held_mut(), at);
-        Ok(())
     }
 
     /// The address an email change of the held account awaits confirmation for, by a current

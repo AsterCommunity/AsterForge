@@ -78,6 +78,46 @@ pub enum Event<'a> {
         /// The product's admission, once asked.
         admitted: Option<Permission>,
     },
+    /// Someone registers an account (`AccountFlows::register_in`): from
+    /// [`super::State::Absent`] only. The insert is the transition's write, which answers a
+    /// taken name or address (a taken address while awaiting activation holds the name and
+    /// mails its owner, without an account).
+    Register {
+        /// Whether the account waits for its activation mail (else it is assumed).
+        awaits_activation: bool,
+        /// Whether the policy lets accounts sign in with a password now.
+        password_sign_in: bool,
+    },
+    /// The owner asks to change their address to `address` (`AccountFlows::request_email_change`,
+    /// `resend_email_change`), in a session of theirs. The product's admission of the address is
+    /// asked ([`Need::AdmitsNewAddress`]). The allowances, the link and the mail are the
+    /// request's own, not the account's state.
+    RequestEmailChange {
+        /// The new address.
+        address: &'a NormalizedEmail,
+        /// Whether it is the account's own address (asking to prove it).
+        own: bool,
+        /// The product's admission of the address, once asked.
+        admitted: Option<Permission>,
+    },
+    /// The owner cancels their pending email change (`AccountFlows::cancel_email_change`), in a
+    /// session of theirs.
+    CancelEmailChange,
+    /// The owner confirms their pending email change by the mailed link
+    /// (`AccountFlows::confirm_email_change`), in a session of theirs. The product's admission
+    /// of the address is asked ([`Need::AdmitsNewAddress`]), then whether another live account
+    /// has it ([`Need::CheckAddress`]).
+    ConfirmEmailChange {
+        /// The email change's link it came by, spent by the confirmation.
+        link: MailedLink<'a>,
+        /// The pending address, when it is the link's: none when nothing is pending or the link
+        /// is for another address.
+        address: Option<&'a NormalizedEmail>,
+        /// The product's admission of the address, once asked.
+        admitted: Option<Permission>,
+        /// Whether another live account has the address, once asked.
+        check: Option<AddressCheck>,
+    },
     /// An administrator deletes the account (`AccountFlows::delete_account_in`).
     Delete {
         /// What happens to its name.
@@ -251,6 +291,14 @@ pub enum Need<'e, 'a> {
     /// The new password, checked against the policy and hashed: asked once nothing else refuses
     /// the reset, so a dead link costs no hash ([`Event::ConfirmReset`]).
     NewPasswordHash(Ask<'e, &'a NewPasswordHash>),
+    /// The product's `admits_new_address_in` for `address`, an email change's
+    /// ([`Event::ConfirmEmailChange`]).
+    AdmitsNewAddress {
+        /// The new address.
+        address: &'a NormalizedEmail,
+        /// The answer's slot.
+        ask: Ask<'e, Permission>,
+    },
 }
 
 /// A batch of administrative changes and what the flow learned about each.

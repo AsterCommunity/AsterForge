@@ -17,6 +17,9 @@ pub(super) fn transition_invariants(
     // Only a creation makes an account live from none, and a creation only that.
     match event {
         Event::Create { new, .. } => return creation_invariants(state, new, transition, context),
+        Event::Register { .. } => {
+            return registration_invariants(state, event, transition, context);
+        }
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => return acceptance_invariants(state, transition, context),
         _ => {}
@@ -70,6 +73,12 @@ pub(super) fn transition_invariants(
     let (State::Live(before), State::Live(after)) = (state, transition.state) else {
         return;
     };
+    if let Event::RequestEmailChange { .. }
+    | Event::CancelEmailChange
+    | Event::ConfirmEmailChange { .. } = event
+    {
+        return email_change_invariants(event, before, after, effects, context);
+    }
     if link_event(event).is_some() {
         return link_invariants(event, before, after, effects, context);
     }
@@ -117,7 +126,8 @@ pub(super) fn transition_invariants(
     writes_invariants(before, after, effects, context);
 }
 
-/// Only a reset or an activation spends a link: the one it came by.
+/// Only a reset, an activation or an email change's confirmation spends a link: the one it came
+/// by.
 fn spent_link_invariants(event: &Event<'_>, effects: &Effects<'_>, context: &dyn Fn() -> String) {
     assert_eq!(effects.spend_link, link_event(event), "{}", context());
 }
@@ -136,6 +146,111 @@ fn delivery_invariants(state: State, transition: &Transition<'_>, context: &dyn 
     );
     assert_eq!(transition.state, state, "{}", context());
     assert_eq!(transition.effects, Effects::default(), "{}", context());
+}
+
+/// The owner's email change, whole.
+///
+/// A request's one effect is the pending address: the request's flow applies that write itself,
+/// after the account's allowance is taken (`AccountFlows::request_email_change`), and refuses any
+/// other shape at run time, so nothing else may ride along. A cancellation drops the pending
+/// address and its link. A confirmation spends its link; another account holding the address
+/// meanwhile drops the pending address with the refusal audited, else the address changes,
+/// proven, with the allowance cleared and the former address told. No session, second factor,
+/// other link or hook moves, and nothing but the email change itself.
+fn email_change_invariants(
+    event: &Event<'_>,
+    before: Live,
+    after: Live,
+    effects: &Effects<'_>,
+    context: &dyn Fn() -> String,
+) {
+    let (expected_after, expected_effects) = match *event {
+        Event::RequestEmailChange {
+            address,
+            own,
+            admitted,
+        } => {
+            // The own address, proven already, is nothing to ask for; else only what the
+            // product admits.
+            assert!(!own || before.standing != Standing::Proven, "{}", context());
+            assert_eq!(admitted, Some(Permission::Allowed), "{}", context());
+            (
+                Live {
+                    email_change: EmailChange::Pending,
+                    ..before
+                },
+                Effects {
+                    writes: vec![Write::PendingEmail(Some(address))],
+                    ..Effects::default()
+                },
+            )
+        }
+        Event::CancelEmailChange => {
+            assert_eq!(before.email_change, EmailChange::Pending, "{}", context());
+            (
+                Live {
+                    email_change: EmailChange::None,
+                    ..before
+                },
+                Effects {
+                    writes: vec![Write::PendingEmail(None)],
+                    links: vec![Links::Of(Purpose::EmailChange)],
+                    audits: vec![Audit::of(AccountEvent::EmailChangeCancelled)],
+                    ..Effects::default()
+                },
+            )
+        }
+        Event::ConfirmEmailChange {
+            link,
+            address,
+            admitted,
+            check,
+        } => {
+            assert_eq!(before.email_change, EmailChange::Pending, "{}", context());
+            assert_eq!(admitted, Some(Permission::Allowed), "{}", context());
+            let Some(address) = address else {
+                panic!("a confirmation names the pending address: {}", context());
+            };
+            if check == Some(AddressCheck::Taken) {
+                (
+                    Live {
+                        email_change: EmailChange::None,
+                        ..before
+                    },
+                    Effects {
+                        writes: vec![Write::PendingEmail(None)],
+                        spend_link: Some(link),
+                        audits: vec![Audit::of(AccountEvent::EmailChangeRefused)],
+                        ..Effects::default()
+                    },
+                )
+            } else {
+                (
+                    Live {
+                        standing: Standing::Proven,
+                        email_change: EmailChange::None,
+                        ..before
+                    },
+                    Effects {
+                        writes: vec![Write::Email {
+                            address,
+                            standing: AddressStanding::Proven,
+                        }],
+                        allowances: Allowances::Clear(Purpose::EmailChange),
+                        spend_link: Some(link),
+                        audits: vec![Audit {
+                            event: AccountEvent::EmailChanged,
+                            notice: Some(Notice::EmailChanged),
+                        }],
+                        ..Effects::default()
+                    },
+                )
+            }
+        }
+        _ => unreachable!("not an email change: {}", context()),
+    };
+    assert_eq!(after, expected_after, "{}", context());
+    assert_eq!(*effects, expected_effects, "{}", context());
 }
 
 /// An event that comes by a mailed link: a reset or an activation.
@@ -356,6 +471,60 @@ fn review_invariants(
     assert_eq!(audited, usize::from(finished), "{}", context());
 }
 
+/// A registration: from no account only, while password sign-in is on, to an active account
+/// with its password set, awaiting its activation in a window that runs when the policy asks for
+/// one and assumed when not, nothing pending; its one write is the insert with that standing,
+/// and nothing is audited (a registration answers alike whether its address is free or taken).
+fn registration_invariants(
+    state: State,
+    event: &Event<'_>,
+    transition: &Transition<'_>,
+    context: &dyn Fn() -> String,
+) {
+    let Event::Register {
+        awaits_activation,
+        password_sign_in,
+    } = *event
+    else {
+        unreachable!("not a registration: {}", context());
+    };
+    assert_eq!(state, State::Absent, "{}", context());
+    assert!(password_sign_in, "{}", context());
+    let State::Live(after) = transition.state else {
+        panic!("a registration makes a live account: {}", context());
+    };
+    let standing = if awaits_activation {
+        Standing::AwaitingActivation(Window::Open)
+    } else {
+        Standing::Assumed
+    };
+    assert_eq!(after.standing, standing, "{}", context());
+    assert_eq!(
+        after,
+        Live {
+            status: AccountStatus::Active,
+            standing: after.standing,
+            password: Password::Set,
+            email_change: EmailChange::None,
+            access_review: AccessReview::Done,
+        },
+        "{}",
+        context()
+    );
+    assert_eq!(
+        transition.effects,
+        Effects {
+            writes: vec![Write::Create {
+                standing: after.standing,
+                must_change_password: false,
+            }],
+            ..Effects::default()
+        },
+        "{}",
+        context()
+    );
+}
+
 /// A creation: from no account only, to one that may sign in with the password it was given,
 /// whose address nobody proved, with nothing pending; its one write is the insert, its one audit
 /// the creation, and no notice.
@@ -384,6 +553,7 @@ fn creation_invariants(
         transition.effects,
         Effects {
             writes: vec![Write::Create {
+                standing: Standing::Assumed,
                 must_change_password: new.must_change_password,
             }],
             audits: vec![Audit::of(AccountEvent::Administered(AdminAction::Create))],
@@ -412,6 +582,7 @@ fn acceptance_invariants(state: State, transition: &Transition<'_>, context: &dy
         Effects {
             writes: vec![
                 Write::Create {
+                    standing: Standing::Assumed,
                     must_change_password: false,
                 },
                 Write::Prove,
@@ -540,6 +711,9 @@ fn writes_invariants(
             }
             Write::Prove => assert_eq!(after.standing, Standing::Proven, "{}", context()),
             Write::Rename(_) => {}
+            // Only the owner's email change writes it, which `email_change_invariants` checks
+            // whole.
+            Write::PendingEmail(_) => panic!("only an email change pends: {}", context()),
             Write::Create { .. } => panic!("only a creation inserts: {}", context()),
         }
     }

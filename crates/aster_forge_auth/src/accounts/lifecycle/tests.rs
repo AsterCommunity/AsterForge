@@ -222,6 +222,30 @@ fn events(inputs: &Inputs) -> Vec<Event<'_>> {
             });
         }
     }
+    events.push(Event::CancelEmailChange);
+    for own in [false, true] {
+        events.push(Event::RequestEmailChange {
+            address: &inputs.address,
+            own,
+            admitted: None,
+        });
+    }
+    for address in [None, Some(&inputs.address)] {
+        events.push(Event::ConfirmEmailChange {
+            link: MailedLink(&inputs.link),
+            address,
+            admitted: None,
+            check: None,
+        });
+    }
+    for awaits_activation in [false, true] {
+        for password_sign_in in [false, true] {
+            events.push(Event::Register {
+                awaits_activation,
+                password_sign_in,
+            });
+        }
+    }
     for delivery in [
         Delivery::PasswordReset,
         Delivery::Activation,
@@ -293,7 +317,8 @@ fn answer(need: Need<'_, '_>, choice: usize, administer: &[Permission]) -> bool 
         Need::MayCreate(ask)
         | Need::MayDelete(ask)
         | Need::MayReleaseName(ask)
-        | Need::Admits(ask) => pick(ask, &permissions, choice),
+        | Need::Admits(ask)
+        | Need::AdmitsNewAddress { ask, .. } => pick(ask, &permissions, choice),
         Need::ClaimName { ask, .. } => pick(
             ask,
             &[NameClaim::Same, NameClaim::Taken, NameClaim::Free],
@@ -392,18 +417,45 @@ fn actions_of(event: &Event<'_>) -> Vec<AdminAction> {
         | Event::ChangeOwnPassword { .. }
         | Event::ConfirmReset { .. }
         | Event::ConfirmActivation { .. }
-        | Event::Deliver { .. } => Vec::new(),
+        | Event::Deliver { .. }
+        | Event::Register { .. }
+        | Event::RequestEmailChange { .. }
+        | Event::CancelEmailChange
+        | Event::ConfirmEmailChange { .. } => Vec::new(),
         #[cfg(feature = "invitations")]
         Event::AcceptInvitation => Vec::new(),
     }
 }
 
-/// The link `event` came by: a reset's or an activation's.
+/// The link `event` came by: a reset's, an activation's or an email change's.
 fn link_event<'a>(event: &Event<'a>) -> Option<MailedLink<'a>> {
     match event {
-        Event::ConfirmReset { link, .. } | Event::ConfirmActivation { link, .. } => Some(*link),
+        Event::ConfirmReset { link, .. }
+        | Event::ConfirmActivation { link, .. }
+        | Event::ConfirmEmailChange { link, .. } => Some(*link),
         _ => None,
     }
+}
+
+/// The audits a refusal of an owner's event writes: a reset's, an activation's or an email
+/// change's own refusal, once, when there is an account (a request for the own proven address,
+/// or a cancellation with nothing pending, writes none); `None` for the other events.
+fn refusal_audits(state: State, event: &Event<'_>, reason: Reason) -> Option<Vec<Audit>> {
+    let refused = match event {
+        Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
+        Event::ConfirmActivation { .. } => AccountEvent::ActivationRefused,
+        Event::ConfirmEmailChange { .. } => AccountEvent::EmailChangeRefused,
+        Event::RequestEmailChange { .. } if reason != Reason::NothingToDo => {
+            AccountEvent::EmailChangeRefused
+        }
+        Event::RequestEmailChange { .. } | Event::CancelEmailChange => return Some(Vec::new()),
+        _ => return None,
+    };
+    Some(if matches!(state, State::Live(_)) {
+        vec![Audit::of(refused)]
+    } else {
+        Vec::new()
+    })
 }
 
 fn batch_of<'e, 'a>(event: &'e Event<'a>) -> &'e [AdminChange<'a>] {
@@ -429,19 +481,15 @@ async fn invariants_hold_for_every_state_and_event() {
     let count = every(&changes, &creations, &inputs, |state, event, decision| {
         let context = || format!("{state:?} / {event:?}");
         match decision {
-            Decision::Refused(refusal) if link_event(event).is_some() => {
-                // A refused reset or activation audits its refusal, once, when there is an
-                // account.
-                let refused = match event {
-                    Event::ConfirmReset { .. } => AccountEvent::ResetRefused,
-                    _ => AccountEvent::ActivationRefused,
-                };
-                let audits = if matches!(state, State::Live(_)) {
-                    vec![Audit::of(refused)]
-                } else {
-                    Vec::new()
-                };
-                assert_eq!(refusal.audits, audits, "{}", context());
+            Decision::Refused(refusal)
+                if refusal_audits(state, event, refusal.reason).is_some() =>
+            {
+                assert_eq!(
+                    Some(refusal.audits.clone()),
+                    refusal_audits(state, event, refusal.reason),
+                    "{}",
+                    context()
+                );
             }
             Decision::Refused(refusal) => {
                 // A refusal mails nothing, and audits only refusals of the batch's own
