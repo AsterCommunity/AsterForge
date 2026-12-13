@@ -2493,12 +2493,6 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     through a pause point (`password_hash.permit_acquired`) instead of a read-back of the
     semaphore, and the schema tests' column lists and entity tables live in the test modules.
 
-- **`AuthError::Encoding` carries its cause; `AuthError` is no longer `Copy`, `Clone` or
-  `PartialEq` (breaking, `aster_forge_auth`, #688)** — token creation fails with
-  `Encoding(TokenEncodingError)`, whose `source()` is the serializer's or the HMAC primitive's
-  error, instead of a unit variant that dropped it; the variant is behind `accounts`, the only
-  feature that makes tokens. Without `PartialEq`, compare with `matches!(result,
-  Err(AuthError::Expired))` where `assert_eq!(result, Err(AuthError::Expired))` stood.
 - **An `AuthTxn` witness is `Send` and `Sync` at every stage (breaking, `aster_forge_auth`, #688)** —
   the stage marker is `PhantomData<fn() -> S>`; `stage::Holder` requires `Sync` and
   `accounts::HoldsAccount` `Send` and `Sync`, so the store and flow futures that borrow a witness
@@ -2514,11 +2508,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     `..`; `Display` is unchanged and never shows the value.
   - `ExternalAuthStoreError::Clock` carries the `TimestampProblem` (`Clock(_)` in a pattern), as
     the account, MFA and verification stores' `Clock` do.
-  - `PasswordWorkError::Worker` carries the blocking job's `JoinError`; `try_verify_password`
-    answers `Closed`, not `Busy`, for a closed semaphore (no runtime closes it).
-  - A session, pending sign-in, verification or external flow expiry past chrono's range is the
-    store's `Clock(TimestampProblem::AfterYear9999)` (a `DbError` for a pending sign-in) instead of
-    a panic.
+  - `PasswordWorkError`: `try_verify_password` answers `Closed`, not `Busy`, for a closed
+    semaphore (no runtime closes it).
+  - A session, pending sign-in, verification or external flow expiry adds with a checked add
+    instead of chrono's panicking `+`. The add is defensive and unreachable (the time is a stored
+    reading); it would answer the store's `Clock(TimestampProblem::AfterYear9999)` (a `DbError` for
+    a pending sign-in).
 
 - **Forge builds the URLs of mailed links, on the origin the request named (breaking,
   `aster_forge_auth`, `aster_forge_utils`, #737)**:

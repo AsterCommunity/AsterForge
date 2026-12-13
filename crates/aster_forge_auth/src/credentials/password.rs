@@ -21,9 +21,10 @@ pub enum PasswordWorkError {
     /// The execution semaphore was closed.
     #[error("password worker is closed")]
     Closed,
-    /// The blocking job failed to join: it panicked or was cancelled.
+    /// The blocking job failed to join: it panicked or was cancelled. Its panic payload is not
+    /// carried.
     #[error("password worker failed")]
-    Worker(#[source] tokio::task::JoinError),
+    Worker,
     /// The synchronous cryptographic primitive rejected the operation.
     #[error("password cryptographic operation failed")]
     Crypto(#[from] CryptoError),
@@ -128,6 +129,10 @@ impl PasswordHashRuntime {
     ///
     /// # Errors
     /// Returns an error when the worker is closed, fails, or cannot hash the input.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a redacted error: the hashing job's panic payload is not carried"
+    )]
     pub async fn hash_password(&self, password: &str) -> Result<PasswordHash> {
         let permit = self.acquire().await?;
         // The copy the blocking job owns is wiped when it ends.
@@ -139,7 +144,7 @@ impl PasswordHashRuntime {
             hash_password(&password, &policy)
         })
         .await
-        .map_err(PasswordWorkError::Worker)?
+        .map_err(|_| PasswordWorkError::Worker)?
         .map(PasswordHash)
         .map_err(PasswordWorkError::from)
     }
@@ -205,6 +210,10 @@ impl PasswordHashRuntime {
     /// Returns an error when the worker is closed or fails, or the dummy hash itself cannot be
     /// verified.
     #[cfg(feature = "accounts")]
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a redacted error: the hashing job's panic payload is not carried"
+    )]
     pub(super) async fn verify_stored_or_dummy(
         &self,
         password: &str,
@@ -228,10 +237,14 @@ impl PasswordHashRuntime {
             }
         })
         .await
-        .map_err(PasswordWorkError::Worker)?
+        .map_err(|_| PasswordWorkError::Worker)?
         .map_err(PasswordWorkError::from)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a redacted error: the hashing job's panic payload is not carried"
+    )]
     async fn verify_with_permit(
         &self,
         password: &str,
@@ -248,7 +261,7 @@ impl PasswordHashRuntime {
             verify_password(&password, &stored_hash, &policy)
         })
         .await
-        .map_err(PasswordWorkError::Worker)?
+        .map_err(|_| PasswordWorkError::Worker)?
         .map_err(PasswordWorkError::from)
     }
 }

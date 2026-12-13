@@ -369,8 +369,9 @@ fn whole_seconds(at: DateTime<Utc>) -> Result<DateTime<Utc>> {
     ))
 }
 
-/// `at` plus a token lifetime of `seconds` (at most a year), or [`AccountStoreError::Clock`] past
-/// chrono's range.
+/// `at` plus a token lifetime of `seconds` (at most a year). `at` is a stored reading, so the sum
+/// stays far inside chrono's range: the checked add is defensive and unreachable, and would answer
+/// [`AccountStoreError::Clock`] (`AfterYear9999`).
 fn after(at: DateTime<Utc>, seconds: i64) -> Result<DateTime<Utc>> {
     at.checked_add_signed(TimeDelta::seconds(seconds))
         .ok_or(AccountStoreError::Clock(

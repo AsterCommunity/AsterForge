@@ -125,9 +125,11 @@ pub(crate) async fn start(
         token: aster_forge_utils::id::new_short_token(),
     };
     let lifetime = chrono::TimeDelta::from_std(PENDING_SIGN_IN_LIFETIME).unwrap_or_default();
+    // `now` is a stored reading and the lifetime minutes: the checked add is defensive and
+    // unreachable.
     let expires_at = now.checked_add_signed(lifetime).ok_or_else(|| {
         DbError::from(sea_orm::DbErr::Custom(
-            "the pending sign-in's expiry is past chrono's range".to_owned(),
+            "the pending sign-in's expiry is out of range".to_owned(),
         ))
     })?;
     entity::Entity::insert(entity::ActiveModel {

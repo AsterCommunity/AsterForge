@@ -8,6 +8,7 @@
     reason = "test code: a panic fails the test"
 )]
 
+use aster_forge_auth::accounts::{AccountStoreError, CorruptValue};
 use aster_forge_auth::flows::{EmailCodeSend, FlowError};
 use aster_forge_auth::mfa::SecondFactorBudget;
 use aster_forge_auth::sessions::{PendingToken, Sessions};
@@ -26,6 +27,10 @@ pub(super) fn cases(backend: Backend) -> std::pin::Pin<Box<impl Future<Output = 
     Box::pin(async move {
         Box::pin(a_code_signs_in_and_proves_an_assumed_address(backend)).await;
         Box::pin(codes_go_only_to_vouched_addresses(backend)).await;
+        Box::pin(a_stored_address_that_does_not_parse_is_a_corrupt_row(
+            backend,
+        ))
+        .await;
         Box::pin(a_registration_factor_needs_the_second_factor(backend)).await;
         Box::pin(the_allowances_and_attempts_hold(backend)).await;
         Box::pin(a_code_to_a_former_address_is_refused(backend)).await;
@@ -291,6 +296,63 @@ pub(super) async fn codes_go_only_to_vouched_addresses(backend: Backend) {
     .await
     .expect("reverify");
     assert!(!offered, "not for a confirmation in place");
+    assert_eq!(notices(&world, "email_code").await, 0);
+    world.db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// An account whose stored address does not parse (written by hand, not by the store) is mailed
+/// no code: sending refuses with `CorruptRow` naming the column, and the parse error is its
+/// source.
+pub(super) async fn a_stored_address_that_does_not_parse_is_a_corrupt_row(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let world = world(db).await;
+    seed(&world.db, 64, "assumed", "active").await;
+    use_email_codes(&world, 64);
+    let sessions = sessions(&world).await;
+    let (flows, _worker) = world.flows();
+    let (decision, token) = start(&world, &flows, 64).await;
+    assert_eq!(decision, "second_factor_needed");
+    let token = token.expect("a pending sign-in");
+    world
+        .db
+        .execute_raw(Statement::from_string(
+            world.db.get_database_backend(),
+            format!("UPDATE {ACCOUNTS_TABLE} SET email = 'not an address' WHERE id = 64"),
+        ))
+        .await
+        .expect("an address the store never writes");
+    let found = sessions
+        .find_pending(CookieHeaders::new(
+            &[pending_header(&token).as_str()],
+            https(),
+        ))
+        .await
+        .expect("lookup")
+        .expect("the sign-in waits");
+    let accounts = world.accounts.clone();
+    let sent = with_transaction(&AuthConnection::new(&world.db), async |auth| {
+        let ContinuedLock::Pending(pending) = accounts
+            .continue_sign_in(auth, &found)
+            .await
+            .map_err(FlowError::Accounts)?
+        else {
+            panic!("the sign-in continues");
+        };
+        flows.send_email_code_in(pending, &"send").await
+    })
+    .await;
+    assert!(
+        matches!(
+            &sent,
+            Err(FlowError::Accounts(AccountStoreError::CorruptRow {
+                column: "email",
+                problem: CorruptValue::Address(_),
+                ..
+            }))
+        ),
+        "{sent:?}"
+    );
     assert_eq!(notices(&world, "email_code").await, 0);
     world.db.close().await.expect("close");
     database.cleanup().await;

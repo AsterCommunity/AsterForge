@@ -186,8 +186,7 @@ pub(crate) fn provisioning_uri_len(secret: &TotpSecret, issuer: &str, account: &
     use percent_encoding::utf8_percent_encode;
     let issuer_len: usize = utf8_percent_encode(issuer, LABEL).map(str::len).sum();
     let account_len: usize = utf8_percent_encode(account, LABEL).map(str::len).sum();
-    // Lengths of strings in memory: their sum fits a `usize`, and saturating keeps it a
-    // reservation that fails rather than one that wraps.
+    // Saturating keeps it a reservation that fails rather than one that wraps.
     [
         URI_PREFIX.len(),
         issuer_len,

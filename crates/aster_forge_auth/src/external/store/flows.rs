@@ -482,6 +482,8 @@ impl ExternalAuthFlowStore {
         let Some((row, now)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
             return Ok(None);
         };
+        // `now` and `created_at` are stored readings and a lifetime at most `u32::MAX` seconds:
+        // the checked adds are defensive and unreachable.
         let after = |at: DateTime<Utc>, by: FlowLifetime| {
             at.checked_add_signed(TimeDelta::seconds(i64::from(by.as_secs())))
                 .ok_or(ExternalAuthStoreError::Clock(

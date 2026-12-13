@@ -5,20 +5,17 @@ use crate::AuthError;
 #[test]
 fn versions_advance_and_never_wrap() {
     assert_eq!(
-        SessionVersion::new(7)
-            .next()
-            .map(SessionVersion::value)
-            .ok(),
-        Some(8)
+        SessionVersion::new(7).next().map(SessionVersion::value),
+        Ok(8)
     );
     assert_eq!(
-        SessionVersion::new(u64::MAX - 1).next().ok(),
-        Some(SessionVersion::new(u64::MAX))
+        SessionVersion::new(u64::MAX - 1).next(),
+        Ok(SessionVersion::new(u64::MAX))
     );
-    assert!(matches!(
+    assert_eq!(
         SessionVersion::new(u64::MAX).next(),
         Err(AuthError::InvalidPolicy)
-    ));
+    );
 }
 
 #[test]
