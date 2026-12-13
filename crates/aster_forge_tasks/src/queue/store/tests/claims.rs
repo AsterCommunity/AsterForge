@@ -18,6 +18,7 @@ pub(super) async fn contract(backend: Backend) {
     an_ended_lease_is_reclaimed(backend).await;
     claims_stay_in_their_namespace_and_kinds(backend).await;
     an_idle_poll_writes_nothing(backend).await;
+    an_idle_poll_waits_for_no_writer(backend).await;
     undecodable_tasks_ahead_never_starve_the_lane(backend).await;
     exhausted_tokens_ahead_do_not_stop_the_claim(backend).await;
     a_lease_in_the_far_future_holds_no_cluster_slot(backend).await;
@@ -215,8 +216,8 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
     tasks.close().await;
 }
 
-/// The first claim of a lane creates its row; every later poll only locks it, and an idle poll
-/// writes nothing.
+/// The first claim of a lane creates its row (on `SQLite` only once a task is due); every later
+/// poll only locks it, and an idle poll writes nothing.
 async fn an_idle_poll_writes_nothing(backend: Backend) {
     use aster_forge_db::DbQueryKind::{Insert, Select};
     use aster_forge_db::schema::SchemaPreflight;
@@ -255,9 +256,10 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
         .expect("claim")
         .into_tasks();
     assert!(first.is_empty(), "{first:?}");
-    assert!(
+    assert_eq!(
         log.take().contains(&Succeeded(Insert)),
-        "the first claim creates the lane"
+        !matches!(backend, Backend::Sqlite),
+        "the first claim creates the lane, on SQLite only once a task is due"
     );
     for poll in 0..2 {
         let idle = store
@@ -275,6 +277,60 @@ async fn an_idle_poll_writes_nothing(backend: Backend) {
         );
     }
     drop(handles);
+    tasks.close().await;
+}
+
+/// On `SQLite`, an idle poll of a lane and of the cancellations takes no writer lock (#809): while
+/// another connection holds it (`BEGIN IMMEDIATE`), both polls answer nothing at once instead of
+/// waiting for it. A task that is due is still claimed once the writer is gone.
+async fn an_idle_poll_waits_for_no_writer(backend: Backend) {
+    use aster_forge_db::ExecuteSql as _;
+    use sea_orm::{ConnectOptions, Database};
+
+    if !matches!(backend, Backend::Sqlite) {
+        return;
+    }
+    let tasks = Tasks::open(backend).await;
+    let created = tasks
+        .at(at(0))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim")
+        .into_tasks();
+    assert!(created.is_empty(), "{created:?}");
+    tasks.enqueue(at(0), task("render")).await;
+    let mut options = ConnectOptions::new(tasks.database.url());
+    options.max_connections(1).min_connections(1);
+    let holder = Database::connect(options).await.expect("second connection");
+    holder
+        .execute_sql("BEGIN IMMEDIATE")
+        .await
+        .expect("the writer lock");
+    let wait = std::time::Duration::from_secs(3);
+    let idle = tokio::time::timeout(wait, tasks.at(at(0)).claim(&lane(&["other"], 1, None)))
+        .await
+        .expect("the lane's poll waits for no writer")
+        .expect("claim");
+    assert!(idle.is_empty(), "{idle:?}");
+    let cancellations = tokio::time::timeout(
+        wait,
+        tasks
+            .store
+            .claim_cancellations(&NAMESPACE, &["render"], 1, crate::LeaseTtl::secs::<60>()),
+    )
+    .await
+    .expect("the cancellations' poll waits for no writer")
+    .expect("claim cancellations");
+    assert!(cancellations.is_empty(), "{cancellations:?}");
+    holder.execute_sql("ROLLBACK").await.expect("release");
+    holder.close().await.expect("close");
+    let due = tasks
+        .at(at(1))
+        .claim(&lane(&["render"], 1, None))
+        .await
+        .expect("claim")
+        .into_tasks();
+    assert_eq!(due.len(), 1, "{due:?}");
     tasks.close().await;
 }
 
