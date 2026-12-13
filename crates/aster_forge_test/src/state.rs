@@ -8,8 +8,16 @@
 
 #![expect(
     clippy::panic,
-    clippy::unwrap_used,
     reason = "test support: a broken test environment panics with a message (crate docs)"
+)]
+// Only the Unix private-directory paths (and the Unix-only security tests) unwrap a lock or state
+// file's name; the other platforms' paths don't, so the expectation is Unix's.
+#![cfg_attr(
+    unix,
+    expect(
+        clippy::unwrap_used,
+        reason = "test support: a broken test environment panics with a message (crate docs)"
+    )
 )]
 
 use crate::suite::TestContainerSuite;
