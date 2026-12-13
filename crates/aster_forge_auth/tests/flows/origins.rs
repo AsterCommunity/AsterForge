@@ -1,5 +1,10 @@
 //! The public origin of a mailed link (`SQLite`): the configured one the request names, else the
 //! first, fixed at the request; with none configured the request is refused and nothing written.
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::collections::BTreeMap;
 

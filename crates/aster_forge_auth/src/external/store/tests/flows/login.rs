@@ -174,7 +174,7 @@ pub(super) async fn a_consumption_rolls_back_with_the_transaction(backend: Backe
             .consume_login_in(&flow_stage, &state, &binding)
             .await?;
         assert!(consumed.is_some());
-        Err(ExternalAuthStoreError::Clock)
+        Err(ExternalAuthStoreError::Clock(_))
     })
     .await;
     assert!(result.is_err());
@@ -265,7 +265,7 @@ pub(super) async fn a_login_insert_reads_the_clock_after_the_insert(backend: Bac
     holder_paused.release();
     assert!(matches!(
         holder.join().await.expect("holder"),
-        Err(ExternalAuthStoreError::Clock)
+        Err(ExternalAuthStoreError::Clock(_))
     ));
     let waiter_paused = inserted.reached().await.expect("the waiter inserted");
     assert_eq!(

@@ -1,5 +1,10 @@
 //! The reshape's edges: which indexes survive, both `PostgreSQL` id forms, what the `SQLite`
 //! rebuild refuses or carries, and a kill inside `run_product_migrations`.
+#![expect(
+    clippy::future_not_send,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::{AccountImportError, ReshapeOutcome};

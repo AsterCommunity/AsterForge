@@ -1,4 +1,8 @@
 //! Account subjects, exact expiry, the lifetime cap and attempt counting.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

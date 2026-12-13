@@ -1,6 +1,11 @@
 //! The edges of the list reads: rows the store never writes, terms with escape characters and
 //! composed letters, more ids than one statement takes, orders that depend on the collation, and
 //! a cursor whose account was deleted between pages.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_api::SortOrder;
 use aster_forge_auth::accounts::{

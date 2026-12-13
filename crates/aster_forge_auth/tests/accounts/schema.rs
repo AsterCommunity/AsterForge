@@ -139,6 +139,7 @@ pub(super) async fn a_corrupt_row_is_refused_not_guessed(backend: Backend) {
         Err(AccountStoreError::CorruptRow {
             account,
             column: found,
+            ..
         }) => assert_eq!((account, found), (alice.id(), column)),
         other => panic!("expected a corrupt {column}, got {other:?}"),
     };

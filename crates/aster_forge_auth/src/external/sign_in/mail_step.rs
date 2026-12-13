@@ -200,7 +200,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             },
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
-                _ => false,
+                Abort::Limited(_) | Abort::Refused(_) | Abort::Paste => false,
             },
         )
         .await;
@@ -440,7 +440,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             },
             |abort: &Abort<H::Error>| match abort {
                 Abort::Failed(error) => error.is_retryable(|hook| hooks.is_retryable(hook)),
-                _ => false,
+                Abort::Limited(_) | Abort::Refused(_) | Abort::Paste => false,
             },
         )
         .await;
@@ -596,7 +596,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
                 },
                 Some(consumed),
             )),
-            _ => Err(Abort::Refused(MailStepRejection::SignInWithProviderAgain)),
+            LinkOutcome::AlreadyThisAccount(_)
+            | LinkOutcome::IdentityTaken
+            | LinkOutcome::ProviderSlotTaken => {
+                Err(Abort::Refused(MailStepRejection::SignInWithProviderAgain))
+            }
         }
     }
 

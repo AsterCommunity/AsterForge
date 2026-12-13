@@ -1,4 +1,8 @@
 //! `lock`, `lock_first_factor` and `lock_session`: what each decides on the row it locked.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

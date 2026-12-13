@@ -170,7 +170,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
     ///
     /// [`ExternalFlowError::Hook`] and [`ExternalFlowError::Store`]; return them from the
     /// callback.
-    pub async fn delete_provider_in<S: Precedes<Provider>, A>(
+    pub async fn delete_provider_in<S: Precedes<Provider>, A: crate::stage::Holder>(
         &self,
         auth: AuthTxn<'_, S, A>,
         provider: ProviderId,

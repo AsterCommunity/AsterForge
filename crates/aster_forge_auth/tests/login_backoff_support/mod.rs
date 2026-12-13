@@ -3,6 +3,10 @@
 //! Every scenario drives an injected clock, so no test sleeps, and takes a fresh namespace so
 //! scenarios sharing one (persistent) Redis never see each other's buckets. Failures count per
 //! window-long epoch of that clock: during their own epoch and the next one.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_utils::reverse_dns::ReverseDns;
 use std::sync::Arc;

@@ -1,6 +1,12 @@
 //! The session store: its signer and verifier agree at startup, issued sessions are live until
 //! they end, refresh rotates on the row with one grace window, revokes end one, the others or this
 //! one, and the cleanup deletes only what ended, with the product's extras, holding no one up.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::num::NonZeroU32;
 

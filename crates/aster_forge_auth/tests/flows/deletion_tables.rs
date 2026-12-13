@@ -1,6 +1,7 @@
 //! Every Forge table, from every crate's schema snapshots, classified by what an account's
 //! deletion does with it (47, 2026-12-10). A new table fails here until it is classified; a
 //! classified column that is renamed or dropped fails too.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;

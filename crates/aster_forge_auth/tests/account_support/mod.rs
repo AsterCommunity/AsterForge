@@ -1,5 +1,9 @@
 //! Accounts for the tests of the tables that reference them (MFA, verification, cooldowns): rows
 //! with the ids a test names, and the lock a product's transaction takes first.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::{AccountLock, AccountStore, Held};
 use aster_forge_auth::stage::{NoAccount, Open};

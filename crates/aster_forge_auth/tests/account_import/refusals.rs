@@ -1,4 +1,9 @@
 //! What the import refuses, and the fixes that let the rows through.
+#![expect(
+    clippy::string_slice,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::import::{
     AccountFix, AccountFixError, AccountImport, AccountImportError, ImportField, ImportProblem,

@@ -71,8 +71,8 @@ pub(crate) use lifecycle::AddressWrite;
 #[cfg(all(feature = "mfa", feature = "migrations"))]
 pub(crate) use rows::live_ids;
 
-pub use error::AccountStoreError;
 pub(crate) use error::Result;
+pub use error::{AccountStoreError, CorruptValue};
 pub use held::DeletedAdminHeld;
 pub(crate) use held::DeletedLock;
 pub use held::{

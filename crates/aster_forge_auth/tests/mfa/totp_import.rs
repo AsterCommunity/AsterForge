@@ -1,7 +1,10 @@
 //! The product's TOTP import: every record judged before anything is written, a rerun that does
 //! nothing, no secret in any error, and the import from `AsterDrive`'s own legacy tables, decrypted
 //! with a stand-in for its key.
-
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 #![expect(
     clippy::disallowed_methods,
     reason = "test fixture tables: raw column types on purpose (#713)"

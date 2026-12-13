@@ -165,8 +165,7 @@ impl ForgeStore for CooldownStore {
 /// for one; `None` past `u64` seconds.
 fn wait_secs(wait: TimeDelta) -> Option<u64> {
     let whole = u64::try_from(wait.num_seconds()).ok()?;
-    let fraction = wait - TimeDelta::seconds(wait.num_seconds());
-    if fraction > TimeDelta::zero() {
+    if wait.subsec_nanos() > 0 {
         whole.checked_add(1)
     } else {
         Some(whole)
@@ -284,7 +283,7 @@ async fn delete_rows(db: &impl InTransaction, keys: &[RowKey]) -> Result<u64> {
             .await
             .map_err(database)?
             .rows_affected;
-        removed += deleted;
+        removed = removed.saturating_add(deleted);
     }
     Ok(removed)
 }

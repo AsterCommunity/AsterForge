@@ -1,4 +1,8 @@
 //! Buckets per source and identifier, and concurrent failures and successes.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

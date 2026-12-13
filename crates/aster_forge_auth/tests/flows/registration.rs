@@ -1,5 +1,9 @@
 //! Registration (§3.2): one transaction that claims the name and inserts the account or holds the
 //! name, then one mail queued after the commit; a taken address answered as a free one.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::credentials::PasswordHash;
 use aster_forge_auth::flows::{

@@ -20,6 +20,12 @@
 //! - **Cleanup**: revocation, account deletion, bounded expiry deletion; D6 error texts.
 //! - **Events**: one DEBUG decision event per issue, check and cleanup, without a secret, a code
 //!   or a subject (#294, `SQLite`).
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::string_slice,
+    reason = "test code: a panic fails the test"
+)]
 
 use crate::verification::expiry::ExpiredRows as _;
 use aster_forge_db::ExecuteSql as _;

@@ -1,6 +1,7 @@
 //! The DEBUG decision events of the flow and identity stores (#294), on `SQLite`: the provider,
 //! the account and the outcome, never a state, a flow token, a binding, a nonce, a verifier, a
 //! URI, a subject, an email or a display name.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use std::num::NonZeroU32;
 

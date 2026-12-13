@@ -298,10 +298,12 @@ pub(super) async fn a_link_rolls_back_with_the_transaction(backend: Backend) {
             )
             .await?;
         assert!(matches!(outcome, LinkOutcome::Linked(_)));
-        Err(ExternalAuthStoreError::Clock)
+        Err(ExternalAuthStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999,
+        ))
     })
     .await;
-    assert!(matches!(result, Err(ExternalAuthStoreError::Clock)));
+    assert!(matches!(result, Err(ExternalAuthStoreError::Clock(_))));
     assert_eq!(row_count(&db).await, 0);
     db.close().await.expect("close");
     database.cleanup().await;

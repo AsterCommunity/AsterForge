@@ -1,4 +1,5 @@
 //! The activation itself (§3.2): the link and the password, under the account's lock.
+#![expect(clippy::string_slice, reason = "test code: a panic fails the test")]
 
 use aster_forge_auth::flows::{Activation, FlowError};
 

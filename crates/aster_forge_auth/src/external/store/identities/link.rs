@@ -212,7 +212,7 @@ impl ExternalIdentityStore {
     /// [`ExternalAuthStoreError::InvalidEntry`] for a snapshot over 255 bytes or with a control
     /// character (nothing written); [`ExternalAuthStoreError::Clock`] and
     /// [`ExternalAuthStoreError::Database`].
-    pub(crate) async fn sign_in_in<H>(
+    pub(crate) async fn sign_in_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Identity, H>,
         found: &ExternalIdentity,
@@ -241,7 +241,7 @@ impl ExternalIdentityStore {
             let now = self
                 .clock
                 .now(&row)
-                .map_err(|_| ExternalAuthStoreError::Clock)?;
+                .map_err(ExternalAuthStoreError::Clock)?;
             let row = row.into_row();
             let mut identity = ExternalIdentity::from(row);
             // The email snapshot follows the provider: whatever address it reports now, `NULL`

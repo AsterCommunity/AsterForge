@@ -25,7 +25,7 @@ use super::hooks::{
 };
 use super::policy::{FlowPolicy, MailPolicy, purpose};
 use super::queue::{Request, Target};
-use crate::accounts::{Account, AccountLock, AccountStoreError, Held};
+use crate::accounts::{Account, AccountLock, AccountStoreError, CorruptValue, Held};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
     AllowanceDecision, CooldownSubject, Lifetime, Mailing, VerificationSubject, VerificationTarget,
@@ -356,7 +356,9 @@ impl<H: AccountHooks> Inner<H> {
                 Decision::Need(Need::Admits(ask)) => {
                     ask.answer(self.admission_in(&held, flow).await?);
                 }
-                decision => break decision,
+                decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
+                    break decision;
+                }
             }
         };
         match decision {
@@ -401,11 +403,13 @@ impl<H: AccountHooks> Inner<H> {
         progress: &Progress,
     ) -> Result<Option<Mailing>, FlowError<H::Error>> {
         let account = held.account().clone();
-        let address =
-            NormalizedEmail::parse(account.email()).map_err(|_| AccountStoreError::CorruptRow {
+        let address = NormalizedEmail::parse(account.email()).map_err(|error| {
+            AccountStoreError::CorruptRow {
                 account: account.id(),
                 column: "email",
-            })?;
+                problem: CorruptValue::Address(error),
+            }
+        })?;
         let cooling = held.advance::<Cooldown>();
         progress.reach(Stage::Allowance);
         let decision = self
@@ -555,7 +559,7 @@ impl<H: AccountHooks> Inner<H> {
 
     /// The mail's outbox row, composed by the product and written by Forge in `txn`, under the
     /// mail's own key and to the account's address as read under its lock.
-    pub(super) async fn queue_mail_in<S, W>(
+    pub(super) async fn queue_mail_in<S, W: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, S, W>,
         mail: &FlowMail<'_>,
@@ -591,7 +595,7 @@ impl<H: AccountHooks> Inner<H> {
     /// The audit row of `audit`, composed by the product and written by Forge in `txn`, under the
     /// event's own key. `None` from the product (its audit scope declines the entry) writes
     /// nothing, and the transaction goes on.
-    pub(super) async fn audit_in<S, A>(
+    pub(super) async fn audit_in<S, A: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, S, A>,
         audit: &FlowAudit<'_>,

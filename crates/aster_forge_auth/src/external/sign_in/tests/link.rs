@@ -1,5 +1,10 @@
 //! The link page (K8): a signed-in account links the identity of a pending sign-in started in the
 //! same browser; the email snapshot follows the provider and links nothing.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use crate::sessions::{SessionProof, SessionTokens, Sessions};
 use crate::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};

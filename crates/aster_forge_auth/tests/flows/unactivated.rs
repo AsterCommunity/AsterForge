@@ -2,6 +2,11 @@
 //! registration, with their name's hold, in the run that frees the names of registrations with a
 //! taken address, in one order, so a free address and a taken one look the same afterwards too
 //! (47, 2026-12-09). An account existed once for good, whatever the removal deletes.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::num::NonZeroU32;
 

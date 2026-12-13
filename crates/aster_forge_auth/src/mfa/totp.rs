@@ -186,15 +186,21 @@ pub(crate) fn provisioning_uri_len(secret: &TotpSecret, issuer: &str, account: &
     use percent_encoding::utf8_percent_encode;
     let issuer_len: usize = utf8_percent_encode(issuer, LABEL).map(str::len).sum();
     let account_len: usize = utf8_percent_encode(account, LABEL).map(str::len).sum();
-    URI_PREFIX.len()
-        + issuer_len
-        + 1
-        + account_len
-        + URI_SECRET.len()
-        + data_encoding::BASE32_NOPAD.encode_len(secret.0.len())
-        + URI_ISSUER.len()
-        + issuer_len
-        + URI_PARAMETERS.len()
+    // Lengths of strings in memory: their sum fits a `usize`, and saturating keeps it a
+    // reservation that fails rather than one that wraps.
+    [
+        URI_PREFIX.len(),
+        issuer_len,
+        1,
+        account_len,
+        URI_SECRET.len(),
+        data_encoding::BASE32_NOPAD.encode_len(secret.0.len()),
+        URI_ISSUER.len(),
+        issuer_len,
+        URI_PARAMETERS.len(),
+    ]
+    .into_iter()
+    .fold(0, usize::saturating_add)
 }
 
 /// Appends the URI to `uri`, which must already hold [`provisioning_uri_len`] spare bytes so no

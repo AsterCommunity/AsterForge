@@ -1,6 +1,7 @@
 //! The store's DEBUG decision events (#294), on `SQLite` (feature `mfa`, which issues codes): each
 //! decision is one event with its classification fields, and no event carries a secret, a code
 //! or a subject.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use aster_forge_logging::Level;
 use aster_forge_logging::test_support::{CapturedEvent, CapturedLogs};

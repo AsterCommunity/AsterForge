@@ -114,10 +114,10 @@ pub(crate) async fn start(
 ) -> Result<PendingToken, DbError> {
     // Read from a signed 64-bit column and never moved past it: the error is unreachable short of
     // a corrupt row.
-    let version = i64::try_from(account.session_version().value()).map_err(|_| {
-        DbError::from(sea_orm::DbErr::Custom(
-            "the account's session version does not fit its column".to_owned(),
-        ))
+    let version = i64::try_from(account.session_version().value()).map_err(|error| {
+        DbError::from(sea_orm::DbErr::Custom(format!(
+            "the account's session version does not fit its column: {error}"
+        )))
     })?;
     let account = account.id();
     let pending = PendingToken {
@@ -131,7 +131,11 @@ pub(crate) async fn start(
         account_id: Set(account.get()),
         session_version: Set(version),
         created_at: Set(now),
-        expires_at: Set(now + lifetime),
+        expires_at: Set(now.checked_add_signed(lifetime).ok_or_else(|| {
+            DbError::from(sea_orm::DbErr::Custom(
+                "the pending sign-in's expiry is past chrono's range".to_owned(),
+            ))
+        })?),
         opened_by_reset: Set(origin == crate::accounts::lifecycle::SessionOrigin::PasswordReset),
     })
     .exec_without_returning(txn)

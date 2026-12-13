@@ -110,6 +110,7 @@ impl<P: IdentifierParser> CredentialVerifier<P> {
         store: &S,
     ) -> Result<Admission<A, P::Identifier, S::Refusal>, CredentialError<S::Error>>
     where
+        A: Send,
         S: LoginStore<A>,
     {
         let VerifiedCredential {

@@ -1,6 +1,12 @@
 //! The list reads: many accounts by id, counts and filters, keyset pages in every order, the
 //! product's scope and restriction, deleted accounts and labels. Live accounts only, except where
 //! a read says otherwise.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_api::SortOrder;
 use aster_forge_auth::accounts::{

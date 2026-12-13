@@ -2,6 +2,11 @@
 //! unrestricted (or still restricted to a due password change), every other session ends, the
 //! old pair stops working, and a finish with nothing due, or with a proof made before another
 //! finish, writes nothing.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::accounts::lifecycle::{OtherWaysIn, Reason};

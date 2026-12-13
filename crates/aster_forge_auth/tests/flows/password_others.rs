@@ -1,6 +1,10 @@
 //! What a password change ends besides the other browser sessions (review-649): a launcher's
 //! bearer session, a sign-in waiting for its second factor, and the old pair's refresh token; and
 //! what a stale session's attempt does not spend.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::flows::PasswordChange;

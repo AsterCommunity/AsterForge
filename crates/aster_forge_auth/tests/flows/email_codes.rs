@@ -1,6 +1,12 @@
 //! Email codes as a second factor (K6b, design §3.4): offered for an assumed or proven address
 //! when the product says so, mailed within the account's and the address's allowance, checked in
 //! the second-factor step with the shared budget and the code's own attempts.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::flows::{EmailCodeSend, FlowError};
 use aster_forge_auth::mfa::SecondFactorBudget;

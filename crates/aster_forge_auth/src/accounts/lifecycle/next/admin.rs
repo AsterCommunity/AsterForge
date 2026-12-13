@@ -50,7 +50,11 @@ const fn notice(change: &AdminChange<'_>) -> Option<Notice> {
         AdminChange::TemporaryPassword(..) => Some(Notice::PasswordChanged),
         AdminChange::RemoveSecondFactor => Some(Notice::SecondFactorRemoved),
         AdminChange::Email(_) => Some(Notice::EmailChanged),
-        _ => None,
+        AdminChange::PasswordChange(_)
+        | AdminChange::Status(_)
+        | AdminChange::EndSessions
+        | AdminChange::Activate
+        | AdminChange::Rename(_) => None,
     }
 }
 

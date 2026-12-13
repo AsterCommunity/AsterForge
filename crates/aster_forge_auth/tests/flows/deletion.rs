@@ -1,6 +1,10 @@
 //! Deleting an account, step 1 of the two-step deletion (design §2.9): one transaction leaves
 //! nothing that reaches the account, the product's purge task commits with it or not at all, the
 //! name is kept or released, and nothing deletes or hands over an account by itself.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::lifecycle::NameAfterDeletion;
 use aster_forge_auth::verification::ExpiredRows as _;

@@ -3,7 +3,7 @@ use std::sync::Arc;
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerification, hash_password, verify_password,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, TryAcquireError};
 use zeroize::Zeroizing;
 
 use aster_forge_crypto::CryptoError;
@@ -21,9 +21,9 @@ pub enum PasswordWorkError {
     /// The execution semaphore was closed.
     #[error("password worker is closed")]
     Closed,
-    /// The blocking job failed to join.
+    /// The blocking job failed to join: it panicked or was cancelled.
     #[error("password worker failed")]
-    Worker,
+    Worker(#[source] tokio::task::JoinError),
     /// The synchronous cryptographic primitive rejected the operation.
     #[error("password cryptographic operation failed")]
     Crypto(#[from] CryptoError),
@@ -108,6 +108,10 @@ impl PasswordHashRuntime {
 
     /// Waits for an execution permit.
     async fn acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "tokio's `AcquireError` says only that the semaphore is closed, as `Closed` does"
+        )]
         let permit = self
             .semaphore
             .clone()
@@ -135,7 +139,7 @@ impl PasswordHashRuntime {
             hash_password(&password, &policy)
         })
         .await
-        .map_err(|_| PasswordWorkError::Worker)?
+        .map_err(PasswordWorkError::Worker)?
         .map(PasswordHash)
         .map_err(PasswordWorkError::from)
     }
@@ -164,7 +168,10 @@ impl PasswordHashRuntime {
             .semaphore
             .clone()
             .try_acquire_owned()
-            .map_err(|_| PasswordWorkError::Busy)?;
+            .map_err(|error| match error {
+                TryAcquireError::NoPermits => PasswordWorkError::Busy,
+                TryAcquireError::Closed => PasswordWorkError::Closed,
+            })?;
         self.verify_with_permit(password, stored_hash, permit).await
     }
 
@@ -221,7 +228,7 @@ impl PasswordHashRuntime {
             }
         })
         .await
-        .map_err(|_| PasswordWorkError::Worker)?
+        .map_err(PasswordWorkError::Worker)?
         .map_err(PasswordWorkError::from)
     }
 
@@ -241,7 +248,7 @@ impl PasswordHashRuntime {
             verify_password(&password, &stored_hash, &policy)
         })
         .await
-        .map_err(|_| PasswordWorkError::Worker)?
+        .map_err(PasswordWorkError::Worker)?
         .map_err(PasswordWorkError::from)
     }
 }

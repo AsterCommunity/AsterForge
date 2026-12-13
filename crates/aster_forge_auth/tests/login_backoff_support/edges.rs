@@ -1,4 +1,8 @@
 //! Clamping, shared caches, custom policies, clock edges and late writes.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

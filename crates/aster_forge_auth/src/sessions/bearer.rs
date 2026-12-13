@@ -13,7 +13,7 @@ use super::SignedIn;
 use super::entity::{self as session, Column};
 use super::{Revocation, SessionCredential, Sessions, after, rows, version_column};
 use crate::accounts::Account;
-use crate::accounts::{AccountStoreError, Result};
+use crate::accounts::{AccountStoreError, CorruptValue, Result};
 use crate::accounts::{Held, HoldsAccount};
 use crate::sessions::BearerSessions;
 use crate::stage;
@@ -150,7 +150,7 @@ impl Sessions {
             restriction: Set(rows::restriction_name(Restriction::None).to_owned()),
             signed_in_at: Set(now),
             created_at: Set(now),
-            refresh_expires_at: Set(after(now, lifetime.get::<i64>())),
+            refresh_expires_at: Set(after(now, lifetime.get::<i64>())?),
             revoked_at: Set(None),
             kind: Set(rows::credential_name(SessionCredential::Bearer).to_owned()),
             token_hash: Set(Some(hash_of(token.as_str()))),
@@ -203,6 +203,7 @@ impl Sessions {
         let corrupt = |column| AccountStoreError::CorruptRow {
             account: account.id(),
             column,
+            problem: CorruptValue::Unwritten,
         };
         if rows::credential_of(&row.kind) != Some(SessionCredential::Bearer) {
             return Err(corrupt("kind"));
@@ -213,6 +214,10 @@ impl Sessions {
         if !rows::is_live(&row, &account, now) {
             return Ok(None);
         }
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`SessionId::new` refuses with `AuthError::InvalidPolicy` alone, which says no more than the column does"
+        )]
         let session = SessionId::new(row.id).map_err(|_| corrupt("id"))?;
         Ok(Some(BearerRequest { account, session }))
     }
@@ -242,17 +247,22 @@ impl Sessions {
             return Ok(None);
         };
         let now = held.locked_at();
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`SessionId::new` refuses with `AuthError::InvalidPolicy` alone, which says no more than the column does"
+        )]
         let session =
             SessionId::new(row.id.as_str()).map_err(|_| AccountStoreError::CorruptRow {
                 account: held.account().id(),
                 column: "id",
+                problem: CorruptValue::Unwritten,
             })?;
         let next = BearerToken::generate();
         rows::update_locked(&row.id)
             .col_expr(Column::TokenHash, Expr::value(Some(hash_of(next.as_str()))))
             .col_expr(
                 Column::RefreshExpiresAt,
-                Expr::value(after(now, lifetime.get::<i64>())),
+                Expr::value(after(now, lifetime.get::<i64>())?),
             )
             .col_expr(Column::RotatedAt, Expr::value(Some(now)))
             .filter(Column::TokenHash.eq(presented.as_str()))
@@ -319,9 +329,14 @@ async fn own_live_row<S>(held: &Held<'_, S>, presented: &str) -> Result<Option<s
     if found.account_id != held.account().id().get() {
         return Ok(None);
     }
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "`SessionId::new` refuses with `AuthError::InvalidPolicy` alone, which says no more than the column does"
+    )]
     let id = SessionId::new(found.id).map_err(|_| AccountStoreError::CorruptRow {
         account: held.account().id(),
         column: "id",
+        problem: CorruptValue::Unwritten,
     })?;
     let LockedOne::Found(row) = rows::lock(&txn, &id).await? else {
         return Ok(None);

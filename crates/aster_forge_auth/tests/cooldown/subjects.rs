@@ -1,4 +1,5 @@
 //! Purposes, subjects, addresses, account holds and all-or-nothing starts.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 use aster_forge_utils::time::TimestampProblem;
