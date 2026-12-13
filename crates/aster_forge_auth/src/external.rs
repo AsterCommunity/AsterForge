@@ -15,7 +15,7 @@
 //! use aster_forge_auth::sign_in::FirstFactor;
 //!
 //! fn mint(account: &Account) -> FirstFactor {
-//!     FirstFactor::provider(account)
+//!     FirstFactor::established(account)
 //! }
 //! ```
 //!

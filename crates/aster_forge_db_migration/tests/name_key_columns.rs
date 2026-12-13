@@ -443,10 +443,23 @@ async fn the_model_derives_serde(db: &DatabaseConnection) {
     assert_eq!(read, row);
 }
 
-/// While `fill` holds the table, a writer that adds a row waits for its commit, so `fill` never
-/// misses a row nor leaves one without its key behind its back.
+/// What an insert does while `fill` holds the table.
 #[cfg(feature = "database-container-tests")]
-async fn writers_wait_for_the_fill(handle: &TestDatabase) {
+#[derive(Clone, Copy)]
+enum InsertDuringFill {
+    /// It waits for the commit (`PostgreSQL`'s `LOCK TABLE`).
+    Waits,
+    /// It goes in at once (`MySQL`: `fill`'s `FOR UPDATE` locks the rows it reads, and Forge's
+    /// write transactions are `READ COMMITTED`, #799, so no gap lock holds the insert off).
+    GoesIn,
+}
+
+/// A writer that adds a row while `fill` holds the table: on `PostgreSQL` it waits for the
+/// commit, on `MySQL` it goes in at once. Either way the row is not one `fill` read, so it is left
+/// without its key, as a row an old writer adds after `fill` is: only stopping the product's
+/// instances keeps rows out until the unique index exists.
+#[cfg(feature = "database-container-tests")]
+async fn an_insert_during_fill(handle: &TestDatabase, insert: InsertDuringFill) {
     use aster_forge_db::testing::interleave::Scenario;
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
     use sea_orm_migration::sea_orm::{ConnectOptions, Database};
@@ -490,14 +503,25 @@ async fn writers_wait_for_the_fill(handle: &TestDatabase) {
         writer_db.close().await.expect("close");
         inserted
     });
-    wait_for_lock_waiter(&db, &[session], &mut writer, "the insert waits").await;
-    holding.release();
+    match insert {
+        InsertDuringFill::Waits => {
+            wait_for_lock_waiter(&db, &[session], &mut writer, "the insert waits").await;
+            holding.release();
+            writer
+                .await
+                .expect("task")
+                .expect("the insert goes in after the commit");
+        }
+        InsertDuringFill::GoesIn => {
+            writer
+                .await
+                .expect("task")
+                .expect("the insert goes in while fill holds the table");
+            holding.release();
+        }
+    }
     let outcome = filler.join().await.expect("filler").expect("fill");
     assert_eq!(outcome, NameKeyFill { written_rows: 2 });
-    writer
-        .await
-        .expect("task")
-        .expect("the insert goes in after the commit");
     let rows = all(&db).await;
     assert_eq!(rows.len(), 3);
     assert_eq!(
@@ -505,7 +529,7 @@ async fn writers_wait_for_the_fill(handle: &TestDatabase) {
             .map(|row| row.name_key.is_some())
             .collect::<Vec<_>>(),
         [true, true, false],
-        "the row inserted after the commit was not read by the fill"
+        "the row inserted meanwhile was not read by the fill"
     );
     db.close().await.expect("close");
 }
@@ -569,7 +593,7 @@ async fn postgres_refusals() {
 #[tokio::test]
 async fn postgres_writers_wait_for_the_fill() {
     let handle = postgres().await;
-    writers_wait_for_the_fill(&handle).await;
+    an_insert_during_fill(&handle, InsertDuringFill::Waits).await;
     handle.cleanup().await;
 }
 
@@ -593,8 +617,8 @@ async fn mysql_refusals() {
 
 #[cfg(feature = "database-container-tests")]
 #[tokio::test]
-async fn mysql_writers_wait_for_the_fill() {
+async fn mysql_inserts_during_fill_stay_keyless() {
     let handle = mysql().await;
-    writers_wait_for_the_fill(&handle).await;
+    an_insert_during_fill(&handle, InsertDuringFill::GoesIn).await;
     handle.cleanup().await;
 }

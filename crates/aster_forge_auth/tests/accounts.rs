@@ -21,10 +21,12 @@ mod kernel_support;
 use std::sync::Arc;
 
 use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
+use aster_forge_auth::accounts::lifecycle::Reason;
 use aster_forge_auth::accounts::test_support::create_account;
 use aster_forge_auth::accounts::{
-    Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount, Rehash,
+    Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount,
 };
+use aster_forge_auth::credentials::LoginStore;
 use aster_forge_auth::sessions::SessionLock;
 use aster_forge_auth::sessions::{LiveRequest, Recency, Revocation, SessionProof};
 use aster_forge_auth::sign_in::SignInLock;
@@ -73,7 +75,9 @@ async fn contract(backend: Backend) {
     a_password_passes_through_the_verifier(backend).await;
     bumping_the_session_version_ends_sessions(backend).await;
     an_exhausted_session_version_is_refused(backend).await;
-    the_rehash_compares_the_old_hash(backend).await;
+    the_hash_replacement_compares_the_old_hash(backend).await;
+    the_admission_is_the_sign_in_rule(backend).await;
+    an_admitted_login_upgrades_its_row(backend).await;
     a_deleted_account_is_invisible_to_every_read(backend).await;
     an_administrator_is_judged_and_the_target_held(backend).await;
     a_purge_locks_deleted_accounts_only(backend).await;
@@ -105,7 +109,7 @@ async fn on_a_server(backend: Backend) {
     recency_reads_the_clock_after_the_lock_wait(backend).await;
     reverify_reads_the_clock_after_the_lock_wait(backend).await;
     a_lock_decides_on_what_committed_while_it_waited(backend).await;
-    the_rehash_waits_for_a_password_change(backend).await;
+    the_hash_replacement_waits_for_a_password_change(backend).await;
     administrators_lock_in_ascending_id_order(backend).await;
     a_deletion_that_commits_while_the_purge_waits_is_held(backend).await;
     an_administrator_whose_sessions_end_while_waiting_signs_in_again(backend).await;
@@ -230,8 +234,9 @@ use schema::{
     the_accounts_set_makes_the_store_ready, without_the_accounts_domain_the_store_names_its_table,
 };
 #[cfg(feature = "database-container-tests")]
-use writes::the_rehash_waits_for_a_password_change;
+use writes::the_hash_replacement_waits_for_a_password_change;
 use writes::{
-    a_deleted_account_is_invisible_to_every_read, an_exhausted_session_version_is_refused,
-    bumping_the_session_version_ends_sessions, the_rehash_compares_the_old_hash,
+    a_deleted_account_is_invisible_to_every_read, an_admitted_login_upgrades_its_row,
+    an_exhausted_session_version_is_refused, bumping_the_session_version_ends_sessions,
+    the_admission_is_the_sign_in_rule, the_hash_replacement_compares_the_old_hash,
 };

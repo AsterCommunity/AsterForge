@@ -1,7 +1,8 @@
 //! `lock::KeyOrdered` against real servers (#543): two writers that select the same rows in
 //! opposite orders queue for the first key instead of deadlocking, and the one waiting holds no
 //! other row; a `SKIP LOCKED` writer passes a held row without waiting; the recheck is decided
-//! under the lock, after the holder's change. The `SQLite` side is in the module's unit tests.
+//! under the lock, after the holder's change; a key read after a plain read and a wait sees what
+//! the awaited writer committed (#799). The `SQLite` side is in the module's unit tests.
 
 #![cfg(feature = "database-container-tests")]
 
@@ -282,10 +283,58 @@ async fn the_recheck_sees_the_holders_change(fixture: &Fixture) {
     holder_db.close().await.expect("close");
 }
 
+/// A plain read first, then a wait for another writer's lock, then the key read (#799): the
+/// writer locked row 1, inserted row 3 and committed while this transaction waited, and the
+/// `KeyOrdered` delete of the rows with value 7 finds and deletes row 3. At `REPEATABLE READ`,
+/// `MySQL`'s snapshot would date from the plain read and the key read would miss the row; Forge's
+/// write transactions are `READ COMMITTED` on both servers.
+async fn a_read_before_a_wait_misses_no_committed_row(fixture: &Fixture) {
+    fixture.rows(&[1, 2]).await;
+    let holder_db = fixture.one().await;
+    let holder = hold(&holder_db, 1).await;
+    holder
+        .execute_sql("INSERT INTO key_ordered_items (id, value) VALUES (3, 7)")
+        .await
+        .expect("the writer's new row");
+
+    let (writer, session) = fixture.session().await;
+    let mut deleting = tokio::spawn(async move {
+        with_transaction(&writer, async |txn| {
+            txn.execute_sql("SELECT COUNT(*) FROM key_ordered_items")
+                .await
+                .map_err(DbError::from)?;
+            let LockedOne::Found(row) = Entity::find_by_id(1).one_for_update(txn).await? else {
+                panic!("row 1 exists");
+            };
+            drop(row);
+            KeyOrdered::rows(Entity::find().filter(Column::Value.eq(7)))
+                .delete(txn)
+                .await
+                .map_err(DbError::from)
+        })
+        .await
+    });
+    wait_for_lock_waiter(
+        &fixture.observer,
+        &[session],
+        &mut deleting,
+        "the writer waits for row 1, after its plain read",
+    )
+    .await;
+    transaction::commit(holder)
+        .await
+        .expect("commit the new row");
+    let deleted = deleting.await.expect("task").expect("delete");
+    assert_eq!(deleted, 1, "the row committed while it waited");
+    assert_eq!(fixture.left().await, [(1, 0), (2, 0)]);
+    holder_db.close().await.expect("close");
+}
+
 async fn run(fixture: &Fixture) {
     opposite_orders_queue(fixture).await;
     skip_locked_passes_a_held_row(fixture).await;
     the_recheck_sees_the_holders_change(fixture).await;
+    a_read_before_a_wait_misses_no_committed_row(fixture).await;
 }
 
 #[tokio::test]

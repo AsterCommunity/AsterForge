@@ -197,7 +197,7 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             | LinkOutcome::ProviderSlotTaken => return Err(Abort::IdentityTaken),
         }
         Ok(ExternalSignIn::SignedIn {
-            first_factor: FirstFactor::provider(held.account()),
+            first_factor: FirstFactor::established(held.account()),
             how: SignedInHow::Created,
             return_path: flow.return_path().to_owned(),
         })

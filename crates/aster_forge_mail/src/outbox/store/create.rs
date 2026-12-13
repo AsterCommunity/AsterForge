@@ -69,12 +69,7 @@ pub struct MailOutboxCreate {
 /// cleared and it is never claimed. A row a dispatcher already claimed is not recalled, so both
 /// may go out (delivery is at least once). "Only the newest survives" is exact when the caller
 /// serializes its enqueues for one recipient, as the account flows do under the account lock;
-/// two concurrent enqueues that each commit before seeing the other may both stay. On `MySQL`
-/// (repeatable read) it also needs that lock to come before the transaction's first plain read:
-/// the supersede finds the unsent rows with a consistent read, whose snapshot is taken at that
-/// first read, so a mail another transaction committed while this one waited for the lock would
-/// stay. The account flows lock the account before they read anything; `PostgreSQL` and `SQLite`
-/// have no such condition.
+/// two concurrent enqueues that each commit before seeing the other may both stay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MailSupersede {
     /// The mail replaces nothing: a notice, any mail each of which matters (Forge's invitation
@@ -297,9 +292,8 @@ async fn already_present(
     txn: &impl InTransaction,
     stored: StoredMailOutbox,
 ) -> Result<MailOutboxCreateOutcome> {
-    // A locking read: inside a `MySQL` repeatable-read transaction a plain read would use the
-    // transaction's snapshot, which may predate the row that took the key. (`SQLite` has one
-    // writer and no row locks; sea-query renders no lock clause there.)
+    // A locking read: the row as committed, kept from changing until the transaction ends.
+    // (`SQLite` has one writer and no row locks; sea-query renders no lock clause there.)
     let existing = Entity::find()
         .filter(Column::IdempotencyKey.eq(stored.request.idempotency_key.as_str()))
         .one_for_share(txn)

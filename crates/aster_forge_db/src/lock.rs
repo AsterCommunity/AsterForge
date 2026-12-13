@@ -392,9 +392,8 @@ pub trait LockingSelect<E: EntityTrait>: Sized {
     ) -> impl Future<Output = Result<Vec<Locked<'_, E::Model>>, DbErr>> + Send;
 
     /// Loads at most one row under a shared lock (`FOR SHARE`, `LOCK IN SHARE MODE` on `MySQL`):
-    /// a read that must see the latest committed row (a uniqueness check after a refused insert,
-    /// where a `MySQL` repeatable-read snapshot could predate the row) and keep it from changing,
-    /// without queueing other readers. `None` locks nothing. The witness is [`Shared`], not
+    /// a read that must see the latest committed row (a uniqueness check after a refused insert)
+    /// and keep it from changing, without queueing other readers. `None` locks nothing. The witness is [`Shared`], not
     /// [`Locked`]: for a row that is only read. A row this transaction will write is locked with
     /// [`Self::one_for_update`] from the start, never read here first: locking it exclusively
     /// after this read is an upgrade, which deadlocks with another transaction doing the same.

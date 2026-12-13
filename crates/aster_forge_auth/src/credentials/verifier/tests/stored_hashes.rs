@@ -167,7 +167,7 @@ async fn an_unusable_stored_hash_takes_exactly_one_permit() {
 /// Accepted residual risk, pinned: a stored hash with older Argon2 parameters
 /// is verified with its own parameters (one permit, no extra dummy), so its
 /// cost differs from the dummy's current-policy cost. A wrong password is a
-/// plain `WrongPassword` and the right one is accepted with `needs_rehash`;
+/// plain `WrongPassword` and the right one is accepted with a rehash due;
 /// rehashing on login is what closes the gap over time. If this test needs to
 /// change, the timing trade-off in the module documentation changes with it.
 #[tokio::test]
@@ -194,7 +194,8 @@ async fn legacy_parameter_hashes_cost_their_own_parameters_an_accepted_residual_
     let CredentialOutcome::Accepted(accepted) = outcome else {
         panic!("{outcome:?}");
     };
-    assert!(accepted.needs_rehash());
+    let (_, hashes) = admit_counting(&verifier, accepted).await;
+    assert_eq!(hashes, 1, "the legacy-parameter hash is replaced");
     assert_eq!(permits, 1);
 }
 

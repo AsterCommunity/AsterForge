@@ -2271,6 +2271,55 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   `aster_forge_tasks/store`. A product's queued legacy purge rows keep their own kind: Yggdrasil's
   adoption rewrites `account_purge` to `com.astercosm.forge.auth.account_purge` in its own
   migration before Forge's task import runs (or drains them first).
+- **An accepted password hands out its account only through the admission, which replaces an
+  outdated hash (breaking, `aster_forge_auth`, #801)** — `CredentialVerifier::admit(accepted,
+  &store)` is the one way from a `VerifiedCredential` to its account; the credential itself is
+  opaque (no `account()`), so a product that skips the admission has no account to use. The
+  store decides first (`LoginStore::refusal`, a `Send` future, with every check the product
+  adds), and a refusal returns `Admission::Refused` with nothing hashed or written, so a refused
+  account's right password costs what a wrong one does. An admitted login whose stored hash is
+  outdated has the password that verified hashed again and stored, fenced on the hash the lookup
+  read (`LoginStore::replace_hash`), then comes back as `Admission::Admitted(Admitted)`; a failed
+  upgrade is logged at WARN (its kind only) and the login is admitted all the same, the next one
+  retrying. The credential keeps the submitted password in `Zeroizing` only when a rehash is
+  due; the product never passes it again. `AccountStore` implements `LoginStore<LoginAccount>`
+  with the locked sign-in's own rule (the lifecycle's `Event::SignIn`), read without the lock:
+  since `find_login_in` finds only accounts that may sign in, the refusal a login meets is
+  `Reason::AccessReviewInProgress`; `lock_first_factor` decides again under the lock. A password
+  first factor comes only from an admitted login: `FirstFactor::password(&Admitted)`.
+  - Removed: `VerifiedCredential::{account, identifier, into_account, needs_rehash}`,
+    `AccountStore::rehash` and `accounts::Rehash`. The password hash runtime's blocking jobs
+    hold their copy of the password in `Zeroizing` (feature `password` now enables `zeroize`).
+  - Adoption: put the product's own checks in a `LoginStore` (wrap `AccountStore` for Forge's
+    accounts; a table of the product's own, such as AsterDrive's `WebDAV` accounts, implements
+    it directly, `replace_hash` as a conditional update on the old hash), then call
+    `verifier.admit(accepted, &store).await?` and use `Admitted::into_account()` or
+    `FirstFactor::password(&admitted)`. Map `Admission::Refused` by its `Reason`:
+    `AccessReviewInProgress` keeps the access review's prompt (finish the review in the reset's
+    session, or reset again), as `SignInLock::AccessReviewInProgress` does; the others answer as
+    a wrong password does. Delete the product's own rehash calls.
+
+- **Forge's write transactions run at `READ COMMITTED` on `MySQL` and `PostgreSQL`, set explicitly
+  (breaking, `aster_forge_db`, #799)** — `begin_write`, and so every boundary
+  (`with_transaction`, `with_transaction_effects` and both retrying runners), begins a top-level
+  `MySQL` or `PostgreSQL` transaction at `READ COMMITTED`, whatever the server's, the role's or
+  the database's default (`MySQL`'s is `REPEATABLE READ`; a `PostgreSQL` role or database with
+  `default_transaction_isolation = 'repeatable read'` no longer changes it). Every statement, a
+  plain `SELECT` included, reads the latest committed rows instead of a snapshot fixed at the
+  transaction's first plain read. Before, a `MySQL` transaction that read anything before it
+  waited for a lock could miss rows the lock's holder committed: a `lock::KeyOrdered` key read
+  then left them unwritten (an identity linked during a provider deletion, a token written during
+  an expired registration's removal). Product SQL inside Forge's transactions runs at this level
+  too, and each write transaction sends one statement more (one round trip). `MySQL` no longer
+  takes gap locks for those transactions' searches, and releases the locks of rows that fail a
+  condition. Only `name_key`'s `fill` relied on gap locks, to hold inserts off on `MySQL`; the
+  stopped product, which `fill` already required, now does that alone, and `KeyOrdered`'s
+  `MySQL`-only caveats are gone. A savepoint keeps its outer transaction's level; `SQLite` gets no
+  setting; there is no switch back. **Deployment:** with binary logging on (`log_bin`), `MySQL`
+  refuses writes at `READ COMMITTED` under `binlog_format=STATEMENT`; opening the database now
+  refuses such a server with the new `ServerProblem::StatementBinlog`. `ROW` (`MySQL`'s default
+  since 5.7.7) and `MIXED` work. `with_read_snapshot` is unchanged.
+
 - **The last bool returns and fields of #687's table become enums (breaking, `aster_forge_crypto`,
   `aster_forge_auth`, #687)**:
   - `OpenedSecret::sealed_with()` returns `aster_forge_crypto::SealedWith::{Current, Previous}`,

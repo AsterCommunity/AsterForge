@@ -16,9 +16,8 @@ use crate::accounts::error::Result;
 use crate::accounts::model::AccountStatus;
 
 /// Whether an account row, live or deleted, has `username`: a locking read (shared), as
-/// `AccountStore::create_row`'s, so `MySQL` answers from the current row and not the
-/// transaction's snapshot. The caller claimed the name first, so a concurrent writer of it waits
-/// for this transaction.
+/// `AccountStore::create_row`'s, so the row cannot change before the transaction ends. The caller
+/// claimed the name first, so a concurrent writer of it waits for this transaction.
 pub(in crate::accounts) async fn name_taken(
     txn: &impl InTransaction,
     username: &str,
@@ -142,7 +141,7 @@ pub(in crate::accounts) async fn pending_email(
     txn: &impl InTransaction,
     id: AccountId,
 ) -> Result<Option<String>> {
-    // A current read: `MySQL` answers from the row, not the transaction's snapshot.
+    // A locking read (shared): the row cannot change before the transaction ends.
     Ok(Entity::find_by_id(id.get())
         .one_for_share(txn)
         .await?

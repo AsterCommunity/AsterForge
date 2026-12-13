@@ -639,6 +639,22 @@ impl Drop for PanickingCancellationGuard {
     }
 }
 
+/// Whether the client message `message` holds `word` as a whole word, so `COMMIT` is not found
+/// inside `READ COMMITTED` (the `SET TRANSACTION` of #799) nor `INSERT` inside another word.
+#[cfg(feature = "database-container-tests")]
+fn contains_word(message: &[u8], word: &str) -> bool {
+    let word = word.as_bytes();
+    message.windows(word.len()).enumerate().any(|(at, window)| {
+        let before = at.checked_sub(1).and_then(|before| message.get(before));
+        let after = message.get(at + word.len());
+        window == word
+            && ![before, after]
+                .into_iter()
+                .flatten()
+                .any(u8::is_ascii_alphanumeric)
+    })
+}
+
 #[path = "writer/holding.rs"]
 mod holding;
 #[path = "writer/lifecycle.rs"]

@@ -188,7 +188,7 @@ impl<H: AccountHooks> AccountFlows<H> {
                         target: Target::Account(account.id()),
                         origin,
                     }),
-                    None => AfterRegistration::SignIn(FirstFactor::after_registration(account)),
+                    None => AfterRegistration::SignIn(FirstFactor::established(account)),
                 };
                 Registration::Created { created, then }
             }

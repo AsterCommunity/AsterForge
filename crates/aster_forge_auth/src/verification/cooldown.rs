@@ -197,8 +197,8 @@ fn slot_row(purpose: &VerificationPurpose, key: SlotKey<'_>) -> Condition {
 /// Ensure-and-lock for one slot: inserts a free placeholder (free since the epoch) when there is
 /// none, or else changes nothing, either way holding the row's exclusive lock (`PostgreSQL`,
 /// `MySQL`; on `SQLite` the transaction holds the writer lock from `BEGIN IMMEDIATE`, #255), and
-/// returns the row as read under it: a locking read, so `MySQL`'s snapshot cannot hide a take
-/// committed while this waited. No shared lock is ever upgraded.
+/// returns the row as read under it, with any take committed while this waited. No shared lock is
+/// ever upgraded.
 async fn ensure_locked<'t>(
     db: &'t impl InTransaction,
     purpose: &VerificationPurpose,
@@ -241,10 +241,8 @@ enum WhenHeld {
 
 /// Locks the rows of `keys` in key order, one primary-key lookup each, and returns those found,
 /// read under their locks. A lookup by the whole primary key takes a record lock, whatever the
-/// optimizer makes of the table's size, so no range and no other subject's row is locked; where
-/// the row is gone since the caller read it, `MySQL` takes a gap lock at that key instead, held to
-/// the end of the transaction, at the place in key order a take's insert would reach (so a take
-/// only waits)
+/// optimizer makes of the table's size, so no range and no other subject's row is locked, and a
+/// row gone since the caller read it is simply not found
 /// (`FOR UPDATE`, with `SKIP LOCKED` for [`WhenHeld::Skip`], on `PostgreSQL` and `MySQL`; `SQLite`
 /// holds the writer lock). Key order is a take's order, so this never waits in a cycle with one.
 async fn lock_rows(

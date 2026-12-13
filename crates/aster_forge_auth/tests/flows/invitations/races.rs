@@ -271,8 +271,7 @@ async fn an_invitation_expiring_while_awaited_is_not_accepted(backend: Backend) 
 }
 
 /// Two issues to one address at once (`PostgreSQL`, `MySQL`): the second's hook reads before
-/// the first commits (so a `MySQL` snapshot begins early), then it waits for the first's
-/// allowance slot; once the first commits, the minute's slot is taken: `AllowanceUsedUp`, one
+/// the first commits, then it waits for the first's allowance slot; once the first commits, the minute's slot is taken: `AllowanceUsedUp`, one
 /// invitation, one mail.
 async fn an_issue_waiting_for_another_finds_the_minute_taken(backend: Backend) {
     use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};

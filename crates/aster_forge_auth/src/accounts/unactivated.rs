@@ -30,14 +30,16 @@ impl AccountStore {
     }
 
     /// `account`'s state as read without a lock, its window judged by a clock reading without a
-    /// lock: the flows' checks before they lock the account (a delivery of a mail to an account
-    /// past its window refuses it there, so asking for the mail never holds up the removal,
-    /// which waits for the account's lock). Judged again under the lock.
+    /// lock: the checks before the account's lock (a delivery of a mail to an account past its
+    /// window refuses it there, so asking for the mail never holds up the removal, which waits for
+    /// the account's lock; a password login's admission refuses there before any hash). Judged
+    /// again under the lock.
     pub(crate) fn live_unlocked(&self, account: &Account) -> Result<Live> {
         let now = self
             .clock()
             .now_unlocked(WaitBound::RowLocksOf(
-                "a delivery that would lock an account past its registration window",
+                "a check before the account's lock: a delivery that would lock an account past \
+                 its registration window, or a password login's admission",
             ))
             .map_err(AccountStoreError::Clock)?;
         Ok(Live::of(account, now))
