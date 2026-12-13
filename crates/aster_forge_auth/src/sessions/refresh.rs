@@ -10,7 +10,7 @@ use sea_orm::sea_query::Expr;
 
 use super::entity::{self as session, Column};
 use super::{IssuedSession, SessionCredential, Sessions, after, rows, whole_seconds};
-use crate::accounts::{AccountStoreError, Result};
+use crate::accounts::{AccountStoreError, CorruptValue, Result};
 use crate::tokens::PairClaims;
 use crate::tokens::{AuthTokenType, TokenClaims, TokenLifetimes};
 use crate::{AccountId, AuthConnection, RefreshJti};
@@ -132,6 +132,7 @@ impl Sessions {
         let corrupt = |column| AccountStoreError::CorruptRow {
             account: account.id(),
             column,
+            problem: CorruptValue::Unwritten,
         };
         // A refresh token names only a browser session: the store signs no other.
         let Some(SessionCredential::Browser) = rows::credential_of(&row.kind) else {
@@ -198,8 +199,8 @@ impl Sessions {
             .signer
             .next_refresh_jti()
             .map_err(AccountStoreError::Signing)?;
-        let access = after(issued_at, lifetimes.access.get::<i64>());
-        let refresh = after(issued_at, lifetimes.refresh.get::<i64>());
+        let access = after(issued_at, lifetimes.access.get::<i64>())?;
+        let refresh = after(issued_at, lifetimes.refresh.get::<i64>())?;
         let tokens = self
             .tokens()
             .signer

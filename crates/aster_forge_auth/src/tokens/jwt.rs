@@ -493,6 +493,10 @@ impl From<JwtAlgorithm> for JwsAlgorithm {
     }
 }
 
+#[expect(
+    clippy::map_err_ignore,
+    reason = "the header and claims are this crate's own structs and serialize infallibly; HMAC accepts any key length"
+)]
 fn encode_token(claims: &TokenClaims, key: &JwtKey, algorithm: JwtAlgorithm) -> Result<String> {
     let header = serde_json::to_vec(&JoseHeader {
         typ: JwtType::Jwt,

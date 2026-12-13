@@ -295,10 +295,15 @@ struct Issue<'a> {
 }
 
 /// `min(now + ttl, not_after)` as stored: the shared [`storable`] check truncates to
-/// microseconds. `now` is a stored reading, so `now + ttl` (at most 30 days later) never
-/// overflows chrono.
+/// microseconds. `now` is a stored reading, so `now + ttl` (at most 30 days later) stays far
+/// inside chrono's range: the checked add is defensive and unreachable, and would answer
+/// `Clock(AfterYear9999)`.
 pub(super) fn expiry(now: DateTime<Utc>, lifetime: Lifetime) -> Result<DateTime<Utc>> {
-    let by_ttl = now + TimeDelta::seconds(lifetime.ttl().get::<i64>());
+    let by_ttl = now
+        .checked_add_signed(TimeDelta::seconds(lifetime.ttl().get::<i64>()))
+        .ok_or(VerificationStoreError::Clock(
+            TimestampProblem::AfterYear9999,
+        ))?;
     let expires_at = lifetime.cap().map_or(by_ttl, |cap| by_ttl.min(cap));
     // A cap inside a leap second is the caller's time, which the store cannot place: refused
     // like any unstorable time it is handed. A cap before the year 1000 is in the past.

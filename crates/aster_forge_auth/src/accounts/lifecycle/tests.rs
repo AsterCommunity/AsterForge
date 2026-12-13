@@ -1,5 +1,11 @@
 //! The lifecycle over every state and every event: invariants that hold for each pair (not a
 //! second copy of the table), and the documentation's table, rendered from [`next`].
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 mod invariants;
 #[cfg(all(feature = "invitations", feature = "external", feature = "mfa"))]

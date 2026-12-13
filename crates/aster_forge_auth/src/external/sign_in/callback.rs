@@ -559,6 +559,6 @@ pub(super) fn vouched<'c>(
     }
     match policy.evidence(claims.profile, email) {
         Evidence::None => Err(Verdict::Pending(Pending::Verify, Evidence::None)),
-        evidence => Ok((email, evidence)),
+        evidence @ (Evidence::Authoritative | Evidence::Verified) => Ok((email, evidence)),
     }
 }

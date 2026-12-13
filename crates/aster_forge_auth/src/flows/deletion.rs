@@ -99,7 +99,11 @@ impl<H: AccountHooks> AccountFlows<H> {
                                     .map_err(FlowError::Hook)?,
                             );
                         }
-                        decision => break decision,
+                        decision @ (Decision::Next(_)
+                        | Decision::Refused(_)
+                        | Decision::Need(_)) => {
+                            break decision;
+                        }
                     }
                 };
                 let transition = match decision {
@@ -175,7 +179,11 @@ impl<H: AccountHooks> AccountFlows<H> {
                                     .map_err(FlowError::Hook)?,
                             );
                         }
-                        decision => break decision,
+                        decision @ (Decision::Next(_)
+                        | Decision::Refused(_)
+                        | Decision::Need(_)) => {
+                            break decision;
+                        }
                     }
                 };
                 let (transition, release) = match decision {
@@ -184,7 +192,22 @@ impl<H: AccountHooks> AccountFlows<H> {
                         let release = match refusal.reason {
                             Reason::AlreadyReleased => NameRelease::AlreadyReleased,
                             Reason::ProductRefused => NameRelease::Refused,
-                            _ => return Err(FlowError::LifecycleMismatch),
+                            Reason::ConflictingChanges
+                            | Reason::LinkNotValid
+                            | Reason::NotEligible
+                            | Reason::NothingToDo
+                            | Reason::UsernameTaken
+                            | Reason::EmailTaken
+                            | Reason::AwaitsActivation
+                            | Reason::NotForThisAccount
+                            | Reason::Skipped
+                            | Reason::Kept
+                            | Reason::NoAccount
+                            | Reason::AccountExists
+                            | Reason::MayNotSignIn
+                            | Reason::AccessReviewInProgress => {
+                                return Err(FlowError::LifecycleMismatch);
+                            }
                         };
                         let transition = Transition {
                             state,

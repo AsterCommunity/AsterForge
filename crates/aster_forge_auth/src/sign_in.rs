@@ -297,7 +297,7 @@ impl std::fmt::Debug for ReverifyInput<'_> {
 
 /// What a pending sign-in completes into, and with which input: [`NewSession`] and
 /// [`Continued`] with a [`SecondFactorInput`], [`InPlace`] with a [`ReverifyInput`]. Sealed.
-pub trait SignInPurpose: purpose::Complete {}
+pub trait SignInPurpose: purpose::Complete + Sync {}
 
 /// The seal of [`SignInPurpose`], and what only the second-factor step calls.
 mod purpose {

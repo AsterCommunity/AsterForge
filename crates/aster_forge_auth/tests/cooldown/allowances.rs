@@ -1,6 +1,10 @@
 //! Allowances of several windows: `count` takes per `period` in each, all or nothing across
 //! windows and subjects, windows shared by period, counts changed in configuration, clearing,
 //! pairs, the cleanup of free slots, and the clock read after the last slot's lock.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

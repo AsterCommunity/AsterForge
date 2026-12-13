@@ -1,5 +1,11 @@
 //! The mail step (K8): an unvouched address confirmed by a mailed link, in the browser that
 //! started the sign-in.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 use crate::cookies::{CookieHeaders, CookieIntent};

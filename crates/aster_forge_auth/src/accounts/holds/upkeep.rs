@@ -134,7 +134,7 @@ pub(in crate::accounts) async fn delete_placeholders(
         aster_forge_db::pause_point!("username_holds.placeholders_selected");
         let last = u32::try_from(candidates.len()).is_ok_and(|found| found < batch);
         let removed = delete_batch(db, candidates).await?;
-        deleted += removed;
+        deleted = deleted.saturating_add(removed);
         if last || removed == 0 {
             break;
         }

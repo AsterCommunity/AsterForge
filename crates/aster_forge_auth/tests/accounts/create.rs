@@ -1,5 +1,10 @@
 //! The store's one writer of a new account (`AccountStore::create_row`, through
 //! `accounts::test_support::create_account`): the new row, taken keys and concurrent registrations.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

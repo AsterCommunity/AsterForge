@@ -4,6 +4,10 @@
 //! deletes the account's tokens and slots through `KeyOrdered`. At `REPEATABLE READ` the key reads
 //! answered from the snapshot of that first plain read and missed the two new rows, which outlived
 //! the account; Forge's write transactions are `READ COMMITTED`, so they are deleted.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::registration::{Answer, answer, registered};
 use super::unactivated::limit;

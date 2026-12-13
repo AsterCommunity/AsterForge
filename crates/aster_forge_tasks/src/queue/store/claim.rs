@@ -12,7 +12,8 @@ use aster_forge_utils::reverse_dns::ReverseDns;
 use chrono::{DateTime, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::{
-    ColumnTrait as _, Condition, EntityTrait as _, PaginatorTrait as _, QueryFilter as _,
+    ColumnTrait as _, Condition, DatabaseBackend, EntityTrait as _, PaginatorTrait as _,
+    QueryFilter as _, QuerySelect as _,
 };
 
 use super::apply::{Applied, write_transition};
@@ -79,7 +80,8 @@ impl TaskStore {
     /// claim runs again. That keeps every claim's first statement one locking read that writes
     /// nothing, the whole of an idle poll: ensuring the row inside the claim (`ensure_locked`)
     /// would add its upsert to every poll, which updates the row it finds (`PostgreSQL` writes a
-    /// new row version each time).
+    /// new row version each time). On `SQLite`, where that transaction would take the writer
+    /// lock, a read outside it comes first and an idle poll is that read alone (#809).
     ///
     /// The candidates are walked in `(next_run_at, id)` order ([`Candidates`]): a task another
     /// transaction holds (a heartbeat, a product's cancellation or fence) or one the lifecycle
@@ -97,7 +99,12 @@ impl TaskStore {
     ///
     /// [`TaskStoreError::Clock`] and [`TaskStoreError::Database`]; nothing is claimed then.
     pub(crate) async fn claim(&self, request: &LaneClaim<'_>) -> Result<Vec<Claimed>> {
-        if request.local == 0 || request.kinds.is_empty() {
+        if request.local == 0
+            || request.kinds.is_empty()
+            || !self
+                .any_due(|now| Condition::all().add(of_lane(request)).add(claimable(now)))
+                .await?
+        {
             return Ok(Vec::new());
         }
         let claimed = match self.claim_in_lane(request).await? {
@@ -117,8 +124,8 @@ impl TaskStore {
         })
     }
 
-    /// Creates the row of `lane` unless it exists, in a short transaction of its own: at a
-    /// consumer's start for each lane it declares, and by a claim that found none.
+    /// Creates the row of `lane` unless it exists, in a short transaction of its own, for a claim
+    /// that found none.
     ///
     /// # Errors
     ///
@@ -142,7 +149,8 @@ impl TaskStore {
     /// lifecycle's `Claim` (token + 1, a lease of `lease_ttl`), oldest first, with `SKIP LOCKED`.
     ///
     /// The clock is read in the transaction before its first statement: no lock precedes it (no
-    /// lane row is locked), and every row lock after it is taken with `SKIP LOCKED`.
+    /// lane row is locked), and every row lock after it is taken with `SKIP LOCKED`. On `SQLite`
+    /// a read outside the transaction comes first, and an idle poll is that read alone (#809).
     ///
     /// # Errors
     ///
@@ -154,7 +162,12 @@ impl TaskStore {
         limit: u32,
         lease_ttl: LeaseTtl,
     ) -> Result<Vec<Claimed>> {
-        if limit == 0 || kinds.is_empty() {
+        if limit == 0
+            || kinds.is_empty()
+            || !self
+                .any_due(|now| unfinished_cancellations(namespace, kinds, now))
+                .await?
+        {
             return Ok(Vec::new());
         }
         let wanted = usize::try_from(limit).unwrap_or(usize::MAX);
@@ -170,16 +183,7 @@ impl TaskStore {
                         ))
                         .map_err(TaskStoreError::Clock)?;
                     let mut candidates = Candidates::new(
-                        Condition::all()
-                            .add(task::Column::Namespace.eq(namespace.as_str()))
-                            .add(task::Column::Kind.is_in(kinds.iter().copied()))
-                            .add(task::Column::Status.eq(status_str(TaskStatus::Canceling)))
-                            .add(
-                                Condition::any()
-                                    .add(task::Column::LeaseExpiresAt.lte(now))
-                                    .add(task::Column::LeaseExpiresAt.is_null())
-                                    .add(task::Column::LeaseExpiresAt.gt(latest_lease(now))),
-                            ),
+                        unfinished_cancellations(namespace, kinds, now),
                         task::Column::NextRunAt,
                         now,
                     );
@@ -194,6 +198,33 @@ impl TaskStore {
         .await?;
         self.announce_quarantined(namespace, &quarantined);
         Ok(claimed)
+    }
+
+    /// Whether a claim may find a task of `selection` (not quarantined) at the clock's reading:
+    /// on `SQLite` one read outside any transaction, elsewhere `true` without a read (#809). A
+    /// write transaction on `SQLite` begins `IMMEDIATE`, taking the database's writer lock before
+    /// its first statement, so an idle poll would hold back every other writer for nothing; on
+    /// `PostgreSQL` and `MySQL` the claim's first statement locks one row. The probe decides
+    /// nothing: a task it misses waits for the next poll, and one it finds that is gone by the
+    /// claim's transaction is claimed by nobody.
+    async fn any_due(&self, selection: impl FnOnce(DateTime<Utc>) -> Condition) -> Result<bool> {
+        if self.db.get_database_backend() != DatabaseBackend::Sqlite {
+            return Ok(true);
+        }
+        let now = self
+            .clock
+            .now_unlocked(WaitBound::NoLock)
+            .map_err(TaskStoreError::Clock)?;
+        let due: Option<i64> = task::Entity::find()
+            .select_only()
+            .column(task::Column::Id)
+            .filter(selection(now))
+            .filter(task::Column::QuarantinedAt.is_null())
+            .into_tuple()
+            .one(&self.db)
+            .await
+            .map_err(database)?;
+        Ok(due.is_some())
     }
 
     /// One claim transaction, run again after a deadlock or a serialization failure.
@@ -328,6 +359,25 @@ fn of_lane(request: &LaneClaim<'_>) -> Condition {
     Condition::all()
         .add(task::Column::Namespace.eq(request.namespace.as_str()))
         .add(task::Column::Kind.is_in(request.kinds.iter().copied()))
+}
+
+/// The requested cancellations of `kinds` that nobody holds at `now`: queued when requested, or
+/// their worker's lease ended.
+fn unfinished_cancellations(
+    namespace: &ReverseDns,
+    kinds: &[&str],
+    now: DateTime<Utc>,
+) -> Condition {
+    Condition::all()
+        .add(task::Column::Namespace.eq(namespace.as_str()))
+        .add(task::Column::Kind.is_in(kinds.iter().copied()))
+        .add(task::Column::Status.eq(status_str(TaskStatus::Canceling)))
+        .add(
+            Condition::any()
+                .add(task::Column::LeaseExpiresAt.lte(now))
+                .add(task::Column::LeaseExpiresAt.is_null())
+                .add(task::Column::LeaseExpiresAt.gt(latest_lease(now))),
+        )
 }
 
 /// The statuses whose task a worker holds: with a live lease, they count against the quota.

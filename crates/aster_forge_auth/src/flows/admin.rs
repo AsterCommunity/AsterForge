@@ -156,7 +156,9 @@ impl<H: AccountHooks> AccountFlows<H> {
                         // second factors removed, and whether any were there decides the rest.
                         Decision::Need(Need::RemoveSecondFactors(_)) => break None,
                         Decision::Need(need) => inner.learn_in(&held, actor, need).await?,
-                        decision => break Some(outcome_of(state, decision)?),
+                        decision @ (Decision::Next(_) | Decision::Refused(_)) => {
+                            break Some(outcome_of(state, decision)?);
+                        }
                     }
                 };
                 let removing_asked = decided.is_none();
@@ -363,9 +365,13 @@ fn administered(effects: &Effects<'_>) -> Vec<AdminAction> {
     effects
         .audits
         .iter()
-        .filter_map(|audit| match audit.event {
-            AccountEvent::Administered(action) => Some(action),
-            _ => None,
+        .filter_map(|audit| {
+            // Only the administration's own audits; any other event names no change.
+            if let AccountEvent::Administered(action) = audit.event {
+                Some(action)
+            } else {
+                None
+            }
         })
         .collect()
 }

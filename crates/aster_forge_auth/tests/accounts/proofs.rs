@@ -1,4 +1,5 @@
 //! The proofs: which tokens make which session proof, and the password as a first factor.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use aster_forge_auth::credentials::{
     Admission, CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,

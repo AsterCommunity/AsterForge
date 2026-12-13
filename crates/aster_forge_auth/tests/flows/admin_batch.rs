@@ -1,5 +1,6 @@
 //! Administrative batches (47, 2026-12-10): all or nothing, in the canonical order, and two
 //! renames to one name at once.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding};

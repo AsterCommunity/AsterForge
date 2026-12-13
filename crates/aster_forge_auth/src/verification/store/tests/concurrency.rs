@@ -1,4 +1,8 @@
 //! Concurrent consumers and issuers, and the clock read after the row lock.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

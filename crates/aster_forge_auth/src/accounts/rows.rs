@@ -19,7 +19,7 @@ use sea_orm::{
     QueryOrder as _, QuerySelect as _, QueryTrait as _, Select, Set,
 };
 
-use super::error::{AccountStoreError, Result};
+use super::error::{AccountStoreError, CorruptValue, Result};
 use super::lifecycle::{Password, PasswordChangeDue};
 use super::model::{Account, AccountStatus, DeletedAccount, EmailStanding, LoginAccount, NewRow};
 use crate::credentials::PasswordHash;
@@ -462,27 +462,33 @@ impl TryFrom<Model> for Account {
     /// A live row as an account. A value the store never writes is refused, not guessed at.
     fn try_from(row: Model) -> Result<Self> {
         let id = AccountId::new(row.id);
-        let corrupt = |column| AccountStoreError::CorruptRow {
+        let corrupt = |column, problem| AccountStoreError::CorruptRow {
             account: id,
             column,
+            problem,
         };
         let standing = match (row.email_standing.as_deref(), row.email_proven_at) {
             (Some("awaiting_activation"), None) => EmailStanding::AwaitingActivation,
             (Some("unchecked"), None) => EmailStanding::Unchecked,
             (Some("assumed"), None) => EmailStanding::Assumed,
             (Some("proven"), Some(at)) => EmailStanding::Proven { at },
-            _ => return Err(corrupt("email_standing")),
+            _ => return Err(corrupt("email_standing", CorruptValue::Unwritten)),
         };
         let status = match row.status.as_str() {
             "active" => AccountStatus::Active,
             "disabled" => AccountStatus::Disabled,
-            _ => return Err(corrupt("status")),
+            _ => return Err(corrupt("status", CorruptValue::Unwritten)),
         };
         Ok(Self {
             id,
-            public_id: row.public_id.parse().map_err(|_| corrupt("public_id"))?,
+            public_id: row
+                .public_id
+                .parse()
+                .map_err(|error| corrupt("public_id", CorruptValue::PublicId(error)))?,
             username: row.username,
-            email: row.email.ok_or_else(|| corrupt("email"))?,
+            email: row
+                .email
+                .ok_or_else(|| corrupt("email", CorruptValue::Unwritten))?,
             standing,
             status,
             password: Password::of(row.password_hash.as_ref()).with_change(
@@ -497,7 +503,7 @@ impl TryFrom<Model> for Account {
                 .ok()
                 .filter(|version| *version >= 1)
                 .map(SessionVersion::new)
-                .ok_or_else(|| corrupt("session_version"))?,
+                .ok_or_else(|| corrupt("session_version", CorruptValue::Unwritten))?,
             created_at: row.created_at,
             registration_expires_at: row.registration_expires_at,
             access_review_due: row.access_review_due,
@@ -517,9 +523,10 @@ impl TryFrom<Model> for DeletedAccount {
     /// account (an address, a standing, a hash, an active status) is refused, not guessed at.
     fn try_from(row: Model) -> Result<Self> {
         let id = AccountId::new(row.id);
-        let corrupt = |column| AccountStoreError::CorruptRow {
+        let corrupt = |column, problem| AccountStoreError::CorruptRow {
             account: id,
             column,
+            problem,
         };
         let cleared = [
             (row.email.is_none(), "email"),
@@ -530,14 +537,19 @@ impl TryFrom<Model> for DeletedAccount {
             (row.status == AccountStatus::Disabled.as_str(), "status"),
         ];
         if let Some((_, column)) = cleared.into_iter().find(|(cleared, _)| !cleared) {
-            return Err(corrupt(column));
+            return Err(corrupt(column, CorruptValue::Unwritten));
         }
         Ok(Self {
             id,
-            public_id: row.public_id.parse().map_err(|_| corrupt("public_id"))?,
+            public_id: row
+                .public_id
+                .parse()
+                .map_err(|error| corrupt("public_id", CorruptValue::PublicId(error)))?,
             username: row.username,
             created_at: row.created_at,
-            deleted_at: row.deleted_at.ok_or_else(|| corrupt("deleted_at"))?,
+            deleted_at: row
+                .deleted_at
+                .ok_or_else(|| corrupt("deleted_at", CorruptValue::Unwritten))?,
         })
     }
 }

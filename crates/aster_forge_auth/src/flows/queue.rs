@@ -130,7 +130,7 @@ impl<C> Queue<C> {
     pub(super) fn push(&self, request: Request<C>) -> Result<Pushed, Stopped> {
         let mut state = self.state();
         if state.worker != Worker::Running {
-            state.refused += 1;
+            state.refused = state.refused.saturating_add(1);
             return Err(Stopped {
                 first: state.refused == 1,
             });

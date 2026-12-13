@@ -1,5 +1,10 @@
 //! What the copy writes: every legacy row as its account, the standings of §1.3, the public ids,
 //! the next id, and reruns.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::import::{AccountImportOutcome, CredentialCount};
 use aster_forge_auth::accounts::{AccountStatus, EmailStanding, StandingKind};

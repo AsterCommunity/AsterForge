@@ -115,7 +115,7 @@ pub enum ExternalAuthStoreError {
     /// [`aster_forge_utils::time::LATEST_STORABLE`] (the last time every backend stores), or
     /// inside a leap second). Nothing was written by the step that read it.
     #[error("the clock is outside the range the external auth stores can use")]
-    Clock,
+    Clock(#[source] aster_forge_utils::time::TimestampProblem),
     /// **A row was written**, then setting its times failed ([`StampError`]): the clock read
     /// after the insert is unusable (as for [`Self::Clock`], or so late that a new sign-in flow's
     /// expiry falls after [`aster_forge_utils::time::LATEST_STORABLE`]: a flow lifetime is at most

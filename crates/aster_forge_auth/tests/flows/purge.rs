@@ -1,6 +1,10 @@
 //! The account purge a deletion queues (#706): Forge's `AccountPurge` task runs the product's
 //! `purge_deleted_in` batch by batch, each in a transaction of its own under the deleted
 //! account's lock, applying each batch's effects by its outcome.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::time::Duration;
 

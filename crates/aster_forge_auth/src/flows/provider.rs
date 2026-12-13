@@ -175,7 +175,7 @@ impl<H: AccountHooks> AccountFlows<H> {
     /// # Errors
     ///
     /// The hook's or the outbox's error; return it so the transaction rolls back.
-    pub(crate) async fn mail_external_step_in<S, W>(
+    pub(crate) async fn mail_external_step_in<S, W: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, S, W>,
         step: ExternalStep<'_>,

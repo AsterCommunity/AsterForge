@@ -1,6 +1,12 @@
 //! Pending sign-ins: the first request of a TOTP account starts one and answers with its token; the
 //! second continues it from the token alone, while the account's version, the row's expiry and the
 //! per-account cap allow, and completing it deletes the row.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::num::NonZeroU32;
 

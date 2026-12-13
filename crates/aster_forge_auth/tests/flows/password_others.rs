@@ -103,12 +103,13 @@ async fn waiting(world: &World, id: i64) -> PendingToken {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("may sign in");
         };
-        match step(world, &store, pending, SecondFactorInput::None, &budget)
+        let decision = step(world, &store, pending, SecondFactorInput::None, &budget)
             .await
-            .expect("second factor")
-        {
-            SignInDecision::SecondFactorNeeded(token) => Ok::<_, AccountStoreError>(token),
-            other => panic!("the code is asked for, got {}", other.as_str()),
+            .expect("second factor");
+        if let SignInDecision::SecondFactorNeeded(token) = decision {
+            Ok::<_, AccountStoreError>(token)
+        } else {
+            panic!("the code is asked for, got {}", decision.as_str())
         }
     })
     .await

@@ -1,4 +1,8 @@
 //! Clock reads after lock waits, factor locks and byte-exact comparisons.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

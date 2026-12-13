@@ -1,4 +1,5 @@
 //! The attempt budget, injected write faults and Redis fallbacks.
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 use super::*;
 

@@ -17,7 +17,7 @@ use sea_orm::{
 use super::entity::{Column, Entity, Model};
 use super::live;
 use crate::AccountId;
-use crate::accounts::error::{AccountStoreError, Result};
+use crate::accounts::error::{AccountStoreError, CorruptValue, Result};
 use crate::accounts::list::{
     AccountCursor, AccountFilter, AccountLabel, AccountOrder, AccountPage, AccountPageQuery,
     AccountScope, AccountSortKey, AccountSortValue, AccountsRead, DeletedCursor, DeletedEntry,
@@ -376,9 +376,10 @@ pub(in crate::accounts) async fn labels(
             public_id: row
                 .public_id
                 .parse()
-                .map_err(|_| AccountStoreError::CorruptRow {
+                .map_err(|error| AccountStoreError::CorruptRow {
                     account: id,
                     column: "public_id",
+                    problem: CorruptValue::PublicId(error),
                 })?,
             username: row.username,
             deleted: row.deleted_at.is_some(),

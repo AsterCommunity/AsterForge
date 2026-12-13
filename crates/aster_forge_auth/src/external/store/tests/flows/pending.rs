@@ -1,4 +1,9 @@
 //! Pending flows: pools, browsers, expiry, its extension and clock reads.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 
@@ -281,7 +286,7 @@ pub(super) async fn a_pending_insert_reads_the_clock_after_the_insert(backend: B
     holder_paused.release();
     assert!(matches!(
         holder.join().await.expect("holder"),
-        Err(ExternalAuthStoreError::Clock)
+        Err(ExternalAuthStoreError::Clock(_))
     ));
     let waiter_paused = inserted.reached().await.expect("the waiter inserted");
     assert_eq!(

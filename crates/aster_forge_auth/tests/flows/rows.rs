@@ -1,4 +1,9 @@
 //! The request rows of the design (§3.2, §3.3): who gets which link, and the allowance.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

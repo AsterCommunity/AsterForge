@@ -1,5 +1,9 @@
 //! Changing an account's address (K6, design §3.4): asked for in a session, confirmed by the link
 //! mailed to the new address in a session of the same account; a taken address answers alike.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::EmailStanding;
 use aster_forge_auth::flows::{

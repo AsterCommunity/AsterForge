@@ -3,6 +3,7 @@
 //! version starts if no adoption migration is recorded yet (it finds its users with their
 //! passwords and changes one), then a second upgrade runs the migrations not recorded and ends
 //! where an uninterrupted adoption ends.
+#![expect(clippy::future_not_send, reason = "test code: a panic fails the test")]
 
 use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::ReshapeOutcome;

@@ -1,6 +1,10 @@
 //! First callbacks at once (`PostgreSQL`, `MySQL`), each on its own connection: two of one
 //! identity create one account, the other answers "sign in to link"; an identity linked while a
 //! creation was under way signs in through the link. Never an error.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::sync::Arc;
 

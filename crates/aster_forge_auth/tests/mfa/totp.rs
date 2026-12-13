@@ -1,4 +1,8 @@
 //! TOTP windows, replay, enrolment, re-enrolment, secret binding and key rotation.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

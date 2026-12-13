@@ -42,8 +42,8 @@ impl Sessions {
             .next_refresh_jti()
             .map_err(AccountStoreError::Signing)?;
         let restriction = rows::restriction_for(account);
-        let access = after(now, lifetimes.access.get::<i64>());
-        let refresh = after(now, lifetimes.refresh.get::<i64>());
+        let access = after(now, lifetimes.access.get::<i64>())?;
+        let refresh = after(now, lifetimes.refresh.get::<i64>())?;
         let pair = PairOf {
             account,
             session: &session,

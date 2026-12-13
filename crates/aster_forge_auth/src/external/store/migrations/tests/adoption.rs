@@ -1,5 +1,5 @@
 //! Adoption of the products' legacy tables (the identities imported with their ids, the flows discarded, conflicts and duplicates refused), and the identities' reference to the account table.
-
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 #![expect(
     clippy::disallowed_methods,
     reason = "test fixture tables: raw column types on purpose (#713)"

@@ -477,7 +477,7 @@ impl<H: AccountHooks> Inner<H> {
     /// # Errors
     ///
     /// The account store's error; [`FlowError::LifecycleMismatch`] for anything else.
-    pub(super) async fn execute_unheld_in<S, A>(
+    pub(super) async fn execute_unheld_in<S, A: crate::stage::Holder>(
         &self,
         auth: &AuthTxn<'_, S, A>,
         username: &str,

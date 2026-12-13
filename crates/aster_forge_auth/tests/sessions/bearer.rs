@@ -1,6 +1,10 @@
 //! Bearer sessions (a launcher's): live until they end like a browser session, rotated in place
 //! with a fence, capped per account, revoked apart from browser sessions, and never acting as a
 //! signed-in user.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::sessions::BearerSessions;
 use aster_forge_auth::sessions::{Actor, AdminLock};

@@ -14,7 +14,7 @@ use super::error::FlowError;
 use super::hooks::{AccountHooks, AuditedAccount, CodeMail, FlowAudit, FlowMail};
 use super::policy::EMAIL_CODE;
 use crate::Precedes;
-use crate::accounts::{Account, AccountStoreError, EmailStanding};
+use crate::accounts::{Account, AccountStoreError, CorruptValue, EmailStanding};
 use crate::sign_in::{Continued, EmailCodes, Offered, PendingSignIn, ProofAudit, SignInPurpose};
 use crate::stage::{Cooldown, Flow, Mfa, Token};
 use crate::verification::{
@@ -209,7 +209,7 @@ impl<H: AccountHooks> AccountFlows<H> {
 
     /// Whether email codes are a second factor of `pending`'s account: an address someone vouched
     /// for, and the product's word.
-    async fn has_email_codes_in<S, P>(
+    async fn has_email_codes_in<S, P: SignInPurpose>(
         &self,
         pending: &PendingSignIn<'_, S, P>,
     ) -> Result<bool, FlowError<H::Error>> {
@@ -230,10 +230,11 @@ impl<H: AccountHooks> AccountFlows<H> {
 
 /// The account's address in its canonical form, as the allowance keys it.
 fn address_of<E>(account: &Account) -> Result<NormalizedEmail, FlowError<E>> {
-    NormalizedEmail::parse(account.email()).map_err(|_| {
+    NormalizedEmail::parse(account.email()).map_err(|error| {
         FlowError::from(AccountStoreError::CorruptRow {
             account: account.id(),
             column: "email",
+            problem: CorruptValue::Address(error),
         })
     })
 }

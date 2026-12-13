@@ -1,5 +1,10 @@
 //! The rules every transition keeps, checked over every reachable state and event
 //! ([`super::invariants_hold_for_every_state_and_event`]).
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

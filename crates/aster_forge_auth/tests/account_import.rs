@@ -10,7 +10,11 @@
 //! - **Ids**: new accounts continue after the legacy table's high-water mark.
 //! - **Reruns**: until the table is moved, every run copies it again; one interrupted at any step
 //!   leaves a state a rerun completes.
-
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::future_not_send,
+    reason = "test code: a panic fails the test"
+)]
 #![expect(
     clippy::disallowed_methods,
     reason = "test fixture tables: raw column types on purpose (#713)"

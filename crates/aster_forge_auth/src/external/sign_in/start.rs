@@ -241,11 +241,5 @@ fn random_suffix() -> String {
 pub(super) fn random_token() -> String {
     let mut bytes = [0_u8; 32];
     rand::rng().fill(&mut bytes);
-    bytes
-        .iter()
-        .fold(String::with_capacity(64), |mut token, byte| {
-            use std::fmt::Write as _;
-            let _ = write!(token, "{byte:02x}");
-            token
-        })
+    aster_forge_crypto::bytes_to_hex(&bytes)
 }

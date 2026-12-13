@@ -1,5 +1,10 @@
 //! The external sign-in kernel (K7) on `SQLite`, `PostgreSQL` and `MySQL`: what a callback decides,
 //! the provider's lock, the silent proof, and two first callbacks at once.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use crate::accounts::lifecycle::{ExpiredRegistration, Permission};
 use std::sync::atomic::{AtomicUsize, Ordering};

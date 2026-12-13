@@ -20,6 +20,9 @@ pub enum AccountStoreError {
         account: AccountId,
         /// The column.
         column: &'static str,
+        /// What is wrong with the column's value.
+        #[source]
+        problem: CorruptValue,
     },
     /// The account's session version cannot advance any further.
     #[error("the session version of account {account} is exhausted")]
@@ -77,6 +80,24 @@ pub enum AccountStoreError {
     Signing(#[source] crate::AuthError),
 }
 
+/// What is wrong with the value in an [`AccountStoreError::CorruptRow`]'s column. `Display`
+/// never shows the value.
+#[derive(Debug, thiserror::Error)]
+pub enum CorruptValue {
+    /// A value the store never writes, or a combination of values it never writes together.
+    #[error("the store never writes this value")]
+    Unwritten,
+    /// Not an account public id.
+    #[error("the value is not an account public id")]
+    PublicId(#[source] crate::AccountPublicIdError),
+    /// Not an email address. The source's `Debug` redacts the input.
+    #[error("the value is not an email address")]
+    Address(#[source] aster_forge_validation::ValidationError),
+    /// A number outside the range the store reads it into.
+    #[error("the value is out of range")]
+    OutOfRange(#[source] std::num::TryFromIntError),
+}
+
 impl AccountStoreError {
     /// Whether running the whole transaction again may succeed (a deadlock, a lock timeout, or
     /// generated keys that were taken):
@@ -88,7 +109,16 @@ impl AccountStoreError {
                 error.is_retryable()
             }
             Self::GeneratedKeyTaken => true,
-            _ => false,
+            Self::CorruptRow { .. }
+            | Self::SessionVersionExhausted { .. }
+            | Self::CursorOrderMismatch { .. }
+            | Self::Clock(_)
+            | Self::AfterInsert(StampError::Clock(_) | StampError::RowGone)
+            | Self::ClaimLost
+            | Self::LifecycleMismatch
+            | Self::Signing(_) => false,
+            #[cfg(feature = "invitations")]
+            Self::CorruptInvitation { .. } => false,
         }
     }
 }

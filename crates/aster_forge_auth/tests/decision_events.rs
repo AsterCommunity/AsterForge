@@ -1,6 +1,7 @@
 //! The DEBUG decision events of the cooldown and MFA stores (#294), on `SQLite`: each decision is
 //! one event with its classification fields, and no event carries a secret, a code, a subject or
 //! an address. The verification token store's are its own tests' (it is crate-private).
+#![expect(clippy::indexing_slicing, reason = "test code: a panic fails the test")]
 
 #[expect(
     dead_code,

@@ -103,7 +103,7 @@ impl MfaStore {
             };
             let db = &txn.transaction();
             // The `Mfa` stage's lock first, then the code's own row: the reading follows both.
-            let _ = lock_factor(db, account).await?;
+            let (LockedOne::Found(_) | LockedOne::Absent) = lock_factor(db, account).await?;
             let unused = Condition::all()
                 .add(recovery_code::Column::AccountId.eq(account.get()))
                 .add(recovery_code::Column::CodeHash.eq(hash.as_str()))

@@ -292,7 +292,9 @@ impl<H: AccountHooks> Inner<H> {
                 Decision::Need(Need::Admits(ask)) => {
                     ask.answer(self.admission_in(&held, MailFlow::Activation).await?);
                 }
-                decision => break decision,
+                decision @ (Decision::Next(_) | Decision::Refused(_) | Decision::Need(_)) => {
+                    break decision;
+                }
             }
         };
         let (transition, refused) = match decision {

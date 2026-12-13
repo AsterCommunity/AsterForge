@@ -1,3 +1,7 @@
+#![expect(
+    clippy::let_underscore_must_use,
+    reason = "test code: a panic fails the test"
+)]
 use aster_forge_utils::net::TrustedProxies;
 use aster_forge_utils::url::PublicSiteOrigins;
 
