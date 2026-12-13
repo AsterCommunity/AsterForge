@@ -124,8 +124,8 @@ impl TaskStore {
         })
     }
 
-    /// Creates the row of `lane` unless it exists, in a short transaction of its own: at a
-    /// consumer's start for each lane it declares, and by a claim that found none.
+    /// Creates the row of `lane` unless it exists, in a short transaction of its own, for a claim
+    /// that found none.
     ///
     /// # Errors
     ///

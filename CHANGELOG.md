@@ -8068,12 +8068,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 - **On `SQLite` an idle task claim takes no writer lock (`aster_forge_tasks`, #809)** — a write
   transaction on `SQLite` begins `IMMEDIATE`, so every idle poll of a lane and of the
-  cancellations took the database's writer lock and held back every other writer for one empty
-  transaction. Both claims now first read, outside any transaction, whether a task they could
+  cancellations took the database's writer lock and held back the writers of every other
+  connection and process for one empty transaction. Both claims now first read, outside any transaction, whether a task they could
   take exists (the same selection, quarantined rows excluded), and begin the claim's transaction
   only when one does; the locked claim still decides. A lane's row is then created by a claim
-  only once a task is due (a consumer's start still ensures it). `PostgreSQL` and `MySQL` are
-  unchanged.
+  only once a task is due. `PostgreSQL` and `MySQL` are unchanged.
 
 - **Client address resolution reads IPv4-mapped peers and hops as IPv4 (`aster_forge_utils`,
   breaking, #748)** — on a dual-stack listener an IPv4 proxy arrives as `::ffff:10.0.0.5`, which

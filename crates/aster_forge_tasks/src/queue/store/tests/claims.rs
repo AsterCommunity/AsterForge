@@ -216,8 +216,9 @@ async fn claims_stay_in_their_namespace_and_kinds(backend: Backend) {
     tasks.close().await;
 }
 
-/// The first claim of a lane creates its row (on `SQLite` only once a task is due); every later
-/// poll only locks it, and an idle poll writes nothing.
+/// An idle poll writes nothing: the first claim of a lane creates its row and every later poll
+/// only locks it, except on `SQLite`, where an idle poll only reads and the row waits for a due
+/// task.
 async fn an_idle_poll_writes_nothing(backend: Backend) {
     use aster_forge_db::DbQueryKind::{Insert, Select};
     use aster_forge_db::schema::SchemaPreflight;
@@ -291,13 +292,6 @@ async fn an_idle_poll_waits_for_no_writer(backend: Backend) {
         return;
     }
     let tasks = Tasks::open(backend).await;
-    let created = tasks
-        .at(at(0))
-        .claim(&lane(&["render"], 1, None))
-        .await
-        .expect("claim")
-        .into_tasks();
-    assert!(created.is_empty(), "{created:?}");
     tasks.enqueue(at(0), task("render")).await;
     let mut options = ConnectOptions::new(tasks.database.url());
     options.max_connections(1).min_connections(1);
