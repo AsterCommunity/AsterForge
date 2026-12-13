@@ -1,5 +1,10 @@
 //! What the test product does inside a flow's transaction: its `AccountHooks`, recording what it
 //! saw in [`Record`].
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::map_err_ignore,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 use aster_forge_auth::accounts::DeletedAccount;

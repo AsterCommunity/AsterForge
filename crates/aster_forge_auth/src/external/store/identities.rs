@@ -308,7 +308,7 @@ impl ExternalIdentityStore {
 
     /// Deletes every identity linked through `provider`, after the product's provider row, for
     /// `ExternalFlows::delete_provider_in` (which keeps that order). Returns how many it deleted.
-    pub(crate) async fn delete_for_provider_in<H>(
+    pub(crate) async fn delete_for_provider_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Identity, H>,
         provider: ProviderId,

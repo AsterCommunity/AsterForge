@@ -1,6 +1,10 @@
 //! `reverify`: "confirm it's you" in a live session. The session's own row counts as just signed
 //! in, on the clock read under the lock, and nothing else about it changes. A product without
 //! second factors completes it with `NoSecondFactors`; the MFA tests cover the second-factor step.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::sessions::SessionProofError;
 use aster_forge_auth::sign_in::ReverifyLock;

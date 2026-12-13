@@ -2,6 +2,10 @@
 //! keys, exact (byte-wise) keys and their length limits, the provider fence, the found-identity
 //! fence of a sign-in, lock waits and interleavings, pagination, deletes, rollback and D6 error
 //! texts.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_db::ExecuteSql as _;
 use std::sync::Arc;

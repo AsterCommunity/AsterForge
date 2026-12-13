@@ -2493,6 +2493,28 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     through a pause point (`password_hash.permit_acquired`) instead of a read-back of the
     semaphore, and the schema tests' column lists and entity tables live in the test modules.
 
+- **An `AuthTxn` witness is `Send` and `Sync` at every stage (breaking, `aster_forge_auth`, #688)** —
+  the stage marker is `PhantomData<fn() -> S>`; `stage::Holder` requires `Sync` and
+  `accounts::HoldsAccount` `Send` and `Sync`, so the store and flow futures that borrow a witness
+  are `Send` on a multi-threaded runtime without the caller naming bounds.
+  `sessions::SessionKind` and `sign_in::SignInPurpose` require `Sync`,
+  `ExternalFlows::delete_provider_in` bounds its holder by `stage::Holder`, and
+  `CredentialVerifier::admit` requires its account `A: Send` and its store `Sync`: Forge's own
+  types already are.
+- **Auth errors keep their causes (breaking, `aster_forge_auth`, #688)**:
+  - `AccountStoreError::CorruptRow` gains `problem: CorruptValue` (its `source()`): `Unwritten`
+    (a value the store never writes), `PublicId(AccountPublicIdError)`,
+    `Address(ValidationError)` or `OutOfRange(TryFromIntError)`. A pattern naming the fields adds
+    `..`; `Display` is unchanged and never shows the value.
+  - `ExternalAuthStoreError::Clock` carries the `TimestampProblem` (`Clock(_)` in a pattern), as
+    the account, MFA and verification stores' `Clock` do.
+  - `PasswordWorkError`: `try_verify_password` answers `Closed`, not `Busy`, for a closed
+    semaphore (no runtime closes it).
+  - A session, pending sign-in, verification or external flow expiry adds with a checked add
+    instead of chrono's panicking `+`. The add is defensive and unreachable (the time is a stored
+    reading); it would answer the store's `Clock(TimestampProblem::AfterYear9999)` (a `DbError` for
+    a pending sign-in).
+
 - **Forge builds the URLs of mailed links, on the origin the request named (breaking,
   `aster_forge_auth`, `aster_forge_utils`, #737)**:
   - `LinkMail`, `ExternalStepMail` and `InvitationMail` lose `link()` (and

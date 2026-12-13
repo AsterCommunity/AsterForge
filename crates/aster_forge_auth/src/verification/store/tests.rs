@@ -302,13 +302,9 @@ async fn consume_code(
 /// A code of six digits that is not `code`.
 #[cfg(feature = "mfa")]
 fn wrong(code: &str) -> String {
-    let first = code.as_bytes()[0];
-    let replaced = if first == b'9' {
-        '0'
-    } else {
-        char::from(first + 1)
-    };
-    format!("{replaced}{}", &code[1..])
+    let mut digits = code.chars();
+    let replaced = if digits.next() == Some('0') { '1' } else { '0' };
+    format!("{replaced}{}", digits.as_str())
 }
 
 /// The live row of `purpose` and `subject` at the store's clock (unconsumed, unexpired, with an

@@ -2,6 +2,10 @@
 //! unrestricted (or still restricted to a due password change), every other session ends, the
 //! old pair stops working, and a finish with nothing due, or with a proof made before another
 //! finish, writes nothing.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::AccountStoreError;
 use aster_forge_auth::accounts::lifecycle::{OtherWaysIn, Reason};
@@ -807,12 +811,13 @@ async fn start_pending(world: &World, factor: FirstFactor) -> PendingToken {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("the account may sign in");
         };
-        match step(world, &store, pending, SecondFactorInput::None, &budget)
+        let decision = step(world, &store, pending, SecondFactorInput::None, &budget)
             .await
-            .expect("second factor")
-        {
-            SignInDecision::SecondFactorNeeded(token) => Ok::<_, AccountStoreError>(token),
-            other => panic!("the code is asked for, got {}", other.as_str()),
+            .expect("second factor");
+        if let SignInDecision::SecondFactorNeeded(token) = decision {
+            Ok::<_, AccountStoreError>(token)
+        } else {
+            panic!("the code is asked for, got {}", decision.as_str())
         }
     })
     .await

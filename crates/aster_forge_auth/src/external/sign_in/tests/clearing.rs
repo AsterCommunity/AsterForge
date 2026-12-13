@@ -1,6 +1,11 @@
 //! When a step that wrote nothing clears the sign-in's cookie: only once nothing live is bound to
 //! it any more, and only the cookie of the flow it names. A committed step clears from its own
 //! row (the other test files check those answers).
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::link::session_of;
 use super::mail_step::{assert_clears_the_browser, browser, mails};

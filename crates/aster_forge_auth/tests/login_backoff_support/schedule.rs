@@ -1,4 +1,8 @@
 //! The backoff schedule: thresholds, deadlines, windows and resets.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

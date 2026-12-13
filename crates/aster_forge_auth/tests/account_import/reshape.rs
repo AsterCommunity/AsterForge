@@ -1,5 +1,9 @@
 //! The reshape: the legacy users table becomes the profile table, keyed by the account, and every
 //! key around it still holds.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::ACCOUNT_PROFILES_TABLE;
 use aster_forge_auth::accounts::import::{

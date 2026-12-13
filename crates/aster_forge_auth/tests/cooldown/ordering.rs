@@ -1,4 +1,8 @@
 //! Concurrent and overlapping starts, lock order and the clock read after the lock.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

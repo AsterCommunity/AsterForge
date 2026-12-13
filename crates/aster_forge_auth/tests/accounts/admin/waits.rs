@@ -1,6 +1,10 @@
 //! The administrative and purge locks deciding on what committed while they waited, and reading
 //! the clock after both locks. `PostgreSQL` and `MySQL` only: the waits are seen in their lock-wait
 //! views, and `SQLite` takes its writer lock before any read.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use super::*;
 

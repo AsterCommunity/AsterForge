@@ -156,7 +156,9 @@ async fn insert_pending(
             )
             .await?;
         if then == Then::RollBack {
-            return Err(ExternalAuthStoreError::Clock);
+            return Err(ExternalAuthStoreError::Clock(
+                aster_forge_utils::time::TimestampProblem::AfterYear9999,
+            ));
         }
         Ok(created)
     })
@@ -186,7 +188,9 @@ async fn start_rolled_back(
         store
             .insert_login_in(&flow_stage, flow, ttl(LOGIN_TTL))
             .await?;
-        Err(ExternalAuthStoreError::Clock)
+        Err(ExternalAuthStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999,
+        ))
     })
     .await
 }

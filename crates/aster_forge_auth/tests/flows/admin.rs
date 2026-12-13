@@ -1,5 +1,9 @@
 //! Administration (§3.7): every change under the administrator's lock, with the product's say,
 //! the session version, the reset links, the notices and the audit.
+#![expect(
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::lifecycle::OtherWaysIn;
 use std::num::NonZeroU32;

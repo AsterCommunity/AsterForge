@@ -1,4 +1,8 @@
 //! `lock_for_admin` and `lock_deleted`: who acts on whom, and the lock a purge takes.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::sessions::{Actor, AdminLock, DeletedAdminLock};
 #[cfg(feature = "database-container-tests")]
@@ -186,6 +190,7 @@ pub(super) async fn a_purge_locks_deleted_accounts_only(backend: Backend) {
             Err(AccountStoreError::CorruptRow {
                 account,
                 column: found,
+                ..
             }) => assert_eq!((account, found), (alice.id(), column)),
             other => panic!("expected a corrupt {column}, got {other:?}"),
         }

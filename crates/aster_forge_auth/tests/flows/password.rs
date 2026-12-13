@@ -1,6 +1,11 @@
 //! Changing your own password (K5f, 47 2026-12-10): the session that changes it goes on, every
 //! other ends, the reset links end, the notice and the audit are written, and every refusal
 //! writes nothing.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::credentials::DEFAULT_MAX_PASSWORD_BYTES;
 use aster_forge_auth::flows::{AdminOutcome, PasswordChange, PasswordChangeRequest, PasswordReset};

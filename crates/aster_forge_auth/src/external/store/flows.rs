@@ -252,7 +252,7 @@ impl ExternalAuthFlowStore {
     /// [`super::ExternalAuthStoreError::AfterInsert`] after the row was written: the caller's
     /// transaction must roll back (its boundary does on `Err`), and a row committed
     /// anyway keeps its placeholder epoch times, so it is already expired.
-    pub(crate) async fn insert_login_in<H>(
+    pub(crate) async fn insert_login_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
         flow: NewLoginFlow<'_>,
@@ -315,7 +315,7 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
-    pub(crate) async fn consume_login_in<H>(
+    pub(crate) async fn consume_login_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
         state: &StateHash,
@@ -338,7 +338,7 @@ impl ExternalAuthFlowStore {
         let now = self
             .clock
             .now(&row)
-            .map_err(|_| ExternalAuthStoreError::Clock)?;
+            .map_err(ExternalAuthStoreError::Clock)?;
         let row = row.into_row();
         if row.consumed_at.is_some() || row.expires_at <= now {
             log_flow(
@@ -386,7 +386,7 @@ impl ExternalAuthFlowStore {
     /// [`super::ExternalAuthStoreError::AfterInsert`] after the row was written: the caller's
     /// transaction must roll back (its boundary does on `Err`), and a row committed
     /// anyway keeps its placeholder epoch times, so it is already expired.
-    pub(crate) async fn insert_pending_in<S, H>(
+    pub(crate) async fn insert_pending_in<S, H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, S, H>,
         origin: &LoginFlow,
@@ -449,7 +449,7 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
-    pub(crate) async fn lock_pending_in<H>(
+    pub(crate) async fn lock_pending_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
         flow: &FlowHash,
@@ -470,7 +470,7 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
-    pub(crate) async fn extend_pending_in<H>(
+    pub(crate) async fn extend_pending_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
         flow: &FlowHash,
@@ -482,8 +482,16 @@ impl ExternalAuthFlowStore {
         let Some((row, now)) = lock_live_pending(db, &self.clock, flow, binding).await? else {
             return Ok(None);
         };
-        let wanted = now + TimeDelta::seconds(i64::from(lifetime.as_secs()));
-        let capped = row.created_at + TimeDelta::seconds(i64::from(cap.as_secs()));
+        // `now` and `created_at` are stored readings and a lifetime at most `u32::MAX` seconds:
+        // the checked adds are defensive and unreachable.
+        let after = |at: DateTime<Utc>, by: FlowLifetime| {
+            at.checked_add_signed(TimeDelta::seconds(i64::from(by.as_secs())))
+                .ok_or(ExternalAuthStoreError::Clock(
+                    aster_forge_utils::time::TimestampProblem::AfterYear9999,
+                ))
+        };
+        let wanted = after(now, lifetime)?;
+        let capped = after(row.created_at, cap)?;
         let expires_at = wanted.min(capped).max(row.expires_at);
         if expires_at != row.expires_at {
             update_held::<pending_flow::Entity>(
@@ -575,7 +583,7 @@ impl ExternalAuthFlowStore {
         let now = self
             .clock
             .now_unlocked(WaitBound::NoLock)
-            .map_err(|_| ExternalAuthStoreError::Clock)?;
+            .map_err(ExternalAuthStoreError::Clock)?;
         let live_login = login_flow::Entity::find()
             .filter(login_flow::Column::BrowserBindingHash.eq(binding.as_str()))
             .filter(login_flow::Column::ConsumedAt.is_null())
@@ -602,7 +610,7 @@ impl ExternalAuthFlowStore {
     /// # Errors
     ///
     /// [`super::ExternalAuthStoreError::Clock`] and [`super::ExternalAuthStoreError::Database`].
-    pub(crate) async fn consume_pending_in<H>(
+    pub(crate) async fn consume_pending_in<H: crate::stage::Holder>(
         &self,
         txn: &AuthTxn<'_, Flow, H>,
         flow: &FlowHash,
@@ -653,7 +661,7 @@ impl ExternalAuthFlowStore {
         let now = self
             .clock
             .now_unlocked(WaitBound::NoLock)
-            .map_err(|_| ExternalAuthStoreError::Clock)?;
+            .map_err(ExternalAuthStoreError::Clock)?;
         let login = delete_in_batches::<login_flow::Entity>(
             &self.db,
             &[login_flow::Column::ExpiresAt],
@@ -742,7 +750,7 @@ async fn lock_live_pending(
     let LockedOne::Found(row) = row else {
         return Ok(None);
     };
-    let now = clock.now(&row).map_err(|_| ExternalAuthStoreError::Clock)?;
+    let now = clock.now(&row).map_err(ExternalAuthStoreError::Clock)?;
     let row = row.into_row();
     Ok((row.consumed_at.is_none() && now < row.expires_at).then_some((row, now)))
 }

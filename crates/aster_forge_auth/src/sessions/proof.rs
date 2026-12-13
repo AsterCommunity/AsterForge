@@ -59,7 +59,7 @@ impl ProvenSession {
 /// struct Forged;
 /// impl aster_forge_auth::sessions::SessionKind for Forged {}
 /// ```
-pub trait SessionKind: sealed::Proven {}
+pub trait SessionKind: sealed::Proven + Sync {}
 
 /// The seal of [`SessionKind`].
 pub(crate) mod sealed {

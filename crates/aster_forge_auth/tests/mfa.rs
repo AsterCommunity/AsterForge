@@ -12,6 +12,12 @@
 //!   concurrency.
 //! - **Budget**: an exhausted budget answers without touching the store, refills, keeps scopes
 //!   apart, and a full bucket map is "not admitted".
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::cookies::CookieHeaders;
 use aster_forge_db::ExecuteSql as _;

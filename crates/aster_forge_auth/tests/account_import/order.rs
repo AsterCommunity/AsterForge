@@ -1,5 +1,10 @@
 //! The import's place in the adoption: once a later migration references accounts, the account
 //! table is the truth; and a legacy table larger than one statement.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::future_not_send,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::num::NonZeroUsize;
 

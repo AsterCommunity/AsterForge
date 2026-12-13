@@ -24,7 +24,7 @@ use aster_forge_auth::accounts::ACCOUNTS_DOMAIN;
 use aster_forge_auth::accounts::lifecycle::Reason;
 use aster_forge_auth::accounts::test_support::create_account;
 use aster_forge_auth::accounts::{
-    Account, AccountLock, AccountStore, AccountStoreError, Created, NewAccount,
+    Account, AccountLock, AccountStore, AccountStoreError, CorruptValue, Created, NewAccount,
 };
 use aster_forge_auth::credentials::LoginStore;
 use aster_forge_auth::sessions::SessionLock;

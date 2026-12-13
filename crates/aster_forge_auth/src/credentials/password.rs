@@ -3,7 +3,7 @@ use std::sync::Arc;
 use aster_forge_crypto::{
     PasswordHashPolicy, PasswordHashVerification, hash_password, verify_password,
 };
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, TryAcquireError};
 use zeroize::Zeroizing;
 
 use aster_forge_crypto::CryptoError;
@@ -21,7 +21,8 @@ pub enum PasswordWorkError {
     /// The execution semaphore was closed.
     #[error("password worker is closed")]
     Closed,
-    /// The blocking job failed to join.
+    /// The blocking job failed to join: it panicked or was cancelled. Its panic payload is not
+    /// carried.
     #[error("password worker failed")]
     Worker,
     /// The synchronous cryptographic primitive rejected the operation.
@@ -108,6 +109,10 @@ impl PasswordHashRuntime {
 
     /// Waits for an execution permit.
     async fn acquire(&self) -> Result<tokio::sync::OwnedSemaphorePermit> {
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "tokio's `AcquireError` says only that the semaphore is closed, as `Closed` does"
+        )]
         let permit = self
             .semaphore
             .clone()
@@ -124,6 +129,10 @@ impl PasswordHashRuntime {
     ///
     /// # Errors
     /// Returns an error when the worker is closed, fails, or cannot hash the input.
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a redacted error: the hashing job's panic payload is not carried"
+    )]
     pub async fn hash_password(&self, password: &str) -> Result<PasswordHash> {
         let permit = self.acquire().await?;
         // The copy the blocking job owns is wiped when it ends.
@@ -164,7 +173,10 @@ impl PasswordHashRuntime {
             .semaphore
             .clone()
             .try_acquire_owned()
-            .map_err(|_| PasswordWorkError::Busy)?;
+            .map_err(|error| match error {
+                TryAcquireError::NoPermits => PasswordWorkError::Busy,
+                TryAcquireError::Closed => PasswordWorkError::Closed,
+            })?;
         self.verify_with_permit(password, stored_hash, permit).await
     }
 
@@ -198,6 +210,10 @@ impl PasswordHashRuntime {
     /// Returns an error when the worker is closed or fails, or the dummy hash itself cannot be
     /// verified.
     #[cfg(feature = "accounts")]
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a redacted error: the hashing job's panic payload is not carried"
+    )]
     pub(super) async fn verify_stored_or_dummy(
         &self,
         password: &str,
@@ -225,6 +241,10 @@ impl PasswordHashRuntime {
         .map_err(PasswordWorkError::from)
     }
 
+    #[expect(
+        clippy::map_err_ignore,
+        reason = "a redacted error: the hashing job's panic payload is not carried"
+    )]
     async fn verify_with_permit(
         &self,
         password: &str,

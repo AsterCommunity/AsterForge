@@ -1,5 +1,9 @@
 //! The password reset by a mailed link (§3.3): the preview, the confirmation under the account's
 //! lock, what an unproven account loses, and what refuses it.
+#![expect(
+    clippy::arithmetic_side_effects,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::credentials::{
     CredentialAttempt, CredentialOutcome, DEFAULT_MAX_PASSWORD_BYTES,

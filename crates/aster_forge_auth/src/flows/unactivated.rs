@@ -46,7 +46,7 @@ pub struct Removed {
 impl Removed {
     /// The holds the run released, with or without an account: the count `limit` bounds.
     const fn freed(&self) -> u64 {
-        self.holds + self.accounts
+        self.holds.saturating_add(self.accounts)
     }
 }
 
@@ -227,7 +227,7 @@ impl<H: AccountHooks> AccountFlows<H> {
         let now = inner.accounts.removal_time()?;
         for _ in 0..PLACEHOLDER_PASSES {
             let deleted = inner.accounts.delete_placeholders(limit).await?;
-            removed.placeholders += deleted;
+            removed.placeholders = removed.placeholders.saturating_add(deleted);
             if deleted < u64::from(limit.get()) {
                 break;
             }
@@ -246,12 +246,12 @@ impl<H: AccountHooks> AccountFlows<H> {
             for hold in &holds {
                 let progress = Progress::new();
                 match inner.release_one(hold, &retry, &progress).await {
-                    Ok(Outcome::Released) => removed.holds += 1,
-                    Ok(Outcome::Removed) => removed.accounts += 1,
+                    Ok(Outcome::Released) => removed.holds = removed.holds.saturating_add(1),
+                    Ok(Outcome::Removed) => removed.accounts = removed.accounts.saturating_add(1),
                     Ok(Outcome::Skipped) | Err(Abort::Gone) => {}
-                    Err(Abort::Kept) => removed.kept += 1,
+                    Err(Abort::Kept) => removed.kept = removed.kept.saturating_add(1),
                     Err(Abort::Skip(account, error)) => {
-                        removed.skipped += 1;
+                        removed.skipped = removed.skipped.saturating_add(1);
                         skipped(account, &error);
                     }
                     Err(Abort::Failed(error)) => {

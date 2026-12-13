@@ -1,6 +1,11 @@
 //! The session store: its signer and verifier agree at startup, issued sessions are live until
 //! they end, refresh rotates on the row with one grace window, revokes end one, the others or this
 //! one, and the cleanup deletes only what ended, with the product's extras, holding no one up.
+#![expect(
+    clippy::arithmetic_side_effects,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use std::num::NonZeroU32;
 
@@ -476,13 +481,16 @@ pub(super) async fn concurrent_refreshes_get_one_pair(backend: Backend) {
         };
         pairs.push(issued.into_tokens());
     }
+    let [first, second] = pairs.as_slice() else {
+        panic!("two refreshes");
+    };
     assert_eq!(
-        (&pairs[0].access_token, &pairs[0].refresh_token),
-        (&pairs[1].access_token, &pairs[1].refresh_token),
+        (&first.access_token, &first.refresh_token),
+        (&second.access_token, &second.refresh_token),
         "one pair"
     );
     assert!(
-        is_live(&db, &pairs[0].access_token, T0 + 5).await,
+        is_live(&db, &first.access_token, T0 + 5).await,
         "nothing revoked"
     );
     close(database, db).await;

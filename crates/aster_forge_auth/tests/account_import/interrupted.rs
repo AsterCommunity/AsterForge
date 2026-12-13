@@ -1,5 +1,6 @@
 //! An import stopped at any of its steps (the process killed, the connection dropped) leaves either
 //! nothing or the full copy, and a rerun completes it, the id counter included.
+#![expect(clippy::future_not_send, reason = "test code: a panic fails the test")]
 
 use aster_forge_auth::accounts::import::AccountImportOutcome;
 

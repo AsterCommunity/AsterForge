@@ -1,5 +1,10 @@
 //! The second-factor step of a sign-in (`MfaStore::second_factor_in`): what each first factor
 //! needs on an account with and without TOTP, under the account's lock.
+#![expect(
+    clippy::indexing_slicing,
+    clippy::wildcard_enum_match_arm,
+    reason = "test code: a panic fails the test"
+)]
 
 use aster_forge_auth::accounts::{Account, AccountStoreError};
 use aster_forge_auth::sessions::SessionProof;

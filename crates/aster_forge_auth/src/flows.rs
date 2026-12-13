@@ -540,6 +540,10 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Err(RequestRefused::Disabled);
         }
         let origin = policy.link_origin(request)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`RequestRefused` is an answer, `Malformed` for any malformed input alike"
+        )]
         let email = NormalizedEmail::parse(email).map_err(|_| RequestRefused::Malformed)?;
         self.queue(
             MailFlow::PasswordReset,
@@ -569,6 +573,10 @@ impl<H: AccountHooks> AccountFlows<H> {
             return Err(RequestRefused::Disabled);
         }
         let origin = policy.link_origin(request)?;
+        #[expect(
+            clippy::map_err_ignore,
+            reason = "`RequestRefused` is an answer, `Malformed` for any malformed input alike"
+        )]
         let identifier = LoginIdentifier::parse(identifier, policy.usernames())
             .map_err(|_| RequestRefused::Malformed)?;
         self.queue(MailFlow::Activation, identifier, origin, context)

@@ -41,7 +41,7 @@ use sea_orm::{
 
 use crate::accounts::entity::session as entity;
 use crate::accounts::lifecycle::SessionOrigin;
-use crate::accounts::{Account, AccountStoreError, Held, Result};
+use crate::accounts::{Account, AccountStoreError, CorruptValue, Held, Result};
 use crate::stage;
 use crate::tokens::PairClaims;
 use crate::tokens::{
@@ -369,9 +369,14 @@ fn whole_seconds(at: DateTime<Utc>) -> Result<DateTime<Utc>> {
     ))
 }
 
-/// `at` plus a token lifetime of `seconds` (at most a year, far inside chrono's range).
-fn after(at: DateTime<Utc>, seconds: i64) -> DateTime<Utc> {
-    at + TimeDelta::seconds(seconds)
+/// `at` plus a token lifetime of `seconds` (at most a year). `at` is a stored reading, so the sum
+/// stays far inside chrono's range: the checked add is defensive and unreachable, and would answer
+/// [`AccountStoreError::Clock`] (`AfterYear9999`).
+fn after(at: DateTime<Utc>, seconds: i64) -> Result<DateTime<Utc>> {
+    at.checked_add_signed(TimeDelta::seconds(seconds))
+        .ok_or(AccountStoreError::Clock(
+            aster_forge_utils::time::TimestampProblem::AfterYear9999,
+        ))
 }
 
 impl Sessions {
@@ -406,8 +411,8 @@ impl Sessions {
             .next_refresh_jti()
             .map_err(AccountStoreError::Signing)?;
         let restriction = rows::restriction_for(account);
-        let access_expires_at = after(now, lifetimes.access.get::<i64>());
-        let refresh_expires_at = after(now, lifetimes.refresh.get::<i64>());
+        let access_expires_at = after(now, lifetimes.access.get::<i64>())?;
+        let refresh_expires_at = after(now, lifetimes.refresh.get::<i64>())?;
         let claims = PairClaims {
             subject: account.public_id(),
             session: session.clone(),
@@ -488,6 +493,7 @@ impl Sessions {
             rows::restriction_of(&row.restriction).ok_or(AccountStoreError::CorruptRow {
                 account: account.id(),
                 column: "restriction",
+                problem: CorruptValue::Unwritten,
             })?;
         if rows::credential_of(&row.kind) != Some(SessionCredential::Browser)
             || !rows::is_live(&row, &account, now)
@@ -674,8 +680,11 @@ impl Sessions {
 /// 64-bit column and only `bump_session_version` moves it, which stops at the largest one, so the
 /// error is unreachable short of a corrupt row.
 fn version_column(account: &Account) -> Result<i64> {
-    i64::try_from(account.session_version().value()).map_err(|_| AccountStoreError::CorruptRow {
-        account: account.id(),
-        column: "session_version",
+    i64::try_from(account.session_version().value()).map_err(|error| {
+        AccountStoreError::CorruptRow {
+            account: account.id(),
+            column: "session_version",
+            problem: CorruptValue::OutOfRange(error),
+        }
     })
 }
