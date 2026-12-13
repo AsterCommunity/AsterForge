@@ -53,14 +53,16 @@ pub(super) async fn a_cleanup_skips_a_held_flow(backend: Backend) {
         .await
         .expect("a sign-in step holds the flow");
 
-    assert_eq!(
-        cleanup
-            .delete_expired(NonZeroU32::MAX)
-            .await
-            .expect("no wait"),
-        7,
-        "every free expired flow"
-    );
+    // The batch after the free flows holds only the held one: it deletes nothing and ends the
+    // call (selecting it again would never end, and the timeout fails the test).
+    let removed = tokio::time::timeout(
+        Duration::from_secs(10),
+        cleanup.delete_expired(NonZeroU32::MAX),
+    )
+    .await
+    .expect("a batch of held rows ends the call")
+    .expect("no wait");
+    assert_eq!(removed, 7, "every free expired flow");
     assert_eq!(count(&db, LOGIN_TABLE).await, 1, "the held login stays");
     assert_eq!(count(&db, PENDING_TABLE).await, 0);
 
