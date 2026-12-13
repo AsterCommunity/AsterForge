@@ -2499,13 +2499,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   error, instead of a unit variant that dropped it; the variant is behind `accounts`, the only
   feature that makes tokens. Without `PartialEq`, compare with `matches!(result,
   Err(AuthError::Expired))` where `assert_eq!(result, Err(AuthError::Expired))` stood.
-- **An `AuthTxn` witness is `Send` and `Sync` at every stage (`aster_forge_auth`, #688)** — the stage
-  marker is `PhantomData<fn() -> S>`; `stage::Holder` requires `Sync` and
+- **An `AuthTxn` witness is `Send` and `Sync` at every stage (breaking, `aster_forge_auth`, #688)** —
+  the stage marker is `PhantomData<fn() -> S>`; `stage::Holder` requires `Sync` and
   `accounts::HoldsAccount` `Send` and `Sync`, so the store and flow futures that borrow a witness
   are `Send` on a multi-threaded runtime without the caller naming bounds.
   `sessions::SessionKind` and `sign_in::SignInPurpose` require `Sync`,
   `ExternalFlows::delete_provider_in` bounds its holder by `stage::Holder`, and
-  `CredentialVerifier::admit` requires its account `A: Send`: every one of them already is.
+  `CredentialVerifier::admit` requires its account `A: Send` and its store `Sync`: Forge's own
+  types already are.
 - **Auth errors keep their causes (breaking, `aster_forge_auth`, #688)**:
   - `AccountStoreError::CorruptRow` gains `problem: CorruptValue` (its `source()`): `Unwritten`
     (a value the store never writes), `PublicId(AccountPublicIdError)`,

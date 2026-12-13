@@ -139,8 +139,17 @@ pub(super) async fn a_corrupt_row_is_refused_not_guessed(backend: Backend) {
         Err(AccountStoreError::CorruptRow {
             account,
             column: found,
-            ..
-        }) => assert_eq!((account, found), (alice.id(), column)),
+            problem,
+        }) => {
+            assert_eq!((account, found), (alice.id(), column));
+            // The parse error is the source where there is one; a value the store never writes
+            // has none to give.
+            assert_eq!(
+                matches!(problem, CorruptValue::PublicId(_)),
+                column == "public_id",
+                "{column}: {problem:?}"
+            );
+        }
         other => panic!("expected a corrupt {column}, got {other:?}"),
     };
     for (assignment, column) in [

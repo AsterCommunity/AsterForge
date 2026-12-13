@@ -20,12 +20,6 @@
 //! - **Cleanup**: revocation, account deletion, bounded expiry deletion; D6 error texts.
 //! - **Events**: one DEBUG decision event per issue, check and cleanup, without a secret, a code
 //!   or a subject (#294, `SQLite`).
-#![expect(
-    clippy::arithmetic_side_effects,
-    clippy::indexing_slicing,
-    clippy::string_slice,
-    reason = "test code: a panic fails the test"
-)]
 
 use crate::verification::expiry::ExpiredRows as _;
 use aster_forge_db::ExecuteSql as _;
@@ -308,13 +302,9 @@ async fn consume_code(
 /// A code of six digits that is not `code`.
 #[cfg(feature = "mfa")]
 fn wrong(code: &str) -> String {
-    let first = code.as_bytes()[0];
-    let replaced = if first == b'9' {
-        '0'
-    } else {
-        char::from(first + 1)
-    };
-    format!("{replaced}{}", &code[1..])
+    let mut digits = code.chars();
+    let replaced = if digits.next() == Some('0') { '1' } else { '0' };
+    format!("{replaced}{}", digits.as_str())
 }
 
 /// The live row of `purpose` and `subject` at the store's clock (unconsumed, unexpired, with an
