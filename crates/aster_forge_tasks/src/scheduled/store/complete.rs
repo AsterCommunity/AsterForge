@@ -14,6 +14,7 @@ use sea_orm::sea_query::{Expr, SimpleExpr};
 use sea_orm::{EntityTrait as _, Set};
 
 use super::entity::{Column, ERROR_CODE_WIDTH, Entity, Model, OPERATOR_TEXT_WIDTH, event};
+use super::reads::{DEGRADED, FAILED};
 use super::{Result, ScheduledTaskStoreError, after, validate_next_run};
 use crate::scheduled::schedule::ScheduledTaskCompletion;
 use crate::{
@@ -147,7 +148,7 @@ fn health_columns(
             Some(error_code(code)),
             Some(text(message)),
         ),
-        // `next` leaves a task failing only after a failed run, and healthy otherwise.
+        // `next` leaves a task failing only after a degraded or failed run, and healthy otherwise.
         (ScheduledHealth::Failing { .. } | ScheduledHealth::Healthy, _) => {
             (0, None, None, None, None)
         }
@@ -197,11 +198,6 @@ fn event_row(
         failures: Set(failures),
     }
 }
-
-/// The stored name of a degraded failure, in the status's severity and as an event.
-pub(super) const DEGRADED: &str = "degraded";
-/// The stored name of a failure, in the status's severity and as an event.
-pub(super) const FAILED: &str = "failed";
 
 /// The `failure_severity` column's value for `severity`.
 const fn severity_name(severity: ScheduledSeverity) -> &'static str {

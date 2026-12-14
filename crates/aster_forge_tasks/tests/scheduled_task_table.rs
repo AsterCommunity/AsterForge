@@ -193,8 +193,10 @@ async fn contract(backend: Backend) {
     a_failure_after_the_insert_cannot_fail_the_ensure(backend).await;
     find_reads_each_step_of_a_task(backend).await;
     record_run_matches_a_real_run(backend).await;
+    record_run_waits_for_a_due_free_task(backend).await;
     status::the_run_status_follows_each_completion(backend).await;
     status::a_completion_whose_claim_moved_writes_nothing(backend).await;
+    status::an_odd_severity_reads_as_failed(backend).await;
     upkeep::the_tasks_upkeep_deletes_events_past_the_retention(backend).await;
     upkeep::the_tasks_upkeep_purges_the_schedulers_events_whatever_the_queues_namespace(backend)
         .await;
@@ -315,7 +317,10 @@ use ensure::{
     a_failure_after_the_insert_cannot_fail_the_ensure,
     an_ensure_that_loses_the_first_insert_succeeds, store_calls_run_the_fewest_statements,
 };
-use snapshot::{find_reads_each_step_of_a_task, record_run_matches_a_real_run};
+use snapshot::{
+    find_reads_each_step_of_a_task, record_run_matches_a_real_run,
+    record_run_waits_for_a_due_free_task,
+};
 use startup::{
     a_dropped_column_fails_startup_with_that_column, extending_tasks_twice_is_refused,
     the_tasks_set_makes_the_store_ready, unknown_tasks_history_is_refused,

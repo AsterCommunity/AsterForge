@@ -230,8 +230,7 @@ async fn run_by_hand(store: &Tasks, when: DateTime<Utc>, outcome: ScheduledRunOu
 
 /// `record_run` (#819) leaves what a real run leaves: for each outcome, [`RECORDED`] recorded
 /// with it and [`REAL`] run by hand at the same reading read back the same through `statuses`
-/// and `events`. Then a task that is not due records nothing, and once the clock moved on the
-/// next run is recorded.
+/// and `events`.
 pub(super) async fn record_run_matches_a_real_run(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = store_on(&db).await;
@@ -287,6 +286,19 @@ pub(super) async fn record_run_matches_a_real_run(backend: Backend) {
         "worked, degraded and recovered, for each task"
     );
 
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// `record_run` records nothing while the task is not due or another claim holds it, and records
+/// the run once the task is due and free.
+pub(super) async fn record_run_waits_for_a_due_free_task(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
+    assert_eq!(
+        record(store.at(at(0, 0)), ScheduledRunOutcome::Idle).await,
+        FencedWrite::Applied
+    );
     let last = store.find(&RECORDED).await.expect("find").expect("row");
     let early = last.next_run_at - chrono::Duration::milliseconds(1);
     assert_eq!(
@@ -299,10 +311,40 @@ pub(super) async fn record_run_matches_a_real_run(backend: Backend) {
         last,
         "nothing recorded"
     );
+
+    let held = store
+        .at(last.next_run_at)
+        .claim_scheduled_task(ScheduledTaskClaimRequest {
+            key: &RECORDED,
+            owner_id: &owner("runtime-b"),
+            claim_ttl: CLAIM_TTL,
+        })
+        .await
+        .expect("claim")
+        .expect("due");
+    let claimed = store.find(&RECORDED).await.expect("find").expect("row");
     assert_eq!(
-        record(store.at(last.next_run_at), ScheduledRunOutcome::Idle).await,
+        record(&store, ScheduledRunOutcome::Idle).await,
+        FencedWrite::Fenced,
+        "another claim holds it"
+    );
+    assert_eq!(
+        store.find(&RECORDED).await.expect("find").expect("row"),
+        claimed,
+        "nothing recorded"
+    );
+
+    assert_eq!(
+        store
+            .release_scheduled_task_claim(&held)
+            .await
+            .expect("release"),
+        FencedWrite::Applied
+    );
+    assert_eq!(
+        record(&store, ScheduledRunOutcome::Idle).await,
         FencedWrite::Applied,
-        "due again"
+        "due and free"
     );
 
     db.close().await.expect("close");

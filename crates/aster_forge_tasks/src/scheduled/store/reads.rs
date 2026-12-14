@@ -14,13 +14,17 @@ use sea_orm::{
     QuerySelect as _,
 };
 
-use super::complete::{DEGRADED, FAILED, stored_state};
+use super::complete::stored_state;
 use super::entity::{self, event};
 use super::{Result, ScheduledTaskDbStore, ScheduledTaskStoreError};
 use crate::{ScheduledRunEvent, ScheduledRunState};
 
 /// The stored name of a `worked` event.
 const WORKED: &str = "worked";
+/// The stored name of a degraded failure: a `degraded` event, and the status's severity.
+pub(super) const DEGRADED: &str = "degraded";
+/// The stored name of a failure: a `failed` event, and the status's severity.
+pub(super) const FAILED: &str = "failed";
 /// The stored name of a `recovered` event.
 const RECOVERED: &str = "recovered";
 

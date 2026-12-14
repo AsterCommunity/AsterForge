@@ -90,7 +90,8 @@ impl ScheduledTaskDbStore {
             .claim_scheduled_task(ScheduledTaskClaimRequest {
                 key: entry.key,
                 owner_id: &owner_id,
-                claim_ttl: Duration::from_secs(60),
+                // Completed at once: the TTL only has to outlast this call.
+                claim_ttl: Duration::from_mins(1),
             })
             .await?
         else {

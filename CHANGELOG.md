@@ -13,11 +13,12 @@ own migrations. Its entries (see the crate docs for the table shapes):
 - `com.astercosm.forge.tasks/m20261204_000001_scheduled_tasks`
   (`aster_forge_tasks::migrations()`, feature `migrations`) — `aster_forge_scheduled_tasks`,
   including each task's run status (#695): `consecutive_failures` (`NOT NULL DEFAULT 0`),
-  `failing_since`, `last_error_code`, `last_error`, `last_worked_at` and `last_summary`.
+  `failing_since`, `failure_severity` (#817), `last_error_code`, `last_error`, `last_worked_at`
+  and `last_summary`.
 - `com.astercosm.forge.tasks/m20261212_000001_scheduled_task_events` (the same set) —
-  `aster_forge_scheduled_task_events` (#695): the `worked`, `failed` and `recovered` events of
-  scheduled runs, indexed by (`namespace`, `id`) for listings and (`namespace`, `finished_at`)
-  for retention.
+  `aster_forge_scheduled_task_events` (#695): the `worked`, `degraded` (#817), `failed` and
+  `recovered` events of scheduled runs, indexed by (`namespace`, `id`) for listings and
+  (`namespace`, `finished_at`) for retention.
 - `com.astercosm.forge.mail/m20261204_000001_mail_outbox`
   (`aster_forge_mail::migrations()`, feature `migrations`) —
   `aster_forge_mail_outbox`, including the claim fence column `state_version` (#204), the
@@ -94,13 +95,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   claim → complete (Yggdrasil's admin overview tests).
 
 - **A scheduled task's run status, kept by Forge (`aster_forge_tasks`, #695)** — a scheduled body
-  returns `ScheduledRunOutcome` (`Idle`, `Worked { summary }`, `Failed { code, text }`; a panic
+  returns `ScheduledRunOutcome` (`Idle`, `Worked { summary }`, `Degraded { code, text }` (#817),
+  `Failed { code, text }`; a panic
   is `Failed { code: "panic" }` with Forge's own text, never the payload), and the completion
   applies it to the task's catalog row through one explicit state machine,
   `ScheduledRunState::next(&outcome, finished_at) -> ScheduledRunTransition` (`ScheduledHealth`
-  `Healthy` / `Failing { since, consecutive }`, and up to two `ScheduledRunEvent`s, the one event
+  `Healthy` / `Failing { since, consecutive, severity }`, and up to two `ScheduledRunEvent`s, the one event
   type the store writes and reads back). Events are written only at
-  the edges and for runs that did work: `failed` when a failure run starts, `recovered` (with its
+  the edges and for runs that did work: `degraded` or `failed` when a failure run starts, `recovered` (with its
   length) when it ends, `worked` per run that did work; an idle healthy run writes nothing. The
   completion locks the row, checks the claim's fence on what it read and writes the status and
   events in the same transaction; a completion whose claim moved on writes nothing. Admin pages

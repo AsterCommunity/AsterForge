@@ -63,7 +63,7 @@ pub enum ScheduledHealth {
     },
 }
 
-/// A scheduled task's run state: every stored dimension a transition reads.
+/// A scheduled task's run state: every stored dimension a transition reads or writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScheduledRunState {
     /// Whether it is failing.
@@ -155,7 +155,7 @@ impl ScheduledRunState {
                     consecutive: NonZeroU32::MIN,
                     severity,
                 },
-                Some(failed(severity, code, text)),
+                Some(failure_started(severity, code, text)),
             ),
             ScheduledHealth::Failing {
                 since, consecutive, ..
@@ -197,7 +197,7 @@ impl ScheduledRunState {
 }
 
 /// The event that starts a failure run of `severity`.
-fn failed(severity: ScheduledSeverity, code: &str, text: &str) -> ScheduledRunEvent {
+fn failure_started(severity: ScheduledSeverity, code: &str, text: &str) -> ScheduledRunEvent {
     let (code, text) = (code.to_owned(), text.to_owned());
     match severity {
         ScheduledSeverity::Degraded => ScheduledRunEvent::Degraded { code, text },

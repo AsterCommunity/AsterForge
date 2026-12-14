@@ -138,7 +138,7 @@ fn check(from: &ScheduledRunState, outcome: &ScheduledRunOutcome, now: DateTime<
                 "{context}"
             );
             assert!(
-                matches!(state.health, ScheduledHealth::Failing { severity: now, .. } if now == severity),
+                matches!(state.health, ScheduledHealth::Failing { severity: got, .. } if got == severity),
                 "{context}"
             );
             // 2. Only a failure run's first failure writes an event (`degraded` or `failed` by
@@ -185,7 +185,7 @@ fn every_state_and_outcome_keeps_the_invariants() {
     }
 }
 
-/// Along every sequence: one `failed` per failure run, at its first failure; one `recovered` per
+/// Along every sequence: one `degraded` or `failed` per failure run, at its first failure; one `recovered` per
 /// failure run that ends, carrying its length; one `worked` per Worked run.
 fn explore(state: ScheduledRunState, depth: usize, run: u32, now: i64, visited: &mut usize) {
     let Some(depth) = depth.checked_sub(1) else {

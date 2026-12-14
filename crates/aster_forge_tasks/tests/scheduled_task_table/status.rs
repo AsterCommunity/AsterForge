@@ -228,6 +228,37 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
     );
 }
 
+/// The stored severity of a failing task reads back as `Degraded` only when it says so: a missing
+/// or unknown value (written outside the store) reads as `Failed`, the worse one.
+pub(super) async fn an_odd_severity_reads_as_failed(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = store_on(&db).await;
+    store
+        .at(at(0, 0))
+        .ensure_scheduled_task(entry())
+        .await
+        .expect("row");
+    run(&store, at(0, 0), "runtime-a", degraded("partly")).await;
+    for (stored, severity) in [
+        ("'degraded'", ScheduledSeverity::Degraded),
+        ("NULL", ScheduledSeverity::Failed),
+        ("'odd'", ScheduledSeverity::Failed),
+    ] {
+        db.execute_sql(&format!("UPDATE {TABLE} SET failure_severity = {stored}"))
+            .await
+            .expect("severity written outside the store");
+        assert!(
+            matches!(
+                status(&store).await.state.health,
+                ScheduledHealth::Failing { severity: got, .. } if got == severity
+            ),
+            "{stored}"
+        );
+    }
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
 /// A completion whose claim another runtime took over after it expired writes nothing: not the
 /// run status, not an event, not the schedule (invariant 8).
 pub(super) async fn a_completion_whose_claim_moved_writes_nothing(backend: Backend) {
