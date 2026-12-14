@@ -87,6 +87,12 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`ScheduledTaskDbStore::record_run(entry, outcome)` (feature `test-support`, #819)** — records
+  one finished run of a scheduled task through the store's own ensure, claim and completion, so
+  `statuses()` and `events()` read what a real run leaves; `FencedWrite::Fenced`, with nothing
+  recorded, when the task is not due. Product adoption: replace the tests' hand-written ensure →
+  claim → complete (Yggdrasil's admin overview tests).
+
 - **A scheduled task's run status, kept by Forge (`aster_forge_tasks`, #695)** — a scheduled body
   returns `ScheduledRunOutcome` (`Idle`, `Worked { summary }`, `Failed { code, text }`; a panic
   is `Failed { code: "panic" }` with Forge's own text, never the payload), and the completion
@@ -2259,6 +2265,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **A failing scheduled task carries its severity (breaking, `aster_forge_tasks`, #817)** — a
+  run that finds the system degraded returns the new `ScheduledRunOutcome::Degraded { code, text }`:
+  it counts as a failure as `Failed` does, and `ScheduledHealth::Failing` now has a `severity`
+  field (`ScheduledSeverity::{Degraded, Failed}`, the last run's), which `statuses()` returns. A
+  failure run whose first run was degraded starts with the new `ScheduledRunEvent::Degraded`
+  event. The severity is stored in the scheduled task migration's new `failure_severity` column
+  (the entry is unreleased, so it is edited in place). Product adoption: a health check returns
+  `Degraded` instead of `Failed` with an agreed code (Yggdrasil's `SYSTEM_DEGRADED` /
+  `SYSTEM_UNHEALTHY` go), and a reader matches `ScheduledHealth::Failing { severity, .. }` instead
+  of comparing `last_error_code`; matches on `ScheduledHealth::Failing { since, consecutive }`
+  add `..`, and matches on `ScheduledRunOutcome` / `ScheduledRunEvent` add the `Degraded` arm.
 
 - **The client-address middleware supports TCP listeners only, and says so** — a Unix-socket
   listener gives no connection peer, so every request is refused with a 500 (unchanged); the
