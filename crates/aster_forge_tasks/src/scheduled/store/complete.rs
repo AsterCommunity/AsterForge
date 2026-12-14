@@ -16,7 +16,9 @@ use sea_orm::{EntityTrait as _, Set};
 use super::entity::{Column, ERROR_CODE_WIDTH, Entity, Model, OPERATOR_TEXT_WIDTH, event};
 use super::{Result, ScheduledTaskStoreError, after, validate_next_run};
 use crate::scheduled::schedule::ScheduledTaskCompletion;
-use crate::{ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState};
+use crate::{
+    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState, ScheduledSeverity,
+};
 
 /// Completes `completion` in `txn`: locks the task's row, and when it still holds the claim,
 /// reads the clock after the lock (D1), applies the run status transition, writes the row by its
@@ -92,8 +94,9 @@ pub(super) async fn complete_in(
 }
 
 /// The run state the row stores. Total: a failure count that is not a positive `u32` (written
-/// outside the store) reads as one failure, and a count without `failing_since` as healthy, so
-/// one odd row never stops its task from completing; the next completion writes it whole.
+/// outside the store) reads as one failure, a severity other than `degraded` as `Failed`, and a
+/// count without `failing_since` as healthy, so one odd row never stops its task from
+/// completing; the next completion writes it whole.
 pub(super) fn stored_state(row: &Model) -> ScheduledRunState {
     let health = match row.failing_since {
         Some(since) => ScheduledHealth::Failing {
@@ -102,6 +105,11 @@ pub(super) fn stored_state(row: &Model) -> ScheduledRunState {
                 .ok()
                 .and_then(NonZeroU32::new)
                 .unwrap_or(NonZeroU32::MIN),
+            severity: if row.failure_severity.as_deref() == Some(DEGRADED) {
+                ScheduledSeverity::Degraded
+            } else {
+                ScheduledSeverity::Failed
+            },
         },
         None => ScheduledHealth::Healthy,
     };
@@ -116,26 +124,38 @@ pub(super) fn stored_state(row: &Model) -> ScheduledRunState {
 fn health_columns(
     health: ScheduledHealth,
     outcome: &ScheduledRunOutcome,
-) -> [(Column, SimpleExpr); 4] {
-    let (consecutive, since, code, message) = match (health, outcome) {
+) -> [(Column, SimpleExpr); 5] {
+    let (consecutive, since, severity, code, message) = match (health, outcome) {
         (
-            ScheduledHealth::Failing { since, consecutive },
-            ScheduledRunOutcome::Failed {
+            ScheduledHealth::Failing {
+                since,
+                consecutive,
+                severity,
+            },
+            ScheduledRunOutcome::Degraded {
+                code,
+                text: message,
+            }
+            | ScheduledRunOutcome::Failed {
                 code,
                 text: message,
             },
         ) => (
             i32::try_from(consecutive.get()).unwrap_or(i32::MAX),
             Some(since),
+            Some(severity_name(severity)),
             Some(error_code(code)),
             Some(text(message)),
         ),
         // `next` leaves a task failing only after a failed run, and healthy otherwise.
-        (ScheduledHealth::Failing { .. } | ScheduledHealth::Healthy, _) => (0, None, None, None),
+        (ScheduledHealth::Failing { .. } | ScheduledHealth::Healthy, _) => {
+            (0, None, None, None, None)
+        }
     };
     [
         (Column::ConsecutiveFailures, Expr::value(consecutive)),
         (Column::FailingSince, Expr::value(since)),
+        (Column::FailureSeverity, Expr::value(severity)),
         (Column::LastErrorCode, Expr::value(code)),
         (Column::LastError, Expr::value(message)),
     ]
@@ -149,7 +169,11 @@ fn event_row(
 ) -> event::ActiveModel {
     let (summary, code, message, failures) = match written {
         ScheduledRunEvent::Worked { summary } => (Some(text(summary)), None, None, None),
-        ScheduledRunEvent::Failed {
+        ScheduledRunEvent::Degraded {
+            code,
+            text: message,
+        }
+        | ScheduledRunEvent::Failed {
             code,
             text: message,
         } => (None, Some(error_code(code)), Some(text(message)), None),
@@ -171,6 +195,19 @@ fn event_row(
         error_code: Set(code),
         error: Set(message),
         failures: Set(failures),
+    }
+}
+
+/// The stored name of a degraded failure, in the status's severity and as an event.
+pub(super) const DEGRADED: &str = "degraded";
+/// The stored name of a failure, in the status's severity and as an event.
+pub(super) const FAILED: &str = "failed";
+
+/// The `failure_severity` column's value for `severity`.
+const fn severity_name(severity: ScheduledSeverity) -> &'static str {
+    match severity {
+        ScheduledSeverity::Degraded => DEGRADED,
+        ScheduledSeverity::Failed => FAILED,
     }
 }
 

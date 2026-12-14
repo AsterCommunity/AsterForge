@@ -15,7 +15,7 @@ use aster_forge_db::testing::interleave::Scenario;
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::lock_wait::{Session, wait_for_lock_waiter};
 use aster_forge_tasks::{
-    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledTaskEvent,
+    ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledSeverity, ScheduledTaskEvent,
     ScheduledTaskStatus,
 };
 
@@ -65,9 +65,16 @@ fn failed(text: &str) -> ScheduledRunOutcome {
     }
 }
 
+fn degraded(text: &str) -> ScheduledRunOutcome {
+    ScheduledRunOutcome::Degraded {
+        code: "partial",
+        text: text.to_owned(),
+    }
+}
+
 /// Each completion applies the run status transition: the failure columns are set only while
-/// the task fails (invariant 7), and the events are the edges and the runs that did work, in
-/// order, paged newest first with their total.
+/// the task fails (invariant 7), with the last run's severity (#817), and the events are the
+/// edges and the runs that did work, in order, paged newest first with their total.
 pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = store_on(&db).await;
@@ -89,13 +96,16 @@ pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
     let minute = |n: i64| at(n * 60, 0);
     // Multibyte: the cut is by characters, at a character boundary, on every backend.
     let long = "\u{e9}".repeat(600);
-    let steps: [(ScheduledRunOutcome, Option<u32>); 7] = [
+    let steps: [(ScheduledRunOutcome, Option<(u32, ScheduledSeverity)>); 8] = [
         (worked("removed 3 rows"), None),
         (ScheduledRunOutcome::Idle, None),
-        (failed("first"), Some(1)),
-        (failed(&long), Some(2)),
+        (failed("first"), Some((1, ScheduledSeverity::Failed))),
+        (failed(&long), Some((2, ScheduledSeverity::Failed))),
         (ScheduledRunOutcome::Idle, None),
-        (failed("again"), Some(1)),
+        // A degraded run starts a failure run; a failed one after it keeps the run going, and
+        // the status follows the last run's severity.
+        (degraded("partly"), Some((1, ScheduledSeverity::Degraded))),
+        (failed("again"), Some((2, ScheduledSeverity::Failed))),
         (worked("removed 1 row"), None),
     ];
     let mut failing_since = None;
@@ -105,17 +115,20 @@ pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
         let now = status(&store).await;
         assert_eq!(now.last_run_at, Some(when), "step {step}");
         assert_eq!(now.next_run_at, when + INTERVAL, "step {step}");
-        if let Some(consecutive) = failing {
+        if let Some((consecutive, severity)) = failing {
             let since = *failing_since.get_or_insert(when);
             assert_eq!(
                 now.state.health,
                 ScheduledHealth::Failing {
                     since,
                     consecutive: NonZeroU32::new(consecutive).expect("failing"),
+                    severity,
                 },
                 "step {step}"
             );
-            let ScheduledRunOutcome::Failed { code, text } = &outcome else {
+            let (ScheduledRunOutcome::Degraded { code, text }
+            | ScheduledRunOutcome::Failed { code, text }) = &outcome
+            else {
                 panic!("step {step} failed");
             };
             assert_eq!(now.last_error_code.as_deref(), Some(*code));
@@ -132,7 +145,7 @@ pub(super) async fn the_run_status_follows_each_completion(backend: Backend) {
         }
     }
     let last = status(&store).await;
-    assert_eq!(last.state.last_worked_at, Some(minute(6)));
+    assert_eq!(last.state.last_worked_at, Some(minute(7)));
     assert_eq!(last.last_summary.as_deref(), Some("removed 1 row"));
 
     events_page_newest_first(&store, minute).await;
@@ -149,19 +162,24 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
             .map(|event| (event.kind.clone(), event.finished_at))
             .collect::<Vec<_>>()
     };
-    let one = NonZeroU32::MIN;
     let expected = [
         (
             ScheduledRunEvent::Worked {
                 summary: "removed 1 row".to_owned(),
             },
-            minute(6),
+            minute(7),
         ),
-        (ScheduledRunEvent::Recovered { failures: one }, minute(6)),
         (
-            ScheduledRunEvent::Failed {
-                code: "storage".to_owned(),
-                text: "again".to_owned(),
+            ScheduledRunEvent::Recovered {
+                failures: NonZeroU32::new(2).expect("two"),
+            },
+            minute(7),
+        ),
+        // The failure run's first run was degraded; the failed run after it writes no event.
+        (
+            ScheduledRunEvent::Degraded {
+                code: "partial".to_owned(),
+                text: "partly".to_owned(),
             },
             minute(5),
         ),

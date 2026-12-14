@@ -53,6 +53,7 @@ fn create(backend: DatabaseBackend) -> TableCreateStatement {
                 .default(0),
         )
         .col(timestamp(backend, names::FAILING_SINCE).null())
+        .col(short_text(names::FAILURE_SEVERITY, 16).null())
         .col(short_text(names::LAST_ERROR_CODE, names::ERROR_CODE_WIDTH).null())
         .col(short_text(names::LAST_ERROR, names::OPERATOR_TEXT_WIDTH).null())
         .col(timestamp(backend, names::LAST_WORKED_AT).null())

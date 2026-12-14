@@ -15,6 +15,7 @@ item `consecutive_failures` int NOT NULL DEFAULT '0'
 item `created_at` datetime(6) NOT NULL
 item `display_name` varchar(191) NOT NULL
 item `failing_since` datetime(6) DEFAULT NULL
+item `failure_severity` varchar(16) DEFAULT NULL
 item `last_claimed_at` datetime(6) DEFAULT NULL
 item `last_error_code` varchar(64) DEFAULT NULL
 item `last_error` varchar(512) DEFAULT NULL

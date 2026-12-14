@@ -16,8 +16,12 @@ fn at(secs: i64) -> DateTime<Utc> {
         .expect("a valid time")
 }
 
-fn outcomes() -> [ScheduledRunOutcome; 3] {
+fn outcomes() -> [ScheduledRunOutcome; 4] {
     [
+        ScheduledRunOutcome::Degraded {
+            code: "partial",
+            text: "the cache answers slowly".to_owned(),
+        },
         ScheduledRunOutcome::Idle,
         ScheduledRunOutcome::Worked {
             summary: "removed 3".to_owned(),
@@ -37,13 +41,16 @@ fn states() -> Vec<ScheduledRunState> {
             last_worked_at,
         });
         for consecutive in [1, 2, u32::MAX] {
-            states.push(ScheduledRunState {
-                health: ScheduledHealth::Failing {
-                    since: at(-10),
-                    consecutive: NonZeroU32::new(consecutive).expect("nonzero"),
-                },
-                last_worked_at,
-            });
+            for severity in [ScheduledSeverity::Degraded, ScheduledSeverity::Failed] {
+                states.push(ScheduledRunState {
+                    health: ScheduledHealth::Failing {
+                        since: at(-10),
+                        consecutive: NonZeroU32::new(consecutive).expect("nonzero"),
+                        severity,
+                    },
+                    last_worked_at,
+                });
+            }
         }
     }
     states
@@ -67,7 +74,9 @@ fn recovered(events: &[&ScheduledRunEvent]) -> u32 {
         .iter()
         .map(|event| match event {
             ScheduledRunEvent::Recovered { failures } => failures.get(),
-            ScheduledRunEvent::Worked { .. } | ScheduledRunEvent::Failed { .. } => 0,
+            ScheduledRunEvent::Worked { .. }
+            | ScheduledRunEvent::Degraded { .. }
+            | ScheduledRunEvent::Failed { .. } => 0,
         })
         .sum()
 }
@@ -114,18 +123,32 @@ fn check(from: &ScheduledRunState, outcome: &ScheduledRunOutcome, now: DateTime<
             assert_eq!(state.last_worked_at, Some(now), "{context}");
             assert_eq!(failures(&state), 0, "{context}");
         }
-        ScheduledRunOutcome::Failed { code, text } => {
-            // 4. Each Failed adds exactly one failure (saturating at the type's end).
+        ScheduledRunOutcome::Degraded { code, text }
+        | ScheduledRunOutcome::Failed { code, text } => {
+            let severity = if matches!(outcome, ScheduledRunOutcome::Degraded { .. }) {
+                ScheduledSeverity::Degraded
+            } else {
+                ScheduledSeverity::Failed
+            };
+            // 4. Each Degraded or Failed adds exactly one failure (saturating at the type's end),
+            // and the task's severity is the run's.
             assert_eq!(
                 failures(&state),
                 failures(from).saturating_add(1),
                 "{context}"
             );
-            // 2. Only a failure run's first failure writes `failed`, carrying the run's error.
-            let expected = (failures(from) == 0).then(|| ScheduledRunEvent::Failed {
-                code: (*code).to_owned(),
-                text: text.clone(),
-            });
+            assert!(
+                matches!(state.health, ScheduledHealth::Failing { severity: now, .. } if now == severity),
+                "{context}"
+            );
+            // 2. Only a failure run's first failure writes an event (`degraded` or `failed` by
+            // its severity), carrying the run's error.
+            let (code, text) = ((*code).to_owned(), text.clone());
+            let event = match severity {
+                ScheduledSeverity::Degraded => ScheduledRunEvent::Degraded { code, text },
+                ScheduledSeverity::Failed => ScheduledRunEvent::Failed { code, text },
+            };
+            let expected = (failures(from) == 0).then_some(event);
             assert_eq!(
                 events.iter().copied().cloned().collect::<Vec<_>>(),
                 expected.into_iter().collect::<Vec<_>>(),
@@ -174,12 +197,16 @@ fn explore(state: ScheduledRunState, depth: usize, run: u32, now: i64, visited: 
         check(&state, &outcome, finished);
         let next = state.next(&outcome, finished);
         let run_length = match outcome {
-            ScheduledRunOutcome::Failed { .. } => run.saturating_add(1),
+            ScheduledRunOutcome::Degraded { .. } | ScheduledRunOutcome::Failed { .. } => {
+                run.saturating_add(1)
+            }
             ScheduledRunOutcome::Idle | ScheduledRunOutcome::Worked { .. } => 0,
         };
         for event in written(&next) {
             match event {
-                ScheduledRunEvent::Failed { .. } => assert_eq!(run, 0),
+                ScheduledRunEvent::Degraded { .. } | ScheduledRunEvent::Failed { .. } => {
+                    assert_eq!(run, 0);
+                }
                 ScheduledRunEvent::Recovered { failures } => assert_eq!(failures.get(), run),
                 ScheduledRunEvent::Worked { .. } => {}
             }
@@ -217,5 +244,5 @@ fn every_sequence_keeps_the_invariants() {
         last_worked_at: None,
     };
     explore(new, DEPTH, 0, 0, &mut visited);
-    assert!(visited > 9_000, "{visited} runs");
+    assert!(visited > 80_000, "{visited} runs");
 }

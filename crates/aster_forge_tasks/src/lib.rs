@@ -112,7 +112,7 @@ pub use scheduled::schedule::{
 };
 pub use scheduled::status::{
     ScheduledHealth, ScheduledRunEvent, ScheduledRunOutcome, ScheduledRunState,
-    ScheduledRunTransition,
+    ScheduledRunTransition, ScheduledSeverity,
 };
 #[cfg(feature = "test-support")]
 pub use scheduled::store::ScheduledTaskSnapshot;

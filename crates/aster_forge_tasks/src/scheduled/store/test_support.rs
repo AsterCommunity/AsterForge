@@ -1,20 +1,30 @@
-//! Reads of the scheduled task catalog for product tests (feature `test-support`).
+//! The scheduled task catalog for product tests (feature `test-support`).
 //!
 //! Production code reaches the catalog only through [`ScheduledTaskStore`](crate::ScheduledTaskStore)
 //! and the scheduled runtime. A product test also needs to observe what a runtime did (whether a
-//! task ran, which instance holds its claim) without reading the crate-private table.
+//! task ran, which instance holds its claim) without reading the crate-private table, and to
+//! record a run without a runtime ([`ScheduledTaskDbStore::record_run`]).
 
 #![expect(clippy::map_err_ignore, reason = "test code: a panic fails the test")]
 
+use std::time::Duration;
+
 use aster_forge_db::DbError;
+use aster_forge_runtime::FencedWrite;
 use aster_forge_utils::id::RuntimeId;
 use chrono::{DateTime, Utc};
 use sea_orm::EntityTrait;
 
 use super::entity::{Entity, Model};
 use super::{Result, ScheduledTaskDbStore};
-use crate::ScheduledTaskKey;
-use crate::scheduled::schedule::ScheduledTaskClaim;
+use crate::scheduled::schedule::{
+    ScheduledTaskCatalogEntry, ScheduledTaskClaim, ScheduledTaskClaimRequest,
+    ScheduledTaskCompletion, ScheduledTaskStore as _,
+};
+use crate::{ScheduledRunOutcome, ScheduledTaskKey};
+
+/// The interval [`ScheduledTaskDbStore::record_run`] completes a run with.
+const RECORDED_RUN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// One catalogued scheduled task as [`ScheduledTaskDbStore::find`] reads it (feature
 /// `test-support`).
@@ -55,6 +65,46 @@ impl ScheduledTaskDbStore {
             return Ok(None);
         };
         Ok(Some(snapshot(key, model)?))
+    }
+
+    /// Records one finished run of `entry`'s task with `outcome`, through the store's own writes,
+    /// as a runner would: ensures the task (catalogued with `entry`'s display name), claims it for
+    /// a new runtime id, and completes the claim, the run started and finished at the store's
+    /// reading and the next one due a second later. The status and events are
+    /// then what that run leaves. [`FencedWrite::Fenced`], with nothing recorded, when the task
+    /// is not due (a run recorded less than a second before, by the store's clock: a test that
+    /// records another run of the same task moves its clock on first) or another claim holds it.
+    ///
+    /// # Errors
+    ///
+    /// The ensure's, the claim's and the completion's
+    /// [`ScheduledTaskStoreError`](super::ScheduledTaskStoreError).
+    pub async fn record_run(
+        &self,
+        entry: ScheduledTaskCatalogEntry<'_>,
+        outcome: ScheduledRunOutcome,
+    ) -> Result<FencedWrite> {
+        self.ensure_scheduled_task(entry).await?;
+        let owner_id = RuntimeId::generate();
+        let Some(claim) = self
+            .claim_scheduled_task(ScheduledTaskClaimRequest {
+                key: entry.key,
+                owner_id: &owner_id,
+                claim_ttl: Duration::from_secs(60),
+            })
+            .await?
+        else {
+            return Ok(FencedWrite::Fenced);
+        };
+        let at = claim.claimed_at;
+        self.complete_scheduled_task(ScheduledTaskCompletion {
+            claim,
+            outcome,
+            started_at: at,
+            finished_at: at,
+            interval: RECORDED_RUN_INTERVAL,
+        })
+        .await
     }
 }
 

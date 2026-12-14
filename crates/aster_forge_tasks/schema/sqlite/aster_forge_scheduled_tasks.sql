@@ -14,6 +14,7 @@ table def "consecutive_failures" "integer" NOT NULL DEFAULT 0
 table def "created_at" "timestamp_with_timezone_text" NOT NULL
 table def "display_name" "varchar" ( 191 ) NOT NULL
 table def "failing_since" "timestamp_with_timezone_text"
+table def "failure_severity" "varchar" ( 16 )
 table def "last_claimed_at" "timestamp_with_timezone_text"
 table def "last_error" "varchar" ( 512 )
 table def "last_error_code" "varchar" ( 64 )
