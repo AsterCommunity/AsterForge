@@ -9,7 +9,7 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_api::IdCursor;
+use aster_forge_api::{IdCursor, PageLimit};
 #[cfg(feature = "database-container-tests")]
 use aster_forge_db::testing::interleave::Scenario;
 #[cfg(feature = "database-container-tests")]
@@ -185,18 +185,28 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
             minute(0),
         ),
     ];
-    let all = store.events(&NAMESPACE, 100, None).await.expect("events");
+    let all = store
+        .events(&NAMESPACE, PageLimit::new(100, u64::MAX), None)
+        .await
+        .expect("events");
     assert_eq!(all.total, 6);
     assert_eq!(all.next_cursor.map(|cursor| cursor.id), None);
     assert_eq!(kinds(&all.items), expected);
     assert!(all.items.iter().all(|event| event.task_name == "cleanup"));
 
-    let first = store.events(&NAMESPACE, 4, None).await.expect("page");
+    let first = store
+        .events(&NAMESPACE, PageLimit::new(4, u64::MAX), None)
+        .await
+        .expect("page");
     assert_eq!((first.total, first.limit), (6, 4));
     assert_eq!(kinds(&first.items), expected[..4]);
     let cursor = first.next_cursor.expect("another page");
     let second = store
-        .events(&NAMESPACE, 4, Some(&IdCursor { id: cursor.id }))
+        .events(
+            &NAMESPACE,
+            PageLimit::new(4, u64::MAX),
+            Some(&IdCursor { id: cursor.id }),
+        )
         .await
         .expect("page");
     assert_eq!(second.total, 6);
@@ -205,7 +215,11 @@ async fn events_page_newest_first(store: &Tasks, minute: impl Fn(i64) -> DateTim
     let other = ReverseDns::new("com.astercosm.other");
     assert_eq!(store.statuses(&other).await.expect("statuses"), []);
     assert_eq!(
-        store.events(&other, 10, None).await.expect("events").total,
+        store
+            .events(&other, PageLimit::new(10, u64::MAX), None)
+            .await
+            .expect("events")
+            .total,
         0
     );
 }
@@ -253,7 +267,7 @@ pub(super) async fn a_completion_whose_claim_moved_writes_nothing(backend: Backe
     assert_eq!(unchanged.next_run_at, at(0, 0));
     assert_eq!(
         store
-            .events(&NAMESPACE, 10, None)
+            .events(&NAMESPACE, PageLimit::new(10, u64::MAX), None)
             .await
             .expect("events")
             .total,

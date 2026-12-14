@@ -19,6 +19,8 @@ use aster_forge_db::transaction;
 use aster_forge_db_migration::{ForgeMigrations, MigrationLockOptions, run_product_migrations};
 use sea_orm_migration::{MigrationTrait, MigratorTrait};
 
+use aster_forge_api::PageLimit;
+
 use super::{
     ConfigAudience, ConfigSensitivity, SeedReport, Seeded, SystemConfigStore,
     SystemConfigStoreConfig, SystemConfigStoreError, SystemConfigUpsert, ValueRewrite,
@@ -474,7 +476,10 @@ async fn pages_follow_the_id_cursor() {
     store.ensure_defaults().await.expect("seed");
     let all = store.list_all().await.expect("all");
     assert_eq!(all.len(), 2);
-    let first = store.list_page(1, None).await.expect("first page");
+    let first = store
+        .list_page(PageLimit::new(1, u64::MAX), None)
+        .await
+        .expect("first page");
     assert_eq!(first.total, 2);
     assert_eq!(
         first.next_cursor.as_ref().map(|cursor| cursor.id),
@@ -482,12 +487,15 @@ async fn pages_follow_the_id_cursor() {
     );
     assert_eq!(first.items, all[..1]);
     let second = store
-        .list_page(1, first.next_cursor.as_ref())
+        .list_page(PageLimit::new(1, u64::MAX), first.next_cursor.as_ref())
         .await
         .expect("second page");
     assert!(second.next_cursor.is_none());
     assert_eq!(second.items, all[1..]);
-    let clamped = store.list_page(0, None).await.expect("zero is one");
+    let clamped = store
+        .list_page(PageLimit::new(0, u64::MAX), None)
+        .await
+        .expect("zero is one");
     assert_eq!(clamped.limit, 1);
     assert_eq!(clamped.items.len(), 1);
 }

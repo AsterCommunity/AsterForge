@@ -2,9 +2,9 @@
 //! ([`ScheduledTaskDbStore::statuses`]) and the events of their runs
 //! ([`ScheduledTaskDbStore::events`]).
 
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU32;
 
-use aster_forge_api::{CursorPage, IdCursor};
+use aster_forge_api::{CursorPage, IdCursor, PageLimit};
 use aster_forge_db::DbError;
 use aster_forge_db::transaction::with_read_snapshot;
 use aster_forge_utils::reverse_dns::ReverseDns;
@@ -37,10 +37,7 @@ pub(super) const fn stored_name(event: &ScheduledRunEvent) -> &'static str {
 
 /// The ceiling on one [`ScheduledTaskDbStore::events`] page, an overflow guard: a larger `limit`
 /// is cut to it.
-const EVENT_PAGE_CEILING: NonZeroU64 = match NonZeroU64::new(1_000) {
-    Some(ceiling) => ceiling,
-    None => NonZeroU64::MIN,
-};
+const EVENT_PAGE_CEILING: u64 = 1_000;
 
 /// One scheduled task's run status, for an operator ([`ScheduledTaskDbStore::statuses`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,7 +105,7 @@ impl ScheduledTaskDbStore {
             .collect())
     }
 
-    /// Up to `limit` events of `namespace`'s scheduled tasks (at least one; at most 1,000),
+    /// Up to `limit` events of `namespace`'s scheduled tasks (at most 1,000),
     /// newest first, after `cursor` when it is set, with how many there are in all, read in one
     /// snapshot. A row whose event is not one this store writes is not listed or counted.
     ///
@@ -123,12 +120,10 @@ impl ScheduledTaskDbStore {
     pub async fn events(
         &self,
         namespace: &ReverseDns,
-        limit: u64,
+        limit: PageLimit,
         cursor: Option<&IdCursor>,
     ) -> Result<CursorPage<ScheduledTaskEvent, IdCursor>> {
-        let limit = NonZeroU64::new(limit)
-            .unwrap_or(NonZeroU64::MIN)
-            .min(EVENT_PAGE_CEILING);
+        let limit = limit.at_most(EVENT_PAGE_CEILING);
         let all = event::Entity::find()
             .filter(event::Column::Namespace.eq(namespace.as_str()))
             .filter(event::Column::Event.is_in([WORKED, FAILED, RECOVERED]));
@@ -138,7 +133,7 @@ impl ScheduledTaskDbStore {
         }
         let page = page
             .order_by_desc(event::Column::Id)
-            .limit(limit.get().saturating_add(1));
+            .limit(limit.overfetch());
         let (total, rows) = with_read_snapshot(&self.db, async |snapshot| {
             let total = all.count(snapshot).await.map_err(DbError::from)?;
             let rows = page.all(snapshot).await.map_err(DbError::from)?;

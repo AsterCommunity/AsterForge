@@ -42,6 +42,7 @@ fn backend_is_postgres(db: &DatabaseConnection) -> bool {
 
 mod common;
 
+use aster_forge_api::PageLimit;
 use aster_forge_audit::{
     AuditLogBatchError, AuditLogBatchOutcome, AuditLogBufferConfig, AuditLogCreate,
     AuditLogCreateOutcome, AuditLogCursor, AuditLogEntry, AuditLogField, AuditLogFieldProblem,
@@ -210,7 +211,7 @@ fn query(limit: u64) -> AuditLogQuery<'static> {
     AuditLogQuery {
         filter: AuditLogFilter::default(),
         order: AuditLogOrder::default(),
-        limit,
+        limit: PageLimit::new(limit, u64::MAX),
         cursor: None,
     }
 }
@@ -232,7 +233,7 @@ async fn list_all(
             .find_with_filters_cursor(AuditLogQuery {
                 filter,
                 order,
-                limit,
+                limit: PageLimit::new(limit, u64::MAX),
                 cursor: cursor.as_ref(),
             })
             .await

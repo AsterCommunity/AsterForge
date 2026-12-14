@@ -7,7 +7,7 @@
     reason = "test code: a panic fails the test"
 )]
 
-use aster_forge_api::SortOrder;
+use aster_forge_api::{PageLimit, SortOrder};
 use aster_forge_auth::accounts::{
     AccountFilter, AccountOrder, AccountPageQuery, AccountSearch, AccountSortKey, DeletedEntry,
     UnreadableAccount,
@@ -58,7 +58,7 @@ pub(super) async fn an_unreadable_row_is_set_aside(backend: Backend) {
                     filter: &filter,
                     scope: None,
                     order,
-                    limit: 2,
+                    limit: PageLimit::new(2, u64::MAX),
                     cursor: cursor.as_ref(),
                 },
             )
@@ -114,11 +114,11 @@ async fn deleted_and_labels_set_aside(
     )
     .await;
     let deleted = store
-        .page_deleted(1, None)
+        .page_deleted(PageLimit::new(1, u64::MAX), None)
         .await
         .expect("a deleted page with a broken row");
     let more = store
-        .page_deleted(1, deleted.next_cursor.as_ref())
+        .page_deleted(PageLimit::new(1, u64::MAX), deleted.next_cursor.as_ref())
         .await
         .expect("the next deleted page");
     // The broken row holds its place: first, as the newer deletion.
@@ -137,7 +137,7 @@ async fn deleted_and_labels_set_aside(
     );
     // And within one page.
     let whole = store
-        .page_deleted(2, None)
+        .page_deleted(PageLimit::new(2, u64::MAX), None)
         .await
         .expect("both deleted rows in one page");
     assert!(
@@ -314,7 +314,7 @@ pub(super) async fn a_cursor_survives_its_accounts_deletion(backend: Backend) {
                 filter: &filter,
                 scope: None,
                 order,
-                limit: 2,
+                limit: PageLimit::new(2, u64::MAX),
                 cursor: None,
             },
         )
@@ -329,7 +329,7 @@ pub(super) async fn a_cursor_survives_its_accounts_deletion(backend: Backend) {
                 filter: &filter,
                 scope: None,
                 order,
-                limit: 2,
+                limit: PageLimit::new(2, u64::MAX),
                 cursor: first.next_cursor.as_ref(),
             },
         )
@@ -372,7 +372,7 @@ pub(super) async fn paging_passes_pages_of_unreadable_rows(backend: Backend) {
                             filter: &filter,
                             scope: None,
                             order,
-                            limit: 1,
+                            limit: PageLimit::new(1, u64::MAX),
                             cursor: cursor.as_ref(),
                         },
                     )

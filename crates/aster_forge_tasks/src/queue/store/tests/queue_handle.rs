@@ -9,7 +9,7 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
-use aster_forge_api::IdCursor;
+use aster_forge_api::{IdCursor, PageLimit};
 use aster_forge_db::ExecuteSql as _;
 use aster_forge_db::transaction::with_transaction;
 use serde::{Deserialize, Serialize};
@@ -314,11 +314,17 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
     }
     let thumbnail = tasks.enqueue(at(0), task("thumbnail")).await.row.id;
     let all = TaskFilter::default();
-    let first = queue.list(&all, 2, None).await.expect("list");
+    let first = queue
+        .list(&all, PageLimit::new(2, u64::MAX), None)
+        .await
+        .expect("list");
     assert_eq!(first.total, 4);
     assert_eq!(first.items.len(), 2);
     let next = first.next_cursor.clone().expect("a next page");
-    let second = queue.list(&all, 2, Some(&next)).await.expect("list");
+    let second = queue
+        .list(&all, PageLimit::new(2, u64::MAX), Some(&next))
+        .await
+        .expect("list");
     assert_eq!(second.total, 4, "the total does not depend on the cursor");
     assert_eq!(second.items.len(), 2);
     assert_eq!(second.next_cursor.map(|cursor: IdCursor| cursor.id), None);
@@ -327,7 +333,10 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
         subject: Some("user:1"),
         statuses: &[TaskStatus::Pending],
     };
-    let page = queue.list(&renders, 10, None).await.expect("list");
+    let page = queue
+        .list(&renders, PageLimit::new(10, u64::MAX), None)
+        .await
+        .expect("list");
     assert_eq!(page.total, 2);
     assert_eq!(entry_ids(&page.items), [Ok(ids[2]), Ok(ids[0])]);
     tasks
@@ -338,7 +347,10 @@ async fn pages_carry_their_total_and_cursor(backend: Backend) {
         ))
         .await
         .expect("corrupt");
-    let page = queue.list(&all, 10, None).await.expect("list");
+    let page = queue
+        .list(&all, PageLimit::new(10, u64::MAX), None)
+        .await
+        .expect("list");
     assert_eq!(
         entry_ids(&page.items),
         [Ok(thumbnail), Ok(ids[2]), Err(ids[1]), Ok(ids[0])],
@@ -406,7 +418,7 @@ async fn purges_take_the_list_filter(backend: Backend) {
     tasks.at(at(100));
     let left = async || {
         let page = queue
-            .list(&TaskFilter::default(), 10, None)
+            .list(&TaskFilter::default(), PageLimit::new(10, u64::MAX), None)
             .await
             .expect("list");
         entry_ids(&page.items)
