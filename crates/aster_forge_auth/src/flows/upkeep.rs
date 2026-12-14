@@ -4,8 +4,7 @@
 use std::time::Duration;
 
 use aster_forge_tasks::{
-    ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UPKEEP_BATCH, UpkeepSettings,
-    UpkeepSteps,
+    ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UpkeepSettings, UpkeepSteps,
 };
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -20,7 +19,8 @@ const NAME: ScheduledTaskName = ScheduledTaskName::new("com.astercosm.forge.auth
 
 impl<H: AccountHooks> AccountFlows<H> {
     /// The account flows' upkeep, one scheduled task for the product's leased group. Every run
-    /// deletes, up to [`UPKEEP_BATCH`] each:
+    /// deletes, each until it catches up or the run's time budget is spent
+    /// ([`UpkeepSteps::drain`]):
     ///
     /// - `sessions`' ended sessions and expired pending sign-ins;
     /// - the verification links and codes that expired;
@@ -49,31 +49,39 @@ impl<H: AccountHooks> AccountFlows<H> {
             let (flows, sessions) = (flows.clone(), sessions.clone());
             async move {
                 let mut steps = UpkeepSteps::default();
-                steps.record(
-                    "ended sessions and pending sign-ins",
-                    "sessions",
-                    sessions.delete_expired(UPKEEP_BATCH).await,
-                );
-                steps.record(
-                    "expired verification links",
-                    "verification_tokens",
-                    flows.inner.tokens.delete_expired(UPKEEP_BATCH).await,
-                );
-                steps.record(
-                    "free allowance slots",
-                    "allowance_slots",
-                    flows.inner.cooldowns.delete_expired(UPKEEP_BATCH).await,
-                );
-                steps.record(
-                    "unactivated registrations and their names",
-                    "unactivated",
-                    flows.delete_unactivated(UPKEEP_BATCH).await.map(|removed| {
-                        removed
-                            .accounts
-                            .saturating_add(removed.holds)
-                            .saturating_add(removed.placeholders)
-                    }),
-                );
+                steps
+                    .drain("ended sessions and pending sign-ins", "sessions", |limit| {
+                        sessions.delete_expired(limit)
+                    })
+                    .await;
+                steps
+                    .drain(
+                        "expired verification links",
+                        "verification_tokens",
+                        |limit| flows.inner.tokens.delete_expired(limit),
+                    )
+                    .await;
+                steps
+                    .drain("free allowance slots", "allowance_slots", |limit| {
+                        flows.inner.cooldowns.delete_expired(limit)
+                    })
+                    .await;
+                steps
+                    .drain(
+                        "unactivated registrations and their names",
+                        "unactivated",
+                        |limit| {
+                            flows.delete_unactivated(limit).map(|removed| {
+                                removed.map(|removed| {
+                                    removed
+                                        .accounts
+                                        .saturating_add(removed.holds)
+                                        .saturating_add(removed.placeholders)
+                                })
+                            })
+                        },
+                    )
+                    .await;
                 // What it queued is logged; the summary counts deletions only.
                 steps.record(
                     "account purges",

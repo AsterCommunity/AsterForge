@@ -2268,6 +2268,18 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **An upkeep run catches up instead of stopping at one batch (`aster_forge_tasks`,
+  `aster_forge_audit`, `aster_forge_mail`, `aster_forge_auth`, #820)** — every domain's
+  deleting upkeep step goes through the new `UpkeepSteps::drain`: it calls again while a call
+  comes back full (`UPKEEP_BATCH`, 10,000 rows), and stops at a short call (caught up, or only
+  rows another transaction holds are left; `SKIP LOCKED` still leaves them for the next run) or
+  once the run's draining steps have taken `UPKEEP_RUN_BUDGET` (60 seconds, the shortest upkeep
+  interval; checked between calls, and every step makes its first call). A step the budget ended
+  says so in the run's summary, and the next run goes on. Before, each step deleted at most
+  10,000 rows a run, so a site writing more than that an interval never caught up. The audit
+  log, the mail outbox, sessions and pending sign-ins, verification links, allowance slots,
+  unactivated registrations, external sign-in flows, finished tasks and scheduled task events
+  all drain; `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
 - **A failing scheduled task carries its severity (breaking, `aster_forge_tasks`, #817)** — a
   run that finds the system degraded returns the new `ScheduledRunOutcome::Degraded { code, text }`:
   it counts as a failure as `Failed` does, and `ScheduledHealth::Failing` now has a `severity`

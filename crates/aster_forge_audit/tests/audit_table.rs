@@ -342,6 +342,8 @@ async fn contract(backend: Backend) {
     retention_deletes_in_bounded_batches(backend).await;
     #[cfg(feature = "tasks")]
     upkeep::the_audit_upkeep_deletes_rows_past_the_retention(backend).await;
+    #[cfg(feature = "tasks")]
+    upkeep::the_audit_upkeep_catches_up_in_one_run(backend).await;
     #[cfg(feature = "database-container-tests")]
     if !matches!(backend, Backend::Sqlite) {
         retention_skips_a_held_row(backend).await;

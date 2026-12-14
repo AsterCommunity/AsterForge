@@ -124,6 +124,6 @@ pub use scheduled::store::{
 };
 #[cfg(feature = "runtime")]
 pub use upkeep::{
-    Retention, RetentionDays, RetentionDaysBounds, RetentionSetting, UPKEEP_BATCH, UpkeepInterval,
-    UpkeepIntervalBounds, UpkeepSettings, UpkeepSteps,
+    Retention, RetentionDays, RetentionDaysBounds, RetentionSetting, UPKEEP_BATCH,
+    UPKEEP_RUN_BUDGET, UpkeepInterval, UpkeepIntervalBounds, UpkeepSettings, UpkeepSteps,
 };

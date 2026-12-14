@@ -1,12 +1,15 @@
 //! The audit domain's upkeep (#706, feature `tasks`) on every backend: it deletes the rows past
-//! the retention the product stores, and keeps every row for 0 or a value that does not read.
+//! the retention the product stores, and keeps every row for 0 or a value that does not read; a
+//! backlog larger than one call goes in one run, around a row another transaction holds (#820).
 
 use std::sync::Arc;
 
 use aster_forge_config::system::{
     ConfigSource, ConfigValueType, ConfigVisibility, SyncRuntimeConfig, SystemConfigEntry,
 };
-use aster_forge_tasks::{RetentionDays, ScheduledRunOutcome, UpkeepInterval, UpkeepSettings};
+use aster_forge_tasks::{
+    RetentionDays, ScheduledRunOutcome, UPKEEP_BATCH, UpkeepInterval, UpkeepSettings,
+};
 
 use super::*;
 
@@ -82,6 +85,79 @@ pub(super) async fn the_audit_upkeep_deletes_rows_past_the_retention(backend: Ba
     );
     assert_eq!((upkeep.run)().await, ScheduledRunOutcome::Idle);
 
+    db.close().await.expect("close");
+    database.cleanup().await;
+}
+
+/// A backlog larger than one call of the upkeep ([`UPKEEP_BATCH`]) is deleted in one run: the
+/// first call comes back full, so the run calls again until a call comes back short. On
+/// `PostgreSQL` and `MySQL` another transaction holds the oldest row through the run: the run
+/// skips it rather than waiting, and it stays for a later run.
+pub(super) async fn the_audit_upkeep_catches_up_in_one_run(backend: Backend) {
+    let (database, db) = backend.open().await;
+    let store = clocked(&db).await;
+    let start = at(10, 0);
+    let backlog = i64::from(UPKEEP_BATCH.get()) + 300;
+    let mut rows = vec![(request("login"), start + Duration::days(1))];
+    rows.extend(
+        (0..backlog).map(|offset| (request("login"), start + Duration::microseconds(offset))),
+    );
+    store
+        .create_many(accepted(rows).await)
+        .await
+        .expect("fixtures");
+    let config: Arc<SyncRuntimeConfig<Product>> =
+        SyncRuntimeConfig::load_at_startup(Vec::new()).into_config();
+    let upkeep = store.upkeep(
+        &UpkeepSettings::new(Arc::clone(&config), &INTERVAL),
+        &RETENTION,
+    );
+    // Ninety days after the newest of the backlog: every row of it is past the retention.
+    store.at(start + Duration::days(90) + Duration::microseconds(backlog));
+    let held = !matches!(backend, Backend::Sqlite);
+    let outcome = if held {
+        let oldest: i64 = db
+            .query_one_raw(Statement::from_string(
+                db.get_database_backend(),
+                format!("SELECT id FROM {TABLE} ORDER BY created_at, id LIMIT 1"),
+            ))
+            .await
+            .expect("read the oldest")
+            .expect("a row")
+            .try_get_by_index(0)
+            .expect("its id");
+        let holder = second_connection(&database).await;
+        let outcome = transaction::with_transaction(&holder, async |txn| {
+            txn.query_one_raw(Statement::from_string(
+                txn.get_database_backend(),
+                format!("SELECT id FROM {TABLE} WHERE id = {oldest} FOR UPDATE"),
+            ))
+            .await?;
+            let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), (upkeep.run)())
+                .await
+                .expect("the run does not wait for the held row");
+            Ok::<_, aster_forge_db::DbError>(outcome)
+        })
+        .await
+        .expect("the holder commits");
+        holder.close().await.expect("close the holder");
+        outcome
+    } else {
+        (upkeep.run)().await
+    };
+    let deleted = if held { backlog - 1 } else { backlog };
+    assert_eq!(
+        outcome,
+        ScheduledRunOutcome::Worked {
+            summary: format!("deleted {deleted} audit log rows")
+        }
+    );
+    let left = if held { 2 } else { 1 };
+    assert_eq!(
+        count_rows(&db, TABLE).await,
+        left,
+        "the row inside the retention stays, and a held row waits for a later run"
+    );
     db.close().await.expect("close");
     database.cleanup().await;
 }

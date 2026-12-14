@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use aster_forge_config::system::ConfigKey;
 use aster_forge_tasks::{
-    Retention, RetentionDays, ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UPKEEP_BATCH,
+    Retention, RetentionDays, ScheduledRunOutcome, ScheduledTask, ScheduledTaskName,
     UpkeepSettings, UpkeepSteps,
 };
 use futures::FutureExt as _;
@@ -19,9 +19,9 @@ const NAME: ScheduledTaskName = ScheduledTaskName::new("com.astercosm.forge.mail
 
 impl MailOutboxStore {
     /// The mail outbox's upkeep, one scheduled task for the product's leased group: every run
-    /// deletes up to [`UPKEEP_BATCH`] finished rows (sent, failed, superseded) that finished
-    /// longer ago than the retention stored under `retention` (read on every run; 0 keeps every
-    /// row). A pending, retry or processing row is never deleted. A finished row holds no payload,
+    /// deletes the finished rows (sent, failed, superseded) that finished longer ago than the
+    /// retention stored under `retention` (read on every run; 0 keeps every row), until it
+    /// catches up or the run's time budget is spent ([`UpkeepSteps::drain`]). A pending, retry or processing row is never deleted. A finished row holds no payload,
     /// only the recipient, template code and delivery metadata, so the retention bounds how long
     /// that stays. The dispatcher is not upkeep and stays its own component (#605).
     #[must_use]
@@ -40,11 +40,13 @@ impl MailOutboxStore {
             async move {
                 let mut steps = UpkeepSteps::default();
                 if let Retention::For(retention) = retention.read() {
-                    steps.record(
-                        "finished mail outbox rows",
-                        "mail_outbox_retention",
-                        store.delete_expired(retention, UPKEEP_BATCH).await,
-                    );
+                    steps
+                        .drain(
+                            "finished mail outbox rows",
+                            "mail_outbox_retention",
+                            |limit| store.delete_expired(retention, limit),
+                        )
+                        .await;
                 }
                 steps.outcome()
             }
