@@ -205,9 +205,9 @@ async fn the_client_address_resolves_alike() {
                 .collect();
             assert_eq!(errors.len(), 2, "{parts:?}");
             assert!(
-                errors
-                    .iter()
-                    .all(|event| event.message.contains("no connection peer")),
+                errors.iter().all(|event| event
+                    .message
+                    .contains("Unix-socket listeners are not supported")),
                 "{errors:?}"
             );
             continue;

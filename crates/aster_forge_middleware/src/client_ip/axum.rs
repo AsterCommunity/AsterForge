@@ -32,8 +32,9 @@ impl ClientAddressConfig {
 /// Resolves the request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) and
 /// [`RequestOrigin`](aster_forge_utils::url::RequestOrigin) from its peer
 /// (`ConnectInfo<SocketAddr>`), the listener's scheme, `Host` and the trusted proxies, and
-/// stores them in the request's extensions. Without `ConnectInfo` the request is refused with a
-/// 500 and an ERROR.
+/// stores them in the request's extensions. Only TCP listeners served with
+/// `into_make_service_with_connect_info::<SocketAddr>()` are supported: without `ConnectInfo`
+/// (a Unix-socket listener, or no connect info) the request is refused with a 500 and an ERROR.
 ///
 /// ```ignore
 /// let config = ClientAddressConfig::new(trusted_proxies, Scheme::Http);
@@ -51,7 +52,7 @@ pub async fn client_address(
         .map(|peer| peer.0.ip())
     else {
         aster_forge_logging::error!(
-            "no connection peer: use TCP; on axum use into_make_service_with_connect_info"
+            "no connection peer: Unix-socket listeners are not supported; listen on TCP (axum: into_make_service_with_connect_info)"
         );
         return http::StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };

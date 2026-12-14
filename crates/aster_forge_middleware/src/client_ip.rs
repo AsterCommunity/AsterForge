@@ -21,9 +21,10 @@
 //!
 //! The peer comes from the connection, never a header: Actix `HttpRequest::peer_addr`, Axum the
 //! `ConnectInfo<SocketAddr>` that `into_make_service_with_connect_info::<SocketAddr>()` installs.
-//! A request without a peer (a Unix socket, or Axum without connect info) is refused with a 500
-//! and an ERROR: there is no client to bucket or audit, and one shared fallback address would put
-//! every client into one rate-limit bucket and one backoff source.
+//! Unix-socket listeners are not supported. A request without a peer (a Unix socket, or Axum
+//! without connect info) is refused with a 500 and an ERROR: there is no client to bucket or
+//! audit, and one shared fallback address would put every client into one rate-limit bucket and
+//! one backoff source.
 
 #[cfg(feature = "actix")]
 pub mod actix;

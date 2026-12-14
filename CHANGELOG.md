@@ -2260,6 +2260,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
+- **The client-address middleware supports TCP listeners only, and says so** — a Unix-socket
+  listener gives no connection peer, so every request is refused with a 500 (unchanged); the
+  ERROR now reads `no connection peer: Unix-socket listeners are not supported; listen on TCP
+  (axum: into_make_service_with_connect_info)`, and the crate docs state the limit.
 - **The workspace denies the #688 lints, and aster-automation is pinned to v0.1.8 (#688)** —
   `[workspace.lints.clippy]` denies `arithmetic_side_effects`, `indexing_slicing` and
   `string_slice` (the aster-automation lint floor), and `map_err_ignore`,

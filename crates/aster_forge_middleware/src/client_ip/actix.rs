@@ -11,8 +11,8 @@ use super::{FORWARDED_FOR, FORWARDED_HOST, FORWARDED_PROTO, last_field};
 
 /// Resolves each request's [`ClientAddress`](aster_forge_utils::net::ClientAddress) and
 /// [`RequestOrigin`](aster_forge_utils::url::RequestOrigin) from its peer, scheme, `Host` and
-/// `trusted`, and stores them in the request's extensions; a request without a peer (a
-/// Unix socket) is refused with a 500 and an ERROR. `trusted` is validated when it is parsed
+/// `trusted`, and stores them in the request's extensions. Only TCP listeners are supported: a
+/// Unix-socket listener gives no peer, and such a request is refused with a 500 and an ERROR. `trusted` is validated when it is parsed
 /// ([`TrustedProxies::parse`] or the configuration's deserialization).
 ///
 /// ```ignore
@@ -67,7 +67,7 @@ where
     fn call(&self, request: ServiceRequest) -> Self::Future {
         let Some(peer) = request.peer_addr() else {
             aster_forge_logging::error!(
-                "no connection peer: use TCP; on axum use into_make_service_with_connect_info"
+                "no connection peer: Unix-socket listeners are not supported; listen on TCP (axum: into_make_service_with_connect_info)"
             );
             return Either::Right(err(actix_web::error::ErrorInternalServerError(
                 "no connection peer",
