@@ -9,7 +9,7 @@ use futures::future::BoxFuture;
 
 use crate::{
     Retention, RetentionDays, ScheduledEvents, ScheduledRunOutcome, ScheduledTask,
-    ScheduledTaskName, TaskFilter, TaskQueue, UPKEEP_BATCH, UpkeepSettings, UpkeepSteps,
+    ScheduledTaskName, TaskFilter, TaskQueue, UpkeepSettings, UpkeepSteps,
 };
 
 /// The upkeep's name in the product's catalog.
@@ -19,11 +19,12 @@ impl TaskQueue {
     /// The queue's upkeep, one scheduled task for the product's leased group. Every run, with
     /// the retention stored under `retention` (read on every run):
     ///
-    /// - deletes up to [`UPKEEP_BATCH`] finished tasks of this queue's namespace, and as many
-    ///   scheduled task events of the group the task is registered in (`events`, from
+    /// - deletes the finished tasks of this queue's namespace, and the scheduled task events of
+    ///   the group the task is registered in (`events`, from
     ///   [`ScheduledRuntimeTaskGroup::events`](crate::ScheduledRuntimeTaskGroup::events): the
     ///   scheduler's namespace, which may differ from the queue's), older than the retention,
-    ///   unless it keeps them forever;
+    ///   unless it keeps them forever, each until it catches up or the run's time budget is spent
+    ///   ([`UpkeepSteps::drain`]);
     /// - then, whatever the retention, rechecks the namespace's quarantined tasks, readmitting
     ///   each that decodes again, and reports their count (the store's reconcile).
     ///
@@ -50,22 +51,17 @@ impl TaskQueue {
             async move {
                 let mut steps = UpkeepSteps::default();
                 if let Retention::For(retention) = retention.read() {
-                    steps.record(
-                        "finished tasks",
-                        "tasks",
-                        queue
-                            .purge_finished(
-                                &TaskFilter::default(),
-                                retention,
-                                u64::from(UPKEEP_BATCH.get()),
-                            )
-                            .await,
-                    );
-                    steps.record(
-                        "scheduled task events",
-                        "scheduled_events",
-                        events.purge(retention, UPKEEP_BATCH).await,
-                    );
+                    let finished = TaskFilter::default();
+                    steps
+                        .drain("finished tasks", "tasks", |limit| {
+                            queue.purge_finished(&finished, retention, u64::from(limit.get()))
+                        })
+                        .await;
+                    steps
+                        .drain("scheduled task events", "scheduled_events", |limit| {
+                            events.purge(retention, limit)
+                        })
+                        .await;
                 }
                 steps.record(
                     "quarantined tasks",

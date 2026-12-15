@@ -19,8 +19,8 @@ pub trait MailOutboxRetention {
     /// Deletes up to `limit` of the finished rows (sent, failed or superseded) that finished
     /// more than `retention` ago by the store's clock (`updated_at`, which the final mark sets,
     /// before its reading minus `retention`), lowest id first, and returns how many it deleted.
-    /// `limit` is one upkeep run's budget; a backlog larger than it is caught up over the
-    /// following runs. A pending, retry or processing row is never deleted, however
+    /// `limit` bounds one call: the upkeep calls again while a call comes back full
+    /// (`UpkeepSteps::drain`, #820). A pending, retry or processing row is never deleted, however
     /// old.
     ///
     /// The rows go through `aster_forge_db::retention::delete_in_batches`: at most 256 per
