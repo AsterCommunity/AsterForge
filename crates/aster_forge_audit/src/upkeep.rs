@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use aster_forge_config::system::ConfigKey;
 use aster_forge_tasks::{
-    Retention, RetentionDays, ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UPKEEP_BATCH,
+    Retention, RetentionDays, ScheduledRunOutcome, ScheduledTask, ScheduledTaskName,
     UpkeepSettings, UpkeepSteps,
 };
 use futures::FutureExt as _;
@@ -18,9 +18,9 @@ const NAME: ScheduledTaskName = ScheduledTaskName::new("com.astercosm.forge.audi
 
 impl AuditLogStore {
     /// The audit log's upkeep, one scheduled task for the product's leased group: every run
-    /// deletes up to [`UPKEEP_BATCH`] rows older than the retention stored under `retention`
-    /// (read on every run; 0 keeps every row), oldest first. A backlog larger than that is caught
-    /// up over the following runs.
+    /// deletes the rows older than the retention stored under `retention` (read on every run; 0
+    /// keeps every row), oldest first, until it catches up or the run's time budget is spent
+    /// ([`UpkeepSteps::drain`]); the next run goes on from what is left.
     #[must_use]
     pub fn upkeep<R: Send + Sync + 'static>(
         &self,
@@ -37,11 +37,11 @@ impl AuditLogStore {
             async move {
                 let mut steps = UpkeepSteps::default();
                 if let Retention::For(retention) = retention.read() {
-                    steps.record(
-                        "audit log rows",
-                        "audit_retention",
-                        store.delete_expired(retention, UPKEEP_BATCH).await,
-                    );
+                    steps
+                        .drain("audit log rows", "audit_retention", |limit| {
+                            store.delete_expired(retention, limit)
+                        })
+                        .await;
                 }
                 steps.outcome()
             }

@@ -129,6 +129,8 @@ aster_forge_db_migration = { workspace = true, features = ["test-support", "sqli
 aster_forge_logging = { workspace = true, features = ["test-support"] }
 # The real `DatabaseRuntimeComponent` in the shutdown-order tests.
 aster_forge_runtime = { workspace = true, features = ["db"] }
+# `UPKEEP_BATCH`, for the upkeep test's backlog of more than one call (#820).
+aster_forge_tasks = { workspace = true, features = ["test-support"] }
 aster_forge_test = { workspace = true, features = ["mysql", "postgres"] }
 # `ManualClock`, the store clock the tests set per create (#394).
 aster_forge_utils = { workspace = true, features = ["test-support"] }

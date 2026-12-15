@@ -3,8 +3,7 @@
 use std::time::Duration;
 
 use aster_forge_tasks::{
-    ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UPKEEP_BATCH, UpkeepSettings,
-    UpkeepSteps,
+    ScheduledRunOutcome, ScheduledTask, ScheduledTaskName, UpkeepSettings, UpkeepSteps,
 };
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -16,8 +15,9 @@ const NAME: ScheduledTaskName = ScheduledTaskName::new("com.astercosm.forge.auth
 
 impl ExternalStores {
     /// The external sign-in's upkeep, one scheduled task for the product's leased group: every
-    /// run deletes up to [`UPKEEP_BATCH`] expired login and pending flows. Each flow carries its
-    /// own expiry, so no retention setting applies.
+    /// run deletes the expired login and pending flows, until it catches up or the run's time
+    /// budget is spent ([`UpkeepSteps::drain`]). Each flow carries its own expiry, so no
+    /// retention setting applies.
     #[must_use]
     pub fn upkeep<R: Send + Sync + 'static>(
         &self,
@@ -31,11 +31,13 @@ impl ExternalStores {
             let stores = stores.clone();
             async move {
                 let mut steps = UpkeepSteps::default();
-                steps.record(
-                    "expired external sign-in flows",
-                    "external_flows",
-                    stores.delete_expired_flows(UPKEEP_BATCH).await,
-                );
+                steps
+                    .drain(
+                        "expired external sign-in flows",
+                        "external_flows",
+                        |limit| stores.delete_expired_flows(limit),
+                    )
+                    .await;
                 steps.outcome()
             }
             .boxed()
