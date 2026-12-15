@@ -2268,7 +2268,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Changed
 
-- **An upkeep run catches up instead of stopping at one batch (`aster_forge_tasks`,
+- **An upkeep run catches up instead of stopping at one batch (breaking, `aster_forge_tasks`,
   `aster_forge_audit`, `aster_forge_mail`, `aster_forge_auth`, #820)** — every domain's
   deleting upkeep step goes through the new `UpkeepSteps::drain`: it calls again while a call
   comes back full (10,000 rows), and stops at a short call or once the run's draining steps have
@@ -2283,7 +2283,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   pending sign-ins are two steps, and unactivated registrations count only the names they
   freed (their placeholders are reported apart), so a registration the product keeps is asked
   about once a run. `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
-  `UPKEEP_BATCH` is exported only with `test-support`.
+  `UPKEEP_BATCH` is exported only with `test-support` (no product names it).
 - **A scheduled task's body stops with its runtime (`aster_forge_tasks`, #820)** — on a shutdown
   or a lost lease, the runner drops the running body at its next await and releases the claim,
   so the next leader runs the firing again; what the body committed stays, and the stopped run
