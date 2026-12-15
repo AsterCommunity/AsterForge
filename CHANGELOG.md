@@ -2297,6 +2297,7 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   adoption: move each `fn max_attempts(&self) -> NonZeroU32 { N }` to
   `const MAX_ATTEMPTS: NonZeroU32 = N;` and read the constant where the count is shown
   (Yggdrasil's `texture_preview::MAX_ATTEMPTS` copy goes).
+
 - **An activation link lives as long as the registration window (breaking, `aster_forge_auth`,
   #827)** — an activation link has no lifetime of its own any more: it lives one registration
   window (`FlowPolicy::with_registration_window`, the policy's when the link is mailed) and never
