@@ -2535,6 +2535,22 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
     browser.check_source(&request, mode)?;` (`403` on the refusal), then
     `browser.issue(checked, issued)`.
 
+- **An external sign-in's callback hands over the source proof (breaking, `aster_forge_auth`,
+  #845)** — `ExternalSignIn::SignedIn` gains `checked: SourceChecked`, the proof
+  `BrowserSessions::issue` takes. The callback is the provider's redirect, a top-level navigation
+  from another site (`Sec-Fetch-Site: cross-site`, no `Origin`), which `check_source` refuses in
+  every mode, so since #829 a product could not set the session's cookies after an external
+  sign-in. The callback's flow is the proof instead: `begin_callback` takes it only in the browser
+  that started the sign-in (its `__Host-` binding cookie) with the `state` of that start, once.
+  Only `SignedIn` carries the proof, made once the transaction that signs the account in has
+  committed; `SignInToLink`, `VerificationRequired`, `Rejected` and errors carry none.
+  `SourceChecked` has exactly these two makers, and still no public constructor.
+  - Adoption: the callback route calls no `check_source`; match
+    `ExternalSignIn::SignedIn { first_factor, how, return_path, checked }` and pass `checked` to
+    `browser.issue(checked, issued)` once the sign-in completes (drop it when a second factor is
+    due: that step checks its own source). The mail step's confirmation and every mailed link are
+    posted by the product's page, so their routes keep `check_source`.
+
 - **A browser sign-in, refresh and sign-out hand the product the session's account (breaking,
   `aster_forge_auth`, #821)** — `IssuedSession` gains `account()` (the `AccountId`), `username()`
   and `restriction()`, as the lock that issued the session read them. The restriction is the one

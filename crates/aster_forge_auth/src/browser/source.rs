@@ -24,7 +24,10 @@ pub enum RequestSourceMode {
     /// browser's, which no other site can make send its cookies.
     OptionalWhenPresent,
     /// The request must name a trusted source: only a step of the external sign-in started from
-    /// a page of the product (a request that names no source does not start one).
+    /// a page of the product (a request that names no source does not start one). Never the
+    /// sign-in's callback: the provider's redirect names another site, which every mode refuses;
+    /// the callback that signs the account in hands over its own proof
+    /// ([`SourceChecked`](super::SourceChecked)).
     Required,
 }
 

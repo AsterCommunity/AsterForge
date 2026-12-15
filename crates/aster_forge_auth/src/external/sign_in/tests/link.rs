@@ -6,7 +6,7 @@
     reason = "test code: a panic fails the test"
 )]
 
-use crate::sessions::{SessionProof, SessionTokens, Sessions};
+use crate::sessions::{IssuedSession, SessionProof, SessionTokens, Sessions};
 use crate::sign_in::{FirstFactor, PasskeyVerification, SecondFactorInput, SignInLock};
 use crate::tokens::{JwtDomain, JwtKey, JwtLeeway, JwtVerifier, TokenLifetime, TokenLifetimes};
 use aster_forge_utils::time::ManualClock;
@@ -32,42 +32,66 @@ pub(super) async fn session_at(
     account: &Account,
     signed_in: chrono::DateTime<chrono::Utc>,
 ) -> SessionProof {
-    let clock: Arc<dyn TimeSource> = Arc::new(ManualClock::new(signed_in));
-    let ready = migrate_at(&world.db, clock.clone()).await;
-    let accounts = AccountStore::connect(&ready, ()).expect("store");
-    let tokens = SessionTokens::new(JwtVerifier::new(
-        JwtKey::hmac(KEY).expect("key"),
-        JwtDomain::new("issuer", "web").expect("domain"),
-        JwtLeeway::secs::<0>(),
-        clock,
-    ))
-    .expect("tokens");
-    let sessions = Sessions::connect(&ready, tokens).await.expect("sessions");
-    let no_second = NoSecondFactors::connect(&ready).await.expect("no mfa");
+    let kernel = Kernel::at(world, Arc::new(ManualClock::new(signed_in))).await;
     let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
-    let lifetimes = TokenLifetimes {
-        access: TokenLifetime::secs::<3600>(),
-        refresh: TokenLifetime::secs::<86_400>(),
-    };
-    let issued = with_transaction(&AuthConnection::new(&world.db), async |auth| {
-        let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
-            panic!("the account may sign in");
-        };
-        let signed_in = no_second
-            .sign_in(pending, SecondFactorInput::None)
-            .await?
-            .expect("signed in");
-        let (_, issued) = sessions.issue_in(signed_in, lifetimes).await?;
-        Ok::<_, crate::accounts::AccountStoreError>(issued)
-    })
-    .await
-    .expect("issue");
-    let live = sessions
+    let issued = kernel.issue(world, &factor).await;
+    let live = kernel
+        .sessions
         .live(&issued.into_tokens().access_token)
         .await
         .expect("live read")
         .expect("live");
     SessionProof::new(&live).expect("proof")
+}
+
+/// The session kernel over a world's database: what a product signs in and issues sessions with.
+pub(super) struct Kernel {
+    accounts: AccountStore,
+    pub(super) sessions: Sessions,
+    no_second: NoSecondFactors,
+}
+
+impl Kernel {
+    /// The kernel over `world`'s database, reading `clock`.
+    pub(super) async fn at(world: &World, clock: Arc<dyn TimeSource>) -> Self {
+        let ready = migrate_at(&world.db, clock.clone()).await;
+        let tokens = SessionTokens::new(JwtVerifier::new(
+            JwtKey::hmac(KEY).expect("key"),
+            JwtDomain::new("issuer", "web").expect("domain"),
+            JwtLeeway::secs::<0>(),
+            clock,
+        ))
+        .expect("tokens");
+        Self {
+            accounts: AccountStore::connect(&ready, ()).expect("store"),
+            sessions: Sessions::connect(&ready, tokens).await.expect("sessions"),
+            no_second: NoSecondFactors::connect(&ready).await.expect("no mfa"),
+        }
+    }
+
+    /// The session `factor` signs in to, without a second factor, as a product issues it.
+    pub(super) async fn issue(&self, world: &World, factor: &FirstFactor) -> IssuedSession {
+        let lifetimes = TokenLifetimes {
+            access: TokenLifetime::secs::<3600>(),
+            refresh: TokenLifetime::secs::<86_400>(),
+        };
+        with_transaction(&AuthConnection::new(&world.db), async |auth| {
+            let SignInLock::Pending(pending) =
+                self.accounts.lock_first_factor(auth, factor).await?
+            else {
+                panic!("the account may sign in");
+            };
+            let signed_in = self
+                .no_second
+                .sign_in(pending, SecondFactorInput::None)
+                .await?
+                .expect("signed in");
+            let (_, issued) = self.sessions.issue_in(signed_in, lifetimes).await?;
+            Ok::<_, crate::accounts::AccountStoreError>(issued)
+        })
+        .await
+        .expect("issue")
+    }
 }
 
 /// A sign-in whose provider vouches for `email`, an address an account has: its pending flow.

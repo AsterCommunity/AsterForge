@@ -140,13 +140,25 @@ impl BrowserSession {
     }
 }
 
-/// Proof that a request passed the source check ([`BrowserSessions::check_source`], or the
-/// checks [`BrowserSessions::refresh`] makes), which [`BrowserSessions::issue`] takes: a session's
-/// cookies are set only on a request whose source was checked. Made only by those checks, it is
-/// neither `Clone` nor `Copy`, and `issue` consumes it, so one check answers one issue.
+/// Proof that a request's source was checked, which [`BrowserSessions::issue`] takes: a session's
+/// cookies are set only on a request whose source was checked. It has exactly two makers:
 ///
-/// It says only that the request's source passed, in the mode the product chose
-/// ([`RequestSourceMode`]); not which credential it carried. A client that authenticates with
+/// - the source check: [`BrowserSessions::check_source`], and the checks
+///   [`BrowserSessions::refresh`] makes;
+/// - an external sign-in's callback that signs the account in: the `checked` of
+///   `ExternalSignIn::SignedIn` (feature `external`). The callback is the provider's redirect, a
+///   top-level navigation from another site (`Sec-Fetch-Site: cross-site`, no `Origin`), which the
+///   source check refuses in every mode. Its flow is the proof instead: `begin_callback` takes the
+///   callback only in the browser that started this sign-in (its `__Host-` binding cookie) with
+///   the `state` that only this start's redirect carried, and consumes the flow, once. Another
+///   site can neither read that `state` nor set that cookie, so it cannot sign a browser in
+///   through someone else's callback (on plain HTTP the cookie has no `__Host-` prefix: the
+///   deployment's choice, as for every cookie).
+///
+/// It is neither `Clone` nor `Copy`, and `issue` consumes it, so one proof answers one issue. It
+/// says only that the request's source passed, in the mode the product chose
+/// ([`RequestSourceMode`]), or that the request is the callback of a sign-in this browser started;
+/// not which credential it carried. A client that authenticates with
 /// `Authorization: Bearer` gets its new pair in the response body
 /// ([`IssuedSession::into_tokens`]), and the product sets no cookie on its paths. A forgery from
 /// another site's page always names its source and is refused; a request that names none is not a
@@ -173,6 +185,16 @@ impl BrowserSession {
 #[derive(Debug)]
 #[must_use = "pass it to `BrowserSessions::issue`"]
 pub struct SourceChecked(());
+
+impl SourceChecked {
+    /// The proof of an external sign-in's callback that signed the account in, the second maker
+    /// (see the type): only `ExternalSignIn::SignedIn` carries it, made after `begin_callback`
+    /// consumed the flow in the browser that started it.
+    #[cfg(feature = "external")]
+    pub(crate) const fn of_external_callback() -> Self {
+        Self(())
+    }
+}
 
 /// What [`BrowserSessions::refresh`] did.
 #[derive(Debug)]
@@ -291,7 +313,10 @@ impl BrowserSessions {
     /// password and passkey sign-in, the second-factor step, the first setup, a registration, an
     /// invitation's acceptance) and for a cookie session's own new pair (a password change, the
     /// access review's finish); [`RequestSourceMode::Required`] only for a step of the external
-    /// sign-in started from a page. [`Self::refresh`] checks its request itself. Until public
+    /// sign-in started from a page. [`Self::refresh`] checks its
+    /// request itself, and an external sign-in's callback (the provider's redirect, which this
+    /// check refuses) gets its proof with the answer that signs the account in
+    /// ([`SourceChecked`]). Until public
     /// origins are configured it trusts the request's own origin, so a DNS-rebinding page passes
     /// it: an unconfigured install has no rebinding defence for the steps that have no session
     /// yet (such a page holds no session's cookies).
@@ -433,7 +458,7 @@ impl BrowserSessions {
         Ok(Answered::new(answer, self.cleared()))
     }
 
-    /// The source check, the one maker of [`SourceChecked`].
+    /// The source check, one of the two makers of [`SourceChecked`].
     fn source_of(
         &self,
         request: &BrowserRequest<'_>,

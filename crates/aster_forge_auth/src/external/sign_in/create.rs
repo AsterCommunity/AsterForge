@@ -10,7 +10,7 @@ use aster_forge_validation::identity::username::Username;
 use rand::RngExt as _;
 
 use super::callback::{
-    Claims, ExternalRejection, ExternalSignIn, Pending, SignedInHow, Verdict, vouched,
+    Claims, ExternalRejection, ExternalSignIn, Pending, SignedInHow, Verdict, signed_in, vouched,
 };
 use super::policy::AccountCreation;
 use super::{ExternalFlowError, ExternalFlows, ExternalHooks};
@@ -196,11 +196,11 @@ impl<H: ExternalHooks> ExternalFlows<H> {
             | LinkOutcome::AlreadyThisAccount(_)
             | LinkOutcome::ProviderSlotTaken => return Err(Abort::IdentityTaken),
         }
-        Ok(ExternalSignIn::SignedIn {
-            first_factor: FirstFactor::established(held.account()),
-            how: SignedInHow::Created,
-            return_path: flow.return_path().to_owned(),
-        })
+        Ok(signed_in(
+            flow,
+            FirstFactor::established(held.account()),
+            SignedInHow::Created,
+        ))
     }
 }
 

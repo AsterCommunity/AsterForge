@@ -81,7 +81,10 @@ pub enum MailStepRejection {
 #[must_use]
 pub enum MailStepConfirmation {
     /// The address was free: the account was created (proven by its mailbox), linked and signed
-    /// in. Continue with the second factor as for any sign-in.
+    /// in. Continue with the second factor as for any sign-in. The product's page posts the
+    /// mailed link ([`LinkPage`](crate::flows::LinkPage)), so that request's source check
+    /// ([`BrowserSessions::check_source`](crate::browser::BrowserSessions::check_source)) gives
+    /// the proof the session's cookies take.
     SignedIn {
         /// The provider's factor, for the account as read under its lock.
         first_factor: FirstFactor,
