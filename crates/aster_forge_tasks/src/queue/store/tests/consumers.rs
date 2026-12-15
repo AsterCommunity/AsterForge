@@ -121,7 +121,7 @@ impl<const ATTEMPTS: u32> TaskHandler for Scripted<ATTEMPTS> {
     const LANE: TaskLaneName = WORK;
     const MAX_ATTEMPTS: NonZeroU32 = match NonZeroU32::new(ATTEMPTS) {
         Some(attempts) => attempts,
-        None => NonZeroU32::MIN,
+        None => panic!("a scripted kind makes at least one attempt"),
     };
     type Error = ScriptError;
 
@@ -214,18 +214,18 @@ impl<const ATTEMPTS: u32> TaskHandler for Scripted<ATTEMPTS> {
     }
 }
 
-/// A kind that keeps the default attempt count and fails every run automatically.
-struct FailsOnce {
+/// A kind that keeps the default attempt count and fails every run, automatically retryable.
+struct AlwaysFails {
     seen: Arc<Seen>,
 }
 
-impl TaskKind for FailsOnce {
+impl TaskKind for AlwaysFails {
     const KIND: TaskKindName = TaskKindName::new("fails_once");
     type Payload = ();
     type Output = ();
 }
 
-impl TaskHandler for FailsOnce {
+impl TaskHandler for AlwaysFails {
     const LANE: TaskLaneName = WORK;
     type Error = ScriptError;
 
@@ -293,6 +293,8 @@ fn consumer_with<const ATTEMPTS: u32>(
     (queue, consumers.build().expect("consumers"))
 }
 
+/// Queues `script` as the scripted kind: every `Scripted<N>` has the same kind and payload, so
+/// any consumer of them runs it.
 async fn enqueue(tasks: &Tasks, queue: &TaskQueue, script: Script) -> i64 {
     tasks.at(at(0));
     let enqueued = with_transaction(&tasks.db, async |txn| {
@@ -669,7 +671,7 @@ async fn run_due_runs_every_due_task(backend: Backend) {
 /// default fails after its first run.
 async fn max_attempts_bound_the_automatic_retries(backend: Backend) {
     assert_eq!(<Scripted<3> as TaskHandler>::MAX_ATTEMPTS.get(), 3);
-    assert_eq!(<FailsOnce as TaskHandler>::MAX_ATTEMPTS, NonZeroU32::MIN);
+    assert_eq!(<AlwaysFails as TaskHandler>::MAX_ATTEMPTS, NonZeroU32::MIN);
 
     let tasks = Tasks::open(backend).await;
     let seen = Arc::new(Seen::default());
@@ -688,7 +690,7 @@ async fn max_attempts_bound_the_automatic_retries(backend: Backend) {
     let consumers = queue
         .consumers(run_config(), Settings(4))
         .lane(WORK)
-        .handler(FailsOnce {
+        .handler(AlwaysFails {
             seen: Arc::clone(&seen),
         })
         .build()
@@ -696,7 +698,7 @@ async fn max_attempts_bound_the_automatic_retries(backend: Backend) {
     tasks.at(at(10_000_001));
     let once = with_transaction(&tasks.db, async |txn| {
         queue
-            .enqueue_in(txn, NewTask::<FailsOnce>::new("Fails once", ()))
+            .enqueue_in(txn, NewTask::<AlwaysFails>::new("Always fails", ()))
             .await
     })
     .await

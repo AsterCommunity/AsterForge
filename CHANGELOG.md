@@ -90,7 +90,9 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 - **`TaskQueue::count(&TaskFilter)` (`aster_forge_tasks`, #831)** — how many of the queue's
   tasks match a filter, one `COUNT(*)` with `list`'s filter, for an overview's counts (queued,
-  running) without reading a page. Product adoption: replace `list(&filter, 1, None).await?.total`.
+  running) without reading a page. Product adoption: replace a one-task `list` read for its
+  `total`.
+
 - **`aster_forge_middleware::browser::BrowserHeaders` (feature `browser-session`, #826)** — reads
   the request `aster_forge_auth`'s browser session transport takes from an Actix `HttpRequest`
   (`BrowserHeaders::from_actix`) or an Axum request's `Parts` (`BrowserHeaders::from_axum`): the
@@ -266,8 +268,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 - **Products implement task kinds, not the task store (`aster_forge_tasks`, feature `store`,
   #695)** — a kind is `TaskKind` (its wire name, steps, payload and output) and `TaskHandler`
-  (its lane; `run`, with `failure`, `max_attempts` and `on_finished_in` defaulted), on a value
-  holding the product's state. `TaskQueue` (one per namespace) queues in the product's
+  (its lane and `MAX_ATTEMPTS`, one by default (#830); `run`, with `failure` and
+  `on_finished_in` defaulted), on a value holding the product's state. `TaskQueue` (one per namespace) queues in the product's
   transaction (`enqueue_in`, `NewTask<K>`), ensures one live task per target (`ensure`),
   requests cancellation and retries in the product's transaction (`cancel_in`, `retry_in`),
   finds and lists tasks (`CursorPage<TaskEntry, IdCursor>`, newest first, the total read in the

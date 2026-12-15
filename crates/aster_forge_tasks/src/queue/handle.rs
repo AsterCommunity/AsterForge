@@ -81,7 +81,8 @@ pub enum RetryOutcome {
     NotFound,
 }
 
-/// Which tasks [`TaskQueue::list`] returns: all of the namespace by default.
+/// Which tasks [`TaskQueue::list`] returns and [`TaskQueue::count`] counts: all of the
+/// namespace by default.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TaskFilter<'a> {
     /// Only this kind.
