@@ -16,7 +16,7 @@ pub(crate) struct Model {
     /// The task's name.
     #[sea_orm(column_type = "String(StringLen::N(62))")]
     pub(crate) task_name: String,
-    /// `worked`, `failed` or `recovered`.
+    /// `worked`, `degraded`, `failed` or `recovered`.
     #[sea_orm(column_type = "String(StringLen::N(16))")]
     pub(crate) event: String,
     /// When the run started.
@@ -26,10 +26,10 @@ pub(crate) struct Model {
     /// What a `worked` run did.
     #[sea_orm(column_type = "String(StringLen::N(512))")]
     pub(crate) summary: Option<String>,
-    /// A `failed` run's stable code.
+    /// A `degraded` or `failed` run's stable code.
     #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub(crate) error_code: Option<String>,
-    /// A `failed` run's operator text.
+    /// A `degraded` or `failed` run's operator text.
     #[sea_orm(column_type = "String(StringLen::N(512))")]
     pub(crate) error: Option<String>,
     /// How many runs a `recovered` failure run lasted.

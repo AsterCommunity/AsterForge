@@ -21,8 +21,10 @@ use crate::{ScheduledRunEvent, ScheduledRunState};
 
 /// The stored name of a `worked` event.
 const WORKED: &str = "worked";
-/// The stored name of a `failed` event.
-const FAILED: &str = "failed";
+/// The stored name of a degraded failure: a `degraded` event, and the status's severity.
+pub(super) const DEGRADED: &str = "degraded";
+/// The stored name of a failure: a `failed` event, and the status's severity.
+pub(super) const FAILED: &str = "failed";
 /// The stored name of a `recovered` event.
 const RECOVERED: &str = "recovered";
 
@@ -30,6 +32,7 @@ const RECOVERED: &str = "recovered";
 pub(super) const fn stored_name(event: &ScheduledRunEvent) -> &'static str {
     match event {
         ScheduledRunEvent::Worked { .. } => WORKED,
+        ScheduledRunEvent::Degraded { .. } => DEGRADED,
         ScheduledRunEvent::Failed { .. } => FAILED,
         ScheduledRunEvent::Recovered { .. } => RECOVERED,
     }
@@ -55,7 +58,7 @@ pub struct ScheduledTaskStatus {
     pub last_run_at: Option<DateTime<Utc>>,
     /// What the last run that did work did.
     pub last_summary: Option<String>,
-    /// The last failure's stable code, while failing.
+    /// The last failure's stable code, while failing (its severity is in `state`).
     pub last_error_code: Option<String>,
     /// The last failure's operator text, while failing.
     pub last_error: Option<String>,
@@ -131,7 +134,7 @@ impl ScheduledTaskDbStore {
             .min(EVENT_PAGE_CEILING);
         let all = event::Entity::find()
             .filter(event::Column::Namespace.eq(namespace.as_str()))
-            .filter(event::Column::Event.is_in([WORKED, FAILED, RECOVERED]));
+            .filter(event::Column::Event.is_in([WORKED, DEGRADED, FAILED, RECOVERED]));
         let mut page = all.clone();
         if let Some(cursor) = cursor {
             page = page.filter(event::Column::Id.lt(cursor.id));
@@ -158,6 +161,10 @@ fn event_of(row: event::Model) -> Option<ScheduledTaskEvent> {
     let kind = match row.event.as_str() {
         WORKED => ScheduledRunEvent::Worked {
             summary: row.summary.unwrap_or_default(),
+        },
+        DEGRADED => ScheduledRunEvent::Degraded {
+            code: row.error_code.unwrap_or_default(),
+            text: row.error.unwrap_or_default(),
         },
         FAILED => ScheduledRunEvent::Failed {
             code: row.error_code.unwrap_or_default(),
