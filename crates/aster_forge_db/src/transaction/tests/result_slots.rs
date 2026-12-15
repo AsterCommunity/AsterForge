@@ -1,7 +1,7 @@
 //! A runner's future holds the callback's result in one slot while the transaction commits
-//! (#836), so a result that grows by `N` bytes grows every future that nests the transaction by
-//! `N`, not by a multiple of it. The attempt's other awaits that hold the result (its effects, the
-//! retry's backoff) are other suspension points, which share that space.
+//! (#836), so a result that grows by `N` bytes grows the future by `N`, not by a multiple of it:
+//! the bound is exactly one result. The attempt's await of its effects, the other one that holds
+//! the result, is another suspension point and shares that space.
 
 use super::super::{
     Attempt, TransactionEffects, TransactionOutcome, with_transaction,
@@ -13,9 +13,10 @@ use crate::retry::RetryConfig;
 use sea_orm::DatabaseConnection;
 
 /// Both results are larger than `DbError`, so their `Result`s differ by exactly the payloads'
-/// difference.
-const SMALL: usize = 1024;
-const LARGE: usize = 2048;
+/// difference, and larger than the runners' largest await that holds no result (the deadline's
+/// cancel, about 3 KiB): a second copy of a smaller result could hide in that await's space.
+const SMALL: usize = 4096;
+const LARGE: usize = 8192;
 
 struct Nothing;
 
