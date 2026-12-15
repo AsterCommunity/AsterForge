@@ -19,7 +19,7 @@ pub trait MailOutboxRetention {
     /// Deletes up to `limit` of the finished rows (sent, failed or superseded) that finished
     /// more than `retention` ago by the store's clock (`updated_at`, which the final mark sets,
     /// before its reading minus `retention`), lowest id first, and returns how many it deleted.
-    /// `limit` bounds one call: the upkeep calls again while a call comes back full
+    /// `limit` bounds one call: the upkeep calls again while a call deletes anything
     /// (`UpkeepSteps::drain`, #820). A pending, retry or processing row is never deleted, however
     /// old.
     ///
