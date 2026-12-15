@@ -225,7 +225,7 @@ pub(super) async fn retention_deletes_strictly_older_rows(backend: Backend) {
 
 /// Pages are newest first by `(created_at, id)`: rows sharing a timestamp page by id, the
 /// cursor continues exactly after the last row, filters combine, and the limit is clamped to
-/// `1..=200`.
+/// `1..=PAGE_LIMIT_MAX`.
 pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;
@@ -290,23 +290,30 @@ pub(super) async fn cursor_pages_filter_and_clamp(backend: Backend) {
         .expect("zero");
     assert_eq!(zero.items.len(), 1, "a zero limit is one");
     assert!(zero.next_cursor.is_some());
-    let many = accepted((0..201).map(|_| (request("bulk"), at(100, 0)))).await;
+    let many = accepted((0..=PAGE_LIMIT_MAX).map(|_| (request("bulk"), at(100, 0)))).await;
     store.create_many(many).await.expect("bulk");
     let capped = store
         .find_with_filters_cursor(query(500))
         .await
         .expect("cap");
-    assert_eq!(capped.items.len(), 200, "the limit is capped at 200");
-    assert_eq!(capped.limit, 200);
-    assert_eq!(capped.total, 211);
+    assert_eq!(
+        u64::try_from(capped.items.len()).expect("small"),
+        PAGE_LIMIT_MAX,
+        "the limit is capped at PAGE_LIMIT_MAX"
+    );
+    assert_eq!(capped.limit, PAGE_LIMIT_MAX);
+    assert_eq!(capped.total, PAGE_LIMIT_MAX + 11);
     assert!(capped.next_cursor.is_some());
     let one_over = store
-        .find_with_filters_cursor(query(201))
+        .find_with_filters_cursor(query(PAGE_LIMIT_MAX + 1))
         .await
         .expect("one over");
     assert_eq!(
-        (one_over.limit, one_over.items.len()),
-        (200, 200),
+        (
+            one_over.limit,
+            u64::try_from(one_over.items.len()).expect("small")
+        ),
+        (PAGE_LIMIT_MAX, PAGE_LIMIT_MAX),
         "one over the cap is the cap"
     );
     db.close().await.expect("close");

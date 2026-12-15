@@ -15,8 +15,6 @@ use super::{
     AuditLogCursor, AuditLogEntry, AuditLogOrder, AuditLogSortKey, AuditLogStore, Result, database,
 };
 
-/// The largest page [`AuditLogStore::find_with_filters_cursor`] returns.
-const LIST_LIMIT_MAX: u64 = 200;
 /// The largest page [`AuditLogStore::find_created_between`] returns.
 const SCAN_LIMIT_MAX: u64 = 1000;
 /// The range scan's order: oldest first.
@@ -70,6 +68,11 @@ impl AuditLogFilter<'_> {
     }
 }
 
+/// The largest page [`AuditLogStore::find_with_filters_cursor`] returns: a larger
+/// [`AuditLogQuery::limit`] is cut to it. A product's route clamps the client's `limit` to it too
+/// (`LimitQuery::limit_or(default, PAGE_LIMIT_MAX)`), so the two never disagree.
+pub const PAGE_LIMIT_MAX: u64 = 200;
+
 /// One page of [`AuditLogStore::find_with_filters_cursor`] in any [`AuditLogOrder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AuditLogQuery<'a> {
@@ -77,7 +80,7 @@ pub struct AuditLogQuery<'a> {
     pub filter: AuditLogFilter<'a>,
     /// The order of the rows; the default is newest first.
     pub order: AuditLogOrder,
-    /// Requested page size; a larger one than 200 is cut to it.
+    /// Requested page size; a larger one than [`PAGE_LIMIT_MAX`] is cut to it.
     pub limit: PageLimit,
     /// Where the page starts: `None` for the first page, else the previous page's
     /// [`CursorPage::next_cursor`], which must be a position in `order`.
@@ -213,7 +216,7 @@ impl AuditLogStore {
             });
         }
         let condition = query.filter.condition();
-        let limit = query.limit.at_most(LIST_LIMIT_MAX);
+        let limit = query.limit.at_most(PAGE_LIMIT_MAX);
         let count = Entity::find().filter(condition.clone());
         let page = keyset(condition, query.order, query.cursor).limit(limit.overfetch());
 

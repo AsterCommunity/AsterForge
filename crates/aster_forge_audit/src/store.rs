@@ -41,7 +41,7 @@ use entity::Entity;
 pub use entry::{AuditLogBatchError, AuditLogBatchOutcome, AuditLogCreateOutcome, AuditLogEntry};
 pub(crate) use export::ExportScan;
 pub use order::{AuditLogCursor, AuditLogOrder, AuditLogSortKey, AuditLogSortValue};
-pub use query::{AuditLogFilter, AuditLogQuery, AuditLogQueryError};
+pub use query::{AuditLogFilter, AuditLogQuery, AuditLogQueryError, PAGE_LIMIT_MAX};
 pub use truncation::AuditLogTruncation;
 
 /// The audit domain: the name of its migration set, the prefix of its migration entries
