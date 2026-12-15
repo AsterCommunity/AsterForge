@@ -59,6 +59,13 @@ no-default-features = true
 features = ["metrics-auth"]
 checks = ["test"]
 
+# The browser session's request from either framework.
+[[package.metadata.aster-forge.test]]
+name = "browser-session"
+no-default-features = true
+features = ["actix", "axum", "browser-session"]
+checks = ["test"]
+
 [[package.metadata.aster-forge.test]]
 name = "actix-axum-metrics-auth"
 no-default-features = true
@@ -90,7 +97,7 @@ name = "dependency-isolation"
 script = "scripts/test-middleware-features.sh"
 
 [package.metadata.docs.rs]
-features = ["actix", "axum", "metrics", "metrics-auth"]
+features = ["actix", "axum", "browser-session", "metrics", "metrics-auth"]
 
 [dependencies]
 # cookie 0.18 (`cookies-0_18`), not actix-web's default cookie 0.16 (RUSTSEC-2026-0594).
@@ -122,6 +129,10 @@ actix = ["dep:actix-web"]
 axum = ["dep:axum", "dep:cookie", "dep:http-body"]
 metrics = ["dep:aster_forge_metrics"]
 metrics-auth = ["actix", "dep:aster_forge_metrics", "dep:aster_forge_auth"]
+# `browser::BrowserHeaders` (#826): the request as `aster_forge_auth`'s browser session transport
+# reads it, from `actix` or `axum` (enable one of them too). Brings the account kernel
+# (`aster_forge_auth/accounts`), which the product using the transport builds anyway.
+browser-session = ["dep:aster_forge_auth", "aster_forge_auth/accounts"]
 # Runs the shared rate-limit tiers against a real Redis container (needs Docker).
 shared-rate-limit-redis-tests = ["actix", "axum", "aster_forge_cache/redis"]
 
