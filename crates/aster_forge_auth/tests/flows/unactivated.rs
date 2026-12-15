@@ -18,9 +18,7 @@ use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::activation::confirm;
-use super::registration::{
-    Answer, PASSWORD, Product, answer, find, mails_of, register_as, registered,
-};
+use super::registration::{Answer, PASSWORD, Product, answer, find, register_as, registered};
 use super::*;
 
 /// The username hold table.
@@ -806,7 +804,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
         .await
         .expect("a reset after the window does not wait for the account's lock");
     assert_eq!(
-        mails_of(world, MailFlow::PasswordReset, "alice@example.com").await,
+        super::registration::mails_of(world, MailFlow::PasswordReset, "alice@example.com").await,
         0,
         "no reset for an account awaiting its removal"
     );
