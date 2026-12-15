@@ -90,9 +90,10 @@ pub(super) async fn the_audit_upkeep_deletes_rows_past_the_retention(backend: Ba
 }
 
 /// A backlog larger than one call of the upkeep ([`UPKEEP_BATCH`]) is deleted in one run: the
-/// first call comes back full, so the run calls again until a call comes back short. On
+/// first call deletes rows, so the run calls again until a call deletes nothing. On
 /// `PostgreSQL` and `MySQL` another transaction holds the oldest row through the run: the run
-/// skips it rather than waiting, and it stays for a later run.
+/// skips it rather than waiting, it stays for a later run, and the call it ends short is no
+/// reason to stop (#824: it was).
 pub(super) async fn the_audit_upkeep_catches_up_in_one_run(backend: Backend) {
     let (database, db) = backend.open().await;
     let store = clocked(&db).await;

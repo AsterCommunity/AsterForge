@@ -56,8 +56,8 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, AuditedAccount, DeferredMailWorker, DeliveryDeadline,
-    FlowAudit, FlowMail, FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy,
-    PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
+    FlowAudit, FlowMail, FlowPolicy, FlowStores, LinkAllowances, MailFlow, MailPolicies,
+    MailPolicy, PASSWORD_RESET, PasswordSignIn, RegistrationWindow, RequestRefused, SecondFactors,
 };
 #[cfg(feature = "mfa")]
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore};
@@ -293,8 +293,7 @@ fn policy_on(password_sign_in: PasswordSignIn, origins: PublicSiteOrigins) -> Fl
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
-            allowance(&[(1, 3600)]),
-            allowance(&[(2, 86_400)]),
+            LinkAllowances::new(allowance(&[(1, 3600)]), allowance(&[(2, 86_400)])),
         )
     };
     FlowPolicy::new(
@@ -302,7 +301,7 @@ fn policy_on(password_sign_in: PasswordSignIn, origins: PublicSiteOrigins) -> Fl
         password_sign_in,
         MailPolicies {
             password_reset: mail(),
-            activation: mail(),
+            activation: LinkAllowances::new(allowance(&[(1, 3600)]), allowance(&[(2, 86_400)])),
             email_change: mail(),
         },
         #[cfg(feature = "mfa")]
@@ -866,6 +865,8 @@ async fn mysql_flows() {
 mod access_review;
 #[path = "flows/activation.rs"]
 mod activation;
+#[path = "flows/activation_lifetime.rs"]
+mod activation_lifetime;
 #[path = "flows/admin.rs"]
 mod admin;
 #[path = "flows/admin_batch.rs"]

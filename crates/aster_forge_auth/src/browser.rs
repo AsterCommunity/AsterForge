@@ -18,7 +18,7 @@
 
 use aster_forge_db::clock::WaitBound;
 
-use crate::SessionId;
+use crate::{AccountId, SessionId};
 use aster_forge_utils::url::{PublicSiteOrigins, RequestOrigin};
 
 use crate::accounts::{AccountStoreError, Result};
@@ -26,7 +26,7 @@ use crate::cookies::{
     Answered, CookieHeaders, CookieIntent, CookieKind, CookiePrefix, CookieTransport, Reach,
 };
 use crate::sessions::{IssuedSession, LiveRequest, Refresh, RefreshRefusal, Sessions};
-use crate::tokens::TokenLifetimes;
+use crate::tokens::{Restriction, TokenLifetimes};
 
 mod source;
 
@@ -103,11 +103,48 @@ pub enum BrowserAuth {
     Refused(BrowserRefusal),
 }
 
+/// A browser session Forge issued or rotated, its tokens in the answer's cookies: the session,
+/// its account's id and username, and its restriction ([`IssuedSession`]). The product answers
+/// the client from these (where to go next, its audit), with no token and no rule of its own.
+#[derive(Debug)]
+pub struct BrowserSession {
+    session: SessionId,
+    account: AccountId,
+    username: String,
+    restriction: Restriction,
+}
+
+impl BrowserSession {
+    /// The session.
+    #[must_use]
+    pub const fn session(&self) -> &SessionId {
+        &self.session
+    }
+
+    /// The session's account.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        self.account
+    }
+
+    /// The account's username, as the lock that issued the session read it.
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// The session's restriction, the one its access cookie carries.
+    #[must_use]
+    pub const fn restriction(&self) -> Restriction {
+        self.restriction
+    }
+}
+
 /// What [`BrowserSessions::refresh`] did.
 #[derive(Debug)]
 pub enum BrowserRefresh {
     /// The session's new pair, in the answer's cookies.
-    Rotated(SessionId),
+    Rotated(BrowserSession),
     /// Refused: the session's cookies are cleared, and the client signs in again.
     Refused(RefreshRefusal),
     /// A forged request: nothing changed, no cookie is touched.
@@ -119,8 +156,15 @@ pub enum BrowserRefresh {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SignOut {
     /// The session the cookies name was live, and is revoked: its refresh token is refused from
-    /// now on.
-    Revoked,
+    /// now on. Its account's id and username, as the lock that revoked the session read them (the
+    /// product's sign-out audit), whether the access cookie or, that token expired, the refresh
+    /// cookie named it.
+    Revoked {
+        /// The session's account.
+        account: AccountId,
+        /// Its username.
+        username: String,
+    },
     /// The cookies named no live session (none, already revoked, expired).
     NothingLive,
     /// A forged request: nothing revoked, no cookie is touched.
@@ -228,12 +272,13 @@ impl BrowserSessions {
     }
 
     /// The cookies of the session `issued` (a sign-in, a password change, a refresh): its access
-    /// and refresh tokens and a fresh CSRF token, each living until its token expires.
+    /// and refresh tokens and a fresh CSRF token, each living until its token expires; the answer
+    /// is the session with its account and restriction.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Clock`].
-    pub fn issue(&self, issued: IssuedSession) -> Result<Answered<SessionId>> {
+    pub fn issue(&self, issued: IssuedSession) -> Result<Answered<BrowserSession>> {
         let now = self
             .sessions
             .clock()
@@ -245,11 +290,15 @@ impl BrowserSessions {
                 u64::try_from(expires_at.saturating_sub(now)).unwrap_or(0),
             )
         };
-        let session = issued.session().clone();
-        let tokens = issued.into_tokens();
+        let (session, account, username, restriction, tokens) = issued.into_parts();
         let refresh_left = left(tokens.refresh_expires_at);
         Ok(Answered::new(
-            session,
+            BrowserSession {
+                session,
+                account,
+                username,
+                restriction,
+            },
             vec![
                 ACCESS.set(None, &tokens.access_token, left(tokens.access_expires_at)),
                 REFRESH.set(None, &tokens.refresh_token, refresh_left),
@@ -325,10 +374,12 @@ impl BrowserSessions {
                 Vec::new(),
             ));
         }
-        let answer = if self.sessions.revoke_presented(access, refresh).await? {
-            SignOut::Revoked
-        } else {
-            SignOut::NothingLive
+        let answer = match self.sessions.revoke_presented(access, refresh).await? {
+            Some(account) => SignOut::Revoked {
+                account: account.id(),
+                username: account.username().to_owned(),
+            },
+            None => SignOut::NothingLive,
         };
         Ok(Answered::new(answer, self.cleared()))
     }

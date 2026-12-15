@@ -93,6 +93,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   running) without reading a page. Product adoption: replace a one-task `list` read for its
   `total`.
 
+- **`Bounded::widen` (`aster_forge_utils`, #827)** — `Bounded<B>::widen::<C>()` reads a duration
+  setting as another whose range holds all of its own (the registration window as a link lifetime, in
+  `aster_forge_auth`): a duration into a duration only, and a narrower target does not compile,
+  as `get::<T>()` checks its integer (in a build, a test or a doctest; `cargo check` does not
+  report it).
 - **`aster_forge_middleware::browser::BrowserHeaders` (feature `browser-session`, #826)** — reads
   the request `aster_forge_auth`'s browser session transport takes from an Actix `HttpRequest`
   (`BrowserHeaders::from_actix`) or an Axum request's `Parts` (`BrowserHeaders::from_axum`): the
@@ -2292,22 +2297,35 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   adoption: move each `fn max_attempts(&self) -> NonZeroU32 { N }` to
   `const MAX_ATTEMPTS: NonZeroU32 = N;` and read the constant where the count is shown
   (Yggdrasil's `texture_preview::MAX_ATTEMPTS` copy goes).
+- **An activation link lives as long as the registration window (breaking, `aster_forge_auth`,
+  #827)** — an activation link has no lifetime of its own any more: it lives one registration
+  window (`FlowPolicy::with_registration_window`, the policy's when the link is mailed) and never
+  past the account's own window end (`Account::registration_expires_at`); an account imported
+  awaiting activation, which has no end, gets one window. A link mailed late in the window ends
+  with it, and a window change applies to the links mailed after it. The link allowances split
+  from the lifetime: `LinkAllowances::new(new_links, repeats)`, `MailPolicy::new(lifetime,
+  LinkAllowances)` (was `MailPolicy::new(lifetime, new_links, repeats)`), and
+  `MailPolicies.activation` is a `LinkAllowances` (was a `MailPolicy`). Product adoption:
+  Yggdrasil deletes its `activation_lifetime` conversion and its fallback
+  (`src/services/auth/local/flow_policy.rs`) and passes the allowances alone; every product
+  wraps the reset and email-change allowances in `LinkAllowances::new`.
 
 - **An upkeep run catches up instead of stopping at one batch (breaking, `aster_forge_tasks`,
   `aster_forge_audit`, `aster_forge_mail`, `aster_forge_auth`, #820)** — every domain's
-  deleting upkeep step goes through the new `UpkeepSteps::drain`: it calls again while a call
-  comes back full (10,000 rows), and stops at a short call or once the run's draining steps have
-  taken the run's time budget (60 seconds, the shortest upkeep interval). A short call caught
-  up, or found what is left held by another transaction (`SKIP LOCKED` still leaves it for the
-  next run; a held head of the selection ends a call short too). The budget is checked between
+  deleting upkeep step goes through the new `UpkeepSteps::drain`: it calls again (at most
+  10,000 rows a call) while a call deletes anything, and stops at a call that deletes nothing or
+  once the run's draining steps have taken the run's time budget (60 seconds, the shortest
+  upkeep interval). A call short of its limit is no sign of being caught up: the stores skip
+  rows another transaction holds (`SKIP LOCKED`, left for a later run), and one held at the head
+  of a selection ends a call short while rows past it are left. Once caught up, a step costs one
+  empty selection a run. The budget is checked between
   calls and every step makes its first call, so a run takes at most the budget, the call that
   overshoots it and one call of each later step. A step the budget ended says so in the run's
   summary, and the next run goes on; a failing call's WARN carries the rows its step deleted
   before it. Before, each step deleted at most 10,000 rows a run, so a site writing more than
   that an interval never caught up. Each table drains on its own: ended sessions and expired
   pending sign-ins are two steps, and unactivated registrations count only the names they
-  freed (their placeholders are reported apart), so a registration the product keeps is asked
-  about once a run. `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
+  freed (their placeholders are reported apart). `DELETE_BATCH` (256 rows a transaction) and `KeyOrdered` are unchanged.
   `UPKEEP_BATCH` is exported only with `test-support` (no product names it).
 - **A scheduled task's body stops with its runtime (`aster_forge_tasks`, #820)** — on a shutdown
   or a lost lease, the runner drops the running body at its next await and releases the claim,
@@ -2488,6 +2506,22 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   - Adoption: products that implement `account_recovered_in` import `ResetCredentials` from
     `aster_forge_auth::accounts::lifecycle`; products that match the lifecycle's `Event`, `Need`,
     `Hook`, `Links`, `Reason`, `Write` or `Allowances` add the new variants.
+
+- **A browser sign-in, refresh and sign-out hand the product the session's account (breaking,
+  `aster_forge_auth`, #821)** — `IssuedSession` gains `account()` (the `AccountId`), `username()`
+  and `restriction()`, as the lock that issued the session read them. The restriction is the one
+  the access token carries: on a sign-in or a carry-over it is decided from the account, and on a
+  refresh (a rotation or within the grace window) it is the session row's own.
+  `BrowserSessions::issue` answers `Answered<BrowserSession>` (was `Answered<SessionId>`), and
+  `BrowserRefresh::Rotated` carries a `BrowserSession` (was a `SessionId`), with `session()`,
+  `account()`, `username()` and `restriction()`. The product tells the client where to go next
+  and writes its audit from them, with no token and no restriction rule of its own.
+  `SignOut::Revoked { account, username }` (was `Revoked`) names the account whose session it
+  revoked, as the lock that revoked it read it, whichever cookie named the session (the access
+  cookie, or the refresh cookie once the access token expired): the product's sign-out audit.
+  - Adoption: read `answer.session()` where the `SessionId` was used; replace any
+    `Sessions::live(&access_token)` made only to learn a new pair's account or restriction with
+    `IssuedSession`'s or `BrowserSession`'s `account()`, `username()` and `restriction()`.
 
 - **Registration, the owner's email change, the email-code and provider proofs and a wrong
   activation password decide in the account lifecycle (breaking, `aster_forge_auth`, #676 part
@@ -8228,6 +8262,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **A held row no longer ends an upkeep step early (`aster_forge_tasks`, #820)** — the first
+  `UpkeepSteps::drain` (#824) stopped a step at a call that came back short of its limit. A store
+  that selects the oldest rows and skips the held ones (the audit log, the mail outbox, sessions,
+  verification links, allowance slots, scheduled task events, external flows) ends a call short
+  whenever a row at the head of its selection is held, so one held row stopped every run at its
+  first call (9,999 of 10,299 rows in the audit catch-up test on PostgreSQL and MySQL). A step now
+  goes on while a call deletes anything and stops at a call that deletes nothing, or at the time
+  budget.
 - **`MissingRequestOrigin` names both client-address middlewares (`aster_forge_middleware`,
   #826)** — its message named only Actix's `ClientAddressMiddleware`; it now names Axum's
   `client_address` too.

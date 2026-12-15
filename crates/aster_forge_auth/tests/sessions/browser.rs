@@ -6,7 +6,8 @@
 use std::sync::LazyLock;
 
 use aster_forge_auth::browser::{
-    BrowserAuth, BrowserRefresh, BrowserRefusal, BrowserRequest, BrowserSessions, SignOut,
+    BrowserAuth, BrowserRefresh, BrowserRefusal, BrowserRequest, BrowserSession, BrowserSessions,
+    SignOut,
 };
 use aster_forge_auth::cookies::{CookieIntent, CookiePrefix, CookieTransport};
 use aster_forge_auth::sessions::{Refresh, RefreshRefusal};
@@ -334,6 +335,110 @@ pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
     close(database, db).await;
 }
 
+/// A browser sign-in and refresh hand the product the session's account and restriction (#821),
+/// the restriction being the one its access token carries, for each restriction: none, a password
+/// change due (both from the sign-in), and the access review a reset made due (set on the session
+/// row only: this store test has no flows; `tests/flows/access_review.rs` issues one by a reset).
+/// A refresh answers them on a rotation and within the grace window alike, from the session row,
+/// never from the account: henry's account gets a password change due after the sign-in and his
+/// session stays unrestricted, julia's account has no review due and her session stays reviewed.
+pub(super) async fn the_browser_answers_carry_the_account_and_restriction(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let browser = browser_at(&db, T0).await;
+    for (username, restriction) in [
+        ("henry", Restriction::None),
+        ("irene", Restriction::MustChangePassword),
+        ("julia", Restriction::ReviewAccess),
+    ] {
+        let account = create_with(&db, &store, username, &format!("{username}@example.com"))
+            .await
+            .account();
+        let change_due = format!(
+            "UPDATE {TABLE} SET must_change_password = TRUE WHERE id = {}",
+            account.id().get()
+        );
+        if restriction == Restriction::MustChangePassword {
+            execute(&db, &change_due).await;
+        }
+        let issued = issued_session(&db, &account, T0).await;
+        if restriction == Restriction::ReviewAccess {
+            // Only a reset's sign-in opens a reviewed session (the flows' test issues one): this
+            // passkey sign-in issued an unrestricted one, so its answer is not julia's case; the
+            // review goes on the session row, and the refreshes answer it below.
+            execute(
+                &db,
+                &format!(
+                    "UPDATE aster_forge_auth_sessions SET restriction = 'review_access', \
+                     opened_by_reset = TRUE WHERE id = '{}'",
+                    issued.session().as_str()
+                ),
+            )
+            .await;
+        } else {
+            assert_eq!(issued.account(), account.id(), "{username}");
+            assert_eq!(issued.username(), username);
+            assert_eq!(issued.restriction(), restriction, "{username}");
+        }
+        if restriction == Restriction::None {
+            // The account changes after the sign-in; the session keeps its own restriction.
+            execute(&db, &change_due).await;
+        }
+        let signed_in = browser.issue(issued).expect("cookies");
+        if restriction != Restriction::ReviewAccess {
+            carries(
+                &db,
+                &signed_in.answer,
+                &signed_in.cookies,
+                &account,
+                restriction,
+            )
+            .await;
+        }
+        // A rotation, then the same cookies again within the grace window.
+        let header = cookie_header(Scheme::Https, &signed_in.cookies);
+        let token = value_of(&header, "__Host-aster-forge-csrf");
+        for refresh in ["rotation", "grace"] {
+            let refreshed = browser
+                .refresh(
+                    &request("POST", &[header.as_str()], Some(OWN), Some(token), None),
+                    LIFETIMES,
+                )
+                .await
+                .expect("refresh");
+            let BrowserRefresh::Rotated(session) = &refreshed.answer else {
+                panic!("{username} {refresh}: {:?}", refreshed.answer);
+            };
+            carries(&db, session, &refreshed.cookies, &account, restriction).await;
+        }
+    }
+    close(database, db).await;
+}
+
+/// `session` (a browser sign-in's or rotation's answer) names `account` and `restriction`, and
+/// the live session of its access cookie (in `cookies`) reads the same: the answer is the
+/// token's, no second rule.
+async fn carries(
+    db: &DatabaseConnection,
+    session: &BrowserSession,
+    cookies: &[CookieIntent],
+    account: &Account,
+    restriction: Restriction,
+) {
+    assert_eq!(session.account(), account.id());
+    assert_eq!(session.username(), account.username());
+    assert_eq!(session.restriction(), restriction);
+    let header = cookie_header(Scheme::Https, cookies);
+    let live = sessions_at(db, T0)
+        .await
+        .live(value_of(&header, "__Host-aster-forge-access"))
+        .await
+        .expect("live read")
+        .expect("live");
+    assert_eq!(live.session(), session.session());
+    assert_eq!(live.account().id(), account.id());
+    assert_eq!(live.restriction(), restriction);
+}
+
 /// `header` without the cookie named `name`: what a browser sends once that cookie expired.
 fn header_without(header: &str, name: &str) -> String {
     header
@@ -368,7 +473,21 @@ async fn revoked(db: &DatabaseConnection) -> i64 {
     .expect("a count")
 }
 
-/// Sign-out once the access token expired revokes the session the refresh cookie names (#732).
+/// `answer` revoked a session of `account`, and names it (#821: the product's sign-out audit).
+fn revoked_for(answer: &SignOut, account: &Account) {
+    let SignOut::Revoked {
+        account: revoked,
+        username,
+    } = answer
+    else {
+        panic!("revoked: {answer:?}");
+    };
+    assert_eq!(*revoked, account.id());
+    assert_eq!(username, account.username());
+}
+
+/// Sign-out once the access token expired revokes the session the refresh cookie names (#732),
+/// and answers its account.
 /// The browser dropped the access cookie with its `Max-Age`, so the request carries the refresh
 /// and CSRF cookies only, and still passes the source and double-submit checks first: a forged one
 /// revokes nothing and touches no cookie. Signed out, the cookies are cleared and the refresh
@@ -407,7 +526,7 @@ pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backe
         .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))
         .await
         .expect("sign out");
-    assert_eq!(signed_out.answer, SignOut::Revoked);
+    revoked_for(&signed_out.answer, &alice);
     assert_eq!(signed_out.cookies, later.cleared());
     assert!(
         !refreshable(&db, refresh_token, T0 + 61).await,
@@ -423,7 +542,7 @@ pub(super) async fn sign_out_revokes_with_an_expired_access_token(backend: Backe
 }
 
 /// While the access token lives, sign-out revokes the session it names, from the access and CSRF
-/// cookies alone.
+/// cookies alone, and answers its account.
 pub(super) async fn sign_out_revokes_the_live_access_cookies_session(backend: Backend) {
     let (database, db, store, _clock) = open(backend).await;
     let alice = alice(&db, &store).await;
@@ -438,7 +557,7 @@ pub(super) async fn sign_out_revokes_the_live_access_cookies_session(backend: Ba
         .sign_out(&request("POST", &headers, Some(OWN), Some(token), None))
         .await
         .expect("sign out");
-    assert_eq!(signed_out.answer, SignOut::Revoked);
+    revoked_for(&signed_out.answer, &alice);
     assert_eq!(signed_out.cookies, browser.cleared());
     assert!(
         !refreshable(&db, refresh_token, T0).await,

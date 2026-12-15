@@ -73,8 +73,8 @@ impl<H: AccountHooks> AccountFlows<H> {
                         flows.inner.cooldowns.delete_expired(limit)
                     })
                     .await;
-                // A call is full by the holds it freed, the count its limit bounds: a page of
-                // accounts the product keeps is not full, so each is asked about once a run.
+                // A call counts the holds it freed, the count its limit bounds; an account the
+                // product keeps frees none, so a run ends at the first call that frees nothing.
                 // Placeholders (rows that hold nothing) are reported on their own.
                 let placeholders = AtomicU64::new(0);
                 let (counted, unactivated) = (&placeholders, &flows);

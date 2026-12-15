@@ -258,30 +258,37 @@ fn a_run_of_steps_reports_its_first_failure_or_what_it_deleted() {
 /// limit, and counts its calls.
 struct Backlog {
     left: u64,
+    /// Rows another transaction holds at the head of every selection: a store selects them and
+    /// skips them, so each call deletes that many fewer than its limit.
+    held: u64,
     calls: u32,
 }
 
 impl Backlog {
     fn new(left: u64) -> Self {
-        Self { left, calls: 0 }
+        Self {
+            left,
+            held: 0,
+            calls: 0,
+        }
     }
 
-    /// One call: up to `limit` rows.
+    /// One call: up to `limit` rows, less the held ones its selection meets.
     fn delete(&mut self, limit: NonZeroU32) -> u64 {
         self.calls = self.calls.saturating_add(1);
-        let deleted = self.left.min(u64::from(limit.get()));
+        let reachable = u64::from(limit.get()).saturating_sub(self.held);
+        let deleted = self.left.min(reachable);
         self.left = self.left.saturating_sub(deleted);
         deleted
     }
 }
 
 /// A backlog larger than one call is cleared in one run: the step calls again while a call
-/// comes back full, and stops at the first short one (or an empty one, when the backlog is a
-/// multiple of the limit).
+/// deletes anything, and stops at the first call that deletes nothing.
 #[tokio::test(start_paused = true)]
 async fn a_draining_step_clears_a_backlog_larger_than_one_call() {
     let batch = u64::from(UPKEEP_BATCH.get());
-    for (backlog, calls) in [(2 * batch + 5, 3), (2 * batch, 3), (5, 1), (0, 1)] {
+    for (backlog, calls) in [(2 * batch + 5, 4), (2 * batch, 3), (5, 2), (0, 1)] {
         let mut rows = Backlog::new(backlog);
         let mut steps = UpkeepSteps::default();
         steps
@@ -300,6 +307,30 @@ async fn a_draining_step_clears_a_backlog_larger_than_one_call() {
         };
         assert_eq!(steps.outcome(), expected, "{backlog}");
     }
+}
+
+/// A held row at the head of every selection ends each call one short of its limit (#824): the
+/// step goes on, since a short call is no sign of being caught up, and clears everything the held
+/// row does not hide; the held row waits for a later run.
+#[tokio::test(start_paused = true)]
+async fn a_held_head_does_not_end_the_step() {
+    let batch = u64::from(UPKEEP_BATCH.get());
+    let mut rows = Backlog::new(batch + 300);
+    rows.held = 1;
+    let mut steps = UpkeepSteps::default();
+    steps
+        .drain("audit log rows", "audit", |limit| {
+            std::future::ready(Ok::<_, StepFailed>(rows.delete(limit)))
+        })
+        .await;
+    assert_eq!(rows.left, 0, "every reachable row is deleted");
+    assert_eq!(rows.calls, 3, "one short call, the rest, then an empty one");
+    assert_eq!(
+        steps.outcome(),
+        ScheduledRunOutcome::Worked {
+            summary: format!("deleted {} audit log rows", batch + 300)
+        }
+    );
 }
 
 /// The run's time budget ends a step that is still behind after the call that spends it, and the

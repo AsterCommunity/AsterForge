@@ -259,11 +259,20 @@ impl Sessions {
     }
 }
 
-/// A new session: its `sid`, for the product's extras row, and its tokens.
+/// A new or rotated session: its `sid`, for the product's extras row, its account's id and
+/// username, its restriction, and its tokens.
+///
+/// The account is the one the lock that issued the session held, and the restriction the one its
+/// access token carries: a sign-in's and a carry-over's are decided from the account then, a
+/// refresh's is the session row's own (a session keeps its restriction). The product reads them
+/// here and never derives a restriction itself.
 #[derive(Debug)]
 #[must_use = "hand the tokens to the client"]
 pub struct IssuedSession {
     session: SessionId,
+    account: AccountId,
+    username: String,
+    restriction: Restriction,
     tokens: AuthTokenPair,
 }
 
@@ -274,10 +283,57 @@ impl IssuedSession {
         &self.session
     }
 
+    /// The session's account.
+    #[must_use]
+    pub const fn account(&self) -> AccountId {
+        self.account
+    }
+
+    /// The account's username, as the lock that issued the session read it.
+    #[must_use]
+    pub fn username(&self) -> &str {
+        &self.username
+    }
+
+    /// The session's restriction, the one its access token carries.
+    #[must_use]
+    pub const fn restriction(&self) -> Restriction {
+        self.restriction
+    }
+
     /// Its tokens.
     #[must_use]
     pub fn into_tokens(self) -> AuthTokenPair {
         self.tokens
+    }
+
+    /// The session `session` of `account` (as the issuing lock read it), with `restriction`, the
+    /// one `tokens` carry.
+    pub(crate) fn new(
+        session: SessionId,
+        account: &Account,
+        restriction: Restriction,
+        tokens: AuthTokenPair,
+    ) -> Self {
+        Self {
+            session,
+            account: account.id(),
+            username: account.username().to_owned(),
+            restriction,
+            tokens,
+        }
+    }
+
+    /// Its parts, for a transport that hands the tokens to the client and the rest to the
+    /// product: the session, the account's id and username, the restriction, the tokens.
+    pub(crate) fn into_parts(self) -> (SessionId, AccountId, String, Restriction, AuthTokenPair) {
+        (
+            self.session,
+            self.account,
+            self.username,
+            self.restriction,
+            self.tokens,
+        )
     }
 }
 
@@ -453,7 +509,8 @@ impl Sessions {
             restriction = rows::restriction_name(restriction),
             "session issued"
         );
-        Ok((held, IssuedSession { session, tokens }))
+        let issued = IssuedSession::new(session, account, restriction, tokens);
+        Ok((held, issued))
     }
 
     /// The live session of `access_token`: the token verified as an access token, then its session
