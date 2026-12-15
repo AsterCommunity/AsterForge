@@ -303,18 +303,30 @@ pub(super) async fn a_refresh_reads_only_the_cookie(backend: Backend) {
     let token = value_of(&header, "__Host-aster-forge-csrf");
     let headers = [header.as_str()];
 
-    let forged = browser
-        .refresh(&request("POST", &headers, Some(OWN), None, None), LIFETIMES)
-        .await
-        .expect("refresh");
-    assert!(matches!(
-        forged.answer,
-        BrowserRefresh::Rejected(BrowserRefusal::CsrfMissing)
-    ));
-    assert!(
-        forged.cookies.is_empty(),
-        "a forged request touches no cookie"
-    );
+    for (origin, csrf, refused) in [
+        (Some(OWN), None, BrowserRefusal::CsrfMissing),
+        // Another site's page, the double-submit token in hand: the source check refuses it,
+        // so the refresh makes no proof and sets no cookie (#829).
+        (
+            Some("https://attacker.example"),
+            Some(token),
+            BrowserRefusal::UntrustedSource,
+        ),
+    ] {
+        let forged = browser
+            .refresh(&request("POST", &headers, origin, csrf, None), LIFETIMES)
+            .await
+            .expect("refresh");
+        assert!(
+            matches!(forged.answer, BrowserRefresh::Rejected(why) if why == refused),
+            "{:?}",
+            forged.answer
+        );
+        assert!(
+            forged.cookies.is_empty(),
+            "a forged request touches no cookie"
+        );
+    }
 
     let rotated = browser
         .refresh(
@@ -454,10 +466,11 @@ async fn carries(
     assert_eq!(live.restriction(), restriction);
 }
 
-/// The source check is the only way to a session's cookies (#829): a request from another site,
-/// or one that names no source where one is required, is refused, and no proof means no
-/// `issue`; the product's own page passes in both modes, and a request that names no source
-/// passes where none is required (it is not a browser's).
+/// The source check that makes the proof `issue` takes (#829): in both modes a request from
+/// another site (its `Origin`, or a cross-site `Sec-Fetch-Site`) is refused with no proof, and
+/// the product's own page passes; a request that names no source passes where none is required
+/// (it is not a browser's) and is refused where one is. That `issue` needs the proof is the
+/// compiler's (the `compile_fail` doctests on `SourceChecked`).
 pub(super) async fn the_cookies_need_a_checked_source(backend: Backend) {
     let (database, db, _store, _clock) = open(backend).await;
     let browser = browser_at(&db, T0).await;
@@ -474,6 +487,16 @@ pub(super) async fn the_cookies_need_a_checked_source(backend: Backend) {
             "{mode:?}"
         );
         assert!(check(Some(OWN), mode).is_ok(), "{mode:?}");
+        // Sec-Fetch-Site of another site, which a browser sets on every request.
+        let cross_site = BrowserRequest {
+            sec_fetch_site: Some("cross-site"),
+            ..request("POST", &[], None, None, None)
+        };
+        assert_eq!(
+            browser.check_source(&cross_site, mode).err(),
+            Some(BrowserRefusal::UntrustedSource),
+            "{mode:?}"
+        );
     }
     assert!(
         check(None, RequestSourceMode::OptionalWhenPresent).is_ok(),
@@ -483,16 +506,6 @@ pub(super) async fn the_cookies_need_a_checked_source(backend: Backend) {
         check(None, RequestSourceMode::Required).err(),
         Some(BrowserRefusal::UntrustedSource),
         "a page's external step names its source"
-    );
-    // Sec-Fetch-Site of another site, the header a browser sets on every request.
-    let cross_site = BrowserRequest {
-        sec_fetch_site: Some("cross-site"),
-        ..request("POST", &[], None, None, None)
-    };
-    assert!(
-        browser
-            .check_source(&cross_site, RequestSourceMode::OptionalWhenPresent)
-            .is_err()
     );
     close(database, db).await;
 }

@@ -19,7 +19,8 @@ use crate::{AuthConnection, AuthTxn};
 pub enum AccessReviewFinish {
     /// The review is finished: this session goes on at a new session version with this new pair
     /// (the old one no longer works, its refresh token included), restricted only by a password
-    /// change still due; every other session of the account ended. Hand the pair to the client.
+    /// change still due; every other session of the account ended. Hand the pair to the client:
+    /// a browser's cookies through `BrowserSessions::issue`, a Bearer client's in the body.
     Finished(IssuedSession),
     /// No review is due (finished before, or never made due): nothing was written, and the
     /// session goes on with the pair it has.

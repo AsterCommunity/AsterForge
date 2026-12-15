@@ -157,7 +157,7 @@ impl BrowserSession {
 /// ```
 ///
 /// ```compile_fail,E0599
-/// fn twice(checked: aster_forge_auth::browser::SourceChecked) {
+/// fn cloned(checked: aster_forge_auth::browser::SourceChecked) {
 ///     let _ = checked.clone();
 /// }
 /// ```
@@ -293,7 +293,8 @@ impl BrowserSessions {
     /// access review's finish); [`RequestSourceMode::Required`] only for a step of the external
     /// sign-in started from a page. [`Self::refresh`] checks its request itself. Until public
     /// origins are configured it trusts the request's own origin, so a DNS-rebinding page passes
-    /// it: an unconfigured install has no rebinding defence for these steps.
+    /// it: an unconfigured install has no rebinding defence for the steps that have no session
+    /// yet (such a page holds no session's cookies).
     ///
     /// # Errors
     ///
@@ -314,12 +315,16 @@ impl BrowserSessions {
     /// # Errors
     ///
     /// [`AccountStoreError::Clock`].
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the proof is consumed: one source check answers one issue"
+    )]
     pub fn issue(
         &self,
-        // Taken by value: one source check answers one issue.
-        _checked: SourceChecked,
+        checked: SourceChecked,
         issued: IssuedSession,
     ) -> Result<Answered<BrowserSession>> {
+        let SourceChecked(()) = checked;
         let now = self
             .sessions
             .clock()

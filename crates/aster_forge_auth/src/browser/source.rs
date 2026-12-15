@@ -92,8 +92,8 @@ pub(crate) fn check_token(cookie: Option<&str>, header: Option<&str>) -> Result<
 /// install), the request's own origin (`request`, resolved by the client-address middleware from
 /// the connection or a trusted proxy, never from a header a page can set). That fallback compares
 /// with a `Host` the client chose: a session's cookies are the real host's, so a DNS-rebinding page
-/// forges no session request, but until origins are configured it passes the check of a
-/// session-less step (a sign-in form, an external sign-in step).
+/// forges no session request, but until origins are configured it passes the check of a step
+/// that has no session yet (a sign-in, an external sign-in step).
 pub(crate) fn check_source(
     headers: SourceHeaders<'_>,
     request: &RequestOrigin,

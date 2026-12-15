@@ -23,7 +23,8 @@ use crate::{AuthConnection, AuthTxn};
 #[must_use]
 pub enum PasswordChange {
     /// The password is changed, every other session ended, and this session goes on at the new
-    /// session version with this new pair (the old one no longer works): hand it to the client.
+    /// session version with this new pair (the old one no longer works): hand it to the client,
+    /// a browser's cookies through `BrowserSessions::issue`, a Bearer client's in the body.
     Changed(IssuedSession),
     /// The current password is not the account's (counted by the sign-in backoff). Nothing was
     /// written.
