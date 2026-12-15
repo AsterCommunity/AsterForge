@@ -467,7 +467,7 @@ impl<H: AccountHooks> Inner<H> {
         let cooling = held.into_held().advance::<Cooldown>();
         let opens = Opens {
             own,
-            allowance: mail.allowance(&plan),
+            allowance: mail.allowances.allowance(&plan),
         };
         let address_open = match self
             .take_allowances_in(cooling.auth(), &subject, address, &opens)
@@ -482,7 +482,7 @@ impl<H: AccountHooks> Inner<H> {
         let account = linking.account().clone();
         let link = self
             .tokens
-            .mail_link_in(linking.auth(), plan, mail.lifetime())
+            .mail_link_in(linking.auth(), plan, mail.lifetime)
             .await?;
         let key = fresh_key(MailFlow::EmailChange.as_str())?;
         // One allowance slot of the address, whichever mail it gets: a free address the link,

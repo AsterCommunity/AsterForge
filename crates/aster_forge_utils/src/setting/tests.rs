@@ -212,3 +212,18 @@ fn a_value_deserializes_only_inside_its_range() {
     assert!(serde_json::from_str::<NarrowValue>("\"5\"").is_err());
     assert!(serde_json::from_str::<NarrowValue>("-1").is_err());
 }
+
+/// A duration widens into a duration setting whose range holds its own, unchanged.
+#[test]
+fn a_duration_widens_into_a_wider_range() {
+    enum Fortnight {}
+    impl Bounds for Fortnight {
+        const MIN: u64 = 0;
+        const MAX: u64 = 14 * 86_400;
+        const NAME: &'static str = "test fortnight (seconds)";
+    }
+    impl DurationBounds for Fortnight {}
+    let seconds: Bounded<Seconds> = "7".parse().expect("seconds");
+    let wider: Bounded<Fortnight> = seconds.widen();
+    assert_eq!(wider.as_secs(), 7);
+}

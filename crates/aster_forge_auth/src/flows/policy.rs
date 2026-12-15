@@ -6,6 +6,7 @@ use aster_forge_validation::identity::username::UsernamePolicy;
 
 use super::MailFlow;
 use super::error::NoOrigin;
+use crate::accounts::Account;
 use crate::shared::setting::{DeliveryDeadline, RegistrationWindow};
 #[cfg(feature = "mfa")]
 use crate::verification::CodePolicy;
@@ -69,29 +70,20 @@ impl EmailCodePolicy {
     }
 }
 
-/// One flow's mail: the links' lifetime, and the allowance of a new link and of the live link
-/// mailed again (the design's "4 new links an hour, 4 repeats a day", both after "one a minute").
+/// How often a flow mails its links: the allowance of a new link and of the live link mailed
+/// again (the design's "4 new links an hour, 4 repeats a day", both after "one a minute").
 /// Built from configuration, so a bad one refuses the start-up.
 #[derive(Clone, Debug)]
-pub struct MailPolicy {
-    lifetime: Lifetime,
+pub struct LinkAllowances {
     new_links: Allowance,
     repeats: Allowance,
 }
 
-impl MailPolicy {
-    /// Links of `lifetime`; a new one within `new_links`, the live one again within `repeats`.
+impl LinkAllowances {
+    /// A new link within `new_links`, the live one again within `repeats`.
     #[must_use]
-    pub const fn new(lifetime: Lifetime, new_links: Allowance, repeats: Allowance) -> Self {
-        Self {
-            lifetime,
-            new_links,
-            repeats,
-        }
-    }
-
-    pub(super) const fn lifetime(&self) -> Lifetime {
-        self.lifetime
+    pub const fn new(new_links: Allowance, repeats: Allowance) -> Self {
+        Self { new_links, repeats }
     }
 
     /// The allowance `plan` takes: the repeats' for the live link again, else the new links'.
@@ -103,13 +95,49 @@ impl MailPolicy {
     }
 }
 
+/// One flow's mail: the links' lifetime and their [`LinkAllowances`].
+#[derive(Clone, Debug)]
+pub struct MailPolicy {
+    lifetime: Lifetime,
+    allowances: LinkAllowances,
+}
+
+impl MailPolicy {
+    /// Links of `lifetime`, mailed within `allowances`.
+    #[must_use]
+    pub const fn new(lifetime: Lifetime, allowances: LinkAllowances) -> Self {
+        Self {
+            lifetime,
+            allowances,
+        }
+    }
+
+    /// Its links, as a flow mails them.
+    const fn link(&self) -> FlowLink<'_> {
+        FlowLink {
+            lifetime: self.lifetime,
+            allowances: &self.allowances,
+        }
+    }
+}
+
+/// The link a flow mails an account: how long it lives, and the allowances it is mailed within.
+pub(super) struct FlowLink<'p> {
+    pub(super) lifetime: Lifetime,
+    pub(super) allowances: &'p LinkAllowances,
+}
+
 /// The mail of the three link flows, each named, so no two can be swapped.
 #[derive(Clone, Debug)]
 pub struct MailPolicies {
     /// Password reset links.
     pub password_reset: MailPolicy,
-    /// Activation links.
-    pub activation: MailPolicy,
+    /// How often activation links are mailed. An activation link has no lifetime of its own: it
+    /// lives one registration window ([`FlowPolicy::with_registration_window`], the policy's when
+    /// it is mailed) and never past the account's own window end
+    /// ([`registration_expires_at`](crate::accounts::Account::registration_expires_at)), after
+    /// which the account is removed.
+    pub activation: LinkAllowances,
     /// Email-change links. Its allowances count for the account and for the new address each;
     /// the address's slot is taken whether it gets the link (free) or its owner the notice
     /// (another account's), so both write alike.
@@ -132,8 +160,9 @@ pub enum PasswordSignIn {
 /// public origins mailed links point at. Change
 /// it at run time with [`super::AccountFlows::set_policy`]: every part applies from the next
 /// request (a registration, a delivery) on, while what was stored when a link was issued or an
-/// account registered (the link's expiry, [`registration_expires_at`]) stays as it was, and so
-/// does the public origin a queued mail took at its request.
+/// account registered stays as it was: an account's [`registration_expires_at`], and a link's
+/// expiry, which a later mailing of the same link may only shorten (never extend); so does the
+/// public origin a queued mail took at its request.
 ///
 /// [`registration_expires_at`]: crate::accounts::Account::registration_expires_at
 #[derive(Clone, Debug)]
@@ -202,8 +231,10 @@ impl FlowPolicy {
     /// This policy with another registration window ([`DEFAULT_REGISTRATION_WINDOW`]
     /// otherwise): how long an account a registration creates awaiting activation waits for it
     /// (`AccountFlows::delete_unactivated` removes it after), and how long the name of a
-    /// registration with a taken address is held. A registration takes the window of the policy
-    /// at its moment; a later change leaves the end it was given.
+    /// registration with a taken address is held, and how long an activation link lives (never
+    /// past its account's own end). A registration takes the window of the policy at its moment;
+    /// a later change leaves the end it was given, and applies to the activation links mailed
+    /// after it.
     #[must_use]
     pub fn with_registration_window(mut self, window: RegistrationWindow) -> Self {
         self.registration_window = window;
@@ -271,12 +302,22 @@ impl FlowPolicy {
         self.password_sign_in
     }
 
-    /// The link policy of `flow`; `None` for the notice, which mails no link.
-    pub(super) const fn mail(&self, flow: MailFlow) -> Option<&MailPolicy> {
+    /// The link `flow` mails `account`; `None` for the notice, which mails no link.
+    pub(super) fn link(&self, flow: MailFlow, account: &Account) -> Option<FlowLink<'_>> {
         match flow {
-            MailFlow::PasswordReset => Some(&self.mails.password_reset),
-            MailFlow::Activation => Some(&self.mails.activation),
-            MailFlow::EmailChange => Some(&self.mails.email_change),
+            MailFlow::PasswordReset => Some(self.mails.password_reset.link()),
+            MailFlow::EmailChange => Some(self.email_change()),
+            MailFlow::Activation => {
+                let lifetime = Lifetime::new(self.registration_window.widen());
+                Some(FlowLink {
+                    lifetime: match account.registration_expires_at() {
+                        Some(window_ends) => lifetime.not_after(window_ends),
+                        // An account imported awaiting activation has no window of its own.
+                        None => lifetime,
+                    },
+                    allowances: &self.mails.activation,
+                })
+            }
             MailFlow::AddressTaken => None,
         }
     }
@@ -286,8 +327,9 @@ impl FlowPolicy {
         &self.email_codes
     }
 
-    pub(super) const fn email_change(&self) -> &MailPolicy {
-        &self.mails.email_change
+    /// The email change's link (its own flow, which mails in the request's transaction).
+    pub(super) const fn email_change(&self) -> FlowLink<'_> {
+        self.mails.email_change.link()
     }
 
     pub(super) const fn address_taken_notices(&self) -> &Allowance {

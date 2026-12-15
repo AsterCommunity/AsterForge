@@ -446,8 +446,7 @@ pub(super) fn generous_policy() -> FlowPolicy {
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
-            allowance(&[(10, 3600)]),
-            allowance(&[(10, 86_400)]),
+            LinkAllowances::new(allowance(&[(10, 3600)]), allowance(&[(10, 86_400)])),
         )
     };
     FlowPolicy::new(
@@ -455,7 +454,7 @@ pub(super) fn generous_policy() -> FlowPolicy {
         PasswordSignIn::Enabled,
         MailPolicies {
             password_reset: mail(),
-            activation: mail(),
+            activation: LinkAllowances::new(allowance(&[(10, 3600)]), allowance(&[(10, 86_400)])),
             email_change: mail(),
         },
         #[cfg(feature = "mfa")]

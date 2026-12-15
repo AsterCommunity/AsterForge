@@ -18,9 +18,7 @@ use aster_forge_db::testing::interleave::Scenario;
 use aster_forge_validation::email::NormalizedEmail;
 
 use super::activation::confirm;
-use super::registration::{
-    Answer, PASSWORD, Product, answer, find, mails_of, register_as, registered,
-};
+use super::registration::{Answer, PASSWORD, Product, answer, find, register_as, registered};
 use super::*;
 
 /// The username hold table.
@@ -107,99 +105,6 @@ pub(super) async fn an_unactivated_account_is_removed_after_its_window(backend: 
             "{name} registered again"
         );
     }
-    world.db.close().await.expect("close");
-    database.cleanup().await;
-}
-
-/// An activation link ends with the registration window: one mailed again later is capped at the
-/// window's end, the link no longer activates once it passed, and no link is mailed after it.
-pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
-    let (database, db) = backend.open().await;
-    let world = world(db).await;
-    registered(&world, "alice").await;
-    world.clock.set(at(T0 + 2000));
-    // A policy whose allowance takes a second new link within the hour.
-    let links = || {
-        MailPolicy::new(
-            Lifetime::new(TokenTtl::secs::<3600>()),
-            allowance(&[(4, 3600)]),
-            allowance(&[(4, 86_400)]),
-        )
-    };
-    let (resending, worker) = world.flows_with(FlowPolicy::new(
-        UsernamePolicy::ASCII_4_TO_16,
-        PasswordSignIn::Enabled,
-        MailPolicies {
-            password_reset: links(),
-            activation: links(),
-            email_change: links(),
-        },
-        #[cfg(feature = "mfa")]
-        email_codes(),
-        allowance(&[(1, 3600), (3, 86_400)]),
-        super::product_hooks::origins(),
-    ));
-    let running = start(worker);
-    resending
-        .request_activation("alice", &REQUEST, "request")
-        .expect("queued");
-    running.drain().await;
-    let resent = world
-        .mails()
-        .await
-        .into_iter()
-        .rev()
-        .find(|sent| sent.flow == MailFlow::Activation)
-        .expect("a mail");
-    assert!(
-        !resent.repeat,
-        "a new link: less than half the old one was left"
-    );
-    assert_eq!(
-        resent.expires_at,
-        Some(at(T0 + 3600)),
-        "capped at the window's end, not an hour from now"
-    );
-    world.clock.set(at(T0 + 3600));
-    let (flows, _worker) = world.flows();
-    assert!(
-        matches!(
-            confirm(&flows, &resent.link, PASSWORD).await,
-            Activation::LinkNotValid
-        ),
-        "the link ended with the window"
-    );
-    let mailed = mails_of(&world, MailFlow::Activation, "alice@example.com").await;
-    let profile_locks = world.hooks.0.profile_locks.load(Ordering::SeqCst);
-    // The resend policy's allowance takes another new link: only the window refuses it.
-    let (resending, worker) = world.flows_with(FlowPolicy::new(
-        UsernamePolicy::ASCII_4_TO_16,
-        PasswordSignIn::Enabled,
-        MailPolicies {
-            password_reset: links(),
-            activation: links(),
-            email_change: links(),
-        },
-        #[cfg(feature = "mfa")]
-        email_codes(),
-        allowance(&[(1, 3600), (3, 86_400)]),
-        super::product_hooks::origins(),
-    ));
-    let running = start(worker);
-    resending
-        .request_activation("alice", &REQUEST, "request")
-        .expect("queued");
-    running.drain().await;
-    assert_eq!(
-        mails_of(&world, MailFlow::Activation, "alice@example.com").await,
-        mailed,
-        "no link after the window: the account awaits its removal"
-    );
-    assert_eq!(
-        world.hooks.0.profile_locks.load(Ordering::SeqCst),
-        profile_locks,
-        "refused before the product's hooks, not by a link that cannot be issued"
-    );
     world.db.close().await.expect("close");
     database.cleanup().await;
 }
@@ -298,8 +203,8 @@ pub(super) async fn kept_and_failing_accounts_do_not_stall_the_removal(backend: 
 }
 
 /// An imported account awaiting activation has no registration window (47, 2026-12-10): with a
-/// creation time long past, it survives the removal, gets its activation mail with the policy's
-/// lifetime, and activates.
+/// creation time long past, it survives the removal, gets an activation link that lives one
+/// registration window (here two hours, not the tests' one), and activates.
 pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -326,7 +231,15 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
         "an imported account is never a candidate"
     );
     assert!(find(&world, "user9").await.is_some());
-    deliver(&world, &[(MailFlow::Activation, "user9")]).await;
+    let (resending, worker) = world.flows_with(
+        policy(PasswordSignIn::Enabled)
+            .with_registration_window(RegistrationWindow::secs::<7200>()),
+    );
+    let running = start(worker);
+    resending
+        .request_activation("user9", &REQUEST, "request")
+        .expect("queued");
+    running.drain().await;
     let mail = world
         .mails()
         .await
@@ -335,8 +248,8 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
         .expect("the activation mail");
     assert_eq!(
         mail.expires_at,
-        Some(at(T0 + 30 * 86_400 + 3600)),
-        "the policy's lifetime: no window caps it"
+        Some(at(T0 + 30 * 86_400 + 7200)),
+        "one registration window: no account end caps it"
     );
     assert!(matches!(
         confirm(&flows, &mail.link, PASSWORD).await,
@@ -899,7 +812,7 @@ async fn registrant_paths_do_not_wait(world: &World) {
         .await
         .expect("a reset after the window does not wait for the account's lock");
     assert_eq!(
-        mails_of(world, MailFlow::PasswordReset, "alice@example.com").await,
+        super::registration::mails_of(world, MailFlow::PasswordReset, "alice@example.com").await,
         0,
         "no reset for an account awaiting its removal"
     );

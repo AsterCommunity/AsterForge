@@ -23,12 +23,12 @@ use super::error::FlowError;
 use super::hooks::{
     AccountHooks, AuditedAccount, FlowAudit, FlowMail, LinkMail, MailFlow, NoticeMail,
 };
-use super::policy::{FlowPolicy, MailPolicy, purpose};
+use super::policy::{FlowLink, FlowPolicy, purpose};
 use super::queue::{Request, Target};
 use crate::accounts::{Account, AccountLock, AccountStoreError, CorruptValue, Held};
 use crate::stage::{Cooldown, NoAccount, Open, Token};
 use crate::verification::{
-    AllowanceDecision, CooldownSubject, Lifetime, Mailing, VerificationSubject, VerificationTarget,
+    AllowanceDecision, CooldownSubject, Mailing, VerificationSubject, VerificationTarget,
 };
 use crate::{AccountId, AuthConnection, AuthTxn};
 
@@ -370,12 +370,12 @@ impl<H: AccountHooks> Inner<H> {
             Decision::Refused(_) => return Ok(Outcome::NotEligible),
             Decision::Need(_) => return Err(FlowError::LifecycleMismatch),
         }
-        let mailed = match policy.mail(flow) {
-            Some(mail) => {
+        let mailed = match policy.link(flow, held.account()) {
+            Some(flow_link) => {
                 self.mail_link_in(
                     held,
                     flow,
-                    mail,
+                    &flow_link,
                     &request.origin,
                     &request.context,
                     progress,
@@ -443,23 +443,6 @@ impl<H: AccountHooks> Inner<H> {
 }
 
 impl<H: AccountHooks> Inner<H> {
-    /// The lifetime of `flow`'s link for `account`: the policy's, and an activation link ends no
-    /// later than the account's registration window, after which the account is removed. An
-    /// account without one (imported) keeps the policy's lifetime.
-    fn link_lifetime(flow: MailFlow, mail: &MailPolicy, account: &Account) -> Lifetime {
-        let lifetime = mail.lifetime();
-        let Some(window_ends) = account
-            .registration_expires_at()
-            .filter(|_| flow == MailFlow::Activation)
-        else {
-            return lifetime;
-        };
-        match lifetime.cap() {
-            Some(cap) if cap <= window_ends => lifetime,
-            _ => lifetime.not_after(window_ends),
-        }
-    }
-
     /// Plans the link of `flow`, takes its allowance (a repeat's or a new link's) for the held
     /// account, writes the link, and queues its mail and audit. `None` when the allowance is used
     /// up, with nothing written; else whether the live link was mailed again.
@@ -467,7 +450,7 @@ impl<H: AccountHooks> Inner<H> {
         &self,
         held: Held<'_>,
         flow: MailFlow,
-        mail: &MailPolicy,
+        flow_link: &FlowLink<'_>,
         origin: &PublicOrigin,
         context: &H::Context,
         progress: &Progress,
@@ -488,7 +471,7 @@ impl<H: AccountHooks> Inner<H> {
                 cooling.auth(),
                 purpose,
                 &[CooldownSubject::Subject(&subject)],
-                mail.allowance(&plan),
+                flow_link.allowances.allowance(&plan),
             )
             .await?;
         if let AllowanceDecision::UsedUp { .. } = decision {
@@ -498,11 +481,7 @@ impl<H: AccountHooks> Inner<H> {
         progress.reach(Stage::Link);
         let link = self
             .tokens
-            .mail_link_in(
-                token.auth(),
-                plan,
-                Self::link_lifetime(flow, mail, &account),
-            )
+            .mail_link_in(token.auth(), plan, flow_link.lifetime)
             .await?;
         let mailing = link.mailing();
         let key = fresh_key(flow.as_str())?;

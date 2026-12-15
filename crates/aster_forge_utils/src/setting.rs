@@ -217,6 +217,44 @@ impl<B: DurationBounds> Bounded<B> {
     pub const fn as_secs(self) -> u64 {
         self.0
     }
+
+    /// The same duration as a setting `C` whose range holds all of `B`'s; a narrower range does
+    /// not compile. For a duration that is another's value in another role: the registration
+    /// window as a link's lifetime, say. A duration widens only into a duration. The check is a
+    /// constant, as for [`Self::get`]: a build, a test or a doctest reports it, `cargo check` does
+    /// not.
+    ///
+    /// ```compile_fail,E0080
+    /// use aster_forge_utils::setting::{Bounded, Bounds, DurationBounds};
+    ///
+    /// enum Minutes {}
+    /// impl Bounds for Minutes {
+    ///     const MIN: u64 = 60;
+    ///     const MAX: u64 = 3_600;
+    ///     const NAME: &'static str = "a minute to an hour (seconds)";
+    /// }
+    /// impl DurationBounds for Minutes {}
+    /// enum Seconds {}
+    /// impl Bounds for Seconds {
+    ///     const MIN: u64 = 1;
+    ///     const MAX: u64 = 600;
+    ///     const NAME: &'static str = "a second to ten minutes (seconds)";
+    /// }
+    /// impl DurationBounds for Seconds {}
+    ///
+    /// // An hour does not fit ten minutes.
+    /// let narrowed: Bounded<Seconds> = Bounded::<Minutes>::secs::<60>().widen();
+    /// ```
+    #[must_use]
+    pub const fn widen<C: DurationBounds>(self) -> Bounded<C> {
+        const {
+            assert!(
+                C::MIN <= B::MIN && B::MAX <= C::MAX,
+                "the setting's range does not fit the target setting's range"
+            );
+        }
+        Bounded(self.0, PhantomData)
+    }
 }
 
 impl<B: CountBounds> Bounded<B> {

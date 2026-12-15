@@ -168,7 +168,14 @@ fn windows(backend: Backend) -> Pin<Box<impl Future<Output = ()>>> {
             backend,
         ))
         .await;
-        Box::pin(unactivated::activation_links_end_with_the_window(backend)).await;
+        Box::pin(activation_lifetime::activation_links_end_with_the_window(
+            backend,
+        ))
+        .await;
+        Box::pin(activation_lifetime::a_window_change_applies_to_later_links(
+            backend,
+        ))
+        .await;
         Box::pin(unactivated::an_account_activated_meanwhile_stays(backend)).await;
         Box::pin(unactivated::a_referenced_account_is_skipped(backend)).await;
         Box::pin(unactivated::kept_and_failing_accounts_do_not_stall_the_removal(backend)).await;

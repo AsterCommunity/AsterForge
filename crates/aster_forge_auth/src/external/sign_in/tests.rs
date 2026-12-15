@@ -18,7 +18,7 @@ use crate::credentials::{
 use crate::flows::EmailCodePolicy;
 use crate::flows::{
     AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep, SecondFactors,
+    LinkAllowances, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep, SecondFactors,
 };
 use crate::sign_in::NoSecondFactors;
 use crate::stage::Flow;
@@ -437,8 +437,7 @@ fn flow_policy(usernames: UsernamePolicy, origins: &str) -> FlowPolicy {
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
-            allowance(),
-            allowance(),
+            LinkAllowances::new(allowance(), allowance()),
         )
     };
     FlowPolicy::new(
@@ -446,7 +445,7 @@ fn flow_policy(usernames: UsernamePolicy, origins: &str) -> FlowPolicy {
         PasswordSignIn::Enabled,
         MailPolicies {
             password_reset: mail(),
-            activation: mail(),
+            activation: LinkAllowances::new(allowance(), allowance()),
             email_change: mail(),
         },
         #[cfg(feature = "mfa")]

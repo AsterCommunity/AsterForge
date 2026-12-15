@@ -14,8 +14,8 @@ use aster_forge_auth::credentials::{
 };
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, EmailCodePolicy, FlowAudit, FlowError, FlowMail,
-    FlowPolicy, FlowStores, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep,
-    SecondFactors,
+    FlowPolicy, FlowStores, LinkAllowances, MailFlow, MailPolicies, MailPolicy, PasswordSignIn,
+    PurgeStep, SecondFactors,
 };
 use aster_forge_auth::mfa::{MfaSecretKeys, MfaStore, MfaStoreError, SecondFactorBudget};
 use aster_forge_auth::sign_in::{PendingSignIn, SignInDecision, SignInPurpose};
@@ -305,8 +305,7 @@ fn policy() -> FlowPolicy {
     let mail = || {
         MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
-            allowance(),
-            allowance(),
+            LinkAllowances::new(allowance(), allowance()),
         )
     };
     FlowPolicy::new(
@@ -314,7 +313,7 @@ fn policy() -> FlowPolicy {
         PasswordSignIn::Enabled,
         MailPolicies {
             password_reset: mail(),
-            activation: mail(),
+            activation: LinkAllowances::new(allowance(), allowance()),
             email_change: mail(),
         },
         EmailCodePolicy::new(
