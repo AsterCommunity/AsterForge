@@ -88,6 +88,13 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`aster_forge_audit::PAGE_LIMIT_MAX` (feature `store`, #841)** — the largest page
+  `AuditLogStore::find_with_filters_cursor` returns (200) is public, named as
+  `aster_forge_auth::accounts::PAGE_LIMIT_MAX`; the store cuts `AuditLogQuery::limit` to it as
+  before. A product's route clamps the client's `limit` to the same constant instead of repeating
+  the number. Product adoption: AsterYggdrasil drops `AUDIT_LOG_PAGE_MAX` and writes
+  `limit_or(50, PAGE_LIMIT_MAX)`.
+
 - **`TaskQueue::count(&TaskFilter)` (`aster_forge_tasks`, #831)** — how many of the queue's
   tasks match a filter, one `COUNT(*)` with `list`'s filter, for an overview's counts (queued,
   running) without reading a page. Product adoption: replace a one-task `list` read for its
