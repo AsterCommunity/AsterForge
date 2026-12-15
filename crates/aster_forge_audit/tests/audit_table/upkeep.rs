@@ -133,7 +133,7 @@ pub(super) async fn the_audit_upkeep_catches_up_in_one_run(backend: Backend) {
                 format!("SELECT id FROM {TABLE} WHERE id = {oldest} FOR UPDATE"),
             ))
             .await?;
-            let outcome = tokio::time::timeout(std::time::Duration::from_secs(60), (upkeep.run)())
+            let outcome = tokio::time::timeout(std::time::Duration::from_mins(1), (upkeep.run)())
                 .await
                 .expect("the run does not wait for the held row");
             Ok::<_, aster_forge_db::DbError>(outcome)
