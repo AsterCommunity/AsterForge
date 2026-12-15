@@ -8215,6 +8215,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Fixed
 
+- **`MissingRequestOrigin` names both client-address middlewares (`aster_forge_middleware`,
+  #826)** — its message named only Actix's `ClientAddressMiddleware`; it now names Axum's
+  `client_address` too.
+
 - **On `SQLite` an idle task claim takes no writer lock (`aster_forge_tasks`, #809)** — a write
   transaction on `SQLite` begins `IMMEDIATE`, so every idle poll of a lane and of the
   cancellations took the database's writer lock and held back the writers of every other
@@ -8628,6 +8632,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   AsterYggdrasil needs no wiring.
 
 ### Security
+
+- **ecdsa 0.17.1 (RUSTSEC-2026-0675).** The lock moves `ecdsa` from 0.17.0 to the patched 0.17.1.
+  It reaches Forge only through `openidconnect`'s P-256 and P-384 (`aster_forge_external_auth`,
+  feature `oidc`). Forge has no P-521 signing path, so it was not affected.
 
 - **cookie 0.16 and h2 0.3 leave Forge's dependency graph.** The workspace `actix-web` dependency
   enables no default features, and each crate names what it uses. `aster_forge_middleware`'s

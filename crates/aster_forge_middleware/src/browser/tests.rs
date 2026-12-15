@@ -181,3 +181,13 @@ fn axum_reads_every_header_the_transport_reads() {
         Some(MissingRequestOrigin)
     );
 }
+
+/// The answer without the client-address middleware names it under both frameworks.
+#[test]
+fn a_missing_origin_names_the_middleware() {
+    assert_eq!(
+        MissingRequestOrigin.to_string(),
+        "the request has no RequestOrigin: the client-address middleware \
+         (ClientAddressMiddleware or client_address) is not installed"
+    );
+}
