@@ -218,7 +218,7 @@ impl<S> Verified<S> {
 
     /// The verified connection and the store's clock, for the store to keep. A store that reads
     /// no time drops the clock (`let (db, _clock) = proof.into_parts();`); one that does keeps
-    /// it and reads it only through [`Clock::now`] after a
+    /// it and reads it only through [`TxnClock::now`](crate::clock::TxnClock::now) after a
     /// lock, never through a clock parameter of its methods.
     #[must_use]
     pub fn into_parts(self) -> (sea_orm::DatabaseConnection, Clock) {

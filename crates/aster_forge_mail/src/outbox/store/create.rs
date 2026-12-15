@@ -1,6 +1,6 @@
 //! The create path: a request, its validated stored form, and the idempotent insert.
 
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{KeyOrdered, LockingSelect as _, Shared, insert_locked};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -191,7 +191,7 @@ impl StoredMailOutbox {
 pub(super) async fn create_row(
     txn: &impl InTransaction,
     request: MailOutboxCreate,
-    clock: &Clock,
+    clock: &TxnClock,
 ) -> Result<MailOutboxCreateOutcome> {
     let stored = request.into_stored()?;
     let Some(inserted) = insert_locked(txn, stored.clone().into_active_model())

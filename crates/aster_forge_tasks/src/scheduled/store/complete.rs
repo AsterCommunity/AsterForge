@@ -3,7 +3,7 @@
 
 use std::num::NonZeroU32;
 
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock::{LockedOne, LockingSelect as _};
 use aster_forge_db::transaction::InTransaction;
 use aster_forge_db::{DatabaseErrorKind, DbError};
@@ -26,7 +26,7 @@ use crate::{
 /// primary key and appends the transition's events.
 pub(super) async fn complete_in(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     completion: &ScheduledTaskCompletion,
 ) -> Result<FencedWrite> {
     let claim = &completion.claim;

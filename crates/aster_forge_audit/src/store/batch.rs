@@ -216,6 +216,8 @@ impl From<ChunkError> for AuditLogStoreError {
 #[derive(Clone, Copy)]
 pub(super) enum Dating<'c> {
     Recorded,
+    // `Clock`, not `TxnClock`: the reading precedes the multi-row insert, which hands out no
+    // witness to read after (see `store_chunk`).
     Clock(&'c Clock),
 }
 
@@ -259,6 +261,7 @@ pub(super) async fn create_rows_in(
     txn: &impl InTransaction,
     rows: NonZeroUsize,
     requests: Vec<AuditLogCreate>,
+    // Unlocked reading before the insert (`Dating::Clock`), so `Clock`, not `TxnClock`.
     clock: &Clock,
 ) -> Result<AuditLogBatchOutcome> {
     let batch = StoredBatch::of_requests(requests)?;

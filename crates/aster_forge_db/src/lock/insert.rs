@@ -11,7 +11,7 @@ use sea_orm::{
 };
 
 use super::{LockMode, Locked, LockedOne, LockingSelect as _, RowLock};
-use crate::clock::Clock;
+use crate::clock::TxnClock;
 use crate::transaction::{InTransaction, TransactionRef, lend};
 use crate::{DatabaseErrorKind, DbError, database_error_kind};
 use aster_forge_logging::Instrument as _;
@@ -30,12 +30,12 @@ type Key<E> = <<E as EntityTrait>::PrimaryKey as PrimaryKeyTrait>::ValueType;
 /// never pass for one before it.
 ///
 /// ```compile_fail,E0061
-/// # use aster_forge_db::{clock::Clock, lock::Inserted, transaction::InTransaction};
+/// # use aster_forge_db::{clock::TxnClock, lock::Inserted, transaction::InTransaction};
 /// # use chrono::TimeDelta;
 /// async fn elsewhere<E: sea_orm::EntityTrait>(
 ///     inserted: Inserted<'_, E>,
 ///     other: &impl InTransaction,
-///     clock: &Clock,
+///     clock: &TxnClock,
 ///     column: E::Column,
 /// ) {
 ///     let _ = inserted.stamp(other, clock, [(column, TimeDelta::zero())]).await;
@@ -209,7 +209,7 @@ impl<E: EntityTrait> Inserted<'_, E> {
     /// A [`StampError`]: the row was written, and its times were not set.
     pub async fn stamp<const N: usize>(
         self,
-        clock: &Clock,
+        clock: &TxnClock,
         columns: [(E::Column, TimeDelta); N],
     ) -> Result<[DateTime<Utc>; N], StampError> {
         const { assert!(N > 0, "stamp at least one column") };

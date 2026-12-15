@@ -962,7 +962,7 @@ store 要交出自己的类型（解码后的条目、投影）时用 `Locked::m
 插入和未改值的匹配影响行数都是 1。给定主键的表在 MySQL 上冲突时留下 InnoDB 的**共享**锁，之后不要再对那一行加锁，
 并发调用方会各自等待升级而死锁。
 
-`Inserted::stamp(&clock, [(列, 偏移); N])` 在插入之后读一次时钟，把每列设为读数加偏移（`TimeDelta::zero()`
+`Inserted::stamp(&txn_clock, [(列, 偏移); N])`（传 `&Clock` 也行，deref 成 `&TxnClock`） 在插入之后读一次时钟，把每列设为读数加偏移（`TimeDelta::zero()`
 是读数本身，有效期是过期时间），一条 `UPDATE`，返回写入的值。`Inserted` 持有插入它的那个事务，`UPDATE` 就在那里执行：
 调用方没有事务可选，别的事务或别的数据库里同键的行不会被改写（传另一个事务的写法不能编译）。失败是它自己的 `StampError`
 （`Clock(TimestampProblem)`、`Database(DbError)`、`RowGone`：事务在插入和 stamp 之间删掉了这行或改了它的键）：
@@ -1017,9 +1017,9 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
 - `tests/key_ordered.rs`（测试集 `key-ordered`）在 PostgreSQL 和 MySQL 上钉住：两个写者以相反顺序选中同样的行时
   排队而不死锁、等待中的写者不持有别的行；`SKIP LOCKED` 写者越过被持有的行不等待；`recheck` 在锁下判断。
 
-### 读时钟：`Clock`
+### 读时钟：`Clock` 与 `TxnClock`
 
-模块：`clock`（`Clock`、`WaitBound`；测试用的 `LockAwareClock` 在 `testing::clock`，feature `test-support`）
+模块：`clock`（`Clock`、`TxnClock`、`WaitBound`；测试用的 `LockAwareClock` 在 `testing::clock`，feature `test-support`）
 
 `Clock` 是 Forge 和产品读墙钟的唯一方式（#286、#404）。先加锁、再检查时间（过期、冷却、claim 截止时间、会话）时，
 时钟必须在锁之后读（D1）：锁之前的读数漏掉了等锁的时间，插入会记下过时的时间而少活一段，消费会拿过时的 `now`
@@ -1028,11 +1028,12 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
 - 产品在启动时用 `Clock::new(time_source.clone())`（`time_source` 是进程唯一的 `Arc<dyn TimeSource>`：生产 `SystemClock`，
   测试 `ManualClock`）建一个句柄，克隆一份传给生成 `ForgeReady` 的那个调用（`run_product_migrations`、`SchemaPreflight::new`
   或 `verify`，#445），另一份留在自己的状态里；store 经 `Verified::into_parts()` 拿到同一个句柄。
-  `Clock` 没有 `Deref`，也没有取出内部 `TimeSource` 的方法；只能读：
-  - `now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读、`ensure_locked`，或 store 用 `Locked::map` 交出的
+  `Clock` 里包着一个 `TxnClock`（`Deref` 到它）；两者都没有取出内部 `TimeSource` 的方法，`TxnClock` 也没有公开的
+  构造函数（只能是某个 `Clock` 里的那一个）。只能读：
+  - `TxnClock::now(&held)`：需要一个 `Held` 见证（`Locked`，来自加锁读、`ensure_locked`，或 store 用 `Locked::map` 交出的
     自己的类型），即已持有的锁；
   - `Inserted::stamp`：插入行的那次读取；
-  - `now_unlocked(WaitBound)`：没有锁在前的读取，`WaitBound` 在代码里写明之后的语句可能等什么：`NoLock`
+  - `Clock::now_unlocked(WaitBound)`：没有锁在前的读取，`WaitBound` 在代码里写明之后的语句可能等什么：`NoLock`
     （普通读、`SKIP LOCKED` 语句、提交之后、不加锁的操作的开头、离开数据库的值如响应时间、对端校验的时间、诊断），
     或 `RowLocksOf("…")`（读数可能比写入早那段等待，比较要在这种过时下仍然正确，例如清理只删按读数已过期的行、
     信息性的 `updated_at`）。
@@ -1040,11 +1041,15 @@ KeyOrdered::rows(session::Entity::find().filter(session::Column::AccountId.eq(ac
   自己的时钟错误。
 - 直接读 `TimeSource` 由共享 clippy 契约拒绝（`aster_forge_utils::time::TimeSource::now`），产品没有豁免；
   Forge 内只有五处写明理由的豁免（见 `aster_forge_utils` 文档的 time 一节）。
-- 加锁的函数接收 `&Clock`，在锁之后读；只有纯函数接收 `DateTime` 参数。产品实现的 Forge trait 只收到时长，
-  在自己的锁之后读自己的 `Clock`。
+- **加锁的函数接收 `&TxnClock`**（#849）：它只有锁之后的两种读法（`now(&held)`、`Inserted::stamp`），没有
+  `now_unlocked`，所以在那里读时钟必须拿着锁的见证，丢掉见证（`Locked::into_row`）再读的 helper 编译不过。状态和
+  store 持有 `Clock`、照旧传 `&Clock`，它 deref 成 `&TxnClock`，调用点不用改。只有锁之前没有锁的读取（`SKIP LOCKED`
+  claim、审计批量插入前的读数）才接收 `&Clock`，并在代码里写明原因。只有纯函数接收 `DateTime` 参数。产品实现的
+  Forge trait 只收到时长，在自己的锁之后读自己的 `Clock`。
 - 见证证明的是“在某个锁之后”，不是“在最后一个锁之后”：传最后一次加锁的见证（Forge 的 store 同样如此）。
 
-把读取挪到锁之前就编译不过：`clock.now()` 少参数（E0061），`clock.now(txn)` 不是 `Held`（E0277）。
+把读取挪到锁之前就编译不过：`clock.now()` 少参数（E0061），`clock.now(txn)` 不是 `Held`（E0277），在 `&TxnClock`
+上调 `now_unlocked` 没有这个方法（E0599），在 crate 外构造 `TxnClock` 不行（E0423）。
 
 ### Clippy 禁用清单
 

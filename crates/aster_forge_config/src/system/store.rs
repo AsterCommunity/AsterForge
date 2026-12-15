@@ -2,7 +2,7 @@
 
 use aster_forge_api::{CursorPage, IdCursor, PageLimit};
 use aster_forge_db::DbError;
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::{Clock, TxnClock};
 use aster_forge_db::lock::{self, Inserted, KeyOrdered, Locked, LockedOne, StampError};
 use aster_forge_db::schema::{ForgeStore, TableSpec, Verified};
 use aster_forge_db::transaction::{self, InTransaction};
@@ -795,7 +795,7 @@ async fn insert_or_lock<'t>(
 
 /// Sets the `updated_at` of a row [`insert_or_lock`] inserted from a reading taken now, after
 /// the insert.
-async fn stamp(clock: &Clock, inserted: Inserted<'_, Entity>) -> Result<()> {
+async fn stamp(clock: &TxnClock, inserted: Inserted<'_, Entity>) -> Result<()> {
     inserted
         .stamp(clock, [(Column::UpdatedAt, TimeDelta::zero())])
         .await
@@ -823,7 +823,7 @@ fn own_definition(
 
 async fn upsert_row(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     registry: &'static dyn StoreRegistry,
     request: SystemConfigUpsert,
 ) -> Result<SystemConfigEntry> {
@@ -923,7 +923,7 @@ async fn delete_retired_keys(
 
 async fn ensure_defaults_in(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     config: SystemConfigStoreConfig,
     seeds: Vec<ConfigSeedRecord>,
 ) -> Result<SeedReport> {

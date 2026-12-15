@@ -21,7 +21,7 @@
 //!
 //! [`AccountStore::create_row`]: super::AccountStore::create_row
 
-use aster_forge_db::clock::Clock;
+use aster_forge_db::clock::TxnClock;
 use aster_forge_db::lock;
 use aster_forge_db::schema::TableSpec;
 use aster_forge_db::transaction::InTransaction;
@@ -59,7 +59,7 @@ pub(super) enum Claim {
 /// registration the same way, in one order (see the module documentation).
 pub(super) async fn claim(
     txn: &impl InTransaction,
-    clock: &Clock,
+    clock: &TxnClock,
     username: &str,
 ) -> Result<Claim> {
     let placeholder = Model {
