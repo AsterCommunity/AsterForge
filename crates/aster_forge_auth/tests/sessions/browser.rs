@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use aster_forge_auth::browser::{
     BrowserAuth, BrowserRefresh, BrowserRefusal, BrowserRequest, BrowserSession, BrowserSessions,
-    SignOut,
+    RequestSourceMode, SignOut, SourceChecked,
 };
 use aster_forge_auth::cookies::{CookieIntent, CookiePrefix, CookieTransport};
 use aster_forge_auth::sessions::{Refresh, RefreshRefusal};
@@ -87,7 +87,20 @@ async fn browser_session(
     else {
         panic!("rotated");
     };
-    browser.issue(issued).expect("cookies").cookies
+    browser
+        .issue(sign_in_source(browser), issued)
+        .expect("cookies")
+        .cookies
+}
+
+/// The source check of a sign-in from the product's own page: the proof `issue` takes.
+fn sign_in_source(browser: &BrowserSessions) -> SourceChecked {
+    browser
+        .check_source(
+            &request("POST", &[], Some(OWN), None, None),
+            RequestSourceMode::OptionalWhenPresent,
+        )
+        .expect("the product's own page")
 }
 
 /// The `Cookie` header a browser sends back for `cookies` (each `name=value`).
@@ -383,7 +396,9 @@ pub(super) async fn the_browser_answers_carry_the_account_and_restriction(backen
             // The account changes after the sign-in; the session keeps its own restriction.
             execute(&db, &change_due).await;
         }
-        let signed_in = browser.issue(issued).expect("cookies");
+        let signed_in = browser
+            .issue(sign_in_source(&browser), issued)
+            .expect("cookies");
         if restriction != Restriction::ReviewAccess {
             carries(
                 &db,
@@ -437,6 +452,49 @@ async fn carries(
     assert_eq!(live.session(), session.session());
     assert_eq!(live.account().id(), account.id());
     assert_eq!(live.restriction(), restriction);
+}
+
+/// The source check is the only way to a session's cookies (#829): a request from another site,
+/// or one that names no source where one is required, is refused, and no proof means no
+/// `issue`; the product's own page passes in both modes, and a request that names no source
+/// passes where none is required (it is not a browser's).
+pub(super) async fn the_cookies_need_a_checked_source(backend: Backend) {
+    let (database, db, _store, _clock) = open(backend).await;
+    let browser = browser_at(&db, T0).await;
+    let check = |origin: Option<&str>, mode| {
+        browser.check_source(&request("POST", &[], origin, None, None), mode)
+    };
+    for mode in [
+        RequestSourceMode::OptionalWhenPresent,
+        RequestSourceMode::Required,
+    ] {
+        assert_eq!(
+            check(Some("https://attacker.example"), mode).err(),
+            Some(BrowserRefusal::UntrustedSource),
+            "{mode:?}"
+        );
+        assert!(check(Some(OWN), mode).is_ok(), "{mode:?}");
+    }
+    assert!(
+        check(None, RequestSourceMode::OptionalWhenPresent).is_ok(),
+        "no source named: not a browser's request"
+    );
+    assert_eq!(
+        check(None, RequestSourceMode::Required).err(),
+        Some(BrowserRefusal::UntrustedSource),
+        "a page's external step names its source"
+    );
+    // Sec-Fetch-Site of another site, the header a browser sets on every request.
+    let cross_site = BrowserRequest {
+        sec_fetch_site: Some("cross-site"),
+        ..request("POST", &[], None, None, None)
+    };
+    assert!(
+        browser
+            .check_source(&cross_site, RequestSourceMode::OptionalWhenPresent)
+            .is_err()
+    );
+    close(database, db).await;
 }
 
 /// `header` without the cookie named `name`: what a browser sends once that cookie expired.

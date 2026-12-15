@@ -140,6 +140,40 @@ impl BrowserSession {
     }
 }
 
+/// Proof that a request passed the source check ([`BrowserSessions::check_source`], or the
+/// checks [`BrowserSessions::refresh`] makes), which [`BrowserSessions::issue`] takes: a session's
+/// cookies are set only on a request whose source was checked. Made only by those checks, it is
+/// neither `Clone` nor `Copy`, and `issue` consumes it, so one check answers one issue.
+///
+/// It says only that the request's source passed, in the mode the product chose
+/// ([`RequestSourceMode`]); not which credential it carried. A client that authenticates with
+/// `Authorization: Bearer` gets its new pair in the response body
+/// ([`IssuedSession::into_tokens`]), and the product sets no cookie on its paths. A forgery from
+/// another site's page always names its source and is refused; a request that names none is not a
+/// browser's, so a cookie set on it reaches no browser another site could drive.
+///
+/// ```compile_fail,E0423
+/// let _ = aster_forge_auth::browser::SourceChecked(());
+/// ```
+///
+/// ```compile_fail,E0599
+/// fn twice(checked: aster_forge_auth::browser::SourceChecked) {
+///     let _ = checked.clone();
+/// }
+/// ```
+///
+/// ```compile_fail,E0061
+/// fn without_proof(
+///     browser: &aster_forge_auth::browser::BrowserSessions,
+///     issued: aster_forge_auth::sessions::IssuedSession,
+/// ) {
+///     let _ = browser.issue(issued);
+/// }
+/// ```
+#[derive(Debug)]
+#[must_use = "pass it to `BrowserSessions::issue`"]
+pub struct SourceChecked(());
+
 /// What [`BrowserSessions::refresh`] did.
 #[derive(Debug)]
 pub enum BrowserRefresh {
@@ -251,34 +285,41 @@ impl BrowserSessions {
         })
     }
 
-    /// Whether `request` comes from a trusted source, for an unsafe request no session
-    /// authenticates, so neither [`Self::authenticate`] nor [`Self::refresh`] sees it: the
-    /// password and passkey sign-in and the second-factor step
-    /// ([`RequestSourceMode::OptionalWhenPresent`], Drive's `login`, `mfa`, `passkeys`), a step
-    /// of the external sign-in started from a page ([`RequestSourceMode::Required`], Ygg's
-    /// external password link, Drive's `start_login`). Until public origins are configured it
-    /// trusts the request's own origin, so a DNS-rebinding page passes it: an unconfigured install
-    /// has no rebinding defence for these session-less steps.
+    /// Whether `request` comes from a trusted source: the proof [`Self::issue`] takes. Every
+    /// route that sets a session's cookies checks it first, in one of two modes:
+    /// [`RequestSourceMode::OptionalWhenPresent`] for every step that has no session yet (the
+    /// password and passkey sign-in, the second-factor step, the first setup, a registration, an
+    /// invitation's acceptance) and for a cookie session's own new pair (a password change, the
+    /// access review's finish); [`RequestSourceMode::Required`] only for a step of the external
+    /// sign-in started from a page. [`Self::refresh`] checks its request itself. Until public
+    /// origins are configured it trusts the request's own origin, so a DNS-rebinding page passes
+    /// it: an unconfigured install has no rebinding defence for these steps.
     ///
     /// # Errors
     ///
-    /// The [`BrowserRefusal`]: answer `403`.
+    /// The [`BrowserRefusal`]: answer `403`, and set no cookie.
     pub fn check_source(
         &self,
         request: &BrowserRequest<'_>,
         mode: RequestSourceMode,
-    ) -> std::result::Result<(), BrowserRefusal> {
+    ) -> std::result::Result<SourceChecked, BrowserRefusal> {
         self.source_of(request, mode).map_err(Refused::logged)
     }
 
-    /// The cookies of the session `issued` (a sign-in, a password change, a refresh): its access
-    /// and refresh tokens and a fresh CSRF token, each living until its token expires; the answer
-    /// is the session with its account and restriction.
+    /// The cookies of the session `issued` (a sign-in, a password change, a refresh) on a request
+    /// whose source was `checked`: its access and refresh tokens and a fresh CSRF token, each
+    /// living until its token expires; the answer is the session with its account and
+    /// restriction.
     ///
     /// # Errors
     ///
     /// [`AccountStoreError::Clock`].
-    pub fn issue(&self, issued: IssuedSession) -> Result<Answered<BrowserSession>> {
+    pub fn issue(
+        &self,
+        // Taken by value: one source check answers one issue.
+        _checked: SourceChecked,
+        issued: IssuedSession,
+    ) -> Result<Answered<BrowserSession>> {
         let now = self
             .sessions
             .clock()
@@ -329,12 +370,15 @@ impl BrowserSessions {
         lifetimes: TokenLifetimes,
     ) -> Result<Answered<BrowserRefresh>> {
         let cookies = self.cookies(request);
-        if let Err(refused) = self.check_csrf(request, cookies) {
-            return Ok(Answered::new(
-                BrowserRefresh::Rejected(refused.logged()),
-                Vec::new(),
-            ));
-        }
+        let checked = match self.check_csrf(request, cookies) {
+            Ok(checked) => checked,
+            Err(refused) => {
+                return Ok(Answered::new(
+                    BrowserRefresh::Rejected(refused.logged()),
+                    Vec::new(),
+                ));
+            }
+        };
         let Some(token) = cookies.one(REFRESH) else {
             return Ok(Answered::new(
                 BrowserRefresh::Refused(RefreshRefusal::Invalid),
@@ -343,7 +387,7 @@ impl BrowserSessions {
         };
         match self.sessions.refresh(token, lifetimes).await? {
             Refresh::Rotated(issued) => {
-                let issued = self.issue(issued)?;
+                let issued = self.issue(checked, issued)?;
                 Ok(Answered::new(
                     BrowserRefresh::Rotated(issued.answer),
                     issued.cookies,
@@ -384,17 +428,19 @@ impl BrowserSessions {
         Ok(Answered::new(answer, self.cleared()))
     }
 
+    /// The source check, the one maker of [`SourceChecked`].
     fn source_of(
         &self,
         request: &BrowserRequest<'_>,
         mode: RequestSourceMode,
-    ) -> std::result::Result<(), Refused> {
+    ) -> std::result::Result<SourceChecked, Refused> {
         source::check_source(
             request.source(),
             request.request_origin,
             &self.public_origins,
             mode,
-        )
+        )?;
+        Ok(SourceChecked(()))
     }
 
     /// The checks of a cookie-authenticated unsafe request: a trusted source, then the
@@ -403,8 +449,9 @@ impl BrowserSessions {
         &self,
         request: &BrowserRequest<'_>,
         cookies: CookieHeaders<'_>,
-    ) -> std::result::Result<(), Refused> {
-        self.source_of(request, RequestSourceMode::OptionalWhenPresent)?;
-        source::check_token(cookies.one(CSRF), request.csrf_token)
+    ) -> std::result::Result<SourceChecked, Refused> {
+        let checked = self.source_of(request, RequestSourceMode::OptionalWhenPresent)?;
+        source::check_token(cookies.one(CSRF), request.csrf_token)?;
+        Ok(checked)
     }
 }

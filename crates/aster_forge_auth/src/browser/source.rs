@@ -17,9 +17,14 @@ const MAX_SEC_FETCH_SITE_LEN: usize = 64;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RequestSourceMode {
     /// A request without `Origin`, `Referer` or `Sec-Fetch-Site` passes; one that names a source
-    /// must name a trusted one. The check of every cookie-authenticated unsafe request.
+    /// must name a trusted one. The check of every cookie-authenticated unsafe request, and of
+    /// every step that has no session yet: the password and passkey sign-in, the second-factor
+    /// step, the first setup, a registration, an invitation's acceptance. A browser's cross-site
+    /// `POST` always names its source, so it is refused; a request that names none is not a
+    /// browser's, which no other site can make send its cookies.
     OptionalWhenPresent,
-    /// The request must name a trusted source: a sign-in form, a step of the external sign-in.
+    /// The request must name a trusted source: only a step of the external sign-in started from
+    /// a page of the product (a request that names no source does not start one).
     Required,
 }
 
