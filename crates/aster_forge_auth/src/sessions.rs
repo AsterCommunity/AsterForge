@@ -258,12 +258,20 @@ impl Sessions {
     }
 }
 
-/// A new session: its `sid`, for the product's extras row, and its tokens.
+/// A new or rotated session: its `sid`, for the product's extras row, its account and
+/// restriction, and its tokens.
+///
+/// The account and the restriction are the ones the session was issued with, under the lock that
+/// issued it: the restriction is the one its access token carries (a sign-in's and a carry-over's
+/// from the account then, a refresh's the session's own), so the product reads them here and
+/// never derives a restriction itself.
 #[derive(Debug)]
 #[must_use = "hand the tokens to the client"]
 pub struct IssuedSession {
-    session: SessionId,
-    tokens: AuthTokenPair,
+    pub(crate) session: SessionId,
+    pub(crate) account: Account,
+    pub(crate) restriction: Restriction,
+    pub(crate) tokens: AuthTokenPair,
 }
 
 impl IssuedSession {
@@ -271,6 +279,18 @@ impl IssuedSession {
     #[must_use]
     pub const fn session(&self) -> &SessionId {
         &self.session
+    }
+
+    /// The account, as the lock that issued the session read it.
+    #[must_use]
+    pub const fn account(&self) -> &Account {
+        &self.account
+    }
+
+    /// The session's restriction, the one its access token carries.
+    #[must_use]
+    pub const fn restriction(&self) -> Restriction {
+        self.restriction
     }
 
     /// Its tokens.
@@ -452,7 +472,16 @@ impl Sessions {
             restriction = rows::restriction_name(restriction),
             "session issued"
         );
-        Ok((held, IssuedSession { session, tokens }))
+        let account = account.clone();
+        Ok((
+            held,
+            IssuedSession {
+                session,
+                account,
+                restriction,
+                tokens,
+            },
+        ))
     }
 
     /// The live session of `access_token`: the token verified as an access token, then its session

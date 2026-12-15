@@ -21,6 +21,11 @@ use crate::{AuthConnection, AuthTxn};
 /// The answer to [`AccountFlows::change_password`].
 #[derive(Debug)]
 #[must_use]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "one answer per request, moved once to the caller: boxing the session (its account \
+              since #821) would allocate on every sign-in to shrink a refusal"
+)]
 pub enum PasswordChange {
     /// The password is changed, every other session ended, and this session goes on at the new
     /// session version with this new pair (the old one no longer works): hand it to the client.

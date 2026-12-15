@@ -26,7 +26,7 @@ use aster_forge_auth::{
 };
 use aster_forge_validation::identity::login::LoginIdentifier;
 
-use super::admin::{LIFETIMES, complete, find_account, notices, sessions, sign_in};
+use super::admin::{LIFETIMES, complete, find_account, handed_over, notices, sessions, sign_in};
 use super::admin::{administer, administer_as, temporary_password};
 #[cfg(feature = "mfa")]
 use super::admin::{budget, mfa, step};
@@ -235,7 +235,7 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
     let factor = Box::pin(reset(&world, &flows, 41)).await;
     let review = Box::pin(sign_in_by(&world, &sessions, factor)).await;
     let review_session = review.session().clone();
-    let review = review.into_tokens();
+    let review = handed_over(&sessions, review, 41, Restriction::ReviewAccess).await;
     let other = Box::pin(sign_in_by(&world, &sessions, factor))
         .await
         .into_tokens();
@@ -268,12 +268,7 @@ pub(super) async fn a_finished_review_goes_on_unrestricted(backend: Backend) {
         &review_session,
         "the same session goes on"
     );
-    let carried = issued.into_tokens();
-    assert_eq!(
-        restriction_of(&sessions, &carried.access_token).await,
-        Some(Restriction::None),
-        "unrestricted"
-    );
+    let carried = handed_over(&sessions, issued, 41, Restriction::None).await;
     let live = sessions
         .live(&carried.access_token)
         .await
@@ -331,12 +326,8 @@ pub(super) async fn a_due_password_change_keeps_its_restriction(backend: Backend
     else {
         panic!("a due review finishes");
     };
-    let carried = issued.into_tokens();
-    assert_eq!(
-        restriction_of(&sessions, &carried.access_token).await,
-        Some(Restriction::MustChangePassword),
-        "the due change keeps its restriction"
-    );
+    // The due change keeps its restriction.
+    let carried = handed_over(&sessions, issued, 42, Restriction::MustChangePassword).await;
     let account = find_account(&world, 42).await;
     assert!(!account.access_review_due());
     assert!(account.must_change_password());

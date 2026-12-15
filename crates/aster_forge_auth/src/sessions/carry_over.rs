@@ -78,6 +78,11 @@ impl Sessions {
             })
             .await?;
         aster_forge_logging::debug!("session carried over to a new session version");
-        Ok(IssuedSession { session, tokens })
+        Ok(IssuedSession {
+            session,
+            account: lock.account().clone(),
+            restriction,
+            tokens,
+        })
     }
 }
