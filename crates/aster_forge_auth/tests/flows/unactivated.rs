@@ -203,8 +203,8 @@ pub(super) async fn kept_and_failing_accounts_do_not_stall_the_removal(backend: 
 }
 
 /// An imported account awaiting activation has no registration window (47, 2026-12-10): with a
-/// creation time long past, it survives the removal, gets its activation mail with the policy's
-/// lifetime, and activates.
+/// creation time long past, it survives the removal, gets an activation link that lives one
+/// registration window (here two hours, not the tests' one), and activates.
 pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -231,7 +231,15 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
         "an imported account is never a candidate"
     );
     assert!(find(&world, "user9").await.is_some());
-    deliver(&world, &[(MailFlow::Activation, "user9")]).await;
+    let (resending, worker) = world.flows_with(
+        policy(PasswordSignIn::Enabled)
+            .with_registration_window(RegistrationWindow::secs::<7200>()),
+    );
+    let running = start(worker);
+    resending
+        .request_activation("user9", &REQUEST, "request")
+        .expect("queued");
+    running.drain().await;
     let mail = world
         .mails()
         .await
@@ -240,8 +248,8 @@ pub(super) async fn an_imported_account_is_never_removed(backend: Backend) {
         .expect("the activation mail");
     assert_eq!(
         mail.expires_at,
-        Some(at(T0 + 30 * 86_400 + 3600)),
-        "the policy's lifetime: no window caps it"
+        Some(at(T0 + 30 * 86_400 + 7200)),
+        "one registration window: no account end caps it"
     );
     assert!(matches!(
         confirm(&flows, &mail.link, PASSWORD).await,

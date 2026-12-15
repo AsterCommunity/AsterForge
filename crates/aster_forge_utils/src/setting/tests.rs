@@ -213,10 +213,17 @@ fn a_value_deserializes_only_inside_its_range() {
     assert!(serde_json::from_str::<NarrowValue>("-1").is_err());
 }
 
-/// A value widens into a setting whose range holds its own, unchanged.
+/// A duration widens into a duration setting whose range holds its own, unchanged.
 #[test]
-fn a_value_widens_into_a_wider_range() {
-    let positive: Bounded<Positive> = "7".parse().expect("positive");
-    let wider: Bounded<NonNegative> = positive.widen();
-    assert_eq!(wider.get::<u64>(), 7);
+fn a_duration_widens_into_a_wider_range() {
+    enum Day {}
+    impl Bounds for Day {
+        const MIN: u64 = 0;
+        const MAX: u64 = 86_400;
+        const NAME: &'static str = "test day (seconds)";
+    }
+    impl DurationBounds for Day {}
+    let seconds: Bounded<Seconds> = "7".parse().expect("seconds");
+    let wider: Bounded<Day> = seconds.widen();
+    assert_eq!(wider.as_secs(), 7);
 }

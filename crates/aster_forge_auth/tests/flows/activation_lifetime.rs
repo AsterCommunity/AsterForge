@@ -95,8 +95,9 @@ pub(super) async fn activation_links_end_with_the_window(backend: Backend) {
 }
 
 /// A window change applies to the links mailed after it: alice registered under the tests' hour,
-/// the window is then cut to ten minutes, and the link mailed to her next lives ten minutes from
-/// its mailing, while her account keeps the end it was given.
+/// the window is then cut to ten minutes, and her live link, mailed again, now ends ten minutes
+/// from that mailing (a repeat may only shorten a link), while her account keeps the end it was
+/// given.
 pub(super) async fn a_window_change_applies_to_later_links(backend: Backend) {
     let (database, db) = backend.open().await;
     let world = world(db).await;
@@ -122,6 +123,7 @@ pub(super) async fn a_window_change_applies_to_later_links(backend: Backend) {
         .rev()
         .find(|sent| sent.flow == MailFlow::Activation)
         .expect("a mail");
+    assert!(resent.repeat, "her live link, mailed again");
     assert_eq!(
         resent.expires_at,
         Some(at(T0 + 660)),

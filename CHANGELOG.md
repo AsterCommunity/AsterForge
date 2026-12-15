@@ -88,9 +88,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
-- **`Bounded::widen` (`aster_forge_utils`, #827)** — `Bounded<B>::widen::<C>()` reads a setting
-  as another whose range holds all of its own (the registration window as a link lifetime, in
-  `aster_forge_auth`); a narrower target does not compile, as `get::<T>()` checks its integer.
+- **`Bounded::widen` (`aster_forge_utils`, #827)** — `Bounded<B>::widen::<C>()` reads a duration
+  setting as another whose range holds all of its own (the registration window as a link lifetime, in
+  `aster_forge_auth`): a duration into a duration only, and a narrower target does not compile,
+  as `get::<T>()` checks its integer (in a build, a test or a doctest; `cargo check` does not
+  report it).
 
 - **`ScheduledTaskDbStore::record_run(entry, outcome)` (feature `test-support`, #819)** — records
   one finished run of a scheduled task through the store's own ensure, claim and completion, so
