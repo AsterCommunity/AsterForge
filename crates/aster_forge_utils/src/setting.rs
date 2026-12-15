@@ -203,6 +203,28 @@ impl<B: Bounds> Bounded<B> {
         }
         T::from_bounded(self.0)
     }
+
+    /// The same value as a setting `C` whose range holds all of `B`'s; a narrower range does not
+    /// compile (the check is a constant, as for [`Self::get`]). For a setting that is another's
+    /// value in another role, the registration window as a link's lifetime, say.
+    ///
+    /// ```compile_fail,E0080
+    /// use aster_forge_utils::setting::{Bounded, Positive, NonNegative};
+    ///
+    /// let count: Bounded<NonNegative> = "0".parse().unwrap();
+    /// // `NonNegative` starts at 0, which `Positive` refuses.
+    /// let positive: Bounded<Positive> = count.widen();
+    /// ```
+    #[must_use]
+    pub const fn widen<C: Bounds>(self) -> Bounded<C> {
+        const {
+            assert!(
+                C::MIN <= B::MIN && B::MAX <= C::MAX,
+                "the setting's range does not fit the target setting's range"
+            );
+        }
+        Bounded(self.0, PhantomData)
+    }
 }
 
 impl<B: DurationBounds> Bounded<B> {

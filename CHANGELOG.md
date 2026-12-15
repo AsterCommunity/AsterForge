@@ -88,6 +88,10 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`Bounded::widen` (`aster_forge_utils`, #827)** — `Bounded<B>::widen::<C>()` reads a setting
+  as another whose range holds all of its own (the registration window as a link lifetime, in
+  `aster_forge_auth`); a narrower target does not compile, as `get::<T>()` checks its integer.
+
 - **`ScheduledTaskDbStore::record_run(entry, outcome)` (feature `test-support`, #819)** — records
   one finished run of a scheduled task through the store's own ensure, claim and completion, so
   `statuses()` and `events()` read what a real run leaves; `FencedWrite::Fenced`, with nothing
@@ -2267,6 +2271,19 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **An activation link lives as long as the registration window (breaking, `aster_forge_auth`,
+  #827)** — an activation link has no lifetime of its own any more: it lives one registration
+  window (`FlowPolicy::with_registration_window`, the policy's when the link is mailed) and never
+  past the account's own window end (`Account::registration_expires_at`); an account imported
+  awaiting activation, which has no end, gets one window. A link mailed late in the window ends
+  with it, and a window change applies to the links mailed after it. The link allowances split
+  from the lifetime: `LinkAllowances::new(new_links, repeats)`, `MailPolicy::new(lifetime,
+  LinkAllowances)` (was `MailPolicy::new(lifetime, new_links, repeats)`), and
+  `MailPolicies.activation` is a `LinkAllowances` (was a `MailPolicy`). Product adoption:
+  Yggdrasil deletes its `activation_lifetime` conversion and its fallback
+  (`src/services/auth/local/flow_policy.rs`) and passes the allowances alone; every product
+  wraps the reset and email-change allowances in `LinkAllowances::new`.
 
 - **One typed page size owns the clamp: `PageLimit` (breaking, `aster_forge_api`,
   `aster_forge_audit`, `aster_forge_auth`, `aster_forge_config`, `aster_forge_tasks`, #818)** —

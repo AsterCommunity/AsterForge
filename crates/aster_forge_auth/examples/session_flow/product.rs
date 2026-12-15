@@ -19,7 +19,7 @@ use aster_forge_auth::credentials::{
 use aster_forge_auth::flows::EmailCodePolicy;
 use aster_forge_auth::flows::{
     AccountFlows, AccountHooks, AdminRequest, FlowAudit, FlowMail, FlowPolicy, FlowStores,
-    MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep, SecondFactors,
+    LinkAllowances, MailFlow, MailPolicies, MailPolicy, PasswordSignIn, PurgeStep, SecondFactors,
 };
 use aster_forge_auth::sign_in::NoSecondFactors;
 use aster_forge_auth::verification::{
@@ -280,8 +280,7 @@ fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
     let mail = || -> Result<MailPolicy, Box<dyn Error>> {
         Ok(MailPolicy::new(
             Lifetime::new(TokenTtl::secs::<3600>()),
-            allowance()?,
-            allowance()?,
+            LinkAllowances::new(allowance()?, allowance()?),
         ))
     };
     Ok(FlowPolicy::new(
@@ -289,7 +288,7 @@ fn policy() -> Result<FlowPolicy, Box<dyn Error>> {
         PasswordSignIn::Enabled,
         MailPolicies {
             password_reset: mail()?,
-            activation: mail()?,
+            activation: LinkAllowances::new(allowance()?, allowance()?),
             email_change: mail()?,
         },
         #[cfg(feature = "mfa")]

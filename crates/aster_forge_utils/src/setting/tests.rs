@@ -212,3 +212,11 @@ fn a_value_deserializes_only_inside_its_range() {
     assert!(serde_json::from_str::<NarrowValue>("\"5\"").is_err());
     assert!(serde_json::from_str::<NarrowValue>("-1").is_err());
 }
+
+/// A value widens into a setting whose range holds its own, unchanged.
+#[test]
+fn a_value_widens_into_a_wider_range() {
+    let positive: Bounded<Positive> = "7".parse().expect("positive");
+    let wider: Bounded<NonNegative> = positive.widen();
+    assert_eq!(wider.get::<u64>(), 7);
+}
