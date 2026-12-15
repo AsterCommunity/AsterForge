@@ -543,7 +543,7 @@ let headers = BrowserHeaders::from_actix(&req)?;   // Axum：BrowserHeaders::fro
 let live = browser.authenticate(&headers.request()).await?;
 ```
 
-`BrowserHeaders` 借用请求、持有 cookie 列表和 `RequestOrigin`，`request()` 借出 `BrowserRequest`。请求上没有 `RequestOrigin` 时返回 `MissingRequestOrigin`（`Display` 写明 `ClientAddressMiddleware is not installed`），这是接线错误，产品映射成 `500`。
+`BrowserHeaders` 借用请求、持有 cookie 列表和 `RequestOrigin`，`request()` 借出 `BrowserRequest`。请求上没有 `RequestOrigin` 时返回 `MissingRequestOrigin`（`Display` 写明 client-address 中间件没装，同时点名 `ClientAddressMiddleware` 和 `client_address`），这是接线错误，产品映射成 `500`。
 
 ## Request ID
 
