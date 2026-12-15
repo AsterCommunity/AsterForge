@@ -1,5 +1,13 @@
 //! The session version, the rehash, and deleted accounts against every read.
 
+use aster_forge_auth::accounts::LoginAccount;
+use aster_forge_auth::credentials::{
+    Admission, CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
+    PasswordHashConcurrency, PasswordHashRuntime,
+};
+use aster_forge_crypto::{
+    PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
+};
 use aster_forge_validation::identity::login::LoginIdentifier;
 
 use super::*;
@@ -233,20 +241,12 @@ pub(super) async fn the_admission_is_the_sign_in_rule(backend: Backend) {
     close(database, db).await;
 }
 
-/// The admission end to end on the account table (#801): a hash stored at m=8, verified under a
-/// verifier at m=16 and admitted, is replaced in the row by one of the same password at m=16. A
-/// login whose access review is due is refused in the same setup, its row untouched.
-pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
-    use aster_forge_auth::credentials::{
-        Admission, CredentialAttempt, CredentialOutcome, CredentialVerifier, LoginBackoff,
-        PasswordHashConcurrency, PasswordHashRuntime,
-    };
-    use aster_forge_crypto::{
-        PasswordHashPolicy, PasswordHashVerificationLimits, PasswordHashWorkFactor,
-    };
-    let (database, db, store, _clock) = open(backend).await;
-    let alice = alice(&db, &store).await;
-    let stronger = PasswordHashRuntime::with_policy(
+/// The verifier the admission tests upgrade to: hashing at m=16 (the stored hashes are m=8).
+async fn stronger() -> (
+    PasswordHashRuntime,
+    CredentialVerifier<aster_forge_validation::identity::username::UsernamePolicy>,
+) {
+    let runtime = PasswordHashRuntime::with_policy(
         PasswordHashConcurrency::new::<1>(),
         PasswordHashPolicy::new(
             PasswordHashWorkFactor::new(16, 1, 1, 32).expect("work factor"),
@@ -254,33 +254,77 @@ pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
         )
         .expect("policy"),
     );
-    let verifier = CredentialVerifier::new(stronger.clone(), LoginBackoff::disabled(), POLICY)
+    let verifier = CredentialVerifier::new(runtime.clone(), LoginBackoff::disabled(), POLICY)
         .await
         .expect("verifier");
-    let accepted = async || {
-        let outcome = verifier
-            .verify(
-                CredentialAttempt {
-                    identifier: "alice",
-                    password: "pw",
-                    source: aster_forge_utils::net::TrustedProxies::default()
-                        .client_address("192.0.2.1".parse().expect("address"), []),
-                },
-                |identifier: &LoginIdentifier| {
-                    let (store, db, identifier) = (store.clone(), db.clone(), identifier.clone());
-                    async move { store.find_login_in(&db, &identifier).await }
-                },
-            )
-            .await
-            .expect("verify");
-        let CredentialOutcome::Accepted(accepted) = outcome else {
-            panic!("the right password: {outcome:?}");
-        };
-        accepted
-    };
-    let stored = stored_hash(&db, alice.id()).await.expect("a hash");
-    assert!(stored.contains("$m=8,"), "{stored}");
+    (runtime, verifier)
+}
 
+/// The admission of `identifier`'s login with its right `password`, by `verifier`.
+async fn admit_login(
+    verifier: &CredentialVerifier<aster_forge_validation::identity::username::UsernamePolicy>,
+    store: &AccountStore,
+    db: &DatabaseConnection,
+    identifier: &str,
+    password: &str,
+) -> Admission<LoginAccount, LoginIdentifier, Reason> {
+    let outcome = verifier
+        .verify(
+            CredentialAttempt {
+                identifier,
+                password,
+                source: aster_forge_utils::net::TrustedProxies::default()
+                    .client_address("192.0.2.1".parse().expect("address"), []),
+            },
+            |identifier: &LoginIdentifier| {
+                let (store, db, identifier) = (store.clone(), db.clone(), identifier.clone());
+                async move { store.find_login_in(&db, &identifier).await }
+            },
+        )
+        .await
+        .expect("verify");
+    let CredentialOutcome::Accepted(accepted) = outcome else {
+        panic!("the right password: {outcome:?}");
+    };
+    verifier.admit(accepted, store).await.expect("admit")
+}
+
+/// Admitting `identifier`'s login of account `id` (its row's hash at m=8) replaces the row's hash
+/// by one of the same `password` at m=16, current.
+async fn upgrades(
+    db: &DatabaseConnection,
+    store: &AccountStore,
+    id: AccountId,
+    identifier: &str,
+    password: &str,
+) {
+    let (runtime, verifier) = stronger().await;
+    let stored = stored_hash(db, id).await.expect("a hash");
+    assert!(stored.contains("$m=8,"), "{stored}");
+    let admission = admit_login(&verifier, store, db, identifier, password).await;
+    let Admission::Admitted(admitted) = admission else {
+        panic!("{admission:?}");
+    };
+    assert_eq!(admitted.account().account().id(), id);
+    let upgraded = stored_hash(db, id).await.expect("a hash");
+    assert!(upgraded.contains("$m=16,"), "{upgraded}");
+    let check = runtime
+        .verify_password(password, &upgraded)
+        .await
+        .expect("verify");
+    assert!(
+        check.is_valid() && !check.needs_rehash(),
+        "{identifier}: now current"
+    );
+}
+
+/// The admission end to end on the account table (#801): a hash stored at m=8, verified under a
+/// verifier at m=16 and admitted, is replaced in the row by one of the same password at m=16. A
+/// login whose access review is due is refused in the same setup, its row untouched.
+pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let alice = alice(&db, &store).await;
+    let stored = stored_hash(&db, alice.id()).await.expect("a hash");
     let review = |due: bool| {
         format!(
             "UPDATE {TABLE} SET access_review_due = {due} WHERE id = {}",
@@ -288,10 +332,8 @@ pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
         )
     };
     execute(&db, &review(true)).await;
-    let admission = verifier
-        .admit(accepted().await, &store)
-        .await
-        .expect("admit");
+    let (_, verifier) = stronger().await;
+    let admission = admit_login(&verifier, &store, &db, "alice", "pw").await;
     assert!(
         matches!(
             admission,
@@ -304,26 +346,31 @@ pub(super) async fn an_admitted_login_upgrades_its_row(backend: Backend) {
         Some(stored.as_str()),
         "a refused login writes nothing"
     );
-
     execute(&db, &review(false)).await;
-    let admission = verifier
-        .admit(accepted().await, &store)
-        .await
-        .expect("admit");
-    let Admission::Admitted(admitted) = admission else {
-        panic!("{admission:?}");
-    };
-    assert_eq!(admitted.account().account().id(), alice.id());
-    let upgraded = stored_hash(&db, alice.id()).await.expect("a hash");
-    assert!(upgraded.contains("$m=16,"), "{upgraded}");
-    let check = stronger
-        .verify_password("pw", &upgraded)
-        .await
-        .expect("verify");
-    assert!(
-        check.is_valid() && !check.needs_rehash(),
-        "the same password, now current"
-    );
+    upgrades(&db, &store, alice.id(), "alice", "pw").await;
+    close(database, db).await;
+}
+
+/// A non-ASCII password is upgraded as an ASCII one: admitted, the row's hash is one of the same
+/// characters at the current policy.
+pub(super) async fn a_non_ascii_password_upgrades_its_row(backend: Backend) {
+    let (database, db, store, _clock) = open(backend).await;
+    let password = "pässwörd-密码好";
+    let nadia = create(
+        &db,
+        &store,
+        NewAccount {
+            username: &name("nadia"),
+            email: &address("nadia@example.com"),
+            password: &aster_forge_auth::accounts::test_support::new_password_hash(
+                hash(password).await,
+            ),
+            must_change_password: false,
+        },
+    )
+    .await
+    .account();
+    upgrades(&db, &store, nadia.id(), "nadia", password).await;
     close(database, db).await;
 }
 

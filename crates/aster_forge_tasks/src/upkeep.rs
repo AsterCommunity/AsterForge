@@ -24,9 +24,8 @@ use tokio::time::Instant;
 
 use crate::{ScheduledRunOutcome, ScheduledTask, ScheduledTaskName};
 
-/// How many rows one call of a draining step ([`UpkeepSteps::drain`]) deletes at most. A call
-/// that comes back with this many may have left more, so the step calls again. Public for tests
-/// only (feature `test-support`), which build a backlog larger than one call.
+/// How many rows one call of a draining step ([`UpkeepSteps::drain`]) deletes at most. Public for
+/// tests only (feature `test-support`), which build a backlog larger than one call.
 pub const UPKEEP_BATCH: NonZeroU32 = match NonZeroU32::new(10_000) {
     Some(batch) => batch,
     None => NonZeroU32::MIN,
@@ -265,8 +264,8 @@ struct Deleted {
 /// Whether a step left expired rows for the next run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Left {
-    /// The step's last call came back short: it caught up, or the rows left (all of them, or the
-    /// head of its selection) are held by another transaction.
+    /// The step's last call deleted nothing: it caught up, or every row it could still reach is
+    /// held by another transaction (those wait for the next run).
     None,
     /// The run's time budget was spent while the step was still behind.
     ForTheNextRun,
@@ -277,14 +276,16 @@ impl UpkeepSteps {
     /// how many of the rows that limit bounds it deleted), and records it as [`Self::record`]
     /// does.
     ///
-    /// The step calls again while a call comes back full (as many as the limit: it may have left
-    /// more), and stops at a call that comes back short or once the run's draining steps have
-    /// taken the run's time budget (60 seconds, the shortest upkeep interval). A short call has
-    /// caught up, or found the rows left held by another transaction (they wait for the next
-    /// run): a call that meets a held head of its selection ends short even when rows past it are
-    /// left. The first call always runs, so every step makes progress in every run; the budget is
-    /// checked between calls. A failing call ends the step: the run fails with its `code`, and
-    /// the WARN carries the rows the step deleted before it.
+    /// The step calls again while a call deletes anything, and stops at a call that deletes
+    /// nothing or once the run's draining steps have taken the run's time budget (60 seconds, the
+    /// shortest upkeep interval). A call that comes back short of its limit is no sign of being
+    /// caught up (#824): most stores select the oldest rows without a lock, then skip those
+    /// another transaction holds, so a held row at the head of the selection ends a call short
+    /// while rows past it are left, and the next call deletes them. Only a call that deletes nothing has nothing more to
+    /// do; it costs one more selection a step once caught up. The first call always runs, so every
+    /// step makes progress in every run; the budget is checked between calls. A failing call ends
+    /// the step: the run fails with its `code`, and the WARN carries the rows the step deleted
+    /// before it.
     pub async fn drain<E, F, Fut>(&mut self, what: &'static str, code: &'static str, mut call: F)
     where
         E: std::error::Error + 'static,
@@ -298,10 +299,10 @@ impl UpkeepSteps {
                 Ok(deleted) => deleted,
                 Err(error) => return self.fail(what, code, &error, rows),
             };
-            rows = rows.saturating_add(deleted);
-            if deleted < u64::from(UPKEEP_BATCH.get()) {
+            if deleted == 0 {
                 break Left::None;
             }
+            rows = rows.saturating_add(deleted);
             if started.elapsed() >= UPKEEP_RUN_BUDGET {
                 break Left::ForTheNextRun;
             }

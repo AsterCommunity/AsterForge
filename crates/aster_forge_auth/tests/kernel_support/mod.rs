@@ -18,7 +18,7 @@ use aster_forge_auth::accounts::{
 use aster_forge_auth::credentials::{PasswordHash, PasswordHashConcurrency, PasswordHashRuntime};
 use aster_forge_auth::sessions::SessionLock;
 use aster_forge_auth::sessions::{
-    LiveRequest, Recency, SessionKind, SessionProof, SessionTokens, Sessions,
+    IssuedSession, LiveRequest, Recency, SessionKind, SessionProof, SessionTokens, Sessions,
 };
 use aster_forge_auth::sign_in::SignInLock;
 use aster_forge_auth::sign_in::{
@@ -365,6 +365,22 @@ pub async fn live_session(
     account: &Account,
     signed_in: i64,
 ) -> (AuthTokenPair, LiveRequest) {
+    let tokens = issued_session(db, account, signed_in).await.into_tokens();
+    let live = sessions_at(db, signed_in)
+        .await
+        .live(&tokens.access_token)
+        .await
+        .expect("live read")
+        .expect("live");
+    (tokens, live)
+}
+
+/// A session of `account` issued the real way at `signed_in`, as [`live_session`] issues it.
+pub async fn issued_session(
+    db: &DatabaseConnection,
+    account: &Account,
+    signed_in: i64,
+) -> IssuedSession {
     let ready = migrate(db, Arc::new(ManualClock::new(at(signed_in))))
         .await
         .expect("migrate");
@@ -374,7 +390,7 @@ pub async fn live_session(
         .await
         .expect("no second factors");
     let factor = FirstFactor::passkey(account, PasskeyVerification::UserVerified);
-    let issued = with_transaction(&AuthConnection::new(db), async |auth| {
+    with_transaction(&AuthConnection::new(db), async |auth| {
         let SignInLock::Pending(pending) = accounts.lock_first_factor(auth, &factor).await? else {
             panic!("the account may sign in");
         };
@@ -386,14 +402,7 @@ pub async fn live_session(
         Ok::<_, AccountStoreError>(issued)
     })
     .await
-    .expect("issue");
-    let tokens = issued.into_tokens();
-    let live = sessions
-        .live(&tokens.access_token)
-        .await
-        .expect("live read")
-        .expect("live");
-    (tokens, live)
+    .expect("issue")
 }
 
 /// An unrestricted session of `account`, signed in at `signed_in`, issued the real way.

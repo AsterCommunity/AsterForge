@@ -62,7 +62,10 @@ impl BrowserHeaders<'_> {
 /// (`client_ip::actix::ClientAddressMiddleware` or `client_ip::axum::client_address`) is not
 /// installed in front of the route. A wiring bug: answer `500`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the request has no RequestOrigin: ClientAddressMiddleware is not installed")]
+#[error(
+    "the request has no RequestOrigin: the client-address middleware (ClientAddressMiddleware or \
+client_address) is not installed"
+)]
 pub struct MissingRequestOrigin;
 
 /// A header value as the transport reads it: the value, or [`NOT_UTF8`] when it is not UTF-8.

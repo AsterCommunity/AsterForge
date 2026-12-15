@@ -33,8 +33,8 @@ aster_forge_utils = { git = "https://github.com/AsterCommunity/AsterForge" }
 | `accounts` | 账号内核：账号表与 `AccountStore`、会话与登录（`sessions`、`sign_in`）、JWT（`tokens`）、本地密码入口与登录退避（`credentials`）、一次性验证 token 与冷却（`verification`）、账号流程（`flows`），以及锁序见证 | AsterYggdrasil 的面板和启动器；AsterDrive 接入时 |
 | `mfa`（含 `accounts`） | TOTP、恢复码、邮件验证码、第二因子尝试额度 | AsterDrive（自己的 TOTP）；AsterYggdrasil 不用，走 `NoSecondFactors` |
 | `external`（含 `accounts`） | 外部登录内核和它的表（`external`） | AsterYggdrasil（GitHub、Google、Microsoft、QQ） |
-| `invitations`（含 `accounts`） | 邀请流程（#683）：`FlowMail::Invitation`、`AdminRequest::Invite`、`AdminAction::Invite` 和它们的审计；邀请表无论开不开都属于账号 domain（每个 domain 一份 schema） | AsterDrive；AsterYggdrasil 不用 |
-| `migrations` | 已启用能力的 Forge 迁移集合和账号导入（`accounts::import`） | 产品的迁移 crate，和服务端开同样的能力再加 `migrations`（AsterYggdrasil 的迁移 crate 开 `accounts`、`external`、`migrations`，否则外部登录的表不会迁移）；服务端二进制不需要 |
+| `invitations`（含 `accounts`） | 邀请流程（#683）：`FlowMail::Invitation`、`AdminRequest::Invite`、`AdminAction::Invite` 和它们的审计；邀请表无论开不开都属于账号 domain（每个 domain 一份 schema） | AsterDrive、AsterYggdrasil（#828） |
+| `migrations` | 已启用能力的 Forge 迁移集合和账号导入（`accounts::import`） | 产品的迁移 crate，和服务端开同样的能力再加 `migrations`（AsterYggdrasil 的迁移 crate 开 `accounts`、`external`、`invitations`、`migrations`；不开 `external` 外部登录的表不会迁移）；服务端二进制不需要 |
 | `test-support`、`database-container-tests`、`login-backoff-redis-tests` | 只给测试：store 的测试读取、容器上的 PostgreSQL/MySQL 测试、Redis 上的退避测试 | Forge 和产品的测试（只放在 `[dev-dependencies]`） |
 
 原来的 `tokens`、`credentials`、`verification`、`flows` 并入 `accounts`（#692，breaking）：没有哪个产品只开其中一个，单独开时也找不到调用方。产品把 `features` 里这四个换成 `accounts`。
@@ -131,7 +131,7 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 会话表 `aster_forge_auth_sessions` 归 Forge 所有，只有内核写它（47，2026-12-09）。产品把每个会话自己的附加信息（地址、user agent、最后活跃时间、设备名）放在以 `sid` 为键的自己的表里，Forge 从不读它。
 
-- **签发**：`sessions.issue_in(signed_in, lifetimes)` 只接受第二因子步骤给出的 `SignedIn`。它插入会话行（登录时间是账号锁之后读到的时钟，restriction 由账号决定：`must_change_password` 是 `MustChangePassword`，否则访问复查到期（`access_review_due`，密码重置后）是 `ReviewAccess`），签第一对 token，把锁交回给产品写附加信息。签名器和 refresh/session id 的来源都是 crate 私有的：产品没法绕过会话签 token，也没法换成可预测的 id。
+- **签发**：`sessions.issue_in(signed_in, lifetimes)` 只接受第二因子步骤给出的 `SignedIn`。它插入会话行（登录时间是账号锁之后读到的时钟，restriction 由账号决定：`must_change_password` 是 `MustChangePassword`，否则访问复查到期（`access_review_due`，密码重置后）是 `ReviewAccess`），签第一对 token，把锁交回给产品写附加信息。签发、刷新轮换、访问复查结束时的会话接续和改密码（`change_password`）都返回 `IssuedSession`：`session()`、`account()`（账号 id）和 `username()`（都是签发它的那把锁读到的）、`restriction()`（access token 里带的那个：登录、接续和改密码时由账号决定，刷新时是会话行上的）和 `into_tokens()`。产品从这里读账号和 restriction，不自己再推一遍（#821）。签名器和 refresh/session id 的来源都是 crate 私有的：产品没法绕过会话签 token，也没法换成可预测的 id。
 - **每个请求**：`sessions.live(&access_token)` 验证 access token，再把会话行和账号一起读出来。会话已吊销或过期、版本变了、账号不能再登录时是 `None`。`SessionProof`、`PasswordChangeProof`、`AccessReviewProof` 只能从它的结果造出来，所以单独登出一台设备，那台设备的 token 下一个请求就失效，产品不用记得额外检查。
 - **启动**：会话 store 用 `Sessions::connect(&ready, tokens).await` 建立（检查表和附加信息外键，见下）。`SessionTokens::new(verifier)` 用 verifier 的 key 和 domain 签发（随机 id），签发和验证不可能不一致；key 对 domain 的算法太短（比如 HS512 配 32 字节）是 `SessionTokensError`，产品拒绝启动。
 - **加锁**：`lock_session`、`lock_for_admin` 的操作者和 `reverify` 在账号锁之后再锁住并读一次会话行（`FOR UPDATE`），recency 用行里的登录时间判断。`SessionLock::Held(held)` 给出的 `HeldSession` 是账号锁和它的活会话合成的一个值，产品插入任何能给人访问权限的东西（passkey、应用密码、分享）时，仓储函数接受它作为见证，只有内核能造。
@@ -157,9 +157,9 @@ JWT 必需 `sub/sid/session_version/token_type/restriction/iat/exp/iss/aud`；re
 
 - **认证**：`authenticate(&request) -> BrowserAuth::{Cookie(LiveRequest), Bearer(LiveRequest), Anonymous, Refused(BrowserRefusal)}`。access cookie 优先于 `Authorization: Bearer`（cookie 死了也不退回 Bearer）；带 cookie 的不安全方法（GET/HEAD/OPTIONS/TRACE 以外）先做来源校验（`RequestSourceMode::OptionalWhenPresent`：有 `Origin`/`Referer`/`Sec-Fetch-Site` 就必须可信），再做 double-submit（CSRF cookie 等于 `X-CSRF-Token` 头，常量时间比较）。`BrowserRefusal::{CsrfMissing, CsrfInvalid, UntrustedSource, MalformedSource}` 答 403；DEBUG 日志只记具体检查名，不记头的值或 token。Bearer 不查 CSRF（页面不能让浏览器带它）。
 - **没有会话的写请求**（登录表单、外部登录的步骤）：`check_source(&request, RequestSourceMode::Required)`。
-- **签发**：`issue(IssuedSession) -> Answered<SessionId>`：`<prefix>-access`、`<prefix>-refresh`（`HttpOnly`）和 `<prefix>-csrf`（页面脚本可读，`BrowserSessions::csrf_cookie_name(&request)` 给出这个请求下的完整名字），`Path=/`、`SameSite=Lax`，HTTPS 下加 `__Host-` 和 `Secure`；寿命是各自 token 剩下的时间（access 到 access 过期，refresh 和 csrf 到 refresh 过期）；每次签发和刷新换新的 CSRF token。登录、改密码、刷新都经它。
-- **刷新**：`refresh(&request, lifetimes) -> Answered<BrowserRefresh::{Rotated(SessionId), Refused(RefreshRefusal), Rejected(BrowserRefusal)}>`：只读 refresh cookie（不收请求体里的 token），总是先做来源和 double-submit 校验；伪造的请求不动任何 cookie，拒绝时清掉三个 cookie。
-- **登出**（#732）：`sign_out(&request) -> Answered<SignOut::{Revoked, NothingLive, Rejected(BrowserRefusal)}>`：带会话 cookie 时先校验；按 access token 找会话，access 过期了就按 refresh token（各自验签、在各自的有效期内），锁账号、再锁会话行，会话还存活就吊销，之后它的 refresh token 被拒；无论找没找到都清三个 cookie。写库失败返回错误，cookie 保留，客户端重试。
+- **签发**：`issue(IssuedSession) -> Answered<BrowserSession>`：回答是 `BrowserSession`（`session()`、`account()`、`username()`、`restriction()`）。产品用它告诉客户端下一步（比如要改密码、要做访问复查），也用它写自己的审计，不需要 token（#821）。`<prefix>-access`、`<prefix>-refresh`（`HttpOnly`）和 `<prefix>-csrf`（页面脚本可读，`BrowserSessions::csrf_cookie_name(&request)` 给出这个请求下的完整名字），`Path=/`、`SameSite=Lax`，HTTPS 下加 `__Host-` 和 `Secure`；寿命是各自 token 剩下的时间（access 到 access 过期，refresh 和 csrf 到 refresh 过期）；每次签发和刷新换新的 CSRF token。登录、改密码、刷新都经它。
+- **刷新**：`refresh(&request, lifetimes) -> Answered<BrowserRefresh::{Rotated(BrowserSession), Refused(RefreshRefusal), Rejected(BrowserRefusal)}>`（轮换和宽限期内的重签都回答会话的账号和它保留的 restriction）：只读 refresh cookie（不收请求体里的 token），总是先做来源和 double-submit 校验；伪造的请求不动任何 cookie，拒绝时清掉三个 cookie。
+- **登出**（#732）：`sign_out(&request) -> Answered<SignOut::{Revoked { account, username }, NothingLive, Rejected(BrowserRefusal)}>`：带会话 cookie 时先校验；按 access token 找会话，access 过期了就按 refresh token（各自验签、在各自的有效期内），锁账号、再锁会话行，会话还存活就吊销，之后它的 refresh token 被拒；`Revoked` 带着吊销它的那把锁读到的账号 id 和用户名，产品用它写登出审计（#821）；无论找没找到都清三个 cookie。写库失败返回错误，cookie 保留，客户端重试。
 - **吊销当前会话、删除账号**：`cleared()` 给出清三个 cookie 的 intent。
 - **写响应**：用这个请求的 transport，`browser.transport(&request).response_headers(&answered.cookies)` 给出每个 `Set-Cookie` 再加 `Cache-Control: no-store`（RFC 9111 允许共享缓存存带 `Set-Cookie` 的响应）；把凭据放在响应体里的回答（launcher 的 bearer JSON）由产品自己设 `NO_STORE`。
 - **纯 HTTP**（请求经 `http` 来，由部署方选择，比如局域网安装）：cookie 名不带 `__Host-`、不带 `Secure`，`HttpOnly`、`SameSite` 和全部 CSRF 校验不变；失去的是 `__Host-` 防兄弟子域种 cookie 的保证。
@@ -670,7 +670,7 @@ let issued = with_transaction(&AuthConnection::new(&db), async |auth| -> Result<
 | `+ external` | `account_created_in`（只有外部登录建号时调用） | `ExternalHooks::lock_provider_in` | `ExternalMailStep`、`SignInMethodAdded` |
 | `+ invitations` | （`may_administer_in` 多一个 `AdminRequest::Invite` 分支） | | `Invitation` |
 
-AsterYggdrasil（`accounts` + `external`）实现 12 个方法和 `ExternalHooks`，`flow_mail` 处理 7 个变体；它原来为 `mfa` 的两封信和邀请的信件、请求写的恒返回错误的分支都不再需要。AsterDrive（`accounts` + `mfa` + `invitations`）实现 12 个方法，处理 8 个变体。`account_recovered_in` 仍然必须实现、没有默认值：重置之后产品要不要清掉自己的待定改动只有产品知道（47 2026-12-12）。
+AsterYggdrasil（`accounts` + `external` + `invitations`，#828）实现 12 个方法和 `ExternalHooks`，`flow_mail` 处理 8 个变体（含 `Invitation`）；它原来为 `mfa` 的两封信写的恒返回错误的分支不再需要，邀请的信件和 `AdminRequest::Invite` 要真正处理。AsterDrive（`accounts` + `mfa` + `invitations`）实现 12 个方法，处理 8 个变体。`account_recovered_in` 仍然必须实现、没有默认值：重置之后产品要不要清掉自己的待定改动只有产品知道（47 2026-12-12）。
 
 ### 注册与激活（`flows`）
 
@@ -1722,13 +1722,13 @@ let existed = with_transaction(&AuthConnection::new(&db), async |auth| {
 - Drive 的真实 router + SQLite 回归、CAS/audit 触发器与延迟外键 commit 故障注入、缓存删除失败和旧缓存回填；PG/MySQL 接入使用产品测试的 `ASTER_TEST_DATABASE_BACKEND`。SQLite 专用故障注入只在 SQLite 执行，其余适用用例验证三种后端。
 
 ```bash
-python3 scripts/ci/crate-test-plan.py --run aster_forge_auth password accounts mfa external server-external server-mfa-invitations
+python3 scripts/ci/crate-test-plan.py --run aster_forge_auth password accounts mfa external server-external-invitations server-mfa-invitations
 python3 scripts/ci/crate-test-plan.py --run aster_forge_auth containers login-backoff-redis   # 需要 Docker
 cargo clippy -p aster_forge_auth --all-targets --all-features -- -D warnings
 bash scripts/test-auth-features.sh
 ```
 
-CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 上执行，每个测试集对应产品选择的一种 feature 组合（#692）：`password`（Linux/macOS/Windows，tests、doctests、Clippy、rustdoc）；`accounts` + `migrations` + `test-support`（Linux/macOS/Windows，账号、会话、锁序见证和登录退避的 tests、example、doctests、Clippy、rustdoc）；`mfa` + `invitations` + `migrations` + `test-support`（Linux/macOS/Windows，MFA、冷却、决策事件、账号导入和账号流程，verification store 的单元测试连同验证码部分在 `lib` 里）；`external` + `migrations` + `test-support`（外部登录 kernel 和不带第二因子的账号流程）；`server-external`（`external`）和 `server-mfa-invitations`（`mfa` + `invitations`）是两个产品服务端构建的组合，不带迁移和测试支持，只做 Clippy 和 rustdoc；`login-backoff-redis` 在 Redis 上跑登录退避；`containers` 在 PostgreSQL 和 MySQL 上跑账号、会话、MFA、verification（`lib`）、冷却、账号导入、账号流程和外部登录；`runtime-isolation` 检查 `accounts` 单独和带 `mfa` 时不编译迁移 crate；`feature-consumers` 用隔离的 consumer 分别构建 `password` 和 `accounts` 并检查依赖树；隐式的 `feature-builds` 单独检查每个 feature。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `accounts` + `mfa` + `external` + `invitations` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
+CI 按 `Cargo.toml` 的测试集（RFC 0002）在 Rust 1.95.0 上执行，每个测试集对应产品选择的一种 feature 组合（#692）：`password`（Linux/macOS/Windows，tests、doctests、Clippy、rustdoc）；`accounts` + `migrations` + `test-support`（Linux/macOS/Windows，账号、会话、锁序见证和登录退避的 tests、example、doctests、Clippy、rustdoc）；`mfa` + `invitations` + `migrations` + `test-support`（Linux/macOS/Windows，MFA、冷却、决策事件、账号导入和账号流程，verification store 的单元测试连同验证码部分在 `lib` 里）；`external` + `invitations` + `migrations` + `test-support`（AsterYggdrasil 的组合：外部登录 kernel 和不带第二因子的账号流程，含邀请流程，#828）；`server-external-invitations`（`external` + `invitations`）和 `server-mfa-invitations`（`mfa` + `invitations`）是两个产品服务端构建的组合，不带迁移和测试支持，只做 Clippy 和 rustdoc；`login-backoff-redis` 在 Redis 上跑登录退避；`containers` 在 PostgreSQL 和 MySQL 上跑账号、会话、MFA、verification（`lib`）、冷却、账号导入、账号流程和外部登录；`runtime-isolation` 检查 `accounts` 单独和带 `mfa` 时不编译迁移 crate；`feature-consumers` 用隔离的 consumer 分别构建 `password` 和 `accounts` 并检查依赖树；隐式的 `feature-builds` 单独检查每个 feature。docs.rs 构建 `[package.metadata.docs.rs]` 列出的 `accounts` + `mfa` + `external` + `invitations` + `migrations`，CI 用 `scripts/ci/docs-rs-rustdoc.py` 以同样的 feature 编译 rustdoc。
 
 ## 参考项目
 
