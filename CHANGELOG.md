@@ -88,6 +88,11 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 ### Added
 
+- **`TaskQueue::count(&TaskFilter)` (`aster_forge_tasks`, #831)** — how many of the queue's
+  tasks match a filter, one `COUNT(*)` with `list`'s filter, for an overview's counts (queued,
+  running) without reading a page. Product adoption: replace a one-task `list` read for its
+  `total`.
+
 - **`Bounded::widen` (`aster_forge_utils`, #827)** — `Bounded<B>::widen::<C>()` reads a duration
   setting as another whose range holds all of its own (the registration window as a link lifetime, in
   `aster_forge_auth`): a duration into a duration only, and a narrower target does not compile,
@@ -268,8 +273,8 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
 
 - **Products implement task kinds, not the task store (`aster_forge_tasks`, feature `store`,
   #695)** — a kind is `TaskKind` (its wire name, steps, payload and output) and `TaskHandler`
-  (its lane; `run`, with `failure`, `max_attempts` and `on_finished_in` defaulted), on a value
-  holding the product's state. `TaskQueue` (one per namespace) queues in the product's
+  (its lane and `MAX_ATTEMPTS`, one by default (#830); `run`, with `failure` and
+  `on_finished_in` defaulted), on a value holding the product's state. `TaskQueue` (one per namespace) queues in the product's
   transaction (`enqueue_in`, `NewTask<K>`), ensures one live task per target (`ensure`),
   requests cancellation and retries in the product's transaction (`cancel_in`, `retry_in`),
   finds and lists tasks (`CursorPage<TaskEntry, IdCursor>`, newest first, the total read in the
@@ -2284,6 +2289,14 @@ The `system_config` adoption stops on a legacy value over 65,535 bytes (possible
   replace local helpers such as AsterDrive's `db::repository::locked::found_row`.
 
 ### Changed
+
+- **A task kind's attempt count is an associated constant (breaking, `aster_forge_tasks`,
+  #830)** — `TaskHandler::max_attempts(&self)` is replaced by `const MAX_ATTEMPTS: NonZeroU32`
+  (default one), next to `LANE`, so a product that shows "attempt 2 of 3" beside a stored task
+  reads `K::MAX_ATTEMPTS` without a handler and keeps no second copy of the number. Product
+  adoption: move each `fn max_attempts(&self) -> NonZeroU32 { N }` to
+  `const MAX_ATTEMPTS: NonZeroU32 = N;` and read the constant where the count is shown
+  (Yggdrasil's `texture_preview::MAX_ATTEMPTS` copy goes).
 
 - **An activation link lives as long as the registration window (breaking, `aster_forge_auth`,
   #827)** — an activation link has no lifetime of its own any more: it lives one registration

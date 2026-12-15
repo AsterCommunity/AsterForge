@@ -52,6 +52,14 @@ pub(crate) struct TaskListFilter<'a> {
 }
 
 impl TaskListFilter<'_> {
+    /// The tasks of `namespace` a listing and a count take: this filter's kind and subject, and
+    /// its statuses when it names any (every status otherwise, a row whose status does not
+    /// decode included).
+    fn select(&self, namespace: &ReverseDns) -> sea_orm::Select<Entity> {
+        let statuses = (!self.statuses.is_empty()).then_some(self.statuses);
+        Entity::find().filter(self.condition(namespace, statuses))
+    }
+
     /// The tasks of `namespace` with this filter's kind and subject and, when `statuses` is set,
     /// one of them (none when it is empty). Without it, a row whose status does not decode
     /// matches too.
@@ -116,8 +124,7 @@ impl TaskStore {
         limit: PageLimit,
     ) -> Result<TaskListing> {
         let limit = limit.at_most(TASK_LIST_LIMIT_CEILING);
-        let statuses = (!filter.statuses.is_empty()).then_some(filter.statuses);
-        let mut query = Entity::find().filter(filter.condition(namespace, statuses));
+        let mut query = filter.select(namespace);
         let counted = query.clone();
         if let Some(before) = before {
             query = query.filter(Column::Id.lt(before));
@@ -141,6 +148,24 @@ impl TaskStore {
             next_before: rows.last().map(ReadRow::id).filter(|_| more),
             entries: rows.into_iter().map(ReadRow::decode).collect(),
         })
+    }
+
+    /// How many tasks of `namespace` match `filter`: one `COUNT(*)`, as [`Self::list`] counts
+    /// its total.
+    ///
+    /// # Errors
+    ///
+    /// [`TaskStoreError::Database`].
+    pub(crate) async fn count(
+        &self,
+        namespace: &ReverseDns,
+        filter: &TaskListFilter<'_>,
+    ) -> Result<u64> {
+        filter
+            .select(namespace)
+            .count(&self.db)
+            .await
+            .map_err(database)
     }
 
     /// Deletes up to `limit` tasks of `namespace` matching `filter` (its statuses narrowed to the
