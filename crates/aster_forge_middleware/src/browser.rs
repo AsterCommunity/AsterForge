@@ -1,6 +1,7 @@
 //! A request as Forge's browser session transport reads it ([`BrowserRequest`]): its method,
 //! every `Cookie` header, the [`RequestOrigin`] the client-address middleware resolved, and the
-//! `Origin`, `Referer`, `Sec-Fetch-Site`, [`CSRF_HEADER`] and `Authorization` headers. A product
+//! `Origin`, `Referer`, `Sec-Fetch-Site`,
+//! [`CSRF_HEADER`](aster_forge_auth::browser::CSRF_HEADER) and `Authorization` headers. A product
 //! builds [`BrowserHeaders`] from its framework's request in one call and passes
 //! [`BrowserHeaders::request`] on; it reads none of these headers itself (#826).
 //!
@@ -9,7 +10,7 @@
 //! let live = browser.authenticate(&headers.request()).await?;
 //! ```
 
-use aster_forge_auth::browser::{BrowserRequest, CSRF_HEADER};
+use aster_forge_auth::browser::BrowserRequest;
 use aster_forge_utils::url::RequestOrigin;
 
 #[cfg(feature = "actix")]
