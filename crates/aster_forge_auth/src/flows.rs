@@ -284,7 +284,8 @@ pub use link_page::LinkPage;
 pub use password::{PasswordChange, PasswordChangeRequest};
 pub use policy::{
     ACTIVATION, ADDRESS_TAKEN_NOTICE, DEFAULT_DELIVERY_DEADLINE, DEFAULT_REGISTRATION_WINDOW,
-    EMAIL_CHANGE, FlowPolicy, MailPolicies, MailPolicy, PASSWORD_RESET, PasswordSignIn,
+    EMAIL_CHANGE, FlowPolicy, LinkAllowances, MailPolicies, MailPolicy, PASSWORD_RESET,
+    PasswordSignIn,
 };
 #[cfg(feature = "mfa")]
 pub use policy::{EMAIL_CODE, EmailCodePolicy};
