@@ -152,7 +152,7 @@ impl BrowserSession {
 /// another site's page always names its source and is refused; a request that names none is not a
 /// browser's, so a cookie set on it reaches no browser another site could drive.
 ///
-/// ```compile_fail,E0423
+/// ```compile_fail,E0603
 /// let _ = aster_forge_auth::browser::SourceChecked(());
 /// ```
 ///
