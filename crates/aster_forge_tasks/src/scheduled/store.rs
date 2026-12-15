@@ -302,6 +302,7 @@ async fn ensure_task(
         last_finished_at: Set(None),
         consecutive_failures: Set(0),
         failing_since: Set(None),
+        failure_severity: Set(None),
         last_error_code: Set(None),
         last_error: Set(None),
         last_worked_at: Set(None),

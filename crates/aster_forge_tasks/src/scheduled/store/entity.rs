@@ -48,6 +48,9 @@ pub(crate) struct Model {
     pub(crate) consecutive_failures: i32,
     /// When the current failure run's first run finished; `None` while healthy.
     pub(crate) failing_since: Option<DateTimeUtc>,
+    /// The last failure's severity, `degraded` or `failed`; `None` while healthy.
+    #[sea_orm(column_type = "String(StringLen::N(16))")]
+    pub(crate) failure_severity: Option<String>,
     /// The last failure's stable code; `None` while healthy.
     #[sea_orm(column_type = "String(StringLen::N(64))")]
     pub(crate) last_error_code: Option<String>,
