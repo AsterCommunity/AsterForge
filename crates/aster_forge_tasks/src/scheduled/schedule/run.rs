@@ -219,7 +219,12 @@ where
     // firing back so the next leader can claim it without waiting for the
     // claim to expire.
     if task.shutdown_token.is_cancelled() {
-        release_claim(task, &claim, "claimed after its runtime was cancelled").await;
+        release_claim(
+            &task.store,
+            &claim,
+            "claimed after its runtime was cancelled",
+        )
+        .await;
         return task.interval_now();
     }
 
@@ -258,7 +263,7 @@ where
                     "scheduled task claim renewal worker stopped unexpectedly"
                 );
             }
-            release_claim(task, &claim, "stopped with its runtime").await;
+            release_claim(&task.store, &claim, "stopped with its runtime").await;
             return task.interval_now();
         }
     };
@@ -316,14 +321,12 @@ where
 
 /// Gives `claim`'s firing back (its body never ran, or stopped with its runtime: `why`), so the
 /// next leader claims it without waiting for the claim to expire.
-async fn release_claim<Store, Interval, Run>(
-    task: &ScheduledPeriodicTask<Store, Interval, Run>,
+async fn release_claim<Store: ScheduledTaskStore>(
+    store: &Store,
     claim: &ScheduledTaskClaim,
     why: &'static str,
-) where
-    Store: ScheduledTaskStore,
-{
-    match task.store.release_scheduled_task_claim(claim).await {
+) {
+    match store.release_scheduled_task_claim(claim).await {
         Ok(FencedWrite::Applied) => {
             aster_forge_logging::debug!(why, "scheduled task claim released");
         }

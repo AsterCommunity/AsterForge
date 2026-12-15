@@ -77,13 +77,14 @@ impl<H: AccountHooks> AccountFlows<H> {
                 // accounts the product keeps is not full, so each is asked about once a run.
                 // Placeholders (rows that hold nothing) are reported on their own.
                 let placeholders = AtomicU64::new(0);
+                let (counted, unactivated) = (&placeholders, &flows);
                 steps
                     .drain(
                         "unactivated registrations and their names",
                         "unactivated",
-                        |limit| async {
-                            let removed = flows.delete_unactivated(limit).await?;
-                            placeholders.fetch_add(removed.placeholders, Ordering::Relaxed);
+                        |limit| async move {
+                            let removed = unactivated.delete_unactivated(limit).await?;
+                            counted.fetch_add(removed.placeholders, Ordering::Relaxed);
                             Ok::<_, FlowError<H::Error>>(removed.freed())
                         },
                     )
